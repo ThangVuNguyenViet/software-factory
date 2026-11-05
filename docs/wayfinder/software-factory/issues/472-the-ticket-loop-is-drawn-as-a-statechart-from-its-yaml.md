@@ -1,4 +1,4 @@
-Status: wontfix
+Status: ready-for-agent
 Type: task
 Labels:
 Parent: ../map.md
@@ -6,8 +6,6 @@ Blocked by:
 Assignee:
 
 # The Ticket Loop Is Drawn As A Statechart From Its YAML
-
-Moved to [issue #4](https://github.com/ThangVuNguyenViet/software-factory/issues/4).
 
 ## Why
 

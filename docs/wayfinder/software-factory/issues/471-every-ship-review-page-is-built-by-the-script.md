@@ -1,4 +1,4 @@
-Status: wontfix
+Status: ready-for-agent
 Type: task
 Labels:
 Parent: ../map.md
@@ -6,8 +6,6 @@ Blocked by:
 Assignee:
 
 # Every Ship Review Page Is Built By The Script
-
-Moved to [issue #3](https://github.com/ThangVuNguyenViet/software-factory/issues/3).
 
 ## Why
 
