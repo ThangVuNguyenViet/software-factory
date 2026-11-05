@@ -36,6 +36,8 @@ One solo owner runs several projects through agents on one Mac, with no GitHub P
 | 470 | [A Started Ticket Is Done When A Script Says So](issues/470-a-started-ticket-is-done-when-a-script-says-so.md) | 469 |
 | 471 | [Every Ship Review Page Is Built By The Script](issues/471-every-ship-review-page-is-built-by-the-script.md) | |
 | 472 | [The Ticket Loop Is Drawn As A Statechart From Its YAML](issues/472-the-ticket-loop-is-drawn-as-a-statechart-from-its-yaml.md) | |
+| 473 | [The loop and the ticket check read this repo](issues/473-the-loop-and-the-ticket-check-read-this-repo.md) | |
+| 474 | [The loop runs on a bare Mac and counts only its own worktrees](issues/474-the-loop-runs-on-a-bare-mac-and-counts-only-its-own-worktrees.md) | |
 
 ## Fog
 
