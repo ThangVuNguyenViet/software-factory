@@ -29,7 +29,11 @@ One solo owner runs several projects through agents on one Mac, with no GitHub P
 | 362 | [A monitor proposes a fix through the same review](issues/362-a-monitor-proposes-a-fix-through-the-same-review.md) | 361 |
 | 374 | [Every project ships through one kit](issues/374-every-project-ships-through-one-kit.md) | 361 |
 | 385 | [Graphs in reports stay Mermaid](issues/385-graphs-in-reports-stay-mermaid.md) | |
+| 464 | [The Owner Reviews One Visual Page Before A Merge](issues/464-the-owner-reviews-one-visual-page-before-a-merge.md) |  |
+| 465 | [The Owner Answers With A Button On The Page](issues/465-the-owner-answers-with-a-button-on-the-page.md) |  |
 | 466 | [The ticket loop is a procedure, not a prose rule](issues/466-the-ticket-loop-is-a-procedure-not-a-prose-rule.md) | |
+| 469 | [The Ticket Loop Runs Once At A Time And Logs Each Run](issues/469-the-ticket-loop-runs-once-at-a-time-and-logs-each-run.md) | 466 |
+| 470 | [A Started Ticket Is Done When A Script Says So](issues/470-a-started-ticket-is-done-when-a-script-says-so.md) | 469 |
 
 ## Fog
 
