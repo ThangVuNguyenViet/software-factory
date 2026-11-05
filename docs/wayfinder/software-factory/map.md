@@ -35,6 +35,7 @@ One solo owner runs several projects through agents on one Mac, with no GitHub P
 | 469 | [The Ticket Loop Runs Once At A Time And Logs Each Run](issues/469-the-ticket-loop-runs-once-at-a-time-and-logs-each-run.md) | 466 |
 | 470 | [A Started Ticket Is Done When A Script Says So](issues/470-a-started-ticket-is-done-when-a-script-says-so.md) | 469 |
 | 473 | [The loop and the ticket check read this repo](issues/473-the-loop-and-the-ticket-check-read-this-repo.md) | |
+| 474 | [The loop runs on a bare Mac and counts only its own worktrees](issues/474-the-loop-runs-on-a-bare-mac-and-counts-only-its-own-worktrees.md) | |
 
 ## Fog
 
