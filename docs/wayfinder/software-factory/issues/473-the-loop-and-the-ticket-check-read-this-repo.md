@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: in-review (built on branch claude/loop-reads-software-factory, hackathon PR 375)
 Type: task
 Labels:
 Parent: ../map.md
