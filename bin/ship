@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""The deterministic steps of the ship routine, shared by every project; the AI review in between is done by the worker.
+
+Work reaches the main branch only through these steps: a gate, a review, then the owner's `ship` or `changes: <notes>` on the
+exact commit they were shown. Run inside the ticket's checkout.
+
+  ship path                                     print where this checkout's report belongs: inside its git directory, so a reboot
+                                                keeps it and it never enters a commit
+  ship diff --report DIR [--base BRANCH]        write the diff files the review reads; a BRANCH other than the default stacks this PR on that one
+  ship gate --report DIR [--base BRANCH]        run the project's gate (ship.json), write DIR/gate.json and the diff files
+  ship request-approval --report DIR --summary TEXT [--pr N]
+                                                pin the commit, write DIR/approval.md, print the `Review needed:` line
+  ship record ship|changes --report DIR [--notes TEXT]
+                                                write the owner's verdict; refused when the branch moved since request-approval
+  ship merge --report DIR --pr N                merge the approved commit only, as the owner's GitHub account
+
+The owner's account for `merge` is the gh config in SHIP_OWNER_GH_CONFIG (default ~/.config/gh); SHIP_GH replaces the gh binary.
+"""
+import argparse, fcntl, json, os, signal, subprocess, sys, time
+from pathlib import Path
+
+MAX_REWORKS = 2
+
+
+def sh(args, **kw):
+    return subprocess.run(args, text=True, capture_output=True, **kw)
+
+
+def head():
+    return sh(['git', 'rev-parse', 'HEAD']).stdout.strip()
+
+
+def dirty():
+    return sh(['git', 'status', '--porcelain']).stdout.strip()
+
+
+def default_base():
+    out = sh(['git', 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).stdout.strip()
+    return out or 'main'
+
+
+def read_json(path, default=None):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def verdicts(report):
+    path = report / 'verdicts.jsonl'
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+
+
+MEMORY_POLL_SECONDS = 5
+# Three readings in a row, so a passing peak does not stop a gate.
+MEMORY_CRITICAL_POLLS = 3
+MEMORY_WAIT_SECONDS = 600
+# EX_TEMPFAIL: run it again later.
+EXIT_TRY_LATER = 75
+
+
+def memory_level():
+    """macOS's memory pressure: 1 normal, 2 warning, 4 critical. A test suite on top of critical pressure can freeze the machine."""
+    try:
+        return int(subprocess.run([os.environ.get('SHIP_SYSCTL', 'sysctl'), '-n', 'kern.memorystatus_vm_pressure_level'], capture_output=True, text=True, timeout=10).stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 1
+
+
+class machine_gate:
+    """One gate at a time across every project, since full test suites that overlap overload the machine. The kernel drops the
+    lock when this process dies, however it dies, and its children do not inherit it, so a crash cannot leave the queue stuck."""
+    def __enter__(self):
+        path = Path(os.environ.get('SHIP_GATE_LOCK', Path.home() / '.dsh/state/ship-gate.lock'))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock = open(path, 'w')
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print('ship: waiting for another gate on this machine to finish', flush=True)
+            fcntl.flock(self.lock, fcntl.LOCK_EX)
+        waited = 0
+        while memory_level() >= 2 and waited < MEMORY_WAIT_SECONDS:
+            if not waited:
+                print('ship: waiting for memory pressure on this machine to fall', flush=True)
+            time.sleep(MEMORY_POLL_SECONDS)
+            waited += MEMORY_POLL_SECONDS
+    def __exit__(self, *_):
+        self.lock.close()
+
+
+def run_gate(command):
+    """Runs the gate at low priority in a process group of its own, and ends whatever it left running, also when this is stopped."""
+    # A test runner defaults to one thread per core, which alone can overload the machine; a project's own setting wins.
+    env = {'VITEST_MAX_WORKERS': str(max(2, (os.cpu_count() or 4) // 4)), **os.environ}
+    child = subprocess.Popen(command, shell=True, start_new_session=True, env=env, preexec_fn=lambda: os.nice(10))
+    def stop(*_):
+        raise SystemExit(143)
+    signal.signal(signal.SIGTERM, stop)
+    critical = 0
+    try:
+        while True:
+            try:
+                return child.wait(timeout=MEMORY_POLL_SECONDS)
+            except subprocess.TimeoutExpired:
+                critical = critical + 1 if memory_level() >= 4 else 0
+                if critical >= MEMORY_CRITICAL_POLLS:
+                    print('ship: stopped the gate because memory pressure on this machine is critical. This is not a failure of the code; run `ship gate` again.', flush=True)
+                    return EXIT_TRY_LATER
+    finally:
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+        # Nothing is left to end. macOS says EPERM rather than ESRCH while the group's last members are exiting.
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def path(_args):
+    print(Path(sh(['git', 'rev-parse', '--absolute-git-dir']).stdout.strip()) / 'ship-report-files')
+
+
+def base_of(report, given):
+    """The branch this work is compared with: the one named, else the one named earlier, else the default branch."""
+    path = report / 'base.txt'
+    base = given or (path.read_text().strip() if path.exists() else '') or default_base()
+    report.mkdir(parents=True, exist_ok=True)
+    path.write_text(base)
+    return base
+
+
+def write_diff(report, base):
+    for name, git_args in (('diff.patch', ['diff', f'{base}...HEAD']), ('diffstat.txt', ['diff', '--stat', f'{base}...HEAD']),
+                           ('commits.txt', ['log', '--oneline', f'{base}..HEAD'])):
+        (report / name).write_text(sh(['git', *git_args]).stdout)
+
+
+def diff(args):
+    """Writes what the review reads, without a test run, so one full gate at the end covers the fixes the review asks for."""
+    report = Path(args.report)
+    write_diff(report, base_of(report, args.base))
+    print(f'diff written to {report}')
+
+
+def gate(args):
+    report = Path(args.report); report.mkdir(parents=True, exist_ok=True)
+    base = base_of(report, args.base)
+    previous = read_json(report / 'gate.json') or {}
+    # The same commit already passed on the same base: a full suite would only repeat the answer.
+    if previous.get('ok') and not previous.get('unrunnable') and not args.unrunnable and previous.get('commit') == head() and previous.get('base') == base:
+        print(f'gate already passed for {head()[:9]}; report {report}')
+        return
+    write_diff(report, base)
+    if args.unrunnable:
+        # The gate cannot run on this machine (for example it needs credentials only the owner has); the approval page says so.
+        (report / 'gate.json').write_text(json.dumps({'ok': True, 'unrunnable': args.unrunnable, 'commit': head(), 'base': base, 'steps': []}, indent=1))
+        print(f'gate marked unrunnable: {args.unrunnable}'); return
+    if markdown_only_changes(base):
+        (report / 'gate.json').write_text(json.dumps({'ok': True, 'commit': head(), 'base': base, 'steps': [], 'markdownOnly': True}, indent=1))
+        print(f'only Markdown changed, so no suite ran; report {report}'); return
+    config = read_json('ship.json')
+    if not config or 'gate' not in config:
+        sys.exit('ship: this project has no ship.json with {"gate": "<command that runs its checks>"}; add it before the first release.')
+    with machine_gate():
+        started = time.time()
+        code = run_gate(config['gate'])
+    steps = [{'step': 'gate', 'exitCode': code, 'seconds': round(time.time() - started)}]
+    (report / 'gate.json').write_text(json.dumps({'ok': code == 0, 'commit': head(), 'base': base, 'steps': steps}, indent=1))
+    print(f'gate {"passed" if code == 0 else "FAILED"}; report {report}')
+    sys.exit(code)
+
+
+def markdown_only_changes(base):
+    """The changed files when all of them are Markdown: such a change is its own review document, and no test can fail on it."""
+    changed = sh(['git', 'diff', '--name-only', '--diff-filter=d', f'{base}...HEAD']).stdout.split('\n')
+    changed = [name for name in changed if name]
+    return changed if changed and all(name.endswith('.md') for name in changed) else []
+
+
+def has_evidence(report, documents):
+    """The owner reviews images, graphs and documents, not code, so a request with none of them cannot be reviewed."""
+    pairs = report / 'pairs'
+    system = report / 'system.md'
+    return bool(documents) or (pairs.exists() and any(pairs.glob('*.png'))) or (system.exists() and '```mermaid' in system.read_text())
+
+
+def approval_document(report, summary, commit, gate_result, since, documents):
+    """The one Markdown document the owner reads and reviews: what changes, what they asked last time, the evidence, the findings."""
+    lines = [f'# {summary}', '', f'Commit `{commit[:9]}`', '']
+    if gate_result.get('unrunnable'):
+        lines += [f'**Checks not run here:** {gate_result["unrunnable"]}', '']
+    asked = [item['notes'] for item in verdicts(report) if item['verdict'] == 'changes' and item.get('notes')]
+    if asked:
+        lines += ['## What you asked for last time', '', asked[-1], '']
+    if since:
+        lines += ['## Changed since you last looked', '', '```', since.rstrip(), '```', '']
+    pairs = report / 'pairs'
+    for image in sorted(pairs.glob('*.png')) if pairs.exists() else []:
+        lines += [f'![{image.stem}](pairs/{image.name})', '']
+    if (report / 'system.md').exists():
+        lines += [(report / 'system.md').read_text().strip(), '']
+    for name in documents:
+        lines += [f'## {name}', '', Path(name).read_text().strip(), '']
+    findings = (report / 'review.md').read_text().strip().split('\n')
+    if findings[0].startswith('# '):
+        findings = findings[1:]
+    lines += ['## Review findings', '', '\n'.join(findings).strip()]
+    return '\n'.join(lines) + '\n'
+
+
+def unpushed(commit):
+    """What GitHub has of this branch when it is not `commit`, so a person never approves what its checks and the merge cannot see; None when it matches or this checkout has no remote."""
+    branch = sh(['git', 'branch', '--show-current']).stdout.strip()
+    remote = sh(['git', 'ls-remote', 'origin', f'refs/heads/{branch}'])
+    if remote.returncode != 0:
+        return None
+    on_remote = remote.stdout.split()[0] if remote.stdout.split() else 'nothing'
+    return None if on_remote == commit else on_remote
+
+
+def request_approval(args):
+    report = Path(args.report)
+    gate_result = read_json(report / 'gate.json')
+    if not gate_result or not gate_result.get('ok'):
+        sys.exit('ship: the gate has not passed; run `ship gate` and fix what it reports first.')
+    if dirty():
+        sys.exit('ship: uncommitted changes; commit everything before asking for approval.')
+    commit = head()
+    if gate_result.get('commit') != commit:
+        sys.exit('ship: the gate ran on another commit than HEAD; run `ship gate` again.')
+    remote = unpushed(commit) if args.pr else None
+    if remote:
+        sys.exit(f'ship: {commit[:9]} is not pushed: GitHub has {remote[:9]} on this branch, so Ship could not merge it. Push it, then ask again.')
+    review = report / 'review.md'
+    if not review.exists():
+        sys.exit(f'ship: {review} is missing; the review must be written before approval is requested.')
+    base = base_of(report, None)
+    documents = markdown_only_changes(base)
+    if not has_evidence(report, documents):
+        sys.exit(f'ship: nothing the owner can review: add before and after images to {report}/pairs/ or a Mermaid graph to {report}/system.md.')
+    # A revision after the owner's changes says what moved since the commit they last saw.
+    previous = read_json(report / 'request.json') or {}
+    moved = previous.get('commit') not in (None, commit)
+    since = sh(['git', 'diff', '--stat', f"{previous['commit']}..{commit}"]).stdout if moved else previous.get('since', '')
+    revision = previous.get('revision', 1) + 1 if moved else previous.get('revision', 1)
+    # A base other than the default branch means this PR sits on another PR, which has to merge first (see `merge`).
+    stacked_on = base if base.split('/')[-1] != default_base().split('/')[-1] else None
+    (report / 'request.json').write_text(json.dumps({'commit': commit, 'summary': args.summary, 'pr': args.pr, 'revision': revision, 'since': since,
+                                                     'branch': sh(['git', 'branch', '--show-current']).stdout.strip(), 'stackedOn': stacked_on,
+                                                     'baseCommit': sh(['git', 'merge-base', 'HEAD', base]).stdout.strip(), 'documents': documents}))
+    # Where the dashboard finds this checkout's approval: inside its git directory, so it never enters a commit.
+    Path(sh(['git', 'rev-parse', '--git-path', 'ship-report']).stdout.strip()).write_text(str(report.resolve()))
+    (report / 'approval.md').write_text(approval_document(report, args.summary, commit, gate_result, since, documents))
+    print(f'Review needed: {args.summary} (commit {commit[:9]}); page {report / "approval.md"}. Reply `ship` or `changes: <notes>`.')
+
+
+def record(args):
+    report = Path(args.report)
+    request = read_json(report / 'request.json')
+    if not request:
+        sys.exit('ship: no approval was requested; run `ship request-approval` first.')
+    commit = head()
+    if commit != request['commit']:
+        sys.exit('ship: the branch moved after the owner was shown the page; run `ship request-approval` again.')
+    if args.verdict == 'changes' and sum(v['verdict'] == 'changes' for v in verdicts(report)) >= MAX_REWORKS:
+        sys.exit(f'ship: {MAX_REWORKS} reworks are done; ask the owner how to proceed.')
+    entry = {'verdict': args.verdict, 'commit': commit, 'at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), **({'notes': args.notes} if args.notes else {})}
+    with (report / 'verdicts.jsonl').open('a') as out:
+        out.write(json.dumps(entry) + '\n')
+    print(f'recorded {args.verdict} for {commit[:9]}')
+
+
+def merge(args):
+    report = Path(args.report)
+    request = read_json(report / 'request.json')
+    history = verdicts(report)
+    if not request or not history or history[-1]['verdict'] != 'ship':
+        sys.exit('ship: the owner\'s newest verdict is not `ship`; nothing merges.')
+    approved = history[-1]['commit']
+    if head() != approved or approved != request['commit']:
+        sys.exit('ship: the branch is not at the commit the owner approved; nothing merges.')
+    owner_gh = os.environ.get('SHIP_GH', '/opt/homebrew/bin/gh')
+    env = {k: v for k, v in os.environ.items() if k not in ('GH_TOKEN', 'GITHUB_TOKEN')}
+    env['GH_CONFIG_DIR'] = os.environ.get('SHIP_OWNER_GH_CONFIG', str(Path.home() / '.config/gh'))
+    repo = os.environ.get('DSH_SUPERAGENT_GITHUB_REPOSITORY')
+    repo_args = ['--repo', repo] if repo else []
+    def gh(*command, **kw):
+        return subprocess.run([owner_gh, *command], env=env, text=True, capture_output=True, **kw)
+    # Asked of GitHub, not of the report: the base changes when the PR below merges.
+    pull = gh('pr', 'view', str(args.pr), '--json', 'baseRefName,headRefName', '--jq', '.baseRefName + " " + .headRefName', *repo_args).stdout.split()
+    live_base, branch = pull if len(pull) == 2 else (None, None)
+    stacked_on = request.get('stackedOn')
+    if stacked_on:
+        if live_base is None:
+            sys.exit(f'ship: could not read the base of this PR from GitHub, and it was stacked on {stacked_on}; nothing merges.')
+        if live_base == stacked_on:
+            sys.exit(f'ship: this PR sits on {stacked_on}, which has not merged; ship that one first.')
+        # The PR below may have changed after this one was built and reviewed on it; merging then would ship a mix nobody saw.
+        below = gh('pr', 'list', '--state', 'merged', '--head', stacked_on, '--json', 'headRefOid', '--jq', '.[0].headRefOid', *repo_args).stdout.strip()
+        if below:
+            sh(['git', 'fetch', 'origin'])
+            if sh(['git', 'merge-base', '--is-ancestor', below, approved]).returncode != 0:
+                sys.exit(f'ship: {stacked_on} changed after this PR was built on it; update this branch and ask for approval again.')
+    elif live_base and live_base.split('/')[-1] != default_base().split('/')[-1]:
+        sys.exit(f'ship: this PR sits on {live_base}, which has not merged; ship that one first.')
+    body = f'Approved: {approved} (owner, {time.strftime("%Y-%m-%d")}; approval.md)'
+    # A worker's PR is usually a draft, which GitHub will not merge; the owner's `ship` is what makes it ready.
+    gh('pr', 'ready', str(args.pr), *repo_args)
+    # A merge commit, never a squash or rebase: the commits of PRs stacked on this one keep their ids, so their approvals stay valid.
+    result = subprocess.run([owner_gh, 'pr', 'merge', str(args.pr), '--merge', '--match-head-commit', approved, '--body', body, *repo_args], env=env)
+    if result.returncode:
+        on_github = gh('pr', 'view', str(args.pr), '--json', 'headRefOid', '--jq', '.headRefOid', *repo_args).stdout.strip()
+        if on_github and on_github != approved:
+            sys.exit(f'ship: GitHub has {on_github[:9]} on this PR, not the approved {approved[:9]}. Push the approved commit, let its checks run, and ask for approval again.')
+        sys.exit(result.returncode)
+    (report / 'merged.json').write_text(json.dumps({'commit': approved, 'at': time.strftime('%Y-%m-%dT%H:%M:%S%z')}))
+    if branch:
+        tidy_branch(gh, repo_args, repo, branch, live_base)
+
+
+def tidy_branch(gh, repo_args, repo, branch, base):
+    """Moves PRs stacked on the merged branch to its base, then deletes it. In this order: deleting first can close them, and the merge already
+    happened, so a problem here is reported and leaves the branch in place rather than failing."""
+    above = gh('pr', 'list', '--base', branch, '--state', 'open', '--json', 'number', '--jq', '.[].number', *repo_args).stdout.split()
+    moved = [gh('pr', 'edit', number, '--base', base, *repo_args).returncode == 0 for number in above]
+    if not all(moved):
+        print(f'ship: merged, but could not move every PR stacked on {branch} to {base}; left the branch in place.', file=sys.stderr)
+        return
+    target = repo or '{owner}/{repo}'
+    gh('api', '-X', 'DELETE', f'repos/{target}/git/refs/heads/{branch}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('path').set_defaults(run=path)
+    p = commands.add_parser('diff'); p.add_argument('--report', required=True); p.add_argument('--base'); p.set_defaults(run=diff)
+    p = commands.add_parser('gate'); p.add_argument('--report', required=True); p.add_argument('--base'); p.add_argument('--unrunnable'); p.set_defaults(run=gate)
+    p = commands.add_parser('request-approval'); p.add_argument('--report', required=True); p.add_argument('--summary', required=True)
+    p.add_argument('--pr'); p.set_defaults(run=request_approval)
+    p = commands.add_parser('record'); p.add_argument('verdict', choices=['ship', 'changes']); p.add_argument('--report', required=True)
+    p.add_argument('--notes'); p.set_defaults(run=record)
+    p = commands.add_parser('merge'); p.add_argument('--report', required=True); p.add_argument('--pr', required=True); p.set_defaults(run=merge)
+    args = parser.parse_args()
+    args.run(args)
+
+
+if __name__ == '__main__':
+    main()

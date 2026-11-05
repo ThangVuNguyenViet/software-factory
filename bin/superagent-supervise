@@ -1,0 +1,12 @@
+#!/bin/bash
+# Brings the Harness back if it died; launchd runs this every minute. A stop on purpose (`manage.py stop`) is respected.
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# One sample a minute of who holds the memory, so a freeze leaves a record of the minute before it. About two days are kept.
+LOG="$HOME/.dsh/state/memory.log"
+{
+  echo "$(date '+%F %T') pressure=$(sysctl -n kern.memorystatus_vm_pressure_level) load=$(sysctl -n vm.loadavg)"
+  ps -axo rss=,pcpu=,comm= | sort -rn | head -8 | awk '{ printf "  %d MB %s%% %s\n", $1/1024, $2, $3 }'
+} >> "$LOG"
+[ "$(wc -l < "$LOG")" -gt 30000 ] && tail -n 26000 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+/opt/homebrew/bin/python3 -I "$ROOT/manage.py" start --respect-stop >/dev/null
