@@ -1,4 +1,4 @@
-Status: in-review (built on branch claude/loop-reads-software-factory, hackathon PR 375)
+Status: resolved
 Type: task
 Labels:
 Parent: ../map.md
@@ -28,3 +28,7 @@ Hackathon PRs #370 (files 471 and 472 under the removed folder) and #371 (`Ticke
 - [ ] A sweep run with 466 resolved queues 469 from this repo.
 - [ ] `node scripts/check-ticket-trailer.mjs` passes a commit carrying `Ticket: software-factory#469` and refuses one naming a resolved or missing ticket; its test covers both.
 - [ ] Hackathon PR #371 can carry `Ticket: software-factory#472`, and #370 is closed in favour of this repo's PR #1.
+
+## Answer
+
+Built in hackathon PR 375, merged as e88f2a3ca.

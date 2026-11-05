@@ -1,4 +1,4 @@
-Status: in-review (built on branch claude/loop-reads-software-factory, hackathon PR 375)
+Status: resolved
 Type: task
 Labels:
 Parent: ../map.md
@@ -24,3 +24,7 @@ Audit, 2026-11-05: even after 473 the loop starts nothing, because of two defect
 - [ ] `python3 .claude/skills/ticket-loop/scripts/run_loop.py --event merge` runs on a Mac with no PyYAML installed.
 - [ ] `test_loop.py` covers: 40 unrelated worktrees leave room at `MAX_ACTIVE`; 3 live loop-started worktrees leave room at 0; a loop worktree whose ticket resolved frees its slot.
 - [ ] Natural to build inside 473 since it is in the same file; if so, 473's PR resolves this ticket too.
+
+## Answer
+
+Built in hackathon PR 375, merged as e88f2a3ca.
