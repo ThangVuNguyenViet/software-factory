@@ -8,4 +8,6 @@ Start a dev server, container or headless browser from a Claude Code session wit
 
 Tickets are this repository's GitHub issues, because this serves every project ([docs/agents/issue-tracker.md](docs/agents/issue-tracker.md)). Older tickets stay frozen as files in `docs/wayfinder/software-factory/issues`. The research behind them is in `docs/research`.
 
+A project's `ship.json` lists its checks as named steps, `{"steps": [{"name": "lint", "run": "<command>", "static": true}, {"name": "tests", "run": "<command>"}]}`, or one `{"gate": "<command>"}`. `ship gate` runs the static steps first, stops at the first failure, and writes each step's name, exit code and seconds to `gate.json`; `ship gate --static` runs only the static ones, for CI.
+
 `deepseek-stack/bin/ship` stays the live copy until a later ticket points PATH here. `bin/ship` here is a copy of that script, and `manage.py` still needs `dsh-superagent-prototype` beside it, which is not in this repo.
