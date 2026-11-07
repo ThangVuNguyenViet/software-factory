@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Runs a skill's AIP procedure so that an agent wakes only where it must judge.
+
+  skill-run <skill-dir> [--input FILE] [--workdir DIR]    start a run
+  skill-run --resume RUN_ID [--input FILE]                answer its pause, or with no input retry the step that failed
+  skill-run report [SKILL]                                print step counts and durations per skill
+
+It wraps `aip run` and `aip resume`, which run every script step themselves and stop only at a client_task or a decision. On top of them it:
+
+  - skips a run when the same skill is already running in the same checkout (exit 75). The lock is held while steps run, not while a run waits for
+    its answer, and two checkouts may run one skill at once: parallel ship reviews of different PRs are normal.
+  - appends one JSON line per finished step to runs/<skill>.jsonl: run id, step, kind, start and end time, output keys, pause reason, error.
+  - prints only the rendered task at a pause, and how to answer it.
+  - stops what the run's steps left running, on exit. A process that made itself its own session leader escapes this.
+
+Exit codes: 0 paused or done, 1 the run failed, 2 bad usage, 75 skipped. SKILL_RUN_HOME moves runs/ (default: this repository), AIP_BIN replaces aip.
+"""
+import argparse, fcntl, hashlib, json, os, re, signal, subprocess, sys, threading, time
+from pathlib import Path
+
+HOME = Path(os.environ.get('SKILL_RUN_HOME', Path(__file__).resolve().parent.parent))
+RUNS = HOME / 'runs'
+AIP = os.environ.get('AIP_BIN', 'aip')
+SKIPPED = 75
+STOP_GRACE_SECONDS = 3
+
+
+def now():
+    return time.strftime('%Y-%m-%dT%H:%M:%S%z')
+
+
+def aip_runs():
+    return Path(os.environ.get('AIP_HOME', Path.home() / '.aip')) / 'runs'
+
+
+def take_lock(skill_dir, workdir):
+    """The lock for this skill in this checkout, or None when a run holds it. The kernel releases it if this process dies."""
+    key = hashlib.sha256(f'{Path(skill_dir).resolve()}\0{Path(workdir).resolve()}'.encode()).hexdigest()[:16]
+    (RUNS / 'locks').mkdir(parents=True, exist_ok=True)
+    handle = open(RUNS / 'locks' / f'{Path(skill_dir).resolve().name}-{key}.lock', 'w')
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    return handle
+
+
+def stop_group(group):
+    """Stops whatever is left in the run's process group, politely first."""
+    try:
+        os.killpg(group, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    deadline = time.time() + STOP_GRACE_SECONDS
+    while time.time() < deadline:
+        try:
+            os.killpg(group, 0)
+        except (ProcessLookupError, PermissionError):
+            return
+        time.sleep(0.05)
+    try:
+        os.killpg(group, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run_aip(arguments):
+    """Runs aip in its own process group. Returns its exit code, its step events with their end times, and its final object."""
+    process = subprocess.Popen([AIP, *arguments, '--progress'], stdout=subprocess.PIPE, text=True, start_new_session=True)
+    events, final = [], {}
+
+    def read():
+        nonlocal final
+        for line in process.stdout:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if message.get('event') == 'step':
+                events.append((message, now(), time.time()))
+            else:
+                final = message
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+
+    def interrupted(number, _frame):
+        stop_group(process.pid)
+        sys.exit(128 + number)
+
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGINT, interrupted)
+    code = process.wait()
+    stop_group(process.pid)
+    reader.join(5)
+    return code, events, final
+
+
+def outputs_of(final, step):
+    """A step's output keys, from aip's own record of the run. The newest entry is the attempt that just finished."""
+    try:
+        history = json.loads(Path(final['run_file']).read_text()).get('history', [])
+    except (KeyError, OSError, ValueError):
+        return []
+    results = [entry.get('result') for entry in history if entry.get('step') == step]
+    if not results or not isinstance(results[-1], dict):
+        return []
+    # A step the agent answered keeps the answer beside the task it was given.
+    return sorted(results[-1].get('answer', results[-1]))
+
+
+def paused_file(run_id):
+    return RUNS / 'paused' / f'{run_id}.json'
+
+
+def log_lines(skill, started, events, final, waited):
+    """One line per finished step. A step that waited for an answer starts at its pause, and a failed step starts when the last one ended."""
+    run_id = final.get('run_id') or (waited or {}).get('run_id')
+    lines, previous_end = [], started
+    for event, ended_at, ended in events:
+        pause = waited if waited and waited['step'] == event['step'] else None
+        began = pause['epoch'] if pause else ended - event['seconds'] if event.get('seconds') is not None else previous_end
+        lines.append({'run_id': run_id, 'step': event['step'], 'kind': event['kind'], 'started_at': time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(began)),
+                      'ended_at': ended_at, 'seconds': round(ended - began, 3), 'outputs': outputs_of(final, event['step']), 'pause': pause['pause'] if pause else None, 'error': None})
+        previous_end = ended
+    if 'error' in final:
+        lines.append({'run_id': run_id, 'step': final.get('step'), 'kind': final.get('kind'), 'started_at': time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(previous_end)),
+                      'ended_at': now(), 'seconds': round(time.time() - previous_end, 3), 'outputs': [], 'pause': None, 'error': final['error']})
+    RUNS.mkdir(parents=True, exist_ok=True)
+    with (RUNS / f'{skill}.jsonl').open('a') as log:
+        log.write(''.join(json.dumps(line) + '\n' for line in lines))
+
+
+def remember_pause(skill, final):
+    paused_file(final['run_id']).parent.mkdir(parents=True, exist_ok=True)
+    paused_file(final['run_id']).write_text(json.dumps({'run_id': final['run_id'], 'skill': skill, 'step': final['step'], 'pause': final['paused'], 'at': now(), 'epoch': time.time()}))
+
+
+def show_pause(final):
+    task = final.get('task') or json.dumps(final.get('questions', {}), indent=1)
+    print(task.rstrip())
+    for reference in final.get('references') or []:
+        print(f'Reference: {json.dumps(reference)}')
+    wanted = final.get('answer_with') or {name: question.get('type') for name, question in final.get('questions', {}).items()}
+    print(f"\n---\nAnswer as JSON with {json.dumps(wanted)}, then run: skill-run --resume {final['run_id']} --input <answer.json>")
+
+
+def execute(skill, skill_dir, workdir, arguments, waited=None):
+    lock = take_lock(skill_dir, workdir)
+    if lock is None:
+        print(f'skill-run: skipped: {skill} is already running in {workdir}.', file=sys.stderr)
+        return SKIPPED
+    started = time.time()
+    code, events, final = run_aip(arguments)
+    if waited:
+        waited['run_id'] = waited.get('run_id') or final.get('run_id')
+    log_lines(skill, started, events, final, waited)
+    if waited and events:
+        paused_file(waited['run_id']).unlink(missing_ok=True)
+    if 'paused' in final:
+        remember_pause(skill, final)
+        show_pause(final)
+        return 0
+    print(json.dumps(final, indent=1))
+    return 0 if code == 0 and 'error' not in final else code or 1
+
+
+def start(options):
+    skill_dir = Path(options.skill_dir)
+    workdir = options.workdir or os.getcwd()
+    arguments = ['run', str(skill_dir), '--workdir', workdir] + (['--input', options.input] if options.input else [])
+    return execute(skill_dir.resolve().name, skill_dir, workdir, arguments)
+
+
+def resume(options):
+    run_id = options.resume
+    if not re.fullmatch(r'[0-9a-zA-Z_-]+', run_id) or not (aip_runs() / f'{run_id}.json').exists():
+        print(f'skill-run: no run {run_id} in {aip_runs()}.', file=sys.stderr)
+        return 2
+    run = json.loads((aip_runs() / f'{run_id}.json').read_text())
+    skill_dir = Path(run['skill_dir'])
+    waited = json.loads(paused_file(run_id).read_text()) if paused_file(run_id).exists() else None
+    arguments = ['resume', run_id] + (['--input', options.input] if options.input else [])
+    return execute(skill_dir.resolve().name, skill_dir, run.get('workdir') or os.getcwd(), arguments, waited)
+
+
+def report(only=None):
+    logs = sorted(RUNS.glob('*.jsonl')) if RUNS.exists() else []
+    logs = [log for log in logs if only in (None, log.stem)]
+    if not logs:
+        print('No runs logged yet.')
+        return 0
+    waiting = [json.loads(path.read_text()) for path in sorted((RUNS / 'paused').glob('*.json'))] if (RUNS / 'paused').exists() else []
+    for log in logs:
+        lines = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+        failed = {line['run_id'] for line in lines if line['error']}
+        print(f"{log.stem}: {len({line['run_id'] for line in lines})} runs, {len(failed)} with a failed step")
+        steps = {}
+        for line in lines:
+            steps.setdefault(line['step'] or '(before any step)', []).append(line)
+        print(f"  {'step':<22}{'kind':<13}{'times':>6}{'failed':>8}{'avg s':>9}{'max s':>9}")
+        for step, entries in steps.items():
+            seconds = [entry['seconds'] for entry in entries]
+            print(f"  {step:<22}{entries[0]['kind'] or '':<13}{len(entries):>6}{sum(1 for entry in entries if entry['error']):>8}{sum(seconds) / len(seconds):>9.1f}{max(seconds):>9.1f}")
+        for pause in (pause for pause in waiting if pause['skill'] == log.stem):
+            print(f"  waiting now: run {pause['run_id']} at {pause['step']} ({pause['pause']}) since {pause['at']}")
+    return 0
+
+
+def main():
+    if sys.argv[1:2] == ['report']:
+        return report(*sys.argv[2:3])
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('skill_dir', nargs='?')
+    parser.add_argument('--resume')
+    parser.add_argument('--input')
+    parser.add_argument('--workdir')
+    options = parser.parse_args()
+    if bool(options.skill_dir) == bool(options.resume):
+        parser.error('give a skill folder or --resume RUN_ID')
+    if options.input:
+        options.input = str(Path(options.input).resolve())
+    return resume(options) if options.resume else start(options)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

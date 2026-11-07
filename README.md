@@ -2,6 +2,8 @@
 
 The shared software factory used by every project: `bin/ship`, the ship procedure in `procedures/`, `bin/gh-agent`, `bin/worktree-sweep`, and the hub (`manage.py`, `projects.json`).
 
+Run a skill's procedure with `bin/skill-run <skill-dir> --input start.json`, not `aip run`: it skips a run that overlaps, logs one line per step to `runs/<skill>.jsonl`, stops what the steps left running, and prints only what the agent must judge. `bin/skill-run report` prints the counts and durations. Tests: `python3 -m unittest discover -s tests`.
+
 Tickets are this repository's GitHub issues, because this serves every project ([docs/agents/issue-tracker.md](docs/agents/issue-tracker.md)). Older tickets stay frozen as files in `docs/wayfinder/software-factory/issues`. The research behind them is in `docs/research`.
 
 `deepseek-stack/bin/ship` stays the live copy until a later ticket points PATH here. `bin/ship` here is a copy of that script, and `manage.py` still needs `dsh-superagent-prototype` beside it, which is not in this repo.
