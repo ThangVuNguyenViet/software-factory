@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""The Stop and SessionEnd hook of Claude Code: a stopped session leaves the Mac clean.
+
+  session-clean             the hook; reads Claude Code's JSON on stdin
+  session-clean --install   adds the hook to ~/.claude/settings.json, pointing at this copy
+
+Stop fires at the end of every turn, so it stops only what bin/session-track noted `--for turn`: a server the next turn needs must survive, and a sweep
+would call GitHub for every worktree. SessionEnd stops all the session noted, then runs bin/worktree-sweep --apply on the session's repository.
+
+It touches nothing else. A process goes only if its pid still has the start time that was noted, together with the processes it started; a container only by
+its full id. worktree-sweep keeps a worktree with uncommitted changes. The containers and the sweep run detached, because Claude Code gives a SessionEnd
+hook little time. The hook always exits 0, since it must never hold up a session.
+"""
+import json, os, signal, subprocess, sys, time
+from pathlib import Path
+
+STATE = Path(os.environ.get('SESSION_STATE_DIR', Path.home() / '.dsh/state/session-processes'))
+DOCKER = os.environ.get('DOCKER_BIN', 'docker')
+SWEEP = Path(__file__).resolve().parent / 'worktree-sweep'
+TERM_GRACE_SECONDS = 1
+
+
+def start_time(pid):
+    return subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], text=True, capture_output=True).stdout.strip()
+
+
+def with_descendants(root):
+    children = {}
+    for line in subprocess.run(['ps', '-axo', 'pid=,ppid='], text=True, capture_output=True).stdout.splitlines():
+        pid, parent = map(int, line.split())
+        children.setdefault(parent, []).append(pid)
+    found, waiting = [], [root]
+    while waiting:
+        pid = waiting.pop()
+        found.append(pid)
+        waiting.extend(children.get(pid, []))
+    return found
+
+
+def alive(pid):
+    state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], text=True, capture_output=True).stdout.strip()
+    return bool(state) and not state.startswith('Z')
+
+
+def signal_all(pids, number):
+    for pid in pids:
+        try:
+            os.kill(pid, number)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def stop_processes(records):
+    pids = [pid for record in records if start_time(record['pid']) == record['started'] for pid in with_descendants(record['pid'])]
+    signal_all(pids, signal.SIGTERM)
+    deadline = time.time() + TERM_GRACE_SECONDS
+    while time.time() < deadline and any(alive(pid) for pid in pids):
+        time.sleep(0.05)
+    signal_all([pid for pid in pids if alive(pid)], signal.SIGKILL)
+
+
+def repository_of(directory):
+    common = subprocess.run(['git', '-C', directory, 'rev-parse', '--path-format=absolute', '--git-common-dir'], text=True, capture_output=True)
+    return str(Path(common.stdout.strip()).parent) if common.returncode == 0 else None
+
+
+def finish_detached(containers, repository):
+    """What can outlast the hook's time limit, run by this script again after the hook has returned."""
+    if containers or repository:
+        subprocess.Popen([sys.executable, __file__, '--detached', json.dumps({'containers': containers, 'repository': repository})], cwd='/',
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def detached(work):
+    for container in work['containers']:
+        subprocess.run([DOCKER, 'stop', container], capture_output=True)
+    if work['repository']:
+        subprocess.run([sys.executable, str(SWEEP), '--apply', work['repository']], capture_output=True)
+
+
+def hook(message):
+    session, event = message.get('session_id'), message.get('hook_event_name')
+    if not session or '/' in session or event not in ('Stop', 'SessionEnd'):
+        return
+    notes = STATE / f'{session}.jsonl'
+    records = [json.loads(line) for line in notes.read_text().splitlines() if line.strip()] if notes.exists() else []
+    ending = event == 'SessionEnd'
+    due = [record for record in records if ending or record.get('until') == 'turn']
+    stop_processes([record for record in due if 'pid' in record])
+    kept = [record for record in records if record not in due]
+    if kept:
+        notes.write_text(''.join(json.dumps(record) + '\n' for record in kept))
+    elif notes.exists():
+        notes.unlink()
+    finish_detached([record['container'] for record in due if 'container' in record], repository_of(message.get('cwd') or os.getcwd()) if ending else None)
+
+
+def install():
+    settings_file = Path.home() / '.claude/settings.json'
+    settings = json.loads(settings_file.read_text()) if settings_file.exists() else {}
+    command = str(Path(__file__).resolve())
+    hooks = settings.setdefault('hooks', {})
+    for event in ('Stop', 'SessionEnd'):
+        entries = hooks.setdefault(event, [])
+        if not any(hook_entry.get('command') == command for entry in entries for hook_entry in entry.get('hooks', [])):
+            entries.append({'matcher': '*', 'hooks': [{'type': 'command', 'command': command}]})
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file.write_text(json.dumps(settings, indent=2) + '\n')
+    print(f'Added {command} to {settings_file} for Stop and SessionEnd.')
+
+
+def main():
+    if '--install' in sys.argv:
+        return install()
+    if sys.argv[1:2] == ['--detached']:
+        return detached(json.loads(sys.argv[2]))
+    try:
+        hook(json.load(sys.stdin))
+    except Exception as problem:
+        print(f'session-clean: {problem}', file=sys.stderr)
+
+
+if __name__ == '__main__':
+    main()
