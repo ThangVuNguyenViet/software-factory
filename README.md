@@ -6,6 +6,8 @@ Run a skill's procedure with `bin/skill-run <skill-dir> --input start.json`, not
 
 Start a dev server, container or headless browser from a Claude Code session with `bin/session-track` (`run -- <command>`, or `pid`, `container`). The hook `bin/session-clean` then stops what the session noted when it ends and runs `bin/worktree-sweep` on its repository; it touches no other process and no worktree with uncommitted changes. Install the hook once from the main checkout with `bin/session-clean --install`. Tests: `python3 -m unittest discover -s tests`.
 
+An explainer page (the domain-explainer skill) is written as JSON and drawn by script: `skills/domain-explainer` is its procedure, `explainer/explainer.schema.json` the shape of the JSON, `bin/check-explainer` the checks before posting, and `explainer/render-explainer.mjs` the page with its swimlane graph and clickable screens. `explainer/examples/sc-4.json` is the SC-4 page as data. Tests: `node --test explainer/*.test.mjs`.
+
 Tickets are this repository's GitHub issues, because this serves every project ([docs/agents/issue-tracker.md](docs/agents/issue-tracker.md)). Older tickets stay frozen as files in `docs/wayfinder/software-factory/issues`. The research behind them is in `docs/research`.
 
 `deepseek-stack/bin/ship` stays the live copy until a later ticket points PATH here. `bin/ship` here is a copy of that script, and `manage.py` still needs `dsh-superagent-prototype` beside it, which is not in this repo.
