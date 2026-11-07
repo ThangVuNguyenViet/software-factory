@@ -8,6 +8,10 @@ Start a dev server, container or headless browser from a Claude Code session wit
 
 An explainer page (the domain-explainer skill) is written as JSON and drawn by script: `skills/domain-explainer` is its procedure, `explainer/explainer.schema.json` the shape of the JSON, `bin/check-explainer` the checks before posting, and `explainer/render-explainer.mjs` the page with its swimlane graph and clickable screens. `explainer/examples/sc-4.json` is the SC-4 page as data. Tests: `node --test explainer/*.test.mjs`.
 
+Add a linter to a codebase that already has many findings with `bin/ratchet --name <eslint|ruff|dart|clippy> --baseline <file.json> -- <linter command>`: it fails only when a file gains findings of a rule, `--update` shrinks the baseline, and a suppression in code needs a date and a reason (`ratchet-ignore <rule> until 2026-12-31: <reason>`). Its header lists the machine-output flag each linter needs.
+
 Tickets are this repository's GitHub issues, because this serves every project ([docs/agents/issue-tracker.md](docs/agents/issue-tracker.md)). Older tickets stay frozen as files in `docs/wayfinder/software-factory/issues`. The research behind them is in `docs/research`.
+
+A project's `ship.json` lists its checks as named steps, `{"steps": [{"name": "lint", "run": "<command>", "static": true}, {"name": "tests", "run": "<command>"}]}`, or one `{"gate": "<command>"}`. `ship gate` runs the static steps first, stops at the first failure, and writes each step's name, exit code and seconds to `gate.json`; `ship gate --static` runs only the static ones, for CI.
 
 `deepseek-stack/bin/ship` stays the live copy until a later ticket points PATH here. `bin/ship` here is a copy of that script, and `manage.py` still needs `dsh-superagent-prototype` beside it, which is not in this repo.

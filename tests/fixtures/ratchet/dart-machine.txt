@@ -1,0 +1,5 @@
+ERROR|COMPILE_TIME_ERROR|INVALID_ASSIGNMENT|/work/lib/main.dart|6|11|4|A value of type 'String' can't be assigned to a variable of type 'int'.
+WARNING|STATIC_WARNING|UNUSED_IMPORT|/work/lib/main.dart|1|8|12|Unused import: 'dart:async'.
+WARNING|STATIC_WARNING|UNUSED_LOCAL_VARIABLE|/work/lib/main.dart|4|7|6|The value of the local variable 'unused' isn't used.
+WARNING|STATIC_WARNING|UNUSED_LOCAL_VARIABLE|/work/lib/main.dart|6|7|1|The value of the local variable 'x' isn't used.
+INFO|LINT|AVOID_PRINT|/work/lib/main.dart|5|3|5|Don't invoke 'print' in production code.

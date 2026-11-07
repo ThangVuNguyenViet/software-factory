@@ -7,7 +7,10 @@ exact commit they were shown. Run inside the ticket's checkout.
   ship path                                     print where this checkout's report belongs: inside its git directory, so a reboot
                                                 keeps it and it never enters a commit
   ship diff --report DIR [--base BRANCH]        write the diff files the review reads; a BRANCH other than the default stacks this PR on that one
-  ship gate --report DIR [--base BRANCH]        run the project's gate (ship.json), write DIR/gate.json and the diff files
+  ship gate --report DIR [--base BRANCH] [--static]
+                                                run the project's checks (ship.json) as named steps, static ones first, stopping at the
+                                                first failure; write each step to DIR/gate.json, and the diff files. --static runs only the
+                                                static steps (what CI calls) and never counts as a passed gate
   ship request-approval --report DIR --summary TEXT [--pr N]
                                                 pin the commit, write DIR/approval.md, print the `Review needed:` line
   ship record ship|changes --report DIR [--notes TEXT]
@@ -51,7 +54,7 @@ def verdicts(report):
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
 
 
-MEMORY_POLL_SECONDS = 5
+MEMORY_POLL_SECONDS = float(os.environ.get('SHIP_MEMORY_POLL_SECONDS', 5))
 # Three readings in a row, so a passing peak does not stop a gate.
 MEMORY_CRITICAL_POLLS = 3
 MEMORY_WAIT_SECONDS = 600
@@ -146,7 +149,8 @@ def gate(args):
     base = base_of(report, args.base)
     previous = read_json(report / 'gate.json') or {}
     # The same commit already passed on the same base: a full suite would only repeat the answer.
-    if previous.get('ok') and not previous.get('unrunnable') and not args.unrunnable and previous.get('commit') == head() and previous.get('base') == base:
+    if (previous.get('ok') and not previous.get('unrunnable') and not previous.get('staticOnly') and not args.unrunnable and not args.static
+            and previous.get('commit') == head() and previous.get('base') == base):
         print(f'gate already passed for {head()[:9]}; report {report}')
         return
     write_diff(report, base)
@@ -157,16 +161,40 @@ def gate(args):
     if markdown_only_changes(base):
         (report / 'gate.json').write_text(json.dumps({'ok': True, 'commit': head(), 'base': base, 'steps': [], 'markdownOnly': True}, indent=1))
         print(f'only Markdown changed, so no suite ran; report {report}'); return
-    config = read_json('ship.json')
-    if not config or 'gate' not in config:
-        sys.exit('ship: this project has no ship.json with {"gate": "<command that runs its checks>"}; add it before the first release.')
+    planned = gate_steps(read_json('ship.json'))
+    if args.static:
+        planned = [step for step in planned if step['static']]
+        if not planned:
+            sys.exit('ship: ship.json lists no static steps, so `ship gate --static` would pass without checking anything; mark the lint, type and rule steps "static": true.')
+    code, steps = 0, []
     with machine_gate():
-        started = time.time()
-        code = run_gate(config['gate'])
-    steps = [{'step': 'gate', 'exitCode': code, 'seconds': round(time.time() - started)}]
-    (report / 'gate.json').write_text(json.dumps({'ok': code == 0, 'commit': head(), 'base': base, 'steps': steps}, indent=1))
-    print(f'gate {"passed" if code == 0 else "FAILED"}; report {report}')
+        for step in planned:
+            if code:
+                steps.append({'step': step['name'], 'static': step['static'], 'skipped': True})
+                continue
+            print(f'ship: {step["name"]}', flush=True)
+            started = time.time()
+            code = run_gate(step['run'])
+            steps.append({'step': step['name'], 'static': step['static'], 'exitCode': code, 'seconds': round(time.time() - started),
+                          **({'stoppedForMemory': True} if code == EXIT_TRY_LATER else {})})
+    result = {'ok': code == 0, 'commit': head(), 'base': base, 'steps': steps, **({'staticOnly': True} if args.static else {})}
+    (report / 'gate.json').write_text(json.dumps(result, indent=1))
+    failed = next((step['step'] for step in steps if step.get('exitCode')), None)
+    print(f'gate {"passed" if code == 0 else f"FAILED at {failed}"}; report {report}')
     sys.exit(code)
+
+
+def gate_steps(config):
+    """The checks in the order they run: static ones (lint, types, rules) first, since they are fast and a failure there makes the tests moot.
+    A plain "gate" string is one step."""
+    if config and isinstance(config.get('steps'), list) and config['steps']:
+        steps = [{'name': str(step['name']), 'run': step['run'], 'static': bool(step.get('static'))} for step in config['steps']]
+    elif config and config.get('gate'):
+        steps = [{'name': 'gate', 'run': config['gate'], 'static': False}]
+    else:
+        sys.exit('ship: this project has no ship.json with {"steps": [{"name": "<check>", "run": "<command>", "static": true|false}, ...]} '
+                 'or {"gate": "<command that runs its checks>"}; add it before the first release.')
+    return sorted(steps, key=lambda step: not step['static'])
 
 
 def markdown_only_changes(base):
@@ -222,6 +250,8 @@ def request_approval(args):
     gate_result = read_json(report / 'gate.json')
     if not gate_result or not gate_result.get('ok'):
         sys.exit('ship: the gate has not passed; run `ship gate` and fix what it reports first.')
+    if gate_result.get('staticOnly'):
+        sys.exit('ship: only the static checks ran; run the full `ship gate` before asking for approval.')
     if dirty():
         sys.exit('ship: uncommitted changes; commit everything before asking for approval.')
     commit = head()
@@ -334,7 +364,8 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('path').set_defaults(run=path)
     p = commands.add_parser('diff'); p.add_argument('--report', required=True); p.add_argument('--base'); p.set_defaults(run=diff)
-    p = commands.add_parser('gate'); p.add_argument('--report', required=True); p.add_argument('--base'); p.add_argument('--unrunnable'); p.set_defaults(run=gate)
+    p = commands.add_parser('gate'); p.add_argument('--report', required=True); p.add_argument('--base'); p.add_argument('--unrunnable')
+    p.add_argument('--static', action='store_true'); p.set_defaults(run=gate)
     p = commands.add_parser('request-approval'); p.add_argument('--report', required=True); p.add_argument('--summary', required=True)
     p.add_argument('--pr'); p.set_defaults(run=request_approval)
     p = commands.add_parser('record'); p.add_argument('verdict', choices=['ship', 'changes']); p.add_argument('--report', required=True)
