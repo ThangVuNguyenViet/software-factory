@@ -1,4 +1,5 @@
 """bin/ratchet: its parsers on output recorded from the real linters, and the ratchet itself run on a temporary folder."""
+
 import json
 import os
 import subprocess
@@ -29,8 +30,15 @@ class Parsers(unittest.TestCase):
 
     def test_eslint_json(self):
         found = self.parse('eslint', 'eslint.json')
-        self.assertEqual(keys(found), [('src/app.js', 'eqeqeq', 3), ('src/app.js', 'no-unused-vars', 1), ('src/app.js', 'no-var', 2),
-                                       ('src/broken.js', 'parse-error', 2)])
+        self.assertEqual(
+            keys(found),
+            [
+                ('src/app.js', 'eqeqeq', 3),
+                ('src/app.js', 'no-unused-vars', 1),
+                ('src/app.js', 'no-var', 2),
+                ('src/broken.js', 'parse-error', 2),
+            ],
+        )
         self.assertIn("'unused' is assigned a value but never used", next(f['message'] for f in found if f['rule'] == 'no-unused-vars'))
 
     def test_ruff_json(self):
@@ -40,8 +48,16 @@ class Parsers(unittest.TestCase):
 
     def test_dart_analyze_machine(self):
         found = self.parse('dart', 'dart-machine.txt')
-        self.assertEqual(keys(found), [('lib/main.dart', 'AVOID_PRINT', 5), ('lib/main.dart', 'INVALID_ASSIGNMENT', 6), ('lib/main.dart', 'UNUSED_IMPORT', 1),
-                                       ('lib/main.dart', 'UNUSED_LOCAL_VARIABLE', 4), ('lib/main.dart', 'UNUSED_LOCAL_VARIABLE', 6)])
+        self.assertEqual(
+            keys(found),
+            [
+                ('lib/main.dart', 'AVOID_PRINT', 5),
+                ('lib/main.dart', 'INVALID_ASSIGNMENT', 6),
+                ('lib/main.dart', 'UNUSED_IMPORT', 1),
+                ('lib/main.dart', 'UNUSED_LOCAL_VARIABLE', 4),
+                ('lib/main.dart', 'UNUSED_LOCAL_VARIABLE', 6),
+            ],
+        )
 
     def test_dart_message_keeps_an_escaped_pipe(self):
         line = 'INFO|LINT|SOME_RULE|/work/lib/a.dart|3|1|2|Use a \\| b instead.'
@@ -49,8 +65,15 @@ class Parsers(unittest.TestCase):
 
     def test_clippy_json(self):
         found = self.parse('clippy', 'clippy.jsonl')
-        self.assertEqual(keys(found), [('src/main.rs', 'clippy::bool_comparison', 5), ('src/main.rs', 'clippy::len_zero', 3),
-                                       ('src/main.rs', 'clippy::useless_vec', 2), ('src/main.rs', 'unused_variables', 4)])
+        self.assertEqual(
+            keys(found),
+            [
+                ('src/main.rs', 'clippy::bool_comparison', 5),
+                ('src/main.rs', 'clippy::len_zero', 3),
+                ('src/main.rs', 'clippy::useless_vec', 2),
+                ('src/main.rs', 'unused_variables', 4),
+            ],
+        )
 
     def test_unparseable_output_is_an_error_not_zero_findings(self):
         with self.assertRaises(ratchet.Unparseable):
@@ -71,15 +94,36 @@ class Ratchet(unittest.TestCase):
 
     def output(self, *messages):
         """An eslint report of `messages` for src/app.js, as the command the ratchet runs prints it."""
-        report = [{'filePath': str(self.root / 'src/app.js'),
-                   'messages': [{'ruleId': rule, 'line': line, 'message': f'{rule} at {line}', 'severity': 2} for rule, line in messages]}]
+        report = [
+            {
+                'filePath': str(self.root / 'src/app.js'),
+                'messages': [{'ruleId': rule, 'line': line, 'message': f'{rule} at {line}', 'severity': 2} for rule, line in messages],
+            }
+        ]
         path = self.root / 'out.json'
         path.write_text(json.dumps(report))
         return path
 
     def run_ratchet(self, out, *extra):
-        return subprocess.run([sys.executable, str(RATCHET), '--name', 'eslint', '--baseline', str(self.baseline), '--root', str(self.root), *extra,
-                               '--', 'cat', str(out)], text=True, capture_output=True, env=self.env)
+        return subprocess.run(
+            [
+                sys.executable,
+                str(RATCHET),
+                '--name',
+                'eslint',
+                '--baseline',
+                str(self.baseline),
+                '--root',
+                str(self.root),
+                *extra,
+                '--',
+                'cat',
+                str(out),
+            ],
+            text=True,
+            capture_output=True,
+            env=self.env,
+        )
 
     def write_baseline(self, findings):
         self.baseline.write_text(json.dumps({'linter': 'eslint', 'findings': findings}))
@@ -127,12 +171,16 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(grown['grown'][-1]['reason'], 'eqeqeq is new in eslint 9')
 
     def test_a_suppression_with_a_reason_and_a_future_date_hides_its_finding(self):
-        (self.root / 'src/app.js').write_text('const unused = 1;\n// ratchet-ignore eqeqeq until 2026-12-31: legacy API compares loosely\nif (a == 3) x();\n')
+        (self.root / 'src/app.js').write_text(
+            'const unused = 1;\n// ratchet-ignore eqeqeq until 2026-12-31: legacy API compares loosely\nif (a == 3) x();\n'
+        )
         self.write_baseline({})
         self.assertEqual(self.run_ratchet(self.output(('eqeqeq', 3))).returncode, 0)
 
     def test_an_expired_suppression_fails(self):
-        (self.root / 'src/app.js').write_text('const unused = 1;\n// ratchet-ignore eqeqeq until 2026-11-01: legacy API compares loosely\nif (a == 3) x();\n')
+        (self.root / 'src/app.js').write_text(
+            'const unused = 1;\n// ratchet-ignore eqeqeq until 2026-11-01: legacy API compares loosely\nif (a == 3) x();\n'
+        )
         self.write_baseline({})
         done = self.run_ratchet(self.output(('eqeqeq', 3)))
         self.assertEqual(done.returncode, 1)
@@ -147,8 +195,25 @@ class Ratchet(unittest.TestCase):
 
     def test_a_linter_that_crashes_without_findings_fails(self):
         self.write_baseline({})
-        done = subprocess.run([sys.executable, str(RATCHET), '--name', 'eslint', '--baseline', str(self.baseline), '--root', str(self.root),
-                               '--', 'sh', '-c', 'echo "config not found" >&2; exit 2'], text=True, capture_output=True, env=self.env)
+        done = subprocess.run(
+            [
+                sys.executable,
+                str(RATCHET),
+                '--name',
+                'eslint',
+                '--baseline',
+                str(self.baseline),
+                '--root',
+                str(self.root),
+                '--',
+                'sh',
+                '-c',
+                'echo "config not found" >&2; exit 2',
+            ],
+            text=True,
+            capture_output=True,
+            env=self.env,
+        )
         self.assertEqual(done.returncode, 1)
         self.assertIn('config not found', done.stderr)
 

@@ -9,6 +9,7 @@
 screenshot. The session comes from CLAUDE_CODE_SESSION_ID. A process is noted with its start time, because a pid can be reused; a container with its full id.
 SESSION_STATE_DIR moves the notes (default ~/.dsh/state/session-processes), DOCKER_BIN replaces docker.
 """
+
 import argparse, json, os, subprocess, sys
 from pathlib import Path
 

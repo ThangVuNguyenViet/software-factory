@@ -1,0 +1,17 @@
+# What ruff checks and formats in ship.json's static steps: the Python tools in bin/, manage.py and tests/.
+include = [
+  "bin/ratchet",
+  "bin/session-clean",
+  "bin/session-track",
+  "bin/setup-superagent-project",
+  "bin/ship",
+  "bin/skill-run",
+  "bin/worktree-sweep",
+  "manage.py",
+  "tests/**/*.py",
+]
+line-length = 140
+target-version = "py311"
+
+[format]
+quote-style = "single"

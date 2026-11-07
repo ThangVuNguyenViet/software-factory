@@ -1,4 +1,5 @@
 """bin/ship gate in a temporary git repository: each check in ship.json runs as its own step and is recorded in gate.json."""
+
 import json
 import os
 import subprocess
@@ -22,15 +23,25 @@ class ShipGateSteps(unittest.TestCase):
         sysctl = root / 'sysctl'
         sysctl.write_text(f'#!/bin/sh\ncat {self.level}\n')
         sysctl.chmod(0o755)
-        self.env = {**os.environ, 'SHIP_SYSCTL': str(sysctl), 'SHIP_GATE_LOCK': str(root / 'gate.lock'), 'SHIP_MEMORY_POLL_SECONDS': '0.1',
-                    'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
+        self.env = {
+            **os.environ,
+            'SHIP_SYSCTL': str(sysctl),
+            'SHIP_GATE_LOCK': str(root / 'gate.lock'),
+            'SHIP_MEMORY_POLL_SECONDS': '0.1',
+            'GIT_AUTHOR_NAME': 't',
+            'GIT_AUTHOR_EMAIL': 't@t',
+            'GIT_COMMITTER_NAME': 't',
+            'GIT_COMMITTER_EMAIL': 't@t',
+        }
         self.git('init', '-q', '-b', 'main')
         (self.repo / 'a.py').write_text('a = 1\n')
-        self.git('add', '.'); self.git('commit', '-qm', 'base')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'base')
         self.git('switch', '-qc', 'work')
         # Not Markdown, so the gate cannot skip its suite.
         (self.repo / 'b.py').write_text('b = 2\n')
-        self.git('add', '.'); self.git('commit', '-qm', 'work')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'work')
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -72,8 +83,14 @@ class ShipGateSteps(unittest.TestCase):
 
     def test_static_steps_run_first_whatever_order_they_are_listed_in(self):
         order = Path(self.tmp.name) / 'order'
-        self.config({'steps': [{'name': 'tests', 'run': f'echo tests >> {order}'},
-                               {'name': 'lint', 'run': f'echo lint >> {order}', 'static': True}]})
+        self.config(
+            {
+                'steps': [
+                    {'name': 'tests', 'run': f'echo tests >> {order}'},
+                    {'name': 'lint', 'run': f'echo lint >> {order}', 'static': True},
+                ]
+            }
+        )
         self.assertEqual(self.gate().returncode, 0)
         self.assertEqual(order.read_text().split(), ['lint', 'tests'])
         self.assertEqual([s['step'] for s in self.gate_json()['steps']], ['lint', 'tests'])

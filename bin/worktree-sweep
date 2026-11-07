@@ -15,6 +15,7 @@ longer exists is cleared, also when a crashed tool left it locked.
 
   worktree-sweep [--apply] [--root DIR] [REPO ...]
 """
+
 import argparse, json, os, re, sqlite3, subprocess, tarfile, time
 from pathlib import Path
 
@@ -22,8 +23,24 @@ HOME = Path.home()
 ARCHIVE = HOME / 'Workspace/workspace-archives/worktree-sweep'
 LOG = HOME / '.dsh/state/worktree-sweep.log'
 TICKET_DATABASES = '.dsh/state/superagent*/orchestrator.sqlite'
-REGENERABLE = {'node_modules', 'build', 'dist', 'target', 'Pods', 'ephemeral', '.dart_tool', '.gradle', '.terraform', '.venv', '__pycache__',
-               '.pytest_cache', '.ruff_cache', '.next', '.turbo', '.DS_Store'}
+REGENERABLE = {
+    'node_modules',
+    'build',
+    'dist',
+    'target',
+    'Pods',
+    'ephemeral',
+    '.dart_tool',
+    '.gradle',
+    '.terraform',
+    '.venv',
+    '__pycache__',
+    '.pytest_cache',
+    '.ruff_cache',
+    '.next',
+    '.turbo',
+    '.DS_Store',
+}
 MAX_ARCHIVE_BYTES = 500 * 1024 * 1024
 
 
@@ -51,8 +68,9 @@ def default_branch(repo):
 
 def merged_pr(path, branch, commit):
     # Compared with the head commit, so a later commit on a branch whose first PR merged does not count.
-    result = subprocess.run(['gh', 'pr', 'list', '--head', branch, '--state', 'merged', '--json', 'number,headRefOid'],
-                            cwd=path, text=True, capture_output=True)
+    result = subprocess.run(
+        ['gh', 'pr', 'list', '--head', branch, '--state', 'merged', '--json', 'number,headRefOid'], cwd=path, text=True, capture_output=True
+    )
     if result.returncode:
         return None
     return next((pr['number'] for pr in json.loads(result.stdout or '[]') if pr['headRefOid'] == commit), None)
@@ -150,7 +168,11 @@ def sweep(repo, apply, say):
             continue
         saved = archive(repo, path, names) if names else None
         result = git(repo, 'worktree', 'remove', str(path))
-        say(f'removed {repo.name}: {path.name}, saved {saved}' if not result.returncode else f'failed {repo.name}: {path.name}: {result.stderr.strip()}')
+        say(
+            f'removed {repo.name}: {path.name}, saved {saved}'
+            if not result.returncode
+            else f'failed {repo.name}: {path.name}: {result.stderr.strip()}'
+        )
     if apply:
         git(repo, 'worktree', 'prune')
 
@@ -162,12 +184,14 @@ def main():
     parser.add_argument('repos', nargs='*')
     args = parser.parse_args()
     repos = [Path(repo) for repo in args.repos] or [item.parent for item in sorted(Path(args.root).glob('*/.git')) if item.is_dir()]
+
     def say(line):
         print(line, flush=True)
         if args.apply:
             LOG.parent.mkdir(parents=True, exist_ok=True)
             with LOG.open('a') as log:
                 log.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} {line}\n')
+
     for repo in repos:
         sweep(repo, args.apply, say)
 
