@@ -14,4 +14,6 @@ Tickets are this repository's GitHub issues, because this serves every project (
 
 A project's `ship.json` lists its checks as named steps, `{"steps": [{"name": "lint", "run": "<command>", "static": true}, {"name": "tests", "run": "<command>"}]}`, or one `{"gate": "<command>"}`. `ship gate` runs the static steps first, stops at the first failure, and writes each step's name, exit code and seconds to `gate.json`; `ship gate --static` runs only the static ones, for CI.
 
+The AI review converges: `ship review start --report DIR` opens a round (refused after three, so the approach is rethought and the owner decides) and writes the diff to read, only what changed since the last round after the first; `ship review record --report DIR --findings FILE` keeps only new bug and security classes as blocking, passes decisions to the owner, drops style and any class already posted, and logs rounds-to-pass to `runs/review-rounds.jsonl`.
+
 `deepseek-stack/bin/ship` stays the live copy until a later ticket points PATH here. `bin/ship` here is a copy of that script, and `manage.py` still needs `dsh-superagent-prototype` beside it, which is not in this repo.
