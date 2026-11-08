@@ -258,7 +258,9 @@ def show_pause(final):
         )
         print(json.dumps(final.get('state', {}), indent=1, ensure_ascii=False))
         for item in final.get('review', []):
-            print(f'- {item["question"]}: {item.get("reason")}; probabilities {json.dumps(item.get("probabilities"))}')
+            print(
+                f'- {item["question"]}: {item.get("reason")}; probabilities {json.dumps({label: round(value, 3) for label, value in (item.get("probabilities") or {}).items()})}'
+            )
         print(f'\n---\nAnswer {{}} to accept, or JSON with only the answers you change, {how}')
         return
     if final['paused'] == 'decision':
