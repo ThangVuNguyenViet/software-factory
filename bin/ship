@@ -16,6 +16,14 @@ exact commit they were shown. Run inside the ticket's checkout.
   ship record ship|changes --report DIR [--notes TEXT]
                                                 write the owner's verdict; refused when the branch moved since request-approval
   ship merge --report DIR --pr N                merge the approved commit only, as the owner's GitHub account
+  ship review start --report DIR                open the next AI review round: refused after three, so the author rethinks the approach
+                                                and the owner decides; writes DIR/review-diff.patch, the whole diff in round 1 and only
+                                                what changed since the last round after that
+  ship review record --report DIR --findings FILE
+                                                keep the round's findings (JSON list of {class, kind, summary, where}): only kind bug or
+                                                security blocks, decision goes to the owner, style is dropped, and a class posted in an
+                                                earlier round is never posted again; writes DIR/review-findings.json, exits 1 while
+                                                something blocks, and logs rounds-to-pass to SHIP_REVIEW_LOG (runs/review-rounds.jsonl)
 
 The owner's account for `merge` is the gh config in SHIP_OWNER_GH_CONFIG (default ~/.config/gh); SHIP_GH replaces the gh binary.
 """
@@ -24,6 +32,10 @@ import argparse, fcntl, json, os, signal, subprocess, sys, time
 from pathlib import Path
 
 MAX_REWORKS = 2
+# Anthropic's code review fixes: at most three agent review rounds, then the approach is rethought rather than patched again.
+MAX_REVIEW_ROUNDS = 3
+REVIEW_KINDS = {'bug': 'blocking', 'security': 'blocking', 'decision': 'decisions', 'style': None}
+REVIEW_LOG = Path(os.environ.get('SHIP_REVIEW_LOG', Path(__file__).resolve().parent.parent / 'runs' / 'review-rounds.jsonl'))
 
 
 def sh(args, **kw):
@@ -363,6 +375,89 @@ def record(args):
     print(f'recorded {args.verdict} for {commit[:9]}')
 
 
+def review_state(report):
+    return read_json(report / 'review-rounds.json', {'rounds': [], 'open': None})
+
+
+def log_review(report, rounds, passed):
+    REVIEW_LOG.parent.mkdir(parents=True, exist_ok=True)
+    entry = {
+        'at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+        'repo': Path(sh(['git', 'rev-parse', '--show-toplevel']).stdout.strip()).name,
+        'branch': sh(['git', 'branch', '--show-current']).stdout.strip(),
+        'report': str(report.resolve()),
+        'rounds': rounds,
+        'passed': passed,
+    }
+    with REVIEW_LOG.open('a') as log:
+        log.write(json.dumps(entry) + '\n')
+
+
+def review_start(args):
+    report = Path(args.report)
+    state = review_state(report)
+    rounds = state['rounds']
+    if len(rounds) >= MAX_REVIEW_ROUNDS:
+        log_review(report, len(rounds), False)
+        sys.exit(
+            f'ship: {len(rounds)} review rounds without passing; rethink the approach instead of patching it again. '
+            'The run stops here for the owner.'
+        )
+    since = rounds[-1]['commit'] if rounds else None
+    git_range = f'{since}..HEAD' if since else f'{base_of(report, None)}...HEAD'
+    (report / 'review-diff.patch').write_text(sh(['git', 'diff', git_range]).stdout)
+    state['open'] = {'round': len(rounds) + 1, 'commit': head()}
+    (report / 'review-rounds.json').write_text(json.dumps(state, indent=1))
+    what = 'the whole change' if not since else f'only what changed since round {len(rounds)} ({since[:9]})'
+    print(f'review round {len(rounds) + 1} of {MAX_REVIEW_ROUNDS}: read {report / "review-diff.patch"}, {what}.')
+
+
+def class_key(name):
+    return ' '.join(str(name).lower().split())
+
+
+def review_record(args):
+    report = Path(args.report)
+    state = review_state(report)
+    if not state.get('open'):
+        sys.exit('ship: no review round is open; run `ship review start` first.')
+    findings = read_json(args.findings)
+    if not isinstance(findings, list):
+        sys.exit(f'ship: {args.findings} is not a JSON list of findings.')
+    for finding in findings:
+        if not isinstance(finding, dict) or not finding.get('class') or finding.get('kind') not in REVIEW_KINDS:
+            print(f'ship: each finding needs a class and a kind, one of {", ".join(REVIEW_KINDS)}: {json.dumps(finding)}', file=sys.stderr)
+            sys.exit(2)
+    posted = {key for done in state['rounds'] for key in done['classes']}
+    kept = {'blocking': [], 'decisions': []}
+    repeats = style = 0
+    for finding in findings:
+        key = class_key(finding['class'])
+        if key in posted:
+            repeats += 1
+            continue
+        lane = REVIEW_KINDS[finding['kind']]
+        if lane is None:
+            style += 1
+            continue
+        posted.add(key)
+        kept[lane].append(finding)
+    number = state['open']['round']
+    new_classes = [class_key(f['class']) for lane in kept.values() for f in lane]
+    state['rounds'].append({'round': number, 'commit': state['open']['commit'], 'classes': new_classes, 'blocking': len(kept['blocking'])})
+    state['open'] = None
+    (report / 'review-rounds.json').write_text(json.dumps(state, indent=1))
+    (report / 'review-findings.json').write_text(json.dumps({'round': number, **kept}, indent=1))
+    print(
+        f'review round {number}: {len(kept["blocking"])} blocking, {len(kept["decisions"])} for the owner, '
+        f'{repeats} already posted, {style} style dropped.'
+    )
+    if kept['blocking']:
+        sys.exit(1)
+    print(f'review passed in round {number}.')
+    log_review(report, number, True)
+
+
 def merge(args):
     report = Path(args.report)
     request = read_json(report / 'request.json')
@@ -461,6 +556,14 @@ def main():
     p.add_argument('--report', required=True)
     p.add_argument('--pr', required=True)
     p.set_defaults(run=merge)
+    review = commands.add_parser('review').add_subparsers(dest='step', required=True)
+    p = review.add_parser('start')
+    p.add_argument('--report', required=True)
+    p.set_defaults(run=review_start)
+    p = review.add_parser('record')
+    p.add_argument('--report', required=True)
+    p.add_argument('--findings', required=True)
+    p.set_defaults(run=review_record)
     args = parser.parse_args()
     args.run(args)
 

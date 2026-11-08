@@ -66,8 +66,8 @@ export function capsule(procedure, nodeId) {
   if (!node) throw new Error(`no agents node ${nodeId}`)
   const source = `async function run(wf, args) {
   const prompt = ${JSON.stringify(node.reviewer)}.replaceAll("{standards}", (args.standards ?? []).join(", ") || "the repository's documented standards").replaceAll("{tickets}", (args.tickets ?? []).join(", ") || "the ticket");
-  const where = "Read " + args.reportDir + "/diff.patch (summary diffstat.txt, commits commits.txt) in the same folder, and only the files you need in the working directory.";
-  const shape = "Answer with two lists. Blocking: a defect that must be fixed before the merge. Advice: a judgement call or smell. Each item: file:line, the finding, the quote that proves it. Evidence-backed items only.";
+  const where = "Read " + args.reportDir + "/review-diff.patch, which ship review start wrote: the whole change in round 1, only what changed since the last round after that. Read only the other files you need in the working directory.";
+  const shape = "Answer with a JSON list of findings, each {class, kind, summary, where}. class names the whole class of mistake, so every instance is fixed at once; where lists every file:line of it with the quote that proves it. kind is bug or security (these block), decision (a choice for the owner) or style (dropped: the linters own style). Evidence-backed findings only.";
   const review = await wf.phase("review", async () => await wf.runAgent({ name: "reviewer", prompt: prompt + "\\n" + where + "\\n" + shape, readOnly: true }));
   return review ? review.finalText : "The review failed.";
 }`

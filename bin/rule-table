@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Reads the rule table of an AGENTS.md: which rules something enforces, and which ones only the prose holds.
+
+  rule-table [--check] [FILE ...]        FILE defaults to ./AGENTS.md
+
+The table is the first one whose header starts with the columns "Rule | Enforced by". Each row pairs a rule with the script,
+lint, hook or test that fails when the rule is broken, named in backticks (`scripts/hooks/pre-commit`), or with `none`. A path
+is read relative to the file's folder; `~` is the home folder, and a `:12` line or `#anchor` suffix is ignored. Backticked words
+that are not paths (`main`, `HEAD`) are ignored.
+
+It prints the rules enforced by none, which are the candidates for the `correct` skill. --check also fails (exit 1) when the
+file has no table, when a row names no path and is not `none`, or when a path it names no longer exists, so an enforcer that
+was deleted or moved cannot leave its rule looking enforced.
+"""
+
+import argparse
+import os
+import re
+import sys
+from pathlib import Path
+
+CODE = re.compile(r'`([^`]+)`')
+PATHLIKE = re.compile(r'/|\.[A-Za-z0-9]+$')
+
+
+def cells(line):
+    line = line.strip()
+    if not line.startswith('|'):
+        return None
+    return [cell.strip() for cell in line.strip('|').split('|')]
+
+
+def read_table(text):
+    """The rows of the first "Rule | Enforced by" table, as (rule, enforcer) pairs, or None when there is none."""
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        header = cells(line)
+        if not header or len(header) < 2 or [c.lower() for c in header[:2]] != ['rule', 'enforced by']:
+            continue
+        rows = []
+        for row in lines[index + 2 :]:
+            row = cells(row)
+            if row is None:
+                break
+            rows.append((row[0], row[1] if len(row) > 1 else ''))
+        return rows
+    return None
+
+
+def enforcer_paths(cell):
+    paths = []
+    for code in CODE.findall(cell):
+        word = code.split()[0]
+        word = re.sub(r'(#.*|:\d+(-\d+)?)$', '', word)
+        if PATHLIKE.search(word):
+            paths.append(word)
+    return paths
+
+
+def check_file(path):
+    """Returns (rules, unenforced, problems) for one AGENTS.md."""
+    rows = read_table(path.read_text())
+    if rows is None:
+        return 0, [], [f'{path}: no table with the columns "Rule | Enforced by"']
+    unenforced, problems = [], []
+    for rule, enforcer in rows:
+        if enforcer.strip('` ').lower() == 'none':
+            unenforced.append(rule)
+            continue
+        paths = enforcer_paths(enforcer)
+        if not paths:
+            problems.append(f'{path}: "{rule}": name the script, lint or test in backticks, or none')
+        for name in paths:
+            target = Path(os.path.expanduser(name))
+            if not target.is_absolute():
+                target = path.parent / target
+            if not target.exists():
+                problems.append(f'{path}: "{rule}": {name} does not exist')
+    return len(rows), unenforced, problems
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--check', action='store_true', help='fail when the table is missing or names a path that does not exist')
+    parser.add_argument('files', nargs='*', default=['AGENTS.md'])
+    args = parser.parse_args()
+    failed = False
+    for name in args.files:
+        path = Path(name)
+        rules, unenforced, problems = check_file(path)
+        print(f'{path}: {rules} rules, {rules - len(unenforced)} enforced.')
+        if unenforced:
+            print('Enforced by none (fix one at the highest layer the next time it is broken):')
+            print(''.join(f'- {rule}\n' for rule in unenforced), end='')
+        for problem in problems:
+            print(problem, file=sys.stderr)
+        failed = failed or bool(problems)
+    sys.exit(1 if failed and args.check else 0)
+
+
+if __name__ == '__main__':
+    main()
