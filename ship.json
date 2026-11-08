@@ -5,5 +5,6 @@
     { "name": "procedures", "run": "cd procedures && pnpm install --frozen-lockfile --silent && node --test", "static": true },
     { "name": "tests", "run": "python3 -m unittest discover -s tests -p 'test_*.py'" },
     { "name": "explainer", "run": "node --test explainer/*.test.mjs" }
-  ]
+  ],
+  "ci": { "toolchains": { "python": "3.12", "uv": "latest", "node": "26", "pnpm": "10" } }
 }

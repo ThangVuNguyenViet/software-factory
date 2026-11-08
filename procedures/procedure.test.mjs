@@ -34,6 +34,6 @@ test('the capsule runs one read-only reviewer over the standards and every ticke
   const result = await run(wf, { reportDir: '/r', standards: ['AGENTS.md'], tickets: ['docs/t/12-a.md', 'docs/t/13-b.md'] })
   assert.equal(calls.length, 1)
   assert.ok(calls[0].readOnly)
-  for (const part of ['/r/diff.patch', 'AGENTS.md', 'docs/t/12-a.md', 'docs/t/13-b.md']) assert.ok(calls[0].prompt.includes(part), part)
+  for (const part of ['/r/review-diff.patch', 'AGENTS.md', 'docs/t/12-a.md', 'docs/t/13-b.md', 'class', 'security']) assert.ok(calls[0].prompt.includes(part), part)
   assert.equal(result, 'Blocking: none')
 })
