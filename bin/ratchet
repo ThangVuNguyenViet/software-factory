@@ -19,6 +19,7 @@ A finding can be suppressed by a comment on its line or the line above, which ne
   // ratchet-ignore <rule> until 2026-12-31: <reason>
 A suppression past its date, or without a date and a reason, fails. RATCHET_TODAY replaces today's date, for tests.
 """
+
 import argparse, datetime, json, os, re, subprocess, sys
 from collections import Counter
 from pathlib import Path
@@ -47,13 +48,20 @@ def finding(file, rule, line, message, root):
 
 
 def parse_eslint(text, root):
-    return [finding(result['filePath'], message.get('ruleId') or 'parse-error', message.get('line'), message.get('message', ''), root)
-            for result in json.loads(text) for message in result.get('messages', [])]
+    return [
+        finding(result['filePath'], message.get('ruleId') or 'parse-error', message.get('line'), message.get('message', ''), root)
+        for result in json.loads(text)
+        for message in result.get('messages', [])
+    ]
 
 
 def parse_ruff(text, root):
-    return [finding(item['filename'], item.get('code') or 'syntax-error', (item.get('location') or {}).get('row'), item.get('message', ''), root)
-            for item in json.loads(text)]
+    return [
+        finding(
+            item['filename'], item.get('code') or 'syntax-error', (item.get('location') or {}).get('row'), item.get('message', ''), root
+        )
+        for item in json.loads(text)
+    ]
 
 
 def parse_dart(text, root):
@@ -177,8 +185,12 @@ def main():
     previous = json.loads(Path(args.baseline).read_text()) if Path(args.baseline).exists() else None
     allowed = (previous or {}).get('findings', {})
     now = counts(kept)
-    grown = [(file, rule, number, allowed.get(file, {}).get(rule, 0)) for file, rules in now.items() for rule, number in rules.items()
-             if number > allowed.get(file, {}).get(rule, 0)]
+    grown = [
+        (file, rule, number, allowed.get(file, {}).get(rule, 0))
+        for file, rules in now.items()
+        for rule, number in rules.items()
+        if number > allowed.get(file, {}).get(rule, 0)
+    ]
     fewer = sum(max(0, number - now.get(file, {}).get(rule, 0)) for file, rules in allowed.items() for rule, number in rules.items())
 
     if args.update:

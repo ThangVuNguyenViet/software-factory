@@ -19,6 +19,7 @@ exact commit they were shown. Run inside the ticket's checkout.
 
 The owner's account for `merge` is the gh config in SHIP_OWNER_GH_CONFIG (default ~/.config/gh); SHIP_GH replaces the gh binary.
 """
+
 import argparse, fcntl, json, os, signal, subprocess, sys, time
 from pathlib import Path
 
@@ -65,7 +66,14 @@ EXIT_TRY_LATER = 75
 def memory_level():
     """macOS's memory pressure: 1 normal, 2 warning, 4 critical. A test suite on top of critical pressure can freeze the machine."""
     try:
-        return int(subprocess.run([os.environ.get('SHIP_SYSCTL', 'sysctl'), '-n', 'kern.memorystatus_vm_pressure_level'], capture_output=True, text=True, timeout=10).stdout)
+        return int(
+            subprocess.run(
+                [os.environ.get('SHIP_SYSCTL', 'sysctl'), '-n', 'kern.memorystatus_vm_pressure_level'],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            ).stdout
+        )
     except (OSError, ValueError, subprocess.SubprocessError):
         return 1
 
@@ -73,6 +81,7 @@ def memory_level():
 class machine_gate:
     """One gate at a time across every project, since full test suites that overlap overload the machine. The kernel drops the
     lock when this process dies, however it dies, and its children do not inherit it, so a crash cannot leave the queue stuck."""
+
     def __enter__(self):
         path = Path(os.environ.get('SHIP_GATE_LOCK', Path.home() / '.dsh/state/ship-gate.lock'))
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -88,6 +97,7 @@ class machine_gate:
                 print('ship: waiting for memory pressure on this machine to fall', flush=True)
             time.sleep(MEMORY_POLL_SECONDS)
             waited += MEMORY_POLL_SECONDS
+
     def __exit__(self, *_):
         self.lock.close()
 
@@ -97,8 +107,10 @@ def run_gate(command):
     # A test runner defaults to one thread per core, which alone can overload the machine; a project's own setting wins.
     env = {'VITEST_MAX_WORKERS': str(max(2, (os.cpu_count() or 4) // 4)), **os.environ}
     child = subprocess.Popen(command, shell=True, start_new_session=True, env=env, preexec_fn=lambda: os.nice(10))
+
     def stop(*_):
         raise SystemExit(143)
+
     signal.signal(signal.SIGTERM, stop)
     critical = 0
     try:
@@ -108,7 +120,10 @@ def run_gate(command):
             except subprocess.TimeoutExpired:
                 critical = critical + 1 if memory_level() >= 4 else 0
                 if critical >= MEMORY_CRITICAL_POLLS:
-                    print('ship: stopped the gate because memory pressure on this machine is critical. This is not a failure of the code; run `ship gate` again.', flush=True)
+                    print(
+                        'ship: stopped the gate because memory pressure on this machine is critical. This is not a failure of the code; run `ship gate` again.',
+                        flush=True,
+                    )
                     return EXIT_TRY_LATER
     finally:
         try:
@@ -132,8 +147,11 @@ def base_of(report, given):
 
 
 def write_diff(report, base):
-    for name, git_args in (('diff.patch', ['diff', f'{base}...HEAD']), ('diffstat.txt', ['diff', '--stat', f'{base}...HEAD']),
-                           ('commits.txt', ['log', '--oneline', f'{base}..HEAD'])):
+    for name, git_args in (
+        ('diff.patch', ['diff', f'{base}...HEAD']),
+        ('diffstat.txt', ['diff', '--stat', f'{base}...HEAD']),
+        ('commits.txt', ['log', '--oneline', f'{base}..HEAD']),
+    ):
         (report / name).write_text(sh(['git', *git_args]).stdout)
 
 
@@ -145,27 +163,43 @@ def diff(args):
 
 
 def gate(args):
-    report = Path(args.report); report.mkdir(parents=True, exist_ok=True)
+    report = Path(args.report)
+    report.mkdir(parents=True, exist_ok=True)
     base = base_of(report, args.base)
     previous = read_json(report / 'gate.json') or {}
     # The same commit already passed on the same base: a full suite would only repeat the answer.
-    if (previous.get('ok') and not previous.get('unrunnable') and not previous.get('staticOnly') and not args.unrunnable and not args.static
-            and previous.get('commit') == head() and previous.get('base') == base):
+    if (
+        previous.get('ok')
+        and not previous.get('unrunnable')
+        and not previous.get('staticOnly')
+        and not args.unrunnable
+        and not args.static
+        and previous.get('commit') == head()
+        and previous.get('base') == base
+    ):
         print(f'gate already passed for {head()[:9]}; report {report}')
         return
     write_diff(report, base)
     if args.unrunnable:
         # The gate cannot run on this machine (for example it needs credentials only the owner has); the approval page says so.
-        (report / 'gate.json').write_text(json.dumps({'ok': True, 'unrunnable': args.unrunnable, 'commit': head(), 'base': base, 'steps': []}, indent=1))
-        print(f'gate marked unrunnable: {args.unrunnable}'); return
+        (report / 'gate.json').write_text(
+            json.dumps({'ok': True, 'unrunnable': args.unrunnable, 'commit': head(), 'base': base, 'steps': []}, indent=1)
+        )
+        print(f'gate marked unrunnable: {args.unrunnable}')
+        return
     if markdown_only_changes(base):
-        (report / 'gate.json').write_text(json.dumps({'ok': True, 'commit': head(), 'base': base, 'steps': [], 'markdownOnly': True}, indent=1))
-        print(f'only Markdown changed, so no suite ran; report {report}'); return
+        (report / 'gate.json').write_text(
+            json.dumps({'ok': True, 'commit': head(), 'base': base, 'steps': [], 'markdownOnly': True}, indent=1)
+        )
+        print(f'only Markdown changed, so no suite ran; report {report}')
+        return
     planned = gate_steps(read_json('ship.json'))
     if args.static:
         planned = [step for step in planned if step['static']]
         if not planned:
-            sys.exit('ship: ship.json lists no static steps, so `ship gate --static` would pass without checking anything; mark the lint, type and rule steps "static": true.')
+            sys.exit(
+                'ship: ship.json lists no static steps, so `ship gate --static` would pass without checking anything; mark the lint, type and rule steps "static": true.'
+            )
     code, steps = 0, []
     with machine_gate():
         for step in planned:
@@ -175,8 +209,15 @@ def gate(args):
             print(f'ship: {step["name"]}', flush=True)
             started = time.time()
             code = run_gate(step['run'])
-            steps.append({'step': step['name'], 'static': step['static'], 'exitCode': code, 'seconds': round(time.time() - started),
-                          **({'stoppedForMemory': True} if code == EXIT_TRY_LATER else {})})
+            steps.append(
+                {
+                    'step': step['name'],
+                    'static': step['static'],
+                    'exitCode': code,
+                    'seconds': round(time.time() - started),
+                    **({'stoppedForMemory': True} if code == EXIT_TRY_LATER else {}),
+                }
+            )
     result = {'ok': code == 0, 'commit': head(), 'base': base, 'steps': steps, **({'staticOnly': True} if args.static else {})}
     (report / 'gate.json').write_text(json.dumps(result, indent=1))
     failed = next((step['step'] for step in steps if step.get('exitCode')), None)
@@ -192,8 +233,10 @@ def gate_steps(config):
     elif config and config.get('gate'):
         steps = [{'name': 'gate', 'run': config['gate'], 'static': False}]
     else:
-        sys.exit('ship: this project has no ship.json with {"steps": [{"name": "<check>", "run": "<command>", "static": true|false}, ...]} '
-                 'or {"gate": "<command that runs its checks>"}; add it before the first release.')
+        sys.exit(
+            'ship: this project has no ship.json with {"steps": [{"name": "<check>", "run": "<command>", "static": true|false}, ...]} '
+            'or {"gate": "<command that runs its checks>"}; add it before the first release.'
+        )
     return sorted(steps, key=lambda step: not step['static'])
 
 
@@ -259,24 +302,40 @@ def request_approval(args):
         sys.exit('ship: the gate ran on another commit than HEAD; run `ship gate` again.')
     remote = unpushed(commit) if args.pr else None
     if remote:
-        sys.exit(f'ship: {commit[:9]} is not pushed: GitHub has {remote[:9]} on this branch, so Ship could not merge it. Push it, then ask again.')
+        sys.exit(
+            f'ship: {commit[:9]} is not pushed: GitHub has {remote[:9]} on this branch, so Ship could not merge it. Push it, then ask again.'
+        )
     review = report / 'review.md'
     if not review.exists():
         sys.exit(f'ship: {review} is missing; the review must be written before approval is requested.')
     base = base_of(report, None)
     documents = markdown_only_changes(base)
     if not has_evidence(report, documents):
-        sys.exit(f'ship: nothing the owner can review: add before and after images to {report}/pairs/ or a Mermaid graph to {report}/system.md.')
+        sys.exit(
+            f'ship: nothing the owner can review: add before and after images to {report}/pairs/ or a Mermaid graph to {report}/system.md.'
+        )
     # A revision after the owner's changes says what moved since the commit they last saw.
     previous = read_json(report / 'request.json') or {}
     moved = previous.get('commit') not in (None, commit)
-    since = sh(['git', 'diff', '--stat', f"{previous['commit']}..{commit}"]).stdout if moved else previous.get('since', '')
+    since = sh(['git', 'diff', '--stat', f'{previous["commit"]}..{commit}']).stdout if moved else previous.get('since', '')
     revision = previous.get('revision', 1) + 1 if moved else previous.get('revision', 1)
     # A base other than the default branch means this PR sits on another PR, which has to merge first (see `merge`).
     stacked_on = base if base.split('/')[-1] != default_base().split('/')[-1] else None
-    (report / 'request.json').write_text(json.dumps({'commit': commit, 'summary': args.summary, 'pr': args.pr, 'revision': revision, 'since': since,
-                                                     'branch': sh(['git', 'branch', '--show-current']).stdout.strip(), 'stackedOn': stacked_on,
-                                                     'baseCommit': sh(['git', 'merge-base', 'HEAD', base]).stdout.strip(), 'documents': documents}))
+    (report / 'request.json').write_text(
+        json.dumps(
+            {
+                'commit': commit,
+                'summary': args.summary,
+                'pr': args.pr,
+                'revision': revision,
+                'since': since,
+                'branch': sh(['git', 'branch', '--show-current']).stdout.strip(),
+                'stackedOn': stacked_on,
+                'baseCommit': sh(['git', 'merge-base', 'HEAD', base]).stdout.strip(),
+                'documents': documents,
+            }
+        )
+    )
     # Where the dashboard finds this checkout's approval: inside its git directory, so it never enters a commit.
     Path(sh(['git', 'rev-parse', '--git-path', 'ship-report']).stdout.strip()).write_text(str(report.resolve()))
     (report / 'approval.md').write_text(approval_document(report, args.summary, commit, gate_result, since, documents))
@@ -293,7 +352,12 @@ def record(args):
         sys.exit('ship: the branch moved after the owner was shown the page; run `ship request-approval` again.')
     if args.verdict == 'changes' and sum(v['verdict'] == 'changes' for v in verdicts(report)) >= MAX_REWORKS:
         sys.exit(f'ship: {MAX_REWORKS} reworks are done; ask the owner how to proceed.')
-    entry = {'verdict': args.verdict, 'commit': commit, 'at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), **({'notes': args.notes} if args.notes else {})}
+    entry = {
+        'verdict': args.verdict,
+        'commit': commit,
+        'at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+        **({'notes': args.notes} if args.notes else {}),
+    }
     with (report / 'verdicts.jsonl').open('a') as out:
         out.write(json.dumps(entry) + '\n')
     print(f'recorded {args.verdict} for {commit[:9]}')
@@ -304,7 +368,7 @@ def merge(args):
     request = read_json(report / 'request.json')
     history = verdicts(report)
     if not request or not history or history[-1]['verdict'] != 'ship':
-        sys.exit('ship: the owner\'s newest verdict is not `ship`; nothing merges.')
+        sys.exit("ship: the owner's newest verdict is not `ship`; nothing merges.")
     approved = history[-1]['commit']
     if head() != approved or approved != request['commit']:
         sys.exit('ship: the branch is not at the commit the owner approved; nothing merges.')
@@ -313,10 +377,14 @@ def merge(args):
     env['GH_CONFIG_DIR'] = os.environ.get('SHIP_OWNER_GH_CONFIG', str(Path.home() / '.config/gh'))
     repo = os.environ.get('DSH_SUPERAGENT_GITHUB_REPOSITORY')
     repo_args = ['--repo', repo] if repo else []
+
     def gh(*command, **kw):
         return subprocess.run([owner_gh, *command], env=env, text=True, capture_output=True, **kw)
+
     # Asked of GitHub, not of the report: the base changes when the PR below merges.
-    pull = gh('pr', 'view', str(args.pr), '--json', 'baseRefName,headRefName', '--jq', '.baseRefName + " " + .headRefName', *repo_args).stdout.split()
+    pull = gh(
+        'pr', 'view', str(args.pr), '--json', 'baseRefName,headRefName', '--jq', '.baseRefName + " " + .headRefName', *repo_args
+    ).stdout.split()
     live_base, branch = pull if len(pull) == 2 else (None, None)
     stacked_on = request.get('stackedOn')
     if stacked_on:
@@ -325,7 +393,9 @@ def merge(args):
         if live_base == stacked_on:
             sys.exit(f'ship: this PR sits on {stacked_on}, which has not merged; ship that one first.')
         # The PR below may have changed after this one was built and reviewed on it; merging then would ship a mix nobody saw.
-        below = gh('pr', 'list', '--state', 'merged', '--head', stacked_on, '--json', 'headRefOid', '--jq', '.[0].headRefOid', *repo_args).stdout.strip()
+        below = gh(
+            'pr', 'list', '--state', 'merged', '--head', stacked_on, '--json', 'headRefOid', '--jq', '.[0].headRefOid', *repo_args
+        ).stdout.strip()
         if below:
             sh(['git', 'fetch', 'origin'])
             if sh(['git', 'merge-base', '--is-ancestor', below, approved]).returncode != 0:
@@ -336,11 +406,15 @@ def merge(args):
     # A worker's PR is usually a draft, which GitHub will not merge; the owner's `ship` is what makes it ready.
     gh('pr', 'ready', str(args.pr), *repo_args)
     # A merge commit, never a squash or rebase: the commits of PRs stacked on this one keep their ids, so their approvals stay valid.
-    result = subprocess.run([owner_gh, 'pr', 'merge', str(args.pr), '--merge', '--match-head-commit', approved, '--body', body, *repo_args], env=env)
+    result = subprocess.run(
+        [owner_gh, 'pr', 'merge', str(args.pr), '--merge', '--match-head-commit', approved, '--body', body, *repo_args], env=env
+    )
     if result.returncode:
         on_github = gh('pr', 'view', str(args.pr), '--json', 'headRefOid', '--jq', '.headRefOid', *repo_args).stdout.strip()
         if on_github and on_github != approved:
-            sys.exit(f'ship: GitHub has {on_github[:9]} on this PR, not the approved {approved[:9]}. Push the approved commit, let its checks run, and ask for approval again.')
+            sys.exit(
+                f'ship: GitHub has {on_github[:9]} on this PR, not the approved {approved[:9]}. Push the approved commit, let its checks run, and ask for approval again.'
+            )
         sys.exit(result.returncode)
     (report / 'merged.json').write_text(json.dumps({'commit': approved, 'at': time.strftime('%Y-%m-%dT%H:%M:%S%z')}))
     if branch:
@@ -363,14 +437,30 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('path').set_defaults(run=path)
-    p = commands.add_parser('diff'); p.add_argument('--report', required=True); p.add_argument('--base'); p.set_defaults(run=diff)
-    p = commands.add_parser('gate'); p.add_argument('--report', required=True); p.add_argument('--base'); p.add_argument('--unrunnable')
-    p.add_argument('--static', action='store_true'); p.set_defaults(run=gate)
-    p = commands.add_parser('request-approval'); p.add_argument('--report', required=True); p.add_argument('--summary', required=True)
-    p.add_argument('--pr'); p.set_defaults(run=request_approval)
-    p = commands.add_parser('record'); p.add_argument('verdict', choices=['ship', 'changes']); p.add_argument('--report', required=True)
-    p.add_argument('--notes'); p.set_defaults(run=record)
-    p = commands.add_parser('merge'); p.add_argument('--report', required=True); p.add_argument('--pr', required=True); p.set_defaults(run=merge)
+    p = commands.add_parser('diff')
+    p.add_argument('--report', required=True)
+    p.add_argument('--base')
+    p.set_defaults(run=diff)
+    p = commands.add_parser('gate')
+    p.add_argument('--report', required=True)
+    p.add_argument('--base')
+    p.add_argument('--unrunnable')
+    p.add_argument('--static', action='store_true')
+    p.set_defaults(run=gate)
+    p = commands.add_parser('request-approval')
+    p.add_argument('--report', required=True)
+    p.add_argument('--summary', required=True)
+    p.add_argument('--pr')
+    p.set_defaults(run=request_approval)
+    p = commands.add_parser('record')
+    p.add_argument('verdict', choices=['ship', 'changes'])
+    p.add_argument('--report', required=True)
+    p.add_argument('--notes')
+    p.set_defaults(run=record)
+    p = commands.add_parser('merge')
+    p.add_argument('--report', required=True)
+    p.add_argument('--pr', required=True)
+    p.set_defaults(run=merge)
     args = parser.parse_args()
     args.run(args)
 

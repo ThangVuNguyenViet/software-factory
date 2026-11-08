@@ -15,6 +15,7 @@ It wraps `aip run` and `aip resume`, which run every script step themselves and 
 
 Exit codes: 0 paused or done, 1 the run failed, 2 bad usage, 75 skipped. SKILL_RUN_HOME moves runs/ (default: this repository), AIP_BIN replaces aip.
 """
+
 import argparse, fcntl, hashlib, json, os, re, signal, subprocess, sys, threading, time
 from pathlib import Path
 
@@ -121,12 +122,34 @@ def log_lines(skill, started, events, final, waited):
     for event, ended_at, ended in events:
         pause = waited if waited and waited['step'] == event['step'] else None
         began = pause['epoch'] if pause else ended - event['seconds'] if event.get('seconds') is not None else previous_end
-        lines.append({'run_id': run_id, 'step': event['step'], 'kind': event['kind'], 'started_at': time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(began)),
-                      'ended_at': ended_at, 'seconds': round(ended - began, 3), 'outputs': outputs_of(final, event['step']), 'pause': pause['pause'] if pause else None, 'error': None})
+        lines.append(
+            {
+                'run_id': run_id,
+                'step': event['step'],
+                'kind': event['kind'],
+                'started_at': time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(began)),
+                'ended_at': ended_at,
+                'seconds': round(ended - began, 3),
+                'outputs': outputs_of(final, event['step']),
+                'pause': pause['pause'] if pause else None,
+                'error': None,
+            }
+        )
         previous_end = ended
     if 'error' in final:
-        lines.append({'run_id': run_id, 'step': final.get('step'), 'kind': final.get('kind'), 'started_at': time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(previous_end)),
-                      'ended_at': now(), 'seconds': round(time.time() - previous_end, 3), 'outputs': [], 'pause': None, 'error': final['error']})
+        lines.append(
+            {
+                'run_id': run_id,
+                'step': final.get('step'),
+                'kind': final.get('kind'),
+                'started_at': time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(previous_end)),
+                'ended_at': now(),
+                'seconds': round(time.time() - previous_end, 3),
+                'outputs': [],
+                'pause': None,
+                'error': final['error'],
+            }
+        )
     RUNS.mkdir(parents=True, exist_ok=True)
     with (RUNS / f'{skill}.jsonl').open('a') as log:
         log.write(''.join(json.dumps(line) + '\n' for line in lines))
@@ -134,7 +157,11 @@ def log_lines(skill, started, events, final, waited):
 
 def remember_pause(skill, final):
     paused_file(final['run_id']).parent.mkdir(parents=True, exist_ok=True)
-    paused_file(final['run_id']).write_text(json.dumps({'run_id': final['run_id'], 'skill': skill, 'step': final['step'], 'pause': final['paused'], 'at': now(), 'epoch': time.time()}))
+    paused_file(final['run_id']).write_text(
+        json.dumps(
+            {'run_id': final['run_id'], 'skill': skill, 'step': final['step'], 'pause': final['paused'], 'at': now(), 'epoch': time.time()}
+        )
+    )
 
 
 def show_pause(final):
@@ -143,7 +170,7 @@ def show_pause(final):
     for reference in final.get('references') or []:
         print(f'Reference: {json.dumps(reference)}')
     wanted = final.get('answer_with') or {name: question.get('type') for name, question in final.get('questions', {}).items()}
-    print(f"\n---\nAnswer as JSON with {json.dumps(wanted)}, then run: skill-run --resume {final['run_id']} --input <answer.json>")
+    print(f'\n---\nAnswer as JSON with {json.dumps(wanted)}, then run: skill-run --resume {final["run_id"]} --input <answer.json>')
 
 
 def execute(skill, skill_dir, workdir, arguments, waited=None):
@@ -195,16 +222,18 @@ def report(only=None):
     for log in logs:
         lines = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
         failed = {line['run_id'] for line in lines if line['error']}
-        print(f"{log.stem}: {len({line['run_id'] for line in lines})} runs, {len(failed)} with a failed step")
+        print(f'{log.stem}: {len({line["run_id"] for line in lines})} runs, {len(failed)} with a failed step')
         steps = {}
         for line in lines:
             steps.setdefault(line['step'] or '(before any step)', []).append(line)
-        print(f"  {'step':<22}{'kind':<13}{'times':>6}{'failed':>8}{'avg s':>9}{'max s':>9}")
+        print(f'  {"step":<22}{"kind":<13}{"times":>6}{"failed":>8}{"avg s":>9}{"max s":>9}')
         for step, entries in steps.items():
             seconds = [entry['seconds'] for entry in entries]
-            print(f"  {step:<22}{entries[0]['kind'] or '':<13}{len(entries):>6}{sum(1 for entry in entries if entry['error']):>8}{sum(seconds) / len(seconds):>9.1f}{max(seconds):>9.1f}")
+            print(
+                f'  {step:<22}{entries[0]["kind"] or "":<13}{len(entries):>6}{sum(1 for entry in entries if entry["error"]):>8}{sum(seconds) / len(seconds):>9.1f}{max(seconds):>9.1f}'
+            )
         for pause in (pause for pause in waiting if pause['skill'] == log.stem):
-            print(f"  waiting now: run {pause['run_id']} at {pause['step']} ({pause['pause']}) since {pause['at']}")
+            print(f'  waiting now: run {pause["run_id"]} at {pause["step"]} ({pause["pause"]}) since {pause["at"]}')
     return 0
 
 

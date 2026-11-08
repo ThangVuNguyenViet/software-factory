@@ -11,6 +11,7 @@ It touches nothing else. A process goes only if its pid still has the start time
 its full id. worktree-sweep keeps a worktree with uncommitted changes. The containers and the sweep run detached, because Claude Code gives a SessionEnd
 hook little time. The hook always exits 0, since it must never hold up a session.
 """
+
 import json, os, signal, subprocess, sys, time
 from pathlib import Path
 
@@ -60,15 +61,23 @@ def stop_processes(records):
 
 
 def repository_of(directory):
-    common = subprocess.run(['git', '-C', directory, 'rev-parse', '--path-format=absolute', '--git-common-dir'], text=True, capture_output=True)
+    common = subprocess.run(
+        ['git', '-C', directory, 'rev-parse', '--path-format=absolute', '--git-common-dir'], text=True, capture_output=True
+    )
     return str(Path(common.stdout.strip()).parent) if common.returncode == 0 else None
 
 
 def finish_detached(containers, repository):
     """What can outlast the hook's time limit, run by this script again after the hook has returned."""
     if containers or repository:
-        subprocess.Popen([sys.executable, __file__, '--detached', json.dumps({'containers': containers, 'repository': repository})], cwd='/',
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        subprocess.Popen(
+            [sys.executable, __file__, '--detached', json.dumps({'containers': containers, 'repository': repository})],
+            cwd='/',
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
 
 
 def detached(work):
@@ -92,7 +101,10 @@ def hook(message):
         notes.write_text(''.join(json.dumps(record) + '\n' for record in kept))
     elif notes.exists():
         notes.unlink()
-    finish_detached([record['container'] for record in due if 'container' in record], repository_of(message.get('cwd') or os.getcwd()) if ending else None)
+    finish_detached(
+        [record['container'] for record in due if 'container' in record],
+        repository_of(message.get('cwd') or os.getcwd()) if ending else None,
+    )
 
 
 def install():
