@@ -8,6 +8,8 @@ Start a dev server, container or headless browser from a Claude Code session wit
 
 Add a linter to a codebase that already has many findings with `bin/ratchet --name <eslint|ruff|dart|clippy> --baseline <file.json> -- <linter command>`: it fails only when a file gains findings of a rule, `--update` shrinks the baseline, and a suppression in code needs a date and a reason (`ratchet-ignore <rule> until 2026-12-31: <reason>`). Its header lists the machine-output flag each linter needs.
 
+When the owner corrects an agent, the `correct` skill (`.claude/skills/correct`, adapted from pstack under MIT, see `NOTICE`) turns the mistake into a check at the highest layer that works and proves it fails on the real past mistake. Each AGENTS.md pairs its rules with what enforces them in a `Rule | Enforced by` table; `bin/rule-table --check AGENTS.md` lists the rules enforced by `none` and fails when an enforcer path no longer exists.
+
 Tickets are this repository's GitHub issues, because this serves every project ([docs/agents/issue-tracker.md](docs/agents/issue-tracker.md)). Older tickets stay frozen as files in `docs/wayfinder/software-factory/issues`. The research behind them is in `docs/research`.
 
 A project's `ship.json` lists its checks as named steps, `{"steps": [{"name": "lint", "run": "<command>", "static": true}, {"name": "tests", "run": "<command>"}]}`, or one `{"gate": "<command>"}`. `ship gate` runs the static steps first, stops at the first failure, and writes each step's name, exit code and seconds to `gate.json`; `ship gate --static` runs only the static ones, for CI.
