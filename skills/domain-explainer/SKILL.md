@@ -116,21 +116,47 @@ steps:
         type: string
     template: assets/publish.md
     outputs:
-      - name: verdict
+      - name: reply
         type: string
-        description: ship or changes.
-      - name: notes
+        description: The owner's answer, word for word.
+    inputs_to: verdict
+
+  - name: verdict
+    kind: decision
+    description: Read the owner's answer as ship, changes or not a verdict.
+    inputs:
+      - name: reply
         type: string
-        description: The owner's notes, or empty.
-    inputs_to: end
+    questions:
+      verdict:
+        type: choice
+        instructions: The owner was shown an explainer page and asked to reply ship or changes. What does this reply decide about the page?
+        criteria:
+          ship: "Accepts the page as it is."
+          changes: Asks for something on the page to change, or rejects it.
+          unclear: "Not an answer about this page: another request, a question, a complaint or anything else."
+    thresholds:
+      verdict: 0.9
+    inputs_to: by-verdict
+
+  - name: by-verdict
+    kind: router
+    description: Finish on ship or changes; wait again on anything else.
+    branch_on: verdict
+    branches:
+      ship: end
+      changes: end
+      unclear: publish
 
   - name: end
     kind: end
-    description: The folder holds explainer.json and the page built from it.
+    description: The folder holds explainer.json and the page built from it. On changes, the reply holds the owner's notes.
     inputs:
       - name: page
         type: string
       - name: verdict
+        type: string
+      - name: reply
         type: string
 
 anti_patterns:
