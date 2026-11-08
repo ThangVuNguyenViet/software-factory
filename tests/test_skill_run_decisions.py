@@ -18,23 +18,23 @@ PROCEDURE = """```yaml
 purpose: A test procedure.
 trigger_when: [A test runs it.]
 steps:
-  - name: verdict
+  - name: failure
     kind: decision
-    description: Reads the owner's reply.
-    inputs: [{name: reply, type: string}]
+    description: Reads why the gate failed.
+    inputs: [{name: gate_log, type: string}]
     questions:
-      verdict:
+      failure:
         type: choice
-        instructions: What does the reply decide?
+        instructions: Is this gate failure flaky or real?
         criteria:
-          ship: Merge it.
-          changes: Change it first.
-    thresholds: {verdict: 0.9}
+          flaky: A timeout or a test that passes when run again.
+          real: The change broke something.
+    thresholds: {failure: 0.9}
     inputs_to: end
   - name: end
     kind: end
     description: Done.
-    inputs: [{name: verdict, type: string}]
+    inputs: [{name: failure, type: string}]
 ```
 """
 
@@ -112,9 +112,9 @@ class Decisions(unittest.TestCase):
         )
         (self.skill / 'source' / 'README.md').write_text('A test.\n')
         self.input = self.root / 'input.json'
-        self.input.write_text('{"reply": "ship it"}')
+        self.input.write_text('{"gate_log": "test_sync timed out after 30 s"}')
         self.answer = self.root / 'answer.json'
-        self.answer.write_text('{"verdict": "changes"}')
+        self.answer.write_text('{"failure": "real"}')
 
     def run_tool(self, *arguments):
         result = subprocess.run([str(SKILL_RUN), *arguments], capture_output=True, text=True, env=self.env, cwd=self.root, check=False)
@@ -139,14 +139,14 @@ class Decisions(unittest.TestCase):
     def test_a_sure_answer_takes_its_branch_without_waking_the_agent(self):
         result = self.start()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)['state'], {'verdict': 'ship'})
+        self.assertEqual(json.loads(result.stdout)['state'], {'failure': 'flaky'})
         self.assertEqual(
             self.decision(),
             {
                 'resolver': 'typesafe',
                 'model': 'glide_v2',
-                'answers': {'verdict': 'ship'},
-                'confidence': {'verdict': 0.99},
+                'answers': {'failure': 'flaky'},
+                'confidence': {'failure': 0.99},
                 'reviewed': False,
                 'overridden': [],
             },
@@ -160,20 +160,20 @@ class Decisions(unittest.TestCase):
         del self.env['FASTINO_API_KEY']
         (self.root / 'no.env').write_text(f'OTHER=1\nexport FASTINO_API_KEY="{KEY}"\n')
         result = self.start()
-        self.assertEqual(json.loads(result.stdout)['state'], {'verdict': 'ship'})
+        self.assertEqual(json.loads(result.stdout)['state'], {'failure': 'flaky'})
         self.assertEqual(StubModel.seen[0]['auth'], f'Bearer {KEY}')
 
     def test_an_unsure_answer_pauses_for_the_agent_and_its_override_is_logged(self):
         StubModel.mode = 'unsure'
         paused = self.start()
         self.assertEqual(paused.returncode, 0, paused.stderr)
-        self.assertIn('The decision model is unsure about step verdict. It proposes {"verdict": "ship"}', paused.stdout)
-        self.assertIn('"reply": "ship it"', paused.stdout)
+        self.assertIn('The decision model is unsure about step failure. It proposes {"failure": "flaky"}', paused.stdout)
+        self.assertIn('"gate_log": "test_sync timed out after 30 s"', paused.stdout)
         self.assertIn('Answer {} to accept', paused.stdout)
         done = self.resume(paused.stdout, self.answer)
-        self.assertEqual(json.loads(done.stdout)['state'], {'verdict': 'changes'})
+        self.assertEqual(json.loads(done.stdout)['state'], {'failure': 'real'})
         decision = self.decision()
-        self.assertEqual((decision['reviewed'], decision['overridden'], decision['confidence']), (True, ['verdict'], {'verdict': 0.55}))
+        self.assertEqual((decision['reviewed'], decision['overridden'], decision['confidence']), (True, ['failure'], {'failure': 0.55}))
 
     def test_accepting_an_unsure_answer_is_logged_as_reviewed_but_not_overridden(self):
         StubModel.mode = 'unsure'
@@ -181,7 +181,7 @@ class Decisions(unittest.TestCase):
         accept = self.root / 'accept.json'
         accept.write_text('{}')
         done = self.resume(paused.stdout, accept)
-        self.assertEqual(json.loads(done.stdout)['state'], {'verdict': 'ship'})
+        self.assertEqual(json.loads(done.stdout)['state'], {'failure': 'flaky'})
         self.assertEqual((self.decision()['reviewed'], self.decision()['overridden']), (True, []))
 
     def test_a_failing_model_hands_the_decision_to_the_agent(self):
@@ -189,30 +189,30 @@ class Decisions(unittest.TestCase):
         paused = self.start()
         self.assertEqual(paused.returncode, 0, paused.stderr)
         self.assertIn(
-            'The decision model could not answer step verdict (TypeSafeInternalServerError), so answer it yourself.', paused.stdout
+            'The decision model could not answer step failure (TypeSafeInternalServerError), so answer it yourself.', paused.stdout
         )
-        self.assertIn('"reply": "ship it"', paused.stdout)
-        self.assertIn('Answer as JSON with {"verdict": "choice"}', paused.stdout)
+        self.assertIn('"gate_log": "test_sync timed out after 30 s"', paused.stdout)
+        self.assertIn('Answer as JSON with {"failure": "choice"}', paused.stdout)
         done = self.resume(paused.stdout, self.answer)
-        self.assertEqual(json.loads(done.stdout)['state'], {'verdict': 'changes'})
+        self.assertEqual(json.loads(done.stdout)['state'], {'failure': 'real'})
         self.assertEqual(self.decision()['resolver'], 'manual')
         self.assertTrue(any(line['error'] for line in self.log()))
 
     def test_a_model_that_never_answers_hands_the_decision_to_the_agent(self):
         StubModel.mode = 'hang'
         paused = self.start()
-        self.assertIn('The decision model could not answer step verdict (TypeSafeAPITimeoutError)', paused.stdout)
+        self.assertIn('The decision model could not answer step failure (TypeSafeAPITimeoutError)', paused.stdout)
         done = self.resume(paused.stdout, self.answer)
-        self.assertEqual(json.loads(done.stdout)['state'], {'verdict': 'changes'})
+        self.assertEqual(json.loads(done.stdout)['state'], {'failure': 'real'})
 
     def test_without_a_key_the_agent_answers_and_sees_the_state(self):
         del self.env['FASTINO_API_KEY']
         paused = self.start()
         self.assertEqual(StubModel.seen, [])
         self.assertNotIn('could not answer', paused.stdout)
-        self.assertIn('"reply": "ship it"', paused.stdout)
+        self.assertIn('"gate_log": "test_sync timed out after 30 s"', paused.stdout)
         done = self.resume(paused.stdout, self.answer)
-        self.assertEqual(json.loads(done.stdout)['state'], {'verdict': 'changes'})
+        self.assertEqual(json.loads(done.stdout)['state'], {'failure': 'real'})
         self.assertEqual(self.decision()['resolver'], 'manual')
 
     def test_the_report_counts_who_answered(self):
