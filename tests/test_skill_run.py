@@ -45,7 +45,12 @@ class SkillRun(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix='skill-run-test-'))
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.home = self.root / 'home'
-        self.env = {**os.environ, 'SKILL_RUN_HOME': str(self.home), 'AIP_HOME': str(self.root / 'aip')}
+        self.env = {
+            **os.environ,
+            'SKILL_RUN_HOME': str(self.home),
+            'AIP_HOME': str(self.root / 'aip'),
+            'SKILL_RUN_ENV_FILE': str(self.root / 'no.env'),
+        }
         self.input = self.root / 'input.json'
         self.input.write_text('{"x": "hi"}')
         self.skill = self.make_skill(self.root / 'one' / 'demo')

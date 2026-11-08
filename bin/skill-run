@@ -12,8 +12,15 @@ It wraps `aip run` and `aip resume`, which run every script step themselves and 
   - appends one JSON line per finished step to runs/<skill>.jsonl: run id, step, kind, start and end time, output keys, pause reason, error.
   - prints only the rendered task at a pause, and how to answer it.
   - stops what the run's steps left running, on exit. A process that made itself its own session leader escapes this.
+  - lets a decision model answer the procedure's `decision` steps, so the agent is not woken for them:
+      TYPESAFE_API_KEY  TypeSafe's Jev, as aip does by itself.
+      FASTINO_API_KEY   Fastino's GLiDE, which answers the same typed questions at the same kind of endpoint.
+    Each key comes from the environment, else from the main checkout's .env, and goes only into aip's environment. An answer under the step's
+    threshold pauses for the agent to confirm or override, and when the model fails the agent answers the decision itself. Each decision's
+    model, answers, confidence and whether the agent overrode it go in the log.
 
-Exit codes: 0 paused or done, 1 the run failed, 2 bad usage, 75 skipped. SKILL_RUN_HOME moves runs/ (default: this repository), AIP_BIN replaces aip.
+Exit codes: 0 paused or done, 1 the run failed, 2 bad usage, 75 skipped. SKILL_RUN_HOME moves runs/ (default: this repository), AIP_BIN replaces aip,
+SKILL_RUN_ENV_FILE replaces the .env the keys are read from.
 """
 
 import argparse, fcntl, hashlib, json, os, re, signal, subprocess, sys, threading, time
@@ -24,10 +31,54 @@ RUNS = HOME / 'runs'
 AIP = os.environ.get('AIP_BIN', 'aip')
 SKIPPED = 75
 STOP_GRACE_SECONDS = 3
+FASTINO_URL = 'https://api.fastino.ai'
+FASTINO_MODEL = 'fastino/GLiDE'
 
 
 def now():
     return time.strftime('%Y-%m-%dT%H:%M:%S%z')
+
+
+def env_file():
+    """The owner's .env: the main checkout's, since a worktree has none of its own."""
+    if os.environ.get('SKILL_RUN_ENV_FILE'):
+        return Path(os.environ['SKILL_RUN_ENV_FILE'])
+    here = Path(__file__).resolve().parent
+    found = subprocess.run(
+        ['git', '-C', str(here), 'rev-parse', '--path-format=absolute', '--git-common-dir'], capture_output=True, text=True, check=False
+    )
+    return Path(found.stdout.strip()).parent / '.env' if found.returncode == 0 else here.parent / '.env'
+
+
+def read_key(name):
+    """A key from the environment, else from the .env. Never printed."""
+    if os.environ.get(name):
+        return os.environ[name]
+    try:
+        lines = env_file().read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        key, sep, value = line.strip().removeprefix('export ').partition('=')
+        value = value.strip().strip('"\'')
+        if sep and key.strip() == name and value:
+            return value
+    return None
+
+
+def aip_env():
+    """aip's environment, with the decision model its decision steps should ask. aip itself only knows TypeSafe; Fastino serves the same API."""
+    env = dict(os.environ)
+    typesafe = read_key('TYPESAFE_API_KEY')
+    if typesafe:
+        env['TYPESAFE_API_KEY'] = typesafe
+        return env
+    fastino = read_key('FASTINO_API_KEY')
+    if fastino:
+        env['TYPESAFE_API_KEY'] = fastino
+        env.setdefault('TYPESAFE_BASE_URL', FASTINO_URL)
+        env.setdefault('TYPESAFE_DEFAULT_MODEL', FASTINO_MODEL)
+    return env
 
 
 def aip_runs():
@@ -68,7 +119,7 @@ def stop_group(group):
 
 def run_aip(arguments):
     """Runs aip in its own process group. Returns its exit code, its step events with their end times, and its final object."""
-    process = subprocess.Popen([AIP, *arguments, '--progress'], stdout=subprocess.PIPE, text=True, start_new_session=True)
+    process = subprocess.Popen([AIP, *arguments, '--progress'], stdout=subprocess.PIPE, text=True, start_new_session=True, env=aip_env())
     events, final = [], {}
 
     def read():
@@ -98,17 +149,51 @@ def run_aip(arguments):
     return code, events, final
 
 
-def outputs_of(final, step):
-    """A step's output keys, from aip's own record of the run. The newest entry is the attempt that just finished."""
+def run_record(final):
+    """aip's own record of the run, or {} when there is none."""
     try:
-        history = json.loads(Path(final['run_file']).read_text()).get('history', [])
+        return json.loads(Path(final['run_file']).read_text())
     except (KeyError, OSError, ValueError):
+        return {}
+
+
+def last_entry(final, step):
+    """The newest history entry of a step: the attempt that just finished."""
+    entries = [entry for entry in run_record(final).get('history', []) if entry.get('step') == step]
+    return entries[-1] if entries else {}
+
+
+def outputs_of(final, step):
+    """A step's output keys. A step the agent answered keeps the answer beside the task it was given, and a decision keeps its answers."""
+    result = last_entry(final, step).get('result')
+    if not isinstance(result, dict):
         return []
-    results = [entry.get('result') for entry in history if entry.get('step') == step]
-    if not results or not isinstance(results[-1], dict):
-        return []
-    # A step the agent answered keeps the answer beside the task it was given.
-    return sorted(results[-1].get('answer', results[-1]))
+    return sorted(result.get('answer') or result.get('answers') or result)
+
+
+def decision_of(final, step):
+    """Who answered a decision step and how sure it was: the model, its confidence per question, whether the agent reviewed the answers, and
+    which ones it changed. `resolver` is `manual` when the agent answered alone: no model was set, or it failed."""
+    entry = last_entry(final, step)
+    attribution = entry.get('attribution') or {}
+    answers = (entry.get('result') or {}).get('answers', {})
+    proposed = attribution.get('proposed') or {}
+    return {
+        'resolver': attribution.get('resolver'),
+        'model': attribution.get('model'),
+        'answers': answers,
+        'confidence': attribution.get('confidence'),
+        'reviewed': attribution.get('reviewed', False),
+        'overridden': sorted(name for name, value in proposed.items() if answers.get(name) != value),
+    }
+
+
+def failed_decision(final):
+    """The decision a run is still waiting at after its model failed, so the agent can answer it instead, or None."""
+    if 'error' not in final:
+        return None
+    pause = run_record(final).get('pause') or {}
+    return pause if pause.get('kind') == 'decision' and pause.get('step') == final.get('step') else None
 
 
 def paused_file(run_id):
@@ -133,6 +218,7 @@ def log_lines(skill, started, events, final, waited):
                 'outputs': outputs_of(final, event['step']),
                 'pause': pause['pause'] if pause else None,
                 'error': None,
+                **({'decision': decision_of(final, event['step'])} if event['kind'] == 'decision' else {}),
             }
         )
         previous_end = ended
@@ -165,12 +251,26 @@ def remember_pause(skill, final):
 
 
 def show_pause(final):
-    task = final.get('task') or json.dumps(final.get('questions', {}), indent=1)
-    print(task.rstrip())
+    how = f'then run: skill-run --resume {final["run_id"]} --input <answer.json>'
+    if final['paused'] == 'review':
+        print(
+            f'The decision model is unsure about step {final["step"]}. It proposes {json.dumps(final["proposed_answers"])} for this state:'
+        )
+        print(json.dumps(final.get('state', {}), indent=1, ensure_ascii=False))
+        for item in final.get('review', []):
+            print(f'- {item["question"]}: {item.get("reason")}; probabilities {json.dumps(item.get("probabilities"))}')
+        print(f'\n---\nAnswer {{}} to accept, or JSON with only the answers you change, {how}')
+        return
+    if final['paused'] == 'decision':
+        if final.get('model_error'):
+            print(f'The decision model could not answer step {final["step"]} ({final["model_error"]}), so answer it yourself.')
+        print(json.dumps({'questions': final.get('questions', {}), 'state': final.get('state', {})}, indent=1, ensure_ascii=False))
+    else:
+        print(final.get('task', '').rstrip())
     for reference in final.get('references') or []:
         print(f'Reference: {json.dumps(reference)}')
     wanted = final.get('answer_with') or {name: question.get('type') for name, question in final.get('questions', {}).items()}
-    print(f'\n---\nAnswer as JSON with {json.dumps(wanted)}, then run: skill-run --resume {final["run_id"]} --input <answer.json>')
+    print(f'\n---\nAnswer as JSON with {json.dumps(wanted)}, {how}')
 
 
 def execute(skill, skill_dir, workdir, arguments, waited=None):
@@ -185,6 +285,10 @@ def execute(skill, skill_dir, workdir, arguments, waited=None):
     log_lines(skill, started, events, final, waited)
     if waited and events:
         paused_file(waited['run_id']).unlink(missing_ok=True)
+    decision = failed_decision(final)
+    if decision:
+        # The model failed: the run still waits at the decision, and an answer given on resume is recorded as the agent's.
+        final = {**decision, 'paused': 'decision', 'run_id': final['run_id'], 'model_error': final.get('message', '').split(':')[0]}
     if 'paused' in final:
         remember_pause(skill, final)
         show_pause(final)
@@ -231,6 +335,16 @@ def report(only=None):
             seconds = [entry['seconds'] for entry in entries]
             print(
                 f'  {step:<22}{entries[0]["kind"] or "":<13}{len(entries):>6}{sum(1 for entry in entries if entry["error"]):>8}{sum(seconds) / len(seconds):>9.1f}{max(seconds):>9.1f}'
+            )
+        decisions = [line['decision'] for line in lines if line.get('decision')]
+        if decisions:
+            models = sorted({decision['model'] for decision in decisions if decision['model']})
+            print(
+                f'  decisions: {len(decisions)}, by {", ".join(models) or "no model"}; '
+                f'{sum(1 for decision in decisions if decision["resolver"] != "manual" and not decision["reviewed"])} answered by the model alone, '
+                f'{sum(1 for decision in decisions if decision["reviewed"])} reviewed by the agent, '
+                f'{sum(1 for decision in decisions if decision["overridden"])} overridden, '
+                f'{sum(1 for decision in decisions if decision["resolver"] == "manual")} answered by the agent alone'
             )
         for pause in (pause for pause in waiting if pause['skill'] == log.stem):
             print(f'  waiting now: run {pause["run_id"]} at {pause["step"]} ({pause["pause"]}) since {pause["at"]}')
