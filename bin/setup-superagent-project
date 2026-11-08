@@ -7,21 +7,25 @@ Sets the GitHub source, the allowed requester (the operator's own GitHub login, 
 the agent account, as on the hackathon instance) and the Ticket checkout, which takes its worktrees
 from the project's own clone (gitDir in projects.json), so no second copy of the history exists. The instance restarts after the source is saved; the later saves wait for it.
 """
+
 import json, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 name = sys.argv[1]
 project = next(p for p in json.load(open(ROOT / 'projects.json')) if p['name'] == name)
-api = f"http://127.0.0.1:{project['port']}/orchestrator/api"
+api = f'http://127.0.0.1:{project["port"]}/orchestrator/api'
 state_dir = Path.home() / '.dsh/state' / project['profile']
 git_dir = Path(project['gitDir']).expanduser()
 
 
 def call(method, path, body=None):
     request = urllib.request.Request(
-        f'{api}/{path}', method=method, headers={'x-orchestrator-request': '1', 'content-type': 'application/json'},
-        data=None if body is None else json.dumps(body).encode())
+        f'{api}/{path}',
+        method=method,
+        headers={'x-orchestrator-request': '1', 'content-type': 'application/json'},
+        data=None if body is None else json.dumps(body).encode(),
+    )
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
             return json.load(response)
@@ -45,13 +49,32 @@ def revision(settings, block):
     return settings['blocks'][block]['revision']
 
 
-login = subprocess.run([str(ROOT / 'bin/gh-agent'), 'api', 'user', '--jq', '.login'], capture_output=True, text=True, check=True).stdout.strip()
+login = subprocess.run(
+    [str(ROOT / 'bin/gh-agent'), 'api', 'user', '--jq', '.login'], capture_output=True, text=True, check=True
+).stdout.strip()
 settings = call('GET', 'settings')
-call('PUT', 'settings/source:github', {'revision': revision(settings, 'source:github'), 'value': {'enabled': True, 'config': {
-    'repository': project['repository'], 'cli': str(ROOT / 'bin/gh-agent'), 'pollSeconds': 60, 'failuresBeforeError': 3,
-    # The agent account is the owner's own, and GitHub sends no notification for what an account does itself;
-    # watching the repository's new Issues and comments is what lets the owner's own requests reach the agent.
-    'observeIssues': True, 'observePulls': False, 'observeComments': True, 'observeCi': False}}})
+call(
+    'PUT',
+    'settings/source:github',
+    {
+        'revision': revision(settings, 'source:github'),
+        'value': {
+            'enabled': True,
+            'config': {
+                'repository': project['repository'],
+                'cli': str(ROOT / 'bin/gh-agent'),
+                'pollSeconds': 60,
+                'failuresBeforeError': 3,
+                # The agent account is the owner's own, and GitHub sends no notification for what an account does itself;
+                # watching the repository's new Issues and comments is what lets the owner's own requests reach the agent.
+                'observeIssues': True,
+                'observePulls': False,
+                'observeComments': True,
+                'observeCi': False,
+            },
+        },
+    },
+)
 wait_ready()
 
 settings = call('GET', 'settings')
@@ -61,9 +84,11 @@ call('PUT', 'settings/policy', {'revision': revision(settings, 'policy'), 'value
 wait_ready()
 
 settings = call('GET', 'settings')
-prepare = (f'git --git-dir="{git_dir}" fetch --no-tags "https://github.com/$DSH_SUPERAGENT_GITHUB_REPOSITORY.git" '
-           f'"${{DSH_SUPERAGENT_GITHUB_PR_HEAD:-HEAD}}:refs/dsh-superagent/$DSH_SUPERAGENT_TICKET" && '
-           f'git --git-dir="{git_dir}" worktree add -b "agent/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" "refs/dsh-superagent/$DSH_SUPERAGENT_TICKET"')
+prepare = (
+    f'git --git-dir="{git_dir}" fetch --no-tags "https://github.com/$DSH_SUPERAGENT_GITHUB_REPOSITORY.git" '
+    f'"${{DSH_SUPERAGENT_GITHUB_PR_HEAD:-HEAD}}:refs/dsh-superagent/$DSH_SUPERAGENT_TICKET" && '
+    f'git --git-dir="{git_dir}" worktree add -b "agent/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" "refs/dsh-superagent/$DSH_SUPERAGENT_TICKET"'
+)
 # Intake and workers both run on Sonnet 5.5 at medium effort: the work is bounded tickets, so a larger model buys little.
 MODEL = {'provider': 'claude-bridge', 'model': 'claude-sonnet-5-5', 'reasoningEffort': 'medium'}
 executor = {**settings['blocks']['executor']['value'], 'directory': str(state_dir / 'work'), 'prepare': prepare, 'model': MODEL}

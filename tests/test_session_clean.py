@@ -1,4 +1,5 @@
 """bin/session-track and bin/session-clean with real processes and a real git repository in a temporary folder. HOME moves there too."""
+
 import json
 import os
 import shutil
@@ -16,8 +17,16 @@ class SessionClean(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix='session-clean-test-')).resolve()
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        self.env = {**os.environ, 'HOME': str(self.root), 'SESSION_STATE_DIR': str(self.root / 'state'), 'CLAUDE_CODE_SESSION_ID': SESSION,
-                    'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
+        self.env = {
+            **os.environ,
+            'HOME': str(self.root),
+            'SESSION_STATE_DIR': str(self.root / 'state'),
+            'CLAUDE_CODE_SESSION_ID': SESSION,
+            'GIT_AUTHOR_NAME': 't',
+            'GIT_AUTHOR_EMAIL': 't@t',
+            'GIT_COMMITTER_NAME': 't',
+            'GIT_COMMITTER_EMAIL': 't@t',
+        }
         self.started = []
         self.addCleanup(self.stop_everything)
 
@@ -42,7 +51,13 @@ class SessionClean(unittest.TestCase):
         return process.pid
 
     def hook(self, event, session=SESSION, cwd=None):
-        return subprocess.run([str(BIN / 'session-clean')], input=json.dumps({'session_id': session, 'hook_event_name': event, 'cwd': str(cwd or self.root)}), text=True, capture_output=True, env=self.env)
+        return subprocess.run(
+            [str(BIN / 'session-clean')],
+            input=json.dumps({'session_id': session, 'hook_event_name': event, 'cwd': str(cwd or self.root)}),
+            text=True,
+            capture_output=True,
+            env=self.env,
+        )
 
     def alive(self, pid):
         state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], text=True, capture_output=True).stdout.strip()
@@ -99,7 +114,9 @@ class SessionClean(unittest.TestCase):
     def test_a_pid_reused_by_another_process_is_left_alone(self):
         other = self.foreign()
         (self.root / 'state').mkdir()
-        (self.root / 'state' / f'{SESSION}.jsonl').write_text(json.dumps({'pid': other, 'started': 'Thu Jan  1 00:00:00 1970', 'until': 'session'}) + '\n')
+        (self.root / 'state' / f'{SESSION}.jsonl').write_text(
+            json.dumps({'pid': other, 'started': 'Thu Jan  1 00:00:00 1970', 'until': 'session'}) + '\n'
+        )
         self.hook('SessionEnd')
         self.assertTrue(self.alive(other))
 
@@ -160,7 +177,9 @@ class SessionClean(unittest.TestCase):
     def test_installing_twice_adds_the_hook_once_and_keeps_the_others(self):
         settings = self.root / '.claude' / 'settings.json'
         settings.parent.mkdir()
-        settings.write_text(json.dumps({'theme': 'dark', 'hooks': {'Stop': [{'matcher': '*', 'hooks': [{'type': 'command', 'command': 'other'}]}]}}))
+        settings.write_text(
+            json.dumps({'theme': 'dark', 'hooks': {'Stop': [{'matcher': '*', 'hooks': [{'type': 'command', 'command': 'other'}]}]}})
+        )
         for _ in range(2):
             subprocess.run([str(BIN / 'session-clean'), '--install'], capture_output=True, env=self.env, check=True)
         written = json.loads(settings.read_text())

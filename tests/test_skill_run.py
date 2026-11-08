@@ -1,4 +1,5 @@
 """bin/skill-run against the real aip, with a skill built in a temporary folder and every state folder moved there too."""
+
 import json
 import os
 import shutil
@@ -9,7 +10,7 @@ import unittest
 from pathlib import Path
 
 SKILL_RUN = Path(__file__).resolve().parent.parent / 'bin' / 'skill-run'
-PROCEDURE = '''```yaml
+PROCEDURE = """```yaml
 purpose: A test procedure.
 trigger_when: [A test runs it.]
 requires:
@@ -34,7 +35,7 @@ steps:
     description: Done.
     inputs: [{name: z, type: string}]
 ```
-'''
+"""
 RESULT = "import json, sys\nstate = json.load(sys.stdin)['state']\n"
 ANSWER = "json.dump({'y': state['x'] + '!'}, sys.stdout)\n"
 
@@ -54,7 +55,9 @@ class SkillRun(unittest.TestCase):
         for part in ('scripts', 'assets', 'source'):
             (folder / part).mkdir(parents=True)
         runtime = subprocess.run(['aip-spec', 'runtime'], capture_output=True, text=True, check=True).stdout.rstrip()
-        (folder / 'SKILL.md').write_text(f'---\nname: demo\ndescription: A test skill.\nmetadata:\n  aip-version: "0.6a1"\n---\n\n{runtime}\n\n{PROCEDURE}')
+        (folder / 'SKILL.md').write_text(
+            f'---\nname: demo\ndescription: A test skill.\nmetadata:\n  aip-version: "0.6a1"\n---\n\n{runtime}\n\n{PROCEDURE}'
+        )
         (folder / 'assets' / 'ask.md').write_text('Please do {y}\n')
         (folder / 'source' / 'README.md').write_text('A test.\n')
         return folder
@@ -66,7 +69,14 @@ class SkillRun(unittest.TestCase):
         return subprocess.run([str(SKILL_RUN), *arguments], capture_output=True, text=True, env=self.env, cwd=self.root)
 
     def start_in_background(self, skill=None):
-        return subprocess.Popen([str(SKILL_RUN), str(skill or self.skill), '--input', str(self.input)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env, cwd=self.root)
+        return subprocess.Popen(
+            [str(SKILL_RUN), str(skill or self.skill), '--input', str(self.input)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=self.env,
+            cwd=self.root,
+        )
 
     def log(self):
         path = self.home / 'runs' / 'demo.jsonl'
@@ -101,15 +111,21 @@ class SkillRun(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(json.loads(done.stdout)['done'])
         work, ask = self.log()
-        self.assertEqual([work['step'], work['kind'], work['outputs'], work['pause'], work['error']], ['work', 'execution', ['y'], None, None])
-        self.assertEqual([ask['step'], ask['kind'], ask['outputs'], ask['pause'], ask['error']], ['ask', 'client_task', ['z'], 'client_task', None])
+        self.assertEqual(
+            [work['step'], work['kind'], work['outputs'], work['pause'], work['error']], ['work', 'execution', ['y'], None, None]
+        )
+        self.assertEqual(
+            [ask['step'], ask['kind'], ask['outputs'], ask['pause'], ask['error']], ['ask', 'client_task', ['z'], 'client_task', None]
+        )
         self.assertEqual(ask['run_id'], work['run_id'])
         self.assertTrue(all(line['started_at'] and line['ended_at'] for line in (work, ask)))
 
     def test_a_second_run_of_the_same_skill_is_skipped_with_a_clear_message(self):
         go = self.root / 'go'
         running = self.root / 'running'
-        self.write_script(f"import pathlib, time\npathlib.Path({str(running)!r}).touch()\nwhile not pathlib.Path({str(go)!r}).exists(): time.sleep(0.02)\n{ANSWER}")
+        self.write_script(
+            f'import pathlib, time\npathlib.Path({str(running)!r}).touch()\nwhile not pathlib.Path({str(go)!r}).exists(): time.sleep(0.02)\n{ANSWER}'
+        )
         first = self.start_in_background()
         self.wait_for(running)
         second = self.run_tool(str(self.skill), '--input', str(self.input))
@@ -127,7 +143,9 @@ class SkillRun(unittest.TestCase):
     def test_the_same_skill_in_another_checkout_is_not_skipped(self):
         go = self.root / 'go'
         running = self.root / 'running'
-        self.write_script(f"import pathlib, time\npathlib.Path({str(running)!r}).touch()\nwhile not pathlib.Path({str(go)!r}).exists(): time.sleep(0.02)\n{ANSWER}")
+        self.write_script(
+            f'import pathlib, time\npathlib.Path({str(running)!r}).touch()\nwhile not pathlib.Path({str(go)!r}).exists(): time.sleep(0.02)\n{ANSWER}'
+        )
         other = self.make_skill(self.root / 'two' / 'demo')
         self.write_script(ANSWER, other)
         first = self.start_in_background()
@@ -147,16 +165,20 @@ class SkillRun(unittest.TestCase):
 
     def test_it_stops_what_a_step_left_running(self):
         pid_file = self.root / 'pid'
-        self.write_script(f"import pathlib, subprocess\nchild = subprocess.Popen(['sleep', '300'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\npathlib.Path({str(pid_file)!r}).write_text(str(child.pid))\n{ANSWER}")
+        self.write_script(
+            f"import pathlib, subprocess\nchild = subprocess.Popen(['sleep', '300'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\npathlib.Path({str(pid_file)!r}).write_text(str(child.pid))\n{ANSWER}"
+        )
         self.assertEqual(self.run_tool(str(self.skill), '--input', str(self.input)).returncode, 0)
         pid = int(pid_file.read_text())
         deadline = time.time() + 5
-        while time.time() < deadline and subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()[:1] not in ('', 'Z'):
+        while time.time() < deadline and subprocess.run(
+            ['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True
+        ).stdout.strip()[:1] not in ('', 'Z'):
             time.sleep(0.05)
         self.assertIn(subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()[:1], ('', 'Z'))
 
     def test_a_retry_after_a_failure_resumes_the_same_run(self):
-        self.write_script("sys.exit(3)\n")
+        self.write_script('sys.exit(3)\n')
         failed = json.loads(self.run_tool(str(self.skill), '--input', str(self.input)).stdout)
         self.write_script(ANSWER)
         retry = self.run_tool('--resume', failed['run_id'])

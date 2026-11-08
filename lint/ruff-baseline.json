@@ -1,0 +1,58 @@
+{
+ "findings": {
+  "bin/ratchet": {
+   "I001": 1,
+   "PLW1510": 1
+  },
+  "bin/session-clean": {
+   "BLE001": 1,
+   "I001": 1,
+   "PLW1510": 6
+  },
+  "bin/session-track": {
+   "I001": 1,
+   "PLW1510": 2,
+   "SIM115": 1
+  },
+  "bin/setup-superagent-project": {
+   "I001": 1,
+   "SIM115": 1
+  },
+  "bin/ship": {
+   "I001": 1,
+   "PLW1508": 1,
+   "PLW1509": 1,
+   "PLW1510": 4
+  },
+  "bin/skill-run": {
+   "I001": 1,
+   "SIM115": 1
+  },
+  "bin/worktree-sweep": {
+   "F401": 1,
+   "I001": 1,
+   "PLW1510": 3
+  },
+  "manage.py": {
+   "BLE001": 1,
+   "C402": 1,
+   "EXE001": 1,
+   "I001": 1,
+   "PLW1510": 1,
+   "SIM115": 1
+  },
+  "tests/test_ratchet.py": {
+   "PLW1510": 2
+  },
+  "tests/test_session_clean.py": {
+   "PLW1510": 6
+  },
+  "tests/test_ship.py": {
+   "PLW1510": 1
+  },
+  "tests/test_skill_run.py": {
+   "PLW1510": 3
+  }
+ },
+ "linter": "ruff"
+}
