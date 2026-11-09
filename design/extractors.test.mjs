@@ -101,17 +101,16 @@ test('terraform that cannot run becomes a note, never a failure', async () => {
   assert.deepEqual(terraform({ dir: 'absent' }, { root: FIXTURES }), { nodes: [], edges: [] })
 })
 
-test('seams draws sockets from the registry, plugs from the modules that fill them, and the plug each manifest picks', () => {
-  const graph = seams({ registry: 'studio/seams.ts', plugs: 'studio', manifests: ['tenants/*/*.json'], cloud: { AWS: '@aws-sdk/' } }, at('seams'))
+test('seams draws only what is declared: sockets, the plugs that fill them, and the plug each manifest picks', () => {
+  const graph = seams({ registry: 'studio/seams.ts', plugs: 'studio', manifests: ['tenants/*/*.json'] }, at('seams'))
   assert.deepEqual(ids(graph), ['manifest:tenants/acme/staging.json', 'plug:job-records-postgres-module', 'plug:workspace-s3-module', 'socket:jobRecords', 'socket:workspace'])
   assert.deepEqual(links(graph), ['manifest:tenants/acme/staging.json -workspace-> plug:workspace-s3-module', 'plug:job-records-postgres-module -fills-> socket:jobRecords', 'plug:workspace-s3-module -fills-> socket:workspace'])
   const node = (id) => graph.nodes.find((candidate) => candidate.id === id)
-  // workspace-s3-module loads the AWS SDK through a local module, so it is AWS-bound, and its socket has no other plug: a gap.
-  assert.equal(node('plug:workspace-s3-module').runs, 'needs AWS SDK')
-  assert.match(node('plug:workspace-s3-module').label, /needs AWS SDK \(inferred\)/)
-  assert.equal(node('plug:job-records-postgres-module').runs, 'no cloud SDK')
-  assert.equal(node('socket:workspace').gap, true)
-  assert.equal(node('socket:jobRecords').gap, false)
+  // Where a plug can run is declared nowhere, so an AWS SDK import (workspace-s3-module loads one through cloud.ts) adds nothing.
+  assert.deepEqual(node('plug:workspace-s3-module'), { id: 'plug:workspace-s3-module', label: 'workspace-s3-module', file: 'studio/workspace-s3-module.ts' })
+  assert.equal(node('socket:workspace').label, 'socket workspace')
+  assert.equal(node('socket:jobRecords').label, 'socket jobRecords · no plug chosen')
+  assert.ok(graph.nodes.every((candidate) => !candidate.inferred && !('gap' in candidate) && !('runs' in candidate)))
   assert.match(node('manifest:tenants/acme/staging.json').label, /no plug in: jobRecords/)
   assert.equal(node('manifest:tenants/acme/staging.json')['settings workspace'], '{"bucket":"acme"}')
 })

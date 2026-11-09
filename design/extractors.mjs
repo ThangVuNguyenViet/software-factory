@@ -280,18 +280,6 @@ function moduleFacts(file) {
   return { source, imports, exports }
 }
 
-/** The packages a module reaches through its own value imports and those of the local modules it imports, transitively. */
-function packagesReached(file, seen = new Set()) {
-  if (seen.has(file) || !existsSync(file)) return []
-  seen.add(file)
-  return moduleFacts(file).imports.flatMap((specifier) => {
-    if (!specifier.startsWith('.')) return [specifier]
-    const target = join(dirname(file), specifier)
-    const candidates = [target, target.replace(/\.js$/, '.ts'), target.replace(/\.mjs$/, '.mts'), `${target}.ts`, join(target, 'index.ts')]
-    return packagesReached(candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile()) ?? target, seen)
-  })
-}
-
 /** The registry object `name` (`export const SEAM_SOURCES = { seam: 'exportName', ... } as const`): each socket and the export that fills it. */
 function registryObject(file, name) {
   const { source } = moduleFacts(file)
@@ -310,39 +298,30 @@ function registryObject(file, name) {
 }
 
 /**
- * Plugs and sockets of a deployment. The sockets are the keys of the registry object (`registry` file, `object` name); the plugs are
- * the modules in `plugs` that export a socket's source and a settingsSchema; each manifest (`manifests` globs) picks one plug per
- * socket under its `seams` key. Whether a plug is bound to one cloud is not declared by the registry: it is read from the packages
- * the plug loads through its static value imports, followed through local modules (`cloud`: {"AWS": "@aws-sdk/"}), and labelled
- * inferred. A socket whose every plug loads a cloud SDK is marked a gap.
+ * Plugs and sockets of a deployment, drawn only from what is declared. The sockets are the keys of the registry object (`registry`
+ * file, `object` name); the plugs are the modules in `plugs` that export a socket's source and a settingsSchema; each manifest
+ * (`manifests` globs) picks one plug per socket under its `seams` key. A socket no manifest fills is labelled "no plug chosen".
+ * Where a plug can run is not declared anywhere, so it is not drawn: an SDK import says nothing about it (the S3 client talks to any
+ * S3-style store).
  */
 export function seams(layer, { root }) {
   const registryFile = join(root, layer.registry)
   if (!existsSync(registryFile)) return { nodes: [], edges: [] }
   const sources = registryObject(registryFile, layer.object ?? 'SEAM_SOURCES')
   const sockets = Object.keys(sources)
-  const cloud = Object.entries(layer.cloud ?? {})
   const plugsDir = join(root, layer.plugs)
-  const plugs = []
-  for (const name of readdirSync(plugsDir).filter((entry) => /\.(ts|mjs|js)$/.test(entry) && !entry.endsWith('.d.ts') && statSync(join(plugsDir, entry)).isFile()).sort()) {
-    const facts = moduleFacts(join(plugsDir, name))
-    const fills = sockets.filter((socket) => facts.exports.has(sources[socket]))
-    if (!fills.length || !facts.exports.has('settingsSchema')) continue
-    const reached = cloud.length ? packagesReached(join(plugsDir, name)) : []
-    const only = cloud.filter(([, prefix]) => reached.some((specifier) => specifier.startsWith(prefix))).map(([provider]) => provider)
-    plugs.push({ name: name.replace(/\.(ts|mjs|js)$/, ''), file: join(layer.plugs, name), fills, clouds: only })
-  }
   const nodes = new Map()
   const edges = []
-  for (const socket of sockets) {
-    const gap = !plugs.some((plug) => plug.fills.includes(socket) && !plug.clouds.length)
-    nodes.set(`socket:${socket}`, { id: `socket:${socket}`, label: `socket ${socket}${gap && cloud.length ? ' · gap: every plug needs a cloud SDK' : ''}`, file: layer.registry, gap: gap && cloud.length > 0 })
+  for (const socket of sockets) nodes.set(`socket:${socket}`, { id: `socket:${socket}`, label: `socket ${socket}`, file: layer.registry })
+  for (const name of readdirSync(plugsDir).filter((entry) => /\.(ts|mjs|js)$/.test(entry) && !entry.endsWith('.d.ts') && statSync(join(plugsDir, entry)).isFile()).sort()) {
+    const { exports } = moduleFacts(join(plugsDir, name))
+    const fills = sockets.filter((socket) => exports.has(sources[socket]))
+    if (!fills.length || !exports.has('settingsSchema')) continue
+    const plug = name.replace(/\.(ts|mjs|js)$/, '')
+    nodes.set(`plug:${plug}`, { id: `plug:${plug}`, label: plug, file: join(layer.plugs, name) })
+    for (const socket of fills) edges.push({ from: `plug:${plug}`, to: `socket:${socket}`, kind: 'fills' })
   }
-  for (const plug of plugs) {
-    const runs = plug.clouds.length ? `needs ${plug.clouds.join(', ')} SDK` : 'no cloud SDK'
-    nodes.set(`plug:${plug.name}`, { id: `plug:${plug.name}`, label: cloud.length ? `${plug.name} · ${runs} (inferred)` : plug.name, file: plug.file, ...(cloud.length ? { runs } : {}) })
-    for (const socket of plug.fills) edges.push({ from: `plug:${plug.name}`, to: `socket:${socket}`, kind: 'fills' })
-  }
+  const chosen = new Set()
   for (const file of files(root, layer.manifests)) {
     let manifest
     try {
@@ -357,11 +336,14 @@ export function seams(layer, { root }) {
     nodes.set(`manifest:${file}`, { id: `manifest:${file}`, label: `${file}${empty.length ? ` · no plug in: ${empty.join(', ')}` : ''}`, file, ...settings })
     for (const [socket, entry] of Object.entries(manifest.seams)) {
       if (!entry?.implementation) continue
+      chosen.add(socket)
       const plug = `plug:${entry.implementation}`
-      if (!nodes.has(plug)) nodes.set(plug, { id: plug, label: `${entry.implementation} · kept outside ${layer.plugs}`, inferred: true })
+      if (!nodes.has(plug)) nodes.set(plug, { id: plug, label: `${entry.implementation} · kept outside ${layer.plugs}` })
       edges.push({ from: `manifest:${file}`, to: plug, kind: socket })
     }
   }
+  // In the label only, for the same reason: one manifest picking a plug must not mark the socket itself as changed.
+  for (const socket of sockets) if (!chosen.has(socket)) nodes.get(`socket:${socket}`).label += ' · no plug chosen'
   return { nodes: [...nodes.values()], edges: dedupe(edges) }
 }
 
