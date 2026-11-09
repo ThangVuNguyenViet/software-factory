@@ -12,7 +12,9 @@ exact commit they were shown. Run inside the ticket's checkout.
                                                 first failure; write each step to DIR/gate.json, and the diff files. --static runs only the
                                                 static steps (what CI calls) and never counts as a passed gate
   ship request-approval --report DIR --summary TEXT [--pr N]
-                                                pin the commit, write DIR/approval.md, print the `Review needed:` line
+                                                pin the commit, write DIR/approval.md, print the `Review needed:` line; when
+                                                ship.json declares design layers, draw the design diff (design/design-diff.mjs) into
+                                                DIR/design.md, the approval page and the PR description, never failing for it
   ship record ship|changes --report DIR [--notes TEXT]
                                                 write the owner's verdict; refused when the branch moved since request-approval
   ship merge --report DIR --pr N                merge the approved commit only, as the owner's GitHub account
@@ -28,7 +30,7 @@ exact commit they were shown. Run inside the ticket's checkout.
 The owner's account for `merge` is the gh config in SHIP_OWNER_GH_CONFIG (default ~/.config/gh); SHIP_GH replaces the gh binary.
 """
 
-import argparse, fcntl, json, os, signal, subprocess, sys, time
+import argparse, fcntl, json, os, re, signal, subprocess, sys, time
 from pathlib import Path
 
 MAX_REWORKS = 2
@@ -36,6 +38,12 @@ MAX_REWORKS = 2
 MAX_REVIEW_ROUNDS = 3
 REVIEW_KINDS = {'bug': 'blocking', 'security': 'blocking', 'decision': 'decisions', 'style': None}
 REVIEW_LOG = Path(os.environ.get('SHIP_REVIEW_LOG', Path(__file__).resolve().parent.parent / 'runs' / 'review-rounds.jsonl'))
+# The design diff generator lives beside this script, so every project that ships through it draws its design diff the same way.
+DESIGN_DIFF = Path(__file__).resolve().parent.parent / 'design' / 'design-diff.mjs'
+DESIGN_SECONDS = 1800
+DESIGN_MARKS = ('<!-- design-diff:start -->', '<!-- design-diff:end -->')
+# GitHub refuses a PR description longer than 65,536 characters.
+PR_BODY_LIMIT = 65_000
 
 
 def sh(args, **kw):
@@ -262,8 +270,69 @@ def markdown_only_changes(base):
 def has_evidence(report, documents):
     """The owner reviews images, graphs and documents, not code, so a request with none of them cannot be reviewed."""
     pairs = report / 'pairs'
-    system = report / 'system.md'
-    return bool(documents) or (pairs.exists() and any(pairs.glob('*.png'))) or (system.exists() and '```mermaid' in system.read_text())
+    graphs = [report / 'system.md', report / 'design.md']
+    return (
+        bool(documents)
+        or (pairs.exists() and any(pairs.glob('*.png')))
+        or any(path.exists() and '```mermaid' in path.read_text() for path in graphs)
+    )
+
+
+def design_diff(report, base):
+    """Writes DIR/design.md, the design diff of this change drawn from the code with no model, when ship.json declares design layers.
+    It never stops a release: a generator that cannot run leaves a note in design.md instead."""
+    page = report / 'design.md'
+    page.unlink(missing_ok=True)
+    if not ((read_json('ship.json') or {}).get('design') or {}).get('layers'):
+        return None
+    note = None
+    try:
+        done = sh(['node', str(DESIGN_DIFF), '--repo', '.', '--base', base, '--report', str(report)], timeout=DESIGN_SECONDS)
+        if done.returncode:
+            note = (done.stderr or done.stdout).strip().split('\n')[-1] or f'exit code {done.returncode}'
+    except subprocess.TimeoutExpired:
+        note = f'it ran longer than {DESIGN_SECONDS} seconds'
+    except OSError as error:
+        note = str(error)
+    if note or not page.exists():
+        page.write_text(
+            f'## Design diff\n\nNot drawn: {note or "the generator wrote nothing"}. Run `node {DESIGN_DIFF} --repo . --base {base} --report <dir>` to see why.\n'
+        )
+    return page.read_text()
+
+
+def put_in_pr(pr, section):
+    """Puts the design diff into the PR description between its marks, replacing the one written for an earlier commit. A failure is
+    reported and never stops the request: the approval page holds the same section."""
+    gh = os.environ.get('SHIP_GH', 'gh')
+    repo = os.environ.get('DSH_SUPERAGENT_GITHUB_REPOSITORY')
+    repo_args = ['--repo', repo] if repo else []
+    try:
+        read = sh([gh, 'pr', 'view', str(pr), '--json', 'body', '--jq', '.body', *repo_args])
+        if read.returncode:
+            print(f'ship: could not read PR {pr} to add the design diff: {read.stderr.strip()}', file=sys.stderr)
+            return
+        body = read.stdout.rstrip('\n')
+        start, end = DESIGN_MARKS
+        kept = re.sub(re.escape(start) + r'.*?' + re.escape(end), '', body, flags=re.DOTALL).strip()
+        for text in (section, re.sub(r'<details>.*?</details>\n*', '', section, flags=re.DOTALL)):
+            if len(kept) + len(text) + 100 <= PR_BODY_LIMIT:
+                break
+        else:
+            text = '## Design diff\n\nToo large for the PR description; it is on the approval page.\n'
+        block = f'{start}\n{text.strip()}\n{end}'
+        marked = re.escape(start) + r'.*?' + re.escape(end)
+        updated = (
+            re.sub(marked, lambda _: block, body, count=1, flags=re.DOTALL)
+            if re.search(marked, body, flags=re.DOTALL)
+            else f'{kept}\n\n{block}'.lstrip()
+        )
+        if updated != body:
+            edit = sh([gh, 'pr', 'edit', str(pr), '--body-file', '-', *repo_args], input=updated)
+            if edit.returncode:
+                print(f'ship: could not add the design diff to PR {pr}: {edit.stderr.strip()}', file=sys.stderr)
+    except OSError as error:
+        print(f'ship: could not add the design diff to PR {pr}: {error}', file=sys.stderr)
 
 
 def approval_document(report, summary, commit, gate_result, since, documents):
@@ -281,6 +350,8 @@ def approval_document(report, summary, commit, gate_result, since, documents):
         lines += [f'![{image.stem}](pairs/{image.name})', '']
     if (report / 'system.md').exists():
         lines += [(report / 'system.md').read_text().strip(), '']
+    if (report / 'design.md').exists():
+        lines += [(report / 'design.md').read_text().strip(), '']
     for name in documents:
         lines += [f'## {name}', '', Path(name).read_text().strip(), '']
     findings = (report / 'review.md').read_text().strip().split('\n')
@@ -322,6 +393,7 @@ def request_approval(args):
         sys.exit(f'ship: {review} is missing; the review must be written before approval is requested.')
     base = base_of(report, None)
     documents = markdown_only_changes(base)
+    design = design_diff(report, base)
     if not has_evidence(report, documents):
         sys.exit(
             f'ship: nothing the owner can review: add before and after images to {report}/pairs/ or a Mermaid graph to {report}/system.md.'
@@ -351,6 +423,8 @@ def request_approval(args):
     # Where the dashboard finds this checkout's approval: inside its git directory, so it never enters a commit.
     Path(sh(['git', 'rev-parse', '--git-path', 'ship-report']).stdout.strip()).write_text(str(report.resolve()))
     (report / 'approval.md').write_text(approval_document(report, args.summary, commit, gate_result, since, documents))
+    if design and args.pr:
+        put_in_pr(args.pr, design)
     print(f'Review needed: {args.summary} (commit {commit[:9]}); page {report / "approval.md"}. Reply `ship` or `changes: <notes>`.')
 
 
