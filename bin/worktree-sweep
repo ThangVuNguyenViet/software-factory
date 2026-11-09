@@ -1,22 +1,26 @@
 #!/usr/bin/env python3
-"""Removes git worktrees whose work has merged, in every repository under ~/Workspace. Prints what it would do unless given --apply.
+"""Clears git worktrees in every repository under ~/Workspace. Prints what it would do unless given --apply.
 
-A merge deletes a branch, but nothing removes the checkout that held it, so finished worktrees pile up. A worktree goes only when all of these hold:
+A merge deletes a branch, but nothing removes the checkout that held it, so finished worktrees pile up. Three rules apply, and none ever touches a
+worktree that has uncommitted or untracked changes, has commits no remote has, has a process working in it, or has a Superagent ticket still open:
 
-  - it is not the repository's main checkout
-  - it has no uncommitted or untracked changes
-  - no process has its working directory inside it
-  - no Superagent ticket for its branch is still open
-  - its commit has merged: a merged PR has exactly this commit as its head, or a merge commit brought it into the default branch
+  merged   its commit has merged: a merged PR has exactly this commit as its head, or a merge commit brought it into the default branch. A branch that
+           was only cut from the default branch has no commits of its own and has not merged, so this rule leaves it.
+  stale    its branch is fully pushed and the worktree has been idle for more than --remove-after-days (7); and, whatever the idle time, only the
+           newest --keep-newest (25) worktrees of a repository stay (Cursor's default cap), the oldest idle ones go first.
+  idle     a worktree idle for more than --evict-after-hours (48) loses its ignored node_modules, .dart_tool and build folders and stays; its
+           .bootstrap-pending is written again so the next install is one command (bin/worktree-bootstrap --run).
 
-A branch that was only cut from the default branch has no commits of its own and has not merged, so it stays. Removal never uses --force. Ignored files
-that cannot be regenerated are archived first; when they are too large to archive, the worktree stays and the sweep says so. An entry whose directory no
-longer exists is cleared, also when a crashed tool left it locked.
+Idle is the age of the newest of the worktree's index, HEAD and HEAD reflog: the last time a git command changed it. Removal never uses --force.
+Ignored files that cannot be regenerated are archived first; when they are too large to archive, the worktree stays and the sweep says so. An entry
+whose directory no longer exists is cleared, also when a crashed tool left it locked.
 
-  worktree-sweep [--apply] [--root DIR] [REPO ...]
+A full run (no REPO given) then runs `docker builder prune --filter until=72h` and `pnpm store prune`, once, and only with --apply.
+
+  worktree-sweep [--apply] [--root DIR] [--evict-after-hours H] [--remove-after-days D] [--keep-newest N] [REPO ...]
 """
 
-import argparse, json, os, re, sqlite3, subprocess, tarfile, time
+import argparse, json, os, re, shutil, sqlite3, subprocess, sys, tarfile, time
 from pathlib import Path
 
 HOME = Path.home()
@@ -42,10 +46,13 @@ REGENERABLE = {
     '.DS_Store',
 }
 MAX_ARCHIVE_BYTES = 500 * 1024 * 1024
+EVICTABLE = {'node_modules', '.dart_tool', 'build'}
+BOOTSTRAP = Path(__file__).resolve().parent / 'worktree-bootstrap'
 
 
 def git(cwd, *args):
-    return subprocess.run(['git', '-C', str(cwd), *args], text=True, capture_output=True)
+    # --no-optional-locks: `git status` would otherwise refresh the index, which restarts the idle clock this sweep reads.
+    return subprocess.run(['git', '--no-optional-locks', '-C', str(cwd), *args], text=True, capture_output=True)
 
 
 def out(cwd, *args):
@@ -127,8 +134,21 @@ def archive(repo, path, names):
     return target
 
 
-def reason_to_keep(entry, repo, default, tickets, directories):
-    path, commit = entry['worktree'], entry['HEAD']
+def idle_seconds(path):
+    """Seconds since a git command last changed the worktree: the newest of its index, HEAD and HEAD reflog."""
+    gitdir = Path(out(path, 'rev-parse', '--absolute-git-dir'))
+    stamps = [(gitdir / name).stat().st_mtime for name in ('index', 'HEAD', 'logs/HEAD') if (gitdir / name).exists()]
+    return time.time() - max(stamps, default=time.time())
+
+
+def pushed(path):
+    """True when every commit of HEAD is on some remote branch."""
+    result = git(path, 'rev-list', '--count', 'HEAD', '--not', '--remotes')
+    return result.returncode == 0 and result.stdout.strip() == '0'
+
+
+def reason_in_use(entry, tickets, directories):
+    path = entry['worktree']
     branch = entry.get('branch', '').removeprefix('refs/heads/')
     if git(path, 'status', '--porcelain').stdout.strip():
         return 'uncommitted changes'
@@ -137,17 +157,59 @@ def reason_to_keep(entry, repo, default, tickets, directories):
     ticket = re.search(r'-([0-9a-f]{12})$', branch)
     if ticket and ticket.group(1) in tickets:
         return 'its ticket is still open'
-    if branch and merged_pr(path, branch, commit):
-        return None
-    if merged_by_commit(path, commit, default):
-        return None
-    return 'not merged'
+    if not pushed(path):
+        return 'commits no remote has'
+    return None
 
 
-def sweep(repo, apply, say):
+def is_merged(entry, default):
+    path, commit = entry['worktree'], entry['HEAD']
+    branch = entry.get('branch', '').removeprefix('refs/heads/')
+    return bool(branch and merged_pr(path, branch, commit)) or merged_by_commit(path, commit, default)
+
+
+def evictable_folders(path):
+    lines = out(path, 'status', '--porcelain', '--ignored').splitlines()
+    names = [line[3:].rstrip('/') for line in lines if line.startswith('!! ')]
+    return [name for name in names if Path(name).name in EVICTABLE]
+
+
+def remove_worktree(repo, path, apply, say, label):
+    names = keepable_ignored(path)
+    if sum(size_of(path / name) for name in names) > MAX_ARCHIVE_BYTES:
+        say(f'keep   {repo.name}: {path.name}: its ignored files are too large to archive')
+        return
+    if not apply:
+        say(f'remove {repo.name}: {path.name}: {label} (archives {len(names)} ignored paths)')
+        return
+    saved = archive(repo, path, names) if names else None
+    result = git(repo, 'worktree', 'remove', str(path))
+    say(
+        f'removed {repo.name}: {path.name}: {label}, saved {saved}'
+        if not result.returncode
+        else f'failed {repo.name}: {path.name}: {result.stderr.strip()}'
+    )
+
+
+def evict_folders(repo, path, apply, say):
+    names = evictable_folders(path)
+    if not names:
+        say(f'keep   {repo.name}: {path.name}: idle, nothing to evict')
+        return
+    if not apply:
+        say(f'evict  {repo.name}: {path.name}: {", ".join(names)}')
+        return
+    for name in names:
+        shutil.rmtree(path / name, ignore_errors=True)
+    subprocess.run([sys.executable, str(BOOTSTRAP), str(path)], capture_output=True, check=False)
+    say(f'evicted {repo.name}: {path.name}: {", ".join(names)}')
+
+
+def sweep(repo, apply, say, options):
     git(repo, 'fetch', 'origin', '--prune', '--quiet')
     default = default_branch(repo)
     tickets, directories = open_tickets(), process_directories()
+    candidates = []
     for entry in worktrees(repo):
         path = Path(entry['worktree'])
         if not path.is_dir():
@@ -155,32 +217,52 @@ def sweep(repo, apply, say):
             if apply and 'locked' in entry:
                 git(repo, 'worktree', 'unlock', str(path))
             continue
-        reason = reason_to_keep(entry, repo, default, tickets, directories)
+        if git(path, 'status', '--porcelain').stdout.strip():
+            say(f'keep   {repo.name}: {path.name}: uncommitted changes')
+            continue
+        reason = reason_in_use(entry, tickets, directories)
+        if reason == 'commits no remote has' and is_merged(entry, default):
+            reason = None
         if reason:
             say(f'keep   {repo.name}: {path.name}: {reason}')
             continue
-        names = keepable_ignored(path)
-        if sum(size_of(path / name) for name in names) > MAX_ARCHIVE_BYTES:
-            say(f'keep   {repo.name}: {path.name}: its ignored files are too large to archive')
-            continue
-        if not apply:
-            say(f'remove {repo.name}: {path.name} (archives {len(names)} ignored paths)')
-            continue
-        saved = archive(repo, path, names) if names else None
-        result = git(repo, 'worktree', 'remove', str(path))
-        say(
-            f'removed {repo.name}: {path.name}, saved {saved}'
-            if not result.returncode
-            else f'failed {repo.name}: {path.name}: {result.stderr.strip()}'
-        )
+        candidates.append((idle_seconds(path), entry, path))
+    # Newest first; everything past the cap goes whatever its idle time.
+    candidates.sort(key=lambda item: item[0])
+    for rank, (idle, entry, path) in enumerate(candidates):
+        if is_merged(entry, default):
+            remove_worktree(repo, path, apply, say, 'merged')
+        elif idle > options.remove_after_days * 86400:
+            remove_worktree(repo, path, apply, say, f'idle {int(idle // 86400)} days')
+        elif rank >= options.keep_newest:
+            remove_worktree(repo, path, apply, say, f'over the newest {options.keep_newest}')
+        elif idle > options.evict_after_hours * 3600:
+            evict_folders(repo, path, apply, say)
+        else:
+            say(f'keep   {repo.name}: {path.name}: not merged')
     if apply:
         git(repo, 'worktree', 'prune')
+
+
+def prune_caches(apply, say):
+    for command in (['docker', 'builder', 'prune', '--force', '--filter', 'until=72h'], ['pnpm', 'store', 'prune']):
+        text = ' '.join(command)
+        if not apply:
+            say(f'would run {text}')
+        elif shutil.which(command[0]):
+            result = subprocess.run(command, text=True, capture_output=True, check=False)
+            say(f'ran    {text}: exit {result.returncode}')
+        else:
+            say(f'skip   {text}: {command[0]} is not installed')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--root', default=str(HOME / 'Workspace'))
+    parser.add_argument('--evict-after-hours', type=float, default=48)
+    parser.add_argument('--remove-after-days', type=float, default=7)
+    parser.add_argument('--keep-newest', type=int, default=25)
     parser.add_argument('repos', nargs='*')
     args = parser.parse_args()
     repos = [Path(repo) for repo in args.repos] or [item.parent for item in sorted(Path(args.root).glob('*/.git')) if item.is_dir()]
@@ -193,7 +275,9 @@ def main():
                 log.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} {line}\n')
 
     for repo in repos:
-        sweep(repo, args.apply, say)
+        sweep(repo, args.apply, say, args)
+    if not args.repos:
+        prune_caches(args.apply, say)
 
 
 if __name__ == '__main__':
