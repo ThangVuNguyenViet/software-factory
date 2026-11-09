@@ -83,8 +83,13 @@ test('a repository without design layers gets no design diff', async () => {
 })
 
 test('draw prints the whole head graph of one layer, for a page such as the plugs and sockets', async () => {
+  write('flows/release.procedure.yaml', STEPS('  - { id: uncommitted, kind: command, title: Uncommitted, depends_on: [gate] }\n'))
   const text = await draw(repo, 'Procedures')
   assert.match(text, /\["release: Review"\]:::context/)
+  // It reads the commit from a throwaway checkout: neither the uncommitted edit nor any file the extractor writes reaches the repository.
+  assert.doesNotMatch(text, /Uncommitted/)
+  assert.equal(git('status', '--porcelain'), 'M flows/release.procedure.yaml')
+  assert.equal(git('worktree', 'list').split('\n').length, 1)
   await assert.rejects(draw(repo, 'Missing'), /no design layer named Missing/)
 })
 

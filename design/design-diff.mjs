@@ -5,8 +5,8 @@
 //
 //   node design/design-diff.mjs --repo <checkout> --base <ref> [--head <ref>] [--config <ship.json>] --report <dir>
 //                                                       writes <dir>/design.md and <dir>/design.json
-//   node design/design-diff.mjs --repo <checkout> [--config <ship.json>] --draw <layer name>
-//                                                       prints the whole head graph of one layer, such as the plugs and sockets
+//   node design/design-diff.mjs --repo <checkout> [--config <ship.json>] [--head <ref>] --draw <layer name>
+//                                                       prints the whole graph of one layer at a commit, such as the plugs and sockets
 //
 // A layer: { "name": "...", "kind": "<a key of KINDS in extractors.mjs>", "watch": ["path/", ...], "link": ["dir/node_modules"],
 // "ignore": ["size"], "max": 40, plus the kind's own keys. A layer is read only when the change touches a path in `watch` (default: every path). Both commits are
@@ -130,13 +130,23 @@ export async function designDiff({ repo, base, head = 'HEAD', report, config = j
   return { drawn: texts.length, records }
 }
 
-/** The whole head graph of one layer, for a page that shows the system as it is, such as the plugs and sockets. */
-export async function draw(repo, name, config = join(repo, 'ship.json'), extractors = KINDS) {
+/**
+ * The whole graph of one layer at a commit, for a page that shows the system as it is, such as the plugs and sockets. It is read from
+ * a throwaway checkout too, so an extractor never writes into the repository's own (terraform init would).
+ */
+export async function draw(repo, name, config = join(repo, 'ship.json'), extractors = KINDS, ref = 'HEAD') {
   const layer = layersOf(config).find((candidate) => candidate.name === name)
   if (!layer) throw new Error(`${config} has no design layer named ${name}`)
-  const { graph, error } = await read(layer, { root: repo }, extractors)
-  if (error) throw new Error(error)
-  return mermaid({ nodes: graph.nodes.map((node) => ({ ...node, status: 'context' })), edges: graph.edges.map((edge) => ({ ...edge, status: 'context' })) })
+  const scratch = mkdtempSync(join(tmpdir(), 'design-draw-'))
+  const remove = checkout(repo, git(repo, 'rev-parse', `${ref}^{commit}`), join(scratch, 'head'), layer.link ?? [])
+  try {
+    const { graph, error } = await read(layer, { root: join(scratch, 'head'), scratch }, extractors)
+    if (error) throw new Error(error)
+    return mermaid({ nodes: graph.nodes.map((node) => ({ ...node, status: 'context' })), edges: graph.edges.map((edge) => ({ ...edge, status: 'context' })) })
+  } finally {
+    remove()
+    rmSync(scratch, { recursive: true, force: true })
+  }
 }
 
 export function parseArgs(words) {
@@ -151,7 +161,7 @@ export function parseArgs(words) {
   return args
 }
 
-const USAGE = 'usage: design-diff.mjs --repo <dir> --base <ref> [--head <ref>] [--config <ship.json>] --report <dir> | --repo <dir> [--config <ship.json>] --draw <layer>'
+const USAGE = 'usage: design-diff.mjs --repo <dir> --base <ref> [--head <ref>] [--config <ship.json>] --report <dir> | --repo <dir> [--config <ship.json>] [--head <ref>] --draw <layer>'
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   let args
@@ -164,7 +174,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const repo = resolve(args.repo ?? '.')
   const config = resolve(args.config ?? join(repo, 'ship.json'))
   try {
-    if (args.draw) console.log(await draw(repo, args.draw, config))
+    if (args.draw) console.log(await draw(repo, args.draw, config, KINDS, args.head ?? 'HEAD'))
     else if (args.base && args.report) {
       const done = await designDiff({ repo, base: args.base, head: args.head, report: resolve(args.report), config })
       console.log(done ? `design.md: ${done.drawn} layer${done.drawn === 1 ? '' : 's'} drawn` : 'design.md: ship.json declares no design layers')
