@@ -2,7 +2,7 @@
 
 The shared software factory used by every project: `bin/ship`, the ship procedure in `procedures/`, `bin/gh-agent`, `bin/worktree-sweep`, and the hub (`manage.py`, `projects.json`).
 
-Run a skill's procedure with `bin/skill-run <skill-dir> --input start.json`, not `aip run`: it skips a run that overlaps, logs one line per step to `runs/<skill>.jsonl`, stops what the steps left running, and prints only what the agent must judge. `bin/skill-run report` prints the counts and durations.
+Run a skill's procedure with `bin/skill-run <skill-dir> --input start.json`, not `aip run`: it skips a run that overlaps, logs one line per step to `runs/<skill>.jsonl`, stops what the steps left running, and prints only what the agent must judge. `bin/skill-run report` prints the counts and durations. A procedure's `decision` steps are answered by a decision model when `FASTINO_API_KEY` (Fastino's GLiDE) or `TYPESAFE_API_KEY` (TypeSafe's Jev) is in the environment or the main checkout's `.env`; an answer under the step's threshold, or a model that fails, goes to the agent, and the report counts who answered.
 
 Start a dev server, container or headless browser from a Claude Code session with `bin/session-track` (`run -- <command>`, or `pid`, `container`). The hook `bin/session-clean` then stops what the session noted when it ends and runs `bin/worktree-sweep` on its repository; it touches no other process and no worktree with uncommitted changes. Install the hook once from the main checkout with `bin/session-clean --install`. Tests: `python3 -m unittest discover -s tests`.
 
