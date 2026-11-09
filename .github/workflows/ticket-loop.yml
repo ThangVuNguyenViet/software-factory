@@ -1,0 +1,31 @@
+name: Ticket loop
+# A merge or a ticket change in this repository runs the ticket loop on the owner's Mac, from the Mac's main
+# hackathon checkout, where the loop lives (ThangVuNguyenViet/hackathon .claude/skills/ticket-loop/runner.md).
+# No timer and no model: the runner holds one connection to GitHub and waits for jobs. The job checks out nothing.
+# A merge comments on its PR what can start now; nothing starts without the owner's "start <n>".
+on:
+  pull_request:
+    types: [closed]
+  issues:
+    types: [labeled, unlabeled, closed, reopened]
+  workflow_dispatch:
+
+concurrency:
+  group: ticket-loop
+  cancel-in-progress: false
+
+jobs:
+  loop:
+    if: github.event_name != 'pull_request' || github.event.pull_request.merged == true
+    runs-on: [self-hosted, macOS, ticket-loop]
+    timeout-minutes: 15
+    steps:
+      - name: Run the loop for this event
+        env:
+          EVENT: ${{ github.event_name == 'issues' && 'ticket' || 'merge' }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        # The system Python has PyYAML, which loop.yaml needs; Homebrew's may not.
+        run: |
+          cd "${LOOP_CHECKOUT:-$HOME/Workspace/hackathon}"
+          /usr/bin/python3 .claude/skills/ticket-loop/scripts/on_github.py --event "$EVENT" ${PR:+--repo "$REPO" --pr "$PR"}
