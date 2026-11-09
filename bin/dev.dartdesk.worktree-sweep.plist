@@ -5,7 +5,7 @@
   <key>Label</key><string>dev.dartdesk.worktree-sweep</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/vietthangvunguyen/Workspace/deepseek-stack/bin/worktree-sweep</string>
+    <string>/Users/vietthangvunguyen/Workspace/software-factory/bin/worktree-sweep</string>
     <string>--apply</string>
   </array>
   <key>EnvironmentVariables</key>
