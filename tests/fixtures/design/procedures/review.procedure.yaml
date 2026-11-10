@@ -1,0 +1,5 @@
+name: review
+nodes:
+  - { id: start, kind: command, title: Start, run: ship review start }
+  - { id: owner, kind: human, title: Owner, depends_on: [start], outcomes: [{ label: ship, to: done }, { label: changes, to: start, loop: true, max: 2 }] }
+  - { id: done, kind: end }
