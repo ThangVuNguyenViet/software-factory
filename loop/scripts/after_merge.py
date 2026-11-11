@@ -21,10 +21,13 @@ import os
 import re
 import shutil
 import subprocess
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from loop import ROOT
+
+# The runner runs the loop with macOS's /usr/bin/python3 (3.9), which has no datetime.UTC.
+UTC = timezone.utc  # noqa: UP017
 
 # Where AO keeps its sessions' worktrees: AO_DATA_DIR, else ~/.ao/data.
 AO_WORKTREES = Path(os.environ.get('AO_DATA_DIR') or Path.home() / '.ao/data') / 'worktrees'
