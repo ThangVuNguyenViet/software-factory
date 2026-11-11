@@ -1,0 +1,48 @@
+---
+title: "One ticket through the loop and the ship review"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks P1, P2, P4, P6
+  }
+  class lg0 breaks
+  s0: Ticket queued (breaks P6)
+  s1: You said start, handed to a session
+  s2: Handed to a session
+  s3: Ticket being built (breaks P1)
+  s4: Review page waiting for you
+  s5: Thread asking you
+  s6: Thread stopped before a review page (breaks P4)
+  s7: Review page out of date
+  s8: Merged what the page showed
+  s9: Merged a commit the page never showed (breaks P2)
+  [*] --> s0
+  s0 --> s1: you type start #lt;n#gt; or you press Accept on a page naming it or you press Accept on another page or the Mac runs the loop
+  s0 --> s2: you press Accept on another page or the Mac runs the loop
+  s2 --> s1: you type start #lt;n#gt; or you press Accept on a page naming it
+  s1 --> s3: the session makes the worktree and starts
+  s1 --> s0: you press Accept on another page or the Mac runs the loop
+  s2 --> s3: the session makes the worktree and starts
+  s2 --> s0: you press Accept on another page or the Mac runs the loop
+  s3 --> s4: the thread publishes the review page
+  s3 --> s5: the thread asks you
+  s3 --> s6: the thread stops short
+  s4 --> s7: a commit is pushed after the page
+  s4 --> s8: you press Merge on GitHub or you answer ship
+  s0 --> s3: the session makes the worktree and starts
+  s7 --> s9: you press Merge on GitHub
+  class s0 tan
+  class s1 tan
+  class s2 tan
+  class s3 blue
+  class s4 yellow
+  class s5 blue
+  class s6 blue
+  class s7 yellow
+  class s8 teal
+  class s9 teal
+  class s3 breaks
+  class s9 breaks
+  class s6 breaks
+  class s0 breaks
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
