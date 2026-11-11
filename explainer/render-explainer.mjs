@@ -373,12 +373,17 @@ const SECTIONS = {
 export function renderPage(page) {
   const legend = page.source.legend.map((item) => `<span class="${item.kind}">${item.kind === 'ok' ? '✅' : '❓'} ${escape(item.label)}</span> means ${inline(item.means)}.`).join(' ');
   const css = readFileSync(join(HERE, 'explainer.css'), 'utf8');
+  const shared = readFileSync(join(HERE, '..', 'review', 'review-page.css'), 'utf8');
   const sections = page.sections.map((section) => SECTIONS[section.type](section, page).split(SCRIPT_MARK));
   return `<!doctype html>
 <meta charset="utf-8">
 <title>${escape(page.title)}</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Narrow:wght@600;700&family=Public+Sans:wght@400;600&family=JetBrains+Mono:wght@500&display=swap">
+<style data-review-shared>
+${shared.trim()}
+</style>
 <style>
 ${css}</style>
 <main>

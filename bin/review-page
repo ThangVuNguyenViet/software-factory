@@ -1,0 +1,7 @@
+#!/bin/sh
+# Builds review pages that follow the reader's light or dark theme, and checks pages and templates for colours of their own.
+#   bin/review-page build --title T --body body.html --out page.html
+#   bin/review-page restyle old-page.html --out page.html
+#   bin/review-page check [page.html ...]
+# See review/review-page.mjs.
+exec node "$(dirname "$0")/../review/review-page.mjs" "$@"
