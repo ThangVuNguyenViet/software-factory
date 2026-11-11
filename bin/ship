@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""The deterministic steps of the ship routine, shared by every project; the AI review in between is done by the worker.
+"""The deterministic steps of the ship routine, shared by every project. AO owns the sessions, the AI review and the merge.
 
-Work reaches the main branch only through these steps: a gate, a review, then the owner's `ship` or `changes: <notes>` on the
-exact commit they were shown. Run inside the ticket's checkout.
+Work reaches the main branch only through these steps: a gate, AO's review, then the owner's `ship` or `changes: <notes>` on the
+exact commit they were shown, merged by AO at that commit. Run inside the ticket's checkout (an AO worker's worktree).
 
   ship path                                     print where this checkout's report belongs: inside its git directory, so a reboot
                                                 keeps it and it never enters a commit
@@ -17,26 +17,26 @@ exact commit they were shown. Run inside the ticket's checkout.
                                                 DIR/design.md, the approval page and the PR description, never failing for it
   ship record ship|changes --report DIR [--notes TEXT]
                                                 write the owner's verdict; refused when the branch moved since request-approval
-  ship merge --report DIR --pr N                merge the approved commit only, as the owner's GitHub account
-  ship review start --report DIR                open the next AI review round: refused after three, so the author rethinks the approach
-                                                and the owner decides; writes DIR/review-diff.patch, the whole diff in round 1 and only
-                                                what changed since the last round after that
-  ship review record --report DIR --findings FILE
-                                                keep the round's findings (JSON list of {class, kind, summary, where}): only kind bug or
-                                                security blocks, decision goes to the owner, style is dropped, and a class posted in an
-                                                earlier round is never posted again; writes DIR/review-findings.json, exits 1 while
-                                                something blocks, and logs rounds-to-pass to SHIP_REVIEW_LOG (runs/review-rounds.jsonl)
+  ship review trigger --report DIR --pr N [--rerun]
+                                                start AO's reviewer on this session's PR (`ao review trigger --pr <url>`); refused after
+                                                three rounds without an approval, so the author rethinks the approach and the owner decides
+  ship review status --report DIR --pr N        read AO's review of the PR (`ao review ls --json`) and write DIR/review.json: exits 0
+                                                when AO approved the PR's current head, 1 when it asked for changes, 3 while it runs or
+                                                has not reviewed this head; logs rounds-to-pass to SHIP_REVIEW_LOG (runs/review-rounds.jsonl)
+  ship merge --report DIR --pr N                merge only the approved commit through AO:
+                                                `ao pr merge N --url <PR url> --expected-head-sha <approved commit>`
 
-The owner's account for `merge` is the gh config in SHIP_OWNER_GH_CONFIG (default ~/.config/gh); SHIP_GH replaces the gh binary.
+AO_SESSION_ID names the worker session whose PR is reviewed (AO sets it); SHIP_AO replaces the ao binary and SHIP_GH the gh binary.
 """
 
-import argparse, fcntl, json, os, re, signal, subprocess, sys, time
+import argparse, fcntl, json, os, re, shutil, signal, subprocess, sys, time
 from pathlib import Path
 
 MAX_REWORKS = 2
 # Anthropic's code review fixes: at most three agent review rounds, then the approach is rethought rather than patched again.
 MAX_REVIEW_ROUNDS = 3
-REVIEW_KINDS = {'bug': 'blocking', 'security': 'blocking', 'decision': 'decisions', 'style': None}
+# What `ship review status` exits with: approved, changes requested, not done yet.
+REVIEW_EXIT = {'approved': 0, 'changes_requested': 1, 'pending': 3}
 REVIEW_LOG = Path(os.environ.get('SHIP_REVIEW_LOG', Path(__file__).resolve().parent.parent / 'runs' / 'review-rounds.jsonl'))
 # The design diff generator lives beside this script, so every project that ships through it draws its design diff the same way.
 DESIGN_DIFF = Path(__file__).resolve().parent.parent / 'design' / 'design-diff.mjs'
@@ -304,9 +304,8 @@ def design_diff(report, base):
 def put_in_pr(pr, section):
     """Puts the design diff into the PR description between its marks, replacing the one written for an earlier commit. A failure is
     reported and never stops the request: the approval page holds the same section."""
-    gh = os.environ.get('SHIP_GH', 'gh')
-    repo = os.environ.get('DSH_SUPERAGENT_GITHUB_REPOSITORY')
-    repo_args = ['--repo', repo] if repo else []
+    gh = gh_binary()
+    repo_args = []
     try:
         read = sh([gh, 'pr', 'view', str(pr), '--json', 'body', '--jq', '.body', *repo_args])
         if read.returncode:
@@ -354,11 +353,24 @@ def approval_document(report, summary, commit, gate_result, since, documents):
         lines += [(report / 'design.md').read_text().strip(), '']
     for name in documents:
         lines += [f'## {name}', '', Path(name).read_text().strip(), '']
+    lines += ['## Review findings', '', review_text(report, commit)]
+    return '\n'.join(lines) + '\n'
+
+
+def review_text(report, commit):
+    """AO's review of this commit (review.json, from `ship review status`), else the worker's review.md."""
+    seen = read_json(report / 'review.json')
+    if seen:
+        if seen.get('commit') != commit:
+            return f'AO has not reviewed `{commit[:9]}` yet; its last review was of `{str(seen.get("commit"))[:9]}`.'
+        said = {'approved': 'AO approved this commit.', 'changes_requested': 'AO asked for changes on this commit.'}
+        return (
+            said.get(seen['verdict'], 'AO is reviewing this commit.') + ('\n\n' + seen['body'].strip() if seen.get('body') else '')
+        ).strip()
     findings = (report / 'review.md').read_text().strip().split('\n')
     if findings[0].startswith('# '):
         findings = findings[1:]
-    lines += ['## Review findings', '', '\n'.join(findings).strip()]
-    return '\n'.join(lines) + '\n'
+    return '\n'.join(findings).strip()
 
 
 def unpushed(commit):
@@ -388,9 +400,10 @@ def request_approval(args):
         sys.exit(
             f'ship: {commit[:9]} is not pushed: GitHub has {remote[:9]} on this branch, so Ship could not merge it. Push it, then ask again.'
         )
-    review = report / 'review.md'
-    if not review.exists():
-        sys.exit(f'ship: {review} is missing; the review must be written before approval is requested.')
+    if not (report / 'review.json').exists() and not (report / 'review.md').exists():
+        sys.exit(
+            f"ship: no review in {report}; run `ship review trigger` and `ship review status` (AO's review) before approval is requested."
+        )
     base = base_of(report, None)
     documents = markdown_only_changes(base)
     design = design_diff(report, base)
@@ -449,8 +462,35 @@ def record(args):
     print(f'recorded {args.verdict} for {commit[:9]}')
 
 
+def ao_binary():
+    return os.environ.get('SHIP_AO') or shutil.which('ao') or '/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao'
+
+
+def gh_binary():
+    return os.environ.get('SHIP_GH') or shutil.which('gh') or 'gh'
+
+
+def ao(*args):
+    """One `ao` call; the session is AO_SESSION_ID unless a positional session id is passed."""
+    return sh([ao_binary(), *args])
+
+
+def pr_url(pr):
+    """The full URL of PR `pr` of this checkout's repository, from GitHub."""
+    if re.match(r'^https://', str(pr)):
+        return str(pr)
+    shown = sh([gh_binary(), 'pr', 'view', str(pr), '--json', 'url', '--jq', '.url'])
+    if shown.returncode or not shown.stdout.strip():
+        sys.exit(f'ship: could not read the URL of PR {pr} from GitHub: {shown.stderr.strip()[-300:]}')
+    return shown.stdout.strip()
+
+
+def pr_number(url):
+    return int(url.rstrip('/').rsplit('/', 1)[-1])
+
+
 def review_state(report):
-    return read_json(report / 'review-rounds.json', {'rounds': [], 'open': None})
+    return read_json(report / 'review-rounds.json', {'rounds': []})
 
 
 def log_review(report, rounds, passed):
@@ -462,77 +502,98 @@ def log_review(report, rounds, passed):
         'report': str(report.resolve()),
         'rounds': rounds,
         'passed': passed,
+        'reviewer': 'ao',
     }
     with REVIEW_LOG.open('a') as log:
         log.write(json.dumps(entry) + '\n')
 
 
-def review_start(args):
+def review_trigger(args):
+    """Starts AO's reviewer on this PR's head. A round is one reviewed head; after three without an approval the approach is rethought."""
     report = Path(args.report)
+    report.mkdir(parents=True, exist_ok=True)
     state = review_state(report)
-    rounds = state['rounds']
-    if len(rounds) >= MAX_REVIEW_ROUNDS:
+    commit = head()
+    rounds = [r for r in state['rounds'] if r['commit'] != commit]
+    if len(rounds) >= MAX_REVIEW_ROUNDS and not any(r.get('verdict') == 'approved' for r in state['rounds']):
         log_review(report, len(rounds), False)
         sys.exit(
             f'ship: {len(rounds)} review rounds without passing; rethink the approach instead of patching it again. '
             'The run stops here for the owner.'
         )
-    since = rounds[-1]['commit'] if rounds else None
-    git_range = f'{since}..HEAD' if since else f'{base_of(report, None)}...HEAD'
-    (report / 'review-diff.patch').write_text(sh(['git', 'diff', git_range]).stdout)
-    state['open'] = {'round': len(rounds) + 1, 'commit': head()}
+    remote = unpushed(commit)
+    if remote:
+        sys.exit(f'ship: {commit[:9]} is not pushed (GitHub has {remote[:9]}); AO reviews what is on the PR, so push first.')
+    url = pr_url(args.pr)
+    started = ao('review', 'trigger', '--pr', url, *(['--rerun'] if args.rerun else []))
+    print((started.stdout + started.stderr).strip())
+    if started.returncode:
+        sys.exit(started.returncode)
+    if not any(r['commit'] == commit for r in state['rounds']):
+        state['rounds'].append({'round': len(state['rounds']) + 1, 'commit': commit, 'pr': url})
     (report / 'review-rounds.json').write_text(json.dumps(state, indent=1))
-    what = 'the whole change' if not since else f'only what changed since round {len(rounds)} ({since[:9]})'
-    print(f'review round {len(rounds) + 1} of {MAX_REVIEW_ROUNDS}: read {report / "review-diff.patch"}, {what}.')
-
-
-def class_key(name):
-    return ' '.join(str(name).lower().split())
-
-
-def review_record(args):
-    report = Path(args.report)
-    state = review_state(report)
-    if not state.get('open'):
-        sys.exit('ship: no review round is open; run `ship review start` first.')
-    findings = read_json(args.findings)
-    if not isinstance(findings, list):
-        sys.exit(f'ship: {args.findings} is not a JSON list of findings.')
-    for finding in findings:
-        if not isinstance(finding, dict) or not finding.get('class') or finding.get('kind') not in REVIEW_KINDS:
-            print(f'ship: each finding needs a class and a kind, one of {", ".join(REVIEW_KINDS)}: {json.dumps(finding)}', file=sys.stderr)
-            sys.exit(2)
-    posted = {key for done in state['rounds'] for key in done['classes']}
-    kept = {'blocking': [], 'decisions': []}
-    repeats = style = 0
-    for finding in findings:
-        key = class_key(finding['class'])
-        if key in posted:
-            repeats += 1
-            continue
-        lane = REVIEW_KINDS[finding['kind']]
-        if lane is None:
-            style += 1
-            continue
-        posted.add(key)
-        kept[lane].append(finding)
-    number = state['open']['round']
-    new_classes = [class_key(f['class']) for lane in kept.values() for f in lane]
-    state['rounds'].append({'round': number, 'commit': state['open']['commit'], 'classes': new_classes, 'blocking': len(kept['blocking'])})
-    state['open'] = None
-    (report / 'review-rounds.json').write_text(json.dumps(state, indent=1))
-    (report / 'review-findings.json').write_text(json.dumps({'round': number, **kept}, indent=1))
     print(
-        f'review round {number}: {len(kept["blocking"])} blocking, {len(kept["decisions"])} for the owner, '
-        f'{repeats} already posted, {style} style dropped.'
+        f'review round {len([r for r in state["rounds"]])} of {MAX_REVIEW_ROUNDS} started on {commit[:9]}; check it with `ship review status`.'
     )
-    if kept['blocking']:
-        sys.exit(1)
-    print(f'review passed in round {number}.')
-    log_review(report, number, True)
+
+
+def ao_review(reviews, url):
+    """AO's review entry of PR `url` from `ao review ls --json`, or None."""
+    return next(
+        (r for r in (reviews or {}).get('reviews', []) if r.get('prUrl') == url or str(r.get('prNumber')) == str(pr_number(url))), None
+    )
+
+
+def review_verdict(entry, commit):
+    """approved, changes_requested or pending, for AO's latest run on `commit`. A run on another head says nothing about this one."""
+    run = (entry or {}).get('latestRun') or {}
+    if run.get('targetSha') != commit or run.get('verdict') not in ('approved', 'changes_requested'):
+        return 'pending'
+    return run['verdict']
+
+
+def review_status(args):
+    """Reads AO's review of the PR's current head and writes it to DIR/review.json, which request-approval puts on the owner's page."""
+    report = Path(args.report)
+    report.mkdir(parents=True, exist_ok=True)
+    url = pr_url(args.pr)
+    listed = ao('review', 'ls', '--json')
+    try:
+        reviews = json.loads(listed.stdout) if listed.returncode == 0 else None
+    except ValueError:
+        reviews = None
+    if reviews is None:
+        sys.exit(f"ship: could not read AO's reviews (`ao review ls --json`): {listed.stderr.strip()[-300:]}")
+    commit = head()
+    entry = ao_review(reviews, url)
+    verdict = review_verdict(entry, commit)
+    run = (entry or {}).get('latestRun') or {}
+    (report / 'review.json').write_text(
+        json.dumps(
+            {
+                'pr': url,
+                'commit': commit,
+                'verdict': verdict,
+                'status': run.get('status'),
+                'run': run.get('id'),
+                'body': run.get('body', ''),
+            },
+            indent=1,
+        )
+    )
+    state = review_state(report)
+    for done in state['rounds']:
+        if done['commit'] == commit and verdict != 'pending' and done.get('verdict') != verdict:
+            done['verdict'] = verdict
+            (report / 'review-rounds.json').write_text(json.dumps(state, indent=1))
+            if verdict == 'approved':
+                log_review(report, done['round'], True)
+    print(f'AO review of {commit[:9]}: {verdict}' + (f' ({run.get("status")})' if verdict == 'pending' and run.get('status') else '') + '.')
+    sys.exit(REVIEW_EXIT[verdict])
 
 
 def merge(args):
+    """Merges the commit the owner approved, through AO, which rechecks merge readiness and refuses a head that moved."""
     report = Path(args.report)
     request = read_json(report / 'request.json')
     history = verdicts(report)
@@ -541,20 +602,11 @@ def merge(args):
     approved = history[-1]['commit']
     if head() != approved or approved != request['commit']:
         sys.exit('ship: the branch is not at the commit the owner approved; nothing merges.')
-    owner_gh = os.environ.get('SHIP_GH', '/opt/homebrew/bin/gh')
-    env = {k: v for k, v in os.environ.items() if k not in ('GH_TOKEN', 'GITHUB_TOKEN')}
-    env['GH_CONFIG_DIR'] = os.environ.get('SHIP_OWNER_GH_CONFIG', str(Path.home() / '.config/gh'))
-    repo = os.environ.get('DSH_SUPERAGENT_GITHUB_REPOSITORY')
-    repo_args = ['--repo', repo] if repo else []
-
-    def gh(*command, **kw):
-        return subprocess.run([owner_gh, *command], env=env, text=True, capture_output=True, **kw)
-
+    url = pr_url(args.pr)
+    number = pr_number(url)
     # Asked of GitHub, not of the report: the base changes when the PR below merges.
-    pull = gh(
-        'pr', 'view', str(args.pr), '--json', 'baseRefName,headRefName', '--jq', '.baseRefName + " " + .headRefName', *repo_args
-    ).stdout.split()
-    live_base, branch = pull if len(pull) == 2 else (None, None)
+    pull = sh([gh_binary(), 'pr', 'view', url, '--json', 'baseRefName', '--jq', '.baseRefName'])
+    live_base = pull.stdout.strip() or None
     stacked_on = request.get('stackedOn')
     if stacked_on:
         if live_base is None:
@@ -562,44 +614,36 @@ def merge(args):
         if live_base == stacked_on:
             sys.exit(f'ship: this PR sits on {stacked_on}, which has not merged; ship that one first.')
         # The PR below may have changed after this one was built and reviewed on it; merging then would ship a mix nobody saw.
-        below = gh(
-            'pr', 'list', '--state', 'merged', '--head', stacked_on, '--json', 'headRefOid', '--jq', '.[0].headRefOid', *repo_args
-        ).stdout.strip()
-        if below:
+        repo = url.split('/pull/')[0].removeprefix('https://github.com/')
+        below = sh(
+            [
+                gh_binary(),
+                'pr',
+                'list',
+                '--repo',
+                repo,
+                '--state',
+                'merged',
+                '--head',
+                stacked_on,
+                '--json',
+                'headRefOid',
+                '--jq',
+                '.[0].headRefOid',
+            ]
+        )
+        if below.stdout.strip():
             sh(['git', 'fetch', 'origin'])
-            if sh(['git', 'merge-base', '--is-ancestor', below, approved]).returncode != 0:
+            if sh(['git', 'merge-base', '--is-ancestor', below.stdout.strip(), approved]).returncode != 0:
                 sys.exit(f'ship: {stacked_on} changed after this PR was built on it; update this branch and ask for approval again.')
     elif live_base and live_base.split('/')[-1] != default_base().split('/')[-1]:
         sys.exit(f'ship: this PR sits on {live_base}, which has not merged; ship that one first.')
-    body = f'Approved: {approved} (owner, {time.strftime("%Y-%m-%d")}; approval.md)'
-    # A worker's PR is usually a draft, which GitHub will not merge; the owner's `ship` is what makes it ready.
-    gh('pr', 'ready', str(args.pr), *repo_args)
-    # A merge commit, never a squash or rebase: the commits of PRs stacked on this one keep their ids, so their approvals stay valid.
-    result = subprocess.run(
-        [owner_gh, 'pr', 'merge', str(args.pr), '--merge', '--match-head-commit', approved, '--body', body, *repo_args], env=env
-    )
+    result = ao('pr', 'merge', str(number), '--url', url, '--expected-head-sha', approved)
+    print((result.stdout + result.stderr).strip())
     if result.returncode:
-        on_github = gh('pr', 'view', str(args.pr), '--json', 'headRefOid', '--jq', '.headRefOid', *repo_args).stdout.strip()
-        if on_github and on_github != approved:
-            sys.exit(
-                f'ship: GitHub has {on_github[:9]} on this PR, not the approved {approved[:9]}. Push the approved commit, let its checks run, and ask for approval again.'
-            )
         sys.exit(result.returncode)
-    (report / 'merged.json').write_text(json.dumps({'commit': approved, 'at': time.strftime('%Y-%m-%dT%H:%M:%S%z')}))
-    if branch:
-        tidy_branch(gh, repo_args, repo, branch, live_base)
-
-
-def tidy_branch(gh, repo_args, repo, branch, base):
-    """Moves PRs stacked on the merged branch to its base, then deletes it. In this order: deleting first can close them, and the merge already
-    happened, so a problem here is reported and leaves the branch in place rather than failing."""
-    above = gh('pr', 'list', '--base', branch, '--state', 'open', '--json', 'number', '--jq', '.[].number', *repo_args).stdout.split()
-    moved = [gh('pr', 'edit', number, '--base', base, *repo_args).returncode == 0 for number in above]
-    if not all(moved):
-        print(f'ship: merged, but could not move every PR stacked on {branch} to {base}; left the branch in place.', file=sys.stderr)
-        return
-    target = repo or '{owner}/{repo}'
-    gh('api', '-X', 'DELETE', f'repos/{target}/git/refs/heads/{branch}')
+    (report / 'merged.json').write_text(json.dumps({'commit': approved, 'pr': url, 'by': 'ao', 'at': time.strftime('%Y-%m-%dT%H:%M:%S%z')}))
+    print(f'merged {approved[:9]} through AO.')
 
 
 def main():
@@ -631,13 +675,15 @@ def main():
     p.add_argument('--pr', required=True)
     p.set_defaults(run=merge)
     review = commands.add_parser('review').add_subparsers(dest='step', required=True)
-    p = review.add_parser('start')
+    p = review.add_parser('trigger')
     p.add_argument('--report', required=True)
-    p.set_defaults(run=review_start)
-    p = review.add_parser('record')
+    p.add_argument('--pr', required=True)
+    p.add_argument('--rerun', action='store_true')
+    p.set_defaults(run=review_trigger)
+    p = review.add_parser('status')
     p.add_argument('--report', required=True)
-    p.add_argument('--findings', required=True)
-    p.set_defaults(run=review_record)
+    p.add_argument('--pr', required=True)
+    p.set_defaults(run=review_status)
     args = parser.parse_args()
     args.run(args)
 

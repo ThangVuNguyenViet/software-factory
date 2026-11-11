@@ -1,36 +1,28 @@
-# The ship routine as data. `procedure.mjs graph` draws it, `check` validates it, `capsule` compiles its agent steps into a
-# dsh_workflow capsule. Command and human steps are enforced by bin/ship, which refuses anything out of order.
+# The ship routine as data. `procedure.mjs graph` draws it and `check` validates it. Command and human steps are enforced by
+# bin/ship, which refuses anything out of order; the review is AO's reviewer, and the merge goes through AO at the approved commit.
 name: ship
-description: Gate, review, owner approval, then merge of only the approved commit.
-inputs: [reportDir, standards, tickets]
+description: Gate, AO's review, owner approval, then an AO merge of only the approved commit.
+inputs: [reportDir]
 nodes:
-  - id: review_start
+  - id: review_trigger
     kind: command
-    title: Open the next review round, at most three
-    run: ship review start --report {reportDir}
-    on_fail: after three rounds the author rethinks the approach and the run stops for the owner
+    title: Start AO's reviewer on the PR head, at most three rounds
+    run: ship review trigger --report {reportDir} --pr <number>
+    on_fail: after three rounds without an approval the author rethinks the approach and the run stops for the owner
   - id: review
     kind: agents
-    title: Review the diff since the last round
-    depends_on: [review_start]
-    # One reviewer on purpose: a fresh agent costs about 90k uncached tokens, so fanning out per standard and per ticket, then
-    # verifying and synthesizing, cost several times one review. Its worker weighs the findings against the repository rules.
-    # Anthropic's code review fixes (rounds to pass 2.08 -> 1.32): three rounds at most, later rounds read only the new diff,
-    # a finding names its whole class, a finding is never posted twice, and only bugs and security issues block.
-    reviewer: >-
-      Review the change against the repository's documented coding standards ({standards}) and the requirements of {tickets}.
-      A bug, an unmet acceptance box or a security issue is kind bug or security; a choice only the owner can make is a decision.
-      Skip what tooling enforces, report behaviour nobody asked for, and drop anything that contradicts AGENTS.md or asks for a special case.
-  - id: review_record
+    title: AO's reviewer reads the PR head and comments inline
+    depends_on: [review_trigger]
+  - id: review_status
     kind: command
-    title: Keep only new bug and security classes; repeats and style are dropped
+    title: Read AO's verdict on this head
     depends_on: [review]
-    run: ship review record --report {reportDir} --findings {reportDir}/findings.json
-    on_fail: back to the worker to fix each blocking class everywhere, then review_start again
+    run: ship review status --report {reportDir} --pr <number>
+    on_fail: changes requested go back to the worker, who fixes, pushes and starts review_trigger again
   - id: gate
     kind: command
     title: Run the full gate once, on the final commit
-    depends_on: [review_record]
+    depends_on: [review_status]
     run: ship gate --report {reportDir}
     on_fail: back to the worker to fix
   - id: request_approval
@@ -44,10 +36,10 @@ nodes:
     depends_on: [request_approval]
     outcomes:
       - { label: ship, to: merge }
-      - { label: "changes: notes", to: review_start, loop: true, max: 2 }
+      - { label: "changes: notes", to: review_trigger, loop: true, max: 2 }
   - id: merge
     kind: command
-    title: Merge only the approved commit, bottom of a stack first
+    title: AO merges only the approved commit, bottom of a stack first
     run: ship merge --report {reportDir} --pr <number>
   - id: done
     kind: end
