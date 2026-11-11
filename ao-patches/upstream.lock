@@ -1,6 +1,8 @@
 {
-  "tag": "v0.14.11-nightly.202611102030",
-  "commit": "999321b38cc5f57bc53ab9c255cb10c4e8999e68",
-  "patches": [],
-  "updated": "2026-11-11T10:30:00Z"
+  "tag": "v0.14.11-nightly.202611111028",
+  "commit": "4511197a110ac822ac0d127f2e052cbb82be99b8",
+  "patches": [
+    "0002-Let-Pi-Chat-take-steering-into-a-running-turn.patch"
+  ],
+  "updated": "2026-11-11T18:18:06Z"
 }
