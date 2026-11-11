@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pele pele-state" viewBox="0 0 2226 1131" width="2226" height="1131" style="max-width:100%;height:auto;--_bg:var(--pele-bg,#fff);--_fg:var(--pele-fg,#1f1f1f);--_m:var(--pele-muted,#6e6e6e);--_l:var(--pele-line,#1f1f1f);--_s:var(--pele-surface,#f3f3f3);--_a:var(--pele-surface-alt,#e6e6e6);--_b:var(--pele-border,#8a8a8a);--_c:var(--pele-accent,#5b7bd5);color:var(--_fg);--_tw:var(--pele-title-weight,bold);--_fm:var(--pele-font-mono,monospace);font:16px sans-serif;letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;font-family:var(--pele-font,sans-serif)" fill="var(--_fg)" role="graphics-document document" aria-roledescription="state"><style>
+.pele {
+  --pele-bg: #ffffff;
+  --pele-fg: #1c1c1c;
+  --pele-muted: #656565;
+  --pele-line: #808080;
+  --pele-surface: #fcfcfc;
+  --pele-surface-alt: #f1f1f1;
+  --pele-border: #c9c9c9;
+}
+.pele .blue rect { fill: #c3e0ff; }
+.pele .orange rect { fill: #f0d3bf; }
+.pele .purple rect { fill: #e3d5ff; }
+.pele .yellow rect { fill: #f0dcbf; }
+.pele .teal rect { fill: #bfe3df; }
+.pele .tan rect { fill: #e5d9ce; }
+.pele .pink rect { fill: #ffcbe6; }
+.pele .breaks rect {
+  fill: #ffecee !important;
+  stroke: #e72e3b !important;
+  stroke-width: 2.5px !important;
+}
+.pele .breaks text {
+  fill: #cd2834 !important;
+}
+.pele .mayBreak rect {
+  fill: #fff3e6 !important;
+  stroke: #e8730c !important;
+  stroke-width: 2.5px !important;
+}
+.pele .mayBreak text {
+  fill: #b85a06 !important;
+}
+.pele .bugPath rect {
+  stroke: #1680f3 !important;
+  stroke-width: 2.5px !important;
+}
+.pele .repeats rect {
+  stroke: #9b35d6 !important;
+  stroke-width: 2.5px !important;
+  stroke-dasharray: 6 3;
+}
+@media (prefers-color-scheme: dark) {
+  .pele {
+    --pele-bg: #1f1f1f;
+    --pele-fg: #f5f5f5;
+    --pele-muted: #acacac;
+    --pele-line: #939393;
+    --pele-surface: #121212;
+    --pele-surface-alt: #2c2c2c;
+    --pele-border: #4e4e4e;
+  }
+  .pele .blue rect { fill: #1b3857; }
+  .pele .orange rect { fill: #573117; }
+  .pele .purple rect { fill: #3c2e57; }
+  .pele .yellow rect { fill: #573d17; }
+  .pele .teal rect { fill: #174641; }
+  .pele .tan rect { fill: #3d3127; }
+  .pele .pink rect { fill: #57233e; }
+  .pele .breaks rect {
+    fill: #2e2021 !important;
+    stroke: #cf2b35 !important;
+  }
+  .pele .breaks text {
+    fill: #ff6463 !important;
+  }
+  .pele .mayBreak rect {
+    fill: #2e2619 !important;
+    stroke: #d0700f !important;
+  }
+  .pele .mayBreak text {
+    fill: #ffa257 !important;
+  }
+  .pele .bugPath rect {
+    stroke: #116dd2 !important;
+  }
+  .pele .repeats rect {
+    stroke: #9a3fcf !important;
+  }
+}
+</style><text class="pele-title" font-weight="var(--_tw)" text-anchor="middle" xml:space="preserve"><tspan x="1113" y="25.6">One ticket through the loop and the ship review</tspan></text><g transform="translate(0,36)"><g class="pele-clusters"><g class="pele-cluster pele-state-composite" data-id="legend"><rect x="474.92" y="8" width="1742.59" height="256" rx="10" fill="var(--_a)" fill-opacity="0.5" stroke="var(--_b)"/><path d="M474.92,44H2217.51" fill="none" stroke="var(--_b)"/><text class="pele-cluster-label" x="1346.22" y="31.6" text-anchor="middle">Legend</text></g></g><g class="pele-edges" fill="none" stroke="var(--_l)" stroke-linecap="round"><g class="pele-edge pele-transition" data-id="edge0"><path d="M427.92,264L427.92,301"/><path class="pele-marker" d="M427.92,308L424.56,300L431.28,300Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge1"><path d="M413.67,352L413.67,365C413.67,392.5 333.35,392.5 333.35,420L333.35,489"/><path class="pele-marker" d="M333.35,496L329.99,488L336.71,488Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge2"><path d="M434.17,352L434.17,365C434.17,381.74 563.96,392 775.74,392C987.51,392 1117.31,402.64 1117.31,420L1117.31,480"/><path class="pele-marker" d="M1117.31,487L1113.95,479L1120.67,479Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge3"><path d="M422.28,510C448.28,502 448.28,534 428.97,528.06"/><path class="pele-marker" d="M422.28,526L430.91,525.14L428.94,531.56Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge4"><path d="M1236.92,510C1262.92,502 1262.92,534 1243.61,528.06"/><path class="pele-marker" d="M1236.92,526L1245.56,525.14L1243.58,531.56Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge5"><path d="M1125.31,549L1125.31,612.5C1125.31,615.97 447.94,622.91 447.94,626.38L447.94,631"/><path class="pele-marker" d="M447.94,638L444.58,630L451.3,630Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge6"><path d="M1184.92,487L1184.92,475.19C1184.92,467.59 1290.45,467.59 1290.45,460L1290.45,420C1290.45,395.2 1130.79,380 870.31,380C609.82,380 450.17,374.02 450.17,364.25L450.17,359"/><path class="pele-marker" d="M450.17,352L453.53,360L446.81,360Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge7"><path d="M333.35,540L333.35,612.5C333.35,619.44 399.9,619.44 399.9,626.38L399.9,631"/><path class="pele-marker" d="M399.9,638L396.54,630L403.26,630Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge8"><path d="M411.92,682L411.92,759"/><path class="pele-marker" d="M411.92,766L408.56,758L415.28,758Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge9"><path d="M411.92,828L411.92,905"/><path class="pele-marker" d="M411.92,912L408.56,904L415.28,904Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge10"><path d="M411.92,956L411.92,1018"/><path class="pele-marker" d="M411.92,1025L408.56,1017L415.28,1017Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge11"><path d="M447.94,682C447.94,686.63 892.87,695.88 892.87,700.5L892.87,759"/><path class="pele-marker" d="M892.87,766L889.51,758L896.23,758Z" fill="var(--_l)" stroke="none"/></g><g class="pele-edge pele-transition" data-id="edge12"><path d="M996.48,789C1022.48,781 1022.48,813 1003.17,807.06"/><path class="pele-marker" d="M996.48,805L1005.11,804.14L1003.14,810.56Z" fill="var(--_l)" stroke="none"/></g></g><g class="pele-edge-labels" font-size="14"><g class="pele-edge-label" data-id="edge1"><rect x="240.25" y="422" width="186.21" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="333.35" y="435.9">you press Accept on another</tspan><tspan x="333.35" y="453.9">page</tspan></text></g><g class="pele-edge-label" data-id="edge2"><rect x="1057.27" y="429.5" width="120.07" height="21" rx="3" fill="var(--_bg)"/><text x="1117.31" y="444.9" text-anchor="middle">you type start &lt;n&gt;</text></g><g class="pele-edge-label" data-id="edge3"><rect x="454.28" y="500" width="206.42" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="557.49" y="513.9">a session reads the start task or</tspan><tspan x="557.49" y="531.9">other tickets fill the room</tspan></text></g><g class="pele-edge-label" data-id="edge4"><rect x="1268.92" y="482" width="206.42" height="72" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="1372.13" y="495.9">a session reads the start task or</tspan><tspan x="1372.13" y="513.9">other tickets fill the room or you</tspan><tspan x="1372.13" y="531.9">press Accept on another page</tspan><tspan x="1372.13" y="549.9">or the Mac sleeps</tspan></text></g><g class="pele-edge-label" data-id="edge5"><rect x="1022.88" y="574.5" width="204.85" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="1125.31" y="588.4">the session makes the worktree</tspan><tspan x="1125.31" y="606.4">and starts</tspan></text></g><g class="pele-edge-label" data-id="edge6"><rect x="1197.34" y="422" width="186.21" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="1290.45" y="435.9">you press Accept on another</tspan><tspan x="1290.45" y="453.9">page</tspan></text></g><g class="pele-edge-label" data-id="edge7"><rect x="230.92" y="574.5" width="204.85" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="333.35" y="588.4">the session makes the worktree</tspan><tspan x="333.35" y="606.4">and starts</tspan></text></g><g class="pele-edge-label" data-id="edge8"><rect x="311.04" y="702.5" width="201.76" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="411.92" y="716.4">the thread publishes the review</tspan><tspan x="411.92" y="734.4">page</tspan></text></g><g class="pele-edge-label" data-id="edge9"><rect x="319.99" y="848.5" width="183.85" height="36" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="411.92" y="862.4">a commit is pushed after the</tspan><tspan x="411.92" y="880.4">page</tspan></text></g><g class="pele-edge-label" data-id="edge10"><rect x="322.33" y="976.5" width="179.18" height="21" rx="3" fill="var(--_bg)"/><text x="411.92" y="991.9" text-anchor="middle">you press Merge on GitHub</text></g><g class="pele-edge-label" data-id="edge11"><rect x="821.17" y="710" width="143.41" height="21" rx="3" fill="var(--_bg)"/><text x="892.87" y="725.4" text-anchor="middle">the thread stops short</text></g><g class="pele-edge-label" data-id="edge12"><rect x="1028.48" y="770" width="206.42" height="54" rx="3" fill="var(--_bg)"/><text text-anchor="middle" xml:space="preserve"><tspan x="1131.69" y="783.9">a session reads the start task or</tspan><tspan x="1131.69" y="801.9">the Mac wakes or the Mac</tspan><tspan x="1131.69" y="819.9">sleeps</tspan></text></g></g><g class="pele-nodes"><g class="pele-node pele-state tan mayBreak bugPath" data-id="s0" transform="translate(427.92,330)"><rect x="-66.25" y="-22" width="132.5" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)" style="fill:#fff3e6;stroke:#e8730c;stroke-width:2.5px;"/><text class="pele-label" style="fill:#b85a06;" x="0" y="5.6" text-anchor="middle">Ticket queued</text></g><g class="pele-node pele-state tan bugPath" data-id="s1" transform="translate(333.35,518)"><rect x="-88.93" y="-22" width="177.86" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Handed to a session</text></g><g class="pele-node pele-state tan bugPath" data-id="s2" transform="translate(1125.31,518)"><rect x="-111.62" y="-31" width="223.23" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">You said start, handed to a</tspan><tspan x="0" y="16.1">session</tspan></text></g><g class="pele-node pele-state blue mayBreak bugPath" data-id="s3" transform="translate(423.92,660)"><rect x="-76.02" y="-22" width="152.05" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)" style="fill:#fff3e6;stroke:#e8730c;stroke-width:2.5px;"/><text class="pele-label" style="fill:#b85a06;" x="0" y="5.6" text-anchor="middle">Ticket being built</text></g><g class="pele-node pele-state yellow bugPath" data-id="s4" transform="translate(411.92,797)"><rect x="-100.92" y="-31" width="201.84" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Review page waiting for</tspan><tspan x="0" y="16.1">you</tspan></text></g><g class="pele-node pele-state yellow bugPath" data-id="s5" transform="translate(411.92,934)"><rect x="-102.27" y="-22" width="204.54" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">Review page out of date</text></g><g class="pele-node pele-state teal breaks bugPath" data-id="s6" transform="translate(411.92,1056)"><rect x="-111.15" y="-31" width="222.3" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)" style="fill:#ffecee;stroke:#e72e3b;stroke-width:2.5px;"/><text class="pele-label" style="fill:#cd2834;" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Merged a commit the page</tspan><tspan x="0" y="16.1">never showed</tspan></text></g><g class="pele-node pele-state blue bugPath repeats" data-id="s7" transform="translate(892.87,797)"><rect x="-103.61" y="-31" width="207.22" height="62" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-4.9">Thread stopped before a</tspan><tspan x="0" y="16.1">review page</tspan></text></g><g class="pele-node pele-state-start" data-id="root_start" transform="translate(427.92,257)"><circle r="7" fill="var(--_l)"/></g><g class="pele-node pele-state tan" data-id="lg0" transform="translate(533.61,154)"><rect x="-42.69" y="-22" width="85.38" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">queued</text></g><g class="pele-node pele-state blue" data-id="lg1" transform="translate(649.18,154)"><rect x="-32.89" y="-22" width="65.78" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">work</text></g><g class="pele-node pele-state yellow" data-id="lg2" transform="translate(750.97,154)"><rect x="-28.9" y="-22" width="57.79" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">you</text></g><g class="pele-node pele-state teal" data-id="lg3" transform="translate(853.66,154)"><rect x="-33.79" y="-22" width="67.58" height="44" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" x="0" y="5.6" text-anchor="middle">done</text></g><g class="pele-node pele-state breaks" data-id="lg4" transform="translate(1072.81,154)"><rect x="-145.36" y="-41.5" width="290.72" height="83" rx="10" fill="var(--_s)" stroke="var(--_b)" style="fill:#ffecee;stroke:#e72e3b;stroke-width:2.5px;"/><text class="pele-label" style="fill:#cd2834;" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-15.4">Breaks</tspan><tspan x="0" y="5.6">P2OnlyTheReviewedCommitMerges</tspan><tspan x="0" y="26.6">or P5NoEventLineIsLost</tspan></text></g><g class="pele-node pele-state mayBreak" data-id="lg5" transform="translate(1416.87,154)"><rect x="-158.7" y="-52" width="317.41" height="104" rx="10" fill="var(--_s)" stroke="var(--_b)" style="fill:#fff3e6;stroke:#e8730c;stroke-width:2.5px;"/><text class="pele-label" style="fill:#b85a06;" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-25.9">Breaks</tspan><tspan x="0" y="-4.9">P1StartsOnlyWhenAskedOrWithinRoom</tspan><tspan x="0" y="16.1">or P6YourStartIsKept in</tspan><tspan x="0" y="37.1">some cases</tspan></text></g><g class="pele-node pele-state bugPath" data-id="lg6" transform="translate(1774.28,154)"><rect x="-158.7" y="-94" width="317.41" height="188" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-67.9">Path to the</tspan><tspan x="0" y="-46.9">P1StartsOnlyWhenAskedOrWithinRoom</tspan><tspan x="0" y="-25.9">or</tspan><tspan x="0" y="-4.9">P2OnlyTheReviewedCommitMerges</tspan><tspan x="0" y="16.1">or</tspan><tspan x="0" y="37.1">P4AFinishedThreadIsListed</tspan><tspan x="0" y="58.1">or P5NoEventLineIsLost or</tspan><tspan x="0" y="79.1">P6YourStartIsKept bug</tspan></text></g><g class="pele-node pele-state repeats" data-id="lg7" transform="translate(2087.25,154)"><rect x="-114.26" y="-41.5" width="228.53" height="83" rx="10" fill="var(--_s)" stroke="var(--_b)"/><text class="pele-label" text-anchor="middle" xml:space="preserve"><tspan x="0" y="-15.4">Repeats forever, so</tspan><tspan x="0" y="5.6">P4AFinishedThreadIsListed</tspan><tspan x="0" y="26.6">breaks</tspan></text></g></g></g></svg>
