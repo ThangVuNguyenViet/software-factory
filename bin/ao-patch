@@ -1,0 +1,867 @@
+#!/usr/bin/env python3
+"""Keeps our local patches on top of upstream OrchestratorInc/agent-orchestrator releases. We do not upstream them.
+
+ao-patches/patches/NNNN-<slug>.patch are `git format-patch` files, applied in order. Each commit message carries two trailers:
+  Why:        what the patch changes for us and why
+  Drop-when:  how to tell upstream no longer needs it (an upstream PR merged, a setting that now exists, ...)
+ao-patches/upstream.lock names the upstream tag and commit the patches last applied to cleanly.
+
+  ao-patch status [--tag T]         installed app vs latest release vs lock; per patch: already upstream, applies cleanly, or conflicts
+  ao-patch rebase [--tag T]         shallow-fetch T, check out branch patched/<T> in ~/.cache/ao-patch/trees/<T>, `git am -3` the patches,
+                                    write upstream.lock
+  ao-patch export --tag T           regenerate ao-patches/patches/ from branch patched/<T> with git format-patch
+  ao-patch build [--tag T]          go build the daemon from patched/<T>, then go test the packages the patches touch
+  ao-patch install [--force]        swap the green build for the installed app's tag into the app bundle, ad-hoc sign it, restart, verify
+  ao-patch rollback                 put the backed-up upstream daemon back
+  ao-patch watch [--auto-install]   one unattended pass (launchd, every 6 h): new release or replaced daemon -> rebase -> build -> notify
+
+T defaults to the latest release for status and rebase, and to the installed app's tag for build. A failing step (conflict, build, tests)
+spawns one AO worker to resolve it, at most one per tag: `ao session ls` and ~/.cache/ao-patch/state.json are checked first.
+Overrides, for tests: AO_PATCH_KIT, AO_PATCH_CACHE, AO_PATCH_UPSTREAM, AO_PATCH_APP, AO_PATCH_PROJECT, AO_PATCH_RESTART_WAIT.
+"""
+
+import argparse
+import contextlib
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+KIT = Path(os.environ.get('AO_PATCH_KIT') or ROOT / 'ao-patches')
+PATCHES = KIT / 'patches'
+LOCK = KIT / 'upstream.lock'
+CACHE = Path(os.environ.get('AO_PATCH_CACHE') or Path.home() / '.cache/ao-patch')
+SRC = CACHE / 'src'
+TREES = CACHE / 'trees'
+LOGS = CACHE / 'logs'
+BUILDS = CACHE / 'builds'
+BACKUPS = CACHE / 'backup'
+STATE = CACHE / 'state.json'
+UPSTREAM_REPO = 'OrchestratorInc/agent-orchestrator'
+UPSTREAM = os.environ.get('AO_PATCH_UPSTREAM') or f'https://github.com/{UPSTREAM_REPO}.git'
+APP = Path(os.environ.get('AO_PATCH_APP') or '/Applications/Agent Orchestrator.app')
+DAEMON = APP / 'Contents/Resources/daemon/ao'
+PROJECT = os.environ.get('AO_PATCH_PROJECT') or 'software-factory'
+RESTART_WAIT = float(os.environ.get('AO_PATCH_RESTART_WAIT') or 20)
+CLI_PKG = 'github.com/aoagents/agent-orchestrator/backend/internal/cli'
+IDENTITY = ['-c', 'user.name=ao-patch', '-c', 'user.email=ao-patch@localhost', '-c', 'advice.detachedHead=false']
+
+
+class Fail(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- small helpers
+
+
+def run(cmd, cwd=None, env=None, check=False):
+    try:
+        p = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, text=True, capture_output=True, check=False)
+    except OSError as error:
+        p = subprocess.CompletedProcess(cmd, 127, '', f'{error}\n')
+    if check and p.returncode:
+        raise Fail(f'{" ".join(map(str, cmd))} failed ({p.returncode}):\n{p.stdout}{p.stderr}')
+    return p
+
+
+def git(*args, cwd=SRC, check=True):
+    return run(['git', *IDENTITY, '-C', cwd, *args], check=check)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def now():
+    return datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+
+
+def read_json(path, default):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(json.dumps(data, indent=2) + '\n')
+    os.replace(tmp, path)
+
+
+def load_state():
+    state = read_json(STATE, {})
+    for key, default in (('resolvers', {}), ('notified', {}), ('findings', []), ('clean', {})):
+        state.setdefault(key, default)
+    return state
+
+
+def save_state(state):
+    write_json(STATE, state)
+
+
+@contextlib.contextmanager
+def cache_lock():
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with open(CACHE / '.lock', 'w') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def tag_key(tag):
+    """Release order: 0.14.11-nightly.X < 0.14.11 < 0.14.12-nightly.Y. Unparseable tags sort first."""
+    m = re.match(r'v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$', tag or '')
+    if not m:
+        return (-1, 0, 0, 0, '')
+    return (int(m[1]), int(m[2]), int(m[3]), 0 if m[4] else 1, m[4] or '')
+
+
+# ---------------------------------------------------------------- patches
+
+
+class Patch:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.name = self.path.name
+        text = self.path.read_text(errors='replace')
+        head = text.split('\n---\n', 1)[0]
+        subject = re.search(r'^Subject: (.*(?:\n[ \t].*)*)', head, re.MULTILINE)
+        self.subject = re.sub(r'^\[PATCH[^\]]*\]\s*', '', re.sub(r'\s+', ' ', subject[1])).strip() if subject else self.name
+        self.why = self._trailer(head, 'Why')
+        self.drop_when = self._trailer(head, 'Drop-when')
+        self.files = sorted(set(re.findall(r'^diff --git a/\S+ b/(\S+)', text, re.MULTILINE)))
+        self.digest = hashlib.sha256(text.encode()).hexdigest()
+
+    @staticmethod
+    def _trailer(head, key):
+        m = re.search(rf'^{key}:[ \t]*(.*(?:\n[ \t]+\S.*)*)', head, re.MULTILINE | re.IGNORECASE)
+        return re.sub(r'\s+', ' ', m[1]).strip() if m else ''
+
+
+def patches():
+    return [Patch(p) for p in sorted(PATCHES.glob('*.patch'))]
+
+
+def patches_digest(items):
+    return hashlib.sha256(''.join(p.name + p.digest for p in items).encode()).hexdigest()[:16]
+
+
+def read_lock():
+    return read_json(LOCK, {})
+
+
+# ---------------------------------------------------------------- upstream and the installed app
+
+
+def ensure_src():
+    if not (SRC / '.git').exists():
+        SRC.mkdir(parents=True, exist_ok=True)
+        git('init', '-q')
+        git('remote', 'add', 'origin', UPSTREAM)
+    elif git('remote', 'get-url', 'origin', check=False).stdout.strip() != UPSTREAM:
+        git('remote', 'set-url', 'origin', UPSTREAM)
+
+
+def fetch_tag(tag):
+    """The tag's commit, fetched with depth 1 when it is not in the cache yet."""
+    have = git('rev-parse', '-q', '--verify', f'refs/tags/{tag}^{{commit}}', check=False)
+    if have.returncode:
+        git('fetch', '-q', '--depth', '1', '--no-tags', 'origin', f'+refs/tags/{tag}:refs/tags/{tag}')
+        have = git('rev-parse', '-q', '--verify', f'refs/tags/{tag}^{{commit}}')
+    return have.stdout.strip()
+
+
+def latest_release():
+    tags = []
+    if 'AO_PATCH_UPSTREAM' not in os.environ:
+        p = run(['gh', 'release', 'list', '--repo', UPSTREAM_REPO, '--exclude-drafts', '--limit', '30', '--json', 'tagName'])
+        if p.returncode == 0:
+            tags = [r['tagName'] for r in json.loads(p.stdout or '[]')]
+    if not tags:
+        p = run(['git', 'ls-remote', '--tags', '--refs', UPSTREAM])
+        tags = [line.split('refs/tags/', 1)[1] for line in p.stdout.splitlines() if 'refs/tags/' in line]
+    return max(tags, key=tag_key) if tags else None
+
+
+def app_version():
+    # plutil rather than plistlib: plistlib needs pyexpat, which some Homebrew Pythons cannot load against macOS's libexpat.
+    p = run(['plutil', '-convert', 'json', '-o', '-', APP / 'Contents/Info.plist'])
+    try:
+        return json.loads(p.stdout).get('CFBundleShortVersionString') if p.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+def installed_tag():
+    version = app_version()
+    return f'v{version}' if version else None
+
+
+def signer(path):
+    out = run(['codesign', '-dv', path]).stderr
+    m = re.search(r'^TeamIdentifier=(.+)$', out, re.MULTILINE)
+    if m and m[1] != 'not set':
+        return f'team {m[1]}'
+    return 'ad-hoc' if 'Signature=adhoc' in out else 'unsigned'
+
+
+def ao_json(*args):
+    p = run(['ao', *args, '--json'])
+    if p.returncode:
+        return None
+    try:
+        return json.loads(p.stdout)
+    except ValueError:
+        return None
+
+
+def sessions(include_terminated=False, every_project=False):
+    args = (
+        ['session', 'ls']
+        + (['--all'] if every_project else ['--project', PROJECT])
+        + (['--include-terminated'] if include_terminated else [])
+    )
+    data = ao_json(*args)
+    if data is None:
+        return None
+    return data.get('data', []) if isinstance(data, dict) else data
+
+
+# ---------------------------------------------------------------- the resolver hand-off
+
+
+def resolver_name(tag):
+    return f'ao-patch: resolve {tag}'
+
+
+def find_resolver(tag, include_terminated=True):
+    found = [s for s in (sessions(include_terminated) or []) if s.get('displayName') == resolver_name(tag)]
+    live = [s for s in found if not s.get('isTerminated')]
+    return (live or found or [None])[0]
+
+
+def brief(tag, commit, step, patch, output):
+    if patch:
+        about = (
+            f'Patch: ao-patches/patches/{patch.name} ("{patch.subject}")\n'
+            f'Why: {patch.why or "(no Why: trailer; add one)"}\n'
+            f'Drop when: {patch.drop_when or "(no Drop-when: trailer; add one)"}\n'
+        )
+    else:
+        about = "Patches: all of ao-patches/patches/ (the step ran on them together); read each one's Why: and Drop-when: trailers.\n"
+    am = step.startswith('git am')
+    return f"""bin/ao-patch could not finish `{step}` for upstream {UPSTREAM_REPO} tag {tag} (commit {commit}).
+
+{about}Output: {output}
+Upstream checkout: {TREES / tag} on branch patched/{tag}{' (the git am session is still in progress there)' if am else ''}
+
+Work from your software-factory worktree:
+1. Read the output and the upstream code. If upstream {tag} already does what a patch is for (its Why is met, or its Drop-when has
+   happened), drop it{' with `git am --skip`' if am else ''} and say so in the PR; the export below deletes its file.
+2. Otherwise fix it and keep the patch's intent. In the upstream checkout, {
+        'resolve the conflict, `git add`, then `git am --continue`' if am else 'change the code and amend the commit of the patch at fault'
+    }. Keep the Why: and Drop-when: trailers in the message.
+3. Run `bin/ao-patch export --tag {tag}`: it regenerates ao-patches/patches/ from patched/{tag} with git format-patch.
+4. Run `bin/ao-patch rebase --tag {tag}` and `bin/ao-patch build --tag {tag}` until both pass. If Go is missing, `brew install go`.
+5. Register the build output with `ao artifact add` and attach it with `ao report --artifact`, then open one PR in software-factory with
+   the refreshed ao-patches/patches/ and ao-patches/upstream.lock.
+Never touch /Applications/Agent Orchestrator.app: do not run `bin/ao-patch install` or `rollback`, and do not edit the app bundle.
+"""
+
+
+def hand_off(tag, commit, step, patch, output, respawn=False):
+    """Spawns one AO worker per tag; returns the resolver, existing or new."""
+    state = load_state()
+    existing = find_resolver(tag)
+    if existing and not (respawn and existing.get('isTerminated')):
+        ended = existing.get('isTerminated')
+        message = f'{step} failed; resolver {existing.get("id")} already owns {tag}. Output: {output}'
+        if ended and state['notified'].get(f'ended:{tag}') != existing.get('id'):
+            notify(f'{message}. It has ended without a fix; run `bin/ao-patch rebase --tag {tag} --respawn` to start another.')
+            state['notified'][f'ended:{tag}'] = existing.get('id')
+            save_state(state)
+        else:
+            print(message)
+        return existing
+    if tag in state['resolvers'] and existing is None and not respawn:
+        print(f'{step} failed; a resolver for {tag} was spawned at {state["resolvers"][tag]["spawned_at"]}. Output: {output}')
+        return state['resolvers'][tag]
+    p = run(['ao', 'spawn', '--project', PROJECT, '--name', resolver_name(tag), '--prompt', brief(tag, commit, step, patch, output)])
+    if p.returncode:
+        raise Fail(f'{step} failed, and spawning the resolver failed too:\n{p.stdout}{p.stderr}\nOutput: {output}')
+    record = {'spawned_at': now(), 'step': step, 'output': str(output), 'spawn': p.stdout.strip()}
+    state['resolvers'][tag] = record
+    save_state(state)
+    print(f'{step} failed; spawned resolver "{resolver_name(tag)}". Output: {output}')
+    return record
+
+
+# ---------------------------------------------------------------- rebase / export
+
+
+def am_dir(tree):
+    return Path(git('rev-parse', '--path-format=absolute', '--git-path', 'rebase-apply', cwd=tree).stdout.strip())
+
+
+def checkout_tree(tag, commit):
+    """~/.cache/ao-patch/trees/<tag> on branch patched/<tag>, reset to the tag. Each tag has its own tree, so a resolver's work survives other tags."""
+    tree = TREES / tag
+    if not (tree / '.git').exists():
+        git('worktree', 'prune')
+        tree.parent.mkdir(parents=True, exist_ok=True)
+        git('worktree', 'add', '-q', '-f', '-B', f'patched/{tag}', tree, commit)
+        return tree
+    if am_dir(tree).exists():
+        git('am', '--abort', cwd=tree, check=False)
+    git('checkout', '-q', '-f', '-B', f'patched/{tag}', commit, cwd=tree)
+    git('clean', '-fdq', cwd=tree)
+    return tree
+
+
+def reverse_applies(patch, cwd):
+    return git('apply', '--reverse', '--check', patch.path, cwd=cwd, check=False).returncode == 0
+
+
+def rebase(tag=None, write_lock=True, respawn=False):
+    ensure_src()
+    tag = tag or latest_release()
+    if not tag:
+        raise Fail('no upstream release found')
+    commit = fetch_tag(tag)
+    lock = read_lock()
+    if lock.get('tag') and lock['tag'] != tag:
+        # The lock's tag holds the blobs the patches were written against; `git am -3` builds its merge base from them.
+        with contextlib.suppress(Fail):
+            fetch_tag(lock['tag'])
+    tree = TREES / tag
+    if (tree / '.git').exists() and am_dir(tree).exists() and (resolver := find_resolver(tag, include_terminated=False)):
+        print(f'resolver {resolver.get("id")} owns {tag} and its `git am` in {tree} is still open; leaving it alone')
+        return 1
+    tree = checkout_tree(tag, commit)
+    logs = LOGS / tag
+    shutil.rmtree(logs, ignore_errors=True)
+    logs.mkdir(parents=True)
+    items = patches()
+    droppable = [p for p in items if reverse_applies(p, tree)]
+    todo = [p for p in items if p not in droppable]
+    for p in droppable:
+        print(f'  upstream  {p.name}: {tag} already contains it; drop it (bin/ao-patch export --tag {tag} deletes the file)')
+    if todo:
+        am = git('am', '-3', *[p.path for p in todo], cwd=tree, check=False)
+        if am.returncode:
+            state_dir = am_dir(tree)
+            done = int((state_dir / 'next').read_text()) - 1 if (state_dir / 'next').exists() else 0
+            failed = todo[done] if done < len(todo) else None
+            for p in todo[:done]:
+                print(f'  applied   {p.name}')
+            output = logs / f'am-{failed.name if failed else "patches"}.log'
+            output.write_text(
+                f'$ git am -3 {" ".join(p.name for p in todo)}\n{am.stdout}{am.stderr}\n'
+                f'$ git status\n{git("status", cwd=tree, check=False).stdout}\n'
+                f'$ git diff\n{git("diff", cwd=tree, check=False).stdout}\n'
+                f'$ git am --show-current-patch=diff\n{git("am", "--show-current-patch=diff", cwd=tree, check=False).stdout}'
+            )
+            print(f'  conflict  {failed.name if failed else "?"}')
+            hand_off(tag, commit, f'git am -3 {failed.name if failed else ""}'.strip(), failed, output, respawn)
+            return 1
+    for p in todo:
+        print(f'  applied   {p.name}')
+    head = git('rev-parse', 'HEAD', cwd=tree).stdout.strip()
+    write_json(
+        logs / 'rebase.json',
+        {'tag': tag, 'commit': commit, 'head': head, 'applied': [p.name for p in todo], 'droppable': [p.name for p in droppable]},
+    )
+    state = load_state()
+    state['clean'][tag] = {'commit': commit, 'head': head, 'patches': patches_digest(items), 'at': now()}
+    save_state(state)
+    if write_lock:
+        write_json(LOCK, {'tag': tag, 'commit': commit, 'patches': [p.name for p in todo], 'updated': now()})
+    print(f'patched/{tag} ready in {tree}: {len(todo)} applied, {len(droppable)} already upstream, head {head[:12]}')
+    return 0
+
+
+def export(tag):
+    ensure_src()
+    base = fetch_tag(tag)
+    tree = TREES / tag
+    if (tree / '.git').exists() and am_dir(tree).exists():
+        raise Fail(f'a git am session is still in progress in {tree}; finish it with `git am --continue` or `git am --skip` first')
+    with tempfile.TemporaryDirectory() as tmp:
+        git('format-patch', '-q', '-N', '--zero-commit', '--no-signature', '-o', tmp, f'{base}..patched/{tag}')
+        new = sorted(Path(tmp).glob('*.patch'))
+        PATCHES.mkdir(parents=True, exist_ok=True)
+        for old in PATCHES.glob('*.patch'):
+            old.unlink()
+        for p in new:
+            shutil.move(p, PATCHES / p.name)
+    for p in patches():
+        missing = [t for t, v in (('Why', p.why), ('Drop-when', p.drop_when)) if not v]
+        print(f'  {p.name}' + (f'  (no {" or ".join(missing)} trailer: add it)' if missing else ''))
+    return 0
+
+
+# ---------------------------------------------------------------- build
+
+
+def go_required(backend):
+    m = re.search(r'^go (\d+(?:\.\d+)*)', (backend / 'go.mod').read_text(), re.MULTILINE)
+    return tuple(int(x) for x in m[1].split('.')) if m else (0,)
+
+
+def go_version():
+    p = run(['go', 'version'])
+    m = re.search(r'go(\d+(?:\.\d+)*)', p.stdout) if p.returncode == 0 else None
+    return tuple(int(x) for x in m[1].split('.')) if m else None
+
+
+def workos_client_id():
+    """The upstream build stamps the desktop's WorkOS client into the daemon; reuse it so `ao remote-host link` keeps working."""
+    for binary in sorted(BACKUPS.glob('*/ao')) + [DAEMON]:
+        with contextlib.suppress(OSError):
+            m = re.search(rb'defaultWorkOSClientID=(client_[A-Za-z0-9]+)', Path(binary).read_bytes())
+            if m:
+                return m[1].decode()
+    return None
+
+
+def build_record(tag):
+    return read_json(BUILDS / str(tag) / 'build.json', {})
+
+
+def build_steps(items, tree, binary, ldflags):
+    backend, frontend = tree / 'backend', tree / 'frontend'
+    steps = [('go build', ['go', 'build', '-ldflags', ' '.join(ldflags), '-o', binary, './cmd/ao'], backend)]
+    packages = sorted({str(Path(f).parent) for p in items for f in p.files if f.startswith('backend/') and f.endswith('.go')})
+    packages = ['./' + str(Path(p).relative_to('backend')) for p in packages]
+    packages = ['.' if p == './.' else p for p in packages]
+    if packages:
+        steps.append(('go test', ['go', 'test', '-count=1', *packages], backend))
+    front = sorted(
+        {f.removeprefix('frontend/') for p in items for f in p.files if f.startswith('frontend/') and f.endswith(('.ts', '.tsx'))}
+    )
+    if front:
+        steps += [
+            ('npm ci', ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund'], frontend),
+            ('typecheck', ['npm', 'run', 'typecheck'], frontend),
+            ('vitest', ['npx', 'vitest', 'related', '--run', *front], frontend),
+        ]
+    return steps
+
+
+def build(tag=None, respawn=False):
+    ensure_src()
+    tag = tag or installed_tag() or latest_release()
+    items = patches()
+    if not items:
+        print('no patches in ao-patches/patches/; nothing to build')
+        return 0
+    rebased = read_json(LOGS / tag / 'rebase.json', {})
+    tree = TREES / tag
+    if not rebased or not (tree / '.git').exists() or git('rev-parse', 'HEAD', cwd=tree, check=False).stdout.strip() != rebased.get('head'):
+        raise Fail(f'patched/{tag} is missing or has changed since the last rebase: run `bin/ao-patch rebase --tag {tag}` first')
+    need, have = go_required(tree / 'backend'), go_version()
+    if have is None or have < need:
+        raise Fail(f'Go {".".join(map(str, need))}+ is needed, found {".".join(map(str, have)) if have else "none"}: brew install go')
+    out_dir = BUILDS / tag
+    shutil.rmtree(out_dir, ignore_errors=True)
+    out_dir.mkdir(parents=True)
+    binary = out_dir / 'ao'
+    head = rebased['head']
+    # The same stamps as upstream's frontend/scripts/build-daemon.mjs; Commit names the patched head so `ao version` tells the builds apart.
+    ldflags = [f'-X {CLI_PKG}.Version={tag.removeprefix("v")}', f'-X {CLI_PKG}.Date={now()}', f'-X {CLI_PKG}.Commit={head[:12]}']
+    if client := workos_client_id():
+        ldflags.append(f'-X {CLI_PKG}.defaultWorkOSClientID={client}')
+    env = {**os.environ, 'CGO_ENABLED': '0'}
+    for name, cmd, cwd in build_steps(items, tree, binary, ldflags):
+        p = run(cmd, cwd=cwd, env=env)
+        output = LOGS / tag / f'{name.replace(" ", "-")}.log'
+        output.write_text(f'$ (cd {cwd} && {" ".join(map(str, cmd))})\n{p.stdout}{p.stderr}')
+        if p.returncode:
+            print(f'  failed    {name}')
+            side = 'backend/' if name.startswith('go') else 'frontend/'
+            touched = [x for x in items if any(f.startswith(side) for f in x.files)]
+            hand_off(tag, rebased['commit'], name, touched[0] if len(touched) == 1 else None, output, respawn)
+            return 1
+        print(f'  passed    {name}' + (f' {" ".join(map(str, cmd[2:]))}' if name == 'go test' else ''))
+    record = {
+        'ok': True,
+        'tag': tag,
+        'commit': rebased['commit'],
+        'head': head,
+        'binary': str(binary),
+        'sha256': sha256(binary),
+        'patches': patches_digest(items),
+        'frontend_patches': [p.name for p in items if any(f.startswith('frontend/') for f in p.files)],
+        'built': now(),
+    }
+    write_json(out_dir / 'build.json', record)
+    print(f'built {binary} for {tag} (patched head {head[:12]})')
+    if record['frontend_patches']:
+        print(
+            f'note: {", ".join(record["frontend_patches"])} change the frontend; `install` swaps only the daemon (see ao-patches/README.md)'
+        )
+    return 0
+
+
+# ---------------------------------------------------------------- install / rollback
+
+
+def wait_ready(previous_pid, seconds):
+    deadline = time.monotonic() + seconds
+    while True:
+        status = ao_json('status') or {}
+        if status.get('state') == 'ready' and status.get('pid') not in (None, previous_pid):
+            return True, status
+        if time.monotonic() >= deadline:
+            return False, status
+        time.sleep(1)
+
+
+def app_running():
+    return run(['pgrep', '-f', f'{APP}/Contents/MacOS/']).returncode == 0
+
+
+def restart(expect_commit):
+    """Stops the daemon and brings it back from the bundle. Returns (ok, details)."""
+    before = (ao_json('status') or {}).get('pid')
+    run(['ao', 'stop', '--timeout', '30s'])
+    ready, status = wait_ready(before, RESTART_WAIT)
+    how = 'the app restarted the daemon after `ao stop`'
+    if not ready:
+        # The app respawns only a daemon that exits ungracefully; `ao stop` is graceful. Relaunching the app starts the bundled daemon.
+        run(['osascript', '-e', f'tell application "{APP.stem}" to quit'])
+        deadline = time.monotonic() + 30
+        while app_running() and time.monotonic() < deadline:
+            time.sleep(1)
+        run(['open', '-g', APP])
+        ready, status = wait_ready(before, RESTART_WAIT * 4)
+        how = 'relaunched the app after `ao stop`'
+    if not ready:
+        return False, f'the daemon is not ready after {how}; app running: {app_running()}; status: {json.dumps(status)}'
+    version = run(['ao', 'version']).stdout.strip()
+    if status.get('executablePath') and Path(status['executablePath']).resolve() != DAEMON.resolve():
+        return False, f'the daemon runs from {status["executablePath"]}, not {DAEMON}'
+    if expect_commit and f'commit {expect_commit}' not in version:
+        return False, f'`ao version` says "{version}", expected commit {expect_commit}'
+    return True, f'{how}; `ao version`: {version}'
+
+
+def sign_adhoc(binary, entitlements_from):
+    """codesign --force -s - with the upstream daemon's hardened runtime and entitlements (JIT, devices), on this binary only."""
+    ent = run(['codesign', '-d', '--entitlements', ':-', entitlements_from]).stdout
+    cmd = ['codesign', '--force', '-s', '-', '--options', 'runtime']
+    with tempfile.NamedTemporaryFile('w', suffix='.plist', delete=False) as f:
+        f.write(ent)
+    try:
+        if ent.lstrip().startswith('<?xml'):
+            cmd += ['--entitlements', f.name]
+        run([*cmd, binary], check=True)
+    finally:
+        os.unlink(f.name)
+
+
+def put(source, target):
+    """Replaces target with a copy of source by rename, so the running daemon keeps its old file and macOS checks the new one afresh."""
+    staged = target.with_name('.ao-patch-staged')
+    try:
+        shutil.copy2(source, staged)
+        os.chmod(staged, 0o755)
+        os.replace(staged, target)
+    except PermissionError as error:
+        raise Fail(f'cannot write {target}: {error}. Allow the terminal under System Settings > Privacy & Security > App Management.')
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            staged.unlink()
+
+
+def rehearse(signed):
+    """Swaps the signed build into an APFS clone of the app whose own daemon has run first, and runs it there. Returns an error or None.
+
+    Found 2026-11-11 on macOS 26.1: an ad-hoc daemon renamed into a copy of the notarized bundle runs only when the bundle's signed daemon
+    ran from that path before; otherwise AppleSystemPolicy kills it (SIGKILL, "Security policy would not allow process"), and from then on
+    the whole copy is refused, its upstream daemon and Electron binary included. The clone shows which case we are in without risking APP.
+    """
+    with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+        clone = Path(tmp) / APP.name
+        if run(['cp', '-c', '-R', APP, clone]).returncode:
+            return None  # no clonefile (not APFS): skip the rehearsal and rely on the live probe.
+        daemon = clone / DAEMON.relative_to(APP)
+        if run([daemon, 'version']).returncode:
+            return 'the unmodified app fails to run its daemon from a copy'
+        put(signed, daemon)
+        p = run([daemon, 'version'])
+        return None if p.returncode == 0 else f'macOS kills the ad-hoc daemon inside the bundle (exit {p.returncode})'
+
+
+def notify(message):
+    print(message)
+    if os.environ.get('AO_SESSION_ID'):
+        run(['ao', 'report', '--checkpoint', '--note', message])
+    else:
+        run(['osascript', '-e', f'display notification {json.dumps(message)} with title "ao-patch"'])
+
+
+def install(force=False):
+    version = app_version()
+    if not version or not DAEMON.exists():
+        raise Fail(f'no app at {APP}')
+    tag = f'v{version}'
+    record = build_record(tag)
+    if not record.get('ok') or not Path(record.get('binary', '')).exists():
+        raise Fail(
+            f'no green build for the installed app {tag}: run `bin/ao-patch rebase --tag {tag}` and `bin/ao-patch build --tag {tag}`'
+        )
+    if record.get('patches') != patches_digest(patches()):
+        raise Fail(f'the build for {tag} predates the current patches; rebuild it first')
+    every = sessions(every_project=True)
+    active = [s for s in every or [] if s.get('activity') == 'active' and s.get('id') != os.environ.get('AO_SESSION_ID')]
+    if (active or every is None) and not force:
+        who = ', '.join(s['id'] for s in active) if active else 'unknown (`ao session ls` failed)'
+        raise Fail(f'sessions are working ({who}); restarting the daemon interrupts them. Run again with --force to install anyway.')
+    state = load_state()
+    ours = (state.get('installed') or {}).get('sha256') == sha256(DAEMON)
+    backup = BACKUPS / version / 'ao'
+    if not ours:
+        status = ao_json('status') or {}
+        if status.get('state') != 'ready' or Path(status.get('executablePath') or '/').resolve() != DAEMON.resolve():
+            raise Fail(
+                f"the app's own daemon is not running from {DAEMON}. Open the app once first: macOS approves the bundle on that "
+                'launch, and an ad-hoc daemon in a bundle it never approved is killed and blocks the whole app.'
+            )
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(DAEMON, backup)
+        print(f'backed up {DAEMON} ({signer(DAEMON)}) to {backup}')
+    signed = Path(record['binary']).with_name('ao.signed')
+    shutil.copy2(record['binary'], signed)
+    sign_adhoc(signed, backup)
+    if problem := rehearse(signed):
+        state['findings'].append({'at': now(), 'tag': tag, 'finding': f'rehearsal: {problem}'})
+        save_state(state)
+        raise Fail(f'{problem}; left {APP} untouched')
+    put(signed, DAEMON)
+    probe = run([DAEMON, 'version'])
+    if probe.returncode:
+        details = f'macOS refused the swapped daemon inside the app (exit {probe.returncode})'
+        restore(state, backup)
+        state['findings'].append({'at': now(), 'tag': tag, 'finding': details})
+        save_state(state)
+        raise Fail(f'{details}; put the upstream daemon back before restarting anything')
+    state['installed'] = {'tag': tag, 'head': record['head'], 'sha256': sha256(DAEMON), 'installed': now()}
+    save_state(state)
+    print(f'swapped in the patched daemon for {tag} (ad-hoc signed; `ao version`: {probe.stdout.strip()}); restarting')
+    ok, details = restart(record['head'][:12])
+    if ok:
+        notify(f'Patched AO daemon installed for {tag}: {details}')
+        return 0
+    restore(state, backup)
+    state['findings'].append({'at': now(), 'tag': tag, 'finding': details})
+    save_state(state)
+    _, how = restart(None)
+    raise Fail(f'the patched daemon did not come up ({details}); rolled back to the upstream daemon ({how})')
+
+
+def restore(state, backup):
+    if not backup.exists():
+        raise Fail(f'no backup at {backup}')
+    put(backup, DAEMON)
+    state['installed'] = None
+    save_state(state)
+    print(f'restored {backup} ({signer(DAEMON)})')
+
+
+def rollback():
+    state = load_state()
+    if (state.get('installed') or {}).get('sha256') != sha256(DAEMON):
+        print(f'{DAEMON} is not a patched build by ao-patch ({signer(DAEMON)}); nothing to roll back')
+        return 0
+    restore(state, BACKUPS / str(app_version()) / 'ao')
+    ok, details = restart(None)
+    if not ok:
+        raise Fail(f'rolled back, but {details}')
+    print(details)
+    return 0
+
+
+# ---------------------------------------------------------------- status / watch
+
+
+def check_against(tag, items):
+    """Per patch, applied in order to a scratch tree of tag: 'upstream', 'clean', 'conflict' or 'blocked' (after a conflict)."""
+    commit = fetch_tag(tag)
+    if (lock_tag := read_lock().get('tag')) and lock_tag != tag:
+        with contextlib.suppress(Fail):
+            fetch_tag(lock_tag)  # the blobs the patches were written against, for --3way
+    result = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = Path(tmp) / 'tree'
+        git('worktree', 'add', '-q', '--detach', tree, commit)
+        try:
+            broken = False
+            for p in items:
+                if broken:
+                    result[p.name] = 'blocked'
+                elif reverse_applies(p, tree):
+                    result[p.name] = 'upstream'
+                elif git('apply', '--3way', p.path, cwd=tree, check=False).returncode == 0:
+                    result[p.name] = 'clean'
+                else:
+                    result[p.name], broken = 'conflict', True
+        finally:
+            git('worktree', 'remove', '--force', tree, check=False)
+    return commit, result
+
+
+LABELS = {
+    'upstream': 'already upstream: droppable',
+    'clean': 'applies cleanly',
+    'conflict': 'conflicts',
+    'blocked': 'not checked (an earlier patch conflicts)',
+}
+
+
+def status(tag=None):
+    ensure_src()
+    items = patches()
+    lock = read_lock()
+    latest = latest_release()
+    version = app_version()
+    state = load_state()
+    print(f'installed  {version or "(no app)"}  (`ao version`: {run(["ao", "version"]).stdout.strip() or "?"})')
+    if DAEMON.exists():
+        ours = (state.get('installed') or {}).get('sha256') == sha256(DAEMON)
+        print(f'daemon     {DAEMON}  signed {signer(DAEMON)}' + ('  [patched build by ao-patch]' if ours else ''))
+    print(
+        f'latest     {latest or "(unknown)"}' + ('  (newer than the lock)' if latest and tag_key(latest) > tag_key(lock.get('tag')) else '')
+    )
+    print(f'lock       {lock.get("tag") or "(none)"} {lock.get("commit", "")[:12]}')
+    if clean := max(state['clean'], key=tag_key, default=None):
+        print(f'last clean {clean} (this machine; the lock moves when a rebase is committed)')
+    target = tag or latest
+    if not items:
+        print('patches    none in ao-patches/patches/')
+        return 0
+    commit, result = check_against(target, items)
+    print(f'patches against {target} ({commit[:12]}):')
+    for p in items:
+        print(f'  {p.name}: {LABELS[result[p.name]]}')
+        print(f'      why:       {p.why or "(no Why: trailer)"}')
+        print(f'      drop when: {p.drop_when or "(no Drop-when: trailer)"}')
+    for t in sorted({target, f'v{version}' if version else None} - {None}, key=tag_key):
+        record = build_record(t)
+        if record.get('ok'):
+            print(f'build      {t}: {record["binary"]} built {record["built"]}')
+        if resolver := find_resolver(t):
+            print(f'resolver   {t}: {resolver.get("id")} ({resolver.get("status")})')
+    return 0
+
+
+def watch(auto_install=False):
+    items = patches()
+    if not items:
+        print('no patches; nothing to keep up to date')
+        return 0
+    ensure_src()
+    state = load_state()
+    installed = installed_tag()
+    if DAEMON.exists() and state.get('installed') and sha256(DAEMON) != state['installed']['sha256']:
+        print(f'the app replaced the patched daemon (patched {state["installed"]["tag"]}, app now {installed}); re-applying')
+        state['installed'] = None
+        save_state(state)
+    latest, lock = latest_release(), read_lock()
+    targets = [installed] if installed else []
+    if latest and latest != installed and tag_key(latest) > tag_key(lock.get('tag')):
+        targets.append(latest)
+    digest = patches_digest(items)
+    for tag in targets:
+        if resolver := find_resolver(tag, include_terminated=False):
+            print(f'{tag}: resolver {resolver.get("id")} is on it; skipping')
+            continue
+        record = build_record(tag)
+        if record.get('ok') and record.get('patches') == digest:
+            print(f'{tag}: the patched build is current')
+            continue
+        print(f'{tag}: rebasing {len(items)} patch(es)')
+        try:
+            if rebase(tag, write_lock=False) == 0:
+                build(tag)
+        except Fail as error:
+            key = hashlib.sha256(f'{tag}{error}'.encode()).hexdigest()[:12]
+            if load_state()['notified'].get(f'fail:{tag}') != key:
+                notify(f'ao-patch watch could not prepare {tag}: {error}')
+                fresh = load_state()
+                fresh['notified'][f'fail:{tag}'] = key
+                save_state(fresh)
+    record = build_record(installed) if installed else {}
+    if not (record.get('ok') and record.get('patches') == digest):
+        return 0
+    if DAEMON.exists() and (load_state().get('installed') or {}).get('sha256') == sha256(DAEMON):
+        print(f'{installed}: the patched daemon is installed')
+        return 0
+    if auto_install or os.environ.get('AO_PATCH_AUTO_INSTALL') == '1':
+        try:
+            return install()
+        except Fail as error:
+            notify(f'Patched AO daemon for {installed} is ready but not installed: {error}')
+            return 0
+    state = load_state()
+    key = f'{installed}:{record["head"]}'
+    if state['notified'].get('ready') != key:
+        notify(f'Patched AO daemon for {installed} is ready. Install it with: bin/ao-patch install')
+        state['notified']['ready'] = key
+        save_state(state)
+    return 0
+
+
+# ---------------------------------------------------------------- main
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='ao-patch', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest='command', required=True)
+    sub.add_parser('status').add_argument('--tag')
+    for name in ('rebase', 'build'):
+        p = sub.add_parser(name)
+        p.add_argument('--tag')
+        p.add_argument('--respawn', action='store_true', help='spawn a new resolver when the last one for this tag has ended')
+    sub.add_parser('export').add_argument('--tag', required=True)
+    sub.add_parser('install').add_argument('--force', action='store_true', help='install even while sessions are working')
+    sub.add_parser('rollback')
+    sub.add_parser('watch').add_argument('--auto-install', action='store_true')
+    args = parser.parse_args(argv)
+    try:
+        with cache_lock():
+            if args.command == 'status':
+                return status(args.tag)
+            if args.command == 'rebase':
+                return rebase(args.tag, respawn=args.respawn)
+            if args.command == 'export':
+                return export(args.tag)
+            if args.command == 'build':
+                return build(args.tag, respawn=args.respawn)
+            if args.command == 'install':
+                return install(args.force)
+            if args.command == 'rollback':
+                return rollback()
+            return watch(args.auto_install)
+    except Fail as error:
+        print(f'ao-patch: {error}', file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

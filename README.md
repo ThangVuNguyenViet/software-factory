@@ -12,6 +12,8 @@ An explainer page (the domain-explainer skill) is written as JSON and drawn by s
 
 Add a linter to a codebase that already has many findings with `bin/ratchet --name <eslint|ruff|dart|clippy> --baseline <file.json> -- <linter command>`: it fails only when a file gains findings of a rule, `--update` shrinks the baseline, and a suppression in code needs a date and a reason (`ratchet-ignore <rule> until 2026-12-31: <reason>`). Its header lists the machine-output flag each linter needs.
 
+Our own patches to Agent Orchestrator live in `ao-patches/` and are kept on top of each upstream release by `bin/ao-patch` (`status`, `rebase`, `build`, `install`, `rollback`, `watch`); a conflict or failing build goes to one AO worker per release. `ao-patches/README.md` has the flow, and what macOS does with an ad-hoc daemon inside the signed app.
+
 When the owner corrects an agent, the `correct` skill (`.claude/skills/correct`, adapted from pstack under MIT, see `NOTICE`) turns the mistake into a check at the highest layer that works and proves it fails on the real past mistake. Each AGENTS.md pairs its rules with what enforces them in a `Rule | Enforced by` table; `bin/rule-table --check AGENTS.md` lists the rules enforced by `none` and fails when an enforcer path no longer exists.
 
 Tickets are this repository's GitHub issues, because this serves every project ([docs/agents/issue-tracker.md](docs/agents/issue-tracker.md)). Older tickets stay frozen as files in `docs/wayfinder/software-factory/issues`. The research behind them is in `docs/research`.

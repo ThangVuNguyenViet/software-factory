@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.dartdesk.ao-patch-watch</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/vietthangvunguyen/Workspace/software-factory/bin/ao-patch</string>
+    <string>watch</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/Users/vietthangvunguyen/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>21600</integer>
+  <key>StandardOutPath</key><string>/Users/vietthangvunguyen/Library/Logs/ao-patch-watch.log</string>
+  <key>StandardErrorPath</key><string>/Users/vietthangvunguyen/Library/Logs/ao-patch-watch.log</string>
+</dict>
+</plist>
