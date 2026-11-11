@@ -40,6 +40,21 @@ class Planted(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('F401', result.stdout)
 
+    def test_a_new_python_script_in_bin_is_checked_without_editing_ruff_toml(self):
+        # Every PR that added a script used to append it to ruff.toml's include list, and two such PRs always conflicted (#50, #54).
+        self.plant('bin/lint-probe-new-tool', '#!/usr/bin/env python3\nimport os\n')
+        result = run('ruff check')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('bin/lint-probe-new-tool', result.stdout + result.stderr)
+
+    def test_shell_scripts_and_plists_in_bin_are_not_parsed_as_python(self):
+        listed = subprocess.run(
+            ['uvx', 'ruff@0.17.4', 'check', '--show-files', '.'], cwd=ROOT, capture_output=True, text=True, check=False
+        ).stdout
+        for name in ('bin/check-explainer', 'bin/gh-agent', 'bin/dev.dartdesk.worktree-sweep.plist'):
+            self.assertNotIn(f'/{name}\n', listed, name)
+        self.assertIn('/bin/ship\n', listed)
+
     def test_ruff_format_fails_on_unformatted_code(self):
         self.plant('tests/lint_probe_format.py', 'x  =  {  "a":1 }\n')
         self.assertNotEqual(run('ruff format').returncode, 0)
