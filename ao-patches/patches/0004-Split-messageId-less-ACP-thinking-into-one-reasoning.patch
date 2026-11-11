@@ -1,0 +1,412 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ao-patch <ao-patch@localhost>
+Date: Thu, 12 Nov 2026 01:10:02 +0700
+Subject: [PATCH] Split messageId-less ACP thinking into one reasoning item per
+ block
+
+Pi's ACP bridge sends agent_thought_chunk without a messageId, so every
+thought chunk of a turn landed in one item, "thought-<turn>": a single
+reasoning row created before the turn's first tool call, still running
+until the turn ended, and cut at the 32 KiB streamed-text cap.
+
+A thought chunk with no messageId now opens a new item when anything else
+arrived since the last thought chunk: assistant prose, a tool call or
+tool call update, or a plan. The block is completed with its full text
+before that update is emitted, so each thinking block is its own
+reasoning activity, in order with the turn's tool calls. Usage, title and
+config updates do not end a block. The first block keeps the old id; the
+rest are thought-<turn>-2, -3, ..., counted per turn, so a history replay
+yields the same items. Providers that send a messageId are unchanged.
+
+Why: AO shows Pi's thinking as one truncated, never-finished row placed before all of the turn's work; one item per block lets the Chat view interleave thinking with tool calls.
+Drop-when: upstream splits messageId-less ACP thought chunks into blocks itself, or pi-acp sends a messageId per thinking block.
+---
+ .../adapters/chatdriver/acp/client.go         |   5 +-
+ .../adapters/chatdriver/acp/conversation.go   |   4 +
+ .../adapters/chatdriver/acp/history.go        |   2 +
+ .../adapters/chatdriver/acp/thought_blocks.go |  87 ++++++++
+ .../chatdriver/acp/thought_blocks_test.go     | 201 ++++++++++++++++++
+ 5 files changed, 298 insertions(+), 1 deletion(-)
+ create mode 100644 backend/internal/adapters/chatdriver/acp/thought_blocks.go
+ create mode 100644 backend/internal/adapters/chatdriver/acp/thought_blocks_test.go
+
+diff --git a/backend/internal/adapters/chatdriver/acp/client.go b/backend/internal/adapters/chatdriver/acp/client.go
+index 9f27a7b..eb22100 100644
+--- a/backend/internal/adapters/chatdriver/acp/client.go
++++ b/backend/internal/adapters/chatdriver/acp/client.go
+@@ -709,6 +709,9 @@ func (c *conversation) processUpdate(params acpsdk.SessionNotification) error {
+ 	if providerOutputResumed {
+ 		c.completeProviderFailure(turnID, emit)
+ 	}
++	if endsThoughtBlock(update) {
++		c.closeThoughtBlock(turnID, emit)
++	}
+ 	switch {
+ 	case update.AgentMessageChunk != nil:
+ 		c.mu.Lock()
+@@ -753,8 +756,8 @@ func (c *conversation) processUpdate(params acpsdk.SessionNotification) error {
+ 		if isCompacting {
+ 			break
+ 		}
+-		id := c.providerItemID(messageID(update.AgentThoughtChunk.MessageId, "thought", turnID))
+ 		if delta := contentText(update.AgentThoughtChunk.Content); delta != "" {
++			id := c.thoughtItemID(update.AgentThoughtChunk, turnID)
+ 			c.mu.Lock()
+ 			_, existed := c.thoughts[id]
+ 			c.thoughts[id] += delta
+diff --git a/backend/internal/adapters/chatdriver/acp/conversation.go b/backend/internal/adapters/chatdriver/acp/conversation.go
+index d17576d..71524e4 100644
+--- a/backend/internal/adapters/chatdriver/acp/conversation.go
++++ b/backend/internal/adapters/chatdriver/acp/conversation.go
+@@ -112,6 +112,7 @@ type conversation struct {
+ 	accepted          map[string]persistentInteractionCommand
+ 	messages          map[string]string
+ 	thoughts          map[string]string
++	thoughtBlocks     thoughtBlocks
+ 	nestedMessages    map[string]nestedMessageState
+ 	tools             map[string]*toolState
+ 	turnDiffs         *turnDiffAccumulator
+@@ -479,6 +480,7 @@ func (c *conversation) ActivateLiveReconnect(ctx context.Context, providerTurnID
+ 		}
+ 		c.messages = make(map[string]string)
+ 		c.thoughts = make(map[string]string)
++		c.thoughtBlocks = thoughtBlocks{}
+ 		c.nestedMessages = make(map[string]nestedMessageState)
+ 		c.tools = make(map[string]*toolState)
+ 	}
+@@ -775,6 +777,7 @@ func (c *conversation) StartDeferredTurn(providerTurnID string) error {
+ 	sessionID := c.sessionID
+ 	c.messages = make(map[string]string)
+ 	c.thoughts = make(map[string]string)
++	c.thoughtBlocks = thoughtBlocks{}
+ 	c.nestedMessages = make(map[string]nestedMessageState)
+ 	c.tools = make(map[string]*toolState)
+ 	c.turnDiffs = nil
+@@ -1054,6 +1057,7 @@ func (c *conversation) Compact(ctx context.Context) (ports.ChatCompactionResult,
+ 	c.turnCancel = cancel
+ 	c.messages = make(map[string]string)
+ 	c.thoughts = make(map[string]string)
++	c.thoughtBlocks = thoughtBlocks{}
+ 	c.nestedMessages = make(map[string]nestedMessageState)
+ 	c.tools = make(map[string]*toolState)
+ 	c.turnDiffs = nil
+diff --git a/backend/internal/adapters/chatdriver/acp/history.go b/backend/internal/adapters/chatdriver/acp/history.go
+index c00b1ad..a674bd6 100644
+--- a/backend/internal/adapters/chatdriver/acp/history.go
++++ b/backend/internal/adapters/chatdriver/acp/history.go
+@@ -165,6 +165,7 @@ func (c *conversation) beginHistoryReplay(sessionID string) {
+ 	c.activeTurn = ""
+ 	c.messages = make(map[string]string)
+ 	c.thoughts = make(map[string]string)
++	c.thoughtBlocks = thoughtBlocks{}
+ 	c.nestedMessages = make(map[string]nestedMessageState)
+ 	c.tools = make(map[string]*toolState)
+ 	c.mu.Unlock()
+@@ -444,6 +445,7 @@ func (c *conversation) resetHistoryItems(turnID string) {
+ 	c.activeTurn = turnID
+ 	c.messages = make(map[string]string)
+ 	c.thoughts = make(map[string]string)
++	c.thoughtBlocks = thoughtBlocks{}
+ 	c.nestedMessages = make(map[string]nestedMessageState)
+ 	c.tools = make(map[string]*toolState)
+ 	c.mu.Unlock()
+diff --git a/backend/internal/adapters/chatdriver/acp/thought_blocks.go b/backend/internal/adapters/chatdriver/acp/thought_blocks.go
+new file mode 100644
+index 0000000..08a941f
+--- /dev/null
++++ b/backend/internal/adapters/chatdriver/acp/thought_blocks.go
+@@ -0,0 +1,87 @@
++package acp
++
++import (
++	"strconv"
++
++	acpsdk "github.com/coder/acp-go-sdk"
++
++	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
++	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
++)
++
++// thoughtBlocks splits a turn's thinking into one item per block for providers
++// whose thought chunks carry no messageId (pi-acp sends none). Without it every
++// chunk of a turn lands in the single item "thought-<turn>": one reasoning row
++// opened before the turn's first tool call, still running when the turn ends,
++// and cut at the store's streamed-text cap.
++//
++// A block ends when the provider does something else (writes to the user,
++// starts or updates a tool call, or revises its plan); the next thought chunk
++// opens a new item. Ids are a function of the update order alone, so a history
++// replay of the same turn produces the same items.
++type thoughtBlocks struct {
++	turnID string
++	count  int
++	// open is the scoped provider item id of the block still receiving chunks.
++	open string
++}
++
++// thoughtItemID names the item a thought chunk belongs to. A provider that sends
++// its own messageId keeps it unchanged.
++func (c *conversation) thoughtItemID(chunk *acpsdk.SessionUpdateAgentThoughtChunk, turnID string) string {
++	if chunk.MessageId != nil && *chunk.MessageId != "" {
++		return c.providerItemID(*chunk.MessageId)
++	}
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	blocks := &c.thoughtBlocks
++	if blocks.turnID != turnID {
++		*blocks = thoughtBlocks{turnID: turnID}
++	}
++	if blocks.open == "" {
++		blocks.count++
++		// The first block keeps upstream's id, so a turn recorded before this
++		// change still settles the item it already has.
++		id := "thought-" + turnID
++		if blocks.count > 1 {
++			id += "-" + strconv.Itoa(blocks.count)
++		}
++		blocks.open = c.providerItemID(id)
++	}
++	return blocks.open
++}
++
++// endsThoughtBlock reports whether an update is the provider moving on from
++// thinking. Session metadata (usage, title, config, commands) is not.
++func endsThoughtBlock(update acpsdk.SessionUpdate) bool {
++	switch {
++	case update.AgentMessageChunk != nil:
++		return contentText(update.AgentMessageChunk.Content) != ""
++	case update.ToolCall != nil, update.ToolCallUpdate != nil, update.Plan != nil:
++		return true
++	}
++	return false
++}
++
++// closeThoughtBlock completes the open messageId-less thought item of turnID with
++// its full text, before the update that ended it is emitted.
++func (c *conversation) closeThoughtBlock(turnID string, emit func(ports.ChatEvent)) {
++	c.mu.Lock()
++	blocks := &c.thoughtBlocks
++	if blocks.turnID != turnID || blocks.open == "" {
++		c.mu.Unlock()
++		return
++	}
++	id := blocks.open
++	blocks.open = ""
++	text, ok := c.thoughts[id]
++	// settleOpenItems completes whatever is left in thoughts at the end of the turn.
++	delete(c.thoughts, id)
++	c.mu.Unlock()
++	if !ok {
++		return
++	}
++	emit(ports.ChatEvent{Kind: ports.ChatEventActivityCompleted, ProviderTurnID: turnID,
++		ProviderItemID: id, ActivityKind: domain.ActivityKindReasoning,
++		ActivityStatus: domain.ActivityStatusCompleted, Summary: "Reasoning", Text: text})
++}
+diff --git a/backend/internal/adapters/chatdriver/acp/thought_blocks_test.go b/backend/internal/adapters/chatdriver/acp/thought_blocks_test.go
+new file mode 100644
+index 0000000..9721fb4
+--- /dev/null
++++ b/backend/internal/adapters/chatdriver/acp/thought_blocks_test.go
+@@ -0,0 +1,201 @@
++package acp
++
++import (
++	"fmt"
++	"strings"
++	"testing"
++
++	acpsdk "github.com/coder/acp-go-sdk"
++
++	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
++	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
++)
++
++func newThoughtConversation(scope string) *conversation {
++	return &conversation{
++		providerScopeID: scope,
++		sessionID:       "s",
++		activeTurn:      "t1",
++		messages:        make(map[string]string),
++		thoughts:        make(map[string]string),
++		nestedMessages:  make(map[string]nestedMessageState),
++		tools:           make(map[string]*toolState),
++		events:          make(chan ports.ChatEvent, 4096),
++	}
++}
++
++func feed(t *testing.T, c *conversation, updates ...acpsdk.SessionUpdate) {
++	t.Helper()
++	for _, update := range updates {
++		if err := c.processUpdate(acpsdk.SessionNotification{SessionId: "s", Update: update}); err != nil {
++			t.Fatalf("processUpdate: %v", err)
++		}
++	}
++}
++
++func drain(c *conversation) []ports.ChatEvent {
++	var events []ports.ChatEvent
++	for {
++		select {
++		case event := <-c.events:
++			events = append(events, event)
++		default:
++			return events
++		}
++	}
++}
++
++// timeline is the order items are created in, as the projection sees it: one
++// line per activity.started / message start / completion.
++func timeline(events []ports.ChatEvent) []string {
++	var lines []string
++	seenMessage := map[string]bool{}
++	for _, e := range events {
++		switch e.Kind {
++		case ports.ChatEventActivityStarted:
++			lines = append(lines, fmt.Sprintf("start %s %s", e.ActivityKind, e.ProviderItemID))
++		case ports.ChatEventActivityCompleted:
++			if e.ActivityKind == domain.ActivityKindReasoning {
++				lines = append(lines, fmt.Sprintf("done %s %q", e.ProviderItemID, e.Text))
++			} else {
++				lines = append(lines, fmt.Sprintf("done %s %s", e.ActivityKind, e.ProviderItemID))
++			}
++		case ports.ChatEventMessageDelta:
++			if !seenMessage[e.ProviderItemID] {
++				seenMessage[e.ProviderItemID] = true
++				lines = append(lines, "message "+e.ProviderItemID)
++			}
++		}
++	}
++	return lines
++}
++
++func thought(text string) acpsdk.SessionUpdate { return acpsdk.UpdateAgentThoughtText(text) }
++
++func toolStart(id string) acpsdk.SessionUpdate {
++	return acpsdk.StartToolCall(acpsdk.ToolCallId(id), "bash", acpsdk.WithStartKind(acpsdk.ToolKindExecute),
++		acpsdk.WithStartStatus(acpsdk.ToolCallStatusInProgress))
++}
++
++func toolDone(id string) acpsdk.SessionUpdate {
++	return acpsdk.UpdateToolCall(acpsdk.ToolCallId(id), acpsdk.WithUpdateStatus(acpsdk.ToolCallStatusCompleted))
++}
++
++func assertLines(t *testing.T, got, want []string) {
++	t.Helper()
++	if strings.Join(got, "\n") != strings.Join(want, "\n") {
++		t.Fatalf("timeline\n got:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
++	}
++}
++
++// Pi sends thought chunks with no messageId. Each block between tool calls and
++// prose becomes its own reasoning item, completed with its text before the
++// update that ended it, so it sits in order with the turn's tool calls.
++func TestThoughtChunksWithoutMessageIDSplitIntoBlocks(t *testing.T) {
++	c := newThoughtConversation("")
++	feed(t, c,
++		thought("Look at "), thought("the repo."),
++		toolStart("call-1"), toolDone("call-1"),
++		thought("Now the tests."),
++		toolStart("call-2"),
++		acpsdk.UpdateToolCall("call-2", acpsdk.WithUpdateStatus(acpsdk.ToolCallStatusInProgress)),
++		thought("Waiting."), // a thought between two updates of the same call
++		toolDone("call-2"),
++		thought("Done; "), thought("write it up."),
++		acpsdk.UpdateAgentMessageText("All green."),
++	)
++	c.settleOpenItems("t1")
++	assertLines(t, timeline(drain(c)), []string{
++		"start reasoning thought-t1",
++		`done thought-t1 "Look at the repo."`,
++		"start command call-1",
++		"done command call-1",
++		"start reasoning thought-t1-2",
++		`done thought-t1-2 "Now the tests."`,
++		"start command call-2",
++		"start command call-2",
++		"start reasoning thought-t1-3",
++		`done thought-t1-3 "Waiting."`,
++		"done command call-2",
++		"start reasoning thought-t1-4",
++		`done thought-t1-4 "Done; write it up."`,
++		"message assistant-t1",
++	})
++}
++
++// A block still open when the turn ends is completed by the turn's settle, once.
++func TestOpenThoughtBlockCompletesAtTurnEnd(t *testing.T) {
++	c := newThoughtConversation("")
++	feed(t, c, toolStart("call-1"), toolDone("call-1"), thought("Last word."))
++	c.settleOpenItems("t1")
++	assertLines(t, timeline(drain(c)), []string{
++		"start command call-1",
++		"done command call-1",
++		"start reasoning thought-t1",
++		`done thought-t1 "Last word."`,
++	})
++}
++
++// Usage, title and empty prose are not the provider moving on.
++func TestSessionMetadataDoesNotEndThoughtBlock(t *testing.T) {
++	c := newThoughtConversation("")
++	title := "Fixing tests"
++	feed(t, c,
++		thought("One "),
++		acpsdk.SessionUpdate{UsageUpdate: &acpsdk.SessionUsageUpdate{Used: 10, Size: 100}},
++		acpsdk.SessionUpdate{SessionInfoUpdate: &acpsdk.SessionSessionInfoUpdate{Title: &title}},
++		acpsdk.UpdateAgentMessageText(""),
++		thought("block."),
++	)
++	c.settleOpenItems("t1")
++	assertLines(t, timeline(drain(c)), []string{
++		"start reasoning thought-t1",
++		`done thought-t1 "One block."`,
++	})
++}
++
++// A provider that names its thoughts keeps its own ids and its turn-end settle.
++func TestThoughtChunksWithMessageIDAreUnchanged(t *testing.T) {
++	c := newThoughtConversation("")
++	id := "reasoning-a"
++	named := func(text string) acpsdk.SessionUpdate {
++		return acpsdk.SessionUpdate{AgentThoughtChunk: &acpsdk.SessionUpdateAgentThoughtChunk{
++			MessageId: &id, Content: acpsdk.TextBlock(text)}}
++	}
++	feed(t, c, named("First "), toolStart("call-1"), named("second."))
++	c.settleOpenItems("t1")
++	assertLines(t, timeline(drain(c)), []string{
++		"start reasoning reasoning-a",
++		"start command call-1",
++		`done reasoning-a "First second."`,
++		"done command call-1",
++	})
++}
++
++// Ids are scoped like every other provider item, and restart per turn, so a
++// replay of the same updates produces the same items.
++func TestThoughtBlockIDsAreScopedAndRestartPerTurn(t *testing.T) {
++	c := newThoughtConversation("root")
++	feed(t, c, thought("a"), toolStart("x"), thought("b"))
++	c.settleOpenItems("t1")
++	first := timeline(drain(c))
++
++	c.resetHistoryItems("t1")
++	feed(t, c, thought("a"), toolStart("x"), thought("b"))
++	c.settleOpenItems("t1")
++	if again := timeline(drain(c)); strings.Join(again, "\n") != strings.Join(first, "\n") {
++		t.Fatalf("replay differs:\n%v\n%v", first, again)
++	}
++	scoped := c.providerItemID("thought-t1-2")
++	if !strings.HasPrefix(scoped, "acp:") || !strings.Contains(strings.Join(first, "\n"), scoped) {
++		t.Fatalf("second block id %q not in %v", scoped, first)
++	}
++
++	c.resetHistoryItems("t2")
++	feed(t, c, thought("c"))
++	c.settleOpenItems("t2")
++	assertLines(t, timeline(drain(c)), []string{
++		"start reasoning " + c.providerItemID("thought-t2"),
++		fmt.Sprintf("done %s %q", c.providerItemID("thought-t2"), "c"),
++	})
++}

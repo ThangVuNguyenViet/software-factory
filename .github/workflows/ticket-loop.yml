@@ -26,7 +26,12 @@ jobs:
           EVENT: ${{ github.event_name == 'issues' && 'ticket' || 'merge' }}
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+        # The checkout fast-forwards to origin/main first: the loop's own code may have just merged, so on_github.py can be missing or old
+        # until it does (PR 58's merge failed this way). A checkout that cannot fast-forward runs what it has, or stops if the loop is absent.
         # The system Python has PyYAML, which loop.yaml needs; Homebrew's may not.
         run: |
           cd "${LOOP_CHECKOUT:-$HOME/Workspace/software-factory}"
+          git fetch -q origin main
+          git merge -q --ff-only origin/main || echo "::warning::$PWD cannot fast-forward to origin/main; running the loop it has"
+          if [ ! -f loop/scripts/on_github.py ]; then echo "::error::$PWD has no loop/scripts/on_github.py at $(git rev-parse --short HEAD)"; exit 1; fi
           /usr/bin/python3 loop/scripts/on_github.py --event "$EVENT" ${PR:+--repo "$REPO" --pr "$PR"}

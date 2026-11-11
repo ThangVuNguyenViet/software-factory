@@ -129,6 +129,7 @@ test('the page holds every section, the graph and the screens, with no markup le
   for (const heading of SC4.sections.map((each) => each.heading)) assert.ok(html.includes(inline(heading)), heading);
   assert.match(html, /<svg viewBox=/);
   assert.match(html, /"lan-rejected-C-2":/);
+  assert.doesNotMatch(html, /claude:/, 'the page is an AO artifact; no Claude Artifact viewer reads claude: meta tags');
   assert.doesNotMatch(html.replace(/<script type="application\/json"[\s\S]*?<\/script>/, ''), /\{(ok|q):|\{\?#|\$option\./);
 });
 

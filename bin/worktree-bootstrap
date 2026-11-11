@@ -16,7 +16,11 @@ The git hook hooks/post-checkout calls this when `git worktree add` creates a wo
 run twice.
 """
 
-import glob, os, shlex, shutil, subprocess, sys
+import glob
+import shlex
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 PENDING = '.bootstrap-pending'
@@ -24,7 +28,7 @@ INCLUDE = '.worktreeinclude'
 
 
 def git(cwd, *args):
-    return subprocess.run(['git', '-C', str(cwd), *args], text=True, capture_output=True)
+    return subprocess.run(['git', '-C', str(cwd), *args], text=True, capture_output=True, check=False)
 
 
 def main_checkout(worktree):
@@ -88,7 +92,7 @@ def run_pending(worktree):
         return 0
     for line in pending.read_text().splitlines():
         print(line, flush=True)
-        status = subprocess.run(['sh', '-c', line], cwd=worktree).returncode
+        status = subprocess.run(['sh', '-c', line], cwd=worktree, check=False).returncode
         if status:
             return status
     pending.unlink()
