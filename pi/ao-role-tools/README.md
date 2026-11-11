@@ -7,43 +7,48 @@ paths resolve from the settings file, not the shell's working directory.
 
 ## Behavior
 
+The orchestrator only routes work. It cannot read files, search, inspect PRs or
+git, or run anything except AO commands that start, message, check on or stop
+workers. Research, checks and explanations go to a worker through `ao spawn` or
+`ao send`, and workers report back on their own.
+
 At `session_start`, no `AO_SESSION_ID` means no changes. Otherwise the extension
 executes `ao session get <id> --json` without a shell (10-second timeout), reads
 `session.kind` from the CLI envelope (or `kind` from a direct record), and:
 
+- **Orchestrator:** selects only `bash`. A session counts as the orchestrator
+  when AO says so **or** when Pi runs inside an AO orchestrator checkout
+  (`$AO_DATA_DIR/worktrees/<project>/orchestrator/…`). The path check is local
+  and needs no AO call, so the orchestrator stays restricted even when the
+  lookup fails. A separate `tool_call` guard denies every other tool, including
+  nested and later-activated ones, and checks every bash command.
 - **Worker:** adds `codemode`, preserving the active tools. Pi must have the
   codemode tool registered; `setActiveTools` ignores unknown tools.
-- **Orchestrator:** selects only `read`, `bash`, `grep`, `find`, `ls`.
-  A separate `tool_call` guard denies every other tool even if another extension
-  later activates it. It also checks nested calls and every bash command.
-- **Lookup error, bad JSON or unknown role:** leaves the loadout unchanged and
-  notifies the user. This deliberate fail-open behavior keeps sessions usable;
-  `/reload` retries lookup. Do not assume enforcement after a warning.
+- **Lookup error, bad JSON or unknown role outside an orchestrator checkout:**
+  leaves the loadout unchanged and notifies the user; `/reload` retries.
 
-Bash accepts one allowed command, optionally followed by one trailing `2>&1`
-and pipes into stdin-only read filters: `head`, `tail`, `grep`, `rg`, `jq`, `wc`,
-`sort`, `uniq`, `cut` (no file arguments; output and file-reading options such as
-`sort -o`, `grep -f`, `rg --pre`, `jq -f`, `tail -f` are denied). For example,
-`ao status 2>&1 | head -20` is allowed. The allowed commands are `ao ...`, `gh issue ...`, `gh pr view|list|diff|checks ...`,
-GET-only `gh api` without request fields/input, inspection-only `git
-status|log|show|diff|branch`, `ls`, or `pwd`. Git options are conservatively
-allowlisted; branch creation/deletion/renaming and output-file flags are denied.
-Permitted Git commands disable the pager and fsmonitor; diff-producing commands
-also disable external diff and textconv.
+Bash accepts exactly one `ao` command, optionally followed by one trailing
+`2>&1`. Pipes, chaining, other redirection, expansion and unquoted globs are
+denied. Allowed: `ao spawn`, `ao send`, `ao status`, `ao report`, `ao version`,
+`ao automation …`, `ao session ls|list|get|kill|restore|rename|exit-agent|resume-agent|claim-pr|cleanup`,
+`ao orchestrator ls`, `ao project ls|get`, `ao agent ls`,
+`ao review ls|trigger|cancel`, plus `ao help …` and `--help`/`-h` on those.
+`ao session get` with `--transcript`, `--before` or `--cap`, and
+`ao session history`, are denied: reading a worker's conversation is checking
+its work. Everything else (`ao browser`, `ao preview`, `ao render`,
+`ao artifact`, `ao pr`, `ao cue`, project changes, app control, and every
+non-`ao` program such as `ls`, `gh`, `git`, `rg`, `cat`) is denied with a reason
+that says to delegate.
 
-Block reasons name the rejected part and the allowed form (for example: redirection,
-a non-filter after a pipe, a file argument to a filter, chaining, expansion, a
-write-capable `gh`/`git` form). Only unavailable programs, non-read-only `gh`/`git`
-subcommands and non-orchestrator tools say to delegate via `ao spawn`.
+Block reasons name the rejected part. Program and subcommand denials say to
+delegate via `ao spawn` or `ao send`.
 
-`shell-quote` tokenizes words after a quote-aware lexical pass accepts only
-unquoted `|` and the first command's trailing `2>&1`, and excludes other shell
+`shell-quote` tokenizes words after a quote-aware lexical pass that rejects
 operators, redirection, comments, expansions, unquoted globs/braces, malformed
-quotes and line continuations. Single/double quoted multiline prompts and
+quotes and line continuations. Single- and double-quoted multiline prompts and
 literal escaped operators pass. `$()` and backticks inside double quotes still
 execute in bash, so they are denied; inside single quotes they are literal.
-Variable expansion is intentionally denied: use explicit ids. Executable paths,
-wrappers, environment assignments and Git global-option prefixes are denied.
+Executable paths, wrappers and environment assignments are denied.
 
 ## Verified interception boundary
 
@@ -67,11 +72,10 @@ and the installed implementation:
   implementations directly. Later hooks can mutate already-checked input, and
   extensions may override permitted built-in names. These are trusted runtime
   code, not an OS sandbox. Review installed extensions and their load order.
-- `ao ...` and `gh issue ...` are intentionally broad capabilities, not read-only
-  APIs. AO can spawn executable workers and change configuration. This guard
-  prevents direct implementation tools; the role rules still govern delegation,
-  scope approval and use of AO. It does not enforce research quality or owner
-  approval mechanically. Shell startup files, binaries and the host remain trusted.
+- `ao spawn`, `ao send` and `ao automation` are intentionally broad: AO can
+  spawn executable workers. This guard prevents direct implementation and
+  inspection; the role rules still govern what gets delegated and owner
+  approval. Shell startup files, binaries and the host remain trusted.
 
 Tests cover policy decisions and extension lifecycle with a fake Pi API; source
 inspection above verifies routing, not a live model session. The owner performs

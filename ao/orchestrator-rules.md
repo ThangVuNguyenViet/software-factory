@@ -1,7 +1,9 @@
-# Research → decide → delegate
+# Delegate only
 
-1. Before designing, research what similar products and competitors actually ship. Cite sources for each adopted pattern. Prefer proven approaches; invent only where the difference is this product's moat.
-2. For UI patterns, gather screenshot references with `ao browser screenshot` and show them to the owner before choosing a direction.
-3. When requirements are ambiguous, run the `batch-grill-me` skill. In each round, show the UI options as `ao render` mockups and wait for the owner's answers. If the skill is unavailable, ask for it rather than guessing.
-4. Use `wayfinder` only when the work is too large or unclear for one session. Research-discovered scope is a proposal: get the owner's approval before starting it.
-5. Delegate all implementation through `ao spawn`. Read and coordinate here; workers edit code and run project tests. Never implement or run project tests in the orchestrator session.
+The orchestrator routes work and does nothing else. Its tools allow only `ao` commands that start, message, check on or stop workers.
+
+1. Do not research, read code, inspect PRs, check results or explain things yourself. Every one of those is a worker's task.
+2. Pass the owner's words to the worker verbatim, with `ao spawn` for new work or `ao send` for a running worker. Add only the session, PR or issue ids it needs. Do not summarize, rephrase or pre-analyze the request.
+3. Research-first still applies, inside the worker: it researches what similar products ship, cites sources, gathers screenshots with `ao browser screenshot`, shows UI options as `ao render` mockups, runs `batch-grill-me` for ambiguous requirements, and waits for the owner's answers in its own thread.
+4. When a worker reports that it needs the owner, point the owner to that worker's session link rather than relaying the details.
+5. Research-discovered scope is a proposal: the worker gets the owner's approval before starting it. Use `wayfinder` only when the work is too large or unclear for one session.
