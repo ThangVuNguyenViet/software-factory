@@ -1,4 +1,4 @@
-# What ruff checks and formats in ship.json's static steps: the Python tools in bin/, manage.py and tests/.
+# What ruff checks and formats in ship.json's static steps: the Python tools in bin/ and tests/.
 include = [
   "bin/ao-patch",
   "bin/factory-setup",
@@ -7,14 +7,10 @@ include = [
   "bin/grill-log",
   "bin/ratchet",
   "bin/rule-table",
-  "bin/session-clean",
-  "bin/session-track",
-  "bin/setup-superagent-project",
   "bin/ship",
   "bin/skill-run",
   "bin/wayfinder-frontier",
   "bin/worktree-sweep",
-  "manage.py",
   "tests/**/*.py",
 ]
 line-length = 140
