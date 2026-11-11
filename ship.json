@@ -5,12 +5,14 @@
     { "name": "procedures", "run": "cd procedures && pnpm install --frozen-lockfile --silent && node --test", "static": true },
     { "name": "design diff", "run": "cd design && pnpm install --frozen-lockfile --silent && node --test", "static": true },
     { "name": "tests", "run": "python3 -m unittest discover -s tests -p 'test_*.py'" },
+    { "name": "ticket loop", "run": "cd loop/scripts && uv run -q --no-project --with pyyaml python -m unittest test_loop test_after_merge test_eligibility" },
     { "name": "explainer", "run": "node --test explainer/*.test.mjs" },
     { "name": "AO role tools", "run": "cd pi/ao-role-tools && npm ci --ignore-scripts --legacy-peer-deps && node --test *.test.mjs", "static": true }
   ],
   "design": {
     "layers": [
       { "name": "Procedures", "kind": "procedure", "files": ["*.procedure.yaml"], "watch": ["procedures/", "skills/"] },
+      { "name": "Ticket loop", "kind": "loop-events", "files": ["loop/loop.yaml"], "watch": ["loop/"] },
       { "name": "Script imports", "kind": "imports-ts", "root": ".", "exclude": ["tests/fixtures", "plans"], "watch": ["design/", "explainer/", "procedures/"] }
     ]
   },

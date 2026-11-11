@@ -1,0 +1,25 @@
+{
+  "software-factory": {
+    "project": "software-factory",
+    "trackers": [
+      "docs/wayfinder"
+    ]
+  },
+  "hackathon": {
+    "project": "hackathon",
+    "checkout": "~/Workspace/hackathon",
+    "remote": "https://github.com/ThangVuNguyenViet/hackathon",
+    "trackers": [
+      "docs/wayfinder",
+      ".scratch"
+    ]
+  },
+  "nestle-vn": {
+    "project": "nestle-vn",
+    "checkout": "~/Workspace/nestle-vn",
+    "remote": "https://github.com/Braise-Lab/nestle-vn",
+    "trackers": [
+      "docs/wayfinder"
+    ]
+  }
+}

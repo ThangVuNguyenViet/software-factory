@@ -1,4 +1,5 @@
-"""bin/ship review: the AI review converges in at most three rounds, reads only the new diff, and never posts a finding twice."""
+"""bin/ship review and merge through AO: the reviewer is `ao review trigger`, its verdict `ao review ls --json`, and the merge
+`ao pr merge <n> --url --expected-head-sha <approved commit>`. Stand-in `ao` and `gh` log their calls and answer from files."""
 
 import json
 import os
@@ -8,19 +9,41 @@ import unittest
 from pathlib import Path
 
 SHIP = Path(__file__).resolve().parent.parent / 'bin' / 'ship'
+URL = 'https://github.com/o/r/pull/7'
+
+# A stand-in that appends its arguments to $STUB_LOG and prints $STUB_DIR/<tool>-<first two args>.json, or nothing.
+STUB = """#!/usr/bin/env python3
+import json, os, sys
+tool = os.path.basename(sys.argv[0])
+open(os.environ['STUB_LOG'], 'a').write(json.dumps([tool, *sys.argv[1:]]) + '\\n')
+answer = os.path.join(os.environ['STUB_DIR'], tool + '-' + '-'.join(sys.argv[1:3]) + '.out')
+if os.path.exists(answer):
+    print(open(answer).read())
+code = os.path.join(os.environ['STUB_DIR'], tool + '-' + '-'.join(sys.argv[1:3]) + '.code')
+sys.exit(int(open(code).read()) if os.path.exists(code) else 0)
+"""
 
 
-class ShipReviewRounds(unittest.TestCase):
+class ShipThroughAO(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         self.repo = root / 'repo'
         self.report = root / 'report'
-        self.log = root / 'review-rounds.jsonl'
+        self.stubs = root / 'stubs'
+        self.log = root / 'calls.jsonl'
         self.repo.mkdir()
+        self.stubs.mkdir()
+        for tool in ('ao', 'gh'):
+            (self.stubs / tool).write_text(STUB)
+            (self.stubs / tool).chmod(0o755)
         self.env = {
             **os.environ,
-            'SHIP_REVIEW_LOG': str(self.log),
+            'SHIP_AO': str(self.stubs / 'ao'),
+            'SHIP_GH': str(self.stubs / 'gh'),
+            'STUB_LOG': str(self.log),
+            'STUB_DIR': str(self.stubs),
+            'SHIP_REVIEW_LOG': str(root / 'review-rounds.jsonl'),
             'GIT_AUTHOR_NAME': 't',
             'GIT_AUTHOR_EMAIL': 't@t',
             'GIT_COMMITTER_NAME': 't',
@@ -30,108 +53,117 @@ class ShipReviewRounds(unittest.TestCase):
         self.commit('a.py', 'a = 1\n', 'base')
         self.git('switch', '-qc', 'work')
         self.commit('b.py', 'b = 2\n', 'first change')
-        self.ship('diff', '--report', str(self.report), '--base', 'main')
+        self.answer('gh', 'pr view', URL)
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def git(self, *args):
-        return subprocess.run(['git', *args], cwd=self.repo, env=self.env, check=True, capture_output=True, text=True).stdout
+        return subprocess.run(['git', *args], cwd=self.repo, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
 
     def commit(self, name, text, message):
         (self.repo / name).write_text(text)
         self.git('add', '.')
         self.git('commit', '-qm', message)
 
+    def answer(self, tool, first_two, text, code=0):
+        stem = self.stubs / f'{tool}-{first_two.replace(" ", "-")}'
+        stem.with_suffix('.out').write_text(text)
+        stem.with_suffix('.code').write_text(str(code))
+
     def ship(self, *args):
         return subprocess.run([str(SHIP), *args], cwd=self.repo, env=self.env, check=False, text=True, capture_output=True)
 
-    def start(self):
-        return self.ship('review', 'start', '--report', str(self.report))
+    def calls(self, tool):
+        return [call[1:] for call in map(json.loads, self.log.read_text().splitlines()) if call[0] == tool] if self.log.exists() else []
 
-    def record(self, findings):
-        path = Path(self.tmp.name) / 'findings.json'
-        path.write_text(json.dumps(findings))
-        return self.ship('review', 'record', '--report', str(self.report), '--findings', str(path))
+    def reviewed(self, verdict, sha=None, status='completed'):
+        run = {'id': 'r1', 'status': status, 'verdict': verdict, 'targetSha': sha or self.git('rev-parse', 'HEAD'), 'body': 'Looks right.'}
+        self.answer('ao', 'review ls', json.dumps({'reviews': [{'prUrl': URL, 'prNumber': 7, 'latestRun': run}]}))
 
-    def kept(self):
-        return json.loads((self.report / 'review-findings.json').read_text())
+    def test_trigger_starts_aos_reviewer_on_the_pr_url(self):
+        done = self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(['review', 'trigger', '--pr', URL], self.calls('ao'))
+        self.assertIn('round 1 of 3', done.stdout)
 
-    def bug(self, name):
-        return {'class': name, 'kind': 'bug', 'summary': name, 'where': ['b.py:1']}
+    def test_a_refused_trigger_says_why_and_fails(self):
+        self.answer('ao', 'review trigger', 'REVIEW_HEAD_ALREADY_REVIEWED: push new commits or pass --rerun', code=1)
+        done = self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('REVIEW_HEAD_ALREADY_REVIEWED', done.stdout)
 
-    def test_a_fourth_round_is_refused_and_asks_to_rethink_the_approach(self):
-        for round_number in (1, 2, 3):
-            started = self.start()
-            self.assertEqual(started.returncode, 0, started.stderr)
-            self.assertIn(f'round {round_number} of 3', started.stdout)
-            self.record([self.bug(f'class {round_number}')])
-            self.commit('b.py', f'b = {round_number + 10}\n', f'fix round {round_number}')
-        refused = self.start()
+    def test_a_fourth_round_without_an_approval_is_refused(self):
+        for n in (1, 2, 3):
+            self.assertEqual(self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7').returncode, 0)
+            self.commit('b.py', f'b = {n + 10}\n', f'fix {n}')
+        refused = self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7')
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn('rethink the approach', refused.stderr)
-        logged = [json.loads(line) for line in self.log.read_text().splitlines()]
-        self.assertEqual(logged[-1]['rounds'], 3)
-        self.assertFalse(logged[-1]['passed'])
+        self.assertEqual(len([c for c in self.calls('ao') if c[:2] == ['review', 'trigger']]), 3)
 
-    def test_a_finding_of_a_class_already_posted_is_filtered(self):
-        self.start()
-        first = self.record([self.bug('Unchecked return of subprocess.run')])
-        self.assertEqual(first.returncode, 1, first.stdout)
+    def test_status_reads_aos_verdict_for_this_head_only(self):
+        self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7')
+        self.reviewed('approved')
+        done = self.ship('review', 'status', '--report', str(self.report), '--pr', '7')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads((self.report / 'review.json').read_text())['verdict'], 'approved')
+        self.reviewed('changes_requested')
+        self.assertEqual(self.ship('review', 'status', '--report', str(self.report), '--pr', '7').returncode, 1)
+        self.reviewed('approved', sha='0' * 40)
+        self.assertEqual(self.ship('review', 'status', '--report', str(self.report), '--pr', '7').returncode, 3, 'another head says nothing')
+        self.reviewed('', status='running')
+        self.assertEqual(self.ship('review', 'status', '--report', str(self.report), '--pr', '7').returncode, 3)
+
+    def test_an_approval_logs_rounds_to_pass(self):
+        self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7')
         self.commit('b.py', 'b = 3\n', 'fix')
-        self.start()
-        again = self.record([{**self.bug('unchecked  return of SUBPROCESS.run'), 'where': ['c.py:9']}])
-        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
-        self.assertIn('1 already posted', again.stdout)
-        self.assertEqual(self.kept()['blocking'], [])
+        self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7')
+        self.reviewed('approved')
+        self.ship('review', 'status', '--report', str(self.report), '--pr', '7')
+        logged = json.loads(Path(self.env['SHIP_REVIEW_LOG']).read_text().splitlines()[-1])
+        self.assertEqual((logged['rounds'], logged['passed'], logged['reviewer']), (2, True, 'ao'))
 
-    def test_only_bugs_and_security_block_and_style_is_dropped(self):
-        self.start()
-        done = self.record(
-            [
-                self.bug('Off-by-one in the page count'),
-                {'class': 'Token written to the log', 'kind': 'security', 'summary': 's', 'where': []},
-                {'class': 'Long line', 'kind': 'style', 'summary': 's', 'where': []},
-                {'class': 'Which base branch', 'kind': 'decision', 'summary': 's', 'where': []},
-            ]
-        )
+    def approve(self, commit=None):
+        self.report.mkdir(exist_ok=True)
+        commit = commit or self.git('rev-parse', 'HEAD')
+        (self.report / 'request.json').write_text(json.dumps({'commit': commit, 'pr': '7', 'stackedOn': None}))
+        (self.report / 'verdicts.jsonl').write_text(json.dumps({'verdict': 'ship', 'commit': commit}) + '\n')
+        return commit
+
+    def test_merge_asks_ao_to_merge_exactly_the_approved_head(self):
+        approved = self.approve()
+        self.answer('gh', 'pr view', 'main')
+        done = self.ship('merge', '--report', str(self.report), '--pr', URL)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(['pr', 'merge', '7', '--url', URL, '--expected-head-sha', approved], self.calls('ao'))
+        self.assertFalse([c for c in self.calls('gh') if c[:2] == ['pr', 'merge']], 'gh never merges')
+        self.assertEqual(json.loads((self.report / 'merged.json').read_text())['commit'], approved)
+
+    def test_merge_refuses_without_the_owners_ship_or_on_a_moved_branch(self):
+        self.approve()
+        (self.report / 'verdicts.jsonl').write_text(json.dumps({'verdict': 'changes', 'commit': 'x'}) + '\n')
+        self.assertIn('not `ship`', self.ship('merge', '--report', str(self.report), '--pr', URL).stderr)
+        self.approve()
+        self.commit('b.py', 'b = 9\n', 'after approval')
+        self.assertIn('not at the commit the owner approved', self.ship('merge', '--report', str(self.report), '--pr', URL).stderr)
+        self.assertFalse([c for c in self.calls('ao') if c[:2] == ['pr', 'merge']])
+
+    def test_a_merge_ao_refuses_records_nothing(self):
+        self.approve()
+        self.answer('gh', 'pr view', 'main')
+        self.answer('ao', 'pr merge', 'head changed', code=1)
+        done = self.ship('merge', '--report', str(self.report), '--pr', URL)
         self.assertEqual(done.returncode, 1)
-        kept = self.kept()
-        self.assertEqual([f['class'] for f in kept['blocking']], ['Off-by-one in the page count', 'Token written to the log'])
-        self.assertEqual([f['class'] for f in kept['decisions']], ['Which base branch'])
-        self.assertIn('1 style dropped', done.stdout)
+        self.assertFalse((self.report / 'merged.json').exists())
 
-    def test_a_finding_without_a_known_kind_is_refused(self):
-        self.start()
-        done = self.record([{'class': 'Something', 'kind': 'nit', 'summary': 's', 'where': []}])
-        self.assertEqual(done.returncode, 2)
-        self.assertIn('kind', done.stderr)
-
-    def test_later_rounds_review_only_the_diff_since_the_last_round(self):
-        self.start()
-        self.assertIn('b.py', (self.report / 'review-diff.patch').read_text())
-        self.record([self.bug('Wrong constant')])
-        self.commit('c.py', 'c = 4\n', 'fix')
-        self.start()
-        diff = (self.report / 'review-diff.patch').read_text()
-        self.assertIn('c.py', diff)
-        self.assertNotIn('b.py', diff)
-
-    def test_a_round_with_no_blocking_finding_passes_and_logs_rounds_to_pass(self):
-        self.start()
-        self.record([self.bug('Wrong constant')])
-        self.commit('b.py', 'b = 5\n', 'fix')
-        self.start()
-        done = self.record([])
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn('passed in round 2', done.stdout)
-        logged = json.loads(self.log.read_text().splitlines()[-1])
-        self.assertEqual((logged['rounds'], logged['passed']), (2, True))
-
-    def test_record_needs_a_started_round(self):
-        done = self.record([])
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('ship review start', done.stderr)
+    def test_a_stacked_pr_waits_for_the_one_below(self):
+        approved = self.approve()
+        request = json.loads((self.report / 'request.json').read_text())
+        (self.report / 'request.json').write_text(json.dumps({**request, 'stackedOn': 'below', 'commit': approved}))
+        self.answer('gh', 'pr view', 'below')
+        done = self.ship('merge', '--report', str(self.report), '--pr', URL)
+        self.assertIn('ship that one first', done.stderr)
 
 
 if __name__ == '__main__':

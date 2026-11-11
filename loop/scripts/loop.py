@@ -1,0 +1,510 @@
+"""What the ticket loop's scripts share: the tickets, the proposal and the owner's review list. No model; GitHub is read through `gh`,
+the work in progress through AO (`ao session ls --json`).
+The loop never edits a ticket. Nothing starts without the owner's `start <n>` (loop.yaml `autostart.launch: false`); a started ticket is an
+AO worker session (`ao spawn --project <p> --issue <n>`), within loop.yaml's `autostart` room.
+A ticket's status comes from its GitHub issue. A legacy ticket file counts only while no issue carries it."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SKILL = Path(__file__).resolve().parents[1]
+DONE = {'resolved', 'done', 'closed', 'wontfix'}
+# A ticket on its way: built and waiting on the owner, so work that needs it can stack on its branch.
+BUILT = {'in-review'}
+OWNER = {'needs-info', 'ready-for-human', 'in-review'}
+MAX_ACTIVE = int(os.environ.get('LOOP_MAX_ACTIVE', '3'))
+# A ticket or effort untouched for longer than this may no longer say what is true.
+STALE_DAYS = 14
+FIELD = re.compile(r'^(Status|Type|Blocked by):[ \t]*(.*)$')
+SOURCES = Path(os.environ.get('TICKET_SOURCES') or SKILL / 'ticket-sources.json')
+GITHUB_REPOSITORY = re.compile(r'github\.com[/:]([\w.-]+)/([\w.-]+?)(?:\.git)?$')
+# An issue titled like this carries legacy ticket n: its state decides, and the file's Status line is ignored.
+LEGACY_TITLE = re.compile(r'\(ticket (\d+)\)\s*$', re.I)
+# The labels the loop reads, those that hold a ticket back first: an issue carrying one of them does not start.
+ISSUE_STATUSES = ('parked', 'needs-info', 'ready-for-human', 'ready-for-agent')
+ISSUES_QUERY = '''query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    issues(states: OPEN, labels: ["needs-info", "ready-for-human", "ready-for-agent"], first: 50, after: $endCursor, orderBy: {field: CREATED_AT, direction: ASC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number title url updatedAt body
+        assignees { totalCount }
+        labels(first: 20) { nodes { name } }
+        parent { title }
+        blockedBy(first: 50) {
+          nodes { number state closedByPullRequestsReferences(first: 1, includeClosedPrs: false) { nodes { headRefName } } }
+        }
+      }
+    }
+  }
+}'''
+
+
+def state():
+    return json.load(sys.stdin)['state']
+
+
+def finish(**outputs):
+    json.dump(outputs, sys.stdout)
+
+
+def on_github(source):
+    """Owner and name of a source's repository: this one's placeholders, which `gh` fills in, or its remote's. None when it is not on GitHub."""
+    if 'remote' not in source:
+        return ('{owner}', '{repo}')
+    match = GITHUB_REPOSITORY.search(source['remote'])
+    return match.groups() if match else None
+
+
+# The AO CLI: LOOP_AO, then `ao` on PATH, then the app's copy, which a GitHub Actions runner's PATH lacks.
+AO_APP = '/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao'
+# How a loop-started session is named: `propose <lane>` for a lane, the ticket's label for a ticket (label()).
+PROPOSE_NAME = re.compile(r'^propose ([\w-]+)$')
+
+
+def ao_command():
+    return os.environ.get('LOOP_AO') or shutil.which('ao') or AO_APP
+
+
+def ao_sessions(root=ROOT, strict=False):
+    """Every live AO session (`ao session ls --json`). None when AO cannot be read; `strict` stops the run instead, so nothing is
+    started twice because the sessions looked empty."""
+    try:
+        run = subprocess.run([ao_command(), 'session', 'ls', '--json'], text=True, capture_output=True, cwd=root, timeout=60)
+        data = json.loads(run.stdout) if run.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        data = None
+    if data is None:
+        if strict:
+            raise SystemExit('loop: could not read the AO sessions (`ao session ls --json`); nothing starts')
+        return None
+    return [s for s in data.get('data', []) if not s.get('isTerminated')]
+
+
+def project_of(repo, sources):
+    """The AO project a ticket's repository works in: the source's `project`, or its name."""
+    return (sources.get(repo) or {}).get('project', repo)
+
+
+def running_sessions(sessions, sources, every=()):
+    """The loop's work AO runs now, as `repo#number` for a ticket and `propose:<lane>` for a lane: a live session with the ticket's
+    issue in the repository's project, or named after a legacy ticket file or a lane. Other sessions take no room."""
+    repos = {project_of(repo, sources): repo for repo in sources}
+    files = {label(t): f"{t['repo']}#{t['number']}" for t in every if t.get('source', 'file') == 'file'}
+    running = []
+    for session in sessions or []:
+        name = session.get('displayName') or ''
+        lane = PROPOSE_NAME.match(name)
+        if session.get('issueId') and session.get('projectId') in repos:
+            running.append(f"{repos[session['projectId']]}#{session['issueId']}")
+        elif lane:
+            running.append(f'propose:{lane.group(1)}')
+        else:
+            running += [key for named, key in files.items() if name.startswith(named + ':')]
+    return list(dict.fromkeys(running))
+
+
+def gh_read(args, root):
+    """A GitHub it cannot read stops the run: an empty proposal would read as nothing to do, and a closed ticket as still open."""
+    run = subprocess.run(['gh', *args], text=True, capture_output=True, cwd=root)
+    if run.returncode:
+        raise SystemExit(f"loop: could not read GitHub's issues: {run.stderr.strip()[-400:]}")
+    return json.loads(run.stdout)
+
+
+def issue_ticket(issue, repo, own, now=None):
+    """One GitHub issue in the shape of a ticket. Only its open blockers count, each with the branch of the open PR that closes it, if any."""
+    labels = [label['name'] for label in issue['labels']['nodes']]
+    updated = time.mktime(time.strptime(issue['updatedAt'], '%Y-%m-%dT%H:%M:%SZ')) - time.timezone
+    return {
+        'source': 'github', 'repo': repo, 'own': own, 'base': str(ROOT), 'effort': (issue.get('parent') or {}).get('title') or 'GitHub',
+        'number': issue['number'], 'path': issue['url'], 'title': issue['title'], 'note': '',
+        'body': issue.get('body') or '', 'updated_at': issue['updatedAt'],
+        'status': next(status for status in ISSUE_STATUSES if status in labels),
+        'type': next((label.split(':', 1)[1] for label in labels if label.startswith('wayfinder:')), ''), 'blockers': [],
+        'assigned': issue['assignees']['totalCount'] > 0, 'updated_days': int(((now or time.time()) - updated) // 86400),
+        'open_blockers': [
+            {'number': found['number'], 'branch': next((pr['headRefName'] for pr in found['closedByPullRequestsReferences']['nodes']), None)}
+            for found in issue['blockedBy']['nodes'] if found['state'] == 'OPEN'
+        ],
+    }
+
+
+def carrying_issues(owner_name, root):
+    """Which legacy numbers an issue carries, and whether one of those issues is still open."""
+    owner, name = owner_name
+    repository = [] if owner.startswith('{') else ['--repo', f'{owner}/{name}']
+    carried = {}
+    for issue in gh_read(['issue', 'list', '--state', 'all', '--limit', '5000', '--json', 'title,state', *repository], root):
+        legacy = LEGACY_TITLE.search(issue['title'])
+        if legacy:
+            carried[int(legacy.group(1))] = carried.get(int(legacy.group(1))) == 'OPEN' and 'OPEN' or issue['state']
+    return carried
+
+
+def with_issue_status(ticket, carried):
+    """A legacy file with an issue that carries it: closed means done; open means the issue is the ticket, so the file does not start or wait on anyone."""
+    if ticket['number'] not in carried:
+        return ticket
+    return {**ticket, 'status': 'superseded' if carried[ticket['number']] == 'OPEN' else 'resolved'}
+
+
+def every_ticket(root=ROOT, sources=None):
+    """The issues of every source first, then the legacy ticket files no issue has closed."""
+    sources = json.loads(SOURCES.read_text()) if sources is None else sources
+    issues, carried = [], {}
+    for repo, source in sources.items():
+        owner_name = on_github(source)
+        if not owner_name:
+            continue
+        owner, name = owner_name
+        pages = gh_read(['api', 'graphql', '--paginate', '--slurp', '-f', f'query={ISSUES_QUERY}', '-F', f'owner={owner}', '-F', f'name={name}'], root)
+        issues += [issue_ticket(issue, repo, 'remote' not in source) for page in pages for issue in page['data']['repository']['issues']['nodes']]
+        carried[repo] = carrying_issues(owner_name, root)
+    return issues + [with_issue_status(t, carried.get(t['repo'], {})) for t in tickets(root, sources)]
+
+
+def tickets(root=ROOT, sources=None):
+    """Every legacy ticket file of every source: repo, effort, number, path, status word, status note, type, blockers.
+    A source with a `checkout` is another repository, read as that checkout stands; its path is absolute. One not on this machine lists nothing."""
+    found = []
+    sources = json.loads(SOURCES.read_text()) if sources is None else sources
+    locations = [(repo, Path(s['checkout']).expanduser() if 'checkout' in s else Path(root), tracker) for repo, s in sources.items() for tracker in s['trackers']]
+    for repo, base, tracker in locations:
+        for path in sorted(Path(base, tracker).glob('*/issues/*.md')):
+            number = re.match(r'(\d+)-', path.name)
+            if not number:
+                continue
+            fields = {}
+            for line in path.read_text(errors='replace').splitlines()[:20]:
+                match = FIELD.match(line)
+                if match:
+                    fields.setdefault(match.group(1), match.group(2).strip())
+            status = fields.get('Status', '')
+            found.append({
+                'source': 'file', 'repo': repo, 'base': str(base), 'effort': path.parent.parent.name, 'number': int(number.group(1)),
+                'path': str(path if base != Path(root) else path.relative_to(root)),
+                'title': next((l[2:].strip() for l in path.read_text(errors='replace').splitlines() if l.startswith('# ')), path.stem),
+                'status': (status.split() or [''])[0].lower().rstrip('.,;:('), 'note': status,
+                'type': fields.get('Type', ''), 'blockers': [int(n) for n in re.findall(r'\d+', fields.get('Blocked by', ''))],
+            })
+    return found
+
+
+def label(ticket):
+    """How the owner tells tickets apart: `repo#n` for an issue, `repo ticket file n` for a legacy file. A file no issue carries
+    can share its number with an unrelated issue of the same repository."""
+    if ticket.get('source', 'file') == 'file':
+        return f"{ticket['repo']} ticket file {ticket['number']}"
+    return f"{ticket['repo']}#{ticket['number']}"
+
+
+def blocker(ticket, every):
+    """The ticket another one names: the same effort first, then the only one with that number."""
+    same = [t for t in every if t['effort'] == ticket['effort'] and t['number'] == ticket['blocker_number']]
+    if same:
+        return same[0]
+    anywhere = [t for t in every if t['number'] == ticket['blocker_number']]
+    return anywhere[0] if len(anywhere) == 1 else None
+
+
+def branch_of(ticket):
+    match = re.search(r'branch ([\w./-]+)', ticket['note'])
+    return match.group(1) if match else None
+
+
+def worktree_listing(root=ROOT):
+    run = subprocess.run(['git', '-C', str(root), 'worktree', 'list', '--porcelain'], text=True, capture_output=True)
+    return run.stdout if run.returncode == 0 else ''
+
+
+def lane_pattern(lane):
+    """A lane in loop.yaml is a pattern, or `{match: <pattern>, project: <AO project>}`."""
+    return lane['match'] if isinstance(lane, dict) else lane
+
+
+def lane_project(lanes, name, default='software-factory'):
+    """The AO project a lane's `propose` session runs in."""
+    lane = (lanes or {}).get(name)
+    return lane.get('project', default) if isinstance(lane, dict) else default
+
+
+def lane_of(ticket, lanes):
+    """The workstream a ticket belongs to, by loop.yaml's `lanes` patterns over its repo, effort and title; None when no lane names it."""
+    text = f"{ticket['repo']} {ticket.get('effort', '')} {ticket.get('title', '')}"
+    return next((lane for lane, pattern in (lanes or {}).items() if re.search(lane_pattern(pattern), text)), None)
+
+
+def parked(tickets, patterns):
+    """Splits tickets into those in scope and those a `park` pattern holds back (out of the POC's scope, or needing the owner)."""
+    keep, held = [], []
+    for ticket in tickets:
+        (held if any(re.search(pattern, ticket['title']) for pattern in patterns or []) else keep).append(ticket)
+    return keep, held
+
+
+def autostart_tasks(proposed, running, autostart, agent):
+    """The tasks the loop starts by itself: the proposal's tickets taken one lane at a time in turn, then one `propose` task for each lane
+    with nothing to start and nothing running, all within the room `max_running` leaves. A ticket already running is not started twice."""
+    room = max(0, int(os.environ.get('LOOP_MAX_ACTIVE', autostart.get('max_running', MAX_ACTIVE))) - len(running))
+    lanes = autostart.get('lanes') or {}
+    by_lane = {}
+    for ticket in proposed:
+        if f"{ticket['repo']}#{ticket['number']}" not in running:
+            by_lane.setdefault(lane_of(ticket, lanes), []).append(ticket)
+    picked = []
+    while room > len(picked) and any(by_lane.values()):
+        for queue in by_lane.values():
+            if queue and room > len(picked):
+                picked.append(queue.pop(0))
+    tasks = tasks_for(picked, agent)
+    busy = {lane_of(t, lanes) for t in proposed} | {name.split(':', 1)[1] for name in running if name.startswith('propose:')}
+    busy |= {lane_of({'repo': name.split('#')[0], 'title': ''}, lanes) for name in running if '#' in name}
+    for lane in lanes:
+        if lane not in busy and room > len(tasks):
+            tasks.append({'step': 'propose', 'template': agent['propose']['template'], 'lane': lane, 'project': lane_project(lanes, lane)})
+    return tasks
+
+
+def sweep(every, active=None):
+    """Which tickets can start now, with room for what `active` (the loop's running AO sessions) leaves. A blocker that is done clears a ticket; one that is built (in review) lets it stack on its branch.
+    Issue and file numbers overlap, so a file's blockers are looked up among files only; an issue's come from GitHub."""
+    files = [t for t in every if t.get('source', 'file') == 'file']
+    startable, waiting = [], []
+    names = {}
+    for ticket in every:
+        if ticket['status'] != 'ready-for-agent':
+            continue
+        if ticket.get('source') == 'github':
+            if ticket['assigned']:
+                continue
+            blocked_by = [found['number'] for found in ticket['open_blockers'] if not found['branch']]
+            built = [found for found in ticket['open_blockers'] if found['branch']]
+            stack_on = built[0]['branch'] if built else None
+            why = f"{built[0]['number']} is built on {stack_on}" if built else 'Nothing open blocks it'
+            (waiting if blocked_by else startable).append({**ticket, 'stack_on': stack_on, 'blocked_by': blocked_by, 'why': why})
+            continue
+        stack_on, blocked_by = None, []
+        for number in ticket['blockers']:
+            found = blocker({**ticket, 'blocker_number': number}, files)
+            if found and found['status'] in DONE:
+                names.setdefault(ticket['path'], []).append(f'{number} is {found["status"]}')
+                continue
+            if found and found['status'] in BUILT and branch_of(found) and stack_on is None:
+                stack_on = branch_of(found)
+                names.setdefault(ticket['path'], []).append(f'{number} is built on {stack_on}')
+                continue
+            blocked_by.append(number)
+        why = 'Nothing blocks it' if not ticket['blockers'] else 'Its blockers are cleared: ' + ', '.join(names.get(ticket['path'], []))
+        (waiting if blocked_by else startable).append({**ticket, 'stack_on': stack_on, 'blocked_by': blocked_by, 'why': why})
+    active = 0 if active is None else active
+    room = max(0, MAX_ACTIVE - active)
+    return {'startable': startable, 'queue': startable[:room], 'held_for_room': len(startable[room:]), 'waiting': waiting, 'active': active}
+
+
+def days_since_commit(base, path, now=None):
+    """Whole days since a commit last touched a path, or None when no commit has."""
+    run = subprocess.run(['git', '-C', str(base), 'log', '-1', '--format=%ct', '--', str(path)], text=True, capture_output=True)
+    stamp = run.stdout.strip()
+    return int(((now or time.time()) - int(stamp)) // 86400) if stamp else None
+
+
+def pull_requests(root=ROOT, sources=None):
+    """Every recent PR of every source repository, once per event, each tagged with its source's `repo`: a ticket's PR may live in another
+    repository than this one. None when GitHub cannot be read, so a signal says unknown instead of none."""
+    sources = json.loads(SOURCES.read_text()) if sources is None else sources
+    found = []
+    for repo, source in sources.items():
+        owner_name = on_github(source)
+        if not owner_name:
+            continue
+        where = [] if 'remote' not in source else ['--repo', '/'.join(owner_name)]
+        run = subprocess.run(['gh', 'pr', 'list', '--state', 'all', '--limit', '300', '--json', 'number,state,title,body,headRefName', *where],
+                             cwd=root, text=True, capture_output=True)
+        try:
+            pulls = json.loads(run.stdout) if run.returncode == 0 else None
+        except ValueError:
+            pulls = None
+        if pulls is None:
+            return None
+        found += [{**pull, 'repo': repo} for pull in pulls]
+    return found
+
+
+def mentions(pull, ticket):
+    """Whether a PR names this ticket. Numbers repeat between repositories and efforts, so a bare number never counts."""
+    text = ' '.join(str(pull.get(key) or '') for key in ('title', 'body', 'headRefName'))
+    number = ticket['number']
+    names = [rf'{ticket["repo"]}#{number}\b', rf'loop/{ticket["repo"]}/{number}\b']
+    if ticket.get('source') == 'github':
+        # A PR in the ticket's own repository names it by its bare number. A PR without a `repo` tag is this repository's.
+        if pull.get('repo', ticket['repo'] if ticket['own'] else None) == ticket['repo']:
+            names += [rf'\b(?:[Cc]lose[sd]?|[Ff]ix(?:e[sd])?|[Rr]esolve[sd]?) #{number}\b', rf'\b[Tt]icket:? #?{number}\b']
+    else:
+        names.append(re.escape(Path(ticket['path']).stem))
+        if not Path(ticket['path']).is_absolute():
+            names.append(rf'\b[Tt]icket:? {number}\b')
+    return any(re.search(name, text) for name in names)
+
+
+def with_signals(ticket, pulls, ticket_days, effort_days):
+    """A startable ticket with what the owner needs to judge it: its age, its effort's age and any PR that names it."""
+    named = [p for p in pulls or [] if mentions(p, ticket)]
+    return {**ticket, 'ticket_days': ticket_days, 'effort_days': effort_days, 'pulls_known': pulls is not None,
+            'open_pulls': [p['number'] for p in named if p['state'] == 'OPEN'], 'merged_pulls': [p['number'] for p in named if p['state'] == 'MERGED']}
+
+
+def stale_reasons(ticket):
+    reasons = []
+    if (ticket['ticket_days'] or 0) > STALE_DAYS:
+        reasons.append(f"{'issue' if ticket.get('source') == 'github' else 'file'} untouched for {ticket['ticket_days']} days")
+    if (ticket['effort_days'] or 0) > STALE_DAYS:
+        reasons.append(f"effort idle for {ticket['effort_days']} days")
+    if ticket['merged_pulls']:
+        reasons.append('merged PR ' + ', '.join(str(n) for n in ticket['merged_pulls']) + ' names it')
+    return reasons
+
+
+def proposal(startable, pulls, days=days_since_commit):
+    """Splits what can start into the ranked proposal and the tickets whose status may be out of date. The factory comes first as listed in the sources; then the most recently active."""
+    fresh, stale = [], []
+    for ticket in startable:
+        if ticket.get('source') == 'github':
+            ticket = with_signals(ticket, pulls, ticket['updated_days'], None)
+        else:
+            base = Path(ticket['base'])
+            path = Path(ticket['path'])
+            ticket = with_signals(ticket, pulls, days(base, path), days(base, path.parent.parent))
+        reasons = stale_reasons(ticket)
+        (stale if reasons else fresh).append({**ticket, 'stale_because': reasons})
+    order = {repo: index for index, repo in enumerate(dict.fromkeys(t['repo'] for t in startable))}
+    fresh.sort(key=lambda t: (order[t['repo']], t['effort_days'] or 0, t['ticket_days'] or 0, t['number']))
+    return fresh, stale
+
+
+def signal_text(ticket):
+    pulls = ('open PR ' + ', '.join(str(n) for n in ticket['open_pulls'])) if ticket['open_pulls'] else ('no open PR' if ticket['pulls_known'] else 'PRs unknown')
+    branch = f"branch to stack on {ticket['stack_on']}" if ticket.get('stack_on') else 'no branch to stack on'
+    if ticket.get('source') == 'github':
+        return f"Issue updated {ticket['ticket_days']} days ago, {pulls}, {branch}."
+    return f"File changed {ticket['ticket_days']} days ago, effort {ticket['effort_days']} days ago, {pulls}, {branch}."
+
+
+def start_tasks(wanted, every, agent):
+    """The `start` tasks for what the owner named: `469`, or `software-factory#469` where the number repeats. Anything that cannot start now is refused."""
+    startable = sweep(every, 0)['startable']
+    picked = []
+    for name in wanted:
+        repo, _, number = name.rpartition('#')
+        found = [t for t in startable if str(t['number']) == number and repo in ('', t['repo'])]
+        # An issue and a legacy file of one repository can share a number; the issue is the one a new answer means.
+        issues = [t for t in found if t.get('source') == 'github']
+        found = issues if len(issues) == 1 else found
+        if len(found) != 1:
+            raise SystemExit(f"run_loop: {name} cannot start: {'more than one ticket has that number; name it as <repo>#<number>' if found else 'it is not a ticket that can start now'}")
+        picked.append(found[0])
+    return tasks_for(picked, agent)
+
+
+def checkouts(root=ROOT):
+    """This checkout and every worktree of it that is still on disk: review pages are built inside the worktree that holds the PR (#437)."""
+    folders = [Path(line[len('worktree '):]) for line in worktree_listing(root).splitlines() if line.startswith('worktree ')]
+    return [Path(root)] + [folder for folder in folders if folder.resolve() != Path(root).resolve() and folder.is_dir()]
+
+
+def pending_pages(root=ROOT, everywhere=True, pulls=None):
+    """Review pages the owner has not answered, in this checkout and its worktrees, once per page: no copy has a merged.json beside it,
+    and its PR is not merged or closed on GitHub (a merge there writes no merged.json)."""
+    copies = {}
+    # Every source repository on this machine: its review pages are in its own checkout and AO's worktrees of it.
+    roots = [Path(root)] + [Path(s['checkout']).expanduser() for s in (json.loads(SOURCES.read_text()).values() if everywhere else []) if 'checkout' in s]
+    folders = [folder for base in roots if base.is_dir() for folder in checkouts(base)] if everywhere else [Path(root)]
+    for folder in dict.fromkeys(folders):
+        for request in sorted(Path(folder, 'plans/reports').glob('ship-*/request.json')):
+            copies.setdefault(request.parent.name, []).append(request)
+    finished = {p['number'] for p in pulls or [] if p.get('state') in ('MERGED', 'CLOSED')}
+    pages = []
+    for requests in copies.values():
+        if any(Path(r.parent, 'merged.json').exists() for r in requests):
+            continue
+        try:
+            data = json.loads(requests[0].read_text())
+        except ValueError:
+            data = {}
+        if data.get('pr') in finished or str(data.get('pr')) in {str(n) for n in finished}:
+            continue
+        pages.append({'report': str(requests[0].parent), 'summary': data.get('summary', ''), 'commit': str(data.get('commit', ''))[:9], 'pr': data.get('pr')})
+    return pages
+
+
+def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=None, to_close=(), not_checked=(), with_agent=0):
+    """The one list the owner reads, as a status: a BLUF line and the owner's request first, then the State (pages to approve,
+    tickets that wait on the owner, what is running) and Next (what could start or close). scripts/check-update.mjs --kind status passes it."""
+    waiting = [t for t in every if t['status'] in OWNER]
+    lines = [f'BLUF: {plural(len(pages), "review page")} to ship, {plural(len(waiting), "ticket")} waiting on you, '
+             f'{plural(len(proposed), "ticket")} ready to start' + (f', {plural(len(to_close), "ticket")} proposed to close.' if to_close else '.'),
+             'R: owner: answer `ship` or `changes: <notes>` on each review page; answer `start <n>` to start a ticket sooner'
+             + ('; reply the `close` line to close a proposed ticket.' if to_close else '.'),
+             '', '## State', '']
+    lines += [f"- **Ship?** {p['summary'] or p['report']} (PR {p['pr']}, {p['commit']})" for p in pages] or ['- No review pages waiting.']
+    if waiting or to_close:
+        lines += ['', '### Waiting on you', '']
+        lines += [f"- {t['effort']} #{t['number']}: {t['title']} ({t['status']})" for t in waiting]
+        if to_close:
+            lines.append(f"- Decide whether to close the {len(to_close)} ticket{'s' * (len(to_close) != 1)} under Propose to close. Nothing is closed without your reply.")
+    if running:
+        lines += ['', '### Running now', '']
+        lines += [f'- {name}' for name in running]
+    lines += ['', '## Next', '', '### Ready to start', '']
+    lines += ['The loop starts these by itself, in order, one lane at a time, as room frees up'
+              + (f' ({room} running at most)' if room else '') + '. Answer `start <n>` to start one sooner.', '']
+    lines += [f"{rank}. **{label(t)}**, {t['effort']}: {t['title']}. {t['why']}. {signal_text(t)}" for rank, t in enumerate(proposed, 1)] or ['Nothing can start now.']
+    if not_checked:
+        later = len(not_checked) - with_agent
+        lines += ['', f"Not checked yet, so they stay in Ready to start: {with_agent} wait for the agent's answer (the decision model was unsure or failed)"
+                  + (f", {later} for the decision model at the next event" if later else '') + '.']
+    lines += close_section(to_close, '###')
+    if stale:
+        lines += ['', '### Status may be out of date', '', 'These read as ready, but check them before starting one.', '']
+        lines += [f"- **{t['number']}** {t['repo']}, {t['effort']}: {t['title']}. {'; '.join(t['stale_because'])}." for t in stale]
+    if held:
+        lines += ['', '### Parked', '', 'Out of the POC scope or needing you, so the loop never starts them (loop.yaml `autostart.park`).', '']
+        lines += [f"- **{t['number']}** {t['repo']}, {t['effort']}: {t['title']}." for t in held]
+    return '\n'.join(lines) + '\n'
+
+
+def plural(count, noun):
+    return f'{count} {noun}' + ('' if count == 1 else 's')
+
+
+def close_command(item, items):
+    """What the owner replies to close one proposed ticket: `close <n>`, or its full name when the number is shared among the proposals or is a legacy file's."""
+    ticket = item['ticket']
+    unique = sum(1 for other in items if other['ticket']['number'] == ticket['number']) == 1
+    return f"close {ticket['number']}" if unique and ticket.get('source') == 'github' else f"close {label(ticket)}"
+
+
+def close_section(to_close, heading='##'):
+    """The Propose to close group: each ticket with the reason the loop found. The loop closes nothing; the owner's reply does."""
+    if not to_close:
+        return []
+    lines = ['', f'{heading} Propose to close', '', 'Each of these may be done, replaced or no longer wanted. The loop closes nothing itself: reply with the `close` line to close one.', '']
+    lines += [f"- **{label(i['ticket'])}**: {i['ticket']['title']}. {i['reason']} Reply `{close_command(i, to_close)}`." for i in to_close]
+    return lines
+
+
+def load_spec():
+    """The loop's definition, loop.yaml."""
+    import yaml
+    return yaml.safe_load((SKILL / 'loop.yaml').read_text())
+
+
+def tasks_for(queue, agent):
+    """The `start` tasks for tickets the owner named."""
+    return [{'step': 'start', 'template': agent['start']['template'], 'ticket': ticket} for ticket in queue]
