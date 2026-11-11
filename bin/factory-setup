@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""Applies the AO project settings every factory project gets, and prints what changes.
+
+  factory-setup PROJECT_ID              apply, printing a diff of everything it changes
+  factory-setup --dry-run PROJECT_ID    print the same diff, change nothing
+
+What a factory project gets:
+  1. ao/orchestrator-rules.md and ao/worker-rules.md in its repository. AO only takes repo-relative rules files, so the two files from
+     software-factory are copied into the target repo under a "managed by" header, through a pull request on a branch named after their
+     content. Nothing is committed to the default branch. software-factory itself is the source and gets no copy.
+  2. orchestratorRulesFile / agentRulesFile pointing at those files. This is set only once both files are on the default branch on
+     origin, because a rules file that is missing at session start breaks the session.
+  3. postCreate gets `<software-factory>/bin/worktree-bootstrap .` when the default branch tracks a .worktreeinclude or a pnpm-lock.yaml.
+     Other postCreate entries are kept.
+  4. workersRequestReview: true. `ao project set-config` has no field flag for it, and --config-json replaces the whole config, so this
+     is reported and never written.
+  5. A worker automation named "Weekly research scan", created only when the project has no automation with that name.
+
+Config is written only with field flags of `ao project set-config`. --config-json and --clear are refused. After writing, the config is
+read back and every field this script does not own is compared with the original. A difference is an error.
+
+Environment: AO and GH choose the binaries (defaults: `ao`, and bin/gh-agent beside this script when it exists, else `gh`).
+SOFTWARE_FACTORY sets the checkout written into postCreate (default: the path of the software-factory AO project, else this checkout).
+"""
+
+import argparse
+import difflib
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RULES = {'orchestratorRulesFile': 'ao/orchestrator-rules.md', 'agentRulesFile': 'ao/worker-rules.md'}
+RULES_FLAGS = {'orchestratorRulesFile': '--orchestrator-rules-file', 'agentRulesFile': '--agent-rules-file'}
+HEADER = (
+    '<!-- managed by software-factory bin/factory-setup. Edit {path} in software-factory and rerun '
+    '`bin/factory-setup {project}`; changes made here are overwritten. -->\n\n'
+)
+OWNED = {'orchestratorRulesFile', 'agentRulesFile', 'postCreate'}
+FORBIDDEN_FLAGS = {'--config-json', '--clear'}
+AUTOMATION_NAME = 'Weekly research scan'
+AUTOMATION_CRON = '0 9 * * 1'
+AUTOMATION_TZ = 'Asia/Ho_Chi_Minh'
+RULES_BRANCH_PREFIX = 'factory-setup/rules-'
+
+RESEARCH_PROMPT = """\
+Weekly research scan for the {project} project. Research only: never start implementation, never open a PR, never spawn workers.
+
+1. Work out what {project} is from its README, docs and recent merged PRs. Name the similar and competitor products.
+2. Find what those products shipped in the last 7 days that is relevant to {project}: changelogs, release notes, blog posts, docs, \
+app-store notes. Cite a source URL for every claim. For UI changes, take a screenshot with `ao browser screenshot` and keep it beside the proposal.
+3. Remove anything already known: search open and closed GitHub issues (`gh issue list --state all --search <terms>`) and the repo's \
+docs/research folder. Drop items they already cover.
+4. If something new and relevant is left, pick the strongest one and write ONE proposal as a single HTML or Markdown file in your session \
+artifact directory with these sections: Problem, Evidence (sources and screenshots), Competitor approach, Smallest experiment, \
+Priority (high, medium or low, with one line of reasoning). Register it with `ao artifact add <path>`, then run \
+`ao report --done --artifact <path> --note "<one-line summary>"`.
+5. If nothing new turned up, run `ao report --done --note "<one line saying nothing new this week>"` and attach nothing.
+"""
+
+
+class Failure(Exception):
+    pass
+
+
+def run(cmd, cwd=None, check=True):
+    result = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=False)
+    if check and result.returncode != 0:
+        raise Failure(f'{" ".join(cmd)} failed ({result.returncode}): {(result.stderr or result.stdout).strip()[:600]}')
+    return result
+
+
+def ao(*args, check=True):
+    return run([os.environ.get('AO', 'ao'), *args], check=check)
+
+
+def gh_binary():
+    if os.environ.get('GH'):
+        return os.environ['GH']
+    agent = ROOT / 'bin' / 'gh-agent'
+    return str(agent) if agent.exists() else 'gh'
+
+
+def git(repo, *args, check=True):
+    return run(['git', '-C', str(repo), '-c', 'core.hooksPath=/dev/null', *args], check=check)
+
+
+def get_project(project_id):
+    data = json.loads(ao('project', 'get', project_id, '--json').stdout)
+    if data.get('status') != 'ok':
+        raise Failure(f'project {project_id} is {data.get("status")}; field flags cannot write a degraded config')
+    return data['project']
+
+
+def set_config(project_id, flags):
+    bad = FORBIDDEN_FLAGS.intersection(flags)
+    if bad:
+        raise Failure(f'refusing {sorted(bad)}: it replaces the whole project config')
+    return ao('project', 'set-config', project_id, *flags)
+
+
+def factory_path():
+    if os.environ.get('SOFTWARE_FACTORY'):
+        return os.environ['SOFTWARE_FACTORY']
+    found = ao('project', 'get', 'software-factory', '--json', check=False)
+    if found.returncode == 0:
+        try:
+            return json.loads(found.stdout)['project']['path']
+        except (ValueError, KeyError):
+            pass
+    return str(ROOT)
+
+
+def remote_url(repo):
+    return git(repo, 'config', '--get', 'remote.origin.url', check=False).stdout.strip()
+
+
+def normalize_url(url):
+    url = url.strip().removesuffix('.git')
+    for prefix in ('git@github.com:', 'https://github.com/', 'ssh://git@github.com/'):
+        if url.startswith(prefix):
+            return 'github.com/' + url[len(prefix) :]
+    return url
+
+
+def github_slug(url):
+    normalized = normalize_url(url)
+    return normalized.removeprefix('github.com/') if normalized.startswith('github.com/') else None
+
+
+def file_on(repo, ref, path):
+    shown = git(repo, 'show', f'{ref}:{path}', check=False)
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def tracked_files(repo, ref):
+    return git(repo, 'ls-tree', '-r', '--name-only', ref).stdout.splitlines()
+
+
+def wanted_rules(project_id):
+    return {path: HEADER.format(path=path, project=project_id) + (ROOT / path).read_text() for path in RULES.values()}
+
+
+def text_diff(label, before, after):
+    return ''.join(
+        difflib.unified_diff(
+            (before or '').splitlines(keepends=True),
+            after.splitlines(keepends=True),
+            fromfile=f'a/{label}' if before is not None else '/dev/null',
+            tofile=f'b/{label}',
+        )
+    )
+
+
+def open_rules_pr(repo, slug, branch, base, files, project_id):
+    gh = gh_binary()
+    listed = run([gh, 'pr', 'list', '--repo', slug, '--head', branch, '--state', 'all', '--json', 'url,state'])
+    existing = json.loads(listed.stdout or '[]')
+    for state in ('OPEN', 'MERGED', 'CLOSED'):
+        found = [pr['url'] for pr in existing if pr.get('state', 'OPEN') == state]
+        if found:
+            return found[0], state.lower()
+    on_origin = git(repo, 'ls-remote', '--exit-code', '--heads', 'origin', branch, check=False).returncode == 0
+    if not on_origin:
+        push_rules_branch(repo, branch, base, files)
+    body = (
+        'Installs the AO rules files every factory project uses, copied from software-factory `ao/`.\n\n'
+        f'- `{RULES["orchestratorRulesFile"]}`: standing instructions for orchestrator sessions\n'
+        f'- `{RULES["agentRulesFile"]}`: standing instructions for worker sessions\n\n'
+        'Both start with a "managed by software-factory bin/factory-setup" header. Edit them in software-factory, not here.\n'
+        f'After this merges, `bin/factory-setup {project_id}` points the project config at them. Until then the config is left alone, '
+        'because a missing rules file breaks session start.\n'
+    )
+    created = run(
+        [
+            gh,
+            'pr',
+            'create',
+            '--repo',
+            slug,
+            '--head',
+            branch,
+            '--base',
+            base,
+            '--title',
+            'chore(ao): install factory rules files',
+            '--body',
+            body,
+        ]
+    )
+    return created.stdout.strip().splitlines()[-1], 'created'
+
+
+def push_rules_branch(repo, branch, base, files):
+    scratch = Path(tempfile.mkdtemp(prefix='factory-setup-'))
+    tree = scratch / 'tree'
+    try:
+        git(repo, 'worktree', 'add', '--detach', str(tree), f'origin/{base}')
+        for path, content in files.items():
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (tree / path).write_text(content)
+        git(tree, 'add', *files)
+        git(tree, 'commit', '-m', 'chore(ao): install factory rules files\n\nManaged by software-factory bin/factory-setup.')
+        git(tree, 'push', 'origin', f'HEAD:refs/heads/{branch}')
+    finally:
+        git(repo, 'worktree', 'remove', '--force', str(tree), check=False)
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def plan_rules(project, dry_run, out):
+    """Returns True when both rules files are on the default branch, so the config may point at them."""
+    repo = Path(project['path'])
+    base = project.get('defaultBranch') or 'main'
+    fetched = git(repo, 'fetch', '--quiet', 'origin', base, check=False)
+    if fetched.returncode != 0:
+        out.append(f'! git fetch origin {base} failed; using the last fetched origin/{base}')
+    ref = f'origin/{base}'
+    current = {path: file_on(repo, ref, path) for path in RULES.values()}
+    if normalize_url(remote_url(repo)) == normalize_url(remote_url(ROOT)):
+        out.append(f'= rules files: this is the software-factory repo; {", ".join(RULES.values())} are the source')
+        missing = [path for path, text in current.items() if text is None]
+        if missing:
+            out.append(f'! not on {ref} yet: {", ".join(missing)}')
+        return not missing
+    wanted = wanted_rules(project['id'])
+    stale = {path: text for path, text in wanted.items() if current[path] != text}
+    if not stale:
+        out.append(f'= rules files: {", ".join(RULES.values())} on {ref} match software-factory')
+        return True
+    for path, text in stale.items():
+        out.append(text_diff(f'{project["id"]}:{path}', current[path], text).rstrip('\n'))
+    branch = RULES_BRANCH_PREFIX + hashlib.sha256(json.dumps(wanted, sort_keys=True).encode()).hexdigest()[:10]
+    slug = github_slug(remote_url(repo))
+    if dry_run:
+        out.append(f'+ would open a PR in {slug or repo} from {branch} into {base} with the files above')
+    elif slug is None:
+        out.append(f'! origin {remote_url(repo)!r} is not on GitHub; install the files above by hand')
+    else:
+        url, state = open_rules_pr(repo, slug, branch, base, wanted, project['id'])
+        out.append(
+            {
+                'created': f'+ opened rules PR {url}',
+                'open': f'= rules PR already open: {url}',
+                'merged': f'= rules PR merged: {url}; waiting for origin/{base} to carry it',
+                'closed': f'! rules PR was closed without merging: {url}; not reopened',
+            }[state]
+        )
+    on_branch = all(current[path] is not None for path in RULES.values())
+    if not on_branch:
+        out.append(f'! config rules fields skipped until both files are on {ref}: a missing rules file breaks session start')
+    return on_branch
+
+
+def wanted_config(project, rules_ready, factory):
+    config = project.get('config') or {}
+    repo = Path(project['path'])
+    wanted = {}
+    if rules_ready:
+        wanted.update(RULES)
+    files = tracked_files(repo, f'origin/{project.get("defaultBranch") or "main"}')
+    if any(f == '.worktreeinclude' or f.endswith('/.worktreeinclude') or Path(f).name == 'pnpm-lock.yaml' for f in files):
+        command = f'{factory}/bin/worktree-bootstrap .'
+        existing = list(config.get('postCreate') or [])
+        wanted['postCreate'] = existing if command in existing else [*existing, command]
+    return {key: value for key, value in wanted.items() if config.get(key) != value}
+
+
+def flags_for(changes):
+    flags = []
+    for key, value in changes.items():
+        if key in RULES_FLAGS:
+            flags += [RULES_FLAGS[key], value]
+        elif key == 'postCreate':
+            for command in value:
+                flags += ['--post-create', command]
+        else:
+            raise Failure(f'no field flag for {key}')
+    return flags
+
+
+def dump(config):
+    return json.dumps(config, indent=2, sort_keys=True) + '\n'
+
+
+def config_diff(project_id, before, after):
+    return ''.join(
+        difflib.unified_diff(
+            dump(before).splitlines(keepends=True),
+            dump(after).splitlines(keepends=True),
+            fromfile=f'a/{project_id}.config.json',
+            tofile=f'b/{project_id}.config.json',
+        )
+    )
+
+
+def check_preserved(before, after):
+    keys = (set(before) | set(after)) - OWNED
+    changed = sorted(key for key in keys if before.get(key) != after.get(key))
+    if changed:
+        raise Failure(f'set-config changed fields this script does not own: {", ".join(changed)}')
+
+
+def plan_review(config, out):
+    if config.get('workersRequestReview') is True:
+        out.append('= workersRequestReview: true')
+    else:
+        out.append(
+            '! workersRequestReview is not true. `ao project set-config` has no field flag for it and --config-json replaces the '
+            'whole config, so it is not written. Turn on "Workers request review" in the project settings in the app.'
+        )
+
+
+def plan_automation(project_id, dry_run, out):
+    listed = json.loads(ao('automation', 'list', '--project', project_id, '--json').stdout or '{}')
+    # AO lists the name as displayName; `name` is accepted too in case a later CLI renames it.
+    if any(AUTOMATION_NAME in (a.get('displayName'), a.get('name')) for a in listed.get('automations') or []):
+        out.append(f'= automation "{AUTOMATION_NAME}" exists')
+        return
+    out.append(f'+ automation "{AUTOMATION_NAME}": worker, cron "{AUTOMATION_CRON}" {AUTOMATION_TZ}, prompt:')
+    out.extend('+   ' + line for line in RESEARCH_PROMPT.format(project=project_id).splitlines())
+    if dry_run:
+        return
+    ao(
+        'automation', 'create', '--project', project_id, '--name', AUTOMATION_NAME, '--cron', AUTOMATION_CRON,
+        '--timezone', AUTOMATION_TZ, '--kind', 'worker', '--prompt', RESEARCH_PROMPT.format(project=project_id),
+    )  # fmt: skip
+
+
+def setup(project_id, dry_run):
+    out = [f'# factory-setup {project_id}{" (dry run)" if dry_run else ""}']
+    project = get_project(project_id)
+    before = project.get('config') or {}
+    rules_ready = plan_rules(project, dry_run, out)
+    changes = wanted_config(project, rules_ready, factory_path())
+    if changes:
+        out.append(config_diff(project_id, before, {**before, **changes}).rstrip('\n'))
+        if not dry_run:
+            set_config(project_id, flags_for(changes))
+            after = get_project(project_id).get('config') or {}
+            check_preserved(before, after)
+            missed = sorted(key for key, value in changes.items() if after.get(key) != value)
+            if missed:
+                raise Failure(f'set-config did not apply: {", ".join(missed)}')
+    else:
+        out.append('= config: nothing to change')
+    plan_review(before, out)
+    plan_automation(project_id, dry_run, out)
+    return out
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('project_id')
+    parser.add_argument('--dry-run', action='store_true', help='print the diff and change nothing')
+    args = parser.parse_args(argv)
+    try:
+        print('\n'.join(setup(args.project_id, args.dry_run)))
+    except Failure as error:
+        print(f'factory-setup: {error}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
