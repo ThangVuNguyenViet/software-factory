@@ -8,7 +8,7 @@ The owner is not a domain expert, so write for a smart outsider. The page lets t
 
 ## Before you write
 
-1. Look in `/mnt/project-files/explainers/` and in memory for an explainer of this case. Extend it; don't start over.
+1. Look in `{folder}`, in `explainers/` of earlier sessions' artifact folders (`$AO_DATA_DIR/artifacts/*/explainers/`) and in memory for an explainer of this case. Extend it; don't start over.
 2. Read the primary source in full (the use-case page, brief or ticket). Copy its exact words for the problem, the user teams and the success metric. Never paraphrase a domain term into a different one: in SC-4, "free goods" became "promotion", which was wrong. Put every team it names in `source.teams`.
 3. Pick **one worked example** (a named shop, an exact quantity, a date, a SKU) and thread it through every block. Put the words that name it in `example.marks`, and mark it invented unless it comes from the source.
 
