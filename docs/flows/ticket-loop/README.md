@@ -33,6 +33,17 @@ Each broken path is replayed against the real scripts in hackathon's `.claude/sk
 - `ticket_loop.mmd` / `.svg`: the check's own chart, drawn by `/statechart`. It shows only the bug paths, because the model has more than 500 states.
 - `ticket_loop-full.mmd` / `.svg`: every state and step, merged into what the owner sees (flow-promises step 5), drawn by `merge-chart.mjs` from TLC's full state graph. Merges: "Handed to a session" covers any number of sessions holding the task, the room full or not, and the Mac awake or asleep. Every state is labelled by the ticket and its page alone, so the runner's queue, the lost-line count and the Mac's sleep are not drawn. A step that keeps the label is not drawn.
 
+## Run by the statechart skill
+
+Owner, 2026-11-12: the chart and the paths come from pstack's statechart skill (github.com/michael-denyer/pstack-claude, `skills/statechart`, installed on the Mac as `~/.agents/skills/statechart`). The skill reads TLA+, and Quint compiles this model to TLA+ (`quint compile --target tlaplus`), so the skill runs on it directly:
+
+```bash
+TLA2TOOLS=$HOME/.dsh/tools/tla2tools.jar JAVA=$(command -v java) \
+  ~/.agents/skills/statechart/scripts/statechart ticket_loop.tla --config ticket_loop.cfg --view view.mts --out "$(mktemp -d)/out"
+```
+
+Its `report.md` and `chart.mmd` are byte for byte what the flow-promises `check` wrote, which runs the bkase fork of the same skill (checked on 2026-11-12 with Apalache's `Apalache.tla` and `Variants.tla` beside the spec). Hackathon keeps that report as `.claude/skills/ticket-loop/statechart/promises-report.md`. Its replay tests read each shortest path from that report and play it step by step. The skill also draws the loop's own chart from `loop.yaml` (`scripts/statechart.py --write`).
+
 ## Check it again
 
 Needs Java 21 or later and Node 22.18 or later. Quint 0.33.0 comes through npx, and the TLC jar is the `/statechart` skill's (`~/.dsh/tools/tla2tools.jar` here). Clone the skills to a scratch folder, outside the repo:

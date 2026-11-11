@@ -20,6 +20,8 @@ Add a linter to a codebase that already has many findings with `bin/ratchet --na
 
 Our own patches to Agent Orchestrator live in `ao-patches/` and are kept on top of each upstream release by `bin/ao-patch` (`status`, `rebase`, `build`, `install`, `rollback`, `watch`); a conflict or failing build goes to one AO worker per release. `ao-patches/README.md` has the flow, and what macOS does with an ad-hoc daemon inside the signed app.
 
+Pi agents read skills from `.agents/skills` (from the working folder up to the git root) and `~/.agents/skills`, and follow symlinks; Claude Code reads `.claude/skills`. `bin/agent-skills` links every skill folder under `.claude/skills` and `skills/` of the repository you are in into its `.agents/skills`, so each skill keeps one copy; `--check` is a static step of every factory repository's ship.json. `bin/agent-skills --user`, run in this checkout, links domain-explainer, propose and correct into `~/.agents/skills`, so Pi in any repository on the Mac has them. Test: `node --test pi/agent-skills/*.test.mjs`.
+
 When the owner corrects an agent, the `correct` skill (`.claude/skills/correct`, adapted from pstack under MIT, see `NOTICE`) turns the mistake into a check at the highest layer that works and proves it fails on the real past mistake. Each AGENTS.md pairs its rules with what enforces them in a `Rule | Enforced by` table; `bin/rule-table --check AGENTS.md` lists the rules enforced by `none` and fails when an enforcer path no longer exists.
 
 Tickets are this repository's GitHub issues, because this serves every project ([docs/agents/issue-tracker.md](docs/agents/issue-tracker.md)). Older tickets stay frozen as files in `docs/wayfinder/software-factory/issues`. The research behind them is in `docs/research`.

@@ -1,0 +1,340 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Thu, 12 Nov 2026 01:24:47 +0700
+Subject: [PATCH] Show thinking blocks in the Chat view, collapsed and in order
+
+The timeline dropped every reasoning item, because providers often emit
+reasoning with no body. Pi sends its thinking as text, and the daemon now
+records one reasoning item per thinking block, so the Chat view keeps a
+reasoning item that has text and drops only the empty ones.
+
+Each kept block renders as a closed "Thought" row, named by the block's
+first line, between the tool calls it sits among; opening it shows the
+block as markdown. While the block streams the row says "Thinking".
+
+Why: Pi's thinking is readable and AO records it, but the Chat view hid all reasoning; a reader wants to see why the agent took each step, next to the step.
+Drop-when: upstream's Chat view shows reasoning items that have text.
+---
+ .../chat/ChatProviderSignal.test.tsx          | 27 ++++--
+ .../components/chat/ChatTimelineItems.tsx     | 93 ++++++++++++++-----
+ .../components/chat/ChatWorkspace.test.tsx    | 65 +++++++++++--
+ .../components/chat/ChatWorkspace.tsx         |  9 +-
+ 4 files changed, 150 insertions(+), 44 deletions(-)
+
+diff --git a/frontend/src/renderer/components/chat/ChatProviderSignal.test.tsx b/frontend/src/renderer/components/chat/ChatProviderSignal.test.tsx
+index 677e48b..aa19c5e 100644
+--- a/frontend/src/renderer/components/chat/ChatProviderSignal.test.tsx
++++ b/frontend/src/renderer/components/chat/ChatProviderSignal.test.tsx
+@@ -1,4 +1,4 @@
+-import { render as rtlRender, screen } from "@testing-library/react";
++import { render as rtlRender, screen, waitFor } from "@testing-library/react";
+ import userEvent from "@testing-library/user-event";
+ import type { ReactElement } from "react";
+ import { describe, expect, it, vi } from "vitest";
+@@ -36,7 +36,9 @@ function activity(overrides: Partial<ConversationActivity>): ConversationActivit
+ }
+ 
+ describe("reasoning", () => {
+-	it("renders the streamed summary as prose", () => {
++	// One row per thinking block, closed until the reader opens it: an agent thinks
++	// before most steps, and every block laid out in full would bury the work.
++	it("shows a closed Thought row named by the block's first line", async () => {
+ 		render(
+ 			<ActivityRow
+ 				activity={activity({
+@@ -48,11 +50,20 @@ describe("reasoning", () => {
+ 				})}
+ 			/>,
+ 		);
+-		expect(screen.getByText("Reading the worktree")).toBeInTheDocument();
++		const row = screen.getByRole("button", { name: /Thought.*Reading the worktree/ });
++		expect(row).toHaveAttribute("aria-expanded", "false");
++		expect(screen.queryByText(/Status first, then the diff/)).not.toBeInTheDocument();
++
++		await userEvent.click(row);
++		expect(row).toHaveAttribute("aria-expanded", "true");
+ 		expect(screen.getByText(/Status first, then the diff/)).toBeInTheDocument();
++		expect(screen.getByText("Reading the worktree", { selector: "strong" })).toBeInTheDocument();
++
++		await userEvent.click(row);
++		await waitFor(() => expect(screen.queryByText(/Status first, then the diff/)).not.toBeInTheDocument());
+ 	});
+ 
+-	it("says it is still thinking while the summary streams", () => {
++	it("says it is still thinking while the block streams", () => {
+ 		render(
+ 			<ActivityRow
+ 				activity={activity({
+@@ -66,7 +77,7 @@ describe("reasoning", () => {
+ 		expect(screen.getByLabelText("still thinking")).toBeInTheDocument();
+ 	});
+ 
+-	it("says so when the summary was cut at the storage cap", () => {
++	it("says so when the block was cut at the storage cap", async () => {
+ 		render(
+ 			<ActivityRow
+ 				activity={activity({
+@@ -75,6 +86,7 @@ describe("reasoning", () => {
+ 				})}
+ 			/>,
+ 		);
++		await userEvent.click(screen.getByRole("button", { name: /Thought/ }));
+ 		expect(screen.getByText(/longer than Orchestrator stores/i)).toBeInTheDocument();
+ 	});
+ 
+@@ -82,7 +94,10 @@ describe("reasoning", () => {
+ 	// nothing, so the surface explains the emptiness once instead.
+ 	it("renders nothing for a reasoning item with no body", () => {
+ 		const { container } = render(
+-			<ActivityRow activity={activity({ activityKind: "reasoning", detail: {} })} />,
++			<>
++				<ActivityRow activity={activity({ activityKind: "reasoning", detail: {} })} />
++				<ActivityRow activity={activity({ id: "act-2", activityKind: "reasoning", detail: { text: "  \n" } })} />
++			</>,
+ 		);
+ 		expect(container).toBeEmptyDOMElement();
+ 	});
+diff --git a/frontend/src/renderer/components/chat/ChatTimelineItems.tsx b/frontend/src/renderer/components/chat/ChatTimelineItems.tsx
+index 7b58db6..c5f04cc 100644
+--- a/frontend/src/renderer/components/chat/ChatTimelineItems.tsx
++++ b/frontend/src/renderer/components/chat/ChatTimelineItems.tsx
+@@ -2443,13 +2443,19 @@ function Patch({ patch, truncated }: { patch: string; truncated?: boolean }) {
+ /* reasoning                                                                   */
+ /* -------------------------------------------------------------------------- */
+ 
++/** Whether a reasoning item has prose to show; the timeline drops the ones that do not. */
++export function hasReasoningText(activity: ConversationActivity): boolean {
++	return Boolean((activity.detail?.text ?? activity.detail?.reason ?? "").trim());
++}
++
+ /**
+  * The model's own account of what it is doing.
+  *
+- * Rendered as prose on a rail rather than as a collapsed row, because a reader only
+- * ever sees this after deliberately turning reasoning on — hiding it again behind a
+- * second click would make the toggle do nothing. It is markdown: the provider writes
+- * bolded section headers into its summaries, and showing those as literal asterisks
++ * One row per thinking block, in order with the tool calls around it, closed until
++ * the reader opens it: an agent thinks before most steps, and a turn's thinking laid
++ * out in full would bury the work. The row's label is the block's first line, so a
++ * reader can tell the blocks apart without opening each. The body is markdown: the
++ * provider writes bolded section headers, and showing those as literal asterisks
+  * was the visible half of this being unread.
+  *
+  * The text streams. Earlier builds read a field the payload does not have, so these
+@@ -2459,35 +2465,72 @@ function Patch({ patch, truncated }: { patch: string; truncated?: boolean }) {
+  */
+ function ReasoningBlock({ activity }: { activity: ConversationActivity }) {
+ 	const text = activity.detail?.text ?? activity.detail?.reason ?? "";
+-	if (!text) return null;
++	const stepChoices = useContext(LiveStepChoices);
++	const [open, setOpen] = useState(() => stepChoices?.get(activity.id) ?? false);
++	const reducedMotion = useReducedMotion();
++	const bodyId = useId();
++	if (!text.trim()) return null;
+ 	const streaming = activity.status === "running";
++	const toggle = () => {
++		setOpen(!open);
++		stepChoices?.set(activity.id, !open);
++	};
+ 
+ 	return (
+-		<div className="flex gap-2.5 border-l-2 border-border-strong py-0.5 pl-3">
+-			<Brain aria-hidden="true" className="mt-[3px] size-3.5 shrink-0 text-muted-foreground/70" />
+-			<div className="min-w-0 flex-1">
+-				<div className="flex items-center gap-2">
+-					<span className="text-caption text-muted-foreground/70">
+-						{streaming ? "Thinking" : "Thought"}
+-					</span>
+-					{streaming ? (
+-						<Loader2
+-							aria-label="still thinking"
+-							className="size-3 animate-spin text-muted-foreground/50"
+-						/>
+-					) : null}
+-				</div>
+-				<ChatMarkdown text={text} streaming={streaming} muted />
+-				{activity.detail?.textTruncated ? (
+-					<p className="mt-1 text-micro text-muted-foreground/70">
+-						This summary is longer than Orchestrator stores, so it stops early.
+-					</p>
++		<div className="min-w-0 max-w-full" data-testid="reasoning-block">
++			<Pressable
++				onClick={toggle}
++				aria-expanded={open}
++				aria-controls={open ? bodyId : undefined}
++				className={cn(ACTIVITY_SUMMARY_BUTTON_CLASS, "activity-row-toggle")}
++			>
++				<Brain aria-hidden="true" className="size-3 shrink-0 text-muted-foreground/70" />
++				<span className="shrink-0 text-xs text-muted-foreground group-hover/run:text-foreground">
++					{streaming ? "Thinking" : "Thought"}
++				</span>
++				<span className="min-w-0 truncate text-xs text-muted-foreground/60">{reasoningHeadline(text)}</span>
++				{streaming ? (
++					<Loader2 aria-label="still thinking" className="size-3 shrink-0 animate-spin text-muted-foreground/50" />
+ 				) : null}
+-			</div>
++				<ChevronRight
++					aria-hidden="true"
++					className={cn(
++						"size-3 shrink-0 text-muted-foreground/40 transition-transform group-hover/run:text-muted-foreground",
++						open && "rotate-90",
++					)}
++				/>
++			</Pressable>
++			<AnimatePresence initial={false}>
++				{open ? (
++					<motion.div
++						id={bodyId}
++						initial={{ height: 0, opacity: 0 }}
++						animate={{ height: "auto", opacity: 1 }}
++						exit={{ height: 0, opacity: 0 }}
++						transition={{ duration: reducedMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
++						className="overflow-hidden"
++					>
++						<div className="mb-1 ml-1.5 mt-0.5 border-l-2 border-border-strong pl-3">
++							<ChatMarkdown text={text} streaming={streaming} muted />
++							{activity.detail?.textTruncated ? (
++								<p className="mt-1 text-micro text-muted-foreground/70">
++									This summary is longer than Orchestrator stores, so it stops early.
++								</p>
++							) : null}
++						</div>
++					</motion.div>
++				) : null}
++			</AnimatePresence>
+ 		</div>
+ 	);
+ }
+ 
++/** The first line of a thinking block, without markdown emphasis, for its collapsed row. */
++function reasoningHeadline(text: string): string {
++	const line = text.trim().split("\n", 1)[0] ?? "";
++	return line.replace(/^#+\s*/, "").replace(/\*\*|__|`/g, "").trim();
++}
++
+ /* -------------------------------------------------------------------------- */
+ /* MCP tool calls                                                              */
+ /* -------------------------------------------------------------------------- */
+diff --git a/frontend/src/renderer/components/chat/ChatWorkspace.test.tsx b/frontend/src/renderer/components/chat/ChatWorkspace.test.tsx
+index 7ba3ef8..f4494e2 100644
+--- a/frontend/src/renderer/components/chat/ChatWorkspace.test.tsx
++++ b/frontend/src/renderer/components/chat/ChatWorkspace.test.tsx
+@@ -1501,9 +1501,60 @@ describe("ChatWorkspace timeline", () => {
+ 		expect(task()).toHaveTextContent(/^Thinking$/);
+ 	});
+ 
+-	it("does not show provider reasoning summaries in the live or settled turn", () => {
++	it("shows each thinking block collapsed, in order with the tool calls, and hides empty ones", async () => {
++		const user = userEvent.setup();
+ 		const turnId = "turn-with-reasoning";
+ 		const at = "2026-08-11T10:01:00Z";
++		const thought = (id: string, sequence: number, text: string | undefined): ConversationActivity => ({
++			kind: "activity", id, turnId, sequence, revision: 1, activityKind: "reasoning", status: "completed",
++			summary: "Reasoning", detail: text === undefined ? undefined : { text }, createdAt: at,
++		});
++		const command = (id: string, sequence: number, cmd: string): ConversationActivity => ({
++			kind: "activity", id, turnId, sequence, revision: 1, activityKind: "command", status: "completed",
++			summary: cmd, detail: { command: cmd, exitCode: 0 }, createdAt: at,
++		});
++		const snapshot: ConversationSnapshot = {
++			...chatFixtureEmpty,
++			controller: { state: "ready" },
++			latestSequence: 7,
++			turns: [{ id: turnId, state: "completed", requestedAt: at, startedAt: at, completedAt: "2026-08-11T10:01:30Z" }],
++			items: [
++				{ kind: "message", id: "prompt", turnId, sequence: 1, revision: 0, role: "user", origin: "human", text: "Fix the build", streaming: false, createdAt: at },
++				thought("t-1", 2, "**Look at the build first**\n\nThe error names a missing import."),
++				command("c-1", 3, "go build ./..."),
++				thought("t-empty", 4, undefined),
++				thought("t-2", 5, "Add the import and rebuild."),
++				command("c-2", 6, "go test ./..."),
++				{ kind: "message", id: "answer", turnId, sequence: 7, revision: 0, role: "assistant", origin: "provider", text: "Fixed.", streaming: false, createdAt: at },
++			],
++		};
++		render(<ChatWorkspace snapshot={snapshot} />);
++		await user.click(screen.getByRole("button", { name: /Worked for/ }));
++
++		const rows = screen.getAllByTestId("reasoning-block");
++		expect(rows).toHaveLength(2);
++		const first = within(rows[0]!).getByRole("button", { name: /Thought.*Look at the build first/ });
++		const second = within(rows[1]!).getByRole("button", { name: /Thought.*Add the import and rebuild/ });
++		expect(first).toHaveAttribute("aria-expanded", "false");
++		expect(second).toHaveAttribute("aria-expanded", "false");
++		expect(screen.queryByText("The error names a missing import.")).not.toBeInTheDocument();
++
++		// Thinking, then the step it led to, then the next thought: document order.
++		const build = screen.getByText("Built project");
++		const test = screen.getByText("Ran tests");
++		const before = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
++		expect(before(rows[0]!, build)).toBe(true);
++		expect(before(build, rows[1]!)).toBe(true);
++		expect(before(rows[1]!, test)).toBe(true);
++
++		await user.click(first);
++		expect(first).toHaveAttribute("aria-expanded", "true");
++		await waitFor(() => expect(screen.getByText("The error names a missing import.")).toBeVisible());
++	});
++
++	it("keeps the live row saying Thinking while a thinking block streams", () => {
++		const turnId = "turn-thinking-live";
++		const at = "2026-08-11T10:01:00Z";
+ 		const snapshot: ConversationSnapshot = {
+ 			...chatFixtureEmpty,
+ 			controller: { state: "busy" },
+@@ -1511,18 +1562,12 @@ describe("ChatWorkspace timeline", () => {
+ 			turns: [{ id: turnId, state: "running", requestedAt: at, startedAt: at }],
+ 			items: [
+ 				{ kind: "message", id: "prompt", turnId, sequence: 1, revision: 0, role: "user", origin: "human", text: "Solve the puzzle", streaming: false, createdAt: at },
+-				{ kind: "activity", id: "thought", turnId, sequence: 2, revision: 1, activityKind: "reasoning", status: "completed", summary: "Reasoning", detail: { text: "Deriving exact cycle length probability formula" }, createdAt: at },
++				{ kind: "activity", id: "thought", turnId, sequence: 2, revision: 1, activityKind: "reasoning", status: "running", summary: "Reasoning", detail: { text: "Deriving exact cycle length probability formula" }, createdAt: at },
+ 			],
+ 		};
+-		const view = render(<ChatWorkspace snapshot={snapshot} />);
++		render(<ChatWorkspace snapshot={snapshot} />);
+ 		expect(screen.getByTestId("live-working-task")).toHaveTextContent("Thinking");
+-		expect(screen.queryByText("Deriving exact cycle length probability formula")).not.toBeInTheDocument();
+-		view.rerender(<ChatWorkspace snapshot={{
+-			...snapshot,
+-			controller: { state: "ready" },
+-			turns: [{ id: turnId, state: "completed", requestedAt: at, startedAt: at, completedAt: "2026-08-11T10:01:04Z" }],
+-		}} />);
+-		expect(screen.queryByText("Deriving exact cycle length probability formula")).not.toBeInTheDocument();
++		expect(screen.getByRole("button", { name: /Thinking.*Deriving exact cycle length/ })).toHaveAttribute("aria-expanded", "false");
+ 	});
+ 
+ 	it("gives the step back its row once it finishes", () => {
+diff --git a/frontend/src/renderer/components/chat/ChatWorkspace.tsx b/frontend/src/renderer/components/chat/ChatWorkspace.tsx
+index 2950019..c57a0e4 100644
+--- a/frontend/src/renderer/components/chat/ChatWorkspace.tsx
++++ b/frontend/src/renderer/components/chat/ChatWorkspace.tsx
+@@ -146,6 +146,7 @@ import {
+ 	LiveStepChoices,
+ 	isLiveStepKind,
+ 	liveTaskLabel,
++	hasReasoningText,
+ 	reconnectCopy,
+ 	stepInProgress,
+ 	type TurnOutcomeRetryControl,
+@@ -2439,8 +2440,10 @@ function runsOf(items: ConversationItem[]): TimelineRun[] {
+  *     recorded by an older build whose usage rows are still on disk. Rendering one
+  *     row per report is what buried the actual conversation; it lives in the
+  *     header meter instead.
+- *   - reasoning. Providers can emit one per tool call and they usually carry no
+- *     readable body, so they are internal signal rather than conversation chrome.
++ *   - reasoning with no readable body. Providers can emit one per tool call that
++ *     carries nothing, which is internal signal rather than conversation chrome.
++ *     Reasoning with text is the agent's thinking and stays, collapsed, in order
++ *     with the tool calls around it.
+  *
+  *   - a plan row whose turn already carries the plan. The daemon writes both, from
+  *     one event, so they cannot disagree; the turn's copy renders as a checklist at
+@@ -2468,7 +2471,7 @@ function readableItems(snapshot: ConversationSnapshot): ConversationItem[] {
+ 		if (item.activityKind === "usage") return false;
+ 		if (item.activityKind === "plan" && item.turnId && plannedTurns.has(item.turnId)) return false;
+ 		if (item.activityKind === "plan" && item.detail?.superseded) return false;
+-		if (item.activityKind === "reasoning") return false;
++		if (item.activityKind === "reasoning") return hasReasoningText(item);
+ 		// The page an html_render call shows is its own row right after it.
+ 		if (isShownAORender(item)) return false;
+ 		// Claude emits both a tool call and an elicitation for the same question.

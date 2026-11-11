@@ -378,7 +378,6 @@ export function renderPage(page) {
 <meta charset="utf-8">
 <title>${escape(page.title)}</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Narrow:wght@600;700&family=Public+Sans:wght@400;600&family=JetBrains+Mono:wght@500&display=swap">
 <style>
 ${css}</style>
