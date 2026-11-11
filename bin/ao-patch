@@ -4,7 +4,7 @@
 ao-patches/patches/NNNN-<slug>.patch are `git format-patch` files, applied in order. Each commit message carries two trailers:
   Why:        what the patch changes for us and why
   Drop-when:  how to tell upstream no longer needs it (an upstream PR merged, a setting that now exists, ...)
-ao-patches/upstream.lock names the upstream tag and commit the patches last applied to cleanly.
+ao-patches/upstream.lock names the upstream tag and commit the patches last applied to cleanly, and nothing else.
 
   ao-patch status [--tag T]         installed app vs latest release vs lock; per patch: already upstream, applies cleanly, or conflicts
   ao-patch rebase [--tag T]         shallow-fetch T, check out branch patched/<T> in ~/.cache/ao-patch/trees/<T>, `git am -3` the patches,
@@ -390,7 +390,9 @@ def rebase(tag=None, write_lock=True, respawn=False):
     state['clean'][tag] = {'commit': commit, 'head': head, 'patches': patches_digest(items), 'at': now()}
     save_state(state)
     if write_lock:
-        write_json(LOCK, {'tag': tag, 'commit': commit, 'patches': [p.name for p in todo], 'updated': now()})
+        # Only the release: patches/ is the list and logs/<tag>/rebase.json what applied. A list or a timestamp here made every two PRs
+        # that each added a patch conflict on this file (#57, #59, #64).
+        write_json(LOCK, {'tag': tag, 'commit': commit})
     print(f'patched/{tag} ready in {tree}: {len(todo)} applied, {len(droppable)} already upstream, head {head[:12]}')
     return 0
 

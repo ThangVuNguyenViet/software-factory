@@ -169,8 +169,7 @@ class AoPatch(unittest.TestCase):
         self.assertIn('"pi"', (tree / 'backend/internal/chat/default.go').read_text())
         self.assertEqual(self.git('rev-parse', '--abbrev-ref', 'HEAD', cwd=tree).strip(), 'patched/v0.1.0')
         lock = json.loads((self.kit / 'upstream.lock').read_text())
-        self.assertEqual((lock['tag'], lock['patches']), ('v0.1.0', ['0001-pi-default.patch']))
-        self.assertEqual(lock['commit'], self.git('rev-parse', 'v0.1.0').strip())
+        self.assertEqual(lock, {'tag': 'v0.1.0', 'commit': self.git('rev-parse', 'v0.1.0').strip()})
         self.assertEqual(self.spawn_calls(), [])
 
     def test_patch_applies_cleanly_to_a_newer_release_that_moved_lines(self):
@@ -250,6 +249,32 @@ class AoPatch(unittest.TestCase):
         self.assertEqual(json.loads((self.kit / 'upstream.lock').read_text())['tag'], 'v0.2.0')
         self.assertEqual(len(self.spawn_calls()), 1)
 
+    def test_two_prs_adding_different_patches_merge_the_lock_without_conflict(self):
+        # #57, #59 and #64 each added one patch and moved the lock to the same release; the lock listed the patches and a timestamp,
+        # so every pair of them conflicted on it. The lock names only the release now; patches/ is the list.
+        self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
+        self.ao_patch('rebase', '--tag', 'v0.1.0', check=0)
+        lock = self.kit / 'upstream.lock'
+        base = lock.read_text()
+        self.write('backend/cmd/ao/extra.go', 'package main\n')
+        self.commit_and_tag('v0.2.0')
+        sides = []
+        for name, rel, old, new in (
+            ('0002-other-two.patch', 'backend/internal/chat/default.go', 'Other = 1', 'Other = 2'),
+            ('0003-main-comment.patch', 'backend/cmd/ao/main.go', 'func main() {}', '// patched\nfunc main() {}'),
+        ):
+            self.make_patch(name, rel, old, new)
+            self.ao_patch('rebase', '--tag', 'v0.2.0', check=0)
+            sides.append(lock.read_text())
+            (self.kit / 'patches' / name).unlink()
+        files = []
+        for label, text in (('ours', sides[0]), ('base', base), ('theirs', sides[1])):
+            files.append(self.root / f'lock.{label}')
+            files[-1].write_text(text)
+        merged = subprocess.run(['git', 'merge-file', '-p', *map(str, files)], capture_output=True, text=True, env=self.env)
+        self.assertEqual(merged.returncode, 0, merged.stdout)
+        self.assertEqual(json.loads(merged.stdout), {'tag': 'v0.2.0', 'commit': self.git('rev-parse', 'v0.2.0').strip()})
+
     def test_patch_already_upstream_is_reported_droppable(self):
         self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
         self.make_patch('0002-other-two.patch', 'backend/internal/chat/default.go', 'Other = 1', 'Other = 2', why='w', drop='d')
@@ -262,7 +287,7 @@ class AoPatch(unittest.TestCase):
         p = self.ao_patch('rebase', '--tag', 'v0.2.0', check=0)
         self.assertIn('upstream  0001-pi-default.patch', p.stdout)
         self.assertIn('applied   0002-other-two.patch', p.stdout)
-        self.assertEqual(json.loads((self.kit / 'upstream.lock').read_text())['patches'], ['0002-other-two.patch'])
+        self.assertEqual(json.loads((self.kit / 'upstream.lock').read_text())['tag'], 'v0.2.0')
         self.assertEqual(self.spawn_calls(), [])
         # export after the drop leaves only the patch that is still needed.
         self.ao_patch('export', '--tag', 'v0.2.0', check=0)

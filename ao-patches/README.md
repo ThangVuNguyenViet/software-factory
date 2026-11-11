@@ -8,6 +8,8 @@ ao-patches/
   upstream.lock               the upstream tag and commit the patches last applied to cleanly
 ```
 
+`upstream.lock` holds only `tag` and `commit`. The list of patches is the `patches/` folder, so two PRs that each add a patch and move the lock to the same release merge without a conflict.
+
 ## A patch
 
 A patch is one commit made on top of an upstream tag and exported with `bin/ao-patch export --tag <tag>`, or with `git format-patch` directly. Its commit message carries two trailers, which `status` prints and the resolver reads:
