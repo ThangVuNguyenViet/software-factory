@@ -3,7 +3,18 @@
 # The excluded bin/ files are shell scripts and launchd plists; a new shell script in bin/ goes in extend-exclude.
 extend-exclude = ["bin/*.plist", "bin/check-explainer", "bin/gh-agent"]
 include = [
-  "bin/*",
+  "bin/ao-patch",
+  "bin/factory-setup",
+  "bin/file-tickets",
+  "bin/find-prior-research",
+  "bin/grill-log",
+  "bin/ratchet",
+  "bin/rule-table",
+  "bin/ship",
+  "bin/skill-run",
+  "bin/wayfinder-frontier",
+  "bin/disk-report",
+  "bin/worktree-sweep",
   "tests/**/*.py",
 ]
 line-length = 140
