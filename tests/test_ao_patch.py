@@ -55,6 +55,8 @@ if sys.argv[1] == 'version':
 elif sys.argv[1] == 'build':
     Path(sys.argv[sys.argv.index('-o') + 1]).write_text('#!/bin/sh\necho patched\n')
 elif sys.argv[1] == 'test':
+    with open(os.path.join(os.environ['FAKE_AO_DIR'], 'go-test-env.txt'), 'w') as f:
+        f.write('\n'.join(sorted(k for k in os.environ if k.startswith('AO_'))))
     if os.environ.get('FAKE_GO_TEST_FAIL'):
         print('--- FAIL: TestDefault'); sys.exit(1)
     print('ok')
@@ -297,6 +299,15 @@ class AoPatch(unittest.TestCase):
         self.assertIn('-o', go)
         record = json.loads((self.cache / 'builds/v0.1.0/build.json').read_text())
         self.assertTrue(record['ok'])
+
+    def test_build_hides_the_ao_sessions_own_variables_from_go_test(self):
+        self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
+        self.ao_patch('rebase', '--tag', 'v0.1.0', check=0)
+        self.ao_patch('build', '--tag', 'v0.1.0', check=0, env={'AO_TMUX_BINARY': '/x/tmux', 'AO_DATA_DIR': '/x'})
+        seen = (self.fake / 'go-test-env.txt').read_text().split()
+        self.assertNotIn('AO_TMUX_BINARY', seen)
+        self.assertNotIn('AO_DATA_DIR', seen)
+        self.assertIn('AO_PATCH_KIT', seen)
 
     def test_watch_without_patches_does_nothing(self):
         p = self.ao_patch('watch', check=0)
