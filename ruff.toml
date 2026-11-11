@@ -1,6 +1,7 @@
 # What ruff checks and formats in ship.json's static steps: the Python tools in bin/, manage.py and tests/.
 include = [
   "bin/ao-patch",
+  "bin/factory-setup",
   "bin/file-tickets",
   "bin/find-prior-research",
   "bin/grill-log",
