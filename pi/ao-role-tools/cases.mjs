@@ -19,6 +19,17 @@ export const allowed = [
   'git show HEAD:README.md', 'git diff --stat main...HEAD',
   'git diff -- README.md', 'git branch', 'git branch --show-current',
   'git branch --list "ao/*"', 'ls -la', 'pwd',
+  // Read-only output shaping seen in live orchestrator sessions.
+  'ao status 2>&1 | head -20',
+  'ao status 2>&1',
+  'ao session ls --json | jq -r ".[].id"',
+  'ao session ls | grep -i worker | wc -l',
+  'gh pr list --json number,title | jq ".[] | .title" | sort | uniq -c',
+  'git log --oneline | head -n 5',
+  'git status --short 2>&1 | tail -3',
+  'ao session ls | rg -n -e "pi worker"',
+  'ao session ls | cut -d " " -f 1 | sort -u',
+  "ao spawn --prompt 'Fix bug' 2>&1 | tail -n20",
 ];
 export const denied = [
   'node --test', 'python3 tests.py', 'npm test', 'bash -c "ao session ls"',
@@ -26,7 +37,7 @@ export const denied = [
   'AO_SESSION_ID=x ao session ls',
   'ao session ls; npm test', 'ao session ls && npm test',
   'ao session ls || npm test', 'ao session ls | bash', 'ao session ls &',
-  'ao session ls > out', 'ao session ls < in', 'ao session ls 2>&1',
+  'ao session ls > out', 'ao session ls < in',
   'ao session ls\nnode --test', 'ao session ls\rnode --test',
   'ao spawn --prompt "$(npm test)"', 'ao spawn --prompt "`npm test`"',
   'ao $(echo session) ls', 'ao ${CMD}', 'ao $CMD', 'ao $\'session\' ls',
@@ -48,4 +59,13 @@ export const denied = [
   'git diff --output=/tmp/file', 'git show --output /tmp/file',
   'git log --output=/tmp/file', 'git diff --ext-diff', 'git show --textconv',
   'git log --format=x --output=/tmp/file', 'git status --made-up',
+  // Pipes and redirection beyond the read-only filter form.
+  'ao status 2>&1 > out', 'ao status 2>&1 | tee out', 'ao status | head -20 > out',
+  'ao status |& head', 'ao status 1>&2', 'ao status 2>/dev/null', 'ao status 2>&1x',
+  'ao status | head 2>&1', 'ao status | sh', 'ao status | xargs rm',
+  'ao status | head -20 /etc/passwd', 'ao status | tail -f',
+  'ao status | grep x file', 'ao status | grep -r x', 'ao status | grep -f patterns',
+  'ao status | rg --pre cat x', 'ao status | jq -f prog.jq', 'ao status | jq . data.json',
+  'ao status | sort -o out', 'ao status | uniq in out', 'ao status | wc --files0-from=list',
+  'ao status |', '| head', 'ao status || head', 'npm test | head', 'npm test 2>&1 | head',
 ];

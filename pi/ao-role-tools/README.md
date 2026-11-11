@@ -20,14 +20,24 @@ executes `ao session get <id> --json` without a shell (10-second timeout), reads
   notifies the user. This deliberate fail-open behavior keeps sessions usable;
   `/reload` retries lookup. Do not assume enforcement after a warning.
 
-Bash accepts one command: `ao ...`, `gh issue ...`, `gh pr view|list|diff|checks ...`,
+Bash accepts one allowed command, optionally followed by one trailing `2>&1`
+and pipes into stdin-only read filters: `head`, `tail`, `grep`, `rg`, `jq`, `wc`,
+`sort`, `uniq`, `cut` (no file arguments; output and file-reading options such as
+`sort -o`, `grep -f`, `rg --pre`, `jq -f`, `tail -f` are denied). For example,
+`ao status 2>&1 | head -20` is allowed. The allowed commands are `ao ...`, `gh issue ...`, `gh pr view|list|diff|checks ...`,
 GET-only `gh api` without request fields/input, inspection-only `git
 status|log|show|diff|branch`, `ls`, or `pwd`. Git options are conservatively
 allowlisted; branch creation/deletion/renaming and output-file flags are denied.
 Permitted Git commands disable the pager and fsmonitor; diff-producing commands
-also disable external diff and textconv. Delegate rejected variants via `ao spawn`.
+also disable external diff and textconv.
 
-`shell-quote` tokenizes words after a quote-aware lexical pass excludes shell
+Block reasons name the rejected part and the allowed form (for example: redirection,
+a non-filter after a pipe, a file argument to a filter, chaining, expansion, a
+write-capable `gh`/`git` form). Only unavailable programs, non-read-only `gh`/`git`
+subcommands and non-orchestrator tools say to delegate via `ao spawn`.
+
+`shell-quote` tokenizes words after a quote-aware lexical pass accepts only
+unquoted `|` and the first command's trailing `2>&1`, and excludes other shell
 operators, redirection, comments, expansions, unquoted globs/braces, malformed
 quotes and line continuations. Single/double quoted multiline prompts and
 literal escaped operators pass. `$()` and backticks inside double quotes still
