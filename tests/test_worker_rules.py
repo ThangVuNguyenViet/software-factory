@@ -13,7 +13,7 @@ RULES = Path(__file__).resolve().parent.parent / 'ao' / 'worker-rules.md'
 
 def conflict_section():
     text = RULES.read_text()
-    match = re.search(r'^# When AO says your PR has merge conflicts\n(.*?)(?=^# |\Z)', text, re.S | re.M)
+    match = re.search(r'^# When AO says your PR has merge conflicts\n(.*?)(?=^# |\Z)', text, re.DOTALL | re.MULTILINE)
     if not match:
         raise AssertionError('ao/worker-rules.md has no merge-conflict section')
     return match.group(1)
