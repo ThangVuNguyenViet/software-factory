@@ -1,6 +1,7 @@
 name: Ticket loop
-# A merge or a ticket change in this repository runs the ticket loop on the owner's Mac, from the Mac's main
-# hackathon checkout, where the loop lives (ThangVuNguyenViet/hackathon .claude/skills/ticket-loop/runner.md).
+# A merge or a ticket change in this repository runs the ticket loop on the owner's Mac, from the Mac's main software-factory
+# checkout, where the loop lives (loop/, setup in loop/runner.md). AO is the board: the loop proposes, and the owner's `start <n>`
+# starts a ticket as an AO worker session (`ao spawn --project <p> --issue <n>`).
 # No timer and no model: the runner holds one connection to GitHub and waits for jobs. The job checks out nothing.
 # A merge comments on its PR what can start now; nothing starts without the owner's "start <n>".
 on:
@@ -27,5 +28,5 @@ jobs:
           REPO: ${{ github.repository }}
         # The system Python has PyYAML, which loop.yaml needs; Homebrew's may not.
         run: |
-          cd "${LOOP_CHECKOUT:-$HOME/Workspace/hackathon}"
-          /usr/bin/python3 .claude/skills/ticket-loop/scripts/on_github.py --event "$EVENT" ${PR:+--repo "$REPO" --pr "$PR"}
+          cd "${LOOP_CHECKOUT:-$HOME/Workspace/software-factory}"
+          /usr/bin/python3 loop/scripts/on_github.py --event "$EVENT" ${PR:+--repo "$REPO" --pr "$PR"}
