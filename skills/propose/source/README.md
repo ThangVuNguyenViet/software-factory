@@ -10,7 +10,7 @@ The prose's six steps became this graph, with the lookups and API calls moved in
 | 2. Place it with Wayfinder | `prepare`: `bin/wayfinder-frontier`, one GraphQL call; `relevant`: a decision; `pick`: the agent |
 | 3. `/batch-grill-me` | `grill`: the agent asks only what the record does not answer; `log-grill`: `bin/grill-log` saves the round, so it is never asked again |
 | 4. Research only what is missing | `research`: the agent |
-| 5. The idea explainer (software-factory#11) | `explain`: the domain-explainer procedure (software-factory#15); `verdict`: the owner's `ship` or `changes` |
+| 5. The idea explainer (software-factory#11) | `explain`: the domain-explainer procedure (software-factory#15); `verdict`: the owner's `ok` or what to change |
 | 6. File the tickets yourself | `write-tickets`: the agent writes `tickets.yaml`; `file`: `bin/file-tickets`, idempotent on the title |
 
 AIP has no step kind for a person, so the two places the owner answers (`grill`, `verdict`) are `client_task` steps that end the agent's turn and wait. AIP also allows one `end` step and one producer per key, so every branch meets at `report`, which reads the run's folder and says what was filed.

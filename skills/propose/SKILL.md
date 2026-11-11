@@ -314,7 +314,7 @@ steps:
 anti_patterns:
   - Asking the owner a question that find-prior-research shows they already answered.
   - Inventing scope the product, an open owner decision or a failing metric does not point at.
-  - Filing tickets by hand with gh, or before the owner said ship to the explainer.
+  - Filing tickets by hand with gh, or before the owner approved the explainer.
   - Writing the explainer's HTML; the domain-explainer procedure draws it from JSON.
   - Writing the grill answers anywhere but through the log-grill step.
 ```

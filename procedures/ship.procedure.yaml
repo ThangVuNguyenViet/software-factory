@@ -1,7 +1,7 @@
 # The ship routine as data. `procedure.mjs graph` draws it, `check` validates it, `capsule` compiles its agent steps into a
 # dsh_workflow capsule. Command and human steps are enforced by bin/ship, which refuses anything out of order.
 name: ship
-description: Gate, review, owner approval, then merge of only the approved commit.
+description: Gate, review, the owner's verdict on GitHub, then a check that only the commit the page showed merged.
 inputs: [reportDir, standards, tickets]
 nodes:
   - id: review_start
@@ -35,20 +35,23 @@ nodes:
     on_fail: back to the worker to fix
   - id: request_approval
     kind: command
-    title: Pin the commit and write the approval page
+    title: Pin the head sha and write the approval page, ending with the PR link
     depends_on: [gate]
-    run: ship request-approval --report {reportDir} --summary "<what changes>"
+    run: ship request-approval --report {reportDir} --summary "<what changes>" --pr <number>
+  # The owner answers on GitHub (owner, 2026-11-12); nobody types a verdict word and no agent merges.
   - id: owner
     kind: human
-    title: Owner reads the approval page
+    title: Owner reads the page, then acts on the PR
     depends_on: [request_approval]
     outcomes:
-      - { label: ship, to: merge }
-      - { label: "changes: notes", to: review_start, loop: true, max: 2 }
-  - id: merge
+      - { label: Merge on GitHub, to: verify_merge }
+      - { label: request changes or comment, to: review_start, loop: true, max: 2 }
+  # A merge event calls this with the head sha and merge commit; exit 3 is a loud report with a revert proposal, never a silent accept.
+  - id: verify_merge
     kind: command
-    title: Merge only the approved commit, bottom of a stack first
-    run: ship merge --report {reportDir} --pr <number>
+    title: Check that the merged commit is the one the page showed
+    run: ship verify-merge --report {reportDir} --pr <number>
+    on_fail: the owner is told which commits merged unreviewed and gets a proposed git revert; nothing is reverted without them
   - id: done
     kind: end
-    depends_on: [merge]
+    depends_on: [verify_merge]
