@@ -11,7 +11,7 @@
 
 # What wakes the loop. Each event runs its steps in order; state accumulates from one step's output to the next.
 events:
-  ship:        [housekeep, sweep, list, dispatch]   # `ship merge` merged a PR through AO
+  ship:        [housekeep, sweep, list, dispatch]   # a review settled (kept for callers of the old event name)
   merge:       [housekeep, sweep, list, dispatch]   # a merge by reply or on GitHub
   ci:          [housekeep, sweep, list, dispatch]   # a subscribed PR's CI finished
   thread-done: [housekeep, sweep, list, dispatch]   # an AO session ended, so room and blockers changed

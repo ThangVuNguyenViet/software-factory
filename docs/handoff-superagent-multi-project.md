@@ -25,7 +25,7 @@ Rewritten 2026-11-04. Work in `/Users/vietthangvunguyen/Workspace/deepseek-stack
 - `procedures/ship.procedure.yaml` is the source: `node procedures/procedure.mjs check|graph|capsule`. `capsule` compiles the review step to `~/.dsh/workflows/ship-review.workflow.json` for `dsh_workflow`.
 - Workers may call `workflow_list`, `run_workflow`, `workflow_manage` (`WORK_TOOLS` in `src/app/sessions.ts`); the work prompt tells them to run `ship-review`.
 - Order per PR: affected tests, `ship diff`, one reviewer, artifacts, one full `ship gate`, `ship request-approval`.
-- Stacks: plain branch-on-branch PRs with merge commits, so commit ids survive. `ship merge` refuses until the PR below merged, and refuses if it changed after this one was built on it. It retargets PRs above before deleting a branch. Native `gh stack` rebases on merge, which breaks approving one exact commit.
+- Stacks: plain branch-on-branch PRs with merge commits, so commit ids survive. The owner merges the PR below first; `ship verify-merge` flags a merge whose commit the page never showed. Native `gh stack` rebases on merge, which breaks approving one exact commit.
 - Each project needs `ship.json` with a `gate` command; all four have one.
 - `ship-review` is pre-approved in the profile (`preApprovedWorkflows`), because workers have no person to approve it; verified through the engine from a main-agent session. Untested: a worker running it, a real stacked PR on GitHub, and restart recovery of a run.
 - Machine: one gate at a time, no new workers above load = cores or under memory pressure (one may start when none runs and memory is fine), 5 workers across projects, leftovers of ended tickets killed. `~/.dsh/state/memory.log` samples the top memory users each minute.

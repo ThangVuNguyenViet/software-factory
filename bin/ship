@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The deterministic steps of the ship routine, shared by every project. AO owns the sessions, the AI review and the merge.
 
-Work reaches the main branch only through these steps: a gate, AO's review, then the owner's `ship` or `changes: <notes>` on the
-exact commit they were shown, merged by AO at that commit. Run inside the ticket's checkout (an AO worker's worktree).
+Work reaches the main branch only through these steps: a gate, AO's review, then the owner's verdict on GitHub about the exact
+commit the review page showed (owner, 2026-11-12). Pressing Merge on the PR approves it; a "Request changes" review or a PR comment sends
+it back. Nobody types a verdict word and no agent merges. Run inside the ticket's checkout (an AO worker's worktree).
 
   ship path                                     print where this checkout's report belongs: inside its git directory, so a reboot
                                                 keeps it and it never enters a commit
@@ -15,16 +16,22 @@ exact commit they were shown, merged by AO at that commit. Run inside the ticket
                                                 pin the commit, write DIR/approval.md, print the `Review needed:` line; when
                                                 ship.json declares design layers, draw the design diff (design/design-diff.mjs) into
                                                 DIR/design.md, the approval page and the PR description, never failing for it
-  ship record ship|changes --report DIR [--notes TEXT]
-                                                write the owner's verdict; refused when the branch moved since request-approval
+  ship record changes --report DIR [--notes TEXT]
+                                                record the owner's "Request changes" review or PR comment as rework notes; refused when
+                                                the branch moved since request-approval, and after two reworks
   ship review trigger --report DIR --pr N [--rerun]
                                                 start AO's reviewer on this session's PR (`ao review trigger --pr <url>`); refused after
                                                 three rounds without an approval, so the author rethinks the approach and the owner decides
   ship review status --report DIR --pr N        read AO's review of the PR (`ao review ls --json`) and write DIR/review.json: exits 0
                                                 when AO approved the PR's current head, 1 when it asked for changes, 3 while it runs or
                                                 has not reviewed this head; logs rounds-to-pass to SHIP_REVIEW_LOG (runs/review-rounds.jsonl)
-  ship merge --report DIR --pr N                merge only the approved commit through AO:
-                                                `ao pr merge N --url <PR url> --expected-head-sha <approved commit>`
+  ship verify-merge --report DIR [--pr N] [--merged-head SHA] [--merge-commit SHA] [--comment]
+                                                after the owner pressed Merge: check that the commit that merged is the one the page
+                                                showed. Writes DIR/merge-check.json (reviewed, merged, mergeCommit, unreviewedCommits).
+                                                Exit 0 when it matches; exit 3 with a loud report and a revert proposal when it does not
+                                                or when no page was built; exit 2 when the PR has not merged. A merge event passes
+                                                --merged-head and --merge-commit and needs no GitHub call; --comment also posts the report
+                                                on the PR. It never reverts anything itself.
 
 AO_SESSION_ID names the worker session whose PR is reviewed (AO sets it); SHIP_AO replaces the ao binary and SHIP_GH the gh binary.
 """
@@ -334,7 +341,7 @@ def put_in_pr(pr, section):
         print(f'ship: could not add the design diff to PR {pr}: {error}', file=sys.stderr)
 
 
-def approval_document(report, summary, commit, gate_result, since, documents):
+def approval_document(report, summary, commit, gate_result, since, documents, pr=None):
     """The one Markdown document the owner reads and reviews: what changes, what they asked last time, the evidence, the findings."""
     lines = [f'# {summary}', '', f'Commit `{commit[:9]}`', '']
     if gate_result.get('unrunnable'):
@@ -353,7 +360,8 @@ def approval_document(report, summary, commit, gate_result, since, documents):
         lines += [(report / 'design.md').read_text().strip(), '']
     for name in documents:
         lines += [f'## {name}', '', Path(name).read_text().strip(), '']
-    lines += ['## Review findings', '', review_text(report, commit)]
+    lines += ['## Review findings', '', review_text(report, commit), '']
+    lines += verdict_footer(commit, pr_link(pr))
     return '\n'.join(lines) + '\n'
 
 
@@ -398,7 +406,7 @@ def request_approval(args):
     remote = unpushed(commit) if args.pr else None
     if remote:
         sys.exit(
-            f'ship: {commit[:9]} is not pushed: GitHub has {remote[:9]} on this branch, so Ship could not merge it. Push it, then ask again.'
+            f'ship: {commit[:9]} is not pushed: GitHub has {remote[:9]} on this branch, so Merge on GitHub would not merge what the page shows. Push it, then ask again.'
         )
     if not (report / 'review.json').exists() and not (report / 'review.md').exists():
         sys.exit(
@@ -435,10 +443,10 @@ def request_approval(args):
     )
     # Where the dashboard finds this checkout's approval: inside its git directory, so it never enters a commit.
     Path(sh(['git', 'rev-parse', '--git-path', 'ship-report']).stdout.strip()).write_text(str(report.resolve()))
-    (report / 'approval.md').write_text(approval_document(report, args.summary, commit, gate_result, since, documents))
+    (report / 'approval.md').write_text(approval_document(report, args.summary, commit, gate_result, since, documents, args.pr))
     if design and args.pr:
         put_in_pr(args.pr, design)
-    print(f'Review needed: {args.summary} (commit {commit[:9]}); page {report / "approval.md"}. Reply `ship` or `changes: <notes>`.')
+    print(f'Review needed: {args.summary} (commit {commit[:9]}); page {report / "approval.md"}. {pr_link(args.pr) or "the PR"}: {VERDICT_LINE}')
 
 
 def record(args):
@@ -449,7 +457,7 @@ def record(args):
     commit = head()
     if commit != request['commit']:
         sys.exit('ship: the branch moved after the owner was shown the page; run `ship request-approval` again.')
-    if args.verdict == 'changes' and sum(v['verdict'] == 'changes' for v in verdicts(report)) >= MAX_REWORKS:
+    if sum(v['verdict'] == 'changes' for v in verdicts(report)) >= MAX_REWORKS:
         sys.exit(f'ship: {MAX_REWORKS} reworks are done; ask the owner how to proceed.')
     entry = {
         'verdict': args.verdict,
@@ -592,58 +600,100 @@ def review_status(args):
     sys.exit(REVIEW_EXIT[verdict])
 
 
-def merge(args):
-    """Merges the commit the owner approved, through AO, which rechecks merge readiness and refuses a head that moved."""
+# Exit code of `verify-merge` when the merged commit is not the one the page showed: loud, never a silent accept.
+EXIT_UNREVIEWED_MERGE = 3
+EXIT_NOT_MERGED = 2
+VERDICT_LINE = 'Merge on GitHub when this is right; comment or request changes to send it back.'
+PAGE_STAMP = re.compile(r'<meta name="ship-review" content="commit=([^" ]*)')
+
+
+def pr_link(pr):
+    """The PR's GitHub link, from the origin remote; None when there is no PR or no GitHub remote."""
+    if not pr:
+        return None
+    url = sh(['git', 'remote', 'get-url', 'origin']).stdout.strip()
+    slug = re.sub(r'\.git$', '', re.sub(r'^(git@github\.com:|https://github\.com/)', '', url))
+    return f'https://github.com/{slug}/pull/{pr}' if slug and slug != url else None
+
+
+def verdict_footer(commit, link):
+    """How every review page ends: the commit it shows, the PR, and how the owner answers on GitHub."""
+    return [
+        '## Your verdict',
+        '',
+        f'This page shows commit `{commit}`. Only that commit may merge.',
+        '',
+        f'PR: {link or "the PR"}',
+        '',
+        VERDICT_LINE,
+    ]
+
+
+def page_commit(report):
+    """The commit stamped on the built review page (review.html), when there is one."""
+    page = report / 'review.html'
+    found = PAGE_STAMP.search(page.read_text()) if page.exists() else None
+    return found.group(1) if found else None
+
+
+def verify_merge(args):
+    """Checks a merge the owner made on GitHub against the commit the review page showed. A merge event (software-factory-20's merge-click
+    bus) calls this with --merged-head and --merge-commit; without them it asks GitHub. A mismatch is reported loudly with a revert
+    proposal and exit 3, and nothing is reverted: the owner decides."""
     report = Path(args.report)
-    request = read_json(report / 'request.json')
-    history = verdicts(report)
-    if not request or not history or history[-1]['verdict'] != 'ship':
-        sys.exit("ship: the owner's newest verdict is not `ship`; nothing merges.")
-    approved = history[-1]['commit']
-    if head() != approved or approved != request['commit']:
-        sys.exit('ship: the branch is not at the commit the owner approved; nothing merges.')
-    url = pr_url(args.pr)
-    number = pr_number(url)
-    # Asked of GitHub, not of the report: the base changes when the PR below merges.
-    pull = sh([gh_binary(), 'pr', 'view', url, '--json', 'baseRefName', '--jq', '.baseRefName'])
-    live_base = pull.stdout.strip() or None
-    stacked_on = request.get('stackedOn')
-    if stacked_on:
-        if live_base is None:
-            sys.exit(f'ship: could not read the base of this PR from GitHub, and it was stacked on {stacked_on}; nothing merges.')
-        if live_base == stacked_on:
-            sys.exit(f'ship: this PR sits on {stacked_on}, which has not merged; ship that one first.')
-        # The PR below may have changed after this one was built and reviewed on it; merging then would ship a mix nobody saw.
-        repo = url.split('/pull/')[0].removeprefix('https://github.com/')
-        below = sh(
-            [
-                gh_binary(),
-                'pr',
-                'list',
-                '--repo',
-                repo,
-                '--state',
-                'merged',
-                '--head',
-                stacked_on,
-                '--json',
-                'headRefOid',
-                '--jq',
-                '.[0].headRefOid',
-            ]
-        )
-        if below.stdout.strip():
-            sh(['git', 'fetch', 'origin'])
-            if sh(['git', 'merge-base', '--is-ancestor', below.stdout.strip(), approved]).returncode != 0:
-                sys.exit(f'ship: {stacked_on} changed after this PR was built on it; update this branch and ask for approval again.')
-    elif live_base and live_base.split('/')[-1] != default_base().split('/')[-1]:
-        sys.exit(f'ship: this PR sits on {live_base}, which has not merged; ship that one first.')
-    result = ao('pr', 'merge', str(number), '--url', url, '--expected-head-sha', approved)
-    print((result.stdout + result.stderr).strip())
-    if result.returncode:
-        sys.exit(result.returncode)
-    (report / 'merged.json').write_text(json.dumps({'commit': approved, 'pr': url, 'by': 'ao', 'at': time.strftime('%Y-%m-%dT%H:%M:%S%z')}))
-    print(f'merged {approved[:9]} through AO.')
+    request = read_json(report / 'request.json') or {}
+    pr = args.pr or request.get('pr')
+    merged, merge_commit, link = args.merged_head, args.merge_commit, pr_link(pr)
+    if not merged:
+        if not pr:
+            sys.exit('ship: no PR is named (--pr, or request.json); cannot check the merge.')
+        shown = sh([gh_binary(), 'pr', 'view', str(pr), '--json', 'state,headRefOid,mergeCommit,url'])
+        pull = json.loads(shown.stdout) if shown.returncode == 0 and shown.stdout.strip() else None
+        if not pull:
+            sys.exit(f'ship: could not read PR {pr} from GitHub: {shown.stderr.strip()}')
+        if pull.get('state') != 'MERGED':
+            print(f'ship: PR {pr} is {str(pull.get("state")).lower()}, not merged; nothing to check.')
+            sys.exit(EXIT_NOT_MERGED)
+        merged, merge_commit, link = pull['headRefOid'], (pull.get('mergeCommit') or {}).get('oid'), pull.get('url') or link
+    reviewed, stamped = request.get('commit'), page_commit(report)
+    problems = []
+    if not reviewed:
+        problems.append('no review page was built for this branch (no request.json)')
+    elif merged != reviewed:
+        problems.append(f'it merged {merged[:9]}, but the review page showed {reviewed[:9]}')
+    if stamped and reviewed and stamped != reviewed:
+        problems.append(f'the published page is stamped {stamped[:9]}, not the pinned {reviewed[:9]}')
+    unreviewed = []
+    if reviewed and merged != reviewed:
+        unreviewed = [line for line in sh(['git', 'log', '--oneline', f'{reviewed}..{merged}']).stdout.splitlines() if line]
+    revert = f'git revert -m 1 {merge_commit}' if merge_commit else 'git revert -m 1 <merge commit>'
+    result = {
+        'ok': not problems,
+        'pr': str(pr) if pr else None,
+        'reviewed': reviewed,
+        'pageStamp': stamped,
+        'merged': merged,
+        'mergeCommit': merge_commit,
+        'unreviewedCommits': unreviewed,
+        'problems': problems,
+        **({'proposal': f'{revert} on the default branch, then a new review of {merged[:9]}'} if problems else {}),
+        'at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+    }
+    report.mkdir(parents=True, exist_ok=True)
+    (report / 'merge-check.json').write_text(json.dumps(result, indent=1))
+    print(json.dumps(result))
+    if not problems:
+        print(f'ship: PR {pr} merged {merged[:9]}, the commit its review page showed.', file=sys.stderr)
+        return
+    lines = [
+        f'UNREVIEWED MERGE on PR {pr}: {"; ".join(problems)}.',
+        *(['Commits nobody reviewed:', *(f'  {line}' for line in unreviewed)] if unreviewed else []),
+        f'Proposed: `{revert}` on the default branch, then a new review page for {merged[:9]}. Nothing was reverted; the owner decides.',
+    ]
+    print('\n'.join(lines), file=sys.stderr)
+    if args.comment and pr:
+        sh([gh_binary(), 'pr', 'comment', str(pr), '--body-file', '-'], input='\n\n'.join(lines))
+    sys.exit(EXIT_UNREVIEWED_MERGE)
 
 
 def main():
@@ -666,14 +716,18 @@ def main():
     p.add_argument('--pr')
     p.set_defaults(run=request_approval)
     p = commands.add_parser('record')
-    p.add_argument('verdict', choices=['ship', 'changes'])
+    # Approval is the owner's Merge on GitHub, never a recorded word; only the way back is recorded.
+    p.add_argument('verdict', choices=['changes'])
     p.add_argument('--report', required=True)
     p.add_argument('--notes')
     p.set_defaults(run=record)
-    p = commands.add_parser('merge')
+    p = commands.add_parser('verify-merge')
     p.add_argument('--report', required=True)
-    p.add_argument('--pr', required=True)
-    p.set_defaults(run=merge)
+    p.add_argument('--pr')
+    p.add_argument('--merged-head', help='the PR head sha at merge, from the merge event; without it GitHub is asked')
+    p.add_argument('--merge-commit', help='the merge commit on the default branch, from the merge event')
+    p.add_argument('--comment', action='store_true', help='also post the report on the PR when the merge is unreviewed')
+    p.set_defaults(run=verify_merge)
     review = commands.add_parser('review').add_subparsers(dest='step', required=True)
     p = review.add_parser('trigger')
     p.add_argument('--report', required=True)

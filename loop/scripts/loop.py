@@ -454,7 +454,7 @@ def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=N
     waiting = [t for t in every if t['status'] in OWNER]
     lines = [f'BLUF: {plural(len(pages), "review page")} to ship, {plural(len(waiting), "ticket")} waiting on you, '
              f'{plural(len(proposed), "ticket")} ready to start' + (f', {plural(len(to_close), "ticket")} proposed to close.' if to_close else '.'),
-             'R: owner: answer `ship` or `changes: <notes>` on each review page; answer `start <n>` to start a ticket sooner'
+             'R: owner: on each review page, Merge on GitHub when it is right, or comment or request changes to send it back; answer `start <n>` to start a ticket sooner'
              + ('; reply the `close` line to close a proposed ticket.' if to_close else '.'),
              '', '## State', '']
     lines += [f"- **Ship?** {p['summary'] or p['report']} (PR {p['pr']}, {p['commit']})" for p in pages] or ['- No review pages waiting.']

@@ -126,47 +126,12 @@ class ShipThroughAO(unittest.TestCase):
         logged = json.loads(Path(self.env['SHIP_REVIEW_LOG']).read_text().splitlines()[-1])
         self.assertEqual((logged['rounds'], logged['passed'], logged['reviewer']), (2, True, 'ao'))
 
-    def approve(self, commit=None):
-        self.report.mkdir(exist_ok=True)
-        commit = commit or self.git('rev-parse', 'HEAD')
-        (self.report / 'request.json').write_text(json.dumps({'commit': commit, 'pr': '7', 'stackedOn': None}))
-        (self.report / 'verdicts.jsonl').write_text(json.dumps({'verdict': 'ship', 'commit': commit}) + '\n')
-        return commit
-
-    def test_merge_asks_ao_to_merge_exactly_the_approved_head(self):
-        approved = self.approve()
-        self.answer('gh', 'pr view', 'main')
+    def test_no_agent_merges_the_owners_merge_on_github_is_the_approval(self):
+        # Owner, 2026-11-12: approval is the Merge button on GitHub; `ship merge` is gone and `verify-merge` checks the merge.
         done = self.ship('merge', '--report', str(self.report), '--pr', URL)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn(['pr', 'merge', '7', '--url', URL, '--expected-head-sha', approved], self.calls('ao'))
-        self.assertFalse([c for c in self.calls('gh') if c[:2] == ['pr', 'merge']], 'gh never merges')
-        self.assertEqual(json.loads((self.report / 'merged.json').read_text())['commit'], approved)
-
-    def test_merge_refuses_without_the_owners_ship_or_on_a_moved_branch(self):
-        self.approve()
-        (self.report / 'verdicts.jsonl').write_text(json.dumps({'verdict': 'changes', 'commit': 'x'}) + '\n')
-        self.assertIn('not `ship`', self.ship('merge', '--report', str(self.report), '--pr', URL).stderr)
-        self.approve()
-        self.commit('b.py', 'b = 9\n', 'after approval')
-        self.assertIn('not at the commit the owner approved', self.ship('merge', '--report', str(self.report), '--pr', URL).stderr)
+        self.assertNotEqual(done.returncode, 0)
         self.assertFalse([c for c in self.calls('ao') if c[:2] == ['pr', 'merge']])
-
-    def test_a_merge_ao_refuses_records_nothing(self):
-        self.approve()
-        self.answer('gh', 'pr view', 'main')
-        self.answer('ao', 'pr merge', 'head changed', code=1)
-        done = self.ship('merge', '--report', str(self.report), '--pr', URL)
-        self.assertEqual(done.returncode, 1)
-        self.assertFalse((self.report / 'merged.json').exists())
-
-    def test_a_stacked_pr_waits_for_the_one_below(self):
-        approved = self.approve()
-        request = json.loads((self.report / 'request.json').read_text())
-        (self.report / 'request.json').write_text(json.dumps({**request, 'stackedOn': 'below', 'commit': approved}))
-        self.answer('gh', 'pr view', 'below')
-        done = self.ship('merge', '--report', str(self.report), '--pr', URL)
-        self.assertIn('ship that one first', done.stderr)
-
+        self.assertFalse([c for c in self.calls('gh') if c[:2] == ['pr', 'merge']])
 
 if __name__ == '__main__':
     unittest.main()
