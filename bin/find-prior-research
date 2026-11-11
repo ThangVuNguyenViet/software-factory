@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Finds what has already been researched, decided or asked about an idea, before anyone researches or asks again.
+
+  find-prior-research <terms...> [--root DIR] [--repo OWNER/NAME ...] [--limit N] [--no-issues]
+
+Searches, and ranks together:
+  memory     the agents' saved memory: ~/.claude/projects/*/memory/*.md, or the folders in FACTORY_MEMORY_DIRS (separated by ':')
+  research   /mnt/project-files/research (a Claude Project thread), or FACTORY_RESEARCH_DIRS, and docs/research under --root
+  asset      docs/wayfinder/*/assets/** under --root: contracts, specs and research of each effort
+  grill      docs/wayfinder/*/assets/grill-log.jsonl under --root: each question the owner already answered (bin/grill-log), one hit each
+  issue      closed issues of each --repo (default the checkout's own) that match the terms, through `gh issue list --search`
+
+Prints one JSON object: {terms, hits: [{source, ref, title, score, matched, snippet}], searched: {source: count}}. A hit's score counts the
+terms it holds (title words weigh more), and `matched` names them; hits are sorted best first and cut at --limit (default 15). Words of
+fewer than three letters and common words are dropped from the terms.
+
+FACTORY_GH replaces the gh command, so tests replay recorded responses.
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+GH = os.environ.get('FACTORY_GH', 'gh')
+TEXT = {'.md', '.txt', '.yaml', '.yml', '.json', '.html', '.mmd'}
+STOP = frozenset(
+    (
+        'the',
+        'and',
+        'for',
+        'with',
+        'that',
+        'this',
+        'from',
+        'into',
+        'what',
+        'when',
+        'where',
+        'which',
+        'who',
+        'how',
+        'are',
+        'was',
+        'were',
+        'has',
+        'have',
+        'had',
+        'not',
+        'but',
+        'all',
+        'any',
+        'can',
+        'its',
+        'our',
+        'you',
+    )
+)
+MAX_BYTES = 400_000
+
+
+def terms_of(words):
+    found = []
+    for word in re.findall(r'[\w-]+', ' '.join(words).lower()):
+        if len(word) >= 3 and word not in STOP and word not in found:
+            found.append(word)
+    return found
+
+
+def count(text, term):
+    return len(re.findall(rf'(?<![\w]){re.escape(term)}', text))
+
+
+def snippet(text, terms):
+    """The line that holds the most terms, shortened."""
+    best, best_score = '', 0
+    for line in text.splitlines():
+        lowered = line.lower()
+        score = sum(1 for term in terms if term in lowered)
+        if score > best_score:
+            best, best_score = line.strip(), score
+    return best[:240]
+
+
+def score(title, body, terms):
+    title, body = title.lower(), body.lower()
+    matched = [term for term in terms if count(title, term) or count(body, term)]
+    if not matched:
+        return 0, []
+    weight = sum(3 * min(count(title, term), 1) + min(count(body, term), 5) for term in matched)
+    return len(matched) * 10 + weight, matched
+
+
+def hit(source, ref, title, body, terms):
+    value, matched = score(title, body, terms)
+    if not value:
+        return None
+    return {
+        'source': source,
+        'ref': ref,
+        'title': title,
+        'score': value,
+        'matched': matched,
+        'snippet': snippet(f'{title}\n{body}', matched),
+    }
+
+
+def read_text(path):
+    try:
+        if path.stat().st_size > MAX_BYTES:
+            return None
+        return path.read_text(errors='replace')
+    except OSError:
+        return None
+
+
+def title_of(path, text):
+    heading = re.search(r'^#\s+(.+)$', text, re.MULTILINE)
+    return heading.group(1).strip() if heading else path.stem
+
+
+def folders(variable, defaults):
+    if os.environ.get(variable) is not None:
+        return [Path(part).expanduser() for part in os.environ[variable].split(':') if part]
+    return defaults
+
+
+def files_in(folder, pattern='**/*'):
+    if not folder.is_dir():
+        return []
+    return sorted(path for path in folder.glob(pattern) if path.is_file() and path.suffix in TEXT and path.name != 'grill-log.jsonl')
+
+
+def search_files(source, paths, terms):
+    hits = []
+    for path in paths:
+        text = read_text(path)
+        if text is not None:
+            found = hit(source, str(path), title_of(path, text), text, terms)
+            if found:
+                hits.append(found)
+    return hits
+
+
+def search_grill(root, terms):
+    hits, logs = [], sorted(Path(root).glob('docs/wayfinder/*/assets/grill-log.jsonl'))
+    for log in logs:
+        effort = log.parent.parent.name
+        for number, line in enumerate((read_text(log) or '').splitlines(), 1):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            found = hit('grill', f'{log}:{number}', entry.get('question', ''), f'{entry.get("answer", "")}\n{entry.get("idea", "")}', terms)
+            if found:
+                found['snippet'] = f'{effort}, round {entry.get("round")}, {entry.get("at", "")[:10]}: {entry.get("answer", "")}'[:240]
+                hits.append(found)
+    return hits, len(logs)
+
+
+def search_issues(repos, terms):
+    hits, errors = [], []
+    for repo in repos:
+        command = [
+            GH,
+            'issue',
+            'list',
+            '--state',
+            'closed',
+            '--search',
+            ' '.join(terms),
+            '--json',
+            'number,title,url,body',
+            '--limit',
+            '20',
+        ]
+        call = subprocess.run(command + (['--repo', repo] if repo else []), capture_output=True, text=True, check=False)
+        if call.returncode != 0:
+            errors.append(f'{repo or "this repository"}: {call.stderr.strip()[:200]}')
+            continue
+        for issue in json.loads(call.stdout or '[]'):
+            found = hit('issue', issue['url'], f'#{issue["number"]} {issue["title"]}', issue.get('body') or '', terms)
+            if found:
+                hits.append(found)
+    return hits, errors
+
+
+def main(arguments):
+    parser = argparse.ArgumentParser(prog='find-prior-research', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('terms', nargs='+')
+    parser.add_argument('--root', default='.')
+    parser.add_argument('--repo', action='append', default=[])
+    parser.add_argument('--limit', type=int, default=15)
+    parser.add_argument('--no-issues', action='store_true')
+    options = parser.parse_args(arguments)
+    terms = terms_of(options.terms)
+    if not terms:
+        parser.error('give at least one word of three letters or more')
+    root = Path(options.root)
+
+    memory = [
+        path
+        for folder in folders('FACTORY_MEMORY_DIRS', [Path(p) for p in glob.glob(str(Path.home() / '.claude/projects/*/memory'))])
+        for path in files_in(folder, '*.md')
+    ]
+    research = [
+        path
+        for folder in folders('FACTORY_RESEARCH_DIRS', [Path('/mnt/project-files/research')]) + [root / 'docs' / 'research']
+        for path in files_in(folder)
+    ]
+    assets = [path for folder in sorted(root.glob('docs/wayfinder/*/assets')) for path in files_in(folder)]
+    grill, logs = search_grill(root, terms)
+    hits = search_files('memory', memory, terms) + search_files('research', research, terms) + search_files('asset', assets, terms) + grill
+    searched = {'memory': len(memory), 'research': len(research), 'asset': len(assets), 'grill': logs}
+    errors = []
+    if not options.no_issues:
+        found, errors = search_issues(options.repo or [''], terms)
+        hits += found
+        searched['issue'] = len(found)
+    hits.sort(key=lambda item: (-item['score'], item['source'], item['ref']))
+    result = {'terms': terms, 'hits': hits[: options.limit], 'searched': searched}
+    if errors:
+        result['errors'] = errors
+    json.dump(result, sys.stdout, indent=1, ensure_ascii=False)
+    print()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
