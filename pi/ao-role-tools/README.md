@@ -4,6 +4,10 @@ An opt-in Pi package. Nothing here installs it or changes personal Pi settings.
 The owner can load this directory as a package when ready for live verification.
 Use an absolute local path in `~/.pi/agent/settings.json` → `packages`; relative
 paths resolve from the settings file, not the shell's working directory.
+Pi loads the package from that path on every session start: a change takes
+effect when the checkout at that path has it (pull, then `/reload` or a new
+session). Run `npm ci --ignore-scripts --legacy-peer-deps` there once;
+`@earendil-works/pi-coding-agent` is supplied by the host Pi, not installed.
 
 ## Behavior
 
@@ -11,11 +15,23 @@ At `session_start`, no `AO_SESSION_ID` means no changes. Otherwise the extension
 executes `ao session get <id> --json` without a shell (10-second timeout), reads
 `session.kind` from the CLI envelope (or `kind` from a direct record), and:
 
-- **Worker:** adds `codemode`, preserving the active tools. Pi must have the
-  codemode tool registered; `setActiveTools` ignores unknown tools.
-- **Orchestrator:** selects only `read`, `bash`, `grep`, `find`, `ls`.
+- **Worker:** adds `codemode`, preserving the active tools.
+- **Orchestrator:** selects only `read`, `bash`, `grep`, `find`, `ls`, `codemode`.
   A separate `tool_call` guard denies every other tool even if another extension
-  later activates it. It also checks nested calls and every bash command.
+  later activates it, and checks every bash command.
+- **Codemode scripts (orchestrator):** each `tools.<name>()` call reaches the
+  same guard as a nested call. Scripts may call only `read`, `bash`, `grep`,
+  `find`, `ls`; nested `bash` goes through the same command policy as a direct
+  call (including git hardening). Nested `write`, `edit`, `codemode`, MCP,
+  `tool_search` and any other name are blocked, and the script's `await`
+  rejects with the block reason (`Promise.allSettled` keeps the allowed results).
+- **Registering codemode:** the Pi CLI loads codemode as a built-in extension.
+  SDK hosts do not: AO's pi-acp (0.17.1) builds sessions with
+  `createAgentSession` and no built-in extensions, so `codemode` was never
+  registered and `setActiveTools` silently ignored it; workers did not get
+  codemode. When `codemode` is not registered, the extension now registers
+  Pi's own `createCodemodeExtension()` (imported statically from the host's Pi
+  package) before selecting tools. If that fails it warns and keeps the guard.
 - **Lookup error, bad JSON or unknown role:** leaves the loadout unchanged and
   notifies the user. This deliberate fail-open behavior keeps sessions usable;
   `/reload` retries lookup. Do not assume enforcement after a warning.
@@ -56,9 +72,19 @@ and the installed implementation:
   `ctx.executeTool(tool.name, args, ...)`.
 - `dist/core/agent-session.js`: `_executeNestedToolCall` invokes `runToolCall`
   with `beforeToolCall: ... _beforeToolCall(..., parentId)`; `_beforeToolCall`
-  emits `tool_call`. **Codemode cannot bypass this guard to reach bash.** The
-  orchestrator's outer codemode call is blocked too. QuickJS itself has no Node,
-  filesystem or process APIs.
+  emits `tool_call` with `parentToolCallId` and the same `args` object the tool
+  then executes (so git hardening applies). A blocked result becomes an error
+  result, and `execute.js` `toScriptValue` throws its text into the script.
+  **Codemode cannot bypass this guard to reach bash.** QuickJS itself has no
+  Node, filesystem or process APIs.
+- Names: the sandbox maps `tools.<identifier>` to the registered tool name
+  before calling `ctx.executeTool`, so the guard sees `mcp__dev-radius__search`,
+  never an alias, and matches exact names. `codemode` is `model-only` and
+  `getCodemodeCallableTools` drops it, so `tools.codemode` does not exist; the
+  guard blocks a nested `codemode` anyway. `ALL_TOOLS`, `searchTools` and
+  `describeTool` list the callable tools (`_getCallableTools`: active direct
+  tools plus every `codemode`/`deferred` tool), so for the orchestrator they show
+  `bash, find, grep, ls, read`, plus any MCP/deferred tools, which the guard blocks.
 - MCP/deferred tools may remain callable while inactive. Selection alone is
   not enforcement: the call-time name guard blocks those paths, including
   `tool_search` and arbitrary extension tool names.
@@ -73,9 +99,14 @@ and the installed implementation:
   scope approval and use of AO. It does not enforce research quality or owner
   approval mechanically. Shell startup files, binaries and the host remain trusted.
 
-Tests cover policy decisions and extension lifecycle with a fake Pi API; source
-inspection above verifies routing, not a live model session. The owner performs
-live verification after loading the package. No global installation is performed.
+Tests: `policy.test.mjs` runs every command and tool-call case in `cases.mjs`
+(direct and nested). `extension.test.mjs` drives the lifecycle with a fake Pi API.
+`e2e.test.mjs` loads `extension.ts` through Pi's own extension loader into a
+real `AgentSession` built like pi-acp's, scripts a faux model to call
+`codemode`, and runs each `script` case in the real QuickJS sandbox (blocked
+writes leave no file, a blocked `git` repository fsmonitor never runs). It skips
+when AO's Pi is not installed (CI). Live runs with a real model, in both
+the Pi CLI and the pi-acp construction, are recorded in the review page.
 
 ## Checks and rollback
 
@@ -84,7 +115,13 @@ From this directory: `npm ci --ignore-scripts --legacy-peer-deps` then
 `ship.json` runs the same checks. `cases.mjs` is the executed allow/deny table used
 by the visual review page. There is one runtime dependency, pinned with a lockfile.
 
-Rollback: remove this package entry from `~/.pi/agent/settings.json` → `packages`
+Rollback of the codemode change only: revert this PR's commit. The previous
+loadout (orchestrator without codemode, worker codemode a no-op under pi-acp)
+returns on the next session start or `/reload`. To keep the extension but drop
+orchestrator codemode, remove `'codemode'` from `ORCHESTRATOR_TOOLS` in
+`policy.mjs`: the outer call is then blocked again.
+
+Full rollback: remove this package entry from `~/.pi/agent/settings.json` → `packages`
 and reload/restart Pi. Clear only the software-factory project's
 `orchestratorRulesFile` and `agentRulesFile` fields (empty file flags), preserving
 other configuration. Rule files are loaded from the spawned checkout: until this

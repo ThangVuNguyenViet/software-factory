@@ -1,6 +1,9 @@
 import shellQuote from 'shell-quote';
 
-export const ORCHESTRATOR_TOOLS = Object.freeze(['read', 'bash', 'grep', 'find', 'ls']);
+/** Tools a codemode script may call for the orchestrator (nested calls). */
+export const NESTED_TOOLS = Object.freeze(['read', 'bash', 'grep', 'find', 'ls']);
+/** The orchestrator's loadout: the nested tools plus the outer codemode call. */
+export const ORCHESTRATOR_TOOLS = Object.freeze([...NESTED_TOOLS, 'codemode']);
 export const FILTERS = Object.freeze(['head', 'tail', 'grep', 'rg', 'jq', 'wc', 'sort', 'uniq', 'cut']);
 
 const ALLOWED_FORMS = 'ao …, gh issue …, gh pr view|list|diff|checks, GET-only gh api, read-only git status|log|show|diff|branch, ls, pwd';
@@ -263,9 +266,20 @@ export function hardenGitCommand(command) {
   ].join(' | ');
 }
 
+/** Exact registry names only: codemode resolves `tools.<identifier>` to the
+ * registered name before `tool_call`, so aliases (`mcp__dev_radius__x`,
+ * `bash_`, `Bash`) never match an allowed name. A call with a parent id came
+ * from inside a codemode script and may use only NESTED_TOOLS. */
 export function guardToolCall(event) {
-  if (!ORCHESTRATOR_TOOLS.includes(event.toolName)) {
-    return { block: true, reason: `Blocked: ${event.toolName} is not available to the orchestrator (only ${ORCHESTRATOR_TOOLS.join(', ')}). Delegate implementation via ao spawn.` };
+  const name = event.toolName;
+  const nested = event.parentToolCallId !== undefined;
+  if (nested && name === 'codemode') {
+    return { block: true, reason: 'Blocked: a codemode script cannot start another codemode script. Call tools.bash, tools.read, tools.grep, tools.find or tools.ls directly.' };
+  }
+  const permitted = nested ? NESTED_TOOLS : ORCHESTRATOR_TOOLS;
+  if (typeof name !== 'string' || !permitted.includes(name)) {
+    const where = nested ? `inside codemode scripts (only ${NESTED_TOOLS.join(', ')})` : `to the orchestrator (only ${ORCHESTRATOR_TOOLS.join(', ')})`;
+    return { block: true, reason: `Blocked: ${String(name)} is not available ${where}. Delegate implementation via ao spawn.` };
   }
   if (event.toolName === 'bash') {
     const reason = commandBlockReason(event.input?.command);
