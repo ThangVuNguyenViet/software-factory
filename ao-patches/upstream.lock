@@ -2,6 +2,9 @@
   "tag": "v0.14.11-nightly.202611111028",
   "commit": "4511197a110ac822ac0d127f2e052cbb82be99b8",
   "patches": [
+    "0003-Let-Pi-sessions-take-a-reasoning-effort.patch"
+  ],
+  "updated": "2026-11-11T18:04:47Z"
     "0004-Split-messageId-less-ACP-thinking-into-one-reasoning.patch",
     "0005-Show-thinking-blocks-in-the-Chat-view-collapsed-and-.patch"
   ],
