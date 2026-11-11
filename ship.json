@@ -5,7 +5,8 @@
     { "name": "procedures", "run": "cd procedures && pnpm install --frozen-lockfile --silent && node --test", "static": true },
     { "name": "design diff", "run": "cd design && pnpm install --frozen-lockfile --silent && node --test", "static": true },
     { "name": "tests", "run": "python3 -m unittest discover -s tests -p 'test_*.py'" },
-    { "name": "explainer", "run": "node --test explainer/*.test.mjs" }
+    { "name": "explainer", "run": "node --test explainer/*.test.mjs" },
+    { "name": "AO role tools", "run": "cd pi/ao-role-tools && npm ci --ignore-scripts --legacy-peer-deps && node --test *.test.mjs", "static": true }
   ],
   "design": {
     "layers": [
