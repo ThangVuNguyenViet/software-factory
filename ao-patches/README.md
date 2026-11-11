@@ -19,7 +19,7 @@ Why: we run every chat on Pi; upstream defaults to Claude Code.
 Drop-when: upstream PR #1234 (a configurable default harness) has merged and shipped.
 ```
 
-A patch can touch the Go backend (`backend/`) or the frontend (`frontend/`). `build` runs `go test` on the Go packages the patches touch, and, for frontend files, `npm ci`, `npm run typecheck` and `vitest related` on those files. `install` replaces only the daemon: a frontend change lives in `app.asar`, which Electron checks against `ElectronAsarIntegrity` in the signed Info.plist, so shipping it would mean re-signing the whole app. Until that is needed, a frontend patch is built and tested but reaches the app only through a backend change.
+A patch can touch the Go backend (`backend/`) or the frontend (`frontend/`). `build` runs `go test` on the Go packages the patches touch, and, for frontend files, `npm ci` in `frontend/` and in each local package it depends on with `file:` (today `packages/product-ui`, whose source the frontend's tsconfig typechecks and whose `react` resolves from its own `node_modules`), then `npm run typecheck` and `vitest related` on those files. `install` replaces only the daemon: a frontend change lives in `app.asar`, which Electron checks against `ElectronAsarIntegrity` in the signed Info.plist, so shipping it would mean re-signing the whole app. Until that is needed, a frontend patch is built and tested but reaches the app only through a backend change.
 
 ## Commands
 

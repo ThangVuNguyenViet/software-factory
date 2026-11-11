@@ -443,6 +443,24 @@ def build_record(tag):
     return read_json(BUILDS / str(tag) / 'build.json', {})
 
 
+def local_packages(tree, frontend):
+    """The frontend's `file:` dependencies inside the checkout that have their own lockfile, e.g. packages/product-ui.
+
+    frontend/tsconfig.json maps @aoagents/product-ui to its source, whose imports (react, ...) resolve from
+    packages/product-ui/node_modules, so the typecheck needs that package installed too; upstream CI runs `npm ci` there as well.
+    """
+    manifest = read_json(frontend / 'package.json', {})
+    found = []
+    for field in ('dependencies', 'devDependencies', 'optionalDependencies'):
+        for spec in (manifest.get(field) or {}).values():
+            if not isinstance(spec, str) or not spec.startswith('file:'):
+                continue
+            path = (frontend / spec.removeprefix('file:')).resolve()
+            if path.is_relative_to(tree.resolve()) and (path / 'package-lock.json').exists():
+                found.append(str(path.relative_to(tree.resolve())))
+    return sorted(set(found))
+
+
 def build_steps(items, tree, binary, ldflags):
     backend, frontend = tree / 'backend', tree / 'frontend'
     steps = [('go build', ['go', 'build', '-ldflags', ' '.join(ldflags), '-o', binary, './cmd/ao'], backend)]
@@ -455,8 +473,10 @@ def build_steps(items, tree, binary, ldflags):
         {f.removeprefix('frontend/') for p in items for f in p.files if f.startswith('frontend/') and f.endswith(('.ts', '.tsx'))}
     )
     if front:
+        ci = ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund']
+        steps.append(('npm ci', ci, frontend))
+        steps += [(f'npm ci {rel}', ci, tree / rel) for rel in local_packages(tree, frontend)]
         steps += [
-            ('npm ci', ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund'], frontend),
             ('typecheck', ['npm', 'run', 'typecheck'], frontend),
             ('vitest', ['npx', 'vitest', 'related', '--run', *front], frontend),
         ]
@@ -489,7 +509,7 @@ def build(tag=None, respawn=False):
     env = {**os.environ, 'CGO_ENABLED': '0'}
     for name, cmd, cwd in build_steps(items, tree, binary, ldflags):
         p = run(cmd, cwd=cwd, env=env)
-        output = LOGS / tag / f'{name.replace(" ", "-")}.log'
+        output = LOGS / tag / f'{re.sub(r"[ /]", "-", name)}.log'
         output.write_text(f'$ (cd {cwd} && {" ".join(map(str, cmd))})\n{p.stdout}{p.stderr}')
         if p.returncode:
             print(f'  failed    {name}')
