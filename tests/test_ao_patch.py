@@ -61,6 +61,13 @@ elif sys.argv[1] == 'test':
 """
 
 
+FAKE_NPM = r"""#!/usr/bin/env python3
+import json, os, sys
+with open(os.path.join(os.environ['FAKE_AO_DIR'], 'npm.jsonl'), 'a') as f:
+    f.write(json.dumps({'cwd': os.getcwd(), 'args': sys.argv[1:]}) + '\n')
+"""
+
+
 FAKE_OSASCRIPT = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_AO_DIR/notifications.log"
 """
@@ -72,7 +79,7 @@ class AoPatch(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         fakes = self.root / 'fakebin'
         fakes.mkdir()
-        for name, body in (('ao', FAKE_AO), ('go', FAKE_GO), ('osascript', FAKE_OSASCRIPT)):
+        for name, body in (('ao', FAKE_AO), ('go', FAKE_GO), ('npm', FAKE_NPM), ('npx', FAKE_NPM), ('osascript', FAKE_OSASCRIPT)):
             (fakes / name).write_text(body)
             (fakes / name).chmod(0o755)
         self.fake = self.root / 'fake-ao'
@@ -297,6 +304,34 @@ class AoPatch(unittest.TestCase):
         self.assertIn('-o', go)
         record = json.loads((self.cache / 'builds/v0.1.0/build.json').read_text())
         self.assertTrue(record['ok'])
+
+    def test_frontend_build_installs_the_local_packages_the_typecheck_reads(self):
+        # frontend/tsconfig.json maps @aoagents/product-ui to its source; its react imports resolve from its own node_modules.
+        self.write(
+            'frontend/package.json',
+            json.dumps({'dependencies': {'@aoagents/product-ui': 'file:../packages/product-ui', 'react': '^19.0.0'}}),
+        )
+        self.write('frontend/src/chat.ts', 'export const thought = 1\n')
+        self.write('packages/product-ui/package.json', '{}')
+        self.write('packages/product-ui/package-lock.json', '{}')
+        self.commit_and_tag('v0.1.1')
+        self.make_patch('0001-thought.patch', 'frontend/src/chat.ts', '= 1', '= 2')
+        self.ao_patch('rebase', '--tag', 'v0.1.1', check=0)
+        p = self.ao_patch('build', '--tag', 'v0.1.1', check=0)
+        self.assertIn('passed    npm ci packages/product-ui', p.stdout)
+        tree = (self.cache / 'trees/v0.1.1').resolve()
+        calls = [json.loads(line) for line in (self.fake / 'npm.jsonl').read_text().splitlines()]
+        order = [(Path(c['cwd']).resolve().relative_to(tree).as_posix(), c['args'][:2]) for c in calls]
+        self.assertEqual(
+            order,
+            [
+                ('frontend', ['ci', '--ignore-scripts']),
+                ('packages/product-ui', ['ci', '--ignore-scripts']),
+                ('frontend', ['run', 'typecheck']),
+                ('frontend', ['vitest', 'related']),
+            ],
+        )
+        self.assertTrue((self.cache / 'logs/v0.1.1/npm-ci-packages-product-ui.log').exists())
 
     def test_watch_without_patches_does_nothing(self):
         p = self.ao_patch('watch', check=0)
