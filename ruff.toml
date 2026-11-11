@@ -1,16 +1,9 @@
 # What ruff checks and formats in ship.json's static steps: the Python tools in bin/ and tests/.
+# bin/* is a glob so a new script needs no edit here; a hand-kept list made every two PRs that added a script conflict (#50, #54).
+# The excluded bin/ files are shell scripts and launchd plists; a new shell script in bin/ goes in extend-exclude.
+extend-exclude = ["bin/*.plist", "bin/check-explainer", "bin/gh-agent"]
 include = [
-  "bin/ao-patch",
-  "bin/factory-setup",
-  "bin/file-tickets",
-  "bin/find-prior-research",
-  "bin/grill-log",
-  "bin/ratchet",
-  "bin/rule-table",
-  "bin/ship",
-  "bin/skill-run",
-  "bin/wayfinder-frontier",
-  "bin/worktree-sweep",
+  "bin/*",
   "tests/**/*.py",
 ]
 line-length = 140
