@@ -1,19 +1,14 @@
-/* The explainer page: one reading column. Copied from the SC-4 explainer the owner approved on 2026-11-06. */
+/* The explainer page: one reading column. Layout copied from the SC-4 explainer the owner approved on 2026-11-06. */
 :root{
-  --bg:#eef1f3;--sheet:#ffffff;--ink:#17212a;--soft:#56646f;--rule:#d0d8de;
-  --red:#b3261e;--red-wash:#fbe5e2;--green:#1e7a3c;--green-wash:#e0f2e5;
-  --teal:#0b6f78;--teal-wash:#dcf0f1;--amber:#8a5a00;--amber-wash:#f7ecd3;
-  --lane:#f6f8f9;
-  --display:"Archivo Narrow","Arial Narrow",sans-serif;--body:"Public Sans",system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace;
+  /* Every colour comes from review/review-page.css, which the renderer puts above this file: Orchestrator's theme inside it,
+     the system's light or dark mode outside it. The names below are the ones the SC-4 layout uses. */
+  --bg:var(--rp-bg);--sheet:var(--rp-card);--ink:var(--rp-fg);--soft:var(--rp-muted-fg);--rule:var(--rp-rule-strong);
+  --red:var(--rp-bad);--red-wash:var(--rp-bad-wash);--green:var(--rp-good);--green-wash:var(--rp-good-wash);
+  --teal:var(--rp-chart-2);--teal-wash:color-mix(in oklab,var(--rp-chart-2) 16%,var(--rp-card));
+  --amber:var(--rp-warn);--amber-wash:var(--rp-warn-wash);
+  --lane:var(--rp-muted);
+  --display:"Archivo Narrow","Arial Narrow",var(--rp-sans);--body:"Public Sans",var(--rp-sans);--mono:"JetBrains Mono",var(--rp-mono);
 }
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
-  --bg:#11171c;--sheet:#1a232a;--ink:#e6ecef;--soft:#a1afb8;--rule:#33414b;
-  --red:#f08a80;--red-wash:#47201d;--green:#7fd39a;--green-wash:#173a24;
-  --teal:#6fcfd8;--teal-wash:#133a3e;--amber:#e6b85e;--amber-wash:#3d2f12;--lane:#161e24;color-scheme:dark}}
-:root[data-theme="dark"]{
-  --bg:#11171c;--sheet:#1a232a;--ink:#e6ecef;--soft:#a1afb8;--rule:#33414b;
-  --red:#f08a80;--red-wash:#47201d;--green:#7fd39a;--green-wash:#173a24;
-  --teal:#6fcfd8;--teal-wash:#133a3e;--amber:#e6b85e;--amber-wash:#3d2f12;--lane:#161e24;color-scheme:dark}
 *{box-sizing:border-box}
 body{background:var(--bg);color:var(--ink);font:16px/1.55 var(--body)}
 main{max-width:1000px;margin:0 auto;padding-block:32px 72px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:48px}

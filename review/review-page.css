@@ -1,0 +1,99 @@
+/* The one stylesheet for every review page: bin/review-page inlines it, and the explainer renderer puts it under explainer.css.
+   Inside Orchestrator, colours come from the theme variables it injects on :root (--background, --foreground, ...), which follow its
+   light/dark mode live. Opened anywhere else, those are missing and the --rp-light / --rp-dark fallbacks below follow the system.
+   This file and review-theme.js are the only places bin/review-page check lets a colour be written down. */
+:root{
+  color-scheme:light dark;
+  --rp-fb-bg:#ffffff;--rp-fb-fg:#1d2329;--rp-fb-muted:#eef1f4;--rp-fb-muted-fg:#56616c;--rp-fb-card:#f7f8fa;
+  --rp-fb-rule:#d9dee3;--rp-fb-rule-strong:#b9c1c9;--rp-fb-good:#16a34a;--rp-fb-bad:#c2410c;--rp-fb-warn:#b45309;
+  --rp-fb-link:#2563eb;--rp-fb-code:#1e40af;
+  --rp-fb-chart-1:#2563eb;--rp-fb-chart-2:#0d9488;--rp-fb-chart-3:#d97706;--rp-fb-chart-4:#9333ea;--rp-fb-chart-5:#e11d48;--rp-fb-chart-6:#65a30d;
+}
+@media (prefers-color-scheme:dark){:root{
+  --rp-fb-bg:#1a1c1e;--rp-fb-fg:#f3f4f5;--rp-fb-muted:#2a2d30;--rp-fb-muted-fg:#adb3b9;--rp-fb-card:#222528;
+  --rp-fb-rule:#34383c;--rp-fb-rule-strong:#4a4f55;--rp-fb-good:#4ade80;--rp-fb-bad:#f87171;--rp-fb-warn:#fbbf24;
+  --rp-fb-link:#79b0dc;--rp-fb-code:#79b0dc;
+  --rp-fb-chart-1:#79b0dc;--rp-fb-chart-2:#2dd4bf;--rp-fb-chart-3:#fbbf24;--rp-fb-chart-4:#c084fc;--rp-fb-chart-5:#fb7185;--rp-fb-chart-6:#a3e635;
+}}
+:root{
+  --rp-bg:var(--background,var(--rp-fb-bg));
+  --rp-fg:var(--foreground,var(--rp-fb-fg));
+  --rp-muted:var(--muted,var(--rp-fb-muted));
+  --rp-muted-fg:var(--muted-foreground,var(--rp-fb-muted-fg));
+  --rp-card:var(--card,var(--rp-fb-card));
+  --rp-card-fg:var(--card-foreground,var(--rp-fg));
+  --rp-rule:var(--border,var(--rp-fb-rule));
+  /* AO's --border is a 7% white wash in dark mode, too faint for table rules; mix in the muted text so a rule shows in both modes. */
+  --rp-rule-strong:color-mix(in oklab,var(--rp-muted-fg) 35%,var(--rp-bg));
+  --rp-good:var(--success,var(--rp-fb-good));
+  /* --destructive is a red in both of AO's themes; --warning is AO's orange-red, so it is used only for "wait" states. */
+  --rp-bad:var(--destructive,var(--rp-fb-bad));
+  --rp-warn:var(--chart-3,var(--rp-fb-warn));
+  --rp-link:var(--link,var(--rp-fb-link));
+  --rp-code:var(--code,var(--rp-fb-code));
+  --rp-chart-1:var(--chart-1,var(--rp-fb-chart-1));--rp-chart-2:var(--chart-2,var(--rp-fb-chart-2));--rp-chart-3:var(--chart-3,var(--rp-fb-chart-3));
+  --rp-chart-4:var(--chart-4,var(--rp-fb-chart-4));--rp-chart-5:var(--chart-5,var(--rp-fb-chart-5));--rp-chart-6:var(--chart-6,var(--rp-fb-chart-6));
+  --rp-good-wash:color-mix(in oklab,var(--rp-good) 16%,var(--rp-card));
+  --rp-bad-wash:color-mix(in oklab,var(--rp-bad) 16%,var(--rp-card));
+  --rp-warn-wash:color-mix(in oklab,var(--rp-warn) 16%,var(--rp-card));
+  --rp-radius:var(--radius,0.5rem);
+  --rp-sans:var(--font-sans,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif);
+  --rp-mono:var(--font-mono,ui-monospace,Menlo,Consolas,monospace);
+}
+*{box-sizing:border-box}
+html{background:var(--rp-bg);color:var(--rp-fg)}
+body{margin:0;background:var(--rp-bg);color:var(--rp-fg);font:15px/1.55 var(--rp-sans);-webkit-font-smoothing:antialiased}
+main{max-width:1100px;margin:0 auto;padding:4px 0 24px}
+h1,h2,h3,h4{color:var(--rp-fg);line-height:1.25;text-wrap:balance}
+h1{font-size:22px;margin:4px 0 6px}
+h2{font-size:17px;margin:28px 0 10px;padding-bottom:4px;border-bottom:1px solid var(--rp-rule-strong)}
+h3{font-size:14px;margin:0 0 6px}
+p{margin:6px 0}
+a{color:var(--rp-link)}
+ul,ol{margin:4px 0;padding-left:20px}
+li{margin:2px 0}
+img{max-width:100%;height:auto;display:block;border:1px solid var(--rp-rule-strong);border-radius:calc(var(--rp-radius) - 2px)}
+code,kbd,samp{font:0.88em var(--rp-mono);color:var(--rp-code);background:var(--rp-muted);padding:0 4px;border-radius:4px}
+pre{font:12.5px/1.45 var(--rp-mono);color:var(--rp-card-fg);background:var(--rp-muted);border:1px solid var(--rp-rule);
+  padding:10px;border-radius:calc(var(--rp-radius) - 2px);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+pre code{background:none;padding:0;color:inherit}
+table{border-collapse:collapse;width:100%;font-size:14px;color:var(--rp-fg)}
+th,td{text-align:left;vertical-align:top;padding:7px 9px;border:1px solid var(--rp-rule-strong);color:inherit;overflow-wrap:anywhere}
+@media (max-width:700px){table{display:block;overflow-x:auto;font-size:13px}th,td{padding:6px 7px;min-width:7em}}
+th{background:var(--rp-muted);color:var(--rp-fg);font-weight:600}
+.scroll{overflow-x:auto}
+.meta,.lede,.small,.note{color:var(--rp-muted-fg)}
+.meta,.small,.note{font-size:13px}
+.head,.sha{font-family:var(--rp-mono)}
+/* Two or three columns, one on a phone. .pair and .grid are the names the existing hand-written pages use. */
+.pair,.grid,.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media (max-width:700px){.pair,.grid,.grid2,.grid3{grid-template-columns:minmax(0,1fr)}}
+.pair>div,.card,.pane,.ship,.ask{background:var(--rp-card);color:var(--rp-card-fg);border:1px solid var(--rp-rule-strong);
+  border-radius:var(--rp-radius);padding:10px 12px;min-width:0}
+.ask{border-left:4px solid var(--rp-warn)}
+.card.rec{border:2px solid var(--rp-good)}
+.before h3,h3.before,.before>h3{color:var(--rp-bad)}
+.after h3,h3.after,.after>h3{color:var(--rp-good)}
+.ok,.pass,.good{color:var(--rp-good);font-weight:600}
+.bad,.fail{color:var(--rp-bad);font-weight:600}
+.warn,.wait{color:var(--rp-warn);font-weight:600}
+td.ok,td.bad,td.warn{font-weight:600}
+.tag{display:inline-block;font-size:12px;font-weight:600;padding:1px 8px;border-radius:10px;margin-bottom:6px;background:var(--rp-muted);color:var(--rp-fg)}
+.tag.good{background:var(--rp-good-wash);color:var(--rp-good)}
+.tag.bad{background:var(--rp-bad-wash);color:var(--rp-bad)}
+.tag.mid,.tag.warn{background:var(--rp-warn-wash);color:var(--rp-warn)}
+.num{font-size:26px;font-weight:700}
+.stat{color:var(--rp-muted-fg);font-size:13px}
+/* Diagrams: no panel of their own, the card or page shows through. review-theme.js swaps each <pre class="mermaid"> for a .rp-diagram. */
+.rp-diagram,pre.mermaid{background:transparent;border:0;padding:4px 0;margin:0;overflow-x:auto;min-height:60px;color:var(--rp-fg)}
+.rp-diagram svg{display:block;max-width:100%;height:auto;margin:0 auto;background:transparent!important;overflow:visible}
+.rp-diagram svg foreignObject{overflow:visible}
+.rp-diagram svg .label,.rp-diagram svg .nodeLabel,.rp-diagram svg .edgeLabel{font-family:var(--rp-sans);line-height:1.3}
+.rp-diagram-source{font-size:12px}
+.rp-failed::before{content:"Diagram source:";display:block;font-size:12px;color:var(--rp-muted-fg);margin-bottom:4px}
+.gate{font:13px/1.45 var(--rp-mono)}
+.shots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media (max-width:700px){.shots{grid-template-columns:minmax(0,1fr)}}
+figure{margin:0}
+figcaption{font-size:13px;color:var(--rp-muted-fg);margin:4px 0}
