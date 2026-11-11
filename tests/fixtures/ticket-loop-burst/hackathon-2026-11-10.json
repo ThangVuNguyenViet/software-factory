@@ -1,0 +1,140 @@
+{
+ "source": "gh pr list --state merged and gh run list --workflow ticket-loop.yml -R ThangVuNguyenViet/hackathon, 2026-11-10 10:41-10:46Z, read 2026-11-12",
+ "merges": [
+  {
+   "number": 554,
+   "headRefName": "loop/hackathon/516",
+   "mergedAt": "2026-11-10T10:41:56Z"
+  },
+  {
+   "number": 552,
+   "headRefName": "claude/pnpm-rest-505",
+   "mergedAt": "2026-11-10T10:42:07Z"
+  },
+  {
+   "number": 551,
+   "headRefName": "loop/hackathon/452",
+   "mergedAt": "2026-11-10T10:42:18Z"
+  },
+  {
+   "number": 547,
+   "headRefName": "claude/project-thread-o0qr2e",
+   "mergedAt": "2026-11-10T10:42:30Z"
+  },
+  {
+   "number": 367,
+   "headRefName": "claude/project-thread-p3n3or",
+   "mergedAt": "2026-11-10T10:42:59Z"
+  }
+ ],
+ "runs": [
+  {
+   "conclusion": "success",
+   "createdAt": "2026-11-10T10:42:00Z",
+   "databaseId": 42801346119,
+   "event": "pull_request",
+   "headBranch": "loop/hackathon/516",
+   "startedAt": "2026-11-10T10:42:04Z",
+   "completedAt": "2026-11-10T10:43:25Z"
+  },
+  {
+   "conclusion": "cancelled",
+   "createdAt": "2026-11-10T10:42:10Z",
+   "databaseId": 42801371264,
+   "event": "pull_request",
+   "headBranch": "claude/pnpm-rest-505",
+   "cancelledAt": "2026-11-10T10:42:22Z"
+  },
+  {
+   "conclusion": "cancelled",
+   "createdAt": "2026-11-10T10:42:21Z",
+   "databaseId": 42801395966,
+   "event": "pull_request",
+   "headBranch": "loop/hackathon/452",
+   "cancelledAt": "2026-11-10T10:42:34Z"
+  },
+  {
+   "conclusion": "cancelled",
+   "createdAt": "2026-11-10T10:42:33Z",
+   "databaseId": 42801422684,
+   "event": "pull_request",
+   "headBranch": "claude/project-thread-o0qr2e",
+   "cancelledAt": "2026-11-10T10:42:53Z"
+  },
+  {
+   "conclusion": "cancelled",
+   "createdAt": "2026-11-10T10:42:51Z",
+   "databaseId": 42801466324,
+   "event": "workflow_run",
+   "headBranch": "main",
+   "cancelledAt": "2026-11-10T10:43:04Z"
+  },
+  {
+   "conclusion": "cancelled",
+   "createdAt": "2026-11-10T10:43:03Z",
+   "databaseId": 42801492801,
+   "event": "pull_request",
+   "headBranch": "claude/project-thread-p3n3or",
+   "cancelledAt": "2026-11-10T10:43:07Z"
+  },
+  {
+   "conclusion": "cancelled",
+   "createdAt": "2026-11-10T10:43:06Z",
+   "databaseId": 42801500041,
+   "event": "workflow_run",
+   "headBranch": "main",
+   "cancelledAt": "2026-11-10T10:43:15Z"
+  },
+  {
+   "conclusion": "cancelled",
+   "createdAt": "2026-11-10T10:43:13Z",
+   "databaseId": 42801518237,
+   "event": "workflow_run",
+   "headBranch": "main",
+   "cancelledAt": "2026-11-10T10:43:25Z"
+  },
+  {
+   "conclusion": "success",
+   "createdAt": "2026-11-10T10:43:23Z",
+   "databaseId": 42801540920,
+   "event": "workflow_run",
+   "headBranch": "main",
+   "startedAt": "2026-11-10T10:43:30Z",
+   "completedAt": "2026-11-10T10:44:47Z"
+  },
+  {
+   "conclusion": "cancelled",
+   "createdAt": "2026-11-10T10:43:53Z",
+   "databaseId": 42801608225,
+   "event": "issues",
+   "headBranch": "main",
+   "cancelledAt": "2026-11-10T10:43:56Z"
+  },
+  {
+   "conclusion": "cancelled",
+   "createdAt": "2026-11-10T10:43:55Z",
+   "databaseId": 42801612486,
+   "event": "workflow_run",
+   "headBranch": "main",
+   "cancelledAt": "2026-11-10T10:44:29Z"
+  },
+  {
+   "conclusion": "success",
+   "createdAt": "2026-11-10T10:44:28Z",
+   "databaseId": 42801686888,
+   "event": "workflow_run",
+   "headBranch": "main",
+   "startedAt": "2026-11-10T10:44:51Z",
+   "completedAt": "2026-11-10T10:45:41Z"
+  },
+  {
+   "conclusion": "success",
+   "createdAt": "2026-11-10T10:45:24Z",
+   "databaseId": 42801821656,
+   "event": "workflow_run",
+   "headBranch": "main",
+   "startedAt": "2026-11-10T10:45:45Z",
+   "completedAt": "2026-11-10T10:46:34Z"
+  }
+ ]
+}
