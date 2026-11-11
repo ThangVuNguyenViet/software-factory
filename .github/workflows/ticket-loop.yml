@@ -11,9 +11,12 @@ on:
     types: [labeled, unlabeled, closed, reopened]
   workflow_dispatch:
 
+# One run at a time, and every run waits its turn. Without `queue: max` GitHub keeps one pending run per group and cancels the one
+# before it, so merges seconds apart were lost (hackathon PRs 552, 551, 547, 367 on 2026-11-10; tests/test_ticket_loop_queue.py).
 concurrency:
   group: ticket-loop
   cancel-in-progress: false
+  queue: max
 
 jobs:
   loop:
