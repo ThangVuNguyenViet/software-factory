@@ -461,6 +461,16 @@ def local_packages(tree, frontend):
     return sorted(set(found))
 
 
+def build_env():
+    """os.environ without the AO session's own AO_* variables (AO_PATCH_* stay).
+
+    The resolver runs inside an AO session, whose AO_TMUX_BINARY, AO_DATA_DIR and the rest would
+    steer upstream's tests: with AO_TMUX_BINARY set, four session_manager spawn tests fail on a
+    clean upstream checkout.
+    """
+    return {k: v for k, v in os.environ.items() if not k.startswith('AO_') or k.startswith('AO_PATCH_')}
+
+
 def build_steps(items, tree, binary, ldflags):
     backend, frontend = tree / 'backend', tree / 'frontend'
     steps = [('go build', ['go', 'build', '-ldflags', ' '.join(ldflags), '-o', binary, './cmd/ao'], backend)]
@@ -506,7 +516,7 @@ def build(tag=None, respawn=False):
     ldflags = [f'-X {CLI_PKG}.Version={tag.removeprefix("v")}', f'-X {CLI_PKG}.Date={now()}', f'-X {CLI_PKG}.Commit={head[:12]}']
     if client := workos_client_id():
         ldflags.append(f'-X {CLI_PKG}.defaultWorkOSClientID={client}')
-    env = {**os.environ, 'CGO_ENABLED': '0'}
+    env = {**build_env(), 'CGO_ENABLED': '0'}
     for name, cmd, cwd in build_steps(items, tree, binary, ldflags):
         p = run(cmd, cwd=cwd, env=env)
         output = LOGS / tag / f'{re.sub(r"[ /]", "-", name)}.log'
