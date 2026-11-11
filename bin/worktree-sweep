@@ -2,7 +2,10 @@
 """Clears git worktrees in every repository under ~/Workspace. Prints what it would do unless given --apply.
 
 A merge deletes a branch, but nothing removes the checkout that held it, so finished worktrees pile up. Three rules apply, and none ever touches a
-worktree that has uncommitted or untracked changes, has commits no remote has, has a process working in it, or has a Superagent ticket still open:
+worktree that has uncommitted or untracked changes, has commits no remote has, has a process working in it, or has a Superagent ticket still open.
+
+AO's worktrees are AO's: a worktree under $AO_DATA_DIR/worktrees (~/.ao/data/worktrees), or one whose branch a live AO session holds (`ao session ls`),
+is left whole: no removal, no eviction, and its entry stays even when its folder is gone. AO cleans them up when it ends the session.
 
   merged   its commit has merged: a merged PR has exactly this commit as its head, or a merge commit brought it into the default branch. A branch that
            was only cut from the default branch has no commits of its own and has not merged, so this rule leaves it.
@@ -45,6 +48,8 @@ REGENERABLE = {
     '.turbo',
     '.DS_Store',
 }
+AO_WORKTREES = Path(os.environ.get('AO_DATA_DIR') or HOME / '.ao/data') / 'worktrees'
+AO_TIMEOUT = float(os.environ.get('WORKTREE_SWEEP_AO_TIMEOUT', '10'))
 MAX_ARCHIVE_BYTES = 500 * 1024 * 1024
 EVICTABLE = {'node_modules', '.dart_tool', 'build'}
 BOOTSTRAP = Path(__file__).resolve().parent / 'worktree-bootstrap'
@@ -102,6 +107,33 @@ def open_tickets():
         finally:
             connection.close()
     return names
+
+
+def ao_branches(say):
+    """Branches held by AO sessions that are not terminated. Without `ao` only the path rule protects AO's worktrees."""
+    if not shutil.which('ao'):
+        return set()
+    try:
+        # A daemon that does not answer must not hold up the sweep; the path rule still covers AO's own folder.
+        result = subprocess.run(['ao', 'session', 'ls', '--json', '--all'], text=True, capture_output=True, check=False, timeout=AO_TIMEOUT)
+        sessions = json.loads(result.stdout)['data'] if not result.returncode else None
+    except (subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        sessions = None
+    if sessions is None:
+        say(f"note   ao session ls failed; only worktrees under {AO_WORKTREES} are known to be AO's")
+        return set()
+    return {s['branch'] for s in sessions if s.get('branch') and not s.get('isTerminated')}
+
+
+def ao_owned(entry, branches):
+    """Why AO owns this worktree, or None."""
+    path = Path(entry['worktree'])
+    roots = {AO_WORKTREES, AO_WORKTREES.resolve()}
+    if roots & ({path, path.resolve()} | set(path.parents) | set(path.resolve().parents)):
+        return 'an AO worktree'
+    if entry.get('branch', '').removeprefix('refs/heads/') in branches:
+        return 'an AO session holds its branch'
+    return None
 
 
 def process_directories():
@@ -209,9 +241,14 @@ def sweep(repo, apply, say, options):
     git(repo, 'fetch', 'origin', '--prune', '--quiet')
     default = default_branch(repo)
     tickets, directories = open_tickets(), process_directories()
-    candidates = []
+    candidates, ao_missing = [], False
     for entry in worktrees(repo):
         path = Path(entry['worktree'])
+        owner = ao_owned(entry, options.ao_branches)
+        if owner:
+            say(f'skip   {repo.name}: {path.name}: {owner}')
+            ao_missing = ao_missing or not path.is_dir()
+            continue
         if not path.is_dir():
             say(f'clear  {repo.name}: {path} no longer exists')
             if apply and 'locked' in entry:
@@ -240,7 +277,8 @@ def sweep(repo, apply, say, options):
             evict_folders(repo, path, apply, say)
         else:
             say(f'keep   {repo.name}: {path.name}: not merged')
-    if apply:
+    # `git worktree prune` would also drop the entry of an AO worktree whose folder is gone, which `ao session restore` still needs.
+    if apply and not ao_missing:
         git(repo, 'worktree', 'prune')
 
 
@@ -274,6 +312,7 @@ def main():
             with LOG.open('a') as log:
                 log.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} {line}\n')
 
+    args.ao_branches = ao_branches(say)
     for repo in repos:
         sweep(repo, args.apply, say, args)
     if not args.repos:
