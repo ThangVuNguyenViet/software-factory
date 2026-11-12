@@ -150,6 +150,15 @@ class ShipLocal(unittest.TestCase):
         self.assertIn('uncommitted', done.stderr)
         self.assertFalse((self.state / 'ledger' / 'receipts').exists())
 
+    def test_js_and_python_sign_non_ascii_values_the_same(self):
+        # Python's json.dumps escapes non-ASCII as \\uXXXX (ensure_ascii); JSON.stringify would not, so ship/receipt.mjs escapes it too.
+        module = load()
+        receipt = {'schema': 'ship-local-receipt/1', 'page': '/tmp/trang-đánh-giá/review.html', 'gate': {'steps': [{'step': 'kiểm tra'}]}}
+        script = f"import('{ROOT / 'ship' / 'receipt.mjs'}').then((m) => process.stdout.write(m.canonical(JSON.parse(process.argv[1]))))"
+        js = subprocess.run(['node', '-e', script, json.dumps(receipt)], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(js.encode(), module.canonical(receipt))
+        self.assertIn('\\u0111', js)
+
     def test_python_verify_refuses_a_tampered_receipt(self):
         module = load()
         key = b'k' * 64
