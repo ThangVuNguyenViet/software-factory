@@ -30,3 +30,6 @@ export function setDraft(nodeId, draft, call = ghCall) {
 /** The comment that says why a PR went back to draft. */
 export const draftComment = (head, reason, context) => `Back to draft: ${reason}. This PR stays a draft until \`${context}\` shows its head \`${head}\`, `
   + 'its review page for that head is registered on the reviewing machine, and it merges cleanly; publishing its review marks it ready again.';
+
+/** Whether a failing ready PR goes back to draft (SHIP_REVIEWED_ENFORCE=1) or only gets a comment (the default for now). */
+export const enforcing = (env = process.env) => env.SHIP_REVIEWED_ENFORCE === '1';

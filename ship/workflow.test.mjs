@@ -22,3 +22,7 @@ test('the pending status never overwrites a review that landed first, and its na
   assert.match(workflow, /\.review\.context \/\/ "ship\/reviewed"/);
   assert.match(workflow, /if \[ "\$state" = success \]; then exit 0; fi/);
 });
+
+test('CI warns only: the workflow never sets SHIP_REVIEWED_ENFORCE, so no PR goes to draft until the publish step turns it on', () => {
+  assert.doesNotMatch(workflow, /SHIP_REVIEWED_ENFORCE/);
+});

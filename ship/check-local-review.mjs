@@ -12,12 +12,12 @@
 //
 // One REST call lists the PRs. Prints one line per PR and exits 1 when a ready PR lacks a page (0 with --warn, which only flags it).
 // --to-draft turns each such PR back into a draft with a comment saying why: CI cannot see this machine's files, so this is the half
-// of the rule that ship/ready-gate.mjs in CI cannot do. SHIP_GH replaces gh, SHIP_AO the ao binary; AO_DATA_DIR is AO's data folder.
+// of the rule that ship/ready-gate.mjs in CI cannot do. It acts only with SHIP_REVIEWED_ENFORCE=1, like the ready gate. SHIP_GH replaces gh, SHIP_AO the ao binary; AO_DATA_DIR is AO's data folder.
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
-import { draftComment, ghCall, setDraft } from './github.mjs';
+import { draftComment, enforcing, ghCall, setDraft } from './github.mjs';
 import { pageProblem } from './stamp.mjs';
 
 const artifactsDir = () => join(process.env.AO_DATA_DIR || join(homedir(), '.ao', 'data'), 'artifacts');
@@ -105,6 +105,11 @@ function main(argv) {
   }
   const missing = results.filter((result) => result.problem);
   if (!missing.length) return;
+  if (argv.includes('--to-draft') && !enforcing()) {
+    console.error('SHIP_REVIEWED_ENFORCE is not 1, so --to-draft only lists them; no PR changes state.');
+    if (!argv.includes('--warn')) process.exit(1);
+    return;
+  }
   if (argv.includes('--to-draft')) {
     const moved = toDraft(missing, repo, config.context);
     console.error(`Back to draft, with a comment on each: ${moved.map((number) => `#${number}`).join(' ')}.`);
