@@ -18,6 +18,9 @@ const dist = process.env.AO_PI_DIST
   ?? join(homedir(), '.ao/data/harnesses/pi/versions/v2/lib/node_modules/@earendil-works/pi-coding-agent/dist');
 const skip = existsSync(join(dist, 'index.js')) ? false : `Pi not installed at ${dist}`;
 
+// A 300 s command that is real work to the guard (a gate, a test run), unlike `sleep 300`,
+// which the guard sends to the background before any message could arrive.
+const LONG_RUN = "perl -e 'select(undef, undef, undef, 300)'";
 const alive = (pid) => processStart(pid) !== undefined;
 const textOf = (message) => (Array.isArray(message.content) ? message.content : [{ text: message.content }]).map((b) => b.text ?? '').join('\n');
 
@@ -67,7 +70,7 @@ function step(seen, answer) {
   };
 }
 
-test('sleep 300 does not hold the agent', { skip, timeout: 120_000 }, async (t) => {
+test('a long command does not hold the agent', { skip, timeout: 120_000 }, async (t) => {
   const saved = { PATH: process.env.PATH, AO_SESSION_ID: process.env.AO_SESSION_ID, AO_PI_JOBS_DIR: process.env.AO_PI_JOBS_DIR };
   const jobsRoot = mkdtempSync(join(tmpdir(), 'ao-bg-jobs-'));
   const queueFile = join(jobsRoot, 'queue.json');
@@ -76,7 +79,7 @@ test('sleep 300 does not hold the agent', { skip, timeout: 120_000 }, async (t) 
       const { ai, faux, session, toolEnds, shutdown } = await startWorker({ queueFile, jobsRoot });
       const seen = [];
       faux.setResponses([
-        step(seen, () => ai.fauxAssistantMessage(ai.fauxToolCall('bash', { command: 'sleep 300; echo finished' }), { stopReason: 'toolUse' })),
+        step(seen, () => ai.fauxAssistantMessage(ai.fauxToolCall('bash', { command: LONG_RUN + '; echo finished' }), { stopReason: 'toolUse' })),
         step(seen, () => ai.fauxAssistantMessage('Switching to staging as asked.')),
       ]);
       const started = Date.now();
@@ -88,7 +91,7 @@ test('sleep 300 does not hold the agent', { skip, timeout: 120_000 }, async (t) 
       await run;
       const elapsed = (Date.now() - started) / 1000;
       const latency = (seen[1].at - steeredAt) / 1000;
-      t.diagnostic(`steer sent ${((steeredAt - started) / 1000).toFixed(1)}s into sleep 300; model read it ${latency.toFixed(2)}s later; turn ended at ${elapsed.toFixed(1)}s`);
+      t.diagnostic(`steer sent ${((steeredAt - started) / 1000).toFixed(1)}s into a 300 s command; model read it ${latency.toFixed(2)}s later; turn ended at ${elapsed.toFixed(1)}s`);
       assert.ok(latency < 3, `the model read the steer ${latency}s after it was sent`);
 
       assert.ok(elapsed < 10, `turn took ${elapsed}s; before this change it took 300s`);
@@ -119,7 +122,7 @@ test('sleep 300 does not hold the agent', { skip, timeout: 120_000 }, async (t) 
       const { ai, faux, session, toolEnds, shutdown } = await startWorker({ queueFile, jobsRoot });
       const seen = [];
       faux.setResponses([
-        step(seen, () => ai.fauxAssistantMessage(ai.fauxToolCall('bash', { command: 'sleep 300' }), { stopReason: 'toolUse' })),
+        step(seen, () => ai.fauxAssistantMessage(ai.fauxToolCall('bash', { command: LONG_RUN }), { stopReason: 'toolUse' })),
         step(seen, () => ai.fauxAssistantMessage('ALPHA-7 seen.')),
       ]);
       const started = Date.now();
@@ -146,7 +149,7 @@ test('sleep 300 does not hold the agent', { skip, timeout: 120_000 }, async (t) 
       rmSync(queueFile, { force: true });
       const { ai, faux, session, toolEnds, shutdown } = await startWorker({ queueFile, jobsRoot });
       const seen = [];
-      const script = "const r = await tools.bash({ command: 'sleep 300' }); let after; try { await tools.bash({ command: 'echo should-not-run' }); after = 'ran'; } catch (e) { after = e.message; } return JSON.stringify({ job: r.job, after });";
+      const script = "const r = await tools.bash({ command: " + JSON.stringify(LONG_RUN) + " }); let after; try { await tools.bash({ command: 'echo should-not-run' }); after = 'ran'; } catch (e) { after = e.message; } return JSON.stringify({ job: r.job, after });";
       faux.setResponses([
         step(seen, () => ai.fauxAssistantMessage(ai.fauxToolCall('codemode', { code: script }), { stopReason: 'toolUse' })),
         step(seen, () => ai.fauxAssistantMessage('Read the steer.')),
@@ -215,7 +218,7 @@ test('sleep 300 does not hold the agent', { skip, timeout: 120_000 }, async (t) 
       rmSync(queueFile, { force: true });
       const { ai, faux, session, toolEnds, shutdown } = await startWorker({ queueFile, jobsRoot });
       faux.setResponses([
-        ai.fauxAssistantMessage(ai.fauxToolCall('bash', { command: 'echo one; sleep 2; echo two', yield_after: 1 }), { stopReason: 'toolUse' }),
+        ai.fauxAssistantMessage(ai.fauxToolCall('bash', { command: "echo one; perl -e 'select(undef, undef, undef, 2)'; echo two", yield_after: 1 }), { stopReason: 'toolUse' }),
         (context) => {
           const id = /Job (job-\S+)/u.exec(textOf(context.messages.at(-1)))[1];
           return ai.fauxAssistantMessage(ai.fauxToolCall('bash_job', { action: 'wait', job: id, seconds: 10 }), { stopReason: 'toolUse' });
@@ -234,7 +237,7 @@ test('sleep 300 does not hold the agent', { skip, timeout: 120_000 }, async (t) 
       rmSync(queueFile, { force: true });
       const { ai, faux, session, toolEnds, shutdown } = await startWorker({ queueFile, jobsRoot });
       faux.setResponses([
-        ai.fauxAssistantMessage(ai.fauxToolCall('bash', { command: 'echo start; sleep 30', timeout: 1 }), { stopReason: 'toolUse' }),
+        ai.fauxAssistantMessage(ai.fauxToolCall('bash', { command: 'echo start; ' + LONG_RUN, timeout: 1 }), { stopReason: 'toolUse' }),
         ai.fauxAssistantMessage('ok'),
       ]);
       await session.prompt('go');
@@ -265,6 +268,54 @@ test('sleep 300 does not hold the agent', { skip, timeout: 120_000 }, async (t) 
       assert.match(textOf(sent[at + 2]), /Restored after the daemon restart/u);
       // The session file itself is left as it was.
       assert.equal(session.messages.filter((m) => m.role === 'toolResult').length, 0);
+      await shutdown();
+    });
+
+    await t.test("hackathon-120's command `sleep 295; tail -2 /tmp/ship-636b.log` is a background job at once", async () => {
+      rmSync(queueFile, { force: true });
+      const { ai, faux, session, toolEnds, cwd, shutdown } = await startWorker({ queueFile, jobsRoot });
+      const log = join(cwd, 'ship-636b.log');
+      writeFileSync(log, 'gate: tests\ngate: passed\n');
+      const commands = [
+        `sleep 295; tail -2 ${log}`,
+        `sleep 295 && tail -2 ${log}`,
+        `while ! grep -q DONE ${log}; do sleep 5; done`,
+      ];
+      faux.setResponses([
+        ai.fauxAssistantMessage(commands.map((command) => ai.fauxToolCall('bash', { command })), { stopReason: 'toolUse' }),
+        ai.fauxAssistantMessage('Polling with bash_job.'),
+      ]);
+      const started = Date.now();
+      await session.prompt('Wait for the gate.');
+      const seconds = (Date.now() - started) / 1000;
+      t.diagnostic(`three waiting commands returned in ${seconds.toFixed(2)}s`);
+      assert.ok(seconds < 5, `took ${seconds}s; before, the first alone held the worker 295 s`);
+      const ends = toolEnds.filter((event) => event.toolName === 'bash');
+      assert.equal(ends.length, 3);
+      for (const end of ends) {
+        const text = textOf(end.result);
+        assert.equal(end.isError, true, 'block-style result');
+        assert.match(text, /Not run in the foreground: /u);
+        assert.match(text, /Job (job-\S+) \(pid \d+\)\. Log: \/\S+\.log/u);
+        assert.match(text, /Poll with bash_job \{ action: "wait", job: "job-/u);
+      }
+      assert.match(textOf(ends[0].result), /it sleeps 295 s/u);
+      assert.match(textOf(ends[2].result), /`while` loop polls/u);
+      const pids = ends.map((end) => Number(/\(pid (\d+)\)/u.exec(textOf(end.result))[1]));
+      assert.ok(pids.every(alive), 'the commands still run, in the background');
+      await shutdown();
+      assert.ok(pids.every((pid) => !alive(pid)));
+    });
+
+    await t.test('a bare sleep under the limit runs; a queued message cuts the 120 s wait to 20 s', async () => {
+      rmSync(queueFile, { force: true });
+      const { ai, faux, session, toolEnds, shutdown } = await startWorker({ queueFile, jobsRoot });
+      faux.setResponses([
+        ai.fauxAssistantMessage(ai.fauxToolCall('bash', { command: 'sleep 1; echo slept' }), { stopReason: 'toolUse' }),
+        ai.fauxAssistantMessage('ok'),
+      ]);
+      await session.prompt('go');
+      assert.equal(textOf(toolEnds.find((event) => event.toolName === 'bash').result), 'slept\n');
       await shutdown();
     });
 
