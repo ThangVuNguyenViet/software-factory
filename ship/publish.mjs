@@ -18,7 +18,7 @@
 // - registers the page as a session artifact and reports it to the worker's thread in one checkpoint whose note holds the local Merge
 //   link for that exact head, so the owner gets one clickable page with no model turn; a signed receipt beside the page records it.
 // Prints {"pr","commit","assets","status","page","reported"} as JSON. --dry-run prints the description instead and changes nothing on GitHub.
-// SHIP_GH replaces the gh binary.
+// Every GitHub call is REST (`gh api`), never GraphQL. SHIP_GH replaces the gh binary.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -180,12 +180,13 @@ function main(argv) {
     system: read(join(report, 'system.md')), design: read(join(report, 'design.md')),
     review: readJson(join(report, 'review.json')), notes: read(join(report, 'review.md')), gate: readJson(join(report, 'gate.json')),
   });
-  const current = JSON.parse(gh(['pr', 'view', String(request.pr), '--repo', slug, '--json', 'body,headRefOid,state']));
+  // REST only: `gh pr view/edit` spend the GraphQL quota, which ran out on 2026-11-12 and blocked pages.
+  const current = fromRestPull(JSON.parse(gh(['api', '-X', 'GET', `repos/${slug}/pulls/${request.pr}`])));
   const body = withReview(current.body ?? '', section);
   const broken = mermaidProblem(body);
   if (broken) throw new Error(`a Mermaid graph in the review does not parse, so the PR was not changed:\n${broken}`);
   if (dry) return console.log(body);
-  gh(['pr', 'edit', String(request.pr), '--repo', slug, '--body-file', '-'], body);
+  gh(['api', '-X', 'PATCH', `repos/${slug}/pulls/${request.pr}`, '--input', '-'], JSON.stringify({ body }));
   const status = reviewedStatus(current, request.commit);
   if (status === 'success') {
     gh(['api', '-X', 'POST', `repos/${slug}/statuses/${request.commit}`, '-f', 'state=success', '-f', `context=${config.context}`,
@@ -194,6 +195,9 @@ function main(argv) {
   const reported = reportToSession({ page: resolve(page), commit: request.commit, pr: `https://github.com/${slug}/pull/${request.pr}`, merge: mergeLinkOf(page, request.commit) });
   console.log(JSON.stringify({ pr: String(request.pr), commit: request.commit, assets, status, page: resolve(page), reported }));
 }
+
+/** A REST pull as {body, headRefOid, state}, the shape reviewedStatus reads (state OPEN, CLOSED or MERGED). */
+export const fromRestPull = (pull) => ({ body: pull.body ?? '', headRefOid: pull.head?.sha, state: pull.merged_at ? 'MERGED' : String(pull.state).toUpperCase() });
 
 /** The page's Merge link for `commit`, as stamp.mjs wrote it. */
 export function mergeLinkOf(page, commit) {

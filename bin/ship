@@ -329,17 +329,32 @@ def design_diff(report, base):
     return page.read_text()
 
 
+def pull_rest(pr):
+    """(PR `pr` from `GET /repos/{repo}/pulls/{n}`, the repository), or (None, why). REST, never GraphQL: `gh pr view` spends the
+    GraphQL quota, which ran out on 2026-11-12 and blocked review pages."""
+    repo = repo_slug()
+    if not repo:
+        return None, 'this checkout has no GitHub origin remote'
+    number = pr_number(str(pr)) if '/pull/' in str(pr) else pr
+    read = sh([gh_binary(), 'api', '-X', 'GET', f'repos/{repo}/pulls/{number}'])
+    if read.returncode:
+        return None, read.stderr.strip()[-300:]
+    try:
+        return json.loads(read.stdout), repo
+    except ValueError:
+        return None, f'gh printed no JSON: {read.stdout[:200]!r}'
+
+
 def put_in_pr(pr, section):
     """Puts the design diff into the PR description between its marks, replacing the one written for an earlier commit. A failure is
-    reported and never stops the request: the approval page holds the same section."""
+    reported and never stops the request: the approval page holds the same section. REST only."""
     gh = gh_binary()
-    repo_args = []
     try:
-        read = sh([gh, 'pr', 'view', str(pr), '--json', 'body', '--jq', '.body', *repo_args])
-        if read.returncode:
-            print(f'ship: could not read PR {pr} to add the design diff: {read.stderr.strip()}', file=sys.stderr)
+        pull, repo = pull_rest(pr)
+        if pull is None:
+            print(f'ship: could not read PR {pr} to add the design diff: {repo}', file=sys.stderr)
             return
-        body = read.stdout.rstrip('\n')
+        body = (pull.get('body') or '').rstrip('\n')
         start, end = DESIGN_MARKS
         kept = re.sub(re.escape(start) + r'.*?' + re.escape(end), '', body, flags=re.DOTALL).strip()
         for text in (section, re.sub(r'<details>.*?</details>\n*', '', section, flags=re.DOTALL)):
@@ -355,7 +370,8 @@ def put_in_pr(pr, section):
             else f'{kept}\n\n{block}'.lstrip()
         )
         if updated != body:
-            edit = sh([gh, 'pr', 'edit', str(pr), '--body-file', '-', *repo_args], input=updated)
+            number = pr_number(str(pr)) if '/pull/' in str(pr) else pr
+            edit = sh([gh, 'api', '-X', 'PATCH', f'repos/{repo}/pulls/{number}', '--input', '-'], input=json.dumps({'body': updated}))
             if edit.returncode:
                 print(f'ship: could not add the design diff to PR {pr}: {edit.stderr.strip()}', file=sys.stderr)
     except OSError as error:
@@ -511,8 +527,8 @@ def request_approval(args):
 
 def merge_link(pr, commit, report):
     """Records in the merge ledger that the page shows `commit`, and returns the local Merge link (bin/merge-button), or None."""
-    shown = sh([gh_binary(), 'pr', 'view', str(pr), '--json', 'url', '--jq', '.url'])
-    url = shown.stdout.strip() if shown.returncode == 0 else ''
+    pull, _ = pull_rest(pr)
+    url = (pull or {}).get('html_url') or ''
     found = re.match(r'^https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+$', url)
     if not found:
         return None  # no PR URL from GitHub: the page goes out without a merge link rather than with a wrong one

@@ -108,7 +108,7 @@ function checkout({ page, pairs = true }) {
   writeFileSync(join(report, 'review.md'), '**Blocking**\n\n- None.\n');
   if (page) writeFileSync(join(root, 'page.html'), page);
   const gh = join(root, 'gh');
-  writeFileSync(gh, `#!/bin/sh\necho "$@" >> "${join(root, 'gh.log')}"\necho '{"body":"Fixes #3.","headRefOid":"${commit}","state":"OPEN"}'\n`);
+  writeFileSync(gh, `#!/bin/sh\necho "$@" >> "${join(root, 'gh.log')}"\necho '{"body":"Fixes #3.","head":{"sha":"${commit}"},"state":"open","merged_at":null}'\n`);
   chmodSync(gh, 0o755);
   const ao = join(root, 'ao');
   writeFileSync(ao, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${join(root, 'ao.log')}"\n`);
@@ -186,6 +186,21 @@ test('outside a worker session nothing is reported, and the page then fails the 
     assert.match(JSON.parse(run.stdout).reported, /not reported: no AO_SESSION_ID/);
     assert.ok(!existsSync(join(root, 'ao.log')));
     assert.ok(!existsSync(join(root, 'page.html.reported.json')), 'no receipt, so check-local-review fails the PR');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('publish reads and edits the PR through REST only, never GraphQL', () => {
+  const { root, publish } = checkout({ page: signed(commit), pairs: false });
+  try {
+    assert.equal(publish().status, 0);
+    const calls = readFileSync(join(root, 'gh.log'), 'utf8').trim().split('\n');
+    assert.ok(calls.every((line) => line.startsWith('api -X ')), calls.join('\n'));
+    assert.ok(!calls.some((line) => /graphql|^pr /.test(line)), calls.join('\n'));
+    assert.deepEqual(calls.map((line) => line.split(' ').slice(0, 4).join(' ')), [
+      'api -X GET repos/acme/widgets/pulls/7', 'api -X PATCH repos/acme/widgets/pulls/7', `api -X POST repos/acme/widgets/statuses/${commit}`,
+    ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

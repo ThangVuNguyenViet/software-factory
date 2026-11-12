@@ -21,7 +21,11 @@ export function ghCall(args, { input, run = execFileSync, sleep = pause } = {}) 
 /** Parsed JSON of one REST read. */
 export const getJson = (path, call = ghCall) => JSON.parse(call(['api', '-X', 'GET', path]) || 'null');
 
-/** Makes the PR with GraphQL node id `nodeId` a draft (true) or ready (false). */
+/**
+ * Makes the PR with GraphQL node id `nodeId` a draft (true) or ready (false). GitHub's REST API cannot change draft state (its
+ * "update a pull request" takes no draft field), so this is the one GraphQL call left in ship/. It costs one point and runs only
+ * when a PR's state actually changes, which only happens with SHIP_REVIEWED_ENFORCE=1; every read is REST.
+ */
 export function setDraft(nodeId, draft, call = ghCall) {
   const mutation = draft ? 'convertPullRequestToDraft' : 'markPullRequestReadyForReview';
   call(['api', 'graphql', '-f', `query=mutation($id: ID!) { ${mutation}(input: {pullRequestId: $id}) { clientMutationId } }`, '-f', `id=${nodeId}`]);
