@@ -23,10 +23,10 @@ Drop-when: upstream resolveAgentConfig accepts effort for domain.HarnessPi (the 
  create mode 100644 backend/internal/session_manager/pi_effort_test.go
 
 diff --git a/backend/internal/session_manager/manager.go b/backend/internal/session_manager/manager.go
-index 90a759c..05fcf1e 100644
+index 3e86f76..cb64e7f 100644
 --- a/backend/internal/session_manager/manager.go
 +++ b/backend/internal/session_manager/manager.go
-@@ -1695,13 +1695,16 @@ func (m *Manager) resolveAgentConfig(ctx context.Context, cfg ports.SpawnConfig,
+@@ -1724,13 +1724,16 @@ func (m *Manager) resolveAgentConfig(ctx context.Context, cfg ports.SpawnConfig,
  	if cfg.EffortOverride {
  		resolved.Effort = requested.Effort
  	}
@@ -166,10 +166,10 @@ index 0000000..74d1742
 +	}
 +}
 diff --git a/backend/internal/session_manager/provision_test.go b/backend/internal/session_manager/provision_test.go
-index e990710..5ea933f 100644
+index d477f0c..1928a61 100644
 --- a/backend/internal/session_manager/provision_test.go
 +++ b/backend/internal/session_manager/provision_test.go
-@@ -522,7 +522,7 @@ func TestResolveAgentConfigRejectsExplicitEffortForUnsupportedHarness(t *testing
+@@ -581,7 +581,7 @@ func TestResolveAgentConfigRejectsExplicitEffortForUnsupportedHarness(t *testing
  		if !errors.Is(err, ports.ErrUnsupportedEffort) {
  			t.Fatalf("harness %q override error = %v, want ErrUnsupportedEffort", harness, err)
  		}

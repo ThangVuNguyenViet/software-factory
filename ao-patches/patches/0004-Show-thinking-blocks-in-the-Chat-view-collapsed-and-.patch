@@ -95,10 +95,10 @@ index 677e48b..aa19c5e 100644
  		expect(container).toBeEmptyDOMElement();
  	});
 diff --git a/frontend/src/renderer/components/chat/ChatTimelineItems.tsx b/frontend/src/renderer/components/chat/ChatTimelineItems.tsx
-index 7b58db6..c5f04cc 100644
+index 39a4199..387013c 100644
 --- a/frontend/src/renderer/components/chat/ChatTimelineItems.tsx
 +++ b/frontend/src/renderer/components/chat/ChatTimelineItems.tsx
-@@ -2443,13 +2443,19 @@ function Patch({ patch, truncated }: { patch: string; truncated?: boolean }) {
+@@ -2462,13 +2462,19 @@ function Patch({ patch, truncated }: { patch: string; truncated?: boolean }) {
  /* reasoning                                                                   */
  /* -------------------------------------------------------------------------- */
  
@@ -122,7 +122,7 @@ index 7b58db6..c5f04cc 100644
   * was the visible half of this being unread.
   *
   * The text streams. Earlier builds read a field the payload does not have, so these
-@@ -2459,35 +2465,72 @@ function Patch({ patch, truncated }: { patch: string; truncated?: boolean }) {
+@@ -2478,35 +2484,72 @@ function Patch({ patch, truncated }: { patch: string; truncated?: boolean }) {
   */
  function ReasoningBlock({ activity }: { activity: ConversationActivity }) {
  	const text = activity.detail?.text ?? activity.detail?.reason ?? "";
@@ -217,10 +217,10 @@ index 7b58db6..c5f04cc 100644
  /* MCP tool calls                                                              */
  /* -------------------------------------------------------------------------- */
 diff --git a/frontend/src/renderer/components/chat/ChatWorkspace.test.tsx b/frontend/src/renderer/components/chat/ChatWorkspace.test.tsx
-index 7ba3ef8..f4494e2 100644
+index 165996c..71f0ec0 100644
 --- a/frontend/src/renderer/components/chat/ChatWorkspace.test.tsx
 +++ b/frontend/src/renderer/components/chat/ChatWorkspace.test.tsx
-@@ -1501,9 +1501,60 @@ describe("ChatWorkspace timeline", () => {
+@@ -1502,9 +1502,60 @@ describe("ChatWorkspace timeline", () => {
  		expect(task()).toHaveTextContent(/^Thinking$/);
  	});
  
@@ -282,7 +282,7 @@ index 7ba3ef8..f4494e2 100644
  		const snapshot: ConversationSnapshot = {
  			...chatFixtureEmpty,
  			controller: { state: "busy" },
-@@ -1511,18 +1562,12 @@ describe("ChatWorkspace timeline", () => {
+@@ -1512,18 +1563,12 @@ describe("ChatWorkspace timeline", () => {
  			turns: [{ id: turnId, state: "running", requestedAt: at, startedAt: at }],
  			items: [
  				{ kind: "message", id: "prompt", turnId, sequence: 1, revision: 0, role: "user", origin: "human", text: "Solve the puzzle", streaming: false, createdAt: at },
@@ -305,10 +305,10 @@ index 7ba3ef8..f4494e2 100644
  
  	it("gives the step back its row once it finishes", () => {
 diff --git a/frontend/src/renderer/components/chat/ChatWorkspace.tsx b/frontend/src/renderer/components/chat/ChatWorkspace.tsx
-index 2950019..c57a0e4 100644
+index 468d4fe..8b8742c 100644
 --- a/frontend/src/renderer/components/chat/ChatWorkspace.tsx
 +++ b/frontend/src/renderer/components/chat/ChatWorkspace.tsx
-@@ -146,6 +146,7 @@ import {
+@@ -147,6 +147,7 @@ import {
  	LiveStepChoices,
  	isLiveStepKind,
  	liveTaskLabel,
@@ -316,7 +316,7 @@ index 2950019..c57a0e4 100644
  	reconnectCopy,
  	stepInProgress,
  	type TurnOutcomeRetryControl,
-@@ -2439,8 +2440,10 @@ function runsOf(items: ConversationItem[]): TimelineRun[] {
+@@ -2440,8 +2441,10 @@ function runsOf(items: ConversationItem[]): TimelineRun[] {
   *     recorded by an older build whose usage rows are still on disk. Rendering one
   *     row per report is what buried the actual conversation; it lives in the
   *     header meter instead.
@@ -329,7 +329,7 @@ index 2950019..c57a0e4 100644
   *
   *   - a plan row whose turn already carries the plan. The daemon writes both, from
   *     one event, so they cannot disagree; the turn's copy renders as a checklist at
-@@ -2468,7 +2471,7 @@ function readableItems(snapshot: ConversationSnapshot): ConversationItem[] {
+@@ -2469,7 +2472,7 @@ function readableItems(snapshot: ConversationSnapshot): ConversationItem[] {
  		if (item.activityKind === "usage") return false;
  		if (item.activityKind === "plan" && item.turnId && plannedTurns.has(item.turnId)) return false;
  		if (item.activityKind === "plan" && item.detail?.superseded) return false;
@@ -337,4 +337,4 @@ index 2950019..c57a0e4 100644
 +		if (item.activityKind === "reasoning") return hasReasoningText(item);
  		// The page an html_render call shows is its own row right after it.
  		if (isShownAORender(item)) return false;
- 		// Claude emits both a tool call and an elicitation for the same question.
+ 		// Reading Orchestrator's own guides or `ao --help` is how the agent learns the
