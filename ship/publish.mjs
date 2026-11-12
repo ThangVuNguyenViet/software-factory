@@ -15,8 +15,9 @@
 // - posts the review.context status (default ship/reviewed) as success on that commit, naming it, only while the PR is open and its
 //   head is still that commit. A PR that merged or moved on gets the description but no status. That status is what
 //   ship/ready-gate.mjs needs before a PR may be ready.
-// - registers the page as a session artifact and reports it to the worker's thread in one checkpoint whose note holds the local Merge
-//   link for that exact head, so the owner gets one clickable page with no model turn; a signed receipt beside the page records it.
+// - publishes the page through ship/publishers/: the first publisher that applies to this harness shows it to the owner with the local
+//   Merge link for that exact head, else the page stays where it is. A publish that fails, or a page never opened, blocks nothing.
+//   With --publish-only and no --report it publishes the page alone and makes no GitHub call (publishOnly below).
 // Prints {"pr","commit","assets","status","page","reported"} as JSON. --dry-run prints the description instead and changes nothing on GitHub.
 // SHIP_GH replaces the gh binary.
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -25,7 +26,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
-import { pageProblem, writeReceipt } from './stamp.mjs';
+import { publishWith } from './publishers/index.mjs';
+import { pageProblem } from './stamp.mjs';
 
 export const MARKER = '<!-- ship-review: written by ship/publish.mjs; everything below is replaced on each review -->';
 // GitHub refuses a description longer than 65,536 characters.
@@ -156,11 +158,35 @@ function pushImages(report, request, slug, branch, names) {
   }
 }
 
+/**
+ * node ship/publish.mjs --page FILE --publish-only: publishes FILE alone through ship/publishers/, with no report folder and no GitHub
+ * call, and prints the publisher's result, {"done":true,"where"} or {"done":false,"tool","files","capabilities"}. Exits 0 for any
+ * existing page, published or not. Another project's ship procedure calls this shared script, with no copy of it.
+ */
+function publishOnly(argv) {
+  const page = argv.includes('--page') ? argv[argv.indexOf('--page') + 1] : '';
+  if (!page || !existsSync(page)) {
+    console.error('usage: node ship/publish.mjs --page FILE --publish-only   (FILE must exist)');
+    process.exit(2);
+  }
+  let requested = '';
+  try {
+    requested = shipConfig(git(['rev-parse', '--show-toplevel'])).publisher;
+  } catch {
+    // Not in a checkout, or a ship.json this copy cannot read: the environment chooses.
+  }
+  const { result, reported } = publishWith({ page, requested });
+  if (!result.done) console.error(`publish: ${reported}`);
+  console.log(JSON.stringify(result));
+}
+
 function main(argv) {
+  if (argv.includes('--publish-only')) return publishOnly(argv);
   const report = argv[argv.indexOf('--report') + 1];
   const dry = argv.includes('--dry-run');
   if (!argv.includes('--report') || !report) {
-    console.error('usage: node ship/publish.mjs --report DIR --page FILE [--dry-run]   (the PR description is the review page)');
+    console.error('usage: node ship/publish.mjs --report DIR --page FILE [--dry-run]   (the PR description is the review page)\n'
+      + '       node ship/publish.mjs --page FILE --publish-only                 (publish the page alone, no GitHub call)');
     process.exit(2);
   }
   const config = shipConfig(git(['rev-parse', '--show-toplevel']));
@@ -191,7 +217,7 @@ function main(argv) {
     gh(['api', '-X', 'POST', `repos/${slug}/statuses/${request.commit}`, '-f', 'state=success', '-f', `context=${config.context}`,
       '-f', `description=${statusDescription(request.commit)}`, '-f', `target_url=https://github.com/${slug}/pull/${request.pr}`]);
   }
-  const reported = reportToSession({ page: resolve(page), commit: request.commit, pr: `https://github.com/${slug}/pull/${request.pr}`, merge: mergeLinkOf(page, request.commit) });
+  const { reported } = publishWith({ page, requested: config.publisher, commit: request.commit, pr: `https://github.com/${slug}/pull/${request.pr}`, merge: mergeLinkOf(page, request.commit) });
   console.log(JSON.stringify({ pr: String(request.pr), commit: request.commit, assets, status, page: resolve(page), reported }));
 }
 
@@ -199,23 +225,6 @@ function main(argv) {
 export function mergeLinkOf(page, commit) {
   const text = readFileSync(page, 'utf8').replaceAll('&amp;', '&');
   return (text.match(new RegExp(`https?://(?:127\\.0\\.0\\.1|localhost):\\d+/merge\\?[^"'\\s<>]*sha=${commit}[^"'\\s<>]*`)) ?? [])[0] ?? null;
-}
-
-/**
- * Lands the page in the worker's thread with no model turn: registers it as a session artifact (`ao artifact add`), then one
- * `ao report --checkpoint --artifact <page>` whose note carries the Merge link for this exact head, then the signed receipt
- * ship/check-local-review.mjs requires. Without AO_SESSION_ID there is no session to report to, which the check then fails.
- * SHIP_AO replaces the ao binary.
- */
-export function reportToSession({ page, commit, pr, merge }, run = execFileSync, env = process.env) {
-  if (!env.AO_SESSION_ID) return 'not reported: no AO_SESSION_ID, so the page is in no worker thread';
-  if (!merge) throw new Error(`${page} has no Merge link for ${commit.slice(0, 9)}`);
-  const ao = env.SHIP_AO || 'ao';
-  run(ao, ['artifact', 'add', page], { stdio: ['ignore', 'pipe', 'pipe'] });
-  run(ao, ['report', '--checkpoint', '--artifact', page, '--pr-created', pr,
-    '--note', `Review page for ${commit} (${pr}). Merge this commit: ${merge}`], { stdio: ['ignore', 'pipe', 'pipe'] });
-  writeReceipt(page, { head: commit, session: env.AO_SESSION_ID, merge });
-  return 'reported';
 }
 
 if (isMain(import.meta)) {

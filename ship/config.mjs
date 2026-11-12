@@ -5,6 +5,7 @@
 //     "context": "ship/reviewed",     the commit status that says the review page shows that commit
 //     "project": "<id>",              the Orchestrator project whose sessions register the review pages (AO_PROJECT_ID wins)
 //     "build": "<command>",           what builds the page, named in messages that ask for a new one
+//     "publisher": "<name>",          the ship/publishers/ adapter to ask for; SHIP_PUBLISHER wins. Empty: the session's, else local
 //   }
 //
 // Every key is optional; the defaults are below. A misspelt key fails, so a setting is never silently ignored.
@@ -15,6 +16,7 @@ export const DEFAULTS = Object.freeze({
   context: 'ship/reviewed',
   project: null,
   build: "the project's ship procedure",
+  publisher: '',
 });
 
 /** The `review` block of `root`/ship.json with the defaults filled in. A missing ship.json gives the defaults. */
