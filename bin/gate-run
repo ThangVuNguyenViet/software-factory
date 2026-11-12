@@ -17,6 +17,7 @@ once: `ship gate` running a project script that itself calls gate-run must not q
 """
 
 import argparse
+import contextlib
 import os
 import signal
 import subprocess
@@ -91,7 +92,13 @@ def main():
     except shipgate.GateAlreadyRunning as error:
         print(f'gate-run: {error}', file=sys.stderr)
         sys.exit(EXIT_ALREADY_RUNNING)
-    with guard, shipgate.machine_gate({'pr': args.pr, 'label': args.label or ' '.join(command)[:120]}):
+    # The queue's lines go to stderr: the command's stdout is often a result its caller parses (a capture's JSON).
+    with (
+        guard,
+        contextlib.redirect_stdout(sys.stderr),
+        shipgate.machine_gate({'pr': args.pr, 'label': args.label or ' '.join(command)[:120]}),
+    ):
+        sys.stdout.flush()
         os.environ['SHIP_GATE_HELD'] = str(os.getpid())
         code = run(command, args.timeout)
     sys.exit(code)

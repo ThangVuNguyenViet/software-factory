@@ -101,12 +101,16 @@ class GateRun(unittest.TestCase):
         self.wait_until(lambda: ['A', 'start'] in self.events())
         second = self.start('two', 'B', 0.2)
         self.wait_until(lambda: len(self.queued()) == 1 or ['A', 'end'] in self.events())
+        out = {}
         for proc in (first, second):
-            proc.wait(timeout=120)
-            self.assertEqual(proc.returncode, 0, proc.stderr.read())
+            out[proc.pid] = proc.communicate(timeout=120)
+            self.assertEqual(proc.returncode, 0, out[proc.pid][1])
         self.assertEqual(self.events(), [['A', 'start'], ['A', 'end'], ['B', 'start'], ['B', 'end']])
-        # The second said where it stood and who held the gate while it waited (stdout and the run's progress log).
+        # The second said where it stood and who held the gate while it waited: on stderr and in the run's progress log, never on
+        # stdout, which belongs to the command (capture.py parses the capture's JSON from it).
         self.assertIn('queued at position 1, 0 ahead; gate held by A', (Path(self.tmp.name) / 'progress.log').read_text())
+        self.assertIn('queued at position 1', out[second.pid][1])
+        self.assertEqual(out[second.pid][0], '')
 
     def test_a_second_gate_in_the_same_worktree_is_refused_at_once(self):
         first = self.start('one', 'A', 60)
