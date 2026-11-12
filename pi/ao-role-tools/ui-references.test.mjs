@@ -81,6 +81,17 @@ test('before a PR exists the file is checked and the description is not', () => 
   assert.match(result.stdout, /no PR yet/u);
 });
 
+test('screenshots must be committed, not only on this disk', () => {
+  const r = repo();
+  r.put('apps/landing/src/Hero.tsx');
+  research(join(r.dir, 'docs/research/ui/landing'));
+  writeFileSync(join(r.dir, '.gitignore'), 'shots/\n');
+  r.commit();
+  const result = r.run(CITED);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /screenshots not committed: shots\/0\.png/u);
+});
+
 test('non-UI changes, tests and projects without ui.globs pass', () => {
   const r = repo();
   r.put('apps/landing/src/api.ts');

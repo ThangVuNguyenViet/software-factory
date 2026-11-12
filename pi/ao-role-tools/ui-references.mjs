@@ -16,7 +16,9 @@
 // procedures/ui-research writes the file. Exit 0 passes, 1 fails, 2 bad usage.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
+
+const posixJoin = (folder, file) => posix.normalize(posix.join(folder, file));
 import { RESEARCH_PROCEDURE, readReferences, uiConfig, uiGlob } from './references.mjs';
 
 const args = process.argv.slice(2);
@@ -45,7 +47,13 @@ function main() {
     console.log('ui-references: ship.json has no ui.globs, so no file counts as UI here.');
     return 0;
   }
-  const base = git('merge-base', option('--base') ?? 'origin/main', 'HEAD');
+  const baseRef = option('--base') ?? 'origin/main';
+  let base;
+  try {
+    base = git('merge-base', baseRef, 'HEAD');
+  } catch {
+    throw new Error(`cannot find the merge base with ${baseRef}; fetch it (in CI, check out with fetch-depth: 0)`);
+  }
   const changed = git('diff', '--name-only', '--diff-filter=AMR', base, 'HEAD').split('\n').filter(Boolean);
   const ui = changed.map((file) => [file, uiGlob(file, config)]).filter(([, glob]) => glob);
   if (!ui.length) {
@@ -63,7 +71,17 @@ function main() {
   };
   if (!files.length) return fail(`No references.json under ${research}/ is added or updated by this change.`);
   const read = files.map((file) => ({ file, ...readReferences(join(root, file), config.minReferences) }));
-  const complete = read.filter((entry) => !entry.problems.length);
+  // A screenshot on this disk proves nothing to the reviewer: it must be committed in the change.
+  const tracked = new Set(git('ls-tree', '-r', '--name-only', 'HEAD').split('\n'));
+  for (const entry of read) {
+    const folder = entry.file.split('/').slice(0, -1).join('/');
+    const missing = entry.references.filter((ref) => !tracked.has(posixJoin(folder, ref.screenshot)));
+    if (missing.length) {
+      entry.problems.push(`${entry.file}: screenshots not committed: ${missing.map((ref) => ref.screenshot).join(', ')}`);
+      entry.references = entry.references.filter((ref) => !missing.includes(ref));
+    }
+  }
+  const complete = read.filter((entry) => !entry.problems.length && entry.references.length >= config.minReferences);
   if (!complete.length) return fail(read.flatMap((entry) => entry.problems).slice(0, 8).join('\n'));
   const body = description();
   if (body === undefined) {

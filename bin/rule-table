@@ -28,6 +28,7 @@ from pathlib import Path
 
 CODE = re.compile(r'`([^`]+)`')
 PATHLIKE = re.compile(r'/|\.[A-Za-z0-9]+$')
+NONE = re.compile(r'^none\b', re.IGNORECASE)
 UNTIL = re.compile(r'^none until (\d{4}-\d{2}-\d{2}): \S', re.IGNORECASE)
 HORIZON_DAYS = 30
 
@@ -111,7 +112,7 @@ def check_file(path, strict=False, today=None):
         return 0, [], [f'{path}: no table with the columns "Rule | Enforced by"']
     unenforced, problems = [], []
     for rule, enforcer, tested in rows:
-        if enforcer.strip('` ').lower().startswith('none'):
+        if NONE.match(enforcer.strip('` ')):
             unenforced.append(rule)
             if strict:
                 problem = check_until(path, rule, enforcer.strip('` '), today)

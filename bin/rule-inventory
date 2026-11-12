@@ -55,7 +55,7 @@ def describe(path):
     entry = {'path': str(path), 'exists': True, 'ruleLines': lines, 'table': rows is not None}
     if rows is not None:
         entry['rows'] = len(rows)
-        entry['none'] = sum(1 for _, enforcer, *_ in rows if enforcer.strip('` ').lower().startswith('none'))
+        entry['none'] = sum(1 for _, enforcer, *_ in rows if RULE_TABLE.NONE.match(enforcer.strip('` ')))
     return entry
 
 

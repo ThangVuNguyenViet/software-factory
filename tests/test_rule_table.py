@@ -150,6 +150,13 @@ class StrictRuleTable(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('does not mention pre-commit', result.stderr)
 
+    def test_an_enforcer_whose_name_starts_with_none_is_still_an_enforcer(self):
+        (self.folder / 'scripts/nonempty-check.sh').write_text('')
+        (self.folder / 'tests/pre-commit.test.mjs').write_text("run('scripts/hooks/pre-commit'); run('nonempty-check.sh')")
+        result = self.run_table(STRICT.replace('`scripts/hooks/pre-commit`', '`scripts/nonempty-check.sh`'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('2 rules, 1 enforced', result.stdout)
+
     def test_removing_the_enforcer_fails(self):
         (self.folder / 'scripts/hooks/pre-commit').unlink()
         result = self.run_table(STRICT)

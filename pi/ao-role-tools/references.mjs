@@ -1,5 +1,24 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { dirname, join, matchesGlob, resolve } from 'node:path';
+import * as path from 'node:path';
+
+const { dirname, join, resolve } = path;
+
+/** path.matchesGlob (Node 22.5+ and 20.17+); older hosts get a small translation of *, ** and {a,b} so the extension still loads. */
+export function globMatch(file, glob, native = path.matchesGlob) {
+  if (typeof native === 'function') return native(file, glob);
+  let re = '';
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '*' && glob[i + 1] === '*') { re += glob[i + 2] === '/' ? '(?:.*/)?' : '.*'; i += glob[i + 2] === '/' ? 2 : 1; }
+    else if (c === '*') re += '[^/]*';
+    else if (c === '?') re += '[^/]';
+    else if (c === '{') re += '(?:';
+    else if (c === '}') re += ')';
+    else if (c === ',') re += '|';
+    else re += c.replace(/[.+^$()|[\]\\]/u, '\\$&');
+  }
+  return new RegExp(`^${re}$`, 'u').test(file);
+}
 
 /**
  * The UI references a change is designed from, and which files are UI. One schema for the worker gate
@@ -30,7 +49,7 @@ export function uiConfig(root) {
   };
 }
 
-export const matchAny = (path, globs) => globs.find((glob) => matchesGlob(path, glob));
+export const matchAny = (file, globs) => globs.find((glob) => globMatch(file, glob));
 
 /** The glob a repository-relative path matches as UI, or undefined. */
 export function uiGlob(relativePath, config) {

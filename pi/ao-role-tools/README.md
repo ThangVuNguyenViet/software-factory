@@ -95,7 +95,7 @@ worker gate and `ui-references.mjs` (run as `bin/ui-references`), the PR-side ch
 Tests: `worker-gate.test.mjs`, `ui-references.test.mjs`. `ao/owner-rules.md`
 names them per rule.
 
-
+## Verified interception boundary
 
 Checked against the installed AO Pi v2 distribution, using its
 [extension docs](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md)

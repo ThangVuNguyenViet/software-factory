@@ -19,7 +19,7 @@ A new rule in either rules file gets its row here in the same change (`tests/tes
 | O6 Spawn Pi sessions without `--mode tui` | `../pi/ao-role-tools/policy.mjs` refuses `ao spawn --mode tui` | `../pi/ao-role-tools/worker-gate.test.mjs` |
 | W1 Workers use no nested subagents | `../pi/ao-role-tools/worker-gate.mjs` refuses subagent tools | `../pi/ao-role-tools/worker-gate.test.mjs` |
 | W2 Workers report milestones, decisions, blockers and deliverables, not routine commands | none until 2026-12-12: what counts as routine is judgement; a report-count lint needs AO's report log | |
-| W3 Before `ao report --done`, a review page with before/after diagrams, screenshots and the gate result for the PR head | none until 2026-12-12: the worker gate refuses `ao report --done` without a page for the head in the worker-gate PR; software-factory-35 adds the page check to ship | |
+| W3 Before `ao report --done`, a review page with before/after diagrams, screenshots and the gate result for the PR head | none until 2026-12-12: needs a check that reads the page for the PR head; software-factory-35 adds one to ship (#89) | |
 | W4 Check the page with `ao render --check` and attach it with `ao report --checkpoint --artifact` | none until 2026-12-12: AO keeps no record of a render check that a hook could read | |
 | W5 Never merge without the owner's approval of that commit | `../pi/ao-role-tools/worker-gate.mjs` refuses `gh pr merge`, `ao pr merge`, the merge API and pushes to main | `../pi/ao-role-tools/worker-gate.test.mjs` |
 | C1 Resolve a merge conflict by rebasing and keeping both sides; never `--abort` | none until 2026-12-12: owner decision needed, since refusing `git rebase --abort` can strand a worker mid-rebase | |

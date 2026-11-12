@@ -109,3 +109,21 @@ test('orchestrator: ao spawn --mode tui is refused (owner rule O6)', () => {
   assert.equal(commandBlockReason('ao spawn --mode chat --name x --prompt y'), undefined);
   assert.equal(commandBlockReason('ao spawn --name x --prompt "build the tui screen"'), undefined);
 });
+
+test('the glob fallback for older Node agrees with path.matchesGlob', async () => {
+  const path = await import('node:path');
+  const { globMatch } = await import('./references.mjs');
+  const cases = [
+    ['apps/web/src/screens/home.tsx', 'apps/*/src/screens/**'], ['apps/web/src/screens/a/b.tsx', 'apps/*/src/screens/**'],
+    ['apps/web/src/api.ts', 'apps/*/src/screens/**'], ['landing/index.html', 'landing/**/*.{html,tsx,css}'],
+    ['landing/x/y.css', 'landing/**/*.{html,tsx,css}'], ['landing/notes.md', 'landing/**/*.{html,tsx,css}'],
+    ['review.html', 'review*.html'], ['a/review.html', '**/review*.html'], ['web/site.css', 'web/**/*.css'], ['a.b.html', 'a.b.html'], ['axb.html', 'a.b.html'],
+  ];
+  assert.deepEqual(cases.map(([file, glob]) => globMatch(file, glob, null)), cases.map(([file, glob]) => path.matchesGlob(file, glob)));
+});
+
+test('--force-if-includes is harmless beside a pinned lease and refused alone', () => {
+  const { guard } = world();
+  assert.equal(guard(bash('git push --force-with-lease=ao/x:0123abcd --force-if-includes origin ao/x')), undefined);
+  assert.equal(guard(bash('git push --force-if-includes origin ao/x'))?.block, true);
+});

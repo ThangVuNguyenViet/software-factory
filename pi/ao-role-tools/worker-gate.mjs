@@ -122,7 +122,10 @@ function gitPolicyReason([program, ...args]) {
   const rest = args.slice(at + 1);
   const refs = rest.filter((arg) => !arg.startsWith('-')).slice(1);
   if (refs.some((ref) => /(^|:)(refs\/heads\/)?(main|master)$/u.test(ref))) return `a push to the default branch. ${MERGE}`;
-  if (rest.some((arg) => arg === '--force' || arg === '--force-if-includes' || /^-[a-zA-Z]*f[a-zA-Z]*$/u.test(arg))) return `git push --force. ${UNPINNED}`;
+  const pinned = rest.some((arg) => /^--force-with-lease=[^:]+:[0-9a-f]{7,40}$/u.test(arg));
+  if (rest.some((arg) => arg === '--force' || /^-[a-zA-Z]*f[a-zA-Z]*$/u.test(arg))) return `git push --force. ${UNPINNED}`;
+  // --force-if-includes only narrows a lease; on its own it adds nothing, beside a pinned lease it is harmless.
+  if (rest.includes('--force-if-includes') && !pinned) return `git push --force-if-includes without a pinned lease. ${UNPINNED}`;
   if (rest.some((arg) => arg === '--force-with-lease' || (arg.startsWith('--force-with-lease=') && !/^--force-with-lease=[^:]+:[0-9a-f]{7,40}$/u.test(arg)))) {
     return `git push --force-with-lease without <branch>:<sha>. ${UNPINNED}`;
   }
