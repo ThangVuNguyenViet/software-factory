@@ -115,8 +115,11 @@ instead: `[Reply cut: …. Long explanations go to a worker that builds a page.]
 hidden instruction: reply again in 600 characters, or start a worker for a review page and reply with its `ao://sessions` link. At
 most two retries per run.
 
-What no hook can do: un-send text. A table is only known to be too long when its 7th line ends, so its first 6 lines have been
-streamed by then; the stored reply drops them. The cap counts characters of text blocks only; thinking and tool calls pass as they
+What no hook can do: un-send text. A bold label (`**Why it failed**`) is only known to be a label when its line ends, so the start
+of that one line (at most 80 characters) can reach the owner before the marker; a heading is caught at `## X`. A table is only
+known to be too long when its 7th line ends, so its first 6 lines have been streamed by then. The stored reply drops both.
+Holding text back until its line ends would avoid this, but pi-acp forwards only `text_delta` events, so a held last line would
+never reach the owner. The cap counts characters of text blocks only; thinking and tool calls pass as they
 are. The check is lexical: a 600-character explanation without headings or tables passes. The Pi CLI's own TUI reads the same
 events, so it shows the same cut text as AO.
 
