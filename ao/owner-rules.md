@@ -12,19 +12,19 @@ A new rule in either rules file gets its row here in the same change (`tests/tes
 | Rule | Enforced by | Tested by |
 | --- | --- | --- |
 | O5 The orchestrator delegates all implementation through `ao spawn`; it never edits files or runs project tests | `../pi/ao-role-tools/policy.mjs` (tool_call guard: read tools and read-only bash only) | `../pi/ao-role-tools/policy.test.mjs` |
-| O1 Before designing, research what similar products ship and cite a source for each adopted pattern | none until 2026-12-12: the UI half becomes the worker gate's references.json (ui-research PR); no check reads a non-UI design yet | |
-| O2 UI patterns: gather screenshot references with `ao browser screenshot` and show them to the owner before choosing a direction | none until 2026-12-12: the worker gate and procedures/ui-research land in the next PRs of this stack | |
+| O1 Before designing, research what similar products ship and cite a source for each adopted pattern | none until 2026-12-12: the UI half is O2's gate; no check can read a non-UI design yet | |
+| O2 UI patterns: gather screenshot references with `ao browser screenshot` and show them to the owner before choosing a direction | `../pi/ao-role-tools/worker-gate.mjs` refuses a worker's UI write or UI artifact until research/<topic>/references.json holds 3 studied references; `../bin/ui-references` fails a UI PR without them cited | `../pi/ao-role-tools/worker-gate.test.mjs`, `../pi/ao-role-tools/ui-references.test.mjs` |
 | O3 Ambiguous requirements go through `batch-grill-me`, with UI options as `ao render` mockups | none until 2026-12-12: needs an owner decision on what marks a requirement ambiguous before a check can read it | |
 | O4 `wayfinder` only for work too large for one session; research-discovered scope needs the owner's approval | none until 2026-12-12: needs an owner decision on the approval record a check would read | |
-| O6 Spawn Pi sessions without `--mode tui` | none until 2026-12-12: the orchestrator's bash policy refuses `--mode tui` in the worker-gate PR of this stack | |
-| W1 Workers use no nested subagents | none until 2026-12-12: the worker gate refuses subagent tools in the worker-gate PR of this stack | |
+| O6 Spawn Pi sessions without `--mode tui` | `../pi/ao-role-tools/policy.mjs` refuses `ao spawn --mode tui` | `../pi/ao-role-tools/worker-gate.test.mjs` |
+| W1 Workers use no nested subagents | `../pi/ao-role-tools/worker-gate.mjs` refuses subagent tools | `../pi/ao-role-tools/worker-gate.test.mjs` |
 | W2 Workers report milestones, decisions, blockers and deliverables, not routine commands | none until 2026-12-12: what counts as routine is judgement; a report-count lint needs AO's report log | |
 | W3 Before `ao report --done`, a review page with before/after diagrams, screenshots and the gate result for the PR head | none until 2026-12-12: the worker gate refuses `ao report --done` without a page for the head in the worker-gate PR; software-factory-35 adds the page check to ship | |
 | W4 Check the page with `ao render --check` and attach it with `ao report --checkpoint --artifact` | none until 2026-12-12: AO keeps no record of a render check that a hook could read | |
-| W5 Never merge without the owner's approval of that commit | none until 2026-12-12: the worker gate refuses merge commands in the worker-gate PR of this stack; `../bin/ship` already merges only an approved head | |
+| W5 Never merge without the owner's approval of that commit | `../pi/ao-role-tools/worker-gate.mjs` refuses `gh pr merge`, `ao pr merge`, the merge API and pushes to main | `../pi/ao-role-tools/worker-gate.test.mjs` |
 | C1 Resolve a merge conflict by rebasing and keeping both sides; never `--abort` | none until 2026-12-12: owner decision needed, since refusing `git rebase --abort` can strand a worker mid-rebase | |
 | C2 Run `bin/ship gate` on the rebased head before pushing it | none until 2026-12-12: a pre-push check on the gate's commit is software-factory-33's bin/pr-ready | |
-| C3 Push a rebase only with `--force-with-lease=<branch>:<old-head-sha>`, never plain `--force` | none until 2026-12-12: the worker gate refuses unpinned force pushes in the worker-gate PR of this stack | |
-| C4 Never merge a rebased PR, even when it is now clean | none until 2026-12-12: the worker gate refuses merge commands in the worker-gate PR of this stack | |
+| C3 Push a rebase only with `--force-with-lease=<branch>:<old-head-sha>`, never plain `--force` | `../pi/ao-role-tools/worker-gate.mjs` refuses --force, -f, +refspec and an unpinned lease | `../pi/ao-role-tools/worker-gate.test.mjs` |
+| C4 Never merge a rebased PR, even when it is now clean | `../pi/ao-role-tools/worker-gate.mjs` refuses merge commands | `../pi/ao-role-tools/worker-gate.test.mjs` |
 | C5 After a conflict, report the old and new SHAs and the conflicted files; the owner must look again | none until 2026-12-12: the review page's head check (software-factory-35) covers the page, not the report text | |
 | C6 Two attempts per conflict, then `ao report --needs-input` | none until 2026-12-12: needs a per-PR attempt counter that AO does not keep | |

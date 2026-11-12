@@ -67,6 +67,9 @@ test('AO lifecycle and tool_call wiring', async (t) => {
       assert.equal(h.handlers.tool_call({ toolName: 'edit' }), undefined);
       assert.equal(h.handlers.tool_call({ toolName: 'write', parentToolCallId: 'outer' }), undefined);
       assert.equal(h.notices.length, 0);
+      // role-tools.ts routes every worker call through worker-gate.mjs.
+      assert.match(h.handlers.tool_call({ toolName: 'bash', input: { command: 'gh pr merge 1' } }, { cwd: process.cwd() }).reason, /never merge/u);
+      assert.match(h.handlers.tool_call({ toolName: 'Task', input: {} }, { cwd: process.cwd() }).reason, /owner rule W1/u);
     });
     await t.test('Pi CLI host: codemode is built in and not registered again', async () => {
       for (const kind of ['worker', 'orchestrator']) {

@@ -1,0 +1,164 @@
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import shellQuote from 'shell-quote';
+import { RESEARCH_PROCEDURE, matchAny, referenceFiles, referenceProblems, uiConfig, uiGlob } from './references.mjs';
+
+/**
+ * The worker's tool_call gate: the owner rules a worker breaks by acting, refused before the tool runs.
+ *
+ * - UI before research (owner rules O1, O2): writing a UI file needs a references.json with studied references in the
+ *   session's research folder, $AO_DATA_DIR/artifacts/$AO_SESSION_ID/research[/<topic>]/references.json. UI files are any
+ *   .html in the session artifact folder and the project's ship.json `ui.globs`. `ao artifact add` and
+ *   `ao report --artifact` of a UI page are refused the same way: an artifact never reaches the PR gate.
+ * - No nested subagents (W1): subagent tools are refused.
+ * - No merge (W5, C4): `gh pr merge`, `ao pr merge`, the merge API, a push to main or master.
+ * - No unpinned force push (C3): --force, -f, +refspec, --force-with-lease without =<branch>:<sha>.
+ *
+ * Bash is read as shell words split at operators. A command that hides its target (a script that writes the file
+ * itself, eval, variables) is not caught: the gate stops the plain path, not a determined bypass.
+ */
+
+export const SUBAGENT_TOOLS = Object.freeze(['task', 'Task', 'subagent', 'subagents', 'agent', 'Agent', 'spawn_agent', 'delegate']);
+const WRITE_TOOLS = new Set(['write', 'edit']);
+const block = (reason) => ({ block: true, reason: `Blocked: ${reason}` });
+
+/** The session's artifact folder: $AO_DATA_DIR/artifacts/$AO_SESSION_ID. */
+export function artifactDir(env = process.env) {
+  if (!env.AO_SESSION_ID) return undefined;
+  return join(env.AO_DATA_DIR || join(homedir(), '.ao', 'data'), 'artifacts', env.AO_SESSION_ID);
+}
+
+/** The repository root above `cwd` (the folder holding .git), or `cwd`. */
+export function repoRoot(cwd) {
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, '.git'))) return dir;
+    if (dirname(dir) === dir) return resolve(cwd);
+  }
+}
+
+const inside = (child, parent) => !!parent && (child === parent || child.startsWith(parent + sep));
+const posix = (path) => path.split(sep).join('/');
+
+/** Why `path` is a UI file, or undefined. */
+export function uiReason(path, { cwd, root, artifacts, config }) {
+  const absolute = resolve(cwd, path);
+  if (inside(absolute, artifacts)) {
+    const rel = posix(relative(artifacts, absolute));
+    if (!rel.endsWith('.html') || matchAny(rel, config.exempt)) return undefined;
+    return `${absolute} is a UI page in the session artifact folder`;
+  }
+  if (!inside(absolute, root)) return undefined;
+  const rel = posix(relative(root, absolute));
+  const glob = uiGlob(rel, config);
+  return glob ? `${rel} is a UI file (ship.json ui.globs: ${glob})` : undefined;
+}
+
+/** Undefined when the session's research is done, else the block for `why`. */
+export function researchBlock(why, artifacts, config) {
+  if (!artifacts) return block(`${why}, and no AO session is known, so there is no research folder to check. Work inside an AO worker session.`);
+  const files = referenceFiles(join(artifacts, 'research'));
+  const problems = files.map((file) => referenceProblems(file, config.minReferences));
+  if (problems.some((list) => list.length === 0)) return undefined;
+  const expected = join(artifacts, 'research', '<topic>', 'references.json');
+  const detail = files.length ? problems.flat().slice(0, 6).join('; ') : `${expected} does not exist`;
+  return block(
+    `${why}. UI is built only after its references are studied (owner rules O1, O2). Missing: ${detail}. ` +
+    `Run the ui-research procedure first (software-factory ${RESEARCH_PROCEDURE}): it screenshots at least ${config.minReferences} ` +
+    `real products with ao browser screenshot and writes ${expected}, each reference with "url", "screenshot", "takeaway" and "avoid".`,
+  );
+}
+
+/** Shell words per command, split at operators; output redirections stay as words. */
+function segments(command) {
+  let words;
+  try {
+    words = shellQuote.parse(command, (name) => `$${name}`);
+  } catch {
+    return [];
+  }
+  const out = [[]];
+  for (const word of words) {
+    if (typeof word === 'string') out.at(-1).push(word);
+    else if (word.op && ['>', '>>', '>|'].includes(word.op)) out.at(-1).push(word.op);
+    else if (word.op) out.push([]);
+  }
+  return out.filter((segment) => segment.length);
+}
+
+const REDIRECTS = ['>', '>>', '>|'];
+
+/** Files a command writes: redirections, tee, and cp/mv/install/rsync destinations. */
+function writtenFiles(words) {
+  const files = [];
+  words.forEach((word, i) => { if (REDIRECTS.includes(word) && words[i + 1]) files.push(words[i + 1]); });
+  const [program, ...args] = words;
+  const plain = args.filter((arg, i) => !arg.startsWith('-') && !REDIRECTS.includes(arg) && !REDIRECTS.includes(args[i - 1]));
+  if (program === 'tee') files.push(...plain);
+  if (['cp', 'mv', 'install', 'rsync'].includes(program) && plain.length >= 2) files.push(plain.at(-1));
+  return files;
+}
+
+/** Files an `ao artifact add` or `ao report --artifact` names. */
+function artifactFiles(words) {
+  if (words[0] !== 'ao') return [];
+  if (words[1] === 'artifact' && words[2] === 'add') return words.slice(3).filter((arg) => !arg.startsWith('-'));
+  if (words[1] !== 'report') return [];
+  return words.flatMap((arg, i) => (arg === '--artifact' ? [words[i + 1]] : arg.startsWith('--artifact=') ? [arg.slice(11)] : [])).filter(Boolean);
+}
+
+const MERGE = 'Workers never merge (owner rules W5, C4): the owner merges the reviewed commit. Push the branch and report the PR head.';
+const UNPINNED = 'Push a rewritten branch only with --force-with-lease=<branch>:<old-head-sha> (owner rule C3).';
+const GIT_VALUED = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']);
+
+/** The merge or unpinned force push one command makes, as a reason. */
+function gitPolicyReason([program, ...args]) {
+  if ((program === 'gh' || program === 'ao') && args[0] === 'pr' && args[1] === 'merge') return `${program} pr merge. ${MERGE}`;
+  if (program === 'gh' && args[0] === 'api' && args.some((arg) => /\/pulls\/\d+\/merge\b/u.test(arg))) return `the GitHub merge API. ${MERGE}`;
+  if (program !== 'git') return undefined;
+  let at = 0;
+  while (at < args.length && args[at].startsWith('-')) at += GIT_VALUED.has(args[at]) ? 2 : 1;
+  if (args[at] !== 'push') return undefined;
+  const rest = args.slice(at + 1);
+  const refs = rest.filter((arg) => !arg.startsWith('-')).slice(1);
+  if (refs.some((ref) => /(^|:)(refs\/heads\/)?(main|master)$/u.test(ref))) return `a push to the default branch. ${MERGE}`;
+  if (rest.some((arg) => arg === '--force' || arg === '--force-if-includes' || /^-[a-zA-Z]*f[a-zA-Z]*$/u.test(arg))) return `git push --force. ${UNPINNED}`;
+  if (rest.some((arg) => arg === '--force-with-lease' || (arg.startsWith('--force-with-lease=') && !/^--force-with-lease=[^:]+:[0-9a-f]{7,40}$/u.test(arg)))) {
+    return `git push --force-with-lease without <branch>:<sha>. ${UNPINNED}`;
+  }
+  if (refs.some((ref) => ref.startsWith('+'))) return `a +refspec force push. ${UNPINNED}`;
+  return undefined;
+}
+
+/**
+ * The worker's guard. `context` is { cwd, env }. Returns { block, reason } or undefined.
+ * Nested codemode calls arrive here too and get the same answer.
+ */
+export function guardWorkerCall(event, context = {}) {
+  const cwd = context.cwd ?? process.cwd();
+  const env = context.env ?? process.env;
+  const name = event?.toolName;
+  if (SUBAGENT_TOOLS.includes(name)) {
+    return block(`${name} starts a nested subagent; workers use none (owner rule W1). Ask the orchestrator for another worker with ao send.`);
+  }
+  let where;
+  const place = () => {
+    if (!where) { const root = repoRoot(cwd); where = { cwd, root, artifacts: artifactDir(env), config: uiConfig(root) }; }
+    return where;
+  };
+  const check = (file) => {
+    const why = uiReason(file, place());
+    return why ? researchBlock(why, where.artifacts, where.config) : undefined;
+  };
+  if (WRITE_TOOLS.has(name)) return typeof event.input?.path === 'string' ? check(event.input.path) : undefined;
+  if (name !== 'bash' || typeof event.input?.command !== 'string') return undefined;
+  for (const words of segments(event.input.command)) {
+    const policy = gitPolicyReason(words);
+    if (policy) return block(policy);
+    for (const file of [...writtenFiles(words), ...artifactFiles(words)]) {
+      const blocked = check(file);
+      if (blocked) return blocked;
+    }
+  }
+  return undefined;
+}

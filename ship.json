@@ -2,6 +2,7 @@
   "steps": [
     { "name": "ruff check", "run": "python3 bin/ratchet --name ruff --baseline lint/ruff-baseline.json -- uvx ruff@0.17.4 check --output-format=json .", "static": true },
     { "name": "owner rules", "run": "python3 bin/rule-table --strict ao/owner-rules.md", "static": true },
+    { "name": "UI references", "run": "node bin/ui-references --base origin/main", "static": true },
     { "name": "ruff format", "run": "uvx ruff@0.17.4 format --check .", "static": true },
     { "name": "procedures", "run": "cd procedures && pnpm install --frozen-lockfile --silent && node --test", "static": true },
     { "name": "design diff", "run": "cd design && pnpm install --frozen-lockfile --silent && node --test", "static": true },
