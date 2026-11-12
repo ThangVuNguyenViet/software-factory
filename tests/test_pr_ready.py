@@ -48,7 +48,25 @@ class Fakes:
         self.ao = self.root / 'ao'
         self.ao.write_text(f'#!/bin/sh\necho "$@" >> {self.root / "ao.log"}\n')
         self.ao.chmod(0o755)
-        self.env = {**os.environ, 'PR_READY_GH': str(self.gh), 'PR_READY_POLL_SECONDS': '0', 'REPORT_REVIEW_AO': str(self.ao)}
+        # A fake bin/review-page: logs its arguments, exits with page-check.txt's first line and prints the rest.
+        self.page_check = self.root / 'page-check.txt'
+        self.page_check.write_text('0\n1 diagram parses\n')
+        self.review_page = self.root / 'review-page'
+        self.review_page.write_text(
+            f'#!/bin/sh\necho "$@" >> {self.root / "review-page.log"}\ntail -n +2 {self.page_check}\nexit $(head -1 {self.page_check})\n'
+        )
+        self.review_page.chmod(0o755)
+        self.env = {
+            **os.environ,
+            'PR_READY_GH': str(self.gh),
+            'PR_READY_POLL_SECONDS': '0',
+            'REPORT_REVIEW_AO': str(self.ao),
+            'REPORT_REVIEW_PAGE': str(self.review_page),
+        }
+
+    def review_page_calls(self):
+        log = self.root / 'review-page.log'
+        return log.read_text().splitlines() if log.exists() else []
 
     def answers(self, *answers):
         self.queue.write_text(json.dumps(list(answers)))
@@ -187,6 +205,32 @@ class ReportReview(unittest.TestCase):
         self.assertEqual(calls[0], f'artifact add {page.resolve()}')
         self.assertIn('report --checkpoint --artifact', calls[1])
         self.assertIn('https://github.com/o/r/pull/7', calls[1])
+        self.assertEqual(self.fake.review_page_calls(), [f'mermaid {page.resolve()}', 'pr 7 --repo o/r'])
+
+    def test_a_page_whose_mermaid_does_not_parse_is_not_reported(self):
+        self.fake.answers(pull('clean'))
+        self.fake.page_check.write_text('1\npage.html:12: Parse error on line 3\n')
+        done = self.report(self.fake.page(f'<meta name="pr-head" content="{HEAD}">'))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('page.html:12', done.stderr)
+        self.assertIn('Mermaid in the page does not parse', done.stderr)
+        self.assertIn('Mermaid in the PR description does not parse', done.stderr)
+        self.assertEqual(self.fake.ao_calls(), [])
+
+    def test_a_conflicting_pr_with_broken_mermaid_names_both_reasons(self):
+        self.fake.answers(pull('dirty'))
+        self.fake.page_check.write_text('1\npage.html:4: stray state from ";"\n')
+        done = self.report(self.fake.page(f'<meta name="pr-head" content="{HEAD}">'))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('DIRTY', done.stderr)
+        self.assertIn('page.html:4', done.stderr)
+
+    def test_without_bin_review_page_the_mermaid_checks_are_skipped_out_loud(self):
+        self.fake.env['REPORT_REVIEW_PAGE'] = str(self.fake.root / 'missing-review-page')
+        self.fake.answers(pull('clean'))
+        done = self.report(self.fake.page(f'<meta name="pr-head" content="{HEAD}">'))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('Mermaid checks were skipped', done.stderr)
 
 
 def load_loop():
