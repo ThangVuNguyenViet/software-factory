@@ -24,7 +24,10 @@ test('the pending status never overwrites a review that landed first, and its na
 });
 
 test('CI warns only for now: enforcement is off until every open PR has published its page and the owner agrees', () => {
+  assert.equal((workflow.match(/SHIP_REVIEWED_ENFORCE: '[01]'/g) ?? []).length, 1, 'one switch for the whole job');
   assert.match(workflow, /SHIP_REVIEWED_ENFORCE: '0'/);
+  // A pending status turns every PR from CLEAN to UNSTABLE, so warn-only posts none.
+  assert.match(workflow, /if: github\.event_name == 'pull_request' && env\.SHIP_REVIEWED_ENFORCE == '1'/);
   assert.ok(existsSync(new URL('./publish.mjs', import.meta.url)), 'the step that posts the status is on main for when it is turned on');
 });
 
