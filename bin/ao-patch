@@ -817,10 +817,9 @@ def serve_check(daemon, scratch):
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 return f'the patched daemon exited ({proc.returncode}) in the clone: {(scratch / "daemon.log").read_text()[-400:]}'
-            with contextlib.suppress(OSError, ValueError):
-                with urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=2) as r:
-                    if json.loads(r.read()).get('status') == 'ok':
-                        return None
+            with contextlib.suppress(OSError, ValueError), urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=2) as r:
+                if json.loads(r.read()).get('status') == 'ok':
+                    return None
             time.sleep(0.5)
         return f'the patched daemon in the clone did not answer /healthz within {max(RESTART_WAIT, 5):.0f} s'
     finally:
