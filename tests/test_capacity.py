@@ -24,15 +24,24 @@ FAKE_AO = textwrap.dedent(
     import json, os, sys
     state = json.load(open(os.environ['FAKE_AO_STATE']))
     args = sys.argv[1:]
-    if args[:2] == ['project', 'get']:
+    state.setdefault('calls', []).append(args)
+    if args[:2] == ['session', 'cleanup']:
+        state['cleanupStdin'] = sys.stdin.read()
+        print('Cleaned 2 sessions')
+    elif args[:2] == ['session', 'kill']:
+        print('Killed ' + args[2])
+    elif args[:2] == ['project', 'get']:
         project = state['projects'].get(args[2])
         if not project:
             sys.exit('no project')
         print(json.dumps({'status': 'ok', 'project': project}))
-    elif args[:2] in (['session', 'top'], ['session', 'ls']):
+    elif args[:2] == ['session', 'top']:
         print(json.dumps({'data': state['sessions']}))
+    elif args[:2] == ['session', 'ls']:
+        print(json.dumps({'data': state['sessions'] + state.get('terminated', [])}))
     else:
         sys.exit('fake ao: unexpected ' + ' '.join(args))
+    json.dump(state, open(os.environ['FAKE_AO_STATE'], 'w'))
     """
 )
 
@@ -346,11 +355,134 @@ class DiskFloor(Fixture):
         self.assertTrue(found['floor']['below'])
 
 
+class Cleanup(Fixture):
+    """bin/cleanup: the threshold-driven clean-up of the ship-fixes brief, item 13. One test per rule."""
+
+    def setUp(self):
+        super().setUp()
+        self.env['REAP_ORPHANS'] = str(self.tool('reap', f'#!/bin/sh\necho "$@" >> {self.root / "reaped"}\necho reaped 0\n'))
+        self.docker_log = self.root / 'docker-calls'
+        self.env['CLEANUP_DOCKER'] = str(
+            self.tool(
+                'docker',
+                (
+                    f'#!/bin/sh\necho "$@" >> {self.docker_log}\n'
+                    'case "$1" in ps) echo postgres:16; echo postgres:16; echo redis:7 ;; volume) echo braise_data; echo nestle-vn-objects ;; esac\n'
+                ),
+            )
+        )
+        old = '2026-11-12T07:00:00+00:00'
+        merged, closed = {'number': 1, 'state': 'merged'}, {'number': 2, 'state': 'closed'}
+        self.all_sessions = [
+            worker('done-1', state='idle', last=old, prs=[merged]),
+            worker('done-2', state='idle', last=old, prs=[merged, closed]),
+            worker('open-pr', state='idle', last=old, prs=[merged, {'number': 3, 'state': 'open'}]),
+            worker('draft-pr', state='idle', last=old, prs=[{'number': 4, 'state': 'draft'}]),
+            worker('unpushed', state='idle', last=old, prs=[merged], unpushed=1),
+            {**worker('unknown-push', state='idle', last=old, prs=[merged]), 'branchState': None},
+            worker('running', state='active', prs=[merged]),
+            worker('no-pr', state='idle', last=old),
+            worker('orchestrator', state='idle', last=old, prs=[merged], kind='orchestrator'),
+        ]
+        self.sessions(self.all_sessions)
+
+    def ao_calls(self):
+        return json.loads((self.root / 'ao.json').read_text()).get('calls', [])
+
+    def kills(self):
+        return [c[2] for c in self.ao_calls() if c[:2] == ['session', 'kill']]
+
+    def test_above_both_lines_it_changes_nothing(self):
+        self.machine(pressure=1, swap=(8500, 10000), free_gib=25)
+        result = self.run_bin('cleanup', '--apply', ok=0)
+        self.assertIn('above both lines', result.stdout)
+        self.assertEqual(self.kills(), [])
+        self.assertNotIn(['session', 'cleanup'], self.ao_calls())
+
+    def test_the_soft_line_is_under_25_gib_free_or_over_85_percent_swap(self):
+        self.machine(pressure=1, swap=(0, 1024), free_gib=24.9)
+        self.assertIn('SOFT LINE: 24.9 GiB free, under 25 GiB', self.run_bin('cleanup', ok=1).stdout)
+        self.machine(pressure=1, swap=(8600, 10000), free_gib=100)
+        self.assertIn('SOFT LINE: swap 86% used, over 85%', self.run_bin('cleanup', ok=1).stdout)
+
+    def test_the_hard_line_is_under_10_gib_free_or_over_95_percent_swap(self):
+        self.machine(pressure=1, swap=(0, 1024), free_gib=9.9)
+        self.assertIn('HARD LINE: 9.9 GiB free, under 10 GiB', self.run_bin('cleanup', ok=3).stdout)
+        self.machine(pressure=1, swap=(9600, 10000), free_gib=100)
+        self.assertIn('HARD LINE: swap 96% used, over 95%', self.run_bin('cleanup', ok=3).stdout)
+
+    def test_dry_run_is_the_default_and_ends_nothing(self):
+        self.machine(pressure=1, swap=(9600, 10000), free_gib=5)
+        result = self.run_bin('cleanup', ok=3)
+        self.assertIn('2, would end', result.stdout)
+        self.assertEqual(self.kills(), [])
+        self.assertFalse((self.root / 'reaped').exists())
+        self.assertNotIn(['session', 'cleanup'], self.ao_calls())
+
+    def test_only_idle_workers_with_every_pr_merged_or_closed_and_nothing_unpushed_are_ended(self):
+        self.machine(pressure=1, swap=(0, 1024), free_gib=20)
+        self.run_bin('cleanup', '--apply', ok=1)
+        self.assertEqual(
+            sorted(self.kills()),
+            ['done-1', 'done-2'],
+            'never an open or draft PR, unpushed or unknown work, a running session, no PR, or an orchestrator',
+        )
+
+    def test_at_a_line_it_reaps_orphans_then_runs_ao_session_cleanup_answering_yes(self):
+        self.machine(pressure=1, swap=(0, 1024), free_gib=20)
+        self.run_bin('cleanup', '--apply', ok=1)
+        self.assertEqual((self.root / 'reaped').read_text().split(), ['--apply'])
+        calls = self.ao_calls()
+        self.assertEqual(calls[-1][:2], ['session', 'ls'], 'AO is read again after the clean-up for the report')
+        self.assertIn(['session', 'cleanup'], calls)
+        self.assertGreater(calls.index(['session', 'cleanup']), max(i for i, c in enumerate(calls) if c[:2] == ['session', 'kill']))
+        self.assertEqual(json.loads((self.root / 'ao.json').read_text())['cleanupStdin'], 'yes\n')
+
+    def test_a_workspace_cleanup_skips_is_reported_with_its_files_and_never_deleted(self):
+        tree = Path(self.env['AO_DATA_DIR']) / 'worktrees' / 'hackathon' / 'hackathon-102'
+        tree.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', str(tree)], check=True)
+        (tree / '.claude').mkdir()
+        (tree / '.claude' / 'settings.local.json').write_text('{}')
+        state = json.loads((self.root / 'ao.json').read_text())
+        state['terminated'] = [{**worker('hackathon-102'), 'isTerminated': True, 'status': 'terminated', 'activity': 'exited'}]
+        (self.root / 'ao.json').write_text(json.dumps(state))
+        self.machine(pressure=1, swap=(0, 1024), free_gib=20)
+        result = self.run_bin('cleanup', '--apply', ok=1)
+        self.assertIn(f'hackathon-102  {tree}: .claude/settings.local.json', result.stdout)
+        self.assertTrue((tree / '.claude' / 'settings.local.json').exists())
+
+    def test_docker_images_in_use_and_volumes_are_reported_and_never_deleted(self):
+        self.machine(pressure=1, swap=(0, 1024), free_gib=5)
+        result = self.run_bin('cleanup', '--apply', ok=3)
+        self.assertIn('Docker images in use (never deleted): postgres:16, redis:7', result.stdout)
+        self.assertIn('Docker volumes (never deleted): 2: braise_data, nestle-vn-objects', result.stdout)
+        calls = self.docker_log.read_text().splitlines()
+        self.assertEqual(calls, ['ps --format {{.Image}}', 'volume ls --format {{.Name}}'], 'reads only: no rm, rmi, prune')
+
+    def test_unreadable_ao_touches_nothing(self):
+        self.env['AO'] = str(self.tool('broken-ao', '#!/bin/sh\nexit 1\n'))
+        self.machine(pressure=1, swap=(9900, 10000), free_gib=1)
+        self.run_bin('cleanup', '--apply', ok=2)
+        self.assertFalse((self.root / 'reaped').exists())
+
+
 class Thresholds(unittest.TestCase):
     def test_defaults(self):
         self.assertEqual(
             machine.DEFAULTS,
-            {'maxWorkers': 6, 'maxSessionsMachine': 12, 'memoryPressureLevel': 3, 'swapPercent': 80, 'diskFloorGiB': 10, 'idleHours': 2},
+            {
+                'softDiskGiB': 25,
+                'softSwapPercent': 85,
+                'hardDiskGiB': 10,
+                'hardSwapPercent': 95,
+                'maxWorkers': 6,
+                'maxSessionsMachine': 12,
+                'memoryPressureLevel': 3,
+                'swapPercent': 80,
+                'diskFloorGiB': 10,
+                'idleHours': 2,
+            },
         )
 
 

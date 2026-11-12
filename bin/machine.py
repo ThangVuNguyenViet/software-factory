@@ -9,6 +9,8 @@ Limits come from the `capacity` object of a project's ship.json (its checkout on
   swapPercent          80  refuse when more than this share of swap is in use
   diskFloorGiB         10  refuse, and bin/disk-report alerts, below this much free disk
   idleHours            2   bin/retire-idle archives a worker idle this long with everything pushed and no open PR
+  softDiskGiB, softSwapPercent   25, 85  bin/cleanup's soft line: under this free disk or over this swap, clean up
+  hardDiskGiB, hardSwapPercent   10, 95  bin/cleanup's hard line: the same clean-up, reported as urgent (owner, item 13, 2026-11-13)
 
 Environment: AO (the ao binary), CAPACITY_SYSCTL and CAPACITY_DF (the sysctl and df binaries), CAPACITY_DISK_PATH (the volume to
 measure, default HOME), AO_DATA_DIR (where the owner's override lives), CAPACITY_NOW (a fixed ISO time, for tests).
@@ -22,7 +24,18 @@ import shutil
 import subprocess
 from pathlib import Path
 
-DEFAULTS = {'maxWorkers': 6, 'maxSessionsMachine': 12, 'memoryPressureLevel': 3, 'swapPercent': 80, 'diskFloorGiB': 10, 'idleHours': 2}
+DEFAULTS = {
+    'softDiskGiB': 25,
+    'softSwapPercent': 85,
+    'hardDiskGiB': 10,
+    'hardSwapPercent': 95,
+    'maxWorkers': 6,
+    'maxSessionsMachine': 12,
+    'memoryPressureLevel': 3,
+    'swapPercent': 80,
+    'diskFloorGiB': 10,
+    'idleHours': 2,
+}
 GIB = 1024**3
 DEAD = {'exited', 'terminated', 'killed'}
 OVERRIDE_MAX_MINUTES = 240
@@ -154,8 +167,15 @@ def open_prs(session):
     return [pr for pr in session.get('prs') or [] if (pr.get('state') or 'open') not in ('merged', 'closed')]
 
 
+def activity_state(session):
+    """The activity state: `ao session top` gives {'state': ...}, `ao session ls` a plain string."""
+    activity = session.get('activity')
+    return activity.get('state') if isinstance(activity, dict) else activity
+
+
 def idle_hours(session, at=None):
-    last = parse_time((session.get('activity') or {}).get('lastActivityAt') or session.get('lastActivityAt'))
+    activity = session.get('activity') if isinstance(session.get('activity'), dict) else {}
+    last = parse_time(activity.get('lastActivityAt') or session.get('lastActivityAt'))
     return None if last is None else ((at or now()) - last).total_seconds() / 3600
 
 
@@ -163,7 +183,7 @@ def retirement_block(session, idle_limit, at=None):
     """Why a live worker may not be retired by the idle rule, or None when it may."""
     if session.get('kind', session.get('role')) != 'worker':
         return 'not a worker'
-    state = (session.get('activity') or {}).get('state') or session.get('activity')
+    state = activity_state(session)
     if state != 'idle':
         return f'activity is {state}'
     hours = idle_hours(session, at)
