@@ -9,6 +9,7 @@
 Every entry point that starts a gate goes through here or through `ship gate`, which takes the same queue: a project's own gate script,
 a capture that builds and serves two checkouts, ao-patch's go test and vitest. It
   - refuses at once (exit 3) when a gate already runs or waits for this worktree, naming its pid and command;
+  - refuses (exit 4) when the disk has less than SHIP_GATE_MIN_FREE_GIB (6) free, before it queues and again when its turn comes;
   - takes a ticket in the machine queue (bin/shipgate.py) and prints its place, the holder and the expected wait while it waits;
   - runs the command in its own process group, ends the whole group past --timeout (exit 124) or when stopped, and frees the slot.
 
@@ -29,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import shipgate
 
 EXIT_ALREADY_RUNNING = 3
+EXIT_DISK_FULL = 4
 EXIT_TIMED_OUT = 124
 
 
@@ -93,14 +95,18 @@ def main():
         print(f'gate-run: {error}', file=sys.stderr)
         sys.exit(EXIT_ALREADY_RUNNING)
     # The queue's lines go to stderr: the command's stdout is often a result its caller parses (a capture's JSON).
-    with (
-        guard,
-        contextlib.redirect_stdout(sys.stderr),
-        shipgate.machine_gate({'pr': args.pr, 'label': args.label or ' '.join(command)[:120]}),
-    ):
-        sys.stdout.flush()
-        os.environ['SHIP_GATE_HELD'] = str(os.getpid())
-        code = run(command, args.timeout)
+    try:
+        with (
+            guard,
+            contextlib.redirect_stdout(sys.stderr),
+            shipgate.machine_gate({'pr': args.pr, 'label': args.label or ' '.join(command)[:120]}),
+        ):
+            sys.stdout.flush()
+            os.environ['SHIP_GATE_HELD'] = str(os.getpid())
+            code = run(command, args.timeout)
+    except shipgate.DiskTooFull as error:
+        print(f'gate-run: {error}', file=sys.stderr)
+        sys.exit(EXIT_DISK_FULL)
     sys.exit(code)
 
 

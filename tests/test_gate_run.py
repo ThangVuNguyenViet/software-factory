@@ -238,6 +238,51 @@ class GateRun(unittest.TestCase):
         done = subprocess.run([sys.executable, str(GATE_RUN), '--', 'sh', '-c', 'exit 7'], cwd=self.trees['one'], env=self.env, check=False)
         self.assertEqual(done.returncode, 7)
 
+    # 13 Nov 2026: a gate started with 4.1 GiB free and failed halfway with ENOSPC in ~/.dsh/state. A floor no disk meets stands in
+    # for a full disk.
+    def test_a_gate_refuses_to_start_when_the_disk_is_below_the_floor(self):
+        env = {**self.env, 'SHIP_GATE_MIN_FREE_GIB': '1000000'}
+        done = subprocess.run(
+            [sys.executable, str(GATE_RUN), '--label', 'A', '--', *self.step('A', 0)],
+            cwd=self.trees['one'],
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 4, done.stderr)
+        self.assertIn('GiB is free on the disk holding', done.stderr)
+        self.assertIn('a gate needs 1000000 GiB, so it did not start', done.stderr)
+        self.assertNotIn('Traceback', done.stderr)
+        self.assertEqual(self.events(), [])
+        self.assertEqual(self.queued(), [])
+        self.assertFalse(self.lock.with_name(self.lock.name + '.holder').exists())
+        # The worktree is free again: a gate with room starts at once.
+        self.assertEqual(self.start('one', 'B', 0).wait(timeout=60), 0)
+
+    def test_ship_gate_refuses_to_start_when_the_disk_is_below_the_floor(self):
+        tree = self.trees['one']
+        (tree / 'ship.json').write_text(json.dumps({'steps': [{'name': 'touch', 'run': f'echo ran >> {self.log}'}]}))
+        (tree / 'a.py').write_text('a = 1\n')
+        subprocess.run(['git', 'add', '.'], cwd=tree, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'gate'], cwd=tree, env=self.env, check=True)
+        done = subprocess.run(
+            [str(SHIP), 'gate', '--report', str(Path(self.tmp.name) / 'report'), '--base', 'HEAD~1'],
+            cwd=tree,
+            env={**self.env, 'SHIP_GATE_MIN_FREE_GIB': '1000000'},
+            text=True,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('ship: only', done.stderr)
+        self.assertIn('so it did not start', done.stderr)
+        self.assertNotIn('Traceback', done.stderr)
+        self.assertEqual(self.log.read_text(), '')
+        self.assertEqual(self.queued(), [])
+
 
 class GateCensus(unittest.TestCase):
     """The census reads a fake `ps` (SHIP_PS) of the 12 Nov picture and the holder file of a temporary gate."""
