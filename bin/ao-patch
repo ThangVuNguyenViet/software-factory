@@ -14,6 +14,7 @@ ao-patches/upstream.lock names the upstream tag and commit the patches last appl
   ao-patch install [--force]        swap the green build for the installed app's tag into the app bundle, ad-hoc sign it, restart, verify
   ao-patch rollback                 put the backed-up upstream daemon back
   ao-patch watch [--auto-install]   one unattended pass (launchd, every 6 h): new release or replaced daemon -> rebase -> build -> notify
+  ao-patch check                    local only: the app version, daemon sha256 or `ao version` changed -> kickstart the watch agent
 
 T defaults to the latest release for status and rebase, and to the installed app's tag for build. A failing step (conflict, build, tests)
 spawns one AO worker to resolve it, at most one per tag: `ao session ls` and ~/.cache/ao-patch/state.json are checked first.
@@ -115,11 +116,19 @@ def save_state(state):
     write_json(STATE, state)
 
 
+class Busy(Exception):
+    pass
+
+
 @contextlib.contextmanager
-def cache_lock():
+def cache_lock(wait=True):
+    """One ao-patch pass at a time. wait=False raises Busy instead of queueing behind a long build."""
     CACHE.mkdir(parents=True, exist_ok=True)
     with open(CACHE / '.lock', 'w') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            raise Busy() from None
         yield
 
 
@@ -817,6 +826,47 @@ def status(tag=None):
     return 0
 
 
+WATCH_LABEL = 'dev.dartdesk.ao-patch-watch'
+
+
+def daemon_fingerprint():
+    """What the app has on disk now: its version, the bundled daemon's sha256 and its `ao version` line. Local only."""
+    version = run([DAEMON, 'version']).stdout.strip() if DAEMON.exists() else None
+    return {'tag': installed_tag(), 'sha256': sha256(DAEMON) if DAEMON.exists() else None, 'version': version}
+
+
+def local_check():
+    """The cheap pass the check LaunchAgent runs on a change to the daemon file or Info.plist, and every 10 minutes.
+
+    Compares the app's version, the daemon's sha256 and its `ao version` with what the last pass saw. Unchanged: exits at once.
+    Changed (an auto-update, a rollback, an install): records it and starts the watch LaunchAgent now (`launchctl kickstart`) instead
+    of waiting up to 6 hours. It makes no network call of its own: no GitHub, no git fetch; the watch pass does those.
+    """
+    if not patches():
+        return 0
+    state = load_state()
+    seen = daemon_fingerprint()
+    if state.get('seen') == seen:
+        return 0
+    print(f'the app changed: {state.get("seen") or "(first check)"} -> {seen}')
+    state['seen'] = seen
+    save_state(state)
+    if seen['tag'] is None:
+        return 0
+    record = build_record(seen['tag'])
+    current = record.get('ok') and record.get('patches') == patches_digest(patches())
+    ours = (state.get('installed') or {}).get('sha256') == seen['sha256']
+    if current and ours:
+        print(f'{seen["tag"]}: the patched daemon is installed; nothing to do')
+        return 0
+    p = run(['launchctl', 'kickstart', f'gui/{os.getuid()}/{WATCH_LABEL}'])
+    if p.returncode:
+        print(f'could not start {WATCH_LABEL} ({p.stderr.strip() or p.returncode}); run `bin/ao-patch watch` by hand')
+    else:
+        print(f'started {WATCH_LABEL} for {seen["tag"]}')
+    return 0
+
+
 def watch(auto_install=False):
     items = patches()
     if not items:
@@ -889,9 +939,10 @@ def main(argv=None):
     sub.add_parser('install').add_argument('--force', action='store_true', help='install even while sessions are working')
     sub.add_parser('rollback')
     sub.add_parser('watch').add_argument('--auto-install', action='store_true')
+    sub.add_parser('check', help='local only: react to a changed daemon or app version (LaunchAgent WatchPaths and 10-minute poll)')
     args = parser.parse_args(argv)
     try:
-        with cache_lock():
+        with cache_lock(wait=args.command != 'check'):
             if args.command == 'status':
                 return status(args.tag)
             if args.command == 'rebase':
@@ -904,7 +955,12 @@ def main(argv=None):
                 return install(args.force)
             if args.command == 'rollback':
                 return rollback()
+            if args.command == 'check':
+                return local_check()
             return watch(args.auto_install)
+    except Busy:
+        print('another ao-patch pass is running; the next check picks up any change')
+        return 0
     except Fail as error:
         print(f'ao-patch: {error}', file=sys.stderr)
         return 2

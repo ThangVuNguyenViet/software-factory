@@ -31,7 +31,8 @@ A patch can touch the Go backend (`backend/`) or the frontend (`frontend/`). `bu
 | `bin/ao-patch build [--tag T]` | `CGO_ENABLED=0 go build -o ~/.cache/ao-patch/builds/<T>/ao ./cmd/ao` in `backend/` with upstream's version stamps, then the focused tests above. T defaults to the installed app's tag. Needs Go at the version in `backend/go.mod` (1.27.1 today): `brew install go`. |
 | `bin/ao-patch install [--force]` | Swaps the green build for the installed app's tag into the app (see below). Refuses while any session is working, unless `--force`. |
 | `bin/ao-patch rollback` | Puts the backed-up upstream daemon back and restarts it. |
-| `bin/ao-patch watch [--auto-install]` | One unattended pass; launchd runs it every 6 hours. |
+| `bin/ao-patch watch [--auto-install]` | One unattended pass; launchd runs it every 6 hours, and at once when `check` sees the app change. |
+| `bin/ao-patch check` | Local only, no network: compares the app's version, the daemon's sha256 and its `ao version` with the last pass; on a change, starts the watch agent with `launchctl kickstart`. launchd runs it when the daemon file or Info.plist changes and every 10 minutes. |
 
 ## Failures go to one worker
 
@@ -96,12 +97,22 @@ So `install` refuses unless the app's own daemon is running from the bundle, reh
 
 ## Unattended runs
 
-`bin/dev.dartdesk.ao-patch-watch.plist` runs `bin/ao-patch watch` every 6 hours and at load. Install it from the main checkout:
+Two LaunchAgents, both notify-only (neither passes `--auto-install`):
+
+| Agent | Runs | When |
+| --- | --- | --- |
+| `bin/dev.dartdesk.ao-patch-check.plist` | `bin/ao-patch check` | on a change to `Contents/Resources/daemon/ao` or `Contents/Info.plist` (WatchPaths), every 10 minutes, at load |
+| `bin/dev.dartdesk.ao-patch-watch.plist` | `bin/ao-patch watch` | every 6 hours, at load, and when `check` kickstarts it |
+
+`check` reads only local files: no GitHub call, no git fetch. An auto-update replaces both watched files, so launchd fires `check` within seconds, and the 10-minute poll catches a change WatchPaths missed. `check` skips the run when another ao-patch pass holds the cache lock; the next poll sees the change again. Both PATHs start with the app's `Contents/Resources/daemon`, where `ao` lives. Install them from the main checkout:
 
 ```
-cp bin/dev.dartdesk.ao-patch-watch.plist ~/Library/LaunchAgents/
+cp bin/dev.dartdesk.ao-patch-watch.plist bin/dev.dartdesk.ao-patch-check.plist ~/Library/LaunchAgents/
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.dartdesk.ao-patch-watch.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.dartdesk.ao-patch-check.plist
 ```
+
+Remove them with `launchctl bootout gui/$(id -u)/dev.dartdesk.ao-patch-check` (and `-watch`), then delete the files. Logs: `~/Library/Logs/ao-patch-check.log`, `~/Library/Logs/ao-patch-watch.log`.
 
 One `watch` pass:
 

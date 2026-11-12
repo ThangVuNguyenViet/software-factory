@@ -77,6 +77,12 @@ if sys.argv[1:3] == ['vitest', 'run'] and mode == 'broken':
 """
 
 
+FAKE_LOGGER = r"""#!/bin/sh
+printf '%s\n' "$(basename "$0") $*" >> "$FAKE_AO_DIR/net.log"
+case "$(basename "$0")" in launchctl) exit "${FAKE_LAUNCHCTL_RC:-0}";; esac
+"""
+
+
 FAKE_OSASCRIPT = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_AO_DIR/notifications.log"
 """
@@ -88,7 +94,16 @@ class AoPatch(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         fakes = self.root / 'fakebin'
         fakes.mkdir()
-        for name, body in (('ao', FAKE_AO), ('go', FAKE_GO), ('npm', FAKE_NPM), ('npx', FAKE_NPM), ('osascript', FAKE_OSASCRIPT)):
+        fakes_all = (
+            ('ao', FAKE_AO),
+            ('go', FAKE_GO),
+            ('npm', FAKE_NPM),
+            ('npx', FAKE_NPM),
+            ('osascript', FAKE_OSASCRIPT),
+            ('launchctl', FAKE_LOGGER),
+            ('gh', FAKE_LOGGER),
+        )
+        for name, body in fakes_all:
             (fakes / name).write_text(body)
             (fakes / name).chmod(0o755)
         self.fake = self.root / 'fake-ao'
@@ -410,6 +425,56 @@ class AoPatch(unittest.TestCase):
         self.assertIsNone(json.loads(state_path.read_text())['installed'])
         self.assertEqual(self.spawn_calls(), [])
 
+    def test_check_is_local_and_starts_the_watch_only_when_the_app_changed(self):
+        self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
+        self.make_app('0.1.0')
+        # Point upstream at a path that does not exist: any fetch or ls-remote would fail the pass.
+        env = {'AO_PATCH_UPSTREAM': str(self.root / 'nowhere.git')}
+        first = self.ao_patch('check', check=0, env=env)
+        self.assertIn('the app changed', first.stdout)
+        self.assertIn("'version': 'upstream'", first.stdout)
+        self.assertIn('started dev.dartdesk.ao-patch-watch for v0.1.0', first.stdout)
+        net = (self.fake / 'net.log').read_text().splitlines()
+        self.assertEqual(net, [f'launchctl kickstart gui/{os.getuid()}/dev.dartdesk.ao-patch-watch'])
+        self.assertFalse((self.cache / 'src').exists())  # no git fetch, no clone
+        # Nothing changed: the 10-minute poll exits at once and starts nothing.
+        quiet = self.ao_patch('check', check=0, env=env)
+        self.assertEqual(quiet.stdout, '')
+        self.assertEqual(len((self.fake / 'net.log').read_text().splitlines()), 1)
+        # The app auto-updates: a new daemon file and version start the watch again.
+        self.make_app('0.2.0')
+        (self.app / 'Contents/Resources/daemon/ao').write_text('#!/bin/sh\necho upstream 0.2.0\n')
+        updated = self.ao_patch('check', check=0, env=env)
+        self.assertIn("'tag': 'v0.2.0'", updated.stdout)
+        self.assertIn('started dev.dartdesk.ao-patch-watch for v0.2.0', updated.stdout)
+        self.assertNotIn('gh', (self.fake / 'net.log').read_text())
+
+    def test_check_leaves_an_installed_current_patch_alone(self):
+        self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
+        daemon = self.make_app('0.1.0')
+        self.ao_patch('rebase', '--tag', 'v0.1.0', check=0)
+        self.ao_patch('build', '--tag', 'v0.1.0', check=0)
+        import hashlib
+
+        state_path = self.cache / 'state.json'
+        state = json.loads(state_path.read_text())
+        state['installed'] = {'tag': 'v0.1.0', 'head': 'x', 'sha256': hashlib.sha256(daemon.read_bytes()).hexdigest(), 'installed': 'then'}
+        state_path.write_text(json.dumps(state))
+        p = self.ao_patch('check', check=0)
+        self.assertIn('the patched daemon is installed; nothing to do', p.stdout)
+        self.assertFalse((self.fake / 'net.log').exists())
+
+    def test_check_does_not_queue_behind_a_running_pass(self):
+        import fcntl
+
+        self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
+        self.make_app('0.1.0')
+        self.cache.mkdir(parents=True, exist_ok=True)
+        with open(self.cache / '.lock', 'w') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            p = self.ao_patch('check', check=0)
+        self.assertIn('another ao-patch pass is running', p.stdout)
+
     def test_install_refuses_while_sessions_are_working(self):
         self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
         self.make_app('0.1.0')
@@ -426,6 +491,27 @@ class AoPatch(unittest.TestCase):
         self.make_app('0.1.0')
         p = self.ao_patch('install', '--force', check=2)
         self.assertIn('no green build for the installed app v0.1.0', p.stderr)
+
+    def test_check_plist_watches_the_daemon_and_polls_every_ten_minutes(self):
+        out = subprocess.run(
+            ['plutil', '-convert', 'json', '-o', '-', str(ROOT / 'bin' / 'dev.dartdesk.ao-patch-check.plist')],
+            capture_output=True,
+            check=True,
+        )
+        plist = json.loads(out.stdout)
+        self.assertEqual(plist['ProgramArguments'][1:], ['check'])
+        self.assertTrue(plist['ProgramArguments'][0].endswith('/bin/ao-patch'))
+        self.assertEqual(plist['StartInterval'], 600)
+        self.assertEqual(
+            plist['WatchPaths'],
+            [
+                '/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao',
+                '/Applications/Agent Orchestrator.app/Contents/Info.plist',
+            ],
+        )
+        # `ao` lives inside the app bundle; launchd's PATH must reach it for spawn, report and session ls.
+        self.assertTrue(plist['EnvironmentVariables']['PATH'].startswith('/Applications/Agent Orchestrator.app/Contents/Resources/daemon:'))
+        self.assertNotIn('--auto-install', plist['ProgramArguments'])
 
     def test_watch_plist_runs_every_six_hours(self):
         out = subprocess.run(
