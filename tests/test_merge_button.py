@@ -463,6 +463,17 @@ class Button(WithReceipt):
         body = 'Closes #9, fixes o/r#12 and Resolves: #9. See #4. Fixes other/x#5.'
         self.assertEqual(button.linked_issues('o/r', body), [9, 12])
 
+    def test_a_pr_with_no_live_worker_merges_with_no_claim(self):
+        # Braise, 12 Nov: no live braise worker; claiming for software-factory-35 gave PR_PROJECT_MISMATCH. The button claims nothing.
+        self.write_receipt(session=None)
+        gh = FakeGitHub(self)
+        done = self.click(gh)
+        self.assertEqual(done['merged'], A)
+        self.assertEqual(len(gh.merges()), 1)
+        self.assertEqual([c for c in gh.ao if c[:1] == ('session',) or 'claim-pr' in c], [])
+        self.assertEqual([c for c in gh.ao if c[:1] != ('review',)], [])  # with no session to tell, AO is only read for its review
+        self.assertNotIn('told', done['outcome'])
+
     def test_no_graphql_and_no_ao_merge_in_the_source(self):
         source = (ROOT / 'bin' / 'merge-button').read_text()
         code = source.split('"""', 2)[2]  # past the docstring, which names what it never does
@@ -470,6 +481,7 @@ class Button(WithReceipt):
         self.assertNotIn('/graphql', code.lower())
         self.assertNotIn("'pr', 'merge'", code)
         self.assertNotIn('ghcache.pull_state_or_raise', code)
+        self.assertNotIn('claim-pr', code)
 
 
 class Server(WithReceipt):
