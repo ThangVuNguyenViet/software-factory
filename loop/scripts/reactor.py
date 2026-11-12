@@ -12,18 +12,19 @@ ledger, so whichever path is first handles a merge and the others only acknowled
 
 Each fact becomes an inbox line with an idempotency key; a key already done is skipped. What each fact does:
 
-  merged          after_merge.settle (claim in the ledger; close issues, end the session, the loop starts the next ticket; notes only)
+  merged          after_merge.settle (claim in the ledger; close issues, end the session, the loop starts the next ticket; notes only);
+                  the base moved, so the repository's open PRs that are now BEHIND or DIRTY get bin/pr-rebase (`after-merge`)
   head moved      bin/review-gate post (ao-review pending on the new head)
   review changed  bin/review-gate post
-  conflicting     a `conflicting` line in the attention list; the PR's owner session is nudged by Orchestrator itself; a PR whose
-                  session has ended is listed as an orphan for software-factory-17's conflict rule (no session is started here)
+  conflicting     a `conflicting` line in the attention list, then bin/pr-rebase one: the DIRTY or BEHIND PR is rebased onto its
+                  base, gated through the machine queue and pushed pinned to its old head (two tries, then needs-input)
   session ended   room may have freed: run the loop (`thread-done`), whose launch.py starts tickets within max_running when allowed
 
   reactor.py run            follow the stream and sweep every 5 minutes, forever (launchd: bin/dev.dartdesk.reactor.plist)
   reactor.py sweep          one sweep, then exit
   reactor.py drain          handle what is in the inbox, then exit
 
-Never merges, never reverts, never pushes. Runs on macOS's /usr/bin/python3 (3.9).
+Never merges, never reverts; the only push is bin/pr-rebase's, pinned with --force-with-lease. Runs on macOS's /usr/bin/python3 (3.9).
 """
 
 import argparse
@@ -256,13 +257,25 @@ def compact(done_keys):
     os.replace(tmp, path)
 
 
+def pr_rebase(*args):
+    """bin/pr-rebase in the background: a rebase gates for minutes, and the reactor must keep hearing events meanwhile. Its own
+    per-PR lock keeps two runs off one PR; its output goes to the reactor's log folder."""
+    if os.environ.get('REACTOR_NO_REBASE'):
+        return 'off'
+    log = state_dir() / 'pr-rebase.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, 'a') as out:
+        subprocess.Popen([sys.executable, str(ROOT / 'bin' / 'pr-rebase'), *args], stdout=out, stderr=out, start_new_session=True, cwd=ROOT)
+    return 'started'
+
+
 def default_actions():
     """What each fact does on this Mac."""
 
     def merged(item):
         from after_merge import after_merge
 
-        return {'after_merge': after_merge(item['repo'], item['pr'])}
+        return {'after_merge': after_merge(item['repo'], item['pr']), 'pr_rebase': pr_rebase('after-merge', '--repo', item['repo'])}
 
     def review(item):
         done = subprocess.run(
@@ -279,7 +292,7 @@ def default_actions():
             attention,
             {'state': 'conflicting', 'repo': item['repo'], 'pr': item['pr'], 'at': ledger.now(), 'mergeState': item.get('state', 'DIRTY')},
         )
-        return {'listed': 'conflicting'}
+        return {'listed': 'conflicting', 'pr_rebase': pr_rebase('one', '--repo', item['repo'], '--pr', str(item['pr']))}
 
     def session_ended(item):
         done = subprocess.run(

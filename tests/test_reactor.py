@@ -89,9 +89,12 @@ class Reactor(unittest.TestCase):
 
     def test_conflicting_is_a_state_of_its_own(self):
         self.follow((40, 'pr_updated', {'url': URL, 'state': 'open', 'review': 'none', 'mergeability': 'conflicting', 'session': 's9'}))
-        reactor.drain(reactor.default_actions())
+        with mock.patch.object(reactor, 'pr_rebase', return_value='started') as rebase:
+            reactor.drain(reactor.default_actions())
         listed = [json.loads(line) for line in (reactor.state_dir() / 'attention.jsonl').read_text().splitlines()]
         self.assertEqual((listed[0]['state'], listed[0]['pr']), ('conflicting', 7))
+        # The conflicting PR is handed to bin/pr-rebase.
+        rebase.assert_called_once_with('one', '--repo', 'o/r', '--pr', '7')
 
     def test_a_failed_handler_stays_in_the_inbox_and_is_tried_again(self):
         self.follow((50, 'pr_updated', {'url': URL, 'state': 'merged', 'review': 'none', 'mergeability': 'mergeable'}))
