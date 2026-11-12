@@ -89,7 +89,7 @@ read as shell words, so a script that writes the file itself is not caught; the
 gate stops the plain path. `bash_job` is never blocked.
 
 `references.mjs` holds the references schema and the UI globs for both the
-worker gate and `bin/ui-references`, the PR-side check: a change touching
+worker gate and `ui-references.mjs` (run as `bin/ui-references`), the PR-side check: a change touching
 `ui.globs` fails unless it commits a `references.json` under `ui.research`
 (default `docs/research/ui/<topic>/`) and the PR description cites each url.
 Tests: `worker-gate.test.mjs`, `ui-references.test.mjs`. `ao/owner-rules.md`
