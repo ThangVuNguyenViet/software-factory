@@ -33,11 +33,20 @@ class ShipDesignDiff(unittest.TestCase):
         gh = root / 'gh'
         gh.write_text(f'#!/bin/sh\nif [ "$2" = view ]; then cat {self.body}; else cat > {self.body}; fi\n')
         gh.chmod(0o755)
+        # A stand-in bin/pr-ready: prints and exits with what the test writes to ready.txt (first line the exit code).
+        self.ready = root / 'ready.txt'
+        self.ready.write_text('0\nPR 7 is ready: CLEAN\n')
+        ready = root / 'pr-ready'
+        ready.write_text(f'#!/bin/sh\necho "$@" >> {root / "ready.log"}\ntail -n +2 {self.ready} >&2\nexit $(head -1 {self.ready})\n')
+        ready.chmod(0o755)
+        self.ready_log = root / 'ready.log'
         self.env = {
             **os.environ,
             'SHIP_SYSCTL': str(sysctl),
             'SHIP_GATE_LOCK': str(root / 'gate.lock'),
             'SHIP_GH': str(gh),
+            'SHIP_PR_READY': str(ready),
+            'SHIP_REPO': 'o/r',
             'GIT_AUTHOR_NAME': 't',
             'GIT_AUTHOR_EMAIL': 't@t',
             'GIT_COMMITTER_NAME': 't',
@@ -90,6 +99,21 @@ class ShipDesignDiff(unittest.TestCase):
         self.assertEqual(body.count('<!-- design-diff:start -->'), 1)
         self.assertEqual(body.count('<!-- design-diff:end -->'), 1)
         self.assertIn(':::added', body)
+
+    def test_a_pr_that_conflicts_with_its_base_gets_no_page(self):
+        self.ready.write_text('1\nPR 7 is DIRTY: it conflicts with its base; bin/pr-rebase rebases it\n')
+        done = self.request('--pr', '7')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('PR 7 is DIRTY', done.stderr)
+        self.assertNotIn('Review needed', done.stdout)
+        self.assertFalse((self.report / 'approval.md').exists())
+        self.assertFalse((self.report / 'request.json').exists())
+        self.assertEqual(self.body.read_text(), 'What this PR does.\n')
+        self.assertEqual(self.ready_log.read_text().split(), ['o/r', '7'])
+
+    def test_a_clean_pr_is_asked_of_pr_ready_before_its_page_is_written(self):
+        self.assertEqual(self.request('--pr', '7').returncode, 0)
+        self.assertEqual(self.ready_log.read_text().split(), ['o/r', '7'])
 
     def test_a_generator_that_fails_leaves_a_note_and_never_stops_the_request(self):
         self.write('ship.json', json.dumps({'steps': [{'name': 'tests', 'run': 'true'}], 'design': {'layers': [{'kind': 'procedure'}]}}))

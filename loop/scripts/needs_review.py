@@ -8,13 +8,13 @@ stdout: {"review": str}   (the list's file)
 import json
 
 from eligibility import PENDING, load_json
-from loop import ROOT, every_ticket, finish, load_spec, pending_pages, pull_requests, review_list, state
+from loop import ROOT, every_ticket, finish, load_spec, page_repo, pending_pages, pr_ready, pull_requests, review_list, state
 
 current = state()
 target = ROOT / 'plans/reports/loop/needs-review.md'
 target.parent.mkdir(parents=True, exist_ok=True)
 room = load_spec().get('autostart', {}).get('max_running')
-target.write_text(review_list(every_ticket(), pending_pages(pulls=pull_requests()), json.loads(current['proposal']), json.loads(current['stale']),
+target.write_text(review_list(every_ticket(), pending_pages(pulls=pull_requests(), ready=lambda folder, pr, page: pr_ready(page_repo(folder), pr, page)), json.loads(current['proposal']), json.loads(current['stale']),
                               json.loads(current['parked']), json.loads(current['running']), room,
                               json.loads(current.get('to_close', '[]')), json.loads(current.get('not_checked', '[]')),
                               len(load_json(PENDING))))
