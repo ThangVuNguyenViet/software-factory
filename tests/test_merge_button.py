@@ -52,11 +52,6 @@ class WithLedger(unittest.TestCase):
         )
         reaction.start()
         self.addCleanup(reaction.stop)
-        revert = mock.patch.object(
-            after_merge, 'propose_revert', side_effect=lambda *a: self.handled.append(('revert', a[1])) or {'revert': 'url'}
-        )
-        revert.start()
-        self.addCleanup(revert.stop)
 
 
 class Ledger(WithLedger):
@@ -142,12 +137,14 @@ class ExactlyOnce(WithLedger):
         self.assertEqual(sorted(bool(o.get('already')) for o in outcomes), [False, True])
         self.assertEqual(self.handled, [('seen', 7)])
 
-    def test_a_mismatched_sha_proposes_a_revert_once(self):
+    def test_a_mismatched_sha_gets_one_note_naming_both_shas(self):
         moved = {**self.PULL, 'headRefOid': B}
         first = self.event(reviewed=A, pull=moved)
-        self.assertEqual(first['verdict'], 'unseen')
-        self.assertTrue(self.event(reviewed=A, pull=moved)['already'])
-        self.assertEqual(self.handled, [('revert', 7)])
+        self.assertEqual(first['note'], f'The review page showed `{A}`; the merged head is `{B}`.')
+        again = self.event(reviewed=A, pull=moved)
+        self.assertTrue(again['already'])
+        self.assertEqual(len(ledger.acknowledgements('o/r', 7, B)), 1)
+        self.assertEqual(self.handled, [])
 
     def test_a_merge_the_runner_missed_is_handled_by_the_sweep(self):
         # Runner offline: no event ran. The sweep later sees the merged PR and calls the same settle with source 'sweep'.
@@ -157,12 +154,31 @@ class ExactlyOnce(WithLedger):
         self.assertTrue(self.event()['already'])  # the runner comes back and delivers the old event
         self.assertEqual(self.handled, [('seen', 7)])
 
-    def test_a_failed_revert_is_tried_again(self):
-        after_merge.propose_revert.side_effect = lambda *a: self.handled.append(('revert', 7)) or {'revert_error': 'denied'}
-        moved = {**self.PULL, 'headRefOid': B}
-        self.event(pull=moved)
-        self.event(pull=moved)
-        self.assertEqual(self.handled, [('revert', 7), ('revert', 7)])
+    def test_missing_evidence_never_reverts(self):
+        """Owner ruling (2026-11-12, every project): no page, no reviewed sha, an unfinished review and a different sha are notes only."""
+        git_calls = []
+        real_run = after_merge.run
+
+        def watch(*command, cwd=None):
+            git_calls.append(command)
+            return subprocess.CompletedProcess(command, 1, '', 'not in this test')
+
+        cases = {
+            'no page': lambda: after_merge.settle('o/r', 1, {**self.PULL}, None, Path('/c')),
+            'no reviewed sha': lambda: after_merge.settle_claimed('o/r', 2, A, None, M, pull=self.PULL),
+            'unfinished review': lambda: after_merge.settle_claimed(
+                'o/r', 3, B, A, M, review='ineligible', pull={**self.PULL, 'headRefOid': B}
+            ),
+            'different sha': lambda: after_merge.settle('o/r', 4, {**self.PULL, 'headRefOid': B}, A, Path('/c')),
+        }
+        with mock.patch.object(after_merge, 'run', watch):
+            for name, case in cases.items():
+                outcome = case()
+                self.assertIn('note', outcome, name)
+                self.assertNotIn('revert', json.dumps(outcome).lower(), name)
+        self.assertEqual([c for c in git_calls if 'revert' in c or ('pr', 'create') == c[1:3]], [])
+        self.assertFalse(hasattr(after_merge, 'propose_revert'))
+        self.assertIs(after_merge.run, real_run)
 
     def test_merged_without_a_finished_review_is_said_loudly(self):
         outcome = self.click()
@@ -181,7 +197,7 @@ class ExactlyOnce(WithLedger):
 
 
 class FakeGitHub:
-    """`gh api graphql` answers with a PR whose state the test sets; everything else fails loudly."""
+    """Stands in for the shared GitHub reader: answers with a PR whose state the test sets."""
 
     def __init__(self, head, state='OPEN', merge_state='CLEAN', ci='SUCCESS', draft=False, base='main'):
         self.pull = {

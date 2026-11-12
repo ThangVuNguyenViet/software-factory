@@ -23,6 +23,8 @@ What a click does
       PR's issues, closes out its AO session, and lets the loop start the next ticket. GitHub's merge event later finds the claim and
       only acknowledges it.
   AO's own review of the head is shown, and a missing or unfinished one is written next to the merge, never hidden.
+  Nothing here or in the merge reaction ever reverts a merge (owner, 2026-11-12, every project): missing evidence is a note only.
+  GitHub is read through loop/scripts/ghcache.py: REST, one shared answer per PR, ETags, a quota floor and backoff.
 Exit codes of `merge`: 0 merged, 1 refused (nothing changed), 2 stopped part-way (said why; nothing merged).
 """
 
@@ -42,16 +44,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
+import ghcache
 import ledger
 
 PORT = int(os.environ.get('MERGE_BUTTON_PORT', '8765'))
-GH = os.environ.get('MERGE_BUTTON_GH', 'gh')
 AO = os.environ.get('MERGE_BUTTON_AO') or 'ao'
 SHIP = os.environ.get('MERGE_BUTTON_SHIP', str(ROOT / 'bin' / 'ship'))
 CI_WAIT = int(os.environ.get('MERGE_BUTTON_CI_WAIT', '1800'))
 POLL = int(os.environ.get('MERGE_BUTTON_POLL', '15'))
 TOKEN_TTL = 600
-READY_STATES = {'CLEAN', 'HAS_HOOKS'}
+READY_STATES = {'CLEAN', 'HAS_HOOKS'}  # REST mergeable_state, upper-cased
 REVIEW_DONE = 'up_to_date'
 
 
@@ -70,26 +72,14 @@ def run(*command, cwd=None, timeout=900):
         return subprocess.CompletedProcess(command, 1, '', str(failed))
 
 
-def gh_json(*args):
-    done = run(GH, *args)
-    if done.returncode:
-        raise Refused(f'GitHub could not be read: {(done.stderr or done.stdout).strip()[-300:]}')
-    return json.loads(done.stdout)
-
-
-def pull_state(repo, pr):
-    """GitHub's view of the PR now: head, base, draft, merge state and the CI rollup for that head."""
-    owner, name = repo.split('/')
-    query = (
-        'query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){'
-        'url state isDraft headRefName headRefOid baseRefName mergeStateStatus mergeable '
-        'mergeCommit{oid} commits(last:1){nodes{commit{oid statusCheckRollup{state}}}}}}}'
-    )
-    data = gh_json('api', 'graphql', '-f', f'query={query}', '-f', f'o={owner}', '-f', f'n={name}', '-F', f'p={pr}')
-    pull = data['data']['repository']['pullRequest']
-    node = (pull['commits']['nodes'] or [{}])[0].get('commit') or {}
-    rollup = (node.get('statusCheckRollup') or {}).get('state') or 'NONE'
-    return {**pull, 'ci': rollup if node.get('oid') == pull['headRefOid'] else 'NONE'}
+def pull_state(repo, pr, max_age=15):
+    """GitHub's view of the PR now, through the shared, conditional, rate-floored REST cache (loop/scripts/ghcache.py)."""
+    try:
+        return ghcache.pull_state_or_raise(repo, pr, max_age)
+    except ghcache.RateLimited as limited:
+        raise Stopped(str(limited)) from None
+    except RuntimeError as failed:
+        raise Refused(f'GitHub could not be read: {failed}') from None
 
 
 def review_state(pr_url, sha, session=None):
@@ -169,7 +159,9 @@ def wait_until_clean(repo, pr, head, timeout=CI_WAIT, every=POLL, clock=time.mon
             raise Stopped(f'the branch moved to {pull["headRefOid"][:9]} while waiting')
         if pull['ci'] in ('FAILURE', 'ERROR'):
             raise Stopped(f'CI failed on {head[:9]}')
-        return pull if pull['mergeStateStatus'] in READY_STATES and pull['ci'] in ('SUCCESS', 'NONE') else None
+        if pull.get('stale'):
+            return None  # below the quota floor: wait, never merge on an old answer
+        return pull if pull['mergeStateStatus'] in READY_STATES and pull['ci'] == 'SUCCESS' else None
 
     pull = ledger.wait_for(look, timeout, every, clock=clock, sleep=sleep)
     if pull is None:

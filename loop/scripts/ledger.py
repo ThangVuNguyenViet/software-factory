@@ -2,7 +2,7 @@
 
 Two paths can learn of the same merge: the owner's local merge button (bin/merge-button) and GitHub's merge event (on_github.py). Each
 merge is keyed (repo, pr, merged head sha) and claimed by an atomic exclusive create of one file. Whoever creates it handles the merge;
-the other path finds the file and only appends an acknowledgement beside it, so nothing is closed, ended or reverted twice.
+the other path finds the file and only appends an acknowledgement beside it, so nothing is closed, ended or noted twice.
 
 The page record (`reviewed/`) is written when a review page's merge link is made (bin/merge-button link), outside any worktree, so it
 survives AO removing the worker's worktree after the merge.
@@ -105,11 +105,6 @@ def finish(repo, pr, sha, outcome):
     """Adds the outcome to the claim. Only the path that won the claim calls this."""
     path = merge_path(repo, pr, sha)
     _write_atomic(path, {**(_read(path) or {}), 'outcome': outcome, 'finished': now()})
-
-
-def release(repo, pr, sha):
-    """Gives up a claim whose handling failed part-way (a revert that could not be made), so a later event tries again."""
-    merge_path(repo, pr, sha).unlink(missing_ok=True)
 
 
 def _alive(pid):
