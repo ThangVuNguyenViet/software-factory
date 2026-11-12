@@ -436,6 +436,14 @@ class Launch(unittest.TestCase):
         text = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 1}})
         self.assertIn('Routine steps you take yourself', text)
 
+    def test_a_ui_ticket_starts_with_the_ui_research_procedure(self):
+        import launch
+        ui = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 2, 'title': 'CareHub landing page', 'body': ''}})
+        self.assertTrue(ui.startswith('This ticket builds UI. Start with the ui-research procedure'))
+        self.assertIn('procedures/ui-research', ui)
+        api = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 3, 'title': 'Retry the webhook', 'body': 'queue'}})
+        self.assertNotIn('ui-research', api)
+
     def test_a_worker_prompt_names_its_ticket_never_waits_and_never_merges(self):
         import launch
         text = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 433}})

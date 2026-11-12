@@ -33,6 +33,9 @@ FAKE_AO = textwrap.dedent(
         if project is None:
             sys.exit('no such project')
         print(json.dumps({'status': 'ok', 'project': project}))
+    elif args[:2] == ['project', 'ls']:
+        save()
+        print(json.dumps({'projects': [{'id': key} for key in state['projects']]}))
     elif args[:2] == ['project', 'set-config']:
         if '--config-json' in args or '--clear' in args:
             save()
@@ -91,7 +94,9 @@ FULL_CONFIG = {
 }
 
 
-class FactorySetup(unittest.TestCase):
+class Fixture(unittest.TestCase):
+    """A project repository with a GitHub-like origin, and a fake ao and gh."""
+
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix='factory-setup-test-')).resolve()
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
@@ -164,6 +169,8 @@ class FactorySetup(unittest.TestCase):
     def main_head(self):
         return self.run_git(self.origin, 'rev-parse', 'main').stdout.strip()
 
+
+class FactorySetup(Fixture):
     def test_rules_missing_opens_a_pr_and_leaves_rules_config_alone(self):
         main_before = self.main_head()
         result = self.setup()
@@ -279,6 +286,108 @@ class FactorySetup(unittest.TestCase):
         result = self.setup()
         self.assertIn('+ opened rules PR', result.stdout)
         self.assertEqual(self.state()['projects']['app']['config']['agentRulesFile'], 'ao/worker-rules.md')
+
+
+class FactorySetupCheck(Fixture):
+    """--check: a project lacking the rules files or the ready gate fails, and names what it lacks."""
+
+    def check(self, *projects):
+        return subprocess.run([str(SCRIPT), '--check', *projects], env=self.env, capture_output=True, text=True, timeout=60, check=False)
+
+    def wire_gate(self):
+        workflows = self.repo / '.github' / 'workflows'
+        workflows.mkdir(parents=True)
+        (workflows / 'ship-reviewed-checks.yml').write_text(
+            'jobs:\n  r:\n    uses: acme/software-factory/.github/workflows/ship-reviewed.yml@main\n'
+        )
+        self.commit('.github')
+
+    def test_a_bare_project_fails_naming_each_gap(self):
+        result = self.check()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('app: lacks 3', result.stdout)
+        self.assertIn('orchestratorRulesFile is not set', result.stdout)
+        self.assertIn('agentRulesFile is not set', result.stdout)
+        self.assertIn('no workflow on origin/main runs the ready gate', result.stdout)
+        self.assertEqual(self.writes(), [], '--check changes nothing')
+
+    def test_rules_set_but_absent_from_the_default_branch_fail(self):
+        self.state_config({'orchestratorRulesFile': 'ao/orchestrator-rules.md', 'agentRulesFile': 'ao/worker-rules.md'})
+        self.wire_gate()
+        result = self.check('app')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('names ao/worker-rules.md, which is not on origin/main', result.stdout)
+
+    def test_a_project_with_rules_and_gate_passes(self):
+        self.install_rules()
+        self.wire_gate()
+        self.state_config({'orchestratorRulesFile': 'ao/orchestrator-rules.md', 'agentRulesFile': 'ao/worker-rules.md'})
+        result = self.check('app')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn('app: ok', result.stdout)
+        self.assertIn('no ui.globs', result.stdout, 'a project without UI globs is warned, not failed')
+
+    def test_the_rules_pr_adds_the_ready_gate_once_software_factory_has_it(self):
+        branch = self.run_git(ROOT, 'rev-parse', 'HEAD').stdout.strip()
+        missing = subprocess.run(
+            [str(SCRIPT), '--dry-run', 'app'], env={**self.env, 'SOFTWARE_FACTORY_REF': branch}, capture_output=True, text=True, check=False
+        )
+        self.assertIn('ready gate not installed', missing.stdout, 'not offered while ship-reviewed.yml is not on software-factory yet')
+        factory = subprocess.run(
+            ['git', '-C', str(ROOT), 'remote', 'get-url', 'origin'], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        owner = factory.split(':')[-1].split('/')[-2]
+        self.run_git(self.repo, 'remote', 'set-url', 'origin', f'git@github.com:{owner}/app.git')
+        self.run_git(self.repo, 'config', f'url.{self.origin}.insteadOf', f'git@github.com:{owner}/app.git')
+        with_gate = self.fake_factory_ref_with_gate()
+        result = subprocess.run(
+            [str(SCRIPT), '--dry-run', 'app'],
+            env={**self.env, 'SOFTWARE_FACTORY_REF': with_gate},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertIn('+++ b/app:.github/workflows/ship-reviewed-checks.yml', result.stdout)
+        self.assertIn(f'uses: {owner}/software-factory/.github/workflows/ship-reviewed.yml@main', result.stdout)
+        workflows = self.repo / '.github' / 'workflows'
+        workflows.mkdir(parents=True)
+        (workflows / 'own-gate.yml').write_text('run: node scripts/ship/ready-gate.mjs --all\n')
+        self.commit('.github')
+        again = subprocess.run(
+            [str(SCRIPT), '--dry-run', 'app'],
+            env={**self.env, 'SOFTWARE_FACTORY_REF': with_gate},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotIn('ship-reviewed-checks.yml', again.stdout, "a project with its own gate (hackathon's) gets no second one")
+
+    def fake_factory_ref_with_gate(self):
+        """A commit object in software-factory's repository whose tree has ship-reviewed.yml, without touching any branch."""
+        blob = subprocess.run(
+            ['git', '-C', str(ROOT), 'hash-object', '-w', '--stdin'],
+            input='name: ship reviewed\n',
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        tree = subprocess.run(
+            ['git', '-C', str(ROOT), 'mktree'], input=f'100644 blob {blob}\tship-reviewed.yml\n', capture_output=True, text=True, check=True
+        ).stdout.strip()
+        github = subprocess.run(
+            ['git', '-C', str(ROOT), 'mktree'], input=f'040000 tree {tree}\tworkflows\n', capture_output=True, text=True, check=True
+        ).stdout.strip()
+        root = subprocess.run(
+            ['git', '-C', str(ROOT), 'mktree'], input=f'040000 tree {github}\t.github\n', capture_output=True, text=True, check=True
+        ).stdout.strip()
+        return subprocess.run(
+            ['git', '-C', str(ROOT), 'commit-tree', root, '-m', 'gate'], env=self.env, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    def state_config(self, fields):
+        state = self.state()
+        state['projects']['app']['config'].update(fields)
+        Path(self.env['FAKE_AO_STATE']).write_text(json.dumps(state))
 
 
 if __name__ == '__main__':
