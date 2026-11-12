@@ -37,14 +37,14 @@ class RuleTable(unittest.TestCase):
             (self.folder / path).parent.mkdir(parents=True, exist_ok=True)
             (self.folder / path).write_text('')
 
-    def run_table(self, text, *args):
+    def run_table(self, text, *args, today='2026-11-12'):
         (self.folder / 'AGENTS.md').write_text(text)
         return subprocess.run(
             [sys.executable, str(RULE_TABLE), *args, str(self.folder / 'AGENTS.md')],
             check=False,
             capture_output=True,
             text=True,
-            env={**os.environ, 'HOME': str(self.folder)},
+            env={**os.environ, 'HOME': str(self.folder), 'RULE_TABLE_TODAY': today},
         )
 
     def test_lists_the_rules_nothing_enforces(self):
@@ -91,6 +91,70 @@ class RuleTable(unittest.TestCase):
         text = TABLE.replace('`scripts/hooks/pre-commit`', '`scripts/hooks/pre-commit` refuses `HEAD` on `main`')
         result = self.run_table(text, '--check')
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+STRICT = """# Owner rules
+
+| Rule | Enforced by | Tested by |
+| --- | --- | --- |
+| Never commit on main | `scripts/hooks/pre-commit` | `tests/pre-commit.test.mjs` |
+| Research before UI | none until 2026-12-01: the gate lands next | |
+"""
+
+
+class StrictRuleTable(unittest.TestCase):
+    """--strict: what the owner wants enforced by the harness fails the gate when it is enforced by nothing."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        (self.folder / 'scripts/hooks').mkdir(parents=True)
+        (self.folder / 'scripts/hooks/pre-commit').write_text('')
+        (self.folder / 'tests').mkdir()
+        (self.folder / 'tests/pre-commit.test.mjs').write_text("run('scripts/hooks/pre-commit')")
+
+    def run_table(self, text, today='2026-11-12'):
+        (self.folder / 'rules.md').write_text(text)
+        return subprocess.run(
+            [sys.executable, str(RULE_TABLE), '--strict', str(self.folder / 'rules.md')],
+            check=False, capture_output=True, text=True, env={**os.environ, 'RULE_TABLE_TODAY': today},
+        )  # fmt: skip
+
+    def test_passes_with_tested_enforcers_and_dated_exceptions(self):
+        result = self.run_table(STRICT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('2 rules, 1 enforced', result.stdout)
+
+    def test_a_plain_none_fails(self):
+        result = self.run_table(STRICT.replace('none until 2026-12-01: the gate lands next', 'none'))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('"Research before UI": enforced by none', result.stderr)
+
+    def test_an_exception_fails_on_its_date(self):
+        result = self.run_table(STRICT, today='2026-12-02')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('ran out on 2026-12-01', result.stderr)
+
+    def test_an_exception_cannot_be_put_far_off(self):
+        result = self.run_table(STRICT.replace('2026-12-01', '2027-06-01'))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('more than 30 days ahead', result.stderr)
+
+    def test_an_enforced_rule_names_its_test(self):
+        result = self.run_table(STRICT.replace('`tests/pre-commit.test.mjs`', ''))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('name the test that fails when its enforcer is removed', result.stderr)
+
+    def test_the_test_must_exercise_the_enforcer(self):
+        (self.folder / 'tests/pre-commit.test.mjs').write_text('assert.ok(true)')
+        result = self.run_table(STRICT)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('does not mention pre-commit', result.stderr)
+
+    def test_removing_the_enforcer_fails(self):
+        (self.folder / 'scripts/hooks/pre-commit').unlink()
+        result = self.run_table(STRICT)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('scripts/hooks/pre-commit does not exist', result.stderr)
 
 
 if __name__ == '__main__':
