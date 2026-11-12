@@ -27,3 +27,11 @@ test('CI enforces: with the publish step on main, a ready PR without the review 
   assert.match(workflow, /SHIP_REVIEWED_ENFORCE: '1'/);
   assert.ok(existsSync(new URL('./publish.mjs', import.meta.url)), 'enforcement needs the step that posts the status');
 });
+
+test('the caller grants the write permissions the reusable workflow asks for, or every run fails at startup', () => {
+  const caller = readFileSync(new URL('../.github/workflows/ship-reviewed-checks.yml', import.meta.url), 'utf8');
+  for (const permission of ['statuses: write', 'pull-requests: write', 'contents: read']) {
+    assert.ok(workflow.includes(permission), permission);
+    assert.ok(caller.includes(permission), `the caller lacks ${permission}`);
+  }
+});

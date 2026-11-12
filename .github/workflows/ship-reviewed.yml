@@ -5,6 +5,10 @@
 #     pull_request:
 #       types: [opened, synchronize, reopened, ready_for_review]
 #     workflow_dispatch:
+#   permissions:          # a called workflow gets no more than this; without it every run fails at startup
+#     statuses: write
+#     pull-requests: write
+#     contents: read
 #   jobs:
 #     reviewed:
 #       uses: ThangVuNguyenViet/software-factory/.github/workflows/ship-reviewed.yml@main
