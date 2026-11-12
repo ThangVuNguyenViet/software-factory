@@ -125,6 +125,34 @@ class ShipLocal(unittest.TestCase):
             self.assertIn(f'Merge this commit: http://127.0.0.1:1/merge?repo=acme%2Fwidgets&pr=7&sha={self.head}', line)
         self.assertIn('data-gate="passed"', self.page.read_text())
 
+    def test_the_queued_page_is_posted_before_the_gates_first_step_starts(self):
+        # A gate that is still queued must never leave the owner without a page (hackathon #703: 7th in the queue at merge time).
+        started = Path(self.tmp.name) / 'first-step-started'
+        (self.repo / 'ship.json').write_text(
+            json.dumps(
+                {
+                    'steps': [
+                        {
+                            'name': 'first',
+                            'run': f'{sys.executable} -c "import time; open({str(started)!r}, \'w\').write(repr(time.time()))"',
+                        }
+                    ]
+                }
+            )
+        )
+        self.git('commit', '-qam', 'a gate step that records when it starts')
+        self.head = self.git('rev-parse', 'HEAD')
+        ao = Path(self.env['SHIP_AO'])
+        ao.write_text(
+            f'#!{sys.executable}\nimport sys, time\nopen({str(self.ao_log)!r}, "a").write(repr(time.time()) + " " + " ".join(sys.argv[1:]) + "\\n")\n'
+        )
+        self.assertEqual(self.run_local(sandbox=False).returncode, 0)
+        reports = [line.split(' ', 1) for line in self.ao_log.read_text().splitlines() if line.split(' ', 2)[1] == 'report']
+        queued = [float(at) for at, text in reports if 'gate queued' in text]
+        self.assertEqual(len(queued), 1, reports)
+        self.assertTrue(started.exists(), 'the gate step never ran')
+        self.assertLess(queued[0], float(started.read_text()), 'the queued page was posted after the gate had started')
+
     def test_the_js_checks_accept_the_receipt_and_refuse_an_edited_page(self):
         self.assertEqual(self.run_local(sandbox=False).returncode, 0)
         check = f"import('{ROOT / 'ship' / 'receipt.mjs'}').then((m) => console.log(JSON.stringify(m.receiptProblem('acme/widgets', 7, '{self.head}'))))"

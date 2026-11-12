@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ghCall } from './github.mjs';
+import { receiptFile, receiptProblem, signature } from './receipt.mjs';
 import { askPrReady, draftComment, enforcing, readyVerdict, warnComment } from './ready-gate.mjs';
 
 const script = fileURLToPath(new URL('./ready-gate.mjs', import.meta.url));
@@ -149,5 +152,50 @@ esac
     assert.match(calls2, /issues\/2\/comments -f body=<!-- ship-ready-gate:warn b{40} -->\nNot ready to merge yet: no `acme\/reviewed`/);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('with no GitHub status, readyVerdict keeps a draft for a failed or other-head receipt and allows a passed receipt for the head', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ship-ready-receipt-'));
+  const saved = { SHIP_LEDGER_DIR: process.env.SHIP_LEDGER_DIR, SHIP_PAGE_KEY: process.env.SHIP_PAGE_KEY };
+  process.env.SHIP_LEDGER_DIR = join(dir, 'ledger');
+  process.env.SHIP_PAGE_KEY = join(dir, 'key');
+  try {
+    const key = 'k'.repeat(64);
+    writeFileSync(process.env.SHIP_PAGE_KEY, key);
+    const page = join(dir, 'review.html');
+    writeFileSync(page, '<html>review</html>');
+    const other = 'b'.repeat(40);
+    // Writes a signed receipt for `forHead` at the path a PR at `atHead` is looked up by.
+    const write = (gate, forHead = head, atHead = head) => {
+      const body = { schema: 'ship-local-receipt/1', repo: 'o/r', pr: 9, head: forHead, page, pageSha256: createHash('sha256').update(readFileSync(page)).digest('hex'),
+        merge: `http://127.0.0.1:1/merge?repo=o%2Fr&pr=9&sha=${forHead}`, gate, session: 's', reported: null, at: 'now' };
+      const file = receiptFile('o/r', 9, atHead);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify({ ...body, sig: signature(key, body) }));
+    };
+    const judge = (draft = false) => readyVerdict({ draft, head, statuses: [], context, mergeable: clean, promote: true, receipt: () => receiptProblem('o/r', 9, head) });
+
+    write({ state: 'failed', position: null, commit: head, steps: [] });
+    assert.equal(judge().action, 'draft');
+    assert.match(judge().reason, /the gate is failed on 2dea83aa1/);
+    assert.equal(judge(true).action, 'keep', 'a draft with a failed gate stays a draft');
+
+    write({ state: 'passed', position: null, commit: other, steps: [] }, other, head);
+    assert.equal(judge().action, 'draft');
+    assert.match(judge().reason, /is for o\/r#9@bbbbbbbbb/);
+
+    write({ state: 'queued', position: 3, commit: null, steps: [] });
+    assert.match(judge().reason, /the gate is queued \(position 3\)/);
+
+    write({ state: 'passed', position: null, commit: head, steps: [] });
+    assert.deepEqual(judge(), { action: 'keep', reason: `reviewed at ${head}` });
+    assert.equal(judge(true).action, 'ready', 'a draft with a passed receipt for its head may be marked ready');
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
   }
 });
