@@ -23,26 +23,89 @@ function world({ globs = ['apps/*/src/screens/**', 'landing/**/*.{html,tsx,css}'
 const write = (path) => ({ toolName: 'write', input: { path, content: '<html></html>' } });
 const bash = (command) => ({ toolName: 'bash', input: { command } });
 
-test('REPLAY hackathon-138: its first deliverable, a landing page in the artifact folder with no research, is blocked', () => {
+test('REPLAY hackathon-138: its first deliverable, a landing page in the artifact folder with no research, is blocked when written', () => {
   const { artifacts, guard } = world();
   const page = join(artifacts, 'carehub-landing-research.html');
   const blocked = guard(write(page));
   assert.equal(blocked?.block, true);
   assert.match(blocked.reason, /carehub-landing-research\.html is a UI page in the session artifact folder/u);
   assert.match(blocked.reason, /research\/<topic>\/references\.json does not exist/u);
+  assert.match(blocked.reason, /at least 3 real products/u);
   assert.ok(blocked.reason.includes(RESEARCH_PROCEDURE), 'names the procedure to run');
-  // Built by a script and redirected, copied in, or registered as an artifact: blocked too.
-  for (const command of [`python3 /tmp/lp138/build.py > ${page}`, `cp /tmp/lp138/out.html ${artifacts}/carehub-landing-en.html`,
-    `ao artifact add ${page}`, `ao report --checkpoint --artifact ${page} --note landing`]) {
+  // Built by a script and redirected, or copied in: blocked too.
+  for (const command of [`python3 /tmp/lp138/build.py > ${page}`, `cp /tmp/lp138/out.html ${artifacts}/carehub-landing-en.html`]) {
     assert.equal(guard(bash(command))?.block, true, command);
   }
+});
+
+test('REPLAY hackathon-138: the same landing page written in the app directory (ship.json ui.globs) is still blocked', () => {
+  const { guard } = world();
+  const blocked = guard(write('landing/carehub/index.html'));
+  assert.equal(blocked?.block, true);
+  assert.match(blocked.reason, /landing\/carehub\/index\.html is a UI file \(ship\.json ui\.globs: landing/u);
+  // A marker does not exempt product UI: only pages in the session artifact folder can be owner-reading pages.
+  const marked = { toolName: 'write', input: { path: 'landing/carehub/index.html', content: '<meta name="explainer" content="x">' } };
+  assert.equal(guard(marked)?.block, true);
+  assert.equal(guard(bash('cat /tmp/lp138/out.html > landing/carehub/index.html'))?.block, true);
+});
+
+test('viewing a built file is never gated: ao preview, ao render, ao artifact add, ao report --artifact need no references.json', () => {
+  const { repo, artifacts, guard } = world();
+  const page = join(artifacts, 'carehub-landing-en.html');
+  writeFileSync(page, '<html><body>landing</body></html>');
+  for (const command of [
+    `ao preview ${page}`, `ao preview ${page} 2>&1 | tail -3`, `ao render ${page}`, `ao render --check ${page}`,
+    `ao artifact add ${page}`, `ao report --checkpoint --artifact ${page} --note landing`, `ao report --done --artifact=${page} --note x`,
+    `ao preview ${join(repo, 'landing/index.html')}`,
+  ]) assert.equal(guard(bash(command)), undefined, command);
+});
+
+test('REPLAY nestle-vn-11 and nestle-vn-12: an explainer or walkthrough in the artifact folder with no references.json passes', () => {
+  const { artifacts, guard } = world();
+  // The exact commands the gate refused on 2026-11-12.
+  const explainer = join(artifacts, 'sales-1-explainer.html');
+  const walkthrough = join(artifacts, 'sales-1-walkthrough', 'walkthrough.html');
+  assert.equal(guard(bash(`ao preview ${explainer} 2>&1 | tail -3; ao report --done --note "fixed" --artifact ${explainer}`)), undefined);
+  assert.equal(guard(bash(`ao report --done --artifact ${walkthrough} --note "Walkthrough done"`)), undefined);
+  // Writing them is exempt by file name (ship.json ui.explainers adds patterns) ...
+  for (const path of [explainer, walkthrough, join(artifacts, 'weekly-report.html')]) assert.equal(guard(write(path)), undefined, path);
+  // ... or by the page marker, whatever the name.
+  for (const head of ['<meta name="review-page" content="owner review">', '<meta name="explainer" content="owner reading">', '<style data-review-shared>\n:root{}</style>']) {
+    assert.equal(guard({ toolName: 'write', input: { path: join(artifacts, 'sales-1.html'), content: `<!doctype html>${head}<main></main>` } }), undefined, head);
+  }
+  // An edit reads the page on disk; a cp reads its source.
+  const marked = join(artifacts, 'brief.html');
+  writeFileSync(marked, '<meta name="explainer" content="owner reading"><p>x</p>');
+  assert.equal(guard({ toolName: 'edit', input: { path: marked } }), undefined);
+  assert.equal(guard(bash(`cp ${marked} ${artifacts}/brief-v2.html`)), undefined);
+  assert.equal(guard(write(join(artifacts, 'sales-1.html')))?.block, true, 'an unmarked, unnamed page is still UI');
+});
+
+test('ship.json ui.explainers adds owner-reading file names', () => {
+  const base = world();
+  writeFileSync(join(base.repo, 'ship.json'), JSON.stringify({ steps: [], ui: { globs: [], explainers: ['briefs/**/*.html'] } }));
+  assert.equal(base.guard(write(join(base.artifacts, 'briefs', 'sales-1.html'))), undefined);
+  assert.equal(base.guard(write(join(base.artifacts, 'sales-1.html')))?.block, true);
+});
+
+test('generated review and explainer pages carry the marker', async () => {
+  const { hasPageMarker } = await import('./references.mjs');
+  const { build } = await import('../../review/review-page.mjs');
+  const { renderPage } = await import('../../explainer/render-explainer.mjs');
+  const { readFileSync } = await import('node:fs');
+  const page = build({ title: 'T', body: '<p>x</p>' });
+  assert.match(page, /<meta name="review-page"/u);
+  const explainer = renderPage(JSON.parse(readFileSync(new URL('../../explainer/examples/sc-4.json', import.meta.url), 'utf8')));
+  assert.match(explainer, /<meta name="explainer"/u);
+  assert.ok(hasPageMarker(page) && hasPageMarker(explainer));
+  assert.equal(hasPageMarker('<html><style>:root{}</style></html>'), false);
 });
 
 test('with three studied references the same page is allowed', () => {
   const { artifacts, guard } = world();
   research(join(artifacts, 'research', 'landing'));
   assert.equal(guard(write(join(artifacts, 'carehub-landing-en.html'))), undefined);
-  assert.equal(guard(bash(`ao artifact add ${artifacts}/carehub-landing-en.html`)), undefined);
+  assert.equal(guard(bash(`python3 build.py > ${artifacts}/carehub-landing-en.html`)), undefined);
 });
 
 test('ship.json ui.globs gate repository files; other files stay free', () => {
