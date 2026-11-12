@@ -29,6 +29,7 @@ Config is written only with field flags of `ao project set-config`. --config-jso
 read back and every field this script does not own is compared with the original. A difference is an error.
 
 Environment: AO and GH choose the binaries (defaults: `ao`, and bin/gh-agent beside this script when it exists, else `gh`).
+FACTORY_SETUP_TICKET adds a `Ticket: <value>` trailer to the rules commit, for projects whose checks require one.
 SOFTWARE_FACTORY sets the checkout written into postCreate (default: the path of the software-factory AO project, else this checkout).
 """
 
@@ -256,7 +257,11 @@ def push_rules_branch(repo, branch, base, files):
             (tree / path).parent.mkdir(parents=True, exist_ok=True)
             (tree / path).write_text(content)
         git(tree, 'add', *files)
-        git(tree, 'commit', '-m', 'chore(ao): install factory rules files\n\nManaged by software-factory bin/factory-setup.')
+        message = 'chore(ao): install factory rules files\n\nManaged by software-factory bin/factory-setup.'
+        # A project whose checks refuse a commit without a ticket trailer (hackathon's check-ticket-trailer) names it here.
+        if os.environ.get('FACTORY_SETUP_TICKET'):
+            message += f'\n\nTicket: {os.environ["FACTORY_SETUP_TICKET"]}'
+        git(tree, 'commit', '-m', message)
         git(tree, 'push', 'origin', f'HEAD:refs/heads/{branch}')
     finally:
         git(repo, 'worktree', 'remove', '--force', str(tree), check=False)

@@ -188,6 +188,11 @@ class FactorySetup(Fixture):
         self.assertEqual(len(create), 1)
         self.assertEqual(create[0][create[0].index('--base') + 1], 'main')
 
+    def test_a_ticket_trailer_goes_on_the_rules_commit(self):
+        self.setup(env={'FACTORY_SETUP_TICKET': '672'})
+        branch = self.run_git(self.origin, 'branch', '--list', 'factory-setup/rules-*').stdout.split()[0]
+        self.assertIn('Ticket: 672', self.run_git(self.origin, 'log', '-1', '--format=%B', branch).stdout)
+
     def test_open_rules_pr_is_not_opened_twice(self):
         self.setup()
         result = self.setup()
