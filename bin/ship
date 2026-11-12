@@ -360,8 +360,10 @@ def approval_document(report, summary, commit, gate_result, since, documents):
     pressure = gate_result.get('ranUnderMemoryPressure')
     if pressure:
         lines += [
-            f'**Checks ran under critical memory pressure** (level {pressure["level"]}) after waiting '
-            f'{round(pressure["waitedSeconds"] / 60)} min for it to fall.',
+            (
+                f'**Checks ran under critical memory pressure** (level {pressure["level"]}) after waiting '
+                f'{round(pressure["waitedSeconds"] / 60)} min for it to fall.'
+            ),
             '',
         ]
     asked = [item['notes'] for item in verdicts(report) if item['verdict'] == 'changes' and item.get('notes')]
