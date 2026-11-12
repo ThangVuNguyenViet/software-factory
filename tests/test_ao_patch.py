@@ -316,6 +316,8 @@ class AoPatch(unittest.TestCase):
         self.write('frontend/src/chat.ts', 'export const thought = 1\n')
         self.write('packages/product-ui/package.json', '{}')
         self.write('packages/product-ui/package-lock.json', '{}')
+        self.write('package.json', '{}')
+        self.write('package-lock.json', '{}')
         self.commit_and_tag('v0.1.1')
         self.make_patch('0001-thought.patch', 'frontend/src/chat.ts', '= 1', '= 2')
         self.ao_patch('rebase', '--tag', 'v0.1.1', check=0)
@@ -327,6 +329,7 @@ class AoPatch(unittest.TestCase):
         self.assertEqual(
             order,
             [
+                ('.', ['ci', '--ignore-scripts']),
                 ('frontend', ['ci', '--ignore-scripts']),
                 ('packages/product-ui', ['ci', '--ignore-scripts']),
                 ('frontend', ['run', 'typecheck']),

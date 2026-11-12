@@ -484,6 +484,9 @@ def build_steps(items, tree, binary, ldflags):
     )
     if front:
         ci = ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund']
+        if (tree / 'package-lock.json').exists():
+            # The repo root's own tooling (frontend:typecheck, product-ui:check) installs here first, as upstream's workflows do.
+            steps.append(('npm ci root', ci, tree))
         steps.append(('npm ci', ci, frontend))
         steps += [(f'npm ci {rel}', ci, tree / rel) for rel in local_packages(tree, frontend)]
         steps += [
