@@ -9,39 +9,33 @@
   merge-button merge --repo OWNER/NAME --pr N --sha SHA --checkout DIR
         the same merge from a terminal
 
+Local first (owner, 2026-11-12): GitHub is the history, not the engine. GitHub Actions may never report, so the merge rests on the LOCAL
+review receipt bin/ship-local writes for the exact head (ledger.receipt: schema ship-local-receipt/1, signed with this Mac's page key,
+gate passed on that commit, page unchanged), not on CI.
+
 What a click does
-  GET /merge shows a confirm page: the PR, the commit the page showed, GitHub's state for it now, and AO's review of it. The page's
-  form carries a one-time token; only POST /merge with that token acts. Then, holding a per-PR lock:
+  GET /merge shows a confirm page: the PR, the commit (a full 40-hex sha), the receipt (gate result, page link, head) and AO's review
+  of it. The page's form carries a one-time token; only POST /merge with that token acts. Then, holding a per-PR lock:
    1. Logs the click (plans/reports/loop/events.jsonl in the checkout) before anything else.
-   2. Refuses a SHA that is not the one recorded for the page (`link`), or a PR whose head moved since: the owner never saw it.
-   3. Brings the branch onto current main (`git rebase origin/<base>` in a temporary worktree). If main moved, the rebased commit is new:
-      runs `bin/ship gate` on it, pushes with --force-with-lease pinned to SHA, and waits for GitHub CI on the new head. Code changes
-      nothing in a rebase that applies cleanly, so the owner's look still covers it; a rebase that conflicts stops and says so.
-   4. Waits until GitHub shows the head CLEAN (mergeable, CI passing), which is what AO's merge requires.
-   5. Merges through AO: `ao pr merge N --url URL --expected-head-sha <head>`. AO checks again and squash-merges only that head.
-      AO knows a PR only through a live session; when it answers PR_NOT_FOUND (its owner was archived), the PR is claimed for a
-      live session (the one on its branch, else MERGE_BUTTON_FALLBACK_SESSION, software-factory-35) and the same pinned merge is
-      tried once more. AO reads GitHub through GraphQL before it merges (claim-pr, merge readiness); when it answers SCM_UNAVAILABLE
-      (that quota is spent), a click on the confirm page, and only a click, merges through GitHub's REST API instead, still pinned:
-      `gh api -X PUT repos/R/pulls/N/merge -f sha=<head>` as the owner's gh login; GitHub refuses it if the head moved. A failure
-      is shown on the confirm page in plain words; there is never an unpinned merge.
-   6. Claims the merge in the ledger (repo, pr, merged head) and runs the merge reaction (after_merge.settle_claimed): closes the
-      PR's issues, closes out its AO session, and lets the loop start the next ticket. GitHub's merge event later finds the claim and
-      only acknowledges it.
-  AO's own review of the head is shown, and a missing or unfinished one is written next to the merge, never hidden.
-  Nothing here or in the merge reaction ever reverts a merge (owner, 2026-11-12, every project): missing evidence is a note only.
-  GitHub is read through loop/scripts/ghcache.py: REST, one shared answer per PR, ETags, a quota floor and backoff.
-Exit codes of `merge`: 0 merged, 1 refused (nothing changed), 2 stopped part-way (said why; nothing merged).
+   2. Refuses, in plain words, a missing or invalid receipt, a receipt for another head, a PR that is not open, a draft, a branch that
+      moved, a conflict, or a sha the latest page does not show. GitHub is read ONCE by REST (GET pulls/N), as the owner's gh login.
+   3. Merges with one pinned REST call: PUT repos/R/pulls/N/merge, sha=<head>, merge_method=squash. GitHub refuses it if the head
+      moved. Never GraphQL and never `ao pr merge` here: AO reads GitHub through GraphQL (SCM_UNAVAILABLE when that quota is spent).
+   4. Claims the merge in the ledger (repo, pr, head); only the winner does the one bookkeeping step, by REST: a comment on the PR with
+      the receipt summary, the issues the PR body closes closed, and an `ao send` to the session that wrote the receipt. Nothing is
+      deleted. A second click, the merge event or the merge-watch poller finds the claim and only acknowledges it.
+  AO learns of the merge from the merge-watch poller or from that `ao send`. Nothing here ever reverts a merge.
+Exit codes of `merge`: 0 merged, 1 refused (nothing changed), 2 stopped (said why; nothing merged).
 """
 
 import argparse
 import html
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -55,13 +49,7 @@ import ledger
 
 PORT = int(os.environ.get('MERGE_BUTTON_PORT', '8765'))
 AO = os.environ.get('MERGE_BUTTON_AO') or 'ao'
-SHIP = os.environ.get('MERGE_BUTTON_SHIP', str(ROOT / 'bin' / 'ship'))
-CI_WAIT = int(os.environ.get('MERGE_BUTTON_CI_WAIT', '1800'))
-POLL = int(os.environ.get('MERGE_BUTTON_POLL', '15'))
 TOKEN_TTL = 600
-FALLBACK_SESSION = os.environ.get('MERGE_BUTTON_FALLBACK_SESSION', 'software-factory-35')
-LIVE = {'working', 'idle', 'needs_input', 'stuck', 'waiting', 'blocked'}  # AO session states that can own a PR
-READY_STATES = {'CLEAN', 'HAS_HOOKS'}  # REST mergeable_state, upper-cased
 REVIEW_DONE = 'up_to_date'
 
 
@@ -70,7 +58,7 @@ class Refused(Exception):
 
 
 class Stopped(Exception):
-    """Something changed (a push) but nothing merged; say why."""
+    """GitHub refused the merge; nothing merged. Say why."""
 
 
 def run(*command, cwd=None, timeout=900):
@@ -80,14 +68,41 @@ def run(*command, cwd=None, timeout=900):
         return subprocess.CompletedProcess(command, 1, '', str(failed))
 
 
-def pull_state(repo, pr, max_age=15):
-    """GitHub's view of the PR now, through the shared, conditional, rate-floored REST cache (loop/scripts/ghcache.py)."""
+def gh(method, path, *fields, repo=None):
+    """One GitHub REST call as the owner's gh login: (status, JSON body or {}). Never GraphQL. Notes the quota for the floor."""
+    done = run(ghcache.GH, 'api', '-i', '-X', method, path, *[a for f in fields for a in ('-f', f)], timeout=120)
+    status, headers, body = ghcache.parse_response(done.stdout or '')
+    if repo:
+        ghcache._note_rate(repo, headers)
     try:
-        return ghcache.pull_state_or_raise(repo, pr, max_age)
-    except ghcache.RateLimited as limited:
-        raise Stopped(str(limited)) from None
-    except RuntimeError as failed:
-        raise Refused(f'GitHub could not be read: {failed}') from None
+        answer = json.loads(body) if body.strip() else {}
+    except ValueError:
+        answer = {}
+    if not status:
+        answer = {'message': (done.stderr or done.stdout or 'no answer').strip()[-300:]}
+    return status, answer
+
+
+def pull_state(repo, pr):
+    """The PR now, from ONE REST read (GET repos/R/pulls/N). Refuses below the quota floor instead of asking."""
+    seen = ghcache.rate(repo)
+    if seen and seen[0] < ghcache.RATE_FLOOR and time.time() < seen[1]:
+        raise Refused(f'the GitHub API quota is below {ghcache.RATE_FLOOR}; it resets at {time.strftime("%H:%M", time.localtime(seen[1]))}')
+    status, pull = gh('GET', f'repos/{repo}/pulls/{pr}', repo=repo)
+    if status != 200:
+        raise Refused(f'GitHub could not be read ({status or "no answer"}): {pull.get("message", "")}')
+    return {
+        'url': pull['html_url'],
+        'state': 'MERGED' if pull.get('merged') else pull['state'].upper(),
+        'isDraft': bool(pull.get('draft')),
+        'headRefName': pull['head']['ref'],
+        'headRefOid': pull['head']['sha'],
+        'baseRefName': pull['base']['ref'],
+        'mergeable': pull.get('mergeable'),
+        'mergeableState': (pull.get('mergeable_state') or 'unknown').lower(),
+        'mergeCommit': pull.get('merge_commit_sha') if pull.get('merged') else None,
+        'body': pull.get('body') or '',
+    }
 
 
 def review_state(pr_url, sha, session=None):
@@ -105,7 +120,7 @@ def review_state(pr_url, sha, session=None):
 
 
 def review_with_waiver(repo, pr, pr_url, sha, session=None):
-    """The review state the confirm page and the merge note show: 'waived' when the owner opted out of the review of this head
+    """The review state the confirm page and the merge comment show: 'waived' when the owner opted out of the review of this head
     (bin/review-gate opt-out), else AO's live state."""
     from after_merge import recorded_review
 
@@ -120,179 +135,128 @@ def log_click(checkout, **event):
 
 
 def checks(repo, pr, sha):
-    """What the confirm page shows, and the reason to refuse if there is one."""
-    shown = ledger.reviewed(repo, pr)
+    """(pull, receipt, reasons to refuse): the local receipt for exactly `sha` and ONE REST read of the PR."""
+    if not ledger.HEX40.fullmatch(sha or ''):
+        raise Refused('the link does not name a full 40-character commit')
+    receipt, why = ledger.receipt(repo, pr, sha)
     pull = pull_state(repo, pr)
-    reasons = []
-    if not shown:
-        reasons.append('no review page was made for this PR with a merge link')
-    elif shown != sha:
+    reasons = [why] if why else []
+    shown = ledger.reviewed(repo, pr)
+    if shown and shown != sha:
         reasons.append(f'the latest review page shows {shown[:9]}, not {sha[:9]}: open the latest page')
     if pull['state'] != 'OPEN':
         reasons.append(f'the PR is {pull["state"].lower()}')
     elif pull['headRefOid'] != sha:
-        reasons.append(f'the branch moved to {pull["headRefOid"][:9]} after the page was made: commits nobody reviewed')
+        reasons.append(f'the branch moved to {pull["headRefOid"][:9]} after the receipt was written: commits nobody reviewed')
     if pull['isDraft']:
         reasons.append('the PR is a draft')
-    return pull, reasons
+    if pull['mergeable'] is False or pull['mergeableState'] == 'dirty':
+        reasons.append(f'{pull["headRefName"]} conflicts with {pull["baseRefName"]}; its worker resolves it and makes a new page')
+    elif pull['mergeable'] is None and pull['state'] == 'OPEN':
+        reasons.append('GitHub has not finished checking whether it merges cleanly; open the link again in a minute')
+    return pull, receipt, reasons
 
 
-def rebase_onto_base(checkout, pull, sha):
-    """The commit to merge: `sha` when the branch already sits on current base, else `sha` rebased onto it, gated and pushed."""
-    base, branch = pull['baseRefName'], pull['headRefName']
-    run('git', '-C', checkout, 'fetch', '-q', 'origin', base, branch)
-    if run('git', '-C', checkout, 'merge-base', '--is-ancestor', f'origin/{base}', sha).returncode == 0:
-        return sha, None
-    with tempfile.TemporaryDirectory() as tmp:
-        where = str(Path(tmp) / 'rebase')
-        added = run('git', '-C', checkout, 'worktree', 'add', '-q', '--detach', where, sha)
-        if added.returncode:
-            raise Refused(f'could not check out {sha[:9]}: {added.stderr.strip()[-300:]}')
-        try:
-            rebased = run('git', '-C', where, 'rebase', '-q', f'origin/{base}')
-            if rebased.returncode:
-                run('git', '-C', where, 'rebase', '--abort')
-                raise Refused(f'{branch} conflicts with current {base}; its worker resolves it and makes a new page')
-            new = run('git', '-C', where, 'rev-parse', 'HEAD').stdout.strip()
-            report = Path(tmp) / 'gate'
-            gate = run(SHIP, 'gate', '--report', str(report), cwd=where, timeout=3600)
-            if gate.returncode:
-                raise Refused(f'the gate failed on {sha[:9]} rebased onto current {base}: {(gate.stderr or gate.stdout).strip()[-400:]}')
-            pushed = run('git', '-C', where, 'push', '-q', f'--force-with-lease={branch}:{sha}', 'origin', f'HEAD:refs/heads/{branch}')
-            if pushed.returncode:
-                raise Refused(f'the push was refused (someone pushed to {branch}): {pushed.stderr.strip()[-300:]}')
-            return new, {'from': sha, 'to': new, 'base': base}
-        finally:
-            run('git', '-C', checkout, 'worktree', 'remove', '--force', where)
-
-
-def wait_until_clean(repo, pr, head, timeout=CI_WAIT, every=POLL, clock=time.monotonic, sleep=time.sleep):
-    """GitHub's state for `head` once it is CLEAN, or the last state seen. Raises Stopped when CI fails or the head moves."""
-
-    def look():
-        pull = pull_state(repo, pr)
-        if pull['headRefOid'] != head:
-            raise Stopped(f'the branch moved to {pull["headRefOid"][:9]} while waiting')
-        if pull['ci'] in ('FAILURE', 'ERROR'):
-            raise Stopped(f'CI failed on {head[:9]}')
-        if pull.get('stale'):
-            return None  # below the quota floor: wait, never merge on an old answer
-        return pull if pull['mergeStateStatus'] in READY_STATES and pull['ci'] == 'SUCCESS' else None
-
-    pull = ledger.wait_for(look, timeout, every, clock=clock, sleep=sleep)
-    if pull is None:
-        last = pull_state(repo, pr)
-        raise Stopped(f'GitHub still shows {last["mergeStateStatus"]} with CI {last["ci"]} for {head[:9]} after {timeout // 60} min')
-    return pull
-
-
-def merge(repo, pr, sha, checkout, session=None, rest_fallback=False):
-    """The click. Returns what happened, for the owner. `rest_fallback` is set only by the confirm page's POST."""
+def merge(repo, pr, sha, checkout, session=None):
+    """The click: one pinned REST squash merge of `sha` on a valid local receipt, then the bookkeeping once. Returns what happened."""
     checkout = str(Path(checkout).resolve())
     log_click(checkout, repo=repo, pr=int(pr), sha=sha)
     with ledger.merging(repo, pr):
-        pull, reasons = checks(repo, pr, sha)
+        pull, receipt, reasons = checks(repo, pr, sha)
+        if pull['state'] == 'MERGED' and pull['headRefOid'] == sha and ledger.claimed(repo, pr, sha):
+            return {'merged': sha, 'handled': 'already', 'claim': ledger.claimed(repo, pr, sha)}
         if reasons:
             raise Refused('; '.join(reasons))
-        head, rebased = rebase_onto_base(checkout, pull, sha)
-        pull = wait_until_clean(repo, pr, head)
-        review = review_with_waiver(repo, pr, pull['url'], head, session)
-        via = ao_merge(repo, pr, pull, head, rest_fallback)
-        merged = pull_state(repo, pr)
-        merge_commit = (merged.get('mergeCommit') or {}).get('oid')
-        facts = {'reviewed': sha, 'head': head, 'mergeCommit': merge_commit, 'review': review, 'rebased': rebased, 'via': via}
-        if not ledger.claim(repo, pr, head, 'merge-button', **facts):
-            return {'merged': head, **facts, 'handled': 'already, by another path'}
-        from after_merge import settle_claimed
-
-        outcome = settle_claimed(repo, pr, head, sha, merge_commit, review=review, rebased=rebased)
-        ledger.finish(repo, pr, head, outcome)
-        return {'merged': head, **facts, 'outcome': outcome}
+        review = review_with_waiver(repo, pr, pull['url'], sha, session)
+        merge_commit = rest_merge(repo, pr, sha)
+        facts = {'reviewed': sha, 'head': sha, 'mergeCommit': merge_commit, 'review': review, 'via': 'github rest'}
+        if not ledger.claim(repo, pr, sha, 'merge-button', **facts):
+            return {'merged': sha, **facts, 'handled': 'already, by another path'}
+        outcome = bookkeep(repo, pr, sha, merge_commit, pull, receipt, review)
+        ledger.finish(repo, pr, sha, outcome)
+        return {'merged': sha, **facts, 'outcome': outcome}
 
 
-# What AO's error codes mean, in the owner's words, for the confirm page.
-AO_REASONS = {
-    'PR_NOT_FOUND': 'AO does not track this PR (the session that owned it is gone)',
-    'SCM_UNAVAILABLE': 'AO could not read the PR from GitHub (its GitHub GraphQL quota is probably spent)',
-    'PR_NOT_MERGEABLE': 'GitHub says the PR cannot be merged as it is: closed, a draft, or conflicting (its branch may be being rebased)',
-    'PR_HEAD_CHANGED': 'the branch moved after the page was made',
-    'PR_PRECONDITIONS': 'GitHub does not show the PR ready to merge (checks or review)',
-}
+def rest_merge(repo, pr, head):
+    """GitHub's REST squash merge of `head` only (PUT pulls/N/merge with sha=head; GitHub refuses it when the head moved). Returns the
+    merge commit. Raises Stopped, saying why, when nothing merged."""
+    status, answer = gh('PUT', f'repos/{repo}/pulls/{pr}/merge', f'sha={head}', 'merge_method=squash', repo=repo)
+    if status == 200 and answer.get('merged'):
+        return answer.get('sha')
+    meaning = {409: 'the branch moved', 405: 'GitHub says it cannot be merged as it is', 422: 'GitHub refused the request'}.get(status, '')
+    detail = answer.get('message') or f'HTTP {status}'
+    raise Stopped(f"GitHub's merge of {head[:9]} was refused: {meaning + ': ' if meaning else ''}{detail}. Nothing merged.")
 
 
-def plain(said):
-    """AO's answer as the owner reads it: each known code's meaning with the code, else the answer's tail."""
-    known = [f'{meaning} ({code})' for code, meaning in AO_REASONS.items() if code in said]
-    return '; '.join(known) if known else said.strip()[-300:]
+CLOSES = re.compile(r'\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+([\w.-]+/[\w.-]+)?#(\d+)', re.IGNORECASE)
 
 
-def ao_merge(repo, pr, pull, head, rest_fallback=False):
-    """Merges `head` and returns how: 'ao', 'ao after claim', or 'github rest'. Raises Stopped, saying why, when nothing merged.
-
-    `ao pr merge` pinned to `head`. AO answers PR_NOT_FOUND for a PR whose owning session was archived; then the PR is claimed for a
-    live session and the same pinned merge is tried once more. When AO cannot reach GitHub (SCM_UNAVAILABLE) and the owner clicked
-    (`rest_fallback`), GitHub's REST merge with the same pin does it."""
-    command = (AO, 'pr', 'merge', str(pr), '--url', pull['url'], '--expected-head-sha', head)
-    done = run(*command, timeout=300)
-    if not done.returncode:
-        return 'ao'
-    said = (done.stderr or done.stdout).strip()
-    if 'PR_NOT_FOUND' in said or 'Unknown PR' in said:
-        session = live_owner(pull.get('headRefName', ''))
-        claimed = run(AO, 'session', 'claim-pr', session, pull['url'], timeout=60)
-        if claimed.returncode:
-            said = (claimed.stderr or claimed.stdout).strip()
-            step = f'AO does not track PR {pr} (its session is gone), and claiming it for {session} failed'
-        else:
-            done = run(*command, timeout=300)
-            if not done.returncode:
-                return 'ao after claim'
-            said = (done.stderr or done.stdout).strip()
-            step = f'AO does not track PR {pr}; it was claimed for {session}, and the merge of {head[:9]} still failed'
-    else:
-        step = f'AO refused the merge of {head[:9]}'
-    if rest_fallback and 'SCM_UNAVAILABLE' in said:
-        rest_merge(repo, pr, head, why=f'{step}: {plain(said)}')
-        return 'github rest'
-    raise Stopped(f'{step}: {plain(said)}. Nothing merged.')
+def linked_issues(repo, body):
+    """The issue numbers of `repo` the PR body closes (closes #N, fixes owner/name#N, ...), in order, once each."""
+    found = []
+    for other, number in CLOSES.findall(body or ''):
+        if (not other or other.lower() == repo.lower()) and int(number) not in found:
+            found.append(int(number))
+    return found
 
 
-def rest_merge(repo, pr, head, why):
-    """GitHub's REST squash merge of `head` only (GitHub refuses it when the head moved), as the owner's gh login."""
-    done = run(
-        ghcache.GH, 'api', '-X', 'PUT', f'repos/{repo}/pulls/{pr}/merge', '-f', f'sha={head}', '-f', 'merge_method=squash', timeout=120
+def receipt_summary(repo, pr, sha, merge_commit, receipt, review):
+    gate = receipt.get('gate') or {}
+    steps = ', '.join(
+        f'{s.get("step")} {"ok" if s.get("exitCode") == 0 else "exit " + str(s.get("exitCode"))}' for s in gate.get('steps') or []
     )
-    try:
-        answer = json.loads(done.stdout or '{}')
-    except ValueError:
-        answer = {}
-    if done.returncode or not answer.get('merged'):
-        status = (
-            'the branch moved'
-            if 'HTTP 409' in done.stderr
-            else 'GitHub says it cannot be merged as it is'
-            if 'HTTP 405' in done.stderr
-            else ''
-        )
-        detail = answer.get('message') or (done.stderr or done.stdout).strip()[-300:]
-        raise Stopped(
-            f"{why}. GitHub's own merge of {head[:9]} was refused too: {status + ': ' if status else ''}{detail}. Nothing merged."
-        )
+    lines = [
+        f"Merged `{sha}` with the owner's Merge button: squash, pinned to this head (merge commit `{merge_commit}`).",
+        '',
+        f'- Gate: {gate.get("state")} on `{gate.get("commit")}`' + (f' ({steps})' if steps else ''),
+        f'- Review page: `{receipt.get("page")}` (sha256 `{str(receipt.get("pageSha256"))[:12]}`)',
+        f'- Receipt: written {receipt.get("at")}' + (f' by {receipt["session"]}' if receipt.get('session') else ''),
+        f'- Code review of this head: {review}',
+    ]
+    line = review_line(review)
+    if line:
+        lines += ['', f'**{line}**']
+    return '\n'.join(lines)
 
 
-def live_owner(branch):
-    """The live AO session whose branch the PR's branch belongs to, else FALLBACK_SESSION."""
-    listed = run(AO, 'session', 'ls', '--json', timeout=60)
-    try:
-        sessions = json.loads(listed.stdout or '{}').get('data', [])
-    except ValueError:
-        sessions = []
-    for session in sessions:
-        own = session.get('branch') or ''
-        namespace = own.removesuffix('/root')
-        if own and (branch == own or branch.startswith((namespace + '/', own + '-'))) and session.get('status') in LIVE:
-            return session['id']
-    return FALLBACK_SESSION
+def review_line(review):
+    from after_merge import review_line as said
+
+    return said(review)
+
+
+def bookkeep(repo, pr, sha, merge_commit, pull, receipt, review):
+    """The one step after the merge, run only by the path that claimed it, all by REST: a comment on the PR with the receipt summary,
+    the issues the PR body names closed, and a note to the session that posted the receipt. Deletes nothing."""
+    outcome = {'verdict': 'seen', 'reviewed': sha, 'merged_head': sha, 'review': review, 'closed': [], 'skipped': []}
+    line = review_line(review)
+    if line:
+        outcome['review_warning'] = line
+    status, _ = gh(
+        'POST', f'repos/{repo}/issues/{pr}/comments', f'body={receipt_summary(repo, pr, sha, merge_commit, receipt, review)}', repo=repo
+    )
+    outcome['commented'] = status == 201
+    for number in linked_issues(repo, pull.get('body')):
+        status, issue = gh('GET', f'repos/{repo}/issues/{number}', repo=repo)
+        if status != 200 or issue.get('pull_request') or issue.get('state') != 'open':
+            outcome['skipped'].append(number)
+            continue
+        status, _ = gh('PATCH', f'repos/{repo}/issues/{number}', 'state=closed', 'state_reason=completed', repo=repo)
+        (outcome['closed'] if status == 200 else outcome['skipped']).append(number)
+    session = receipt.get('session')
+    if session:
+        told = run(
+            AO,
+            'send',
+            '--session',
+            session,
+            '--message',
+            f"PR #{pr} merged at {sha[:9]} (the commit your review page showed) with the owner's Merge button. "
+            'Report done (ao report --done) and stop; do not push to this branch again.',
+            timeout=60,
+        )
+        outcome['told'] = {'session': session, 'ok': told.returncode == 0}
+    return outcome
 
 
 # The loopback server. Tokens are one-time and short-lived; nothing is served beyond 127.0.0.1.
@@ -310,18 +274,27 @@ def page(title, body):
 
 def confirm_page(repo, pr, sha, checkout):
     try:
-        pull, reasons = checks(repo, pr, sha)
+        pull, receipt, reasons = checks(repo, pr, sha)
     except Refused as refused:
         return page('Cannot merge', f'<h1>Cannot merge PR {html.escape(str(pr))}</h1><p class="bad">{html.escape(str(refused))}</p>')
     review = review_with_waiver(repo, pr, pull['url'], sha)
     rows = [
         (
             f'<p><a href="{html.escape(pull["url"])}">{html.escape(repo)}#{html.escape(str(pr))}</a>, '
-            f'commit <code>{html.escape(sha[:12])}</code> (the one on your review page)</p>'
+            f'head <code>{html.escape(sha)}</code></p>'
         ),
-        f'<p>GitHub: {html.escape(pull["mergeStateStatus"])}, CI {html.escape(pull["ci"])}</p>',
-        f'<p class="{"" if review in (REVIEW_DONE, "waived") else "warn"}">Code review for this commit: {html.escape(review)}</p>',
     ]
+    if receipt:
+        gate = receipt.get('gate') or {}
+        page_url = Path(receipt['page']).as_uri()
+        rows += [
+            (
+                f'<p>Gate: {html.escape(str(gate.get("state")))} on <code>{html.escape(str(gate.get("commit"))[:12])}</code>, '
+                f'{html.escape(str(receipt.get("at")))}</p>'
+            ),
+            f'<p>Review page: <a href="{html.escape(page_url)}">{html.escape(receipt["page"])}</a></p>',
+        ]
+    rows.append(f'<p class="{"" if review in (REVIEW_DONE, "waived") else "warn"}">Code review for this commit: {html.escape(review)}</p>')
     if reasons:
         return page(
             'Cannot merge',
@@ -333,7 +306,7 @@ def confirm_page(repo, pr, sha, checkout):
     return page(
         f'Merge PR {pr}',
         f'<h1>Merge PR {html.escape(str(pr))}?</h1>{"".join(rows)}'
-        '<p>It is brought onto current main first; if main moved, the gate runs again before the merge.</p>'
+        '<p>Squash-merges exactly this head. If the branch moves first, GitHub refuses it.</p>'
         f'<form method="post" action="/merge"><input type="hidden" name="token" value="{token}">'
         '<button type="submit">Merge</button></form>',
     )
@@ -369,7 +342,7 @@ class Handler(BaseHTTPRequestHandler):
                 403, page('Expired', '<p class="bad">This confirm page has expired. Open the link on the review page again.</p>')
             )
         try:
-            done = merge(task['repo'], task['pr'], task['sha'], task['checkout'], rest_fallback=True)
+            done = merge(task['repo'], task['pr'], task['sha'], task['checkout'])
         except ledger.Busy as busy:
             return self._send(409, page('Busy', f'<p class="warn">{html.escape(str(busy))}</p>'))
         except (Refused, Stopped) as stop:

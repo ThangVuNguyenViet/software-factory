@@ -12,12 +12,21 @@ Layout under SHIP_LEDGER_DIR (default ~/.dsh/state/ship-ledger):
   merges/<owner>__<name>#<pr>@<sha>.json  the claim: {"source", "at", ...}, then the outcome once handled
   merges/<owner>__<name>#<pr>@<sha>.acks.jsonl   one line per later path that found the claim
   locks/<owner>__<name>#<pr>.lock         held while the merge button works on a PR, so two clicks never merge twice
+  receipts/<owner>__<name>#<pr>@<sha>.json  the local review receipt bin/ship-local writes for that exact head (below)
+
+The local review receipt (schema ship-local-receipt/1, agreed with software-factory-35 on 2026-11-12) is what the Merge button merges on,
+instead of GitHub CI: {schema, repo, pr, head, base, page, pageSha256, merge, gate: {state, position, commit, steps}, session, reported,
+at, sig}. `sig` is HMAC-SHA256 over the canonical JSON of the rest (Python's json.dumps with sort_keys and no spaces), keyed with the trimmed
+text of this Mac's page key (SHIP_PAGE_KEY, default ~/.dsh/state/ship-page.key, the key ship/stamp.mjs signs pages with).
 
 Runs on macOS's /usr/bin/python3 (3.9).
 """
 
+import hashlib
+import hmac
 import json
 import os
+import re
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -105,6 +114,63 @@ def finish(repo, pr, sha, outcome):
     """Adds the outcome to the claim. Only the path that won the claim calls this."""
     path = merge_path(repo, pr, sha)
     _write_atomic(path, {**(_read(path) or {}), 'outcome': outcome, 'finished': now()})
+
+
+RECEIPT_SCHEMA = 'ship-local-receipt/1'
+HEX40 = re.compile(r'[0-9a-f]{40}')
+
+
+def receipt_path(repo, pr, sha):
+    return root() / 'receipts' / f'{slug(repo, pr)}@{sha}.json'
+
+
+def page_key():
+    """This Mac's page key (the one ship/stamp.mjs signs with), or None when there is none."""
+    path = Path(os.environ.get('SHIP_PAGE_KEY') or Path.home() / '.dsh/state/ship-page.key')
+    try:
+        return path.read_text().strip() or None
+    except OSError:
+        return None
+
+
+def receipt_sig(key, receipt):
+    body = {k: v for k, v in receipt.items() if k != 'sig'}
+    canonical = json.dumps(body, sort_keys=True, separators=(',', ':')).encode()  # as bin/ship-local signs: non-ASCII as \uXXXX
+    return hmac.new(key.encode(), canonical, hashlib.sha256).hexdigest()
+
+
+def receipt(repo, pr, sha):
+    """(receipt, None) when a valid local receipt says the gate passed on exactly `sha` of `repo#pr`, else (None, the plain reason)."""
+    if not HEX40.fullmatch(sha or ''):
+        return None, 'the link does not name a full 40-character commit'
+    path = receipt_path(repo, pr, sha)
+    found = _read(path)
+    if found is None:
+        return None, f'no local review receipt for {sha[:9]}: the gate result for this exact commit is not on this Mac'
+    key = page_key()
+    if not key:
+        return None, 'this Mac has no page key, so the receipt cannot be checked'
+    if not isinstance(found, dict) or not hmac.compare_digest(str(found.get('sig', '')), receipt_sig(key, found)):
+        return None, f'the receipt for {sha[:9]} is not signed by this Mac (sig)'
+    gate = found.get('gate') if isinstance(found.get('gate'), dict) else {}
+    wrong = [
+        (found.get('schema') == RECEIPT_SCHEMA, f'it is not a {RECEIPT_SCHEMA} receipt (schema)'),
+        (found.get('repo') == repo, f'it is for {found.get("repo")}, not {repo} (repo)'),
+        (str(found.get('pr')) == str(pr), f'it is for PR {found.get("pr")}, not {pr} (pr)'),
+        (found.get('head') == sha, f'it is for {str(found.get("head"))[:9]}, not {sha[:9]} (head)'),
+        (gate.get('state') == 'passed', f'the gate has not passed: it is {gate.get("state") or "missing"} (gate.state)'),
+        (gate.get('commit') == sha, f'the gate ran on {str(gate.get("commit"))[:9]}, not {sha[:9]} (gate.commit)'),
+    ]
+    for ok, why in wrong:
+        if not ok:
+            return None, f'the receipt for {sha[:9]} does not allow a merge: {why}'
+    try:
+        page = Path(found.get('page') or '').read_bytes()
+    except OSError:
+        return None, f'the review page {found.get("page")} is gone (page)'
+    if hashlib.sha256(page).hexdigest() != found.get('pageSha256'):
+        return None, f'the review page {found.get("page")} changed after the receipt was written (pageSha256)'
+    return found, None
 
 
 def _alive(pid):
