@@ -3,6 +3,8 @@
 
   factory-setup PROJECT_ID              apply, printing a diff of everything it changes
   factory-setup --dry-run PROJECT_ID    print the same diff, change nothing
+  factory-setup --check [PROJECT_ID ...]  change nothing; exit 1 naming each project (every AO project by default) that lacks
+                                        the rules files in its config or the ready gate on its default branch
 
 What a factory project gets:
   1. ao/orchestrator-rules.md and ao/worker-rules.md in its repository. AO only takes repo-relative rules files, so the two files from
@@ -15,6 +17,13 @@ What a factory project gets:
   4. workersRequestReview: true. `ao project set-config` has no field flag for it, and --config-json replaces the whole config, so this
      is reported and never written.
   5. A worker automation named "Weekly research scan", created only when the project has no automation with that name.
+
+--check is what every project must have before an agent works there, read from AO and origin's default branch:
+  - orchestratorRulesFile and agentRulesFile set, and both files on the default branch;
+  - the ready gate (a PR stays a draft until its head is reviewed): a workflow calling software-factory's ship-reviewed.yml, or the
+    project's own ready-gate script run by a workflow. software-factory's ship/ready-gate.mjs is the gate; this only checks it is wired.
+    Where it is missing, the rules PR also adds a caller of it, once ship-reviewed.yml is on software-factory's default branch;
+  - and, as a warning, ship.json ui.globs, without which the worker gate and bin/ui-references know no UI file but artifact pages.
 
 Config is written only with field flags of `ao project set-config`. --config-json and --clear are refused. After writing, the config is
 read back and every field this script does not own is compared with the original. A difference is an error.
@@ -47,6 +56,7 @@ AUTOMATION_NAME = 'Weekly research scan'
 AUTOMATION_CRON = '0 9 * * 1'
 AUTOMATION_TZ = 'Asia/Ho_Chi_Minh'
 RULES_BRANCH_PREFIX = 'factory-setup/rules-'
+READY_GATE_MARKERS = ('ship-reviewed.yml', 'ready-gate.mjs', 'ready-gate')
 
 RESEARCH_PROMPT = """\
 Weekly research scan for the {project} project. Research only: never start implementation, never open a PR, never spawn workers.
@@ -146,6 +156,46 @@ def wanted_rules(project_id):
     return {path: HEADER.format(path=path, project=project_id) + (ROOT / path).read_text() for path in RULES.values()}
 
 
+READY_GATE_CALLER_PATH = '.github/workflows/ship-reviewed-checks.yml'
+READY_GATE_WORKFLOW = '.github/workflows/ship-reviewed.yml'
+READY_GATE_CALLER = """\
+# Managed by software-factory bin/factory-setup: a PR stays a draft until its head is reviewed (owner, 2026-11-12).
+name: ship reviewed checks
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+jobs:
+  reviewed:
+    uses: {owner}/software-factory/{workflow}@main
+    secrets: inherit
+"""
+
+
+def ready_gate_wired(repo, ref):
+    """The workflows on `ref` that run the ready gate."""
+    workflows = [f for f in tracked_files(repo, ref) if f.startswith('.github/workflows/') and f.endswith(('.yml', '.yaml'))]
+    return [f for f in workflows if any(marker in (file_on(repo, ref, f) or '') for marker in READY_GATE_MARKERS)]
+
+
+def ready_gate_plan(repo, ref):
+    """({path: text} to add, note): a caller of software-factory's ready gate, when the project has none and can call ours."""
+    if ready_gate_wired(repo, ref):
+        return {}, None
+    # The gate must be on software-factory's default branch before a project calls it; the last fetch is enough to know.
+    factory_ref = os.environ.get('SOFTWARE_FACTORY_REF', 'origin/main')
+    if file_on(ROOT, factory_ref, READY_GATE_WORKFLOW) is None:
+        return {}, f'! ready gate not installed: {READY_GATE_WORKFLOW} is not on software-factory {factory_ref} yet (software-factory#89)'
+    factory_owner = (github_slug(remote_url(ROOT)) or '/').split('/')[0]
+    owner = (github_slug(remote_url(repo)) or '/').split('/')[0]
+    if owner != factory_owner:
+        return {}, (
+            f'! ready gate not installed: {owner} cannot call a private workflow of {factory_owner}; '
+            "copy ship-reviewed.yml into the owner's shared repository, as static.yml was (Braise-Lab/nestle-vn)"
+        )
+    return {READY_GATE_CALLER_PATH: READY_GATE_CALLER.format(owner=factory_owner, workflow=READY_GATE_WORKFLOW)}, None
+
+
 def text_diff(label, before, after):
     return ''.join(
         difflib.unified_diff(
@@ -169,7 +219,8 @@ def open_rules_pr(repo, slug, branch, base, files, project_id):
     if not on_origin:
         push_rules_branch(repo, branch, base, files)
     body = (
-        'Installs the AO rules files every factory project uses, copied from software-factory `ao/`.\n\n'
+        'Installs the AO rules files every factory project uses, copied from software-factory `ao/`, and, when the project has none, '
+        'the ready gate that keeps a PR a draft until its head is reviewed.\n\n'
         f'- `{RULES["orchestratorRulesFile"]}`: standing instructions for orchestrator sessions\n'
         f'- `{RULES["agentRulesFile"]}`: standing instructions for worker sessions\n\n'
         'Both start with a "managed by software-factory bin/factory-setup" header. Edit them in software-factory, not here.\n'
@@ -228,6 +279,11 @@ def plan_rules(project, dry_run, out):
             out.append(f'! not on {ref} yet: {", ".join(missing)}')
         return not missing
     wanted = wanted_rules(project['id'])
+    gate, note = ready_gate_plan(repo, ref)
+    if note:
+        out.append(note)
+    wanted.update(gate)
+    current.update({path: file_on(repo, ref, path) for path in gate})
     stale = {path: text for path, text in wanted.items() if current[path] != text}
     if not stale:
         out.append(f'= rules files: {", ".join(RULES.values())} on {ref} match software-factory')
@@ -353,11 +409,60 @@ def setup(project_id, dry_run):
     return out
 
 
+def check_project(project):
+    """What one project lacks: (failures, warnings)."""
+    repo = Path(project.get('path') or '')
+    base = project.get('defaultBranch') or 'main'
+    config = project.get('config') or {}
+    if not (repo / '.git').exists():
+        return [f'{repo} is not a git checkout'], []
+    git(repo, 'fetch', '--quiet', 'origin', base, check=False)
+    ref = f'origin/{base}'
+    failures, warnings = [], []
+    for field, path in RULES.items():
+        value = config.get(field)
+        if not value:
+            failures.append(f'{field} is not set (bin/factory-setup {project["id"]} sets it to {path})')
+        elif file_on(repo, ref, value) is None:
+            failures.append(f'{field} names {value}, which is not on {ref}')
+    if not ready_gate_wired(repo, ref):
+        failures.append(f'no workflow on {ref} runs the ready gate (a caller of software-factory {READY_GATE_WORKFLOW})')
+    try:
+        ui = json.loads(file_on(repo, ref, 'ship.json') or '{}').get('ui') or {}
+    except ValueError:
+        ui = {}
+    if not ui.get('globs'):
+        warnings.append('ship.json has no ui.globs, so only session artifact pages count as UI for the worker gate and bin/ui-references')
+    return failures, warnings
+
+
+def check(project_ids):
+    """Prints what each project lacks; 1 when any lacks something."""
+    if not project_ids:
+        project_ids = [p['id'] for p in json.loads(ao('project', 'ls', '--json').stdout).get('projects', [])]
+    failed = False
+    for project_id in project_ids:
+        try:
+            failures, warnings = check_project(json.loads(ao('project', 'get', project_id, '--json').stdout)['project'])
+        except (Failure, KeyError, ValueError) as error:
+            failures, warnings = [f'cannot read the project: {error}'], []
+        print(f'{project_id}: {"ok" if not failures else f"lacks {len(failures)}"}')
+        print(''.join(f'  ! {line}\n' for line in failures) + ''.join(f'  ~ {line}\n' for line in warnings), end='')
+        failed = failed or bool(failures)
+    return 1 if failed else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('project_id')
+    parser.add_argument('project_id', nargs='*')
     parser.add_argument('--dry-run', action='store_true', help='print the diff and change nothing')
+    parser.add_argument('--check', action='store_true', help='change nothing; fail for each project that lacks the rules or the ready gate')
     args = parser.parse_args(argv)
+    if args.check:
+        return check(args.project_id)
+    if len(args.project_id) != 1:
+        parser.error('name one project to set up')
+    args.project_id = args.project_id[0]
     try:
         print('\n'.join(setup(args.project_id, args.dry_run)))
     except Failure as error:
