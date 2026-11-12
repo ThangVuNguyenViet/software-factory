@@ -42,7 +42,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
-import ledger  # noqa: E402
+import ledger
 
 PORT = int(os.environ.get('MERGE_BUTTON_PORT', '8765'))
 GH = os.environ.get('MERGE_BUTTON_GH', 'gh')
@@ -224,8 +224,10 @@ def confirm_page(repo, pr, sha, checkout):
         return page('Cannot merge', f'<h1>Cannot merge PR {html.escape(str(pr))}</h1><p class="bad">{html.escape(str(refused))}</p>')
     review = review_state(pull['url'], sha)
     rows = [
-        f'<p><a href="{html.escape(pull["url"])}">{html.escape(repo)}#{html.escape(str(pr))}</a>, '
-        f'commit <code>{html.escape(sha[:12])}</code> (the one on your review page)</p>',
+        (
+            f'<p><a href="{html.escape(pull["url"])}">{html.escape(repo)}#{html.escape(str(pr))}</a>, '
+            f'commit <code>{html.escape(sha[:12])}</code> (the one on your review page)</p>'
+        ),
         f'<p>GitHub: {html.escape(pull["mergeStateStatus"])}, CI {html.escape(pull["ci"])}</p>',
         f'<p class="{"" if review == REVIEW_DONE else "warn"}">Code review for this commit: {html.escape(review)}</p>',
     ]
