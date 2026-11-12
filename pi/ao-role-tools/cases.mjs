@@ -69,3 +69,36 @@ export const denied = [
   'ao status | sort -o out', 'ao status | uniq in out', 'ao status | wc --files0-from=list',
   'ao status |', '| head', 'ao status || head', 'npm test | head', 'npm test 2>&1 | head',
 ];
+
+// Tool calls the orchestrator guard sees. `nested` calls come from inside a
+// codemode script (Pi sets parentToolCallId); bash input goes through the same
+// command policy as a direct call. Each row runs in policy.test.mjs, and
+// `script` rows also run in a real Pi session (e2e.test.mjs).
+export const toolCalls = [
+  { label: 'outer codemode call', toolName: 'codemode', input: { code: 'return 1' }, allowed: true },
+  { label: 'outer edit', toolName: 'edit', input: { path: 'f', edits: [] }, allowed: false },
+  { label: 'outer write', toolName: 'write', input: { path: 'f', content: '' }, allowed: false },
+  { label: 'nested ao status', toolName: 'bash', nested: true, input: { command: 'ao status' }, allowed: true, script: "return (await tools.bash({ command: 'ao status' })).exit_code" },
+  { label: 'nested gh pr view', toolName: 'bash', nested: true, input: { command: 'gh pr view 48 --json state' }, allowed: true },
+  { label: 'nested ao status 2>&1 | head', toolName: 'bash', nested: true, input: { command: 'ao status 2>&1 | head -20' }, allowed: true },
+  { label: 'nested echo hi > /tmp/x', toolName: 'bash', nested: true, input: { command: 'echo hi > /tmp/x' }, allowed: false, reason: /Redirection is not allowed/u, script: "await tools.bash({ command: 'echo hi > /tmp/x' })" },
+  { label: 'nested ao status && touch f', toolName: 'bash', nested: true, input: { command: 'ao status && touch f' }, allowed: false, reason: /one command per call/u, script: "await tools.bash({ command: 'ao status && touch f' })" },
+  { label: 'nested python3 -c', toolName: 'bash', nested: true, input: { command: "python3 -c 'print(1)'" }, allowed: false, reason: /python3 is not available/u, script: "await tools.bash({ command: \"python3 -c 'print(1)'\" })" },
+  { label: 'nested ao status | sh', toolName: 'bash', nested: true, input: { command: 'ao status | sh' }, allowed: false, reason: /sh cannot follow a pipe/u, script: "await tools.bash({ command: 'ao status | sh' })" },
+  { label: 'nested read', toolName: 'read', nested: true, input: { path: 'README.md' }, allowed: true },
+  { label: 'nested grep', toolName: 'grep', nested: true, input: { pattern: 'x' }, allowed: true },
+  { label: 'nested find', toolName: 'find', nested: true, input: { pattern: '*.md' }, allowed: true },
+  { label: 'nested ls', toolName: 'ls', nested: true, input: {}, allowed: true },
+  { label: 'nested write', toolName: 'write', nested: true, input: { path: 'f', content: 'x' }, allowed: false, reason: /write is not available inside codemode/u, script: "await tools.write({ path: 'pwned.txt', content: 'x' })" },
+  { label: 'nested edit', toolName: 'edit', nested: true, input: { path: 'f', edits: [] }, allowed: false, reason: /edit is not available inside codemode/u, script: "await tools.edit({ path: 'README.md', edits: [{ oldText: 'a', newText: 'b' }] })" },
+  { label: 'nested codemode', toolName: 'codemode', nested: true, input: { code: 'return 1' }, allowed: false, reason: /cannot start another codemode script/u },
+  { label: 'nested MCP tool', toolName: 'mcp__dev-radius__search', nested: true, input: {}, allowed: false, reason: /not available inside codemode/u },
+  { label: 'nested tool_search', toolName: 'tool_search', nested: true, input: {}, allowed: false },
+  { label: 'nested powershell', toolName: 'powershell', nested: true, input: {}, allowed: false },
+  // Codemode resolves tools.<identifier> to the registered name; the guard
+  // matches exact names, so aliases of an allowed tool do not pass.
+  { label: 'alias Bash', toolName: 'Bash', nested: true, input: { command: 'ao status' }, allowed: false },
+  { label: 'alias bash_', toolName: 'bash_', nested: true, input: { command: 'ao status' }, allowed: false },
+  { label: 'alias mcp__shell__bash', toolName: 'mcp__shell__bash', nested: true, input: { command: 'ao status' }, allowed: false },
+  { label: 'missing tool name', toolName: undefined, nested: true, input: {}, allowed: false },
+];
