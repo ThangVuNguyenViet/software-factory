@@ -74,6 +74,18 @@ class Planted(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('lint-probe-review.html:5: a <style> block writes a colour down (#1d1d1f)', result.stderr)
 
+    def test_mermaid_step_fails_on_the_two_diagrams_that_shipped_broken(self):
+        # PR 76's description did not parse ("Parse error on line 12 ... output / wait / kill"); a ';' in a state label drew stray states.
+        self.assertTrue(step('Mermaid diagrams parse')['static'])
+        self.assertEqual(run('Mermaid diagrams parse').returncode, 0)
+        fixtures = ROOT / 'review' / 'fixtures'
+        self.plant('lint-probe-pr-description.md', (fixtures / 'pr-76-description.md').read_text())
+        self.plant('lint-probe-semicolon.html', (fixtures / 'semicolon-label.html').read_text())
+        result = run('Mermaid diagrams parse')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('lint-probe-pr-description.md:6: Mermaid cannot parse it: Parse error on line 12', result.stderr)
+        self.assertIn("lint-probe-semicolon.html:3: a ';' in a label", result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

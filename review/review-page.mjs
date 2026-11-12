@@ -6,6 +6,10 @@
 //   node review/review-page.mjs restyle <old-page.html> [--out page.html]
 //       Rebuilds a hand-written page with the shared stylesheet: drops its <style> and Mermaid set-up, turns Mermaid
 //       `style X fill:#...` lines into the shared good/bad/warn/context classes, and keeps the body as it was.
+//   node review/review-page.mjs mermaid [FILE ...]
+//       Runs every Mermaid diagram in pages, Markdown and .mmd files through Mermaid's parser (see review/mermaid-check.mjs).
+//   node review/review-page.mjs pr N
+//       The same for the description of PR N, before the PR is marked ready.
 //   node review/review-page.mjs check [FILE ...]
 //       Fails (exit 1) when a page or template has a colour of its own: a hex colour, rgb()/hsl()/oklch()..., or a named colour
 //       in a colour property, in CSS, a style attribute, an SVG paint, a Mermaid source or a script; or when a page sets up
@@ -14,6 +18,7 @@
 //
 // review-page.css and review-theme.js are the only files allowed to hold colours. A built page carries them in
 // <style data-review-shared> and <script data-review-theme>, which `check` accepts only when they match those files exactly.
+// `build`, `restyle` and `check` also run each diagram on the page through Mermaid's parser, and `build` writes no page that fails.
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -218,17 +223,20 @@ function option(args, name) {
   return at === -1 ? undefined : args[at + 1]
 }
 
-function main(argv) {
+async function main(argv) {
   const [command, ...args] = argv
-  const write = (html) => {
+  const { checkText } = await import('./mermaid-check.mjs')
+  // A page is written only when its colours come from the theme and every diagram parses.
+  const write = async (html) => {
     const out = option(args, '--out')
-    if (out) writeFileSync(out, html)
-    else process.stdout.write(html)
-    const problems = check(out ?? 'page.html', html)
+    const name = out ?? 'page.html'
+    const problems = [...check(name, html), ...(await checkText(name, html))]
     if (problems.length) {
-      console.error(problems.join('\n'))
+      console.error(`${problems.join('\n')}\n\nThe page was not written.`)
       return 1
     }
+    if (out) writeFileSync(out, html)
+    else process.stdout.write(html)
     return 0
   }
   if (command === 'build') {
@@ -248,22 +256,35 @@ function main(argv) {
     }
     return write(restyle(readFileSync(input, 'utf8')))
   }
+  if (command === 'mermaid' || command === 'pr') {
+    // `mermaid FILE...` checks diagrams in pages and Markdown; `pr N` checks a PR description before it is marked ready.
+    const { main: mermaidMain } = await import('./mermaid-check.mjs')
+    return mermaidMain(command === 'pr' ? ['--pr', ...args] : args)
+  }
   if (command === 'check') {
     const files = args.length ? args : defaultFiles()
-    const problems = files.flatMap((file) => {
-      if (!existsSync(file)) return [`${file}: no such file`]
+    const problems = []
+    for (const file of files) {
+      if (!existsSync(file)) {
+        problems.push(`${file}: no such file`)
+        continue
+      }
       const name = relative(process.cwd(), file) || file
-      return check(name, readFileSync(file, 'utf8'))
-    })
+      const text = readFileSync(file, 'utf8')
+      problems.push(...check(name, text))
+      if (/\.html?$/i.test(file)) problems.push(...(await checkText(name, text)))
+    }
     if (problems.length) {
-      console.error(`${problems.join('\n')}\n\n${problems.length} colour problem${problems.length === 1 ? '' : 's'}: a review page takes its colours from review/review-page.css, so it reads in light and dark mode.`)
+      console.error(
+        `${problems.join('\n')}\n\n${problems.length} problem${problems.length === 1 ? '' : 's'}: a review page takes its colours from review/review-page.css, so it reads in light and dark mode, and every diagram on it must parse.`,
+      )
       return 1
     }
-    console.log(`review pages: ${files.length === 1 ? 'the file takes its' : `all ${files.length} files take their`} colours from the theme`)
+    console.log(`review pages: ${files.length === 1 ? 'the file takes its' : `all ${files.length} files take their`} colours from the theme, and every diagram parses`)
     return 0
   }
-  console.error('Usage: review-page.mjs build|restyle|check ... (see the top of review/review-page.mjs)')
+  console.error('Usage: review-page.mjs build|restyle|check|mermaid|pr ... (see the top of review/review-page.mjs)')
   return 2
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2))
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
