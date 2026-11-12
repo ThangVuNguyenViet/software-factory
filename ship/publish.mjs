@@ -15,7 +15,9 @@
 // - posts the review.context status (default ship/reviewed) as success on that commit, naming it, only while the PR is open and its
 //   head is still that commit. A PR that merged or moved on gets the description but no status. That status is what
 //   ship/ready-gate.mjs needs before a PR may be ready.
-// Prints {"pr","commit","assets","status","page"} as JSON. --dry-run prints the description instead and changes nothing on GitHub.
+// - registers the page as a session artifact and reports it to the worker's thread in one checkpoint whose note holds the local Merge
+//   link for that exact head, so the owner gets one clickable page with no model turn; a signed receipt beside the page records it.
+// Prints {"pr","commit","assets","status","page","reported"} as JSON. --dry-run prints the description instead and changes nothing on GitHub.
 // SHIP_GH replaces the gh binary.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -23,7 +25,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
-import { pageProblem } from './stamp.mjs';
+import { pageProblem, writeReceipt } from './stamp.mjs';
 
 export const MARKER = '<!-- ship-review: written by ship/publish.mjs; everything below is replaced on each review -->';
 // GitHub refuses a description longer than 65,536 characters.
@@ -189,7 +191,31 @@ function main(argv) {
     gh(['api', '-X', 'POST', `repos/${slug}/statuses/${request.commit}`, '-f', 'state=success', '-f', `context=${config.context}`,
       '-f', `description=${statusDescription(request.commit)}`, '-f', `target_url=https://github.com/${slug}/pull/${request.pr}`]);
   }
-  console.log(JSON.stringify({ pr: String(request.pr), commit: request.commit, assets, status, page: resolve(page) }));
+  const reported = reportToSession({ page: resolve(page), commit: request.commit, pr: `https://github.com/${slug}/pull/${request.pr}`, merge: mergeLinkOf(page, request.commit) });
+  console.log(JSON.stringify({ pr: String(request.pr), commit: request.commit, assets, status, page: resolve(page), reported }));
+}
+
+/** The page's Merge link for `commit`, as stamp.mjs wrote it. */
+export function mergeLinkOf(page, commit) {
+  const text = readFileSync(page, 'utf8').replaceAll('&amp;', '&');
+  return (text.match(new RegExp(`https?://(?:127\\.0\\.0\\.1|localhost):\\d+/merge\\?[^"'\\s<>]*sha=${commit}[^"'\\s<>]*`)) ?? [])[0] ?? null;
+}
+
+/**
+ * Lands the page in the worker's thread with no model turn: registers it as a session artifact (`ao artifact add`), then one
+ * `ao report --checkpoint --artifact <page>` whose note carries the Merge link for this exact head, then the signed receipt
+ * ship/check-local-review.mjs requires. Without AO_SESSION_ID there is no session to report to, which the check then fails.
+ * SHIP_AO replaces the ao binary.
+ */
+export function reportToSession({ page, commit, pr, merge }, run = execFileSync, env = process.env) {
+  if (!env.AO_SESSION_ID) return 'not reported: no AO_SESSION_ID, so the page is in no worker thread';
+  if (!merge) throw new Error(`${page} has no Merge link for ${commit.slice(0, 9)}`);
+  const ao = env.SHIP_AO || 'ao';
+  run(ao, ['artifact', 'add', page], { stdio: ['ignore', 'pipe', 'pipe'] });
+  run(ao, ['report', '--checkpoint', '--artifact', page, '--pr-created', pr,
+    '--note', `Review page for ${commit} (${pr}). Merge this commit: ${merge}`], { stdio: ['ignore', 'pipe', 'pipe'] });
+  writeReceipt(page, { head: commit, session: env.AO_SESSION_ID, merge });
+  return 'reported';
 }
 
 if (isMain(import.meta)) {

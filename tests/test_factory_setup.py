@@ -354,6 +354,8 @@ class FactorySetupCheck(Fixture):
         )
         self.assertIn('+++ b/app:.github/workflows/ship-reviewed-checks.yml', result.stdout)
         self.assertIn(f'uses: {owner}/software-factory/.github/workflows/ship-reviewed.yml@main', result.stdout)
+        self.assertIn('+  statuses: write', result.stdout, 'a caller without permissions fails at startup')
+        self.assertIn('+  pull-requests: write', result.stdout)
         workflows = self.repo / '.github' / 'workflows'
         workflows.mkdir(parents=True)
         (workflows / 'own-gate.yml').write_text('run: node scripts/ship/ready-gate.mjs --all\n')

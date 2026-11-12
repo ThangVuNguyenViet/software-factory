@@ -6,8 +6,9 @@
 //
 // A page counts only when it is a registered artifact of the Orchestrator session that owns the PR (`ao session ls --json` names the
 // session by PR number in the project; `ao session get <id> --json` lists its artifactFiles) and it carries, for the PR's head sha,
-// what ship/stamp.mjs writes and signs: the head sha, the PR link, the local Merge link for that sha and the gate passed on it. A
-// hand-written or later edited page fails. Anything else fails closed too: no session owns the PR, the session registered no page, or
+// what ship/stamp.mjs writes and signs: the head sha, the PR link, the local Merge link for that sha and the gate passed on it, and
+// ship/publish.mjs reported it to that session's thread with the Merge link (its signed receipt, PAGE.reported.json). A hand-written,
+// later edited or unreported page fails. Anything else fails closed too: no session owns the PR, the session registered no page, or
 // `ao` cannot be read. The failure names the missing element. The project is --project, else AO_PROJECT_ID, else ship.json review.project.
 //
 // One REST call lists the PRs. Prints one line per PR and exits 1 when a ready PR lacks a page (0 with --warn, which only flags it).
@@ -18,7 +19,10 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
 import { draftComment, enforcing, ghCall, setDraft } from './github.mjs';
-import { pageProblem } from './stamp.mjs';
+import { pageProblem, reportProblem } from './stamp.mjs';
+
+/** Why the page cannot stand for the PR at `head`: its stamp (stamp.mjs), then whether ship/publish.mjs reported it to the session. */
+export const pageAndReportProblem = (file, head, where) => pageProblem(file, head, where) ?? reportProblem(file, head);
 
 const artifactsDir = () => join(process.env.AO_DATA_DIR || join(homedir(), '.ao', 'data'), 'artifacts');
 
@@ -34,7 +38,7 @@ export function owners(listing, project, number) {
  * Finds the registered page of a PR. `ao(args)` returns parsed JSON of one ao call. Returns {page, problem}: page is the artifact
  * file stamped for `head`, problem says why there is none. Every failure is a problem, never a pass.
  */
-export function registeredPage({ repo, project, number, head, ao, listing, problem = pageProblem, dir = artifactsDir() }) {
+export function registeredPage({ repo, project, number, head, ao, listing, problem = pageAndReportProblem, dir = artifactsDir() }) {
   if (!project) return { page: null, problem: 'no Orchestrator project is named (--project, AO_PROJECT_ID or ship.json review.project)' };
   let sessions;
   try {
@@ -116,7 +120,7 @@ function main(argv) {
     return;
   }
   console.error(`${missing.length} ready PR(s) have no registered review page for their head commit: ${missing.map((result) => `#${result.number}`).join(' ')}. `
-    + `Build one with ${config.build}, stamp it with node ship/stamp.mjs --report <report> --page <page>, and register it as an artifact.`);
+    + `Build one with ${config.build}, stamp it with node ship/stamp.mjs --report <report> --page <page>, and publish it with node ship/publish.mjs --report <report> --page <page>.`);
   if (!argv.includes('--warn')) process.exit(1);
 }
 

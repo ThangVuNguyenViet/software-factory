@@ -166,6 +166,11 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+# A called workflow gets no more than its caller grants; without these every run fails at startup.
+permissions:
+  statuses: write
+  pull-requests: write
+  contents: read
 jobs:
   reviewed:
     uses: {owner}/software-factory/{workflow}@main
