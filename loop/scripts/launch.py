@@ -15,6 +15,7 @@ itself within `autostart.max_running`, counting the loop's live sessions.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -23,6 +24,26 @@ from loop import ROOT, SKILL, SOURCES, ao_command, ao_sessions, label, load_spec
 
 LOOP = ROOT / 'plans/reports/loop'
 NAME_LIMIT = 100  # AO's display names hold at most 100 characters
+
+
+UI_WORDS = re.compile(r'\b(ui|ux|screens?|pages?|landing|layout|design|mockups?|dashboard|frontend|css|styling|redesign)\b', re.IGNORECASE)
+
+
+def is_ui(ticket):
+    """A ticket that builds something a person sees: its title or body names a screen, page or design."""
+    return bool(UI_WORDS.search(f'{ticket.get("title", "")}\n{ticket.get("body", "")}'))
+
+
+def ui_research_first(ticket):
+    """The first lines of a UI ticket's prompt: the worker gate refuses its UI files until the research is done, so start there."""
+    if not is_ui(ticket):
+        return ''
+    return (
+        f'This ticket builds UI. Start with the ui-research procedure, before any UI file: '
+        f'`{ROOT}/bin/skill-run {ROOT}/procedures/ui-research --input start.json` with topic, screen and minimum. '
+        'The worker gate refuses UI files until its references.json holds the studied references, and bin/ui-references fails the PR '
+        'unless its description cites them.\n\n'
+    )
 
 
 def key(task):
@@ -50,7 +71,7 @@ def prompt(task):
             'explainer page, then file the tickets `ready-for-agent` without waiting; the owner starts them with `start <n>`.\n'
             + routine
         )
-    return text.replace('{queue}', json.dumps([task['ticket']], indent=2)) + unattended + routine
+    return ui_research_first(task['ticket']) + text.replace('{queue}', json.dumps([task['ticket']], indent=2)) + unattended + routine
 
 
 def session_name(task):
