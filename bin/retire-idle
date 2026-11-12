@@ -7,7 +7,8 @@ A session is retired only when AO reports all of these (bin/machine.py retiremen
   - it is a worker (orchestrators are never retired) and its activity is idle;
   - its last activity is more than idleHours ago (2; ship.json `capacity.idleHours` of its project);
   - its branch state is known and has no unpushed commits;
-  - it has no PR that is still open.
+  - it has no PR that is still open;
+  - its project's ship.json does not hold it (capacity.holdWorktrees: a session id or worktree path), and that list can be read.
 The archive itself, which refuses a dirty or unpushed worktree and rescues what it can, is software-factory-58's bin/session-archive,
 called as `bin/session-archive --apply --json <session-id>` (exit 0 archived, 3 refused and left alone, 2 error). This script only
 picks the sessions. Without --apply it prints them and changes nothing.
@@ -32,11 +33,13 @@ def archive_command():
     return os.environ.get('SESSION_ARCHIVE') or str(ARCHIVE)
 
 
-def candidates(sessions, limit_for):
-    """[(session, idle hours)] the idle rule retires: live workers past their project's idle limit, all pushed, no open PR."""
+def candidates(sessions, limit_for, hold=None):
+    """[(session, idle hours)] the idle rule retires: live workers past their project's idle limit, all pushed, no open PR, and not
+    held by their project (ship.json capacity.holdWorktrees)."""
+    hold = hold or machine.hold_lookup()
     picked = []
     for session in sessions:
-        if machine.is_dead(session):
+        if machine.is_dead(session) or hold(session):
             continue
         if machine.retirement_block(session, limit_for(session.get('projectId'))) is None:
             picked.append((session, machine.idle_hours(session)))

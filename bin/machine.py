@@ -46,6 +46,10 @@ DEAD = {'exited', 'terminated', 'killed'}
 OVERRIDE_MAX_MINUTES = 240
 
 
+class HoldListError(ValueError):
+    """A project's capacity.holdWorktrees cannot be read; nothing in that project may be pruned, archived or ended."""
+
+
 class Unavailable(Exception):
     """AO or a project could not be read."""
 
@@ -179,6 +183,59 @@ def limits(project_id=None):
         ship = Path(project_path(project_id)) / 'ship.json'
         found.update({k: v for k, v in capacity_config(ship.read_text() if ship.exists() else '').items() if k in DEFAULTS})
     return found
+
+
+def holds(project_id):
+    """{session id or absolute path: reason} from the project's ship.json `capacity.holdWorktrees`: worktrees nothing may prune,
+    archive or end. An entry is a session id, a path, or {"id" or "path": ..., "reason": ...}. Raises ValueError when the list
+    cannot be read, so a caller refuses to act on that project rather than act without it."""
+    ship = Path(project_path(project_id)) / 'ship.json'
+    try:
+        config = json.loads(ship.read_text()).get('capacity') or {} if ship.exists() else {}
+    except (OSError, ValueError) as error:
+        raise HoldListError(f'{ship} cannot be read: {error}') from error
+    entries = config.get('holdWorktrees') or []
+    if not isinstance(entries, list):
+        raise HoldListError(f'{ship} capacity.holdWorktrees must be a list')
+    found = {}
+    for entry in entries:
+        if isinstance(entry, str) and entry:
+            found[entry] = 'held in ship.json'
+        elif isinstance(entry, dict) and (entry.get('id') or entry.get('path')):
+            found[entry.get('id') or entry.get('path')] = entry.get('reason') or 'held in ship.json'
+        else:
+            raise HoldListError(f'{ship} capacity.holdWorktrees has an entry that names no session or path: {entry!r}')
+    return found
+
+
+def held(session_id, tree, hold):
+    """The reason `session_id` (worktree `tree`) is held, or None. A path entry matches the worktree folder, resolved."""
+    if session_id in hold:
+        return hold[session_id]
+    target = str(Path(tree).resolve()) if tree else None
+    return next((reason for key, reason in hold.items() if target and key.startswith('/') and str(Path(key).resolve()) == target), None)
+
+
+def hold_lookup():
+    """A function giving the reason a session is held (its project's capacity.holdWorktrees), or None. A project whose hold list
+    cannot be read holds every one of its sessions: nothing there is known to be safe to end. Each project is read once."""
+    cache = {}
+
+    def reason(session):
+        project_id = session.get('projectId')
+        if not project_id:
+            return None
+        if project_id not in cache:
+            try:
+                cache[project_id] = holds(project_id)
+            except (Unavailable, ValueError) as error:
+                cache[project_id] = error
+        hold = cache[project_id]
+        if isinstance(hold, Exception):
+            return f'the hold list of {project_id} cannot be read: {hold}'
+        return held(session['id'], ao_data() / 'worktrees' / project_id / session['id'], hold)
+
+    return reason
 
 
 def limits_or_default(project_id):

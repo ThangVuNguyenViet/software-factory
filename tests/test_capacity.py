@@ -412,6 +412,33 @@ class Worktrees(Fixture):
         self.assertIn(['session', 'cleanup', '--project', 'hackathon'], calls)
         self.assertEqual(json.loads((self.root / 'ao.json').read_text())['cleanupStdin'], 'yes\n')
 
+    def test_a_held_worktree_of_an_exited_session_is_never_archived_even_with_apply(self):
+        self.setup_sessions()
+        held_path = str(self.trees / 'hackathon-3')
+        hold = ['hackathon-1', {'path': held_path, 'reason': 'leftovers saved as a patch; ticket 629 has not absorbed it'}]
+        self.sessions(json.loads((self.root / 'ao.json').read_text())['sessions'], ship={'capacity': {'holdWorktrees': hold}})
+        result = self.run_bin('prune-worktrees', '--project', 'hackathon', '--apply', ok=0)
+        self.assertEqual(self.archive_log.read_text().splitlines(), ['--apply --json hackathon-2'], 'only the unheld exited session')
+        self.assertRegex(result.stdout, r'hackathon-1 +exited +HELD \(held in ship.json\)')
+        self.assertRegex(result.stdout, r'hackathon-3 +exited +HELD \(leftovers saved as a patch; ticket 629 has not absorbed it\)')
+        self.assertTrue((self.trees / 'hackathon-1').exists())
+        self.assertTrue((self.trees / 'hackathon-3').exists())
+
+    def test_a_held_terminated_worktree_stops_ao_session_cleanup_for_its_project(self):
+        self.setup_sessions()
+        self.sessions(json.loads((self.root / 'ao.json').read_text())['sessions'], ship={'capacity': {'holdWorktrees': ['hackathon-2']}})
+        result = self.run_bin('prune-worktrees', '--project', 'hackathon', '--apply', ok=0)
+        self.assertNotIn('hackathon-2', self.archive_log.read_text())
+        self.assertNotIn(['session', 'cleanup', '--project', 'hackathon'], json.loads((self.root / 'ao.json').read_text())['calls'])
+        self.assertIn('ao session cleanup not run for hackathon', result.stderr)
+
+    def test_an_unreadable_hold_list_leaves_the_project_alone(self):
+        self.setup_sessions()
+        (self.project / 'ship.json').write_text('{"capacity": {"holdWorktrees": [3]}}')
+        result = self.run_bin('prune-worktrees', '--project', 'hackathon', '--apply', ok=1)
+        self.assertIn('hackathon left alone, its hold list cannot be read', result.stderr)
+        self.assertFalse(self.archive_log.exists())
+
     def test_without_session_archive_nothing_is_archived(self):
         self.setup_sessions()
         self.env['SESSION_ARCHIVE'] = str(self.root / 'missing')
@@ -451,6 +478,12 @@ class RetireIdle(Fixture):
         found = json.loads(self.run_bin('retire-idle', '--apply', '--json', ok=0).stdout)
         self.assertEqual({f['outcome'] for f in found}, {'refused'})
         self.assertEqual(found[0]['detail'], 'dirty worktree')
+
+    def test_a_held_session_is_never_retired(self):
+        (self.project / 'ship.json').write_text(json.dumps({'capacity': {'holdWorktrees': ['hackathon-1']}}))
+        found = json.loads(self.run_bin('retire-idle', '--apply', '--json', ok=0).stdout)
+        self.assertEqual([f['id'] for f in found], ['hackathon-5'])
+        self.assertEqual(self.archive_log.read_text().splitlines(), ['--apply --json hackathon-5'])
 
     def test_without_session_archive_nothing_is_archived(self):
         self.env['SESSION_ARCHIVE'] = str(self.root / 'missing')
@@ -586,6 +619,22 @@ class Cleanup(Fixture):
         self.assertIn('Docker volumes (never deleted): 2: braise_data, nestle-vn-objects', result.stdout)
         calls = self.docker_log.read_text().splitlines()
         self.assertEqual(calls, ['ps --format {{.Image}}', 'volume ls --format {{.Name}}'], 'reads only: no rm, rmi, prune')
+
+    def test_a_held_session_is_never_ended_and_holds_back_ao_session_cleanup(self):
+        state = json.loads((self.root / 'ao.json').read_text())
+        state['terminated'] = [{**worker('gone-1'), 'isTerminated': True, 'status': 'terminated', 'activity': 'exited'}]
+        (self.root / 'ao.json').write_text(json.dumps(state))
+        (self.project / 'ship.json').write_text(
+            json.dumps({'capacity': {'holdWorktrees': [{'id': 'done-1', 'reason': 'patch not absorbed'}]}})
+        )
+        self.machine(pressure=1, swap=(0, 1024), free_gib=20)
+        result = self.run_bin('cleanup', '--apply', ok=1)
+        self.assertEqual(self.kills(), ['done-2'])
+        self.assertIn('HELD done-1: patch not absorbed', result.stdout)
+        self.assertIn(['session', 'cleanup'], self.ao_calls(), 'only a held terminated session stops the cleanup')
+        (self.project / 'ship.json').write_text(json.dumps({'capacity': {'holdWorktrees': ['gone-1']}}))
+        result = self.run_bin('cleanup', '--apply', ok=1)
+        self.assertIn('not run: it would reach held terminated worktrees (gone-1)', result.stdout)
 
     def test_unreadable_ao_touches_nothing(self):
         self.env['AO'] = str(self.tool('broken-ao', '#!/bin/sh\nexit 1\n'))

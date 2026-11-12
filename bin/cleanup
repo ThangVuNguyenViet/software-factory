@@ -11,7 +11,9 @@ Above both lines it changes nothing and says so. At either line, with --apply, i
      a known branch state with nothing unpushed (`ao session kill <id>`);
   2. stop the agent processes of exited and deleted sessions (bin/reap-orphans --apply);
   3. `ao session cleanup`, answered "yes" on stdin, which reclaims terminated sessions' workspaces.
-It never touches a session with an open or draft PR, unpushed or unknown work, or running activity, nor an orchestrator.
+It never touches a session with an open or draft PR, unpushed or unknown work, or running activity, nor an orchestrator, nor a session
+its project holds (ship.json capacity.holdWorktrees, printed as HELD); while a terminated session is held, `ao session cleanup` is not
+run, since it cannot skip one session.
 It reports, and never deletes:
   - each terminated session's workspace with uncommitted files, which `ao session cleanup` skips (even a lone
     .claude/settings.local.json or an empty .pi folder), with the files;
@@ -129,8 +131,13 @@ def main(argv=None):
         return 2
     measured = machine.measure()
     level, reasons = line(measured, machine.DEFAULTS)
-    finished = [s for s in live if finished_block(s) is None]
-    done = {'ended': [], 'failed': {}, 'reaper': None, 'cleanup': None}
+    hold = machine.hold_lookup()
+    held = {s['id']: hold(s) for s in live + sessions if finished_block(s) is None or s.get('isTerminated')}
+    held = {sid: why for sid, why in held.items() if why}
+    finished = [s for s in live if finished_block(s) is None and s['id'] not in held]
+    # ao session cleanup cannot skip one session, so it does not run while a terminated session's worktree is held.
+    held_terminated = sorted(s['id'] for s in sessions if s.get('isTerminated') and s['id'] in held)
+    done = {'ended': [], 'failed': {}, 'reaper': None, 'cleanup': None, 'held': held}
     if level and args.apply:
         for session in finished:
             code, text = ao('session', 'kill', session['id'])
@@ -138,10 +145,13 @@ def main(argv=None):
         reaper = subprocess.run([os.environ.get('REAP_ORPHANS') or str(HERE / 'reap-orphans'), '--apply'],
                                 text=True, capture_output=True, timeout=300, check=False)  # fmt: skip
         done['reaper'] = (reaper.stdout + reaper.stderr).strip()[-400:]
-        code, text = ao('session', 'cleanup', stdin='yes\n')
-        done['cleanup'] = text[-800:]
-        if code:
-            done['failed']['ao session cleanup'] = text[-200:]
+        if held_terminated:
+            done['cleanup'] = f'not run: it would reach held terminated worktrees ({", ".join(held_terminated)})'
+        else:
+            code, text = ao('session', 'cleanup', stdin='yes\n')
+            done['cleanup'] = text[-800:]
+            if code:
+                done['failed']['ao session cleanup'] = text[-200:]
         try:
             sessions = machine.ao_json('session', 'ls', '--all', '--include-terminated').get('data', [])
         except machine.Unavailable:
@@ -166,6 +176,8 @@ def report(level, reasons, applied, finished, done, dirty, docker):
     for session in finished:
         mark = ' FAILED: ' + done['failed'][session['id']] if session['id'] in done['failed'] else ''
         print(f'  {session["id"]}{mark}')
+    for session_id, why in sorted(done['held'].items()):
+        print(f'  HELD {session_id}: {why}')
     if applied and level:
         print('Orphaned agent processes:', done['reaper'] or 'none')
         print('ao session cleanup:', done['cleanup'] or 'nothing')
