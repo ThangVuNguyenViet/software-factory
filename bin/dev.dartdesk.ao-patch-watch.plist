@@ -10,7 +10,7 @@
   </array>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>PATH</key><string>/opt/homebrew/bin:/Users/vietthangvunguyen/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PATH</key><string>/Applications/Agent Orchestrator.app/Contents/Resources/daemon:/opt/homebrew/bin:/Users/vietthangvunguyen/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>StartInterval</key><integer>21600</integer>

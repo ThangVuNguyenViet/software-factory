@@ -1,4 +1,44 @@
 // Shared with the owner-facing evidence: these exact cases run under node --test.
+const SHA = '0123456789abcdef0123456789abcdef01234567';
+const URL = 'https://github.com/ThangVuNguyenViet/software-factory/pull/90';
+// Merges the owner approved: only the pinned forms pass.
+export const mergeAllowed = [
+  `ao pr merge 90 --url ${URL} --expected-head-sha ${SHA}`,
+  `ao pr merge 90 --expected-head-sha ${SHA} --url ${URL}`,
+  `ao pr merge 90 --url ${URL} --expected-head-sha ${SHA} 2>&1 | tail -5`,
+  `gh pr merge 90 --squash --match-head-commit ${SHA}`,
+  `gh pr merge 90 --match-head-commit ${SHA} --squash`,
+];
+export const mergeDenied = [
+  'ao pr merge 90', `ao pr merge 90 --url ${URL}`, `ao pr merge 90 --expected-head-sha ${SHA}`,
+  `ao pr merge --url ${URL} --expected-head-sha ${SHA}`,
+  `ao pr merge 91 --url ${URL} --expected-head-sha ${SHA}`,
+  `ao pr merge 90 --url ${URL} --expected-head-sha ${SHA.slice(0, 39)}`,
+  `ao pr merge 90 --url ${URL} --expected-head-sha ${SHA}0`,
+  `ao pr merge 90 --url ${URL} --expected-head-sha ${SHA.toUpperCase()}`,
+  `ao pr merge 90 --url ${URL} --expected-head-sha=${SHA}`,
+  `ao pr merge 90 --url ${URL} --expected-head-sha ${SHA} --admin`,
+  `ao pr merge 90 --url ${URL} --expected-head-sha ${SHA} --url ${URL}`,
+  `ao pr merge 90 --url http://github.com/o/r/pull/90 --expected-head-sha ${SHA}`,
+  `ao pr merge 90 --url ${URL} --expected-head-sha ${SHA}; git push`,
+  `ao pr merge 90 --url ${URL} --expected-head-sha ${SHA} > out`,
+  `ao pr merge 90 --url ${URL} --expected-head-sha ${SHA} && gh pr merge 91`,
+  'gh pr merge 90', 'gh pr merge 90 --squash', `gh pr merge 90 --match-head-commit ${SHA}`,
+  `gh pr merge 90 --merge --match-head-commit ${SHA}`, `gh pr merge 90 --rebase --match-head-commit ${SHA}`,
+  `gh pr merge 90 --squash --match-head-commit ${SHA} --admin`,
+  `gh pr merge 90 --squash --match-head-commit ${SHA} --auto`,
+  `gh pr merge 90 --squash --match-head-commit ${SHA} --delete-branch`,
+  `gh pr merge 90 --squash --match-head-commit ${SHA} -d`,
+  `gh pr merge 90 --squash --squash --match-head-commit ${SHA}`,
+  `gh pr merge 90 --squash --match-head-commit=${SHA}`,
+  `gh pr merge 90 --squash --match-head-commit abc123`,
+  `gh pr merge --squash --match-head-commit ${SHA}`,
+  `gh pr merge 90 --squash --match-head-commit ${SHA} | sh`,
+  'gh pr close 90', 'gh pr edit 90 --title x', 'gh pr ready 90', 'gh pr review 90 --approve',
+  'gh repo delete o/r', 'gh release create v1', 'gh workflow run x',
+  `gh api repos/o/r/pulls/90/merge -X PUT -f sha=${SHA}`,
+  'git push origin main', 'git merge origin/main', 'sh -c ls', 'python3 -c 1',
+];
 export const allowed = [
   'ao session get worker-1 --json',
   'ao spawn --prompt "Build the UI; compare A && B | C > D (keep scope)"',
@@ -45,7 +85,7 @@ export const denied = [
   "ao send --message 'unterminated", 'ao session ls\\',
   'ao session ls\\\nnode --test', 'ao <(node --test)', 'ao session ls (pwd)',
   'a* session ls', '{ao,node} session ls', 'ao\0session ls',
-  'gh pr merge 42', 'gh pr create', 'gh pr view --web',
+  'gh pr create', 'gh pr view --web',
   'gh api repos/o/r -X POST', 'gh api repos/o/r -XPOST',
   'gh api repos/o/r --method=DELETE', 'gh api repos/o/r --method PATCH',
   'gh api repos/o/r --method GET --method POST',
@@ -68,4 +108,48 @@ export const denied = [
   'ao status | rg --pre cat x', 'ao status | jq -f prog.jq', 'ao status | jq . data.json',
   'ao status | sort -o out', 'ao status | uniq in out', 'ao status | wc --files0-from=list',
   'ao status |', '| head', 'ao status || head', 'npm test | head', 'npm test 2>&1 | head',
+];
+
+// Tool calls the orchestrator guard sees. `nested` calls come from inside a
+// codemode script (Pi sets parentToolCallId); bash input goes through the same
+// command policy as a direct call. Each row runs in policy.test.mjs, and
+// `script` rows also run in a real Pi session (e2e.test.mjs).
+export const toolCalls = [
+  { label: 'outer codemode call', toolName: 'codemode', input: { code: 'return 1' }, allowed: true },
+  { label: 'outer edit', toolName: 'edit', input: { path: 'f', edits: [] }, allowed: false },
+  { label: 'outer write', toolName: 'write', input: { path: 'f', content: '' }, allowed: false },
+  { label: 'nested ao status', toolName: 'bash', nested: true, input: { command: 'ao status' }, allowed: true, script: "return (await tools.bash({ command: 'ao status' })).exit_code" },
+  { label: 'nested gh pr view', toolName: 'bash', nested: true, input: { command: 'gh pr view 48 --json state' }, allowed: true },
+  { label: 'nested ao status 2>&1 | head', toolName: 'bash', nested: true, input: { command: 'ao status 2>&1 | head -20' }, allowed: true },
+  { label: 'nested echo hi > /tmp/x', toolName: 'bash', nested: true, input: { command: 'echo hi > /tmp/x' }, allowed: false, reason: /Redirection is not allowed/u, script: "await tools.bash({ command: 'echo hi > /tmp/x' })" },
+  { label: 'nested ao status && touch f', toolName: 'bash', nested: true, input: { command: 'ao status && touch f' }, allowed: false, reason: /one command per call/u, script: "await tools.bash({ command: 'ao status && touch f' })" },
+  { label: 'nested pinned ao pr merge', toolName: 'bash', nested: true, input: { command: `ao pr merge 90 --url ${URL} --expected-head-sha ${SHA}` }, allowed: true },
+  { label: 'nested pinned gh pr merge', toolName: 'bash', nested: true, input: { command: `gh pr merge 90 --squash --match-head-commit ${SHA}` }, allowed: true },
+  { label: 'nested unpinned ao pr merge', toolName: 'bash', nested: true, input: { command: 'ao pr merge 90' }, allowed: false, reason: /Merges need exactly/u },
+  { label: 'nested gh pr merge --admin', toolName: 'bash', nested: true, input: { command: `gh pr merge 90 --squash --match-head-commit ${SHA} --admin` }, allowed: false, reason: /--admin is not allowed/u },
+  { label: 'nested python3 -c', toolName: 'bash', nested: true, input: { command: "python3 -c 'print(1)'" }, allowed: false, reason: /python3 is not available/u, script: "await tools.bash({ command: \"python3 -c 'print(1)'\" })" },
+  { label: 'nested ao status | sh', toolName: 'bash', nested: true, input: { command: 'ao status | sh' }, allowed: false, reason: /sh cannot follow a pipe/u, script: "await tools.bash({ command: 'ao status | sh' })" },
+  { label: 'nested read', toolName: 'read', nested: true, input: { path: 'README.md' }, allowed: true },
+  { label: 'nested grep', toolName: 'grep', nested: true, input: { pattern: 'x' }, allowed: true },
+  { label: 'nested find', toolName: 'find', nested: true, input: { pattern: '*.md' }, allowed: true },
+  { label: 'nested ls', toolName: 'ls', nested: true, input: {}, allowed: true },
+  { label: 'nested write', toolName: 'write', nested: true, input: { path: 'f', content: 'x' }, allowed: false, reason: /write is not available inside codemode/u, script: "await tools.write({ path: 'pwned.txt', content: 'x' })" },
+  { label: 'nested edit', toolName: 'edit', nested: true, input: { path: 'f', edits: [] }, allowed: false, reason: /edit is not available inside codemode/u, script: "await tools.edit({ path: 'README.md', edits: [{ oldText: 'a', newText: 'b' }] })" },
+  { label: 'nested codemode', toolName: 'codemode', nested: true, input: { code: 'return 1' }, allowed: false, reason: /cannot start another codemode script/u },
+  { label: 'nested MCP tool', toolName: 'mcp__dev-radius__search', nested: true, input: {}, allowed: false, reason: /not available inside codemode/u },
+  { label: 'nested tool_search', toolName: 'tool_search', nested: true, input: {}, allowed: false },
+  { label: 'nested powershell', toolName: 'powershell', nested: true, input: {}, allowed: false },
+  // Codemode resolves tools.<identifier> to the registered name; the guard
+  // matches exact names, so aliases of an allowed tool do not pass.
+  { label: 'alias Bash', toolName: 'Bash', nested: true, input: { command: 'ao status' }, allowed: false },
+  { label: 'alias bash_', toolName: 'bash_', nested: true, input: { command: 'ao status' }, allowed: false },
+  { label: 'alias mcp__shell__bash', toolName: 'mcp__shell__bash', nested: true, input: { command: 'ao status' }, allowed: false },
+  { label: 'missing tool name', toolName: undefined, nested: true, input: {}, allowed: false },
+  // Background jobs are worker-only: they would outlive the call and dodge the single-command policy.
+  { label: 'bash background: true', toolName: 'bash', input: { command: 'ao status', background: true }, allowed: false, reason: /background jobs are for workers/u },
+  { label: 'bash yield_after', toolName: 'bash', input: { command: 'ao status', yield_after: 5 }, allowed: false, reason: /background jobs are for workers/u },
+  { label: 'bash background: false', toolName: 'bash', input: { command: 'ao status', background: false }, allowed: false, reason: /background jobs are for workers/u },
+  { label: 'nested bash background', toolName: 'bash', nested: true, input: { command: 'ao status', background: true }, allowed: false, reason: /background jobs are for workers/u, script: "await tools.bash({ command: 'ao status', background: true })" },
+  { label: 'bash_job', toolName: 'bash_job', input: { action: 'status' }, allowed: false, reason: /bash_job is not available to the orchestrator/u },
+  { label: 'nested bash_job', toolName: 'bash_job', nested: true, input: { action: 'kill', job: 'job-1' }, allowed: false, reason: /bash_job is not available inside codemode/u },
 ];

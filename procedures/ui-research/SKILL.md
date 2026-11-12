@@ -1,0 +1,218 @@
+---
+name: ui-research
+description: "Before building any UI screen or page, study real products. Capture each with ao browser screenshot, write what we take and avoid into references.json in the session's research folder, and show the owner a references page. The worker gate refuses UI writes until this file holds three studied references."
+metadata:
+  aip-version: "0.6a1"
+---
+
+# AIP runtime — format 0.6a1
+
+You are executing an Agent Instruction Protocol (AIP) procedure: the fenced YAML block in this skill's `SKILL.md`. AIP is a protocol for cheaply, quickly, and accurately executing multi-step tasks as a graph of typed steps. You drive the run and execute every step yourself, following the semantics below.
+
+Critical terminology:
+
+- **Client**: you, the agent running this procedure; the `client_task` step kind is named for it. You supply each step's input, run its script, answer its questions by your own judgment, perform its task, follow its router, and make the final call at every step.
+- **State**: the one JSON object a run carries. Each step declares the keys it reads as `inputs`; `execution` and `client_task` steps declare the keys they add as `outputs`, and a `decision` adds one key per question.
+- **Step kinds**: `execution` runs a script, `decision` asks typed questions about the state, `client_task` hands work to you, `router` branches on a value in the state, `end` declares the procedure's result.
+
+## Execution
+
+The state starts as the start step's `inputs` and flows along `inputs_to`; each step adds its outputs to it. Every key is produced by exactly one step, so keys accumulate and nothing is overwritten. A step runs only if the state holds every key it declares in `inputs`, with the declared types; check that before each step. A step sees only those keys: give it its declared `inputs` and nothing else from the state. You have the final say at every step.
+
+- **`execution`**: before the first one, check that this machine has everything `requires` names (the interpreter at its minimum version, the packages, the tools); if anything is missing, stop and name all of it. Run `script` from its folder, launched with the step's `command` when it has one and `python <script>` otherwise, with one JSON object on stdin, `{"state": <the step's inputs>, "assets": {<file stem>: <content>}, "expects": <the next step's inputs>}`. The script writes one JSON object to stdout holding exactly the step's `outputs`; add them to the state. A non-zero exit, or output missing a declared key, fails the step: stop there and report it rather than doing the step by hand.
+- **`decision`**: answer each question from the step's inputs, and from the run so far only when the step sets `history: true`. Each answer collapses to one value under its question name and is added to the state: a noul to `true`/`false`, a choice to its label, a score to its level number. `thresholds` name the questions where an uncertain answer matters most; when your answer to one is a close call, reconsider it before continuing.
+- **`client_task`**: render `template` with `{key}` from the step's inputs, `{assets[stem]}` for its assets, and `{meta.name}` for the skill name. Perform the task, loading `references` if their descriptions apply, and produce the step's `outputs`; add them to the state.
+- **`router`**: read the state's `branch_on` key and continue at `branches[value]`. A value with no branch is an error.
+- **`end`**: the state must hold `end`'s `inputs`. Those keys are the procedure's result.
+
+```yaml
+purpose: >
+  Design a screen from what real products ship, before any of its files are written. Scripts open the research folder, capture each
+  candidate page with ao browser screenshot (headless Chrome when the browser cannot), write references.json through the worker gate's
+  own check and draw the owner's page; the agent picks the products, studies each screenshot and chooses the direction. The worker
+  gate (pi/ao-role-tools/worker-gate.mjs) refuses the screen's files until this file exists, and bin/ui-references refuses the PR
+  until its description cites the references.
+
+trigger_when:
+  - A task builds or redesigns a screen, page, landing page, email or any other UI a person sees.
+  - The worker gate blocked a write with "UI is built only after its references are studied".
+
+do_not_use_when:
+  - The change touches no UI a person sees (an API, a test, a type).
+  - The session already has a references.json for this screen that the gate accepts.
+
+requires:
+  interpreter:
+    name: python
+    version: "3.10"
+  tools:
+    - ao
+    - node
+
+steps:
+  - name: prepare
+    kind: execution
+    description: Open the topic's folder under the session's research folder.
+    inputs:
+      - name: topic
+        type: string
+        description: The screen in a few words, such as "CareHub landing page".
+      - name: screen
+        type: string
+        description: What the screen is for, who uses it and what they must be able to do.
+      - name: minimum
+        type: integer
+        description: How many studied references the project's ship.json ui.minReferences asks for (3 when unset).
+    script: scripts/prepare.py
+    timeout: 30
+    outputs:
+      - name: folder
+        type: string
+        description: research/<topic>/ in the session artifact folder.
+      - name: references_file
+        type: string
+        description: Where references.json will be written.
+    inputs_to: candidates
+
+  - name: candidates
+    kind: client_task
+    description: Name the real products whose screen does the same job.
+    inputs:
+      - name: topic
+        type: string
+      - name: screen
+        type: string
+      - name: minimum
+        type: integer
+    template: assets/candidates.md
+    outputs:
+      - name: candidates
+        type: list[*]
+        description: Each {name, url}, at least minimum plus one.
+    inputs_to: capture
+
+  - name: capture
+    kind: execution
+    description: Screenshot each page with ao browser screenshot, falling back to headless Chrome.
+    inputs:
+      - name: folder
+        type: string
+      - name: candidates
+        type: list[*]
+    script: scripts/capture.py
+    timeout: 900
+    outputs:
+      - name: captured
+        type: list[*]
+        description: Each {name, url, screenshot}, with an error when nothing captured it.
+    inputs_to: study
+
+  - name: study
+    kind: client_task
+    description: Look at each screenshot and write what we take and what we avoid.
+    inputs:
+      - name: topic
+        type: string
+      - name: folder
+        type: string
+      - name: captured
+        type: list[*]
+      - name: minimum
+        type: integer
+    template: assets/study.md
+    outputs:
+      - name: studied
+        type: list[*]
+        description: Each {name, url, screenshot, takeaway, avoid}.
+    inputs_to: write
+
+  - name: write
+    kind: execution
+    description: Write references.json and check it with the worker gate's own check.
+    inputs:
+      - name: folder
+        type: string
+      - name: topic
+        type: string
+      - name: studied
+        type: list[*]
+      - name: minimum
+        type: integer
+    script: scripts/write_references.py
+    timeout: 60
+    outputs:
+      - name: written
+        type: string
+        description: The references.json the gate accepts.
+      - name: complete
+        type: integer
+        description: How many references it holds.
+    inputs_to: direction
+
+  - name: direction
+    kind: client_task
+    description: Choose the direction, naming the reference behind each choice.
+    inputs:
+      - name: topic
+        type: string
+      - name: references_file
+        type: string
+    template: assets/direction.md
+    outputs:
+      - name: direction
+        type: string
+        description: Three to five sentences.
+    inputs_to: page
+
+  - name: page
+    kind: execution
+    description: Draw the owner's references page beside references.json.
+    inputs:
+      - name: folder
+        type: string
+      - name: topic
+        type: string
+      - name: references_file
+        type: string
+      - name: direction
+        type: string
+    script: scripts/page.py
+    timeout: 60
+    outputs:
+      - name: page
+        type: string
+        description: references.html.
+    inputs_to: owner
+
+  - name: owner
+    kind: client_task
+    description: Check the page with ao render, show it to the owner and carry the references into the PR.
+    inputs:
+      - name: page
+        type: string
+      - name: references_file
+        type: string
+    template: assets/owner.md
+    outputs:
+      - name: shown
+        type: boolean
+        description: True once the owner has the page.
+    inputs_to: end
+
+  - name: end
+    kind: end
+    description: The screen may be built; references.json is the record of what it was designed from.
+    inputs:
+      - name: written
+        type: string
+      - name: page
+        type: string
+      - name: shown
+        type: boolean
+
+anti_patterns:
+  - Writing the screen's files before the write step has passed; the worker gate refuses them anyway.
+  - Using a template gallery, a Dribbble shot or our own earlier page as a reference.
+  - A takeaway that cannot be checked, such as "clean and modern".
+  - Writing references.json by hand instead of through the write step.
+```

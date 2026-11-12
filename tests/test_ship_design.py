@@ -33,11 +33,20 @@ class ShipDesignDiff(unittest.TestCase):
         gh = root / 'gh'
         gh.write_text(f'#!/bin/sh\nif [ "$2" = view ]; then cat {self.body}; else cat > {self.body}; fi\n')
         gh.chmod(0o755)
+        # A stand-in bin/pr-ready: prints and exits with what the test writes to ready.txt (first line the exit code).
+        self.ready = root / 'ready.txt'
+        self.ready.write_text('0\nPR 7 is ready: CLEAN\n')
+        ready = root / 'pr-ready'
+        ready.write_text(f'#!/bin/sh\necho "$@" >> {root / "ready.log"}\ntail -n +2 {self.ready} >&2\nexit $(head -1 {self.ready})\n')
+        ready.chmod(0o755)
+        self.ready_log = root / 'ready.log'
         self.env = {
             **os.environ,
             'SHIP_SYSCTL': str(sysctl),
             'SHIP_GATE_LOCK': str(root / 'gate.lock'),
             'SHIP_GH': str(gh),
+            'SHIP_PR_READY': str(ready),
+            'SHIP_REPO': 'o/r',
             'GIT_AUTHOR_NAME': 't',
             'GIT_AUTHOR_EMAIL': 't@t',
             'GIT_COMMITTER_NAME': 't',
@@ -91,6 +100,21 @@ class ShipDesignDiff(unittest.TestCase):
         self.assertEqual(body.count('<!-- design-diff:end -->'), 1)
         self.assertIn(':::added', body)
 
+    def test_a_pr_that_conflicts_with_its_base_gets_no_page(self):
+        self.ready.write_text('1\nPR 7 is DIRTY: it conflicts with its base; bin/pr-rebase rebases it\n')
+        done = self.request('--pr', '7')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('PR 7 is DIRTY', done.stderr)
+        self.assertNotIn('Review needed', done.stdout)
+        self.assertFalse((self.report / 'approval.md').exists())
+        self.assertFalse((self.report / 'request.json').exists())
+        self.assertEqual(self.body.read_text(), 'What this PR does.\n')
+        self.assertEqual(self.ready_log.read_text().split(), ['o/r', '7'])
+
+    def test_a_clean_pr_is_asked_of_pr_ready_before_its_page_is_written(self):
+        self.assertEqual(self.request('--pr', '7').returncode, 0)
+        self.assertEqual(self.ready_log.read_text().split(), ['o/r', '7'])
+
     def test_a_generator_that_fails_leaves_a_note_and_never_stops_the_request(self):
         self.write('ship.json', json.dumps({'steps': [{'name': 'tests', 'run': 'true'}], 'design': {'layers': [{'kind': 'procedure'}]}}))
         self.commit('a layer without a name')
@@ -100,6 +124,57 @@ class ShipDesignDiff(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('Not drawn: design-diff:', (self.report / 'approval.md').read_text())
         self.assertIn('needs a name and a kind', (self.report / 'design.md').read_text())
+
+    def test_the_page_ends_with_the_local_merge_link_and_the_ledger_records_its_commit(self):
+        ledger_dir = Path(self.tmp.name) / 'ledger'
+        gh = Path(self.tmp.name) / 'gh-url'
+        gh.write_text(
+            '#!/bin/sh\ncase "$*" in *--jq*) echo https://github.com/o/r/pull/7 ;; *view*) cat '
+            + str(self.body)
+            + ' ;; *) cat > /dev/null ;; esac\n'
+        )
+        gh.chmod(0o755)
+        self.env.update(SHIP_GH=str(gh), SHIP_LEDGER_DIR=str(ledger_dir), MERGE_BUTTON_PORT='8765')
+        done = self.request('--pr', '7')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, text=True, capture_output=True, check=True).stdout.strip()
+        approval = (self.report / 'approval.md').read_text()
+        self.assertIn(f'Commit `{commit}`. [Merge this commit](http://127.0.0.1:8765/merge?repo=o%2Fr&pr=7&sha={commit}', approval)
+        self.assertEqual(json.loads((ledger_dir / 'reviewed' / 'o__r#7.json').read_text())['sha'], commit)
+        self.assertIn('Merge: http://127.0.0.1:8765/merge?', done.stdout)
+
+    def test_a_page_stamped_after_request_approval_passes_and_a_hand_written_one_names_the_missing_merge_link(self):
+        # End to end with this repository's bin/ship (PR #82: a hand-written page with no Merge link was shown to the owner).
+        root = Path(self.tmp.name)
+        gh = root / 'gh-url'
+        gh.write_text(
+            '#!/bin/sh\ncase "$*" in *--jq*) echo https://github.com/o/r/pull/7 ;; *view*) cat '
+            + str(self.body)
+            + ' ;; *) cat > /dev/null ;; esac\n'
+        )
+        gh.chmod(0o755)
+        self.env.update(SHIP_GH=str(gh), SHIP_LEDGER_DIR=str(root / 'ledger'), MERGE_BUTTON_PORT='1', SHIP_PAGE_KEY=str(root / 'key'))
+        self.assertEqual(self.request('--pr', '7').returncode, 0)
+        commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, text=True, capture_output=True, check=True).stdout.strip()
+        tools = SHIP.parent.parent / 'ship'
+        page, hand = root / 'review.html', root / 'hand.html'
+        page.write_text('<html><head></head><body><h1>Adds a review step</h1></body></html>')
+        hand.write_text(f'<html><body><p>Commit {commit}</p><p>https://github.com/o/r/pull/7</p><p>Gate passed.</p></body></html>')
+        stamped = subprocess.run(
+            ['node', str(tools / 'stamp.mjs'), '--report', str(self.report), '--page', str(page)],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(stamped.returncode, 0, stamped.stderr)
+        check = (
+            f"import('{tools / 'stamp.mjs'}').then((m) => console.log(JSON.stringify([m.pageProblem('{page}', '{commit}', {{ repo: 'o/r', pr: 7 }}),"
+            f" m.pageProblem('{hand}', '{commit}', {{ repo: 'o/r', pr: 7 }})])))"
+        )
+        built, written = json.loads(subprocess.run(['node', '-e', check], env=self.env, text=True, capture_output=True, check=True).stdout)
+        self.assertIsNone(built)
+        self.assertIn(f'lacks the Merge link for {commit[:9]}', written)
 
     def test_a_project_without_design_layers_gets_no_section(self):
         self.write('ship.json', json.dumps({'steps': [{'name': 'tests', 'run': 'true'}]}))

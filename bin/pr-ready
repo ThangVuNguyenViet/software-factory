@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Says whether a PR may be shown to the owner: exit 0 only when GitHub has it OPEN and mergeable into its base as it is.
+
+  pr-ready <owner/name> <pr> [--page FILE] [--timeout SECONDS]
+
+Ready means: the PR is open, GitHub's merge state is CLEAN (or HAS_HOOKS, clean with pre-receive hooks), and, with --page, the head
+commit the page shows is the PR's current head. While GitHub says UNKNOWN (it computes mergeability lazily after a push or a merge to
+the base) it asks again every PR_READY_POLL_SECONDS (default 3) until --timeout (default 90). Otherwise it exits 1 and prints one line
+saying why: DIRTY (conflicts with the base), BEHIND, BLOCKED, UNSTABLE, DRAFT, closed, merged, or a page showing another commit.
+Exit 2 means GitHub could not be read.
+
+It only reads: every call is `gh api -X GET` on REST, one request per PR at a time. The answer is cached with its ETag (PR_READY_CACHE,
+default ~/.dsh/state/pr-ready-cache), so asking again about an unchanged PR is a 304 that costs no quota. Below GH_RATE_FLOOR (200)
+requests left it answers from the cache or exits 2 naming when the quota resets; a 403, 429 or 5xx backs off (5, 20, 60 s, or GitHub's
+Retry-After). PR_READY_GH replaces the gh binary.
+
+A page shows its commit as one of: <meta name="ship-review" content="commit=SHA">, <meta name="pr-head" content="SHA">,
+data-head-sha="SHA", or a Markdown line starting "Commit `SHA`" (bin/ship's approval.md). A prefix of 7 or more characters counts.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+READY = ('CLEAN', 'HAS_HOOKS')
+WHY = {
+    'DIRTY': 'it conflicts with its base; bin/pr-rebase rebases it',
+    'BEHIND': 'its branch is behind its base; bin/pr-rebase rebases it',
+    'BLOCKED': 'a required check or review blocks it',
+    'UNSTABLE': 'a check failed',
+    'DRAFT': 'it is a draft',
+    'UNKNOWN': 'GitHub has not worked out whether it merges cleanly',
+}
+STAMPS = (
+    r'<meta\s+name="ship-review"\s+content="commit=([0-9a-f]{7,40})',
+    r'<meta\s+name="pr-head"\s+content="([0-9a-f]{7,40})"',
+    r'data-head-sha="([0-9a-f]{7,40})"',
+    r'^Commit `([0-9a-f]{7,40})`',
+)
+
+
+class Unreadable(Exception):
+    pass
+
+
+RATE_FLOOR = int(os.environ.get('GH_RATE_FLOOR', '200'))
+BACKOFF_SECONDS = (5, 20, 60)
+
+
+def cache_dir():
+    """Where the last answer for each PR is kept, with its ETag: PR_READY_CACHE, else ~/.dsh/state/pr-ready-cache (outside any repo)."""
+    return Path(os.environ.get('PR_READY_CACHE') or Path.home() / '.dsh/state/pr-ready-cache')
+
+
+def parse_response(raw):
+    """(status, headers, body) of `gh api -i` output."""
+    head, _, body = raw.replace('\r\n', '\n').partition('\n\n')
+    lines = head.split('\n')
+    status = int(lines[0].split()[1]) if lines and lines[0].startswith('HTTP/') and len(lines[0].split()) > 1 else 0
+    headers = {}
+    for line in lines[1:]:
+        name, _, value = line.partition(':')
+        headers[name.strip().lower()] = value.strip()
+    return status, headers, body
+
+
+def gh_api(path, sleep=time.sleep):
+    """One REST GET, never anything else. The stored ETag goes out as If-None-Match, so an unchanged PR costs no quota (304); below
+    GH_RATE_FLOOR requests left it answers from the cache, or says when the quota resets; a 403/429/5xx backs off and tries again."""
+    gh = os.environ.get('PR_READY_GH', 'gh')
+    folder = cache_dir()
+    key = folder / (re.sub(r'[^\w.-]+', '_', path) + '.json')
+    rate_file = folder / 'rate.json'
+    try:
+        cached = json.loads(key.read_text())
+    except (OSError, ValueError):
+        cached = {}
+    try:
+        rate = json.loads(rate_file.read_text())
+    except (OSError, ValueError):
+        rate = {}
+    if rate.get('remaining', RATE_FLOOR) < RATE_FLOOR and time.time() < rate.get('reset', 0):
+        if 'body' in cached:
+            return cached['body']
+        raise Unreadable(f'GitHub quota is below {RATE_FLOOR}; it resets at {time.strftime("%H:%M", time.localtime(rate["reset"]))}')
+    for attempt in range(len(BACKOFF_SECONDS) + 1):
+        command = [gh, 'api', '-X', 'GET', '-i', path, *(['-H', f'If-None-Match: {cached["etag"]}'] if cached.get('etag') else [])]
+        try:
+            done = subprocess.run(command, check=False, text=True, capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise Unreadable(str(error)) from error
+        status, headers, body = parse_response(done.stdout or '')
+        if not status and done.returncode == 0:
+            status, body = 200, done.stdout  # a gh that does not print headers
+        if not status and 'HTTP 304' in (done.stderr or ''):
+            status = 304
+        if 'x-ratelimit-remaining' in headers:
+            folder.mkdir(parents=True, exist_ok=True)
+            rate_file.write_text(
+                json.dumps({'remaining': int(headers['x-ratelimit-remaining']), 'reset': int(headers.get('x-ratelimit-reset') or 0)})
+            )
+        if status == 304 and 'body' in cached:
+            return cached['body']
+        if 200 <= status < 300:
+            try:
+                value = json.loads(body)
+            except ValueError as error:
+                raise Unreadable(f'gh printed no JSON: {body[:200]!r}') from error
+            if headers.get('etag'):
+                folder.mkdir(parents=True, exist_ok=True)
+                key.write_text(json.dumps({'etag': headers['etag'], 'body': value}))
+            return value
+        retry = status in (403, 429, 500, 502, 503, 504) and headers.get('x-ratelimit-remaining') != '0'
+        if not retry or attempt == len(BACKOFF_SECONDS):
+            said = (done.stderr or body or '').strip().splitlines()
+            raise Unreadable(said[-1] if said else f'gh exited {done.returncode}')
+        sleep(float(headers.get('retry-after') or 0) or BACKOFF_SECONDS[attempt])
+    raise Unreadable('unreachable')
+
+
+def page_commits(text):
+    """Every head commit the page says it shows."""
+    found = []
+    for pattern in STAMPS:
+        found += re.findall(pattern, text, flags=re.MULTILINE)
+    return list(dict.fromkeys(found))
+
+
+def page_problem(text, head):
+    """Why the page does not show `head`, or None when it does."""
+    shown = page_commits(text)
+    if not shown:
+        return 'the page shows no head commit (stamp it with <meta name="pr-head" content="SHA">)'
+    stale = [sha for sha in shown if not head.startswith(sha)]
+    if stale:
+        return f'the page shows {stale[0][:9]}, but the PR head is {head[:9]}; rebuild the page for the new head'
+    return None
+
+
+def state_of(pull):
+    """GitHub's merge state in GraphQL's spelling (REST says it in lower case)."""
+    return str(pull.get('mergeable_state') or 'unknown').upper()
+
+
+def check(repo, pr, page=None, timeout=90.0, poll=None, sleep=time.sleep, clock=time.monotonic):
+    """(ready, one-line reason, the PR as GitHub said it)."""
+    poll = float(os.environ.get('PR_READY_POLL_SECONDS', '3')) if poll is None else poll
+    if not re.fullmatch(r'[\w.-]+/[\w.-]+', repo or ''):
+        raise Unreadable(f'{repo!r} is not an owner/name repository')
+    deadline = clock() + timeout
+    while True:
+        pull = gh_api(f'repos/{repo}/pulls/{pr}')
+        if pull.get('merged'):
+            return False, f'PR {pr} is already merged', pull
+        if pull.get('state') != 'open':
+            return False, f'PR {pr} is {pull.get("state")}', pull
+        merge_state = state_of(pull)
+        if merge_state != 'UNKNOWN' or clock() >= deadline:
+            break
+        sleep(poll)
+    head = (pull.get('head') or {}).get('sha', '')
+    if merge_state not in READY:
+        return False, f'PR {pr} is {merge_state}: {WHY.get(merge_state, "GitHub will not merge it as it is")}', pull
+    if page is not None:
+        problem = page_problem(page, head)
+        if problem:
+            return False, f'PR {pr}: {problem}', pull
+    return True, f'PR {pr} is ready: {merge_state} at {head[:9]}', pull
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('repo', help='owner/name')
+    parser.add_argument('pr', type=int)
+    parser.add_argument('--page', help='the review page shown for this PR; its head commit must be the PR head')
+    parser.add_argument('--timeout', type=float, default=90.0, help='seconds to wait while GitHub says UNKNOWN')
+    args = parser.parse_args(argv)
+    page = None
+    if args.page:
+        try:
+            with open(args.page, encoding='utf-8') as handle:
+                page = handle.read()
+        except OSError as error:
+            print(f'pr-ready: cannot read the page: {error}', file=sys.stderr)
+            return 2
+    try:
+        ready, reason, _ = check(args.repo, args.pr, page, args.timeout)
+    except Unreadable as error:
+        print(f'pr-ready: could not read PR {args.pr} of {args.repo}: {error}', file=sys.stderr)
+        return 2
+    print(reason, file=sys.stdout if ready else sys.stderr)
+    return 0 if ready else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

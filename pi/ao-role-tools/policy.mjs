@@ -1,9 +1,12 @@
 import shellQuote from 'shell-quote';
 
-export const ORCHESTRATOR_TOOLS = Object.freeze(['read', 'bash', 'grep', 'find', 'ls']);
+/** Tools a codemode script may call for the orchestrator (nested calls). */
+export const NESTED_TOOLS = Object.freeze(['read', 'bash', 'grep', 'find', 'ls']);
+/** The orchestrator's loadout: the nested tools plus the outer codemode call. */
+export const ORCHESTRATOR_TOOLS = Object.freeze([...NESTED_TOOLS, 'codemode']);
 export const FILTERS = Object.freeze(['head', 'tail', 'grep', 'rg', 'jq', 'wc', 'sort', 'uniq', 'cut']);
 
-const ALLOWED_FORMS = 'ao …, gh issue …, gh pr view|list|diff|checks, GET-only gh api, read-only git status|log|show|diff|branch, ls, pwd';
+const ALLOWED_FORMS = 'ao … (ao pr merge only with --url and a 40-hex --expected-head-sha), gh issue …, gh pr view|list|diff|checks, gh pr merge N --squash --match-head-commit <40 hex>, GET-only gh api, read-only git status|log|show|diff|branch, ls, pwd';
 const PIPE_HINT = `Pipes go only into ${FILTERS.join(', ')}, reading piped input (no file arguments, no output options).`;
 const REDIRECT = `Redirection is not allowed except one trailing 2>&1 on the first command. ${PIPE_HINT}`;
 const CHAIN = 'Run one command per call: ;, &&, ||, & and unquoted newlines are not allowed. Put multi-line text inside quotes.';
@@ -216,7 +219,47 @@ function checkGit([subcommand, ...args]) {
   }
 }
 
+const SHA40 = /^[0-9a-f]{40}$/u;
+const PR_NUMBER = /^[1-9][0-9]*$/u;
+const PR_URL = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/([1-9][0-9]*)$/u;
+const AO_MERGE_FORM = 'ao pr merge <N> --url https://github.com/<owner>/<repo>/pull/<N> --expected-head-sha <40 hex>';
+const GH_MERGE_FORM = 'gh pr merge <N> --squash --match-head-commit <40 hex>';
+
+/** Exact flags, each once, value as the next word: returns { flag: value }. */
+function pinnedFlags(args, valued, switches, form) {
+  const seen = {};
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (switches.includes(arg) && !(arg in seen)) { seen[arg] = true; continue; }
+    if (!valued.includes(arg) || arg in seen || args[i + 1] === undefined) fail(`Merges need exactly: ${form}. ${arg} is not allowed here.`);
+    seen[arg] = args[++i];
+  }
+  return seen;
+}
+
+/** ao pr merge only with the PR url and a full head sha pin (orchestrator merges the owner approved). */
+function checkAoMerge(args) {
+  const [number, ...rest] = args;
+  if (!PR_NUMBER.test(number ?? '')) fail(`Merges need exactly: ${AO_MERGE_FORM}.`);
+  const flags = pinnedFlags(rest, ['--url', '--expected-head-sha'], [], AO_MERGE_FORM);
+  const url = PR_URL.exec(flags['--url'] ?? '');
+  if (!url || url[1] !== number) fail(`Merges need exactly: ${AO_MERGE_FORM} (the url must name PR ${number}).`);
+  if (!SHA40.test(flags['--expected-head-sha'] ?? '')) fail(`Merges need exactly: ${AO_MERGE_FORM} (a full 40-character lowercase hex head sha).`);
+}
+
+/** gh pr merge only as a pinned squash: no --admin, --auto, --delete-branch or other flags. */
+function checkGhMerge(args) {
+  const [number, ...rest] = args;
+  if (!PR_NUMBER.test(number ?? '')) fail(`gh pr merge needs exactly: ${GH_MERGE_FORM}.`);
+  const flags = pinnedFlags(rest, ['--match-head-commit'], ['--squash'], GH_MERGE_FORM);
+  if (!flags['--squash'] || !SHA40.test(flags['--match-head-commit'] ?? '')) fail(`gh pr merge needs exactly: ${GH_MERGE_FORM}.`);
+}
+
 function checkFirst([program, ...args]) {
+  if (program === 'ao' && args[0] === 'pr' && args[1] === 'merge') return checkAoMerge(args.slice(2));
+  if (program === 'ao' && args[0] === 'spawn' && args.some((arg, i) => (arg === '--mode' && args[i + 1] === 'tui') || arg === '--mode=tui')) {
+    fail('ao spawn --mode tui starts a Pi session that can never switch to Chat (owner rule O6). Spawn without --mode, or with --mode chat.');
+  }
   if (program === 'ao' || program === 'ls') return;
   if (program === 'pwd') {
     if (args.length === 0 || (args.length === 1 && ['-L', '-P'].includes(args[0]))) return;
@@ -226,7 +269,8 @@ function checkFirst([program, ...args]) {
   if (program === 'gh') {
     if (args[0] === 'issue') return;
     if (args[0] === 'pr') {
-      if (!['view', 'list', 'diff', 'checks'].includes(args[1])) fail(`gh pr ${args[1] ?? ''} is not allowed; only gh pr view|list|diff|checks. Delegate PR changes via ao spawn.`);
+      if (args[1] === 'merge') return checkGhMerge(args.slice(2));
+      if (!['view', 'list', 'diff', 'checks'].includes(args[1])) fail(`gh pr ${args[1] ?? ''} is not allowed; only gh pr view|list|diff|checks and the pinned ${GH_MERGE_FORM}. Delegate PR changes via ao spawn.`);
       if (args.includes('--web') || args.includes('-w')) fail('gh pr --web opens a browser; read the PR in the terminal instead.');
       return;
     }
@@ -263,11 +307,25 @@ export function hardenGitCommand(command) {
   ].join(' | ');
 }
 
+/** Exact registry names only: codemode resolves `tools.<identifier>` to the
+ * registered name before `tool_call`, so aliases (`mcp__dev_radius__x`,
+ * `bash_`, `Bash`) never match an allowed name. A call with a parent id came
+ * from inside a codemode script and may use only NESTED_TOOLS. */
 export function guardToolCall(event) {
-  if (!ORCHESTRATOR_TOOLS.includes(event.toolName)) {
-    return { block: true, reason: `Blocked: ${event.toolName} is not available to the orchestrator (only ${ORCHESTRATOR_TOOLS.join(', ')}). Delegate implementation via ao spawn.` };
+  const name = event.toolName;
+  const nested = event.parentToolCallId !== undefined;
+  if (nested && name === 'codemode') {
+    return { block: true, reason: 'Blocked: a codemode script cannot start another codemode script. Call tools.bash, tools.read, tools.grep, tools.find or tools.ls directly.' };
+  }
+  const permitted = nested ? NESTED_TOOLS : ORCHESTRATOR_TOOLS;
+  if (typeof name !== 'string' || !permitted.includes(name)) {
+    const where = nested ? `inside codemode scripts (only ${NESTED_TOOLS.join(', ')})` : `to the orchestrator (only ${ORCHESTRATOR_TOOLS.join(', ')})`;
+    return { block: true, reason: `Blocked: ${String(name)} is not available ${where}. Delegate implementation via ao spawn.` };
   }
   if (event.toolName === 'bash') {
+    if (event.input?.background !== undefined || event.input?.yield_after !== undefined) {
+      return { block: true, reason: 'Blocked: background jobs are for workers. Run one short command, or delegate long work via ao spawn.' };
+    }
     const reason = commandBlockReason(event.input?.command);
     if (reason) return { block: true, reason: `Blocked: ${reason}` };
   }

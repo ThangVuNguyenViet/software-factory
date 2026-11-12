@@ -1,6 +1,8 @@
 {
   "steps": [
     { "name": "ruff check", "run": "python3 bin/ratchet --name ruff --baseline lint/ruff-baseline.json -- uvx ruff@0.17.4 check --output-format=json .", "static": true },
+    { "name": "owner rules", "run": "python3 bin/rule-table --strict ao/owner-rules.md", "static": true },
+    { "name": "UI references", "run": "bin/ui-references --base origin/main", "static": true },
     { "name": "ruff format", "run": "uvx ruff@0.17.4 format --check .", "static": true },
     { "name": "procedures", "run": "cd procedures && pnpm install --frozen-lockfile --silent && node --test", "static": true },
     { "name": "design diff", "run": "cd design && pnpm install --frozen-lockfile --silent && node --test", "static": true },
@@ -9,6 +11,7 @@
     { "name": "explainer", "run": "node --test explainer/*.test.mjs" },
     { "name": "review pages follow the theme", "run": "bin/review-page check && node --test review/*.test.mjs", "static": true },
     { "name": "Pi sees every skill", "run": "bin/agent-skills --check && node --test pi/agent-skills/*.test.mjs", "static": true },
+    { "name": "ship scripts", "run": "node --test ship/*.test.mjs", "static": true },
     { "name": "AO role tools", "run": "cd pi/ao-role-tools && npm ci --ignore-scripts --legacy-peer-deps && node --test *.test.mjs", "static": true }
   ],
   "design": {

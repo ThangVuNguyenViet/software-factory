@@ -18,7 +18,15 @@ DONE = {'resolved', 'done', 'closed', 'wontfix'}
 # A ticket on its way: built and waiting on the owner, so work that needs it can stack on its branch.
 BUILT = {'in-review'}
 OWNER = {'needs-info', 'ready-for-human', 'in-review'}
-MAX_ACTIVE = int(os.environ.get('LOOP_MAX_ACTIVE', '3'))
+# The loop's live sessions at once (owner, 2026-11-12: autostart within max 4). Config and LOOP_MAX_ACTIVE may lower it, never raise it.
+HARD_CAP = 4
+MAX_ACTIVE = min(HARD_CAP, int(os.environ.get('LOOP_MAX_ACTIVE', str(HARD_CAP))))
+
+
+def max_running(autostart=None):
+    """How many of the loop's sessions may run at once: loop.yaml's autostart.max_running or LOOP_MAX_ACTIVE, never above HARD_CAP."""
+    wanted = os.environ.get('LOOP_MAX_ACTIVE') or (autostart or {}).get('max_running') or HARD_CAP
+    return max(0, min(HARD_CAP, int(wanted)))
 # A ticket or effort untouched for longer than this may no longer say what is true.
 STALE_DAYS = 14
 FIELD = re.compile(r'^(Status|Type|Blocked by):[ \t]*(.*)$')
@@ -257,7 +265,7 @@ def not_running(tickets, running):
 def autostart_tasks(proposed, running, autostart, agent):
     """The tasks the loop starts by itself: the proposal's tickets taken one lane at a time in turn, then one `propose` task for each lane
     with nothing to start and nothing running, all within the room `max_running` leaves. A ticket already running is not started twice."""
-    room = max(0, int(os.environ.get('LOOP_MAX_ACTIVE', autostart.get('max_running', MAX_ACTIVE))) - len(running))
+    room = max(0, max_running(autostart) - len(running))
     lanes = autostart.get('lanes') or {}
     by_lane = {}
     for ticket in proposed:
@@ -423,9 +431,31 @@ def checkouts(root=ROOT):
     return [Path(root)] + [folder for folder in folders if folder.resolve() != Path(root).resolve() and folder.is_dir()]
 
 
-def pending_pages(root=ROOT, everywhere=True, pulls=None):
+PR_READY = ROOT / 'bin' / 'pr-ready'
+
+
+def page_repo(folder):
+    """owner/name of the GitHub repository whose checkout holds the review folder, or None."""
+    url = subprocess.run(['git', '-C', str(folder), 'remote', 'get-url', 'origin'], text=True, capture_output=True).stdout.strip()
+    match = GITHUB_REPOSITORY.search(url)
+    return '/'.join(match.groups()) if match else None
+
+
+def pr_ready(repo, pr, page=None):
+    """None when bin/pr-ready says the PR may be shown (open, CLEAN on GitHub, the page at its head), else its one-line reason."""
+    number = str(pr).rstrip('/').rsplit('/', 1)[-1]
+    if not repo or not number.isdigit():
+        return f'cannot tell which PR this page is for ({repo or "no GitHub remote"}, PR {pr})'
+    done = subprocess.run([sys.executable, str(PR_READY), repo, number, *(['--page', str(page)] if page else [])],
+                          text=True, capture_output=True)
+    said = (done.stderr or done.stdout).strip().splitlines()
+    return None if done.returncode == 0 else (said[-1] if said else f'pr-ready exited {done.returncode}')
+
+
+def pending_pages(root=ROOT, everywhere=True, pulls=None, ready=None):
     """Review pages the owner has not answered, in this checkout and its worktrees, once per page: no copy has a merged.json beside it,
-    and its PR is not merged or closed on GitHub (a merge there writes no merged.json)."""
+    and its PR is not merged or closed on GitHub (a merge there writes no merged.json). With `ready(folder, pr, page)` (pr_ready through
+    page_repo in the loop) a page whose PR GitHub cannot merge as it is gets `blocked`, its reason, so it is never offered to ship."""
     copies = {}
     # Every source repository on this machine: its review pages are in its own checkout and AO's worktrees of it.
     roots = [Path(root)] + [Path(s['checkout']).expanduser() for s in (json.loads(SOURCES.read_text()).values() if everywhere else []) if 'checkout' in s]
@@ -444,7 +474,13 @@ def pending_pages(root=ROOT, everywhere=True, pulls=None):
             data = {}
         if data.get('pr') in finished or str(data.get('pr')) in {str(n) for n in finished}:
             continue
-        pages.append({'report': str(requests[0].parent), 'summary': data.get('summary', ''), 'commit': str(data.get('commit', ''))[:9], 'pr': data.get('pr')})
+        page = {'report': str(requests[0].parent), 'summary': data.get('summary', ''), 'commit': str(data.get('commit', ''))[:9], 'pr': data.get('pr')}
+        if ready:
+            approval = requests[0].parent / 'approval.md'
+            blocked = ready(requests[0].parent, data.get('pr'), approval if approval.exists() else None)
+            if blocked:
+                page['blocked'] = blocked
+        pages.append(page)
     return pages
 
 
@@ -452,12 +488,18 @@ def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=N
     """The one list the owner reads, as a status: a BLUF line and the owner's request first, then the State (pages to approve,
     tickets that wait on the owner, what is running) and Next (what could start or close). scripts/check-update.mjs --kind status passes it."""
     waiting = [t for t in every if t['status'] in OWNER]
+    # A page whose PR conflicts with its base, or shows an older head, is never offered to ship (bin/pr-ready).
+    held_back = [p for p in pages if p.get('blocked')]
+    pages = [p for p in pages if not p.get('blocked')]
     lines = [f'BLUF: {plural(len(pages), "review page")} to ship, {plural(len(waiting), "ticket")} waiting on you, '
              f'{plural(len(proposed), "ticket")} ready to start' + (f', {plural(len(to_close), "ticket")} proposed to close.' if to_close else '.'),
              'R: owner: answer `ship` or `changes: <notes>` on each review page; answer `start <n>` to start a ticket sooner'
              + ('; reply the `close` line to close a proposed ticket.' if to_close else '.'),
              '', '## State', '']
     lines += [f"- **Ship?** {p['summary'] or p['report']} (PR {p['pr']}, {p['commit']})" for p in pages] or ['- No review pages waiting.']
+    if held_back:
+        lines += ['', '### Not ready to ship', '', 'bin/pr-rebase brings these up to date; each comes back here once GitHub says it merges cleanly.', '']
+        lines += [f"- {p['summary'] or p['report']} (PR {p['pr']}): {p['blocked']}" for p in held_back]
     if waiting or to_close:
         lines += ['', '### Waiting on you', '']
         lines += [f"- {t['effort']} #{t['number']}: {t['title']} ({t['status']})" for t in waiting]

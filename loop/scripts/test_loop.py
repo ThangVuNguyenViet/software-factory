@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -8,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import loop
 
@@ -96,7 +98,7 @@ class Sweep(unittest.TestCase):
     def test_agents_at_work_use_up_the_room(self):
         def build(root):
             make(root, 'a', 4, 'ready-for-agent')
-        found = self.run_sweep(build, active=3)
+        found = self.run_sweep(build, active=loop.MAX_ACTIVE)
         self.assertEqual(found['queue'], [])
         self.assertEqual(found['held_for_room'], 1)
 
@@ -256,11 +258,53 @@ class Autostart(unittest.TestCase):
         self.assertEqual(loop.lane_of(self.ticket(433, effort='kfc-headless-recommendation'), spec['lanes']), 'kfc')
         self.assertEqual(loop.lane_of(self.ticket(32, 'nestle-vn'), spec['lanes']), 'nestle')
         self.assertEqual(loop.lane_project(spec['lanes'], 'nestle'), 'nestle-vn')
-        self.assertIs(spec['launch'], False, "nothing starts without the owner's start <n>")
+        self.assertIs(spec['launch'], True, 'owner, 2026-11-12: the loop starts the next unblocked ticket by itself')
+        self.assertLessEqual(loop.max_running(spec), 4)
         self.assertNotIn('worker', spec, 'workers are AO sessions, not a headless command')
 
 
+class AtMostFour(unittest.TestCase):
+    """Owner, 2026-11-12: autostart, never more than 4 of the loop's sessions at once, whatever the config or environment says."""
+
+    def test_the_cap_holds_against_config_and_environment(self):
+        self.assertEqual(loop.max_running({'max_running': 4}), 4)
+        self.assertEqual(loop.max_running({'max_running': 2}), 2)
+        self.assertEqual(loop.max_running({'max_running': 12}), 4)
+        with mock.patch.dict(os.environ, {'LOOP_MAX_ACTIVE': '9'}):
+            self.assertEqual(loop.max_running({'max_running': 2}), 4)
+        with mock.patch.dict(os.environ, {'LOOP_MAX_ACTIVE': '1'}):
+            self.assertEqual(loop.max_running({'max_running': 4}), 1)
+
+    def test_launch_starts_only_what_room_under_four_leaves(self):
+        import launch
+
+        tasks = [{'step': 'start', 'ticket': {'repo': 'hackathon', 'number': n}} for n in range(10)]
+        picked = launch.todo({'tasks': tasks}, ['hackathon#90', 'hackathon#91', 'hackathon#92'], {'max_running': 12}, owner=False)
+        self.assertEqual(len(picked), 1)
+        self.assertEqual(launch.todo({'tasks': tasks}, [f'hackathon#{n}' for n in range(90, 94)], {'max_running': 4}, owner=False), [])
+
+
 class Housekeep(unittest.TestCase):
+    def test_housekeep_never_removes_a_worktree_or_counts_a_fresh_branch_as_merged(self):
+        # hackathon's copy removed loop/hackathon/621, a clean worktree of live AO session hackathon-121 cut from origin/main with no
+        # commits of its own, because `git branch --merged origin/main` lists such a branch (2026-11-12). Worktrees here are AO's.
+        source = (Path(__file__).parent / 'housekeep.py').read_text()
+        for pattern in (r"'worktree',\s*'remove'", r'worktree remove', r'--merged', r'rmtree'):
+            self.assertIsNone(re.search(pattern, source), f'housekeep.py must not remove worktrees ({pattern}): AO removes a session\'s worktree '
+                              'when it ends the session. If removal ever comes back, a branch with no commits of its own is never merged, and '
+                              'a live AO session\'s, young, dirty, unpushed or in-use worktree stays (hackathon PR, housekeep two-step).')
+
+    def test_git_calls_a_fresh_branch_merged_which_is_why_housekeep_must_not_use_it(self):
+        with tempfile.TemporaryDirectory() as root:
+            env = {**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
+            def git(*args):
+                return subprocess.run(['git', '-C', root, *args], text=True, capture_output=True, check=True, env=env).stdout
+            git('init', '-q', '-b', 'main')
+            git('commit', '-q', '--allow-empty', '-m', 'first')
+            git('branch', 'loop/hackathon/621')
+            self.assertIn('loop/hackathon/621', git('branch', '--merged', 'main'), 'git lists a branch with no commits of its own as merged')
+            self.assertEqual(git('rev-list', '--count', 'main..loop/hackathon/621').strip(), '0')
+
     def test_an_own_issue_a_merged_pr_closes_by_name_is_closed(self):
         import housekeep
         every = [{'source': 'github', 'own': True, 'number': 5}, {'source': 'github', 'own': True, 'number': 6},
@@ -374,7 +418,9 @@ class Launch(unittest.TestCase):
     def test_the_loop_starts_nothing_by_itself_while_launch_is_off(self):
         import launch
         self.dispatch([self.ticket(433)])
-        done = launch.launch(sessions=[], sources=self.SOURCES, spawn=lambda c: self.fail('spawned without start <n>'))
+        off = {**loop.load_spec(), 'autostart': {**loop.load_spec()['autostart'], 'launch': False}}
+        with mock.patch.object(launch, 'load_spec', return_value=off):
+            done = launch.launch(sessions=[], sources=self.SOURCES, spawn=lambda c: self.fail('spawned without start <n>'))
         self.assertEqual((done['launched'], done['off'], done['would_launch']), ([], True, ['hackathon#433']))
 
     def test_the_loop_starts_only_within_the_room_when_launch_is_on(self):
@@ -435,6 +481,14 @@ class Launch(unittest.TestCase):
         import launch
         text = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 1}})
         self.assertIn('Routine steps you take yourself', text)
+
+    def test_a_ui_ticket_starts_with_the_ui_research_procedure(self):
+        import launch
+        ui = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 2, 'title': 'CareHub landing page', 'body': ''}})
+        self.assertTrue(ui.startswith('This ticket builds UI. Start with the ui-research procedure'))
+        self.assertIn('procedures/ui-research', ui)
+        api = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 3, 'title': 'Retry the webhook', 'body': 'queue'}})
+        self.assertNotIn('ui-research', api)
 
     def test_a_worker_prompt_names_its_ticket_never_waits_and_never_merges(self):
         import launch

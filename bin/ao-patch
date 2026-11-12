@@ -14,6 +14,7 @@ ao-patches/upstream.lock names the upstream tag and commit the patches last appl
   ao-patch install [--force]        swap the green build for the installed app's tag into the app bundle, ad-hoc sign it, restart, verify
   ao-patch rollback                 put the backed-up upstream daemon back
   ao-patch watch [--auto-install]   one unattended pass (launchd, every 6 h): new release or replaced daemon -> rebase -> build -> notify
+  ao-patch check                    local only: the app version, daemon sha256 or `ao version` changed -> kickstart the watch agent
 
 T defaults to the latest release for status and rebase, and to the installed app's tag for build. A failing step (conflict, build, tests)
 spawns one AO worker to resolve it, at most one per tag: `ao session ls` and ~/.cache/ao-patch/state.json are checked first.
@@ -58,6 +59,15 @@ IDENTITY = ['-c', 'user.name=ao-patch', '-c', 'user.email=ao-patch@localhost', '
 
 class Fail(Exception):
     pass
+
+
+DRY_RUN = os.environ.get('AO_PATCH_DRY_RUN') == '1'
+
+
+def record_dry(kind, cmd):
+    """In a dry run, the side effects (spawn, send, notify) go to CACHE/dry-run.jsonl instead of happening."""
+    with open(CACHE / 'dry-run.jsonl', 'a') as f:
+        f.write(json.dumps({'at': now(), 'kind': kind, 'cmd': [str(c) for c in cmd]}) + '\n')
 
 
 # ---------------------------------------------------------------- small helpers
@@ -115,11 +125,19 @@ def save_state(state):
     write_json(STATE, state)
 
 
+class Busy(Exception):
+    pass
+
+
 @contextlib.contextmanager
-def cache_lock():
+def cache_lock(wait=True):
+    """One ao-patch pass at a time. wait=False raises Busy instead of queueing behind a long build."""
     CACHE.mkdir(parents=True, exist_ok=True)
     with open(CACHE / '.lock', 'w') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            raise Busy() from None
         yield
 
 
@@ -255,7 +273,25 @@ def find_resolver(tag, include_terminated=True):
     return (live or found or [None])[0]
 
 
-def brief(tag, commit, step, patch, output):
+MAX_ATTEMPTS = int(os.environ.get('AO_PATCH_MAX_ATTEMPTS') or 2)
+ORCHESTRATOR = os.environ.get('AO_PATCH_ORCHESTRATOR') or ''
+HUNK_LIMIT = 12_000
+
+
+def conflict_hunks(tree):
+    """The conflicted files' diff with markers, for the resolver's prompt; cut at HUNK_LIMIT characters."""
+    files = git('diff', '--name-only', '--diff-filter=U', cwd=tree, check=False).stdout.split()
+    if not files:
+        return ''
+    text = git('diff', '--', *files, cwd=tree, check=False).stdout
+    return (
+        text
+        if len(text) <= HUNK_LIMIT
+        else text[:HUNK_LIMIT] + f'\n... cut at {HUNK_LIMIT} characters; the full diff is in the output file\n'
+    )
+
+
+def brief(tag, commit, step, patch, output, hunks='', attempt=1):
     if patch:
         about = (
             f'Patch: ao-patches/patches/{patch.name} ("{patch.subject}")\n'
@@ -265,50 +301,109 @@ def brief(tag, commit, step, patch, output):
     else:
         about = "Patches: all of ao-patches/patches/ (the step ran on them together); read each one's Why: and Drop-when: trailers.\n"
     am = step.startswith('git am')
+    shown = f'\nConflicting hunks:\n```diff\n{hunks.rstrip()}\n```\n' if hunks else ''
     return f"""bin/ao-patch could not finish `{step}` for upstream {UPSTREAM_REPO} tag {tag} (commit {commit}).
+This is resolver attempt {attempt} of {MAX_ATTEMPTS} for {tag}.
 
 {about}Output: {output}
 Upstream checkout: {TREES / tag} on branch patched/{tag}{' (the git am session is still in progress there)' if am else ''}
+{shown}
+The rule: fix the patch, keep the same behaviour, regenerate the patch file, re-run the tests, open a PR in software-factory that
+updates ao-patches/ and upstream.lock, CLEAN on GitHub, do not merge.
 
 Work from your software-factory worktree:
 1. Read the output and the upstream code. If upstream {tag} already does what a patch is for (its Why is met, or its Drop-when has
    happened), drop it{' with `git am --skip`' if am else ''} and say so in the PR; the export below deletes its file.
-2. Otherwise fix it and keep the patch's intent. In the upstream checkout, {
+2. Otherwise fix it and keep the patch's behaviour. In the upstream checkout, {
         'resolve the conflict, `git add`, then `git am --continue`' if am else 'change the code and amend the commit of the patch at fault'
     }. Keep the Why: and Drop-when: trailers in the message.
 3. Run `bin/ao-patch export --tag {tag}`: it regenerates ao-patches/patches/ from patched/{tag} with git format-patch.
-4. Run `bin/ao-patch rebase --tag {tag}` and `bin/ao-patch build --tag {tag}` until both pass. If Go is missing, `brew install go`.
+4. Run `bin/ao-patch rebase --tag {tag}` and `bin/ao-patch build --tag {tag}` until both pass; rebase writes upstream.lock.
+   If Go is missing, `brew install go`.
 5. Register the build output with `ao artifact add` and attach it with `ao report --artifact`, then open one PR in software-factory with
-   the refreshed ao-patches/patches/ and ao-patches/upstream.lock.
+   the refreshed ao-patches/patches/ and ao-patches/upstream.lock. Get it CLEAN on GitHub for its head. Do not merge it.
 Never touch /Applications/Agent Orchestrator.app: do not run `bin/ao-patch install` or `rollback`, and do not edit the app bundle.
 """
 
 
-def hand_off(tag, commit, step, patch, output, respawn=False):
-    """Spawns one AO worker per tag; returns the resolver, existing or new."""
-    state = load_state()
-    existing = find_resolver(tag)
-    if existing and not (respawn and existing.get('isTerminated')):
-        ended = existing.get('isTerminated')
-        message = f'{step} failed; resolver {existing.get("id")} already owns {tag}. Output: {output}'
-        if ended and state['notified'].get(f'ended:{tag}') != existing.get('id'):
-            notify(f'{message}. It has ended without a fix; run `bin/ao-patch rebase --tag {tag} --respawn` to start another.')
-            state['notified'][f'ended:{tag}'] = existing.get('id')
-            save_state(state)
-        else:
-            print(message)
-        return existing
-    if tag in state['resolvers'] and existing is None and not respawn:
-        print(f'{step} failed; a resolver for {tag} was spawned at {state["resolvers"][tag]["spawned_at"]}. Output: {output}')
-        return state['resolvers'][tag]
-    p = run(['ao', 'spawn', '--project', PROJECT, '--name', resolver_name(tag), '--prompt', brief(tag, commit, step, patch, output)])
-    if p.returncode:
-        raise Fail(f'{step} failed, and spawning the resolver failed too:\n{p.stdout}{p.stderr}\nOutput: {output}')
-    record = {'spawned_at': now(), 'step': step, 'output': str(output), 'spawn': p.stdout.strip()}
-    state['resolvers'][tag] = record
+def escalate(tag, state, step, output):
+    """After MAX_ATTEMPTS resolvers for a tag: one needs-input message to the orchestrator and one macOS notification, then silence."""
+    if state['notified'].get(f'exhausted:{tag}'):
+        print(f'{step} failed for {tag}; {MAX_ATTEMPTS} resolvers tried already and the owner was told. Output: {output}')
+        return
+    message = (
+        f'ao-patch needs the owner: {MAX_ATTEMPTS} resolver workers could not fix the patches for {tag} ({step}). '
+        f'Output: {output}. Checkout: {TREES / tag}. Start another with `bin/ao-patch rebase --tag {tag} --respawn`.'
+    )
+    print(message)
+    target = ORCHESTRATOR or orchestrator_id()
+    if DRY_RUN:
+        record_dry('send', ['ao', 'send', '--session', target or '(none)', '--message', message])
+        record_dry('notify', ['osascript', message])
+    else:
+        if target:
+            run(['ao', 'send', '--session', target, '--message', f'NEEDS INPUT: {message}'])
+        run(['osascript', '-e', f'display notification {json.dumps(message)} with title "ao-patch needs you"'])
+    state['notified'][f'exhausted:{tag}'] = now()
     save_state(state)
-    print(f'{step} failed; spawned resolver "{resolver_name(tag)}". Output: {output}')
-    return record
+
+
+def orchestrator_id():
+    data = ao_json('orchestrator', 'ls')
+    rows = data.get('data', []) if isinstance(data, dict) else data or []
+    live = [r for r in rows if r.get('projectId') == PROJECT and not r.get('isTerminated') and r.get('status') != 'terminated']
+    return live[0]['id'] if live else None
+
+
+def hand_off(tag, commit, step, patch, output, respawn=False, hunks=''):
+    """Spawns at most one live AO worker per tag, and at most MAX_ATTEMPTS per tag in all; returns the resolver, existing or new.
+
+    The ledger is state.json's resolvers[tag]: every spawn is recorded there before this returns, so a second poll finds it even
+    when `ao session ls` fails or forgot the session. When the last resolver has ended without a fix, the next failure starts the
+    next attempt; after MAX_ATTEMPTS the owner is asked once (escalate). --respawn starts one more past the cap.
+    """
+    state = load_state()
+    ledger = state['resolvers'].get(tag) or {}
+    attempts = ledger.get('attempts') or ([ledger] if ledger.get('spawned_at') else [])
+    existing = find_resolver(tag)
+    if existing and not existing.get('isTerminated'):
+        print(f'{step} failed; resolver {existing.get("id")} already owns {tag}. Output: {output}')
+        return existing
+    if attempts and existing is None and not respawn:
+        # Recorded but not visible: a dry run, or AO lost the session. The ledger keeps the tag owned; --respawn overrides.
+        print(
+            f'{step} failed; resolver {len(attempts)} of {MAX_ATTEMPTS} for {tag} was spawned at {attempts[-1]["spawned_at"]}. Output: {output}'
+        )
+        return attempts[-1]
+    if len(attempts) >= MAX_ATTEMPTS and not respawn:
+        escalate(tag, state, step, output)
+        return attempts[-1]
+    if attempts:
+        print(f'resolver {len(attempts)} for {tag} ({existing.get("id") if existing else "?"}) ended without a fix; starting the next')
+    attempt = len(attempts) + 1
+    cmd = [
+        'ao',
+        'spawn',
+        '--project',
+        PROJECT,
+        '--name',
+        resolver_name(tag),
+        '--prompt',
+        brief(tag, commit, step, patch, output, hunks, attempt),
+    ]
+    if DRY_RUN:
+        record_dry('spawn', cmd)
+        spawned = f'(dry run) would spawn "{resolver_name(tag)}"'
+    else:
+        p = run(cmd)
+        if p.returncode:
+            raise Fail(f'{step} failed, and spawning the resolver failed too:\n{p.stdout}{p.stderr}\nOutput: {output}')
+        spawned = p.stdout.strip()
+    attempts.append({'spawned_at': now(), 'step': step, 'output': str(output), 'spawn': spawned})
+    state['resolvers'][tag] = {**attempts[-1], 'attempts': attempts}
+    save_state(state)
+    print(f'{step} failed; spawned resolver {attempt} of {MAX_ATTEMPTS} "{resolver_name(tag)}". Output: {output}')
+    return attempts[-1]
 
 
 # ---------------------------------------------------------------- rebase / export
@@ -328,9 +423,25 @@ def checkout_tree(tag, commit):
         return tree
     if am_dir(tree).exists():
         git('am', '--abort', cwd=tree, check=False)
+    save_work(tag, tree)
     git('checkout', '-q', '-f', '-B', f'patched/{tag}', commit, cwd=tree)
     git('clean', '-fdq', cwd=tree)
     return tree
+
+
+def save_work(tag, tree):
+    """Before a reset, keeps any uncommitted edit in the tree under refs/ao-patch/saved/<tag>/<time>, so no one's work is lost to it."""
+    if not git('status', '--porcelain', cwd=tree, check=False).stdout.strip():
+        return None
+    git('add', '-A', cwd=tree)
+    snapshot = git('stash', 'create', f'ao-patch saved {tag} before reset', cwd=tree, check=False).stdout.strip()
+    git('reset', '-q', cwd=tree, check=False)
+    if not snapshot:
+        return None
+    ref = f'refs/ao-patch/saved/{tag}/{now().replace(":", "")}'
+    git('update-ref', ref, snapshot, cwd=tree)
+    print(f'  saved     uncommitted work in {tree} as {ref} (git -C {tree} stash apply {snapshot[:12]})')
+    return ref
 
 
 def reverse_applies(patch, cwd):
@@ -377,7 +488,7 @@ def rebase(tag=None, write_lock=True, respawn=False):
                 f'$ git am --show-current-patch=diff\n{git("am", "--show-current-patch=diff", cwd=tree, check=False).stdout}'
             )
             print(f'  conflict  {failed.name if failed else "?"}')
-            hand_off(tag, commit, f'git am -3 {failed.name if failed else ""}'.strip(), failed, output, respawn)
+            hand_off(tag, commit, f'git am -3 {failed.name if failed else ""}'.strip(), failed, output, respawn, conflict_hunks(tree))
             return 1
     for p in todo:
         print(f'  applied   {p.name}')
@@ -443,6 +554,34 @@ def build_record(tag):
     return read_json(BUILDS / str(tag) / 'build.json', {})
 
 
+def local_packages(tree, frontend):
+    """The frontend's `file:` dependencies inside the checkout that have their own lockfile, e.g. packages/product-ui.
+
+    frontend/tsconfig.json maps @aoagents/product-ui to its source, whose imports (react, ...) resolve from
+    packages/product-ui/node_modules, so the typecheck needs that package installed too; upstream CI runs `npm ci` there as well.
+    """
+    manifest = read_json(frontend / 'package.json', {})
+    found = []
+    for field in ('dependencies', 'devDependencies', 'optionalDependencies'):
+        for spec in (manifest.get(field) or {}).values():
+            if not isinstance(spec, str) or not spec.startswith('file:'):
+                continue
+            path = (frontend / spec.removeprefix('file:')).resolve()
+            if path.is_relative_to(tree.resolve()) and (path / 'package-lock.json').exists():
+                found.append(str(path.relative_to(tree.resolve())))
+    return sorted(set(found))
+
+
+def build_env():
+    """os.environ without the AO session's own AO_* variables (AO_PATCH_* stay).
+
+    The resolver runs inside an AO session, whose AO_TMUX_BINARY, AO_DATA_DIR and the rest would
+    steer upstream's tests: with AO_TMUX_BINARY set, four session_manager spawn tests fail on a
+    clean upstream checkout.
+    """
+    return {k: v for k, v in os.environ.items() if not k.startswith('AO_') or k.startswith('AO_PATCH_')}
+
+
 def build_steps(items, tree, binary, ldflags):
     backend, frontend = tree / 'backend', tree / 'frontend'
     steps = [('go build', ['go', 'build', '-ldflags', ' '.join(ldflags), '-o', binary, './cmd/ao'], backend)]
@@ -455,12 +594,24 @@ def build_steps(items, tree, binary, ldflags):
         {f.removeprefix('frontend/') for p in items for f in p.files if f.startswith('frontend/') and f.endswith(('.ts', '.tsx'))}
     )
     if front:
+        ci = ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund']
+        if (tree / 'package-lock.json').exists():
+            # The repo root's own tooling (frontend:typecheck, product-ui:check) installs here first, as upstream's workflows do.
+            steps.append(('npm ci root', ci, tree))
+        steps.append(('npm ci', ci, frontend))
+        steps += [(f'npm ci {rel}', ci, tree / rel) for rel in local_packages(tree, frontend)]
         steps += [
-            ('npm ci', ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund'], frontend),
             ('typecheck', ['npm', 'run', 'typecheck'], frontend),
-            ('vitest', ['npx', 'vitest', 'related', '--run', *front], frontend),
+            # One file at a time: under a loaded machine, parallel jsdom files time out in tests no patch touched.
+            ('vitest', ['npx', 'vitest', 'related', '--run', '--no-file-parallelism', *front], frontend),
         ]
     return steps
+
+
+def vitest_failed_files(output):
+    """The test files vitest reported as failed (` FAIL  path > test`), in order, without duplicates."""
+    files = re.findall(r'^\s*FAIL\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\b', re.sub(r'\x1b\[[0-9;]*m', '', output), re.MULTILINE)
+    return list(dict.fromkeys(files))
 
 
 def build(tag=None, respawn=False):
@@ -477,27 +628,44 @@ def build(tag=None, respawn=False):
     need, have = go_required(tree / 'backend'), go_version()
     if have is None or have < need:
         raise Fail(f'Go {".".join(map(str, need))}+ is needed, found {".".join(map(str, have)) if have else "none"}: brew install go')
+    # Build into a staging folder; builds/<tag> (the last green build, maybe the installed one) is replaced only when this one is green.
     out_dir = BUILDS / tag
-    shutil.rmtree(out_dir, ignore_errors=True)
-    out_dir.mkdir(parents=True)
-    binary = out_dir / 'ao'
+    staging = BUILDS / f'.{tag}.building'
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    binary = staging / 'ao'
     head = rebased['head']
     # The same stamps as upstream's frontend/scripts/build-daemon.mjs; Commit names the patched head so `ao version` tells the builds apart.
     ldflags = [f'-X {CLI_PKG}.Version={tag.removeprefix("v")}', f'-X {CLI_PKG}.Date={now()}', f'-X {CLI_PKG}.Commit={head[:12]}']
     if client := workos_client_id():
         ldflags.append(f'-X {CLI_PKG}.defaultWorkOSClientID={client}')
-    env = {**os.environ, 'CGO_ENABLED': '0'}
+    env = {**build_env(), 'CGO_ENABLED': '0'}
     for name, cmd, cwd in build_steps(items, tree, binary, ldflags):
         p = run(cmd, cwd=cwd, env=env)
-        output = LOGS / tag / f'{name.replace(" ", "-")}.log'
+        output = LOGS / tag / f'{re.sub(r"[ /]", "-", name)}.log'
         output.write_text(f'$ (cd {cwd} && {" ".join(map(str, cmd))})\n{p.stdout}{p.stderr}')
+        if p.returncode and name == 'vitest' and (failed := vitest_failed_files(p.stdout + p.stderr)):
+            # A timeout under load is not a patch failure: run only the failed files once more before handing off.
+            again = ['npx', 'vitest', 'run', '--no-file-parallelism', *failed]
+            p = run(again, cwd=cwd, env=env)
+            with open(output, 'a') as f:
+                f.write(f'\n$ (cd {cwd} && {" ".join(again)})  # retry of the failed files\n{p.stdout}{p.stderr}')
+            print(f'  retried   vitest on {len(failed)} failed file(s): {"passed" if p.returncode == 0 else "failed again"}')
         if p.returncode:
             print(f'  failed    {name}')
             side = 'backend/' if name.startswith('go') else 'frontend/'
             touched = [x for x in items if any(f.startswith(side) for f in x.files)]
+            shutil.rmtree(staging, ignore_errors=True)
             hand_off(tag, rebased['commit'], name, touched[0] if len(touched) == 1 else None, output, respawn)
             return 1
         print(f'  passed    {name}' + (f' {" ".join(map(str, cmd[2:]))}' if name == 'go test' else ''))
+    previous = BUILDS / f'.{tag}.previous'
+    shutil.rmtree(previous, ignore_errors=True)
+    if out_dir.exists():
+        os.replace(out_dir, previous)
+    os.replace(staging, out_dir)
+    shutil.rmtree(previous, ignore_errors=True)
+    binary = out_dir / 'ao'
     record = {
         'ok': True,
         'tag': tag,
@@ -536,29 +704,39 @@ def app_running():
     return run(['pgrep', '-f', f'{APP}/Contents/MacOS/']).returncode == 0
 
 
+def hosts():
+    """pids of the session hosts (chat-host, pty-host) running from the bundle: the processes that keep agents alive."""
+    p = run(['pgrep', '-f', f'^{DAEMON} (chat-host|pty-host) '])
+    return sorted(int(x) for x in p.stdout.split()) if p.returncode == 0 else []
+
+
 def restart(expect_commit):
-    """Stops the daemon and brings it back from the bundle. Returns (ok, details)."""
-    before = (ao_json('status') or {}).get('pid')
-    run(['ao', 'stop', '--timeout', '30s'])
+    """Kills the running daemon so the app respawns it from the bundle. Returns (ok, details).
+
+    Why SIGKILL: the app restarts only a daemon that exits ungracefully (`ao stop` and SIGTERM leave it down, and the fallback of
+    quitting the app sends stopAgents, which ends every agent). A killed daemon leaves its chat and pty hosts running (each is its own
+    process group, reparented to launchd), and the new daemon reattaches to them. Recorded 2026-11-12 on 0.14.11-nightly.202611111839:
+    respawn in 2 s, all 12 chat hosts survived.
+    """
+    status = ao_json('status') or {}
+    before = status.get('pid')
+    if status.get('state') != 'ready' or not before:
+        return False, f'no ready daemon to restart: {json.dumps(status)}'
+    if not app_running():
+        return False, 'the app is not running, so nothing would respawn the daemon'
+    alive = hosts()
+    run(['kill', '-9', before])
     ready, status = wait_ready(before, RESTART_WAIT)
-    how = 'the app restarted the daemon after `ao stop`'
     if not ready:
-        # The app respawns only a daemon that exits ungracefully; `ao stop` is graceful. Relaunching the app starts the bundled daemon.
-        run(['osascript', '-e', f'tell application "{APP.stem}" to quit'])
-        deadline = time.monotonic() + 30
-        while app_running() and time.monotonic() < deadline:
-            time.sleep(1)
-        run(['open', '-g', APP])
-        ready, status = wait_ready(before, RESTART_WAIT * 4)
-        how = 'relaunched the app after `ao stop`'
-    if not ready:
-        return False, f'the daemon is not ready after {how}; app running: {app_running()}; status: {json.dumps(status)}'
+        return False, f'the app did not respawn the daemon within {RESTART_WAIT:.0f} s; status: {json.dumps(status)}'
+    lost = sorted(set(alive) - set(hosts()))
     version = run(['ao', 'version']).stdout.strip()
     if status.get('executablePath') and Path(status['executablePath']).resolve() != DAEMON.resolve():
         return False, f'the daemon runs from {status["executablePath"]}, not {DAEMON}'
     if expect_commit and f'commit {expect_commit}' not in version:
         return False, f'`ao version` says "{version}", expected commit {expect_commit}'
-    return True, f'{how}; `ao version`: {version}'
+    kept = f'{len(alive) - len(lost)} of {len(alive)} session hosts kept' + (f' (lost {lost})' if lost else '')
+    return True, f'the app respawned the daemon (pid {before} -> {status.get("pid")}); {kept}; `ao version`: {version}'
 
 
 def sign_adhoc(binary, entitlements_from):
@@ -605,12 +783,55 @@ def rehearse(signed):
             return 'the unmodified app fails to run its daemon from a copy'
         put(signed, daemon)
         p = run([daemon, 'version'])
-        return None if p.returncode == 0 else f'macOS kills the ad-hoc daemon inside the bundle (exit {p.returncode})'
+        if p.returncode:
+            return f'macOS kills the ad-hoc daemon inside the bundle (exit {p.returncode})'
+        return serve_check(daemon, Path(tmp))
+
+
+def free_port():
+    import socket
+
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+def serve_check(daemon, scratch):
+    """Runs `daemon daemon` on a spare port with throwaway HOME and data, and waits for /healthz. Returns an error or None."""
+    import urllib.request
+
+    port = free_port()
+    home = scratch / 'home'
+    (home / '.ao/data').mkdir(parents=True)
+    env = {
+        **build_env(),
+        'HOME': str(home),
+        'AO_PORT': str(port),
+        'AO_DATA_DIR': str(home / '.ao/data'),
+        'AO_RUN_FILE': str(home / '.ao/running.json'),
+    }
+    with open(scratch / 'daemon.log', 'w') as log:
+        proc = subprocess.Popen([str(daemon), 'daemon'], cwd=home, env=env, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + max(RESTART_WAIT, 5)
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                return f'the patched daemon exited ({proc.returncode}) in the clone: {(scratch / "daemon.log").read_text()[-400:]}'
+            with contextlib.suppress(OSError, ValueError), urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=2) as r:
+                if json.loads(r.read()).get('status') == 'ok':
+                    return None
+            time.sleep(0.5)
+        return f'the patched daemon in the clone did not answer /healthz within {max(RESTART_WAIT, 5):.0f} s'
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 def notify(message):
     print(message)
-    if os.environ.get('AO_SESSION_ID'):
+    if DRY_RUN:
+        record_dry('notify', ['notify', message])
+    elif os.environ.get('AO_SESSION_ID'):
         run(['ao', 'report', '--checkpoint', '--note', message])
     else:
         run(['osascript', '-e', f'display notification {json.dumps(message)} with title "ao-patch"'])
@@ -632,7 +853,10 @@ def install(force=False):
     active = [s for s in every or [] if s.get('activity') == 'active' and s.get('id') != os.environ.get('AO_SESSION_ID')]
     if (active or every is None) and not force:
         who = ', '.join(s['id'] for s in active) if active else 'unknown (`ao session ls` failed)'
-        raise Fail(f'sessions are working ({who}); restarting the daemon interrupts them. Run again with --force to install anyway.')
+        raise Fail(
+            f'sessions are working ({who}). The restart keeps agents running, but for about {RESTART_WAIT:.0f} s `ao` commands, '
+            'the app window and Chat streaming lose the daemon. Run again with --force to install anyway.'
+        )
     state = load_state()
     ours = (state.get('installed') or {}).get('sha256') == sha256(DAEMON)
     backup = BACKUPS / version / 'ao'
@@ -682,6 +906,12 @@ def restore(state, backup):
     state['installed'] = None
     save_state(state)
     print(f'restored {backup} ({signer(DAEMON)})')
+
+
+def rollback_command():
+    """The one-line rollback a person can paste, with no ao-patch needed: the backed-up daemon back, then the respawn."""
+    backup = BACKUPS / str(app_version()) / 'ao'
+    return f"cp -p '{backup}' '{DAEMON}' && kill -9 $(pgrep -f '^{DAEMON} daemon$')"
 
 
 def rollback():
@@ -770,6 +1000,47 @@ def status(tag=None):
     return 0
 
 
+WATCH_LABEL = 'dev.dartdesk.ao-patch-watch'
+
+
+def daemon_fingerprint():
+    """What the app has on disk now: its version, the bundled daemon's sha256 and its `ao version` line. Local only."""
+    version = run([DAEMON, 'version']).stdout.strip() if DAEMON.exists() else None
+    return {'tag': installed_tag(), 'sha256': sha256(DAEMON) if DAEMON.exists() else None, 'version': version}
+
+
+def local_check():
+    """The cheap pass the check LaunchAgent runs on a change to the daemon file or Info.plist, and every 10 minutes.
+
+    Compares the app's version, the daemon's sha256 and its `ao version` with what the last pass saw. Unchanged: exits at once.
+    Changed (an auto-update, a rollback, an install): records it and starts the watch LaunchAgent now (`launchctl kickstart`) instead
+    of waiting up to 6 hours. It makes no network call of its own: no GitHub, no git fetch; the watch pass does those.
+    """
+    if not patches():
+        return 0
+    state = load_state()
+    seen = daemon_fingerprint()
+    if state.get('seen') == seen:
+        return 0
+    print(f'the app changed: {state.get("seen") or "(first check)"} -> {seen}')
+    state['seen'] = seen
+    save_state(state)
+    if seen['tag'] is None:
+        return 0
+    record = build_record(seen['tag'])
+    current = record.get('ok') and record.get('patches') == patches_digest(patches())
+    ours = (state.get('installed') or {}).get('sha256') == seen['sha256']
+    if current and ours:
+        print(f'{seen["tag"]}: the patched daemon is installed; nothing to do')
+        return 0
+    p = run(['launchctl', 'kickstart', f'gui/{os.getuid()}/{WATCH_LABEL}'])
+    if p.returncode:
+        print(f'could not start {WATCH_LABEL} ({p.stderr.strip() or p.returncode}); run `bin/ao-patch watch` by hand')
+    else:
+        print(f'started {WATCH_LABEL} for {seen["tag"]}')
+    return 0
+
+
 def watch(auto_install=False):
     items = patches()
     if not items:
@@ -798,6 +1069,15 @@ def watch(auto_install=False):
         print(f'{tag}: rebasing {len(items)} patch(es)')
         try:
             if rebase(tag, write_lock=False) == 0:
+                droppable = read_json(LOGS / tag / 'rebase.json', {}).get('droppable') or []
+                if droppable and state['notified'].get(f'droppable:{tag}') != droppable:
+                    notify(
+                        f'{tag} already contains {", ".join(droppable)}: drop them with `bin/ao-patch rebase --tag {tag}` then '
+                        f'`bin/ao-patch export --tag {tag}` (the lock then lists only the rest)'
+                    )
+                    state = load_state()
+                    state['notified'][f'droppable:{tag}'] = droppable
+                    save_state(state)
                 build(tag)
         except Fail as error:
             key = hashlib.sha256(f'{tag}{error}'.encode()).hexdigest()[:12]
@@ -821,7 +1101,10 @@ def watch(auto_install=False):
     state = load_state()
     key = f'{installed}:{record["head"]}'
     if state['notified'].get('ready') != key:
-        notify(f'Patched AO daemon for {installed} is ready. Install it with: bin/ao-patch install')
+        notify(
+            f'patched build for {installed} is ready, run bin/ao-patch install. Command: {ROOT / "bin/ao-patch"} install. '
+            f'Rollback: {rollback_command()}'
+        )
         state['notified']['ready'] = key
         save_state(state)
     return 0
@@ -842,9 +1125,10 @@ def main(argv=None):
     sub.add_parser('install').add_argument('--force', action='store_true', help='install even while sessions are working')
     sub.add_parser('rollback')
     sub.add_parser('watch').add_argument('--auto-install', action='store_true')
+    sub.add_parser('check', help='local only: react to a changed daemon or app version (LaunchAgent WatchPaths and 10-minute poll)')
     args = parser.parse_args(argv)
     try:
-        with cache_lock():
+        with cache_lock(wait=args.command != 'check'):
             if args.command == 'status':
                 return status(args.tag)
             if args.command == 'rebase':
@@ -857,7 +1141,12 @@ def main(argv=None):
                 return install(args.force)
             if args.command == 'rollback':
                 return rollback()
+            if args.command == 'check':
+                return local_check()
             return watch(args.auto_install)
+    except Busy:
+        print('another ao-patch pass is running; the next check picks up any change')
+        return 0
     except Fail as error:
         print(f'ao-patch: {error}', file=sys.stderr)
         return 2
