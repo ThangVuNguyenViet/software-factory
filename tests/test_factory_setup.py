@@ -94,6 +94,17 @@ FULL_CONFIG = {
 }
 
 
+def load_factory_setup():
+    import importlib.machinery
+    import importlib.util
+
+    loader = importlib.machinery.SourceFileLoader('factory_setup', str(SCRIPT))
+    spec = importlib.util.spec_from_loader('factory_setup', loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
 class Fixture(unittest.TestCase):
     """A project repository with a GitHub-like origin, and a fake ao and gh."""
 
@@ -303,7 +314,7 @@ class FactorySetupCheck(Fixture):
         workflows = self.repo / '.github' / 'workflows'
         workflows.mkdir(parents=True)
         (workflows / 'ship-reviewed-checks.yml').write_text(
-            'jobs:\n  r:\n    uses: acme/software-factory/.github/workflows/ship-reviewed.yml@main\n'
+            'permissions:\n  statuses: write\n  pull-requests: write\njobs:\n  r:\n    uses: acme/software-factory/.github/workflows/ship-reviewed.yml@main\n'
         )
         self.commit('.github')
 
@@ -390,6 +401,24 @@ class FactorySetupCheck(Fixture):
         return subprocess.run(
             ['git', '-C', str(ROOT), 'commit-tree', root, '-m', 'gate'], env=self.env, capture_output=True, text=True, check=True
         ).stdout.strip()
+
+    def test_a_caller_without_write_permissions_fails(self):
+        self.install_rules()
+        self.state_config({'orchestratorRulesFile': 'ao/orchestrator-rules.md', 'agentRulesFile': 'ao/worker-rules.md'})
+        workflows = self.repo / '.github' / 'workflows'
+        workflows.mkdir(parents=True)
+        (workflows / 'ship-reviewed-checks.yml').write_text(
+            'jobs:\n  r:\n    uses: acme/software-factory/.github/workflows/ship-reviewed.yml@main\n'
+        )
+        self.commit('.github')
+        result = self.check('app')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('calls the ready gate without statuses: write, pull-requests: write', result.stdout)
+
+    def test_the_caller_it_installs_grants_the_permissions(self):
+        fs = load_factory_setup()
+        for grant in fs.CALLER_PERMISSIONS:
+            self.assertIn(grant, fs.READY_GATE_CALLER)
 
     def state_config(self, fields):
         state = self.state()

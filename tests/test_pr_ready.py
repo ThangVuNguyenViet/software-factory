@@ -205,10 +205,25 @@ class PrReady(unittest.TestCase):
 
     def test_behind_blocked_unstable_and_draft_are_refused(self):
         for state in ('behind', 'blocked', 'unstable', 'draft'):
-            self.fake.answers(pull(state))
+            self.fake.answers(pull(state), {'check_runs': [{'name': 'tests', 'conclusion': 'failure'}]}, {'statuses': []})
             done = self.ready()
             self.assertEqual(done.returncode, 1, state)
             self.assertIn(state.upper(), done.stderr)
+
+    def test_unstable_only_from_the_review_gate_is_ready_for_its_page(self):
+        runs = {'check_runs': [{'name': 'static / static', 'conclusion': 'success'}, {'name': 'not-reviewed-yet', 'conclusion': 'failure'}]}
+        status = {'statuses': [{'context': 'ship/reviewed', 'state': 'pending'}]}
+        self.fake.answers(pull('unstable'), runs, status)
+        done = self.ready()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('only the review gate', done.stdout)
+
+    def test_unstable_from_another_check_is_still_refused(self):
+        runs = {'check_runs': [{'name': 'repository', 'conclusion': 'failure'}, {'name': 'not-reviewed-yet', 'conclusion': 'failure'}]}
+        self.fake.answers(pull('unstable'), runs, {'statuses': []})
+        done = self.ready()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('UNSTABLE', done.stderr)
 
     def test_closed_and_merged_prs_are_refused(self):
         self.fake.answers(pull('clean', status='closed'))
