@@ -6,6 +6,11 @@ Full test suites that overlap overload the machine, so gates take a run slot (by
            ticket is first; it removes the ticket as it takes the slot. A ticket whose pid is dead, or that has not been refreshed for
            the stale limit, is removed, so a crashed or frozen gate never blocks the queue. A gate whose ticket was removed while it
            was alive (a Mac that slept) writes it again with its first time, so it keeps its place.
+  places   a waiting gate also writes its place, ship-gate.lock.places/<key>.json, keyed on its checkout, head, label and kind, and
+           removes it when it takes a slot. A gate stopped while it waited (SIGTERM, a kill, a crash) leaves the place behind; a rerun
+           with the same key within SHIP_GATE_PLACE_SECONDS (30 min) of the stop asks with the first time, so it gets its old place
+           back instead of joining the end. A place is never a ticket: it orders only a live gate that claims it, so a gate that never
+           comes back blocks nobody, and an expired place is removed.
   holder   the gate that holds a slot writes who it is beside the lock (ship-gate.lock.holder, ship-gate.lock.slotN.holder) and removes
            it when it ends; `ship status` and the review tooling read it.
   memory   the gate at the front waits while memory pressure is critical (level 4; SHIP_MEMORY_WAIT_LEVEL) before it takes the slot,
@@ -19,10 +24,11 @@ The files match the queue of the earlier deepseek-stack `ship` (pid, at, checkou
 
 Settings: SHIP_GATE_LOCK (the lock path; tests point it at a temporary directory), SHIP_GATE_CONCURRENCY or {"maxConcurrency": N} in
 ship-gate.lock.config.json beside the lock, SHIP_GATE_POLL_SECONDS, SHIP_GATE_SAY_SECONDS, SHIP_GATE_STALE_SECONDS, SHIP_SYSCTL,
-SHIP_MEMORY_POLL_SECONDS, SHIP_MEMORY_WAIT_SECONDS, SHIP_MEMORY_WAIT_LEVEL, SHIP_PROGRESS_FILE. No network calls: the queue reads and writes local files only.
+SHIP_MEMORY_POLL_SECONDS, SHIP_MEMORY_WAIT_SECONDS, SHIP_MEMORY_WAIT_LEVEL, SHIP_PROGRESS_FILE, SHIP_GATE_PLACE_SECONDS. No network calls: the queue reads and writes local files only.
 """
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -50,6 +56,11 @@ def poll_seconds():
 
 def say_seconds():
     return float(os.environ.get('SHIP_GATE_SAY_SECONDS', '30'))
+
+
+def place_seconds():
+    """How long after a waiting gate was stopped a rerun of it gets its place back."""
+    return float(os.environ.get('SHIP_GATE_PLACE_SECONDS', '1800'))
 
 
 def memory_poll_seconds():
@@ -143,6 +154,7 @@ class Paths:
         self.queue = self.lock.with_name(self.lock.name + '.queue')
         self.config = self.lock.with_name(self.lock.name + '.config.json')
         self.history = self.lock.with_name(self.lock.name + '.history.jsonl')
+        self.places = self.lock.with_name(self.lock.name + '.places')
 
     def slot(self, index):
         return self.lock if index == 0 else self.lock.with_name(f'{self.lock.name}.slot{index}')
@@ -152,6 +164,43 @@ class Paths:
 
     def ticket(self, pid):
         return self.queue / f'{pid}.json'
+
+    def place(self, key):
+        return self.places / f'{key}.json'
+
+
+def place_key(ticket):
+    """What makes a rerun the same gate: the same checkout at the same head, running the same thing. None without a head, since
+    then a rerun may be checking other code."""
+    if not ticket.get('head') or not ticket.get('checkout'):
+        return None
+    same = [ticket['checkout'], ticket['head'], bool(ticket.get('static')), ticket.get('label') or '']
+    return hashlib.sha256(json.dumps(same).encode()).hexdigest()[:20]
+
+
+def remembered_places(paths, reap=True):
+    """The places of gates stopped while they waited, still within the window, oldest first; expired ones are removed. Each has
+    `stoppedAt`, its file's last refresh."""
+    now, found = time.time(), []
+    for entry in sorted(paths.places.glob('*.json')) if paths.places.is_dir() else []:
+        place = read_json(entry)
+        try:
+            stopped = entry.stat().st_mtime
+        except OSError:
+            continue
+        if not isinstance(place, dict) or 'at' not in place:
+            if reap and now - stopped > UNREADABLE_SECONDS:
+                entry.unlink(missing_ok=True)
+            continue
+        # A waiting gate touches its place every poll; a live pid with an untouched place is another program that reused it.
+        if alive(place.get('pid')) and now - stopped <= STALE_SECONDS:
+            continue
+        if now - stopped > place_seconds():
+            if reap:
+                entry.unlink(missing_ok=True)
+            continue
+        found.append({**place, 'stoppedAt': stopped})
+    return sorted(found, key=order)
 
 
 def max_concurrency(paths):
@@ -292,6 +341,11 @@ def snapshot(paths=None):
         'holders': [{**holder, 'heldSeconds': round(now - float(holder.get('since', holder.get('at', now))))} for holder in held],
         'unknownHolders': unknown,
         'queue': queue,
+        'places': [
+            {**place, 'stoppedSeconds': round(now - place['stoppedAt'])}
+            for place in remembered_places(paths)
+            if int(place.get('pid', 0)) not in {int(t['pid']) for t in waiting}
+        ],
     }
 
 
@@ -328,6 +382,11 @@ def status_text(state):
         lines.append(
             f'queue {ticket["position"]}: {describe(ticket)}, waited {minutes(ticket["waitedSeconds"])}, {ticket["ahead"]} ahead, '
             f'about {minutes(ticket["estimatedWaitSeconds"])} to wait'
+        )
+    for place in state.get('places', []):
+        lines.append(
+            f'kept place: {describe(place)}, stopped {minutes(place["stoppedSeconds"])} ago while waiting; a rerun within '
+            f'{minutes(place_seconds())} of the stop gets it back'
         )
     return '\n'.join(lines)
 
@@ -505,6 +564,7 @@ class machine_gate:
         self.ticket['estimateSeconds'] = estimate(self.paths, self.ticket)
         self.last_beat = now
         self.file = self.paths.ticket(os.getpid())
+        self.place = self.claim_place()
         self.file.unlink(missing_ok=True)
         write_atomic(self.file, self.ticket, exclusive=True)
         self.awake = keep_awake()
@@ -515,11 +575,49 @@ class machine_gate:
             raise
         return self
 
+    def claim_place(self):
+        """The file that keeps this gate's place if it is stopped while it waits. A place left by an earlier run of the same gate,
+        stopped within the window, gives this run its first time. None when another live gate holds the place, or there is no key."""
+        key = place_key(self.ticket)
+        if not key:
+            return None
+        self.paths.places.mkdir(exist_ok=True)
+        remembered = {place_key(place): place for place in remembered_places(self.paths)}
+        file = self.paths.place(key)
+        current = read_json(file)
+        if isinstance(current, dict) and int(current.get('pid', 0)) != os.getpid() and key not in remembered and alive(current.get('pid')):
+            # Another live gate of the same checkout and head waits with this place (the worktree guard usually prevents it).
+            return None
+        earlier = remembered.get(key)
+        if earlier and float(earlier['at']) < self.ticket['at']:
+            self.ticket['at'] = float(earlier['at'])
+            say(
+                f'ship: this gate was stopped while it waited {minutes(time.time() - earlier["stoppedAt"])} ago; it keeps the place it '
+                f'first asked for at {time.strftime("%H:%M", time.localtime(self.ticket["at"]))}'
+            )
+        place = {name: self.ticket.get(name) for name in ('checkout', 'head', 'static', 'label', 'repo', 'pr', 'session', 'branch')}
+        write_atomic(file, {**place, 'pid': os.getpid(), 'at': self.ticket['at']})
+        return file
+
     def beat(self):
-        """Refreshes the ticket, and writes it again with its first time if it was removed."""
+        """Refreshes the ticket, and writes it again with its first time if it was removed. Touches the place, whose last refresh is
+        when the gate was stopped if it never comes back."""
         now = time.time()
         self.last_beat, self.ticket['beat'] = now, now
         write_atomic(self.file, self.ticket)
+        if self.place:
+            try:
+                os.utime(self.place)
+            except OSError:
+                pass
+
+    def drop_place(self):
+        """Removes this gate's place once it has taken a slot: it got its turn, so a later run starts a new place."""
+        if self.place:
+            place = read_json(self.place)
+            if isinstance(place, dict) and int(place.get('pid', 0)) == os.getpid():
+                self.place.unlink(missing_ok=True)
+            self.place = None
 
     def holder_record(self):
         record = {key: value for key, value in self.ticket.items() if key != 'beat'}
@@ -566,6 +664,7 @@ class machine_gate:
                     self.slot, self.lock, self.since = index, lock, time.time()
                     write_atomic(self.paths.holder(index), self.holder_record())
                     self.file.unlink(missing_ok=True)
+                    self.drop_place()
                     if time.monotonic() - asked > 1:
                         say(f'ship: took the gate after {minutes(time.monotonic() - asked)} in the queue')
                     return
@@ -593,6 +692,12 @@ class machine_gate:
             self.record_run()
         if hasattr(self, 'file'):
             self.file.unlink(missing_ok=True)
+        # A gate stopped while it waited keeps its place for a rerun; the file's time is the stop.
+        if getattr(self, 'place', None):
+            try:
+                os.utime(self.place)
+            except OSError:
+                pass
         if self.lock:
             self.lock.close()
             self.lock = None

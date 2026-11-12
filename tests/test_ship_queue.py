@@ -20,7 +20,9 @@ SHIP = ROOT / 'bin' / 'ship'
 WORKER = ROOT / 'tests' / 'fixtures' / 'ship_queue' / 'gate_worker.py'
 
 
-class GateQueue(unittest.TestCase):
+class QueueCase(unittest.TestCase):
+    """A temporary lock path, fake memory pressure and helpers that start and watch gate processes."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
@@ -102,6 +104,8 @@ class GateQueue(unittest.TestCase):
     def holder_file(self):
         return self.lock.with_name(self.lock.name + '.holder')
 
+
+class GateQueue(QueueCase):
     # The bug, with the code before this change.
 
     def test_before_the_fix_a_polling_gate_loses_every_hand_over_to_blocking_gates(self):
@@ -300,6 +304,116 @@ class GateQueue(unittest.TestCase):
         took = {name: at for at, name, event in self.events() if event == 'took'}
         left = {name: at for at, name, event in self.events() if event == 'left'}
         self.assertGreaterEqual(took['B'], left['A'])
+
+
+class RerunKeepsItsPlace(QueueCase):
+    """A gate stopped while it waits in the queue and run again gets its old place back (hackathon-104 and hackathon-144, 12 Nov 2026:
+    each was stopped by SIGTERM after waiting, and the rerun joined the end of the queue)."""
+
+    def stop(self, proc):
+        """SIGTERM to a gate once it waits in the queue, as an agent's harness stops it."""
+        end = time.time() + 10
+        while not (self.queue_dir() / f'{proc.pid}.json').exists() and time.time() < end:
+            time.sleep(0.02)
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=10)
+        self.assertEqual(proc.returncode, 128 + signal.SIGTERM, proc.stderr.read())
+        self.procs.remove(proc)
+        for stream in (proc.stdout, proc.stderr):
+            stream.close()
+
+    def places_dir(self):
+        return self.lock.with_name(self.lock.name + '.places')
+
+    def window(self, seconds):
+        self.env['SHIP_GATE_PLACE_SECONDS'] = str(seconds)
+
+    def queued(self, count, timeout=10):
+        """The waiting gates' PRs once `count` of them have written their tickets."""
+        end = time.time() + timeout
+        while time.time() < end:
+            queue = [t['pr'] for t in self.status()['queue']]
+            if len(queue) >= count:
+                return queue
+            time.sleep(0.05)
+        self.fail(f'fewer than {count} gates queued: {queue}')
+
+    def test_a_rerun_from_the_same_worktree_and_head_gets_its_old_place(self):
+        self.start('H', 2.0, GATE_HEAD='h')
+        self.wait_for('H took')
+        a = self.start('A', 0.1, GATE_HEAD='a')
+        self.start('B', 0.1, GATE_HEAD='b')
+        self.stop(a)
+        rerun = self.start('A', 0.1, GATE_HEAD='a')
+        self.assertEqual(self.queued(2), ['A', 'B'])
+        self.finish()
+        # Before: H, B, A; the rerun joined behind B, who first asked after it.
+        self.assertEqual(self.took_order(), ['H', 'A', 'B'])
+        self.assertIn('it keeps the place it first asked for', rerun.stdout.read())
+        # The place is given up once the gate has its turn.
+        self.assertEqual(list(self.places_dir().glob('*.json')), [])
+
+    def test_a_rerun_after_the_window_joins_the_back(self):
+        self.window(0.5)
+        self.start('H', 2.5, GATE_HEAD='h')
+        self.wait_for('H took')
+        a = self.start('A', 0.1, GATE_HEAD='a')
+        self.start('B', 0.1, GATE_HEAD='b')
+        self.stop(a)
+        self.assertEqual([p['pr'] for p in self.status()['places']], ['A'])
+        time.sleep(0.8)
+        self.start('A', 0.1, GATE_HEAD='a')
+        self.finish()
+        self.assertEqual(self.took_order(), ['H', 'B', 'A'])
+
+    def test_a_rerun_for_a_different_head_joins_the_back(self):
+        self.start('H', 2.0, GATE_HEAD='h')
+        self.wait_for('H took')
+        a = self.start('A', 0.1, GATE_HEAD='a')
+        self.start('B', 0.1, GATE_HEAD='b')
+        self.stop(a)
+        self.start('A', 0.1, GATE_HEAD='a2')
+        self.finish()
+        self.assertEqual(self.took_order(), ['H', 'B', 'A'])
+        # The place of head a is still kept for a rerun of that head.
+        self.assertEqual([(p['pr'], p['head']) for p in self.status()['places']], [('A', 'a')])
+
+    def test_a_place_whose_gate_never_comes_back_blocks_nobody(self):
+        self.window(2)
+        self.start('H', 1.0, GATE_HEAD='h')
+        self.wait_for('H took')
+        a = self.start('A', 0.1, GATE_HEAD='a')
+        self.start('B', 0.1, GATE_HEAD='b')
+        self.stop(a)
+        # B runs as soon as H leaves, while A's place is still kept.
+        self.wait_for('B took', timeout=5)
+        took = {name: at for at, name, event in self.events() if event == 'took'}
+        left = {name: at for at, name, event in self.events() if event == 'left'}
+        self.assertLess(took['B'] - left['H'], 1.0)
+        self.assertEqual([p['pr'] for p in self.status()['places']], ['A'])
+        self.finish()
+        # Past the window the place is removed.
+        time.sleep(2.2)
+        self.assertEqual(self.status()['places'], [])
+        self.assertEqual(list(self.places_dir().glob('*.json')), [])
+
+    def test_a_kept_place_never_takes_the_running_gates_slot(self):
+        self.start('X', 1.0, GATE_HEAD='x')
+        self.wait_for('X took')
+        a = self.start('A', 0.1, GATE_HEAD='a')
+        self.stop(a)
+        self.start('B', 2.0, GATE_HEAD='b')
+        self.wait_for('B took', timeout=5)
+        self.start('C', 0.1, GATE_HEAD='c')
+        # A asked before B, but B holds the slot now; the rerun waits for B and goes ahead of C.
+        self.start('A', 0.1, GATE_HEAD='a')
+        self.assertEqual(self.queued(2), ['A', 'C'])
+        self.assertEqual([h['pr'] for h in self.status()['holders']], ['B'])
+        self.finish()
+        self.assertEqual(self.took_order(), ['X', 'B', 'A', 'C'])
+        took = {name: at for at, name, event in self.events() if event == 'took'}
+        left = {name: at for at, name, event in self.events() if event == 'left'}
+        self.assertGreaterEqual(took['A'], left['B'])
 
 
 class GateTimeout(unittest.TestCase):
