@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 
-from loop import ROOT, SKILL, SOURCES, ao_command, ao_sessions, label, load_spec, project_of, running_sessions
+from loop import ROOT, SKILL, SOURCES, ao_command, ao_sessions, label, load_spec, max_running, project_of, running_sessions
 
 LOOP = ROOT / 'plans/reports/loop'
 NAME_LIMIT = 100  # AO's display names hold at most 100 characters
@@ -103,7 +103,7 @@ def todo(dispatch, running, autostart, owner):
     waiting = [task for task in dispatch.get('tasks', []) if key(task) not in running]
     if owner:
         return waiting
-    room = max(0, int(os.environ.get('LOOP_MAX_ACTIVE', autostart.get('max_running', 3))) - len([r for r in running if r != 'eligibility']))
+    room = max(0, max_running(autostart) - len([r for r in running if r != 'eligibility']))
     picked = []
     for task in waiting:
         if task['step'] == 'eligibility' or room > 0:

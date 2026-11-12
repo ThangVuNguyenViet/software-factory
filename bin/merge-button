@@ -96,6 +96,14 @@ def review_state(pr_url, sha, session=None):
     return 'none'
 
 
+def review_with_waiver(repo, pr, pr_url, sha, session=None):
+    """The review state the confirm page and the merge note show: 'waived' when the owner opted out of the review of this head
+    (bin/review-gate opt-out), else AO's live state."""
+    from after_merge import recorded_review
+
+    return 'waived' if recorded_review(repo, pr, sha) == 'waived' else review_state(pr_url, sha, session)
+
+
 def log_click(checkout, **event):
     path = Path(checkout) / 'plans/reports/loop/events.jsonl'
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -180,7 +188,7 @@ def merge(repo, pr, sha, checkout, session=None):
             raise Refused('; '.join(reasons))
         head, rebased = rebase_onto_base(checkout, pull, sha)
         pull = wait_until_clean(repo, pr, head)
-        review = review_state(pull['url'], head, session)
+        review = review_with_waiver(repo, pr, pull['url'], head, session)
         done = run(AO, 'pr', 'merge', str(pr), '--url', pull['url'], '--expected-head-sha', head, timeout=300)
         if done.returncode:
             raise Stopped(f'AO refused the merge of {head[:9]}: {(done.stderr or done.stdout).strip()[-300:]}')
@@ -214,14 +222,14 @@ def confirm_page(repo, pr, sha, checkout):
         pull, reasons = checks(repo, pr, sha)
     except Refused as refused:
         return page('Cannot merge', f'<h1>Cannot merge PR {html.escape(str(pr))}</h1><p class="bad">{html.escape(str(refused))}</p>')
-    review = review_state(pull['url'], sha)
+    review = review_with_waiver(repo, pr, pull['url'], sha)
     rows = [
         (
             f'<p><a href="{html.escape(pull["url"])}">{html.escape(repo)}#{html.escape(str(pr))}</a>, '
             f'commit <code>{html.escape(sha[:12])}</code> (the one on your review page)</p>'
         ),
         f'<p>GitHub: {html.escape(pull["mergeStateStatus"])}, CI {html.escape(pull["ci"])}</p>',
-        f'<p class="{"" if review == REVIEW_DONE else "warn"}">Code review for this commit: {html.escape(review)}</p>',
+        f'<p class="{"" if review in (REVIEW_DONE, "waived") else "warn"}">Code review for this commit: {html.escape(review)}</p>',
     ]
     if reasons:
         return page(
