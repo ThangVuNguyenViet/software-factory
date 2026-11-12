@@ -9,6 +9,11 @@ the base) it asks again every PR_READY_POLL_SECONDS (default 3) until --timeout 
 saying why: DIRTY (conflicts with the base), BEHIND, BLOCKED, UNSTABLE, DRAFT, closed, merged, or a page showing another commit.
 Exit 2 means GitHub could not be read.
 
+UNSTABLE whose only failing checks are the review gate itself counts as ready: that gate (the not-reviewed-yet job, or the `reviewed`
+job of ship-reviewed.yml) fails on a ready PR until a review page marks its head, so refusing the page for it would never end. Every
+other failed check run, or a failed commit status other than ship/reviewed, still refuses. PR_READY_REVIEW_CHECKS (comma-separated)
+names the review gate's check runs; the default covers hackathon's and software-factory's.
+
 It only reads: every call is `gh api -X GET` on REST, one request per PR at a time. The answer is cached with its ETag (PR_READY_CACHE,
 default ~/.dsh/state/pr-ready-cache), so asking again about an unchanged PR is a 304 that costs no quota. Below GH_RATE_FLOOR (200)
 requests left it answers from the cache or exits 2 naming when the quota resets; a 403, 429 or 5xx backs off (5, 20, 60 s, or GitHub's
@@ -42,6 +47,13 @@ STAMPS = (
     r'data-head-sha="([0-9a-f]{7,40})"',
     r'^Commit `([0-9a-f]{7,40})`',
 )
+
+
+REVIEW_CHECKS = tuple(
+    name.strip() for name in os.environ.get('PR_READY_REVIEW_CHECKS', 'not-reviewed-yet,reviewed,reviewed / reviewed').split(',') if name.strip()
+)
+REVIEW_STATUS = 'ship/reviewed'
+FAILED = ('failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure', 'error')
 
 
 class Unreadable(Exception):
@@ -164,13 +176,29 @@ def check(repo, pr, page=None, timeout=90.0, poll=None, sleep=time.sleep, clock=
             break
         sleep(poll)
     head = (pull.get('head') or {}).get('sha', '')
+    if merge_state == 'UNSTABLE' and head and not other_failures(repo, head):
+        merge_state = 'UNSTABLE (only the review gate, which waits for this page)'
+        return finish(pr, page, head, merge_state, pull)
     if merge_state not in READY:
         return False, f'PR {pr} is {merge_state}: {WHY.get(merge_state, "GitHub will not merge it as it is")}', pull
+    return finish(pr, page, head, merge_state, pull)
+
+
+def finish(pr, page, head, merge_state, pull):
     if page is not None:
         problem = page_problem(page, head)
         if problem:
             return False, f'PR {pr}: {problem}', pull
     return True, f'PR {pr} is ready: {merge_state} at {head[:9]}', pull
+
+
+def other_failures(repo, head):
+    """The failed checks on `head` other than the review gate: check runs by name, commit statuses by context."""
+    runs = gh_api(f'repos/{repo}/commits/{head}/check-runs?per_page=100').get('check_runs') or []
+    statuses = gh_api(f'repos/{repo}/commits/{head}/status').get('statuses') or []
+    failed = [run.get('name') for run in runs if run.get('conclusion') in FAILED and run.get('name') not in REVIEW_CHECKS]
+    failed += [status.get('context') for status in statuses if status.get('state') in FAILED and status.get('context') != REVIEW_STATUS]
+    return failed
 
 
 def main(argv=None):
