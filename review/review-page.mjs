@@ -6,6 +6,8 @@
 //   node review/review-page.mjs restyle <old-page.html> [--out page.html]
 //       Rebuilds a hand-written page with the shared stylesheet: drops its <style> and Mermaid set-up, turns Mermaid
 //       `style X fill:#...` lines into the shared good/bad/warn/context classes, and keeps the body as it was.
+//   node review/review-page.mjs markdown --in note.md --out page.html [--title T]
+//       The same page from Markdown and pictures (review/markdown-page.mjs): ```mermaid fences become zoomable diagrams.
 //   node review/review-page.mjs mermaid [FILE ...]
 //       Runs every Mermaid diagram in pages, Markdown and .mmd files through Mermaid's parser (see review/mermaid-check.mjs).
 //   node review/review-page.mjs pr N
@@ -33,7 +35,7 @@ export const THEME_JS = readFileSync(join(HERE, 'review-theme.js'), 'utf8')
 // The repository's review page templates that `check` reads with no arguments. review-page.css and review-theme.js are the shared
 // source and are not listed. design/graph.mjs is not a page: its Mermaid classDefs go to GitHub's PR description, and
 // review-theme.js redraws those classes in the page's theme.
-export const TEMPLATES = ['explainer/explainer.css', 'explainer/render-explainer.mjs', 'review/review-page.mjs']
+export const TEMPLATES = ['explainer/explainer.css', 'explainer/render-explainer.mjs', 'review/review-page.mjs', 'review/markdown-page.mjs']
 
 /** The templates, and every HTML page committed to the repository except the fixtures that show what the check fails. */
 export function defaultFiles(root = ROOT) {
@@ -256,6 +258,10 @@ async function main(argv) {
     }
     return write(restyle(readFileSync(input, 'utf8')))
   }
+  if (command === 'markdown') {
+    const { main: markdownMain } = await import('./markdown-page.mjs')
+    return markdownMain(args)
+  }
   if (command === 'mermaid' || command === 'pr') {
     // `mermaid FILE...` checks diagrams in pages and Markdown; `pr N` checks a PR description before it is marked ready.
     const { main: mermaidMain } = await import('./mermaid-check.mjs')
@@ -283,8 +289,9 @@ async function main(argv) {
     console.log(`review pages: ${files.length === 1 ? 'the file takes its' : `all ${files.length} files take their`} colours from the theme, and every diagram parses`)
     return 0
   }
-  console.error('Usage: review-page.mjs build|restyle|check|mermaid|pr ... (see the top of review/review-page.mjs)')
+  console.error('Usage: review-page.mjs build|markdown|restyle|check|mermaid|pr ... (see the top of review/review-page.mjs)')
   return 2
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
+// No top-level await: `markdown` imports markdown-page.mjs, which imports this module, and a cycle through a pending await never settles.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2)).then((code) => { process.exitCode = code })

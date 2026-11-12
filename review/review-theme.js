@@ -135,6 +135,99 @@
     return [...lines, ...used.map((name) => `  classDef ${name} ${defs[name]}`)].join('\n')
   }
 
+  // A tap on a picture opens it at full size over the page; a tap or Escape closes it.
+  let lightbox = null;
+  const enlarge = (img) => {
+    if (!lightbox) {
+      lightbox = document.createElement('dialog');
+      lightbox.className = 'rp-lightbox';
+      lightbox.appendChild(document.createElement('img'));
+      lightbox.addEventListener('click', () => lightbox.close());
+      document.body.appendChild(lightbox);
+    }
+    const big = lightbox.querySelector('img');
+    big.src = img.currentSrc || img.src;
+    big.alt = img.alt;
+    lightbox.showModal();
+  };
+  for (const img of document.querySelectorAll('main img')) {
+    img.classList.add('rp-enlarge');
+    img.addEventListener('click', () => enlarge(img));
+  }
+
+  // Each diagram sits in a box of its own: the wheel zooms about the pointer, a drag pans, a double-click fits it again.
+  // The box is sized from the SVG's viewBox and the transform goes on a wrapper, so the SVG keeps its own size; svg-pan-zoom's
+  // fit shrank diagrams to a speck and blew a state diagram up until only its start dot showed.
+  const MAX_SCALE = 8;
+  const MIN_SCALE = 0.1;
+  const zoomable = (host) => {
+    const svg = host.querySelector('svg');
+    if (!svg) return;
+    const box = svg.viewBox?.baseVal;
+    let w = box?.width;
+    let h = box?.height;
+    if (!w || !h) ({ width: w, height: h } = svg.getBBox());
+    if (!w || !h) return;
+    svg.removeAttribute('style');
+    svg.setAttribute('width', String(w));
+    svg.setAttribute('height', String(h));
+    const stage = document.createElement('div');
+    stage.className = 'rp-stage';
+    host.replaceChildren(stage);
+    stage.appendChild(svg);
+    host.classList.add('rp-zoom');
+    host.title = 'Scroll to zoom, drag to pan, double-click to fit';
+    // At most its own size, never wider than the page: the box is as tall as the diagram drawn at that scale.
+    const natural = Math.min(1, (host.clientWidth - 16) / w);
+    const tallest = Math.max(240, Math.min(window.innerHeight * 0.75, 640));
+    host.style.height = `${Math.round(Math.max(120, Math.min(tallest, h * natural + 16)))}px`;
+    const view = { s: 1, x: 0, y: 0 };
+    const apply = () => { stage.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.s})`; };
+    const fit = () => {
+      const bw = host.clientWidth;
+      const bh = host.clientHeight;
+      view.s = Math.min(1, (bw - 16) / w, (bh - 16) / h);
+      view.x = (bw - w * view.s) / 2;
+      view.y = (bh - h * view.s) / 2;
+      apply();
+    };
+    host.rpView = { view, apply, fit, size: { w, h } };
+    fit();
+    if (host.rpZoomBound) return;
+    host.rpZoomBound = true;
+    host.addEventListener('wheel', (event) => {
+      const z = host.rpView;
+      if (!z) return;
+      event.preventDefault();
+      const rect = host.getBoundingClientRect();
+      const mx = event.clientX - rect.left;
+      const my = event.clientY - rect.top;
+      const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+      const next = Math.min(MAX_SCALE, Math.max(MIN_SCALE, z.view.s * Math.exp(-event.deltaY * step * 0.0015)));
+      z.view.x = mx - ((mx - z.view.x) * next) / z.view.s;
+      z.view.y = my - ((my - z.view.y) * next) / z.view.s;
+      z.view.s = next;
+      z.apply();
+    }, { passive: false });
+    let drag = null;
+    host.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || !host.rpView) return;
+      drag = { px: event.clientX, py: event.clientY, x: host.rpView.view.x, y: host.rpView.view.y };
+      host.setPointerCapture?.(event.pointerId);
+      host.classList.add('rp-dragging');
+    });
+    host.addEventListener('pointermove', (event) => {
+      if (!drag) return;
+      host.rpView.view.x = drag.x + event.clientX - drag.px;
+      host.rpView.view.y = drag.y + event.clientY - drag.py;
+      host.rpView.apply();
+    });
+    const stop = () => { drag = null; host.classList.remove('rp-dragging'); };
+    host.addEventListener('pointerup', stop);
+    host.addEventListener('pointercancel', stop);
+    host.addEventListener('dblclick', () => host.rpView?.fit());
+  };
+
   // Each source moves out of its <pre> into a plain <div>: inside a <pre>, white-space and the monospace font leak into
   // Mermaid's label boxes, which it measured in another font, and the labels come out clipped.
   const diagrams = [...document.querySelectorAll('pre.mermaid, div.mermaid')].map((pre) => {
@@ -151,7 +244,10 @@
     pre.replaceWith(host);
     return host;
   });
-  if (!diagrams.length) return;
+  if (!diagrams.length) {
+    document.documentElement.dataset.rpDrawn = '0';
+    return;
+  }
 
   let mermaid = null;
   let drawn = '';
@@ -168,8 +264,12 @@
           const { svg } = await mermaid.render(`rp-diagram-${at}-${Date.now()}`, themed(host.dataset.source, p));
           host.innerHTML = svg;
           host.classList.remove('rp-failed');
+          zoomable(host);
         } catch (error) {
           host.innerHTML = '';
+          host.classList.remove('rp-zoom');
+          host.style.height = '';
+          host.rpView = null;
           const source = document.createElement('pre');
           source.className = 'rp-diagram-source';
           source.textContent = host.dataset.source;
@@ -191,6 +291,7 @@
     }
     if (document.fonts?.ready) await document.fonts.ready;
     await draw();
+    document.documentElement.dataset.rpDrawn = String(diagrams.length);
     // The reader switches light or dark: the system setting outside AO, AO's own theme inside it (AO swaps the variables live).
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
     const watch = new MutationObserver(draw);
