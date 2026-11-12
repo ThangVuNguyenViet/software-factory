@@ -40,9 +40,12 @@ elif args[:1] == ['spawn']:
     (home / f'{sid}.prompt').write_text(args[args.index('--prompt') + 1])
     print(f'Spawned {sid}')
 elif args[:1] == ['status']:
-    print(json.dumps({'state': 'ready', 'pid': 1, 'executablePath': os.environ.get('FAKE_AO_EXE', '/nowhere')}))
+    pid = int((home / 'daemon.pid').read_text()) if (home / 'daemon.pid').exists() else 1
+    print(json.dumps({'state': 'ready', 'pid': pid, 'executablePath': os.environ.get('FAKE_AO_EXE', '/nowhere')}))
 elif args[:1] == ['version']:
-    print('0.0.0 commit fake')
+    exe = os.environ.get('FAKE_AO_EXE')
+    import subprocess
+    print(subprocess.run([exe, 'version'], capture_output=True, text=True).stdout.strip() if exe else '0.0.0 commit fake')
 """
 
 FAKE_GO = r"""#!/usr/bin/env python3
@@ -53,7 +56,13 @@ with open(os.path.join(os.environ['FAKE_AO_DIR'], 'go.jsonl'), 'a') as f:
 if sys.argv[1] == 'version':
     print('go version go1.27.1 darwin/arm64')
 elif sys.argv[1] == 'build':
-    Path(sys.argv[sys.argv.index('-o') + 1]).write_text('#!/bin/sh\necho patched\n')
+    import re
+    flags = sys.argv[sys.argv.index('-ldflags') + 1]
+    commit = re.search(r'Commit=(\S+)', flags)[1]
+    version = re.search(r'Version=(\S+)', flags)[1]
+    out = Path(sys.argv[sys.argv.index('-o') + 1])
+    out.write_text(os.environ['FAKE_DAEMON_SRC'].replace('@@STAMP@@', f'{version} commit {commit} patched'))
+    out.chmod(0o755)
 elif sys.argv[1] == 'test':
     with open(os.path.join(os.environ['FAKE_AO_DIR'], 'go-test-env.txt'), 'w') as f:
         f.write('\n'.join(sorted(k for k in os.environ if k.startswith('AO_'))))
@@ -83,6 +92,56 @@ case "$(basename "$0")" in launchctl) exit "${FAKE_LAUNCHCTL_RC:-0}";; esac
 """
 
 
+FAKE_KILL = r"""#!/usr/bin/env python3
+# kill -9 <daemon pid>: the app respawns the daemon with the next pid, unless FAKE_NO_RESPAWN; FAKE_KILL_HOSTS drops the hosts too.
+import json, os, sys
+from pathlib import Path
+home = Path(os.environ['FAKE_AO_DIR'])
+with (home / 'calls.jsonl').open('a') as f:
+    f.write(json.dumps(['kill', *sys.argv[1:]]) + '\n')
+pid_file = home / 'daemon.pid'
+pid = int(pid_file.read_text()) if pid_file.exists() else 1
+if sys.argv[1:] == ['-9', str(pid)] and not os.environ.get('FAKE_NO_RESPAWN'):
+    pid_file.write_text(str(pid + 1))
+    if os.environ.get('FAKE_KILL_HOSTS'):
+        (home / 'hosts').write_text('')
+"""
+
+
+FAKE_PGREP = r"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+home = Path(os.environ['FAKE_AO_DIR'])
+pattern = sys.argv[-1]
+if '/Contents/MacOS/' in pattern:
+    sys.exit(1 if os.environ.get('FAKE_NO_APP') else 0)
+if 'chat-host|pty-host' in pattern:
+    hosts = (home / 'hosts').read_text().split() if (home / 'hosts').exists() else []
+    print('\n'.join(hosts))
+    sys.exit(0 if hosts else 1)
+sys.exit(1)
+"""
+
+
+FAKE_DAEMON = r"""#!/usr/bin/env python3
+# The bundled daemon: `version` prints the stamp; `daemon` serves /healthz on AO_PORT.
+import http.server, json, os, sys
+VERSION = '@@STAMP@@'
+if sys.argv[1:] == ['version']:
+    print(VERSION); sys.exit(0)
+if sys.argv[1:] == ['daemon']:
+    if os.environ.get('FAKE_DAEMON_BROKEN'):
+        sys.exit(3)
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({'status': 'ok'}).encode()
+            self.send_response(200); self.end_headers(); self.wfile.write(body)
+        def log_message(self, *a):
+            pass
+    http.server.HTTPServer(('127.0.0.1', int(os.environ['AO_PORT'])), H).serve_forever()
+"""
+
+
 FAKE_OSASCRIPT = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_AO_DIR/notifications.log"
 """
@@ -101,6 +160,9 @@ class AoPatch(unittest.TestCase):
             ('npx', FAKE_NPM),
             ('osascript', FAKE_OSASCRIPT),
             ('launchctl', FAKE_LOGGER),
+            ('kill', FAKE_KILL),
+            ('pgrep', FAKE_PGREP),
+            ('codesign', '#!/bin/sh\nexit 0\n'),
             ('gh', FAKE_LOGGER),
         )
         for name, body in fakes_all:
@@ -117,6 +179,7 @@ class AoPatch(unittest.TestCase):
             'PATH': f'{fakes}:{os.environ["PATH"]}',
             'HOME': str(self.root),
             'FAKE_AO_DIR': str(self.fake),
+            'FAKE_DAEMON_SRC': FAKE_DAEMON,
             'AO_PATCH_KIT': str(self.kit),
             'AO_PATCH_CACHE': str(self.cache),
             'AO_PATCH_UPSTREAM': str(self.root / 'upstream.git'),
@@ -185,7 +248,7 @@ class AoPatch(unittest.TestCase):
     def make_app(self, version):
         daemon = self.app / 'Contents/Resources/daemon/ao'
         daemon.parent.mkdir(parents=True, exist_ok=True)
-        daemon.write_text('#!/bin/sh\necho upstream\n')
+        daemon.write_text(FAKE_DAEMON.replace('@@STAMP@@', f'{version} commit upstream'))
         daemon.chmod(0o755)
         (self.app / 'Contents/Info.plist').write_text(PLIST.format(version=version))
         return daemon
@@ -329,7 +392,7 @@ class AoPatch(unittest.TestCase):
         self.make_app('0.2.0')
         first = self.ao_patch('watch', check=0)
         self.assertIn('v0.2.0 already contains 0001-pi-default.patch', first.stdout)
-        self.assertIn('Patched AO daemon for v0.2.0 is ready', first.stdout)
+        self.assertIn('patched build for v0.2.0 is ready, run bin/ao-patch install', first.stdout)
         # The 6-hourly pass is current and quiet about it.
         self.assertNotIn('already contains', self.ao_patch('watch', check=0).stdout)
         # The step it names: rebase writes a lock without the dropped patch.
@@ -456,7 +519,7 @@ class AoPatch(unittest.TestCase):
         daemon = self.make_app('0.1.0')
         first = self.ao_patch('watch', check=0)
         self.assertIn('v0.1.0: rebasing', first.stdout)
-        self.assertIn('is ready. Install it with: bin/ao-patch install', first.stdout)
+        self.assertIn('patched build for v0.1.0 is ready, run bin/ao-patch install', first.stdout)
         again = self.ao_patch('watch', check=0)
         self.assertIn('v0.1.0: the patched build is current', again.stdout)
         self.assertNotIn('is ready', again.stdout)
@@ -473,7 +536,7 @@ class AoPatch(unittest.TestCase):
         after = self.ao_patch('watch', check=0)
         self.assertIn('the app replaced the patched daemon', after.stdout)
         self.assertIn('v0.2.0: rebasing', after.stdout)
-        self.assertIn('Patched AO daemon for v0.2.0 is ready', after.stdout)
+        self.assertIn('patched build for v0.2.0 is ready, run bin/ao-patch install', after.stdout)
         self.assertTrue((self.cache / 'builds/v0.2.0/build.json').exists())
         self.assertIsNone(json.loads(state_path.read_text())['installed'])
         self.assertEqual(self.spawn_calls(), [])
@@ -485,7 +548,7 @@ class AoPatch(unittest.TestCase):
         env = {'AO_PATCH_UPSTREAM': str(self.root / 'nowhere.git')}
         first = self.ao_patch('check', check=0, env=env)
         self.assertIn('the app changed', first.stdout)
-        self.assertIn("'version': 'upstream'", first.stdout)
+        self.assertIn("'version': '0.1.0 commit upstream'", first.stdout)
         self.assertIn('started dev.dartdesk.ao-patch-watch for v0.1.0', first.stdout)
         net = (self.fake / 'net.log').read_text().splitlines()
         self.assertEqual(net, [f'launchctl kickstart gui/{os.getuid()}/dev.dartdesk.ao-patch-watch'])
@@ -538,7 +601,71 @@ class AoPatch(unittest.TestCase):
         )
         p = self.ao_patch('install', check=2)
         self.assertIn('sessions are working (braise-3)', p.stderr)
-        self.assertEqual((self.app / 'Contents/Resources/daemon/ao').read_text(), '#!/bin/sh\necho upstream\n')
+        self.assertIn("VERSION = '0.1.0 commit upstream'", (self.app / 'Contents/Resources/daemon/ao').read_text())
+
+    def installable(self):
+        self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
+        daemon = self.make_app('0.1.0')
+        self.ao_patch('rebase', '--tag', 'v0.1.0', check=0)
+        self.ao_patch('build', '--tag', 'v0.1.0', check=0)
+        (self.fake / 'daemon.pid').write_text('500')
+        (self.fake / 'hosts').write_text('601\n602\n603\n')
+        return daemon, {'FAKE_AO_EXE': str(daemon)}
+
+    def test_install_swaps_the_daemon_and_kills_it_so_the_app_respawns_it_with_agents_kept(self):
+        daemon, env = self.installable()
+        p = self.ao_patch('install', check=0, env=env)
+        head = json.loads((self.cache / 'builds/v0.1.0/build.json').read_text())['head'][:12]
+        self.assertIn(f'0.1.0 commit {head} patched', daemon.read_text())
+        self.assertIn('the app respawned the daemon (pid 500 -> 501); 3 of 3 session hosts kept', p.stdout)
+        calls = self.spawns()
+        self.assertIn(['kill', '-9', '500'], calls)
+        # Never the graceful stop or an app quit: both end agents or leave the daemon down.
+        self.assertNotIn(['stop', '--timeout', '30s'], calls)
+        self.assertFalse(
+            any('quit' in line for line in (self.fake / 'notifications.log').read_text().splitlines())
+            if (self.fake / 'notifications.log').exists()
+            else False
+        )
+        backup = self.cache / 'backup/0.1.0/ao'
+        self.assertIn('commit upstream', backup.read_text())
+        state = json.loads((self.cache / 'state.json').read_text())
+        self.assertEqual(state['installed']['tag'], 'v0.1.0')
+
+    def test_install_rolls_back_when_the_app_does_not_respawn_the_daemon(self):
+        daemon, env = self.installable()
+        p = self.ao_patch('install', check=2, env={**env, 'FAKE_NO_RESPAWN': '1'})
+        self.assertIn('rolled back to the upstream daemon', p.stderr)
+        self.assertIn("VERSION = '0.1.0 commit upstream'", daemon.read_text())
+        self.assertIsNone(json.loads((self.cache / 'state.json').read_text())['installed'])
+
+    def test_install_reports_session_hosts_lost_in_the_restart(self):
+        _, env = self.installable()
+        p = self.ao_patch('install', check=0, env={**env, 'FAKE_KILL_HOSTS': '1'})
+        self.assertIn('0 of 3 session hosts kept (lost [601, 602, 603])', p.stdout)
+
+    def test_install_leaves_the_app_alone_when_the_clone_rehearsal_fails_healthz(self):
+        daemon, env = self.installable()
+        before = daemon.read_text()
+        p = self.ao_patch('install', check=2, env={**env, 'FAKE_DAEMON_BROKEN': '1'})
+        self.assertIn('the patched daemon exited (3) in the clone', p.stderr)
+        self.assertEqual(daemon.read_text(), before)
+        self.assertNotIn(['kill', '-9', '500'], self.spawns())
+
+    def test_install_refuses_when_the_app_is_not_running(self):
+        _, env = self.installable()
+        p = self.ao_patch('install', check=2, env={**env, 'FAKE_NO_APP': '1'})
+        self.assertIn('rolled back', p.stderr)
+        self.assertIn('the app is not running', p.stderr)
+
+    def test_ready_notice_names_the_install_and_rollback_commands(self):
+        self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
+        self.make_app('0.1.0')
+        p = self.ao_patch('watch', check=0)
+        self.assertIn('patched build for v0.1.0 is ready, run bin/ao-patch install. Command: ', p.stdout)
+        daemon = self.app / 'Contents/Resources/daemon/ao'
+        self.assertIn(f"Rollback: cp -p '{self.cache}/backup/0.1.0/ao' '{daemon}' && kill -9 $(pgrep -f '^{daemon} daemon$')", p.stdout)
+        self.assertEqual(self.ao_patch('watch', check=0).stdout.count('is ready'), 0)
 
     def test_install_needs_a_green_build_for_the_installed_tag(self):
         self.make_app('0.1.0')

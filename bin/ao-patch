@@ -704,29 +704,39 @@ def app_running():
     return run(['pgrep', '-f', f'{APP}/Contents/MacOS/']).returncode == 0
 
 
+def hosts():
+    """pids of the session hosts (chat-host, pty-host) running from the bundle: the processes that keep agents alive."""
+    p = run(['pgrep', '-f', f'^{DAEMON} (chat-host|pty-host) '])
+    return sorted(int(x) for x in p.stdout.split()) if p.returncode == 0 else []
+
+
 def restart(expect_commit):
-    """Stops the daemon and brings it back from the bundle. Returns (ok, details)."""
-    before = (ao_json('status') or {}).get('pid')
-    run(['ao', 'stop', '--timeout', '30s'])
+    """Kills the running daemon so the app respawns it from the bundle. Returns (ok, details).
+
+    Why SIGKILL: the app restarts only a daemon that exits ungracefully (`ao stop` and SIGTERM leave it down, and the fallback of
+    quitting the app sends stopAgents, which ends every agent). A killed daemon leaves its chat and pty hosts running (each is its own
+    process group, reparented to launchd), and the new daemon reattaches to them. Recorded 2026-11-12 on 0.14.11-nightly.202611111839:
+    respawn in 2 s, all 12 chat hosts survived.
+    """
+    status = ao_json('status') or {}
+    before = status.get('pid')
+    if status.get('state') != 'ready' or not before:
+        return False, f'no ready daemon to restart: {json.dumps(status)}'
+    if not app_running():
+        return False, 'the app is not running, so nothing would respawn the daemon'
+    alive = hosts()
+    run(['kill', '-9', before])
     ready, status = wait_ready(before, RESTART_WAIT)
-    how = 'the app restarted the daemon after `ao stop`'
     if not ready:
-        # The app respawns only a daemon that exits ungracefully; `ao stop` is graceful. Relaunching the app starts the bundled daemon.
-        run(['osascript', '-e', f'tell application "{APP.stem}" to quit'])
-        deadline = time.monotonic() + 30
-        while app_running() and time.monotonic() < deadline:
-            time.sleep(1)
-        run(['open', '-g', APP])
-        ready, status = wait_ready(before, RESTART_WAIT * 4)
-        how = 'relaunched the app after `ao stop`'
-    if not ready:
-        return False, f'the daemon is not ready after {how}; app running: {app_running()}; status: {json.dumps(status)}'
+        return False, f'the app did not respawn the daemon within {RESTART_WAIT:.0f} s; status: {json.dumps(status)}'
+    lost = sorted(set(alive) - set(hosts()))
     version = run(['ao', 'version']).stdout.strip()
     if status.get('executablePath') and Path(status['executablePath']).resolve() != DAEMON.resolve():
         return False, f'the daemon runs from {status["executablePath"]}, not {DAEMON}'
     if expect_commit and f'commit {expect_commit}' not in version:
         return False, f'`ao version` says "{version}", expected commit {expect_commit}'
-    return True, f'{how}; `ao version`: {version}'
+    kept = f'{len(alive) - len(lost)} of {len(alive)} session hosts kept' + (f' (lost {lost})' if lost else '')
+    return True, f'the app respawned the daemon (pid {before} -> {status.get("pid")}); {kept}; `ao version`: {version}'
 
 
 def sign_adhoc(binary, entitlements_from):
@@ -773,7 +783,49 @@ def rehearse(signed):
             return 'the unmodified app fails to run its daemon from a copy'
         put(signed, daemon)
         p = run([daemon, 'version'])
-        return None if p.returncode == 0 else f'macOS kills the ad-hoc daemon inside the bundle (exit {p.returncode})'
+        if p.returncode:
+            return f'macOS kills the ad-hoc daemon inside the bundle (exit {p.returncode})'
+        return serve_check(daemon, Path(tmp))
+
+
+def free_port():
+    import socket
+
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+def serve_check(daemon, scratch):
+    """Runs `daemon daemon` on a spare port with throwaway HOME and data, and waits for /healthz. Returns an error or None."""
+    import urllib.request
+
+    port = free_port()
+    home = scratch / 'home'
+    (home / '.ao/data').mkdir(parents=True)
+    env = {
+        **build_env(),
+        'HOME': str(home),
+        'AO_PORT': str(port),
+        'AO_DATA_DIR': str(home / '.ao/data'),
+        'AO_RUN_FILE': str(home / '.ao/running.json'),
+    }
+    with open(scratch / 'daemon.log', 'w') as log:
+        proc = subprocess.Popen([str(daemon), 'daemon'], cwd=home, env=env, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + max(RESTART_WAIT, 5)
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                return f'the patched daemon exited ({proc.returncode}) in the clone: {(scratch / "daemon.log").read_text()[-400:]}'
+            with contextlib.suppress(OSError, ValueError):
+                with urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=2) as r:
+                    if json.loads(r.read()).get('status') == 'ok':
+                        return None
+            time.sleep(0.5)
+        return f'the patched daemon in the clone did not answer /healthz within {max(RESTART_WAIT, 5):.0f} s'
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 def notify(message):
@@ -802,7 +854,10 @@ def install(force=False):
     active = [s for s in every or [] if s.get('activity') == 'active' and s.get('id') != os.environ.get('AO_SESSION_ID')]
     if (active or every is None) and not force:
         who = ', '.join(s['id'] for s in active) if active else 'unknown (`ao session ls` failed)'
-        raise Fail(f'sessions are working ({who}); restarting the daemon interrupts them. Run again with --force to install anyway.')
+        raise Fail(
+            f'sessions are working ({who}). The restart keeps agents running, but for about {RESTART_WAIT:.0f} s `ao` commands, '
+            'the app window and Chat streaming lose the daemon. Run again with --force to install anyway.'
+        )
     state = load_state()
     ours = (state.get('installed') or {}).get('sha256') == sha256(DAEMON)
     backup = BACKUPS / version / 'ao'
@@ -852,6 +907,12 @@ def restore(state, backup):
     state['installed'] = None
     save_state(state)
     print(f'restored {backup} ({signer(DAEMON)})')
+
+
+def rollback_command():
+    """The one-line rollback a person can paste, with no ao-patch needed: the backed-up daemon back, then the respawn."""
+    backup = BACKUPS / str(app_version()) / 'ao'
+    return f"cp -p '{backup}' '{DAEMON}' && kill -9 $(pgrep -f '^{DAEMON} daemon$')"
 
 
 def rollback():
@@ -1041,7 +1102,10 @@ def watch(auto_install=False):
     state = load_state()
     key = f'{installed}:{record["head"]}'
     if state['notified'].get('ready') != key:
-        notify(f'Patched AO daemon for {installed} is ready. Install it with: bin/ao-patch install')
+        notify(
+            f'patched build for {installed} is ready, run bin/ao-patch install. Command: {ROOT / "bin/ao-patch"} install. '
+            f'Rollback: {rollback_command()}'
+        )
         state['notified']['ready'] = key
         save_state(state)
     return 0
