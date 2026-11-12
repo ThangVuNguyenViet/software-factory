@@ -417,5 +417,128 @@ class GateTimeout(unittest.TestCase):
         self.assertEqual(out.stdout.split(), ['120.0', '3600.0'], out.stderr)
 
 
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # A zombie still answers kill(0); ps shows its state as Z.
+    state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], check=False, text=True, capture_output=True).stdout.strip()
+    return bool(state) and not state.startswith('Z')
+
+
+class GateTimeLimit(unittest.TestCase):
+    """One test per rule of the gate's time limit (ship-fixes fix 4). software-factory PR 118 held the slot for 22,301 s against a
+    3,600 s limit: the Mac slept 21,999 s of it with the lid closed, and macOS's monotonic clock, the only one the deadline read,
+    stops while the Mac sleeps."""
+
+    LIMIT = 2
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.repo, self.report = self.root / 'repo', self.root / 'report'
+        self.repo.mkdir()
+        self.lock = self.root / 'gate.lock'
+        self.env = {
+            **os.environ,
+            'SHIP_GATE_LOCK': str(self.lock),
+            'SHIP_SYSCTL': 'false',
+            'SHIP_CAFFEINATE': 'true',
+            'SHIP_MEMORY_POLL_SECONDS': '0.1',
+            'SHIP_GATE_TIMEOUT_SECONDS': str(self.LIMIT),
+            'GIT_AUTHOR_NAME': 't',
+            'GIT_AUTHOR_EMAIL': 't@t',
+            'GIT_COMMITTER_NAME': 't',
+            'GIT_COMMITTER_EMAIL': 't@t',
+        }
+        for args in (('init', '-q', '-b', 'main'), ('commit', '-q', '--allow-empty', '-m', 'base'), ('switch', '-qc', 'work')):
+            subprocess.run(['git', *args], cwd=self.repo, env=self.env, check=True)
+        (self.repo / 'a.py').write_text('a = 1\n')
+        self.pids = []
+
+    def tearDown(self):
+        for pid in self.pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.tmp.cleanup()
+
+    def steps(self, *steps):
+        (self.repo / 'ship.json').write_text(json.dumps({'steps': [{'name': name, 'run': run} for name, run in steps]}))
+        subprocess.run(['git', 'add', '.'], cwd=self.repo, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'work'], cwd=self.repo, env=self.env, check=True)
+
+    def gate(self, env=None):
+        started = time.time()
+        done = subprocess.run(
+            [str(SHIP), 'gate', '--report', str(self.report), '--base', 'main', '--pr', '7'],
+            check=False,
+            cwd=self.repo,
+            env=env or self.env,
+            text=True,
+            capture_output=True,
+        )
+        return done, time.time() - started
+
+    def history(self):
+        return [json.loads(line) for line in self.lock.with_name(self.lock.name + '.history.jsonl').read_text().splitlines()]
+
+    def test_a_step_that_sleeps_past_the_limit_is_stopped_and_frees_the_slot_within_seconds(self):
+        pid_file = self.root / 'step.pid'
+        self.steps(('sleeps', f'echo $$ > {pid_file}; trap "" TERM; sleep 60'))
+        done, took = self.gate()
+        self.assertEqual(done.returncode, 124, done.stdout + done.stderr)
+        self.assertLess(took, self.LIMIT + 3)
+        self.assertFalse(alive(int(pid_file.read_text())))
+        self.assertFalse(self.lock.with_name(self.lock.name + '.holder').exists())
+        self.assertLessEqual(self.history()[-1]['seconds'], self.LIMIT + 3)
+
+    def test_a_grandchild_in_a_new_session_is_still_stopped(self):
+        # start_new_session leaves the step's process group, so ending the group alone missed it; its parent exits, so it is not in
+        # the step's tree either. It is a Python process, like the test runners and servers a step starts: macOS hides the
+        # environment of its own binaries (/bin/sleep) from ps.
+        pid_file = self.root / 'grandchild.pid'
+        escape = (
+            f'{sys.executable} -c "import subprocess, sys; '
+            f"p = subprocess.Popen([sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            f"time.sleep(60)'], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+            f"open('{pid_file}', 'w').write(str(p.pid))\"; sleep 60"
+        )
+        self.steps(('escapes', escape))
+        done, took = self.gate()
+        self.assertEqual(done.returncode, 124, done.stdout + done.stderr)
+        grandchild = int(pid_file.read_text())
+        self.pids.append(grandchild)
+        self.assertLess(took, self.LIMIT + 5)
+        self.assertFalse(alive(grandchild), 'the grandchild in its own session outlived the gate')
+
+    def test_the_slot_is_bounded_by_the_wall_clock_when_the_monotonic_clock_stops_in_sleep(self):
+        # A Mac asleep: once the step has started, the wall clock is an hour ahead while time.monotonic() has not moved.
+        # sitecustomize makes bin/ship see that.
+        hooks, slept = self.root / 'hooks', self.root / 'slept'
+        hooks.mkdir()
+        (hooks / 'sitecustomize.py').write_text(
+            f'import os, time\n_wall = time.time\ntime.time = lambda: _wall() + (3600 if os.path.exists({str(slept)!r}) else 0)\n'
+        )
+        env = {**self.env, 'PYTHONPATH': str(hooks), 'SHIP_GATE_TIMEOUT_SECONDS': '600'}
+        self.steps(('tests', f'touch {slept}; sleep 60'), ('after', 'true'))
+        done, took = self.gate(env)
+        self.assertEqual(done.returncode, 124, done.stdout + done.stderr)
+        self.assertLess(took, 10, 'the gate kept the slot after the wall clock passed its limit')
+        steps = json.loads((self.report / 'gate.json').read_text())['steps']
+        self.assertTrue(steps[0]['timedOut'])
+        self.assertTrue(steps[1]['skipped'])
+
+    def test_gate_json_and_the_history_mark_a_run_that_timed_out(self):
+        self.steps(('sleeps', 'sleep 60'))
+        done, _ = self.gate()
+        self.assertEqual(done.returncode, 124, done.stdout + done.stderr)
+        self.assertTrue(json.loads((self.report / 'gate.json').read_text()).get('timedOut'))
+        self.assertTrue(self.history()[-1].get('timedOut'))
+        self.assertEqual(self.history()[-1]['pr'], '7')
+
+
 if __name__ == '__main__':
     unittest.main()
