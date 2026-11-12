@@ -321,6 +321,45 @@ class GateCensus(unittest.TestCase):
                 run.kill()
                 run.wait()
 
+    def test_a_gate_above_the_census_hides_no_duplicate(self):
+        # The duplicate test failed in every software-factory gate on 12-13 Nov: inside `bin/ship gate`, that gate was an ancestor of
+        # both run.sh processes and of the census, so both counted as nested in it and no duplicate was found. Here a process named
+        # `bin/ship gate` stands above the two runs and the census, as the gate does.
+        tree = Path(self.tmp.name) / 'tree'
+        (tree / 'scripts' / 'ship').mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q'], cwd=tree, check=True)
+        run_sh = tree / 'scripts' / 'ship' / 'run.sh'
+        run_sh.write_text('#!/bin/sh\nsleep 120\n')
+        run_sh.chmod(0o755)
+        inner = (
+            'import json, os, subprocess, sys, time\n'
+            "runs = [subprocess.Popen(['sh', 'scripts/ship/run.sh', 'summary'], stdout=subprocess.DEVNULL, start_new_session=True) for _ in range(2)]\n"
+            'try:\n'
+            '    end, found = time.time() + 60, {}\n'
+            '    while time.time() < end and not found:\n'
+            f"        out = subprocess.run([{str(CENSUS)!r}, '--json'], text=True, capture_output=True).stdout\n"
+            "        found = json.loads(out)['duplicates']\n"
+            '        time.sleep(0.1)\n'
+            "    print(json.dumps({'runs': sorted(r.pid for r in runs), 'duplicates': found}))\n"
+            'finally:\n'
+            '    for r in runs:\n'
+            '        os.killpg(r.pid, 9)\n'
+            '        r.wait()\n'
+        )
+        env = {k: v for k, v in self.env.items() if k != 'SHIP_PS'}
+        done = subprocess.run(
+            ['bash', '-c', 'exec -a "bin/ship gate --report r" "$0" -c "$1"', sys.executable, inner],
+            cwd=tree,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        result = json.loads(done.stdout)
+        mine = [pids for t, pids in result['duplicates'].items() if Path(t).resolve() == tree.resolve()]
+        self.assertEqual([sorted(pids) for pids in mine], [result['runs']], done.stderr)
+
     def test_the_text_lists_pid_worktree_and_age(self):
         self.table.write_text(
             f'{self.holder} 1 01:50:00 python3 bin/ship gate --report r\n900001 {self.holder} 30:00 node scripts/ship-gate.mjs\n'

@@ -106,8 +106,13 @@ def census(pattern=None):
         if pid not in me and heavy.search(p['command']) and not any(heavy.search(table[a]['command']) for a in ancestors(table, pid)[1:])
     ]
     gate_procs = [p for pid, p in table.items() if pid not in me and gate_cmd.search(p['command'])]
-    # A gate inside another gate (run.sh's subshell, ship gate under run.sh, gate-run under ship gate) is the same gate.
-    outer = [g for g in gate_procs if not any(a != g['pid'] and gate_cmd.search(table[a]['command']) for a in ancestors(table, g['pid']))]
+    # A gate inside another gate (run.sh's subshell, ship gate under run.sh, gate-run under ship gate) is the same gate. A gate above
+    # this census (it runs inside one, as the test suite does) is not counted, so it hides no duplicate among the gates below it.
+    outer = [
+        g
+        for g in gate_procs
+        if not any(a != g['pid'] and a not in me and gate_cmd.search(table[a]['command']) for a in ancestors(table, g['pid']))
+    ]
     where = cwds([p['pid'] for p in roots + outer])
     running = {}
     for root in roots:
