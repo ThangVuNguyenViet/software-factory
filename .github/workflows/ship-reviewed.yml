@@ -76,8 +76,9 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           SHIP_PR_READY: ${{ github.workspace }}/.software-factory/bin/pr-ready
-          # ship/publish.mjs posts the review status from a stamped page, so a ready PR without it goes back to draft.
-          SHIP_REVIEWED_ENFORCE: '1'
+          # Warn only (one comment per head, no draft change) until every open ready PR has published its page; then set
+          # SHIP_REVIEWED_ENFORCE: '1' here in a PR of its own, with the owner's agreement.
+          SHIP_REVIEWED_ENFORCE: '0'
         run: |
           if [ ! -f .software-factory/ship/ready-gate.mjs ]; then echo "software-factory has no ready gate on main yet"; exit 0; fi
           if [ -n "$PR" ]; then node .software-factory/ship/ready-gate.mjs --repo "$REPO" --pr "$PR"; else node .software-factory/ship/ready-gate.mjs --repo "$REPO" --all; fi
