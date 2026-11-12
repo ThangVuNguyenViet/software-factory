@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -261,6 +262,26 @@ class Autostart(unittest.TestCase):
 
 
 class Housekeep(unittest.TestCase):
+    def test_housekeep_never_removes_a_worktree_or_counts_a_fresh_branch_as_merged(self):
+        # hackathon's copy removed loop/hackathon/621, a clean worktree of live AO session hackathon-121 cut from origin/main with no
+        # commits of its own, because `git branch --merged origin/main` lists such a branch (2026-11-12). Worktrees here are AO's.
+        source = (Path(__file__).parent / 'housekeep.py').read_text()
+        for pattern in (r"'worktree',\s*'remove'", r'worktree remove', r'--merged', r'rmtree'):
+            self.assertIsNone(re.search(pattern, source), f'housekeep.py must not remove worktrees ({pattern}): AO removes a session\'s worktree '
+                              'when it ends the session. If removal ever comes back, a branch with no commits of its own is never merged, and '
+                              'a live AO session\'s, young, dirty, unpushed or in-use worktree stays (hackathon PR, housekeep two-step).')
+
+    def test_git_calls_a_fresh_branch_merged_which_is_why_housekeep_must_not_use_it(self):
+        with tempfile.TemporaryDirectory() as root:
+            env = {**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
+            def git(*args):
+                return subprocess.run(['git', '-C', root, *args], text=True, capture_output=True, check=True, env=env).stdout
+            git('init', '-q', '-b', 'main')
+            git('commit', '-q', '--allow-empty', '-m', 'first')
+            git('branch', 'loop/hackathon/621')
+            self.assertIn('loop/hackathon/621', git('branch', '--merged', 'main'), 'git lists a branch with no commits of its own as merged')
+            self.assertEqual(git('rev-list', '--count', 'main..loop/hackathon/621').strip(), '0')
+
     def test_an_own_issue_a_merged_pr_closes_by_name_is_closed(self):
         import housekeep
         every = [{'source': 'github', 'own': True, 'number': 5}, {'source': 'github', 'own': True, 'number': 6},
