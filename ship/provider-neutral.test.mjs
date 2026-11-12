@@ -81,7 +81,8 @@ test('ship.json review settings: defaults, overrides and a misspelt key', () => 
     const config = shipConfig(root);
     assert.equal(config.context, 'acme/reviewed');
     assert.equal(config.page, 'review.html');
-    assert.equal(reportFolder(config, 'ao/team-104/night-watch'), 'out/review-ao-team-104-night-watch');
+    assert.equal(reportFolder(config, 'ao/team-104/night-watch', '/w'), '/w/out/review-ao-team-104-night-watch');
+    assert.equal(reportFolder(shipConfig(typo.replace(/$/, '-none')), 'x', '/w', '/w/.git/worktrees/x'), '/w/.git/worktrees/x/ship-report-files');
     assert.throws(() => shipConfig(typo), /review\.reports is not a ship setting/);
   } finally {
     rmSync(root, { recursive: true, force: true });

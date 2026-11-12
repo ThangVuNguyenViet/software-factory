@@ -2,7 +2,9 @@
 // names from here, so one copy serves every project and none of them names a project.
 //
 //   "review": {
-//     "report": "plans/reports/ship-{branch}",   where a checkout keeps a branch's report folder; {branch} is the branch as a slug
+//     "report": "{gitdir}/ship-report-files",    where a checkout keeps a branch's report folder: {gitdir} is the checkout's git
+//                                                directory (where `bin/ship path` puts it), {branch} the branch as a slug; a
+//                                                relative path is inside the checkout
 //     "page": "review.html",                     the local review page inside that folder
 //     "context": "ship/reviewed",                the commit status that says a review page shows that commit
 //     "assets": "review-assets",                 the branch that holds the review images; it never merges
@@ -15,7 +17,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const DEFAULTS = Object.freeze({
-  report: 'plans/reports/ship-{branch}',
+  report: '{gitdir}/ship-report-files',
   page: 'review.html',
   context: 'ship/reviewed',
   assets: 'review-assets',
@@ -39,8 +41,11 @@ export function shipConfig(root = process.cwd()) {
 /** A branch name as one path segment: every run of other characters becomes a dash. */
 export const branchSlug = (branch) => branch.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 
-/** The report folder of `branch`, relative to a checkout. */
-export const reportFolder = (config, branch) => config.report.replaceAll('{branch}', branchSlug(branch));
+/** The report folder of `branch` in the checkout at `checkout`, whose git directory is `gitdir`. */
+export function reportFolder(config, branch, checkout = '', gitdir = join(checkout, '.git')) {
+  const path = config.report.replaceAll('{branch}', branchSlug(branch));
+  return path.includes('{gitdir}') ? path.replaceAll('{gitdir}', gitdir) : join(checkout, path);
+}
 
 /** owner/name of a GitHub remote URL, or null when it is not GitHub. */
 export function repoSlug(url) {
