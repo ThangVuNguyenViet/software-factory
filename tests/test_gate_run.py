@@ -4,8 +4,10 @@
 These replay that with real processes under a temporary lock path (SHIP_GATE_LOCK), never the machine's own gate.
 """
 
+import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -302,24 +304,30 @@ class GateCensus(unittest.TestCase):
         (tree / 'scripts' / 'ship').mkdir(parents=True)
         subprocess.run(['git', 'init', '-q'], cwd=tree, check=True)
         run_sh = tree / 'scripts' / 'ship' / 'run.sh'
-        run_sh.write_text('#!/bin/sh\nsleep 30\n')
+        # Ready signal: each run prints its pid once it is running in the tree, then closes stdout, so reading the pipe to EOF
+        # waits for exactly that and nothing else (no clock).
+        run_sh.write_text('#!/bin/sh\necho $$\nexec >/dev/null\nsleep 30\n')
         run_sh.chmod(0o755)
-        runs = [subprocess.Popen(['sh', 'scripts/ship/run.sh', 'summary'], cwd=tree) for _ in range(2)]
+        # Each run is started by a shell that exits at once, so the run belongs to init as one started from a terminal does.
+        # As a child of this test it would sit under the gate running the test (ship gate, gate-run), and the census counts a
+        # gate inside a gate as that gate.
+        pids = []
         try:
+            for _ in range(2):
+                launcher = subprocess.Popen(['sh', '-c', 'sh scripts/ship/run.sh summary &'], cwd=tree, stdout=subprocess.PIPE, text=True)
+                out, _ = launcher.communicate()
+                pids.append(int(out))
             env = {k: v for k, v in self.env.items() if k != 'SHIP_PS'}
-            for _ in range(50):
-                done = subprocess.run([str(CENSUS), '--json'], env=env, text=True, capture_output=True, check=False)
-                state = json.loads(done.stdout)
-                if any(Path(t).resolve() == tree.resolve() for t in state['duplicates']):
-                    break
-                time.sleep(0.1)
-            mine = {t: pids for t, pids in state['duplicates'].items() if Path(t).resolve() == tree.resolve()}
-            self.assertEqual(sorted(next(iter(mine.values()))), sorted(r.pid for r in runs), state['duplicates'])
+            done = subprocess.run([str(CENSUS), '--json'], env=env, text=True, capture_output=True, check=False)
+            state = json.loads(done.stdout)
+            mine = [pids for t, pids in state['duplicates'].items() if Path(t).resolve() == tree.resolve()]
+            self.assertEqual([sorted(p) for p in mine], [sorted(pids)], state)
             self.assertEqual(done.returncode, 1)
         finally:
-            for run in runs:
-                run.kill()
-                run.wait()
+            for pid in pids:
+                subprocess.run(['pkill', '-KILL', '-P', str(pid)], check=False)
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
 
     def test_the_text_lists_pid_worktree_and_age(self):
         self.table.write_text(
