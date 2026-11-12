@@ -110,7 +110,11 @@ esac
     assert.match(readFileSync(join(root, 'gh.log'), 'utf8'), /^api -X GET repos\/acme\/widgets\/pulls\?state=open/);
     assert.equal(readFileSync(join(root, 'ao.log'), 'utf8').split('\n').filter((line) => line === 'session ls --json').length, 1, 'the session list is read once');
     assert.equal(spawnSync(process.execPath, [script, '--warn'], { cwd: repo, encoding: 'utf8', env }).status, 0);
-    const drafted = spawnSync(process.execPath, [script, '--to-draft'], { cwd: repo, encoding: 'utf8', env });
+    const listed = spawnSync(process.execPath, [script, '--to-draft'], { cwd: repo, encoding: 'utf8', env });
+    assert.equal(listed.status, 1);
+    assert.match(listed.stderr, /SHIP_REVIEWED_ENFORCE is not 1, so --to-draft only lists them/);
+    assert.doesNotMatch(readFileSync(join(root, 'gh.log'), 'utf8'), /convertPullRequestToDraft/, 'enforcement off changes no PR');
+    const drafted = spawnSync(process.execPath, [script, '--to-draft'], { cwd: repo, encoding: 'utf8', env: { ...env, SHIP_REVIEWED_ENFORCE: '1' } });
     assert.equal(drafted.status, 0, drafted.stderr);
     assert.match(readFileSync(join(root, 'gh.log'), 'utf8'), /convertPullRequestToDraft.*id=N8/);
     assert.doesNotMatch(readFileSync(join(root, 'gh.log'), 'utf8'), /id=N7|id=N3/);

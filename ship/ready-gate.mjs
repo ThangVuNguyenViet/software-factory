@@ -8,22 +8,28 @@
 //      passed on it (ship/check-local-review.mjs). It fails closed: a page that is missing, unregistered, hand-written, edited after
 //      stamping or for another commit, or an Orchestrator that cannot be read, sends the PR back to draft, naming what is missing.
 // Without GitHub Pro nothing blocks Merge or the Ready button, so a ready PR that fails any of them goes back to draft with a comment
-// saying why. With --promote a draft that passes all of them is marked ready, which is how a reviewed PR leaves draft.
+// saying why, once SHIP_REVIEWED_ENFORCE=1. Until then (the default) it only comments, once per head, and changes no draft state:
+// nothing on the default branch posts the review status yet, so enforcing now would send every ready PR to draft. With --promote a draft that passes all of them is marked ready, which is how a reviewed PR leaves draft.
 //
 //   node ship/ready-gate.mjs (--pr N | --all) [--repo OWNER/NAME] [--local [--project ID]] [--promote] [--dry-run]
 //
 // CI runs it without --local (.github/workflows/ship-reviewed.yml, from the default branch's copy) on every opened, pushed, reopened and
-// ready_for_review PR, and --all on a manual run. Prints one {"pr","head","action","reason"} JSON line per PR; action is keep, draft
-// or ready. SHIP_GH replaces gh, SHIP_PR_READY bin/pr-ready, SHIP_AO the ao binary.
+// ready_for_review PR, and --all on a manual run. Prints one {"pr","head","action","reason"} JSON line per PR; action is keep, draft,
+// warn (draft, while enforcement is off) or ready. SHIP_GH replaces gh, SHIP_PR_READY bin/pr-ready, SHIP_AO the ao binary.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { aoJson, registeredPage } from './check-local-review.mjs';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
-import { draftComment, getJson, ghCall, setDraft } from './github.mjs';
+import { draftComment, enforcing, getJson, ghCall, setDraft } from './github.mjs';
 
-export { draftComment };
+export { draftComment, enforcing };
+
+const warnMarker = (head) => `<!-- ship-ready-gate:warn ${head} -->`;
+/** The one comment a failing PR gets per head while enforcement is off. */
+export const warnComment = (head, reason, context) => `${warnMarker(head)}\nNot ready to merge yet: ${reason}. This PR stays as it is for now; `
+  + `once enforcement is on, a ready PR without \`${context}\` on its head \`${head}\` goes back to draft.`;
 
 const prReadyPath = () => process.env.SHIP_PR_READY || join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'pr-ready');
 
@@ -68,6 +74,16 @@ function gate(repo, pull, options, config) {
     draft: pull.draft, head, statuses, context: config.context, local, promote: options.promote,
     mergeable: (page) => askPrReady(repo, pull.number, page),
   });
+  if (verdict.action === 'draft' && !options.enforce) {
+    // Warn only until the publish step posts the review status on main: one comment per head, no draft change.
+    const warned = { ...verdict, action: 'warn' };
+    if (options.dry) return { pr: pull.number, head, ...warned };
+    const comments = getJson(`repos/${repo}/issues/${pull.number}/comments?per_page=100`) ?? [];
+    if (!comments.some((comment) => String(comment.body).includes(warnMarker(head)))) {
+      ghCall(['api', '-X', 'POST', `repos/${repo}/issues/${pull.number}/comments`, '-f', `body=${warnComment(head, verdict.reason, config.context)}`]);
+    }
+    return { pr: pull.number, head, ...warned };
+  }
   if (!options.dry && verdict.action === 'draft') {
     setDraft(pull.node_id, true);
     ghCall(['api', '-X', 'POST', `repos/${repo}/issues/${pull.number}/comments`, '-f', `body=${draftComment(head, verdict.reason, config.context)}`]);
@@ -88,7 +104,7 @@ function main(argv) {
   if (!repo) throw new Error('name the repository with --repo OWNER/NAME: the origin remote is not on GitHub.');
   let listing;
   const options = {
-    local: argv.includes('--local'), promote: argv.includes('--promote'), dry: argv.includes('--dry-run'),
+    local: argv.includes('--local'), promote: argv.includes('--promote'), dry: argv.includes('--dry-run'), enforce: enforcing(),
     project: value('--project') ?? process.env.AO_PROJECT_ID ?? config.project,
     ao: (args) => (args[1] === 'ls' ? (listing ??= aoJson(args)) : aoJson(args)),
   };

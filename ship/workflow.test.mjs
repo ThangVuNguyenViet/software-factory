@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 const workflow = readFileSync(new URL('../.github/workflows/ship-reviewed.yml', import.meta.url), 'utf8');
@@ -21,4 +21,9 @@ test('it runs the ready gate from software-factory main with bin/pr-ready, never
 test('the pending status never overwrites a review that landed first, and its name comes from ship.json', () => {
   assert.match(workflow, /\.review\.context \/\/ "ship\/reviewed"/);
   assert.match(workflow, /if \[ "\$state" = success \]; then exit 0; fi/);
+});
+
+test('CI enforces: with the publish step on main, a ready PR without the review status goes back to draft', () => {
+  assert.match(workflow, /SHIP_REVIEWED_ENFORCE: '1'/);
+  assert.ok(existsSync(new URL('./publish.mjs', import.meta.url)), 'enforcement needs the step that posts the status');
 });

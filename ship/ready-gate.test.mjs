@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ghCall } from './github.mjs';
-import { askPrReady, draftComment, readyVerdict } from './ready-gate.mjs';
+import { askPrReady, draftComment, enforcing, readyVerdict, warnComment } from './ready-gate.mjs';
 
 const script = fileURLToPath(new URL('./ready-gate.mjs', import.meta.url));
 const head = `2dea83aa1${'0'.repeat(31)}`;
@@ -14,6 +14,15 @@ const context = 'ship/reviewed';
 const status = (state, name = context) => ({ context: name, state });
 const clean = () => ({ ok: true, reason: 'CLEAN' });
 const verdict = (overrides) => readyVerdict({ draft: false, head, statuses: [], context, mergeable: clean, ...overrides });
+
+test('enforcement is off unless SHIP_REVIEWED_ENFORCE is 1, and the warning names the head and what is missing', () => {
+  assert.equal(enforcing({}), false);
+  assert.equal(enforcing({ SHIP_REVIEWED_ENFORCE: '0' }), false);
+  assert.equal(enforcing({ SHIP_REVIEWED_ENFORCE: '1' }), true);
+  const text = warnComment(head, 'no `ship/reviewed` on it', context);
+  assert.ok(text.includes(head));
+  assert.match(text, /stays as it is for now/);
+});
 
 test('a draft stays a draft unless --promote and it is reviewed and clean', () => {
   assert.equal(verdict({ draft: true, statuses: [status('success')] }).action, 'keep');
@@ -108,6 +117,7 @@ case "$*" in
   *"pulls/2"*) echo '${JSON.stringify(pulls[1])}' ;;
   *"commits/${'a'.repeat(40)}/statuses"*) echo '[{"context":"acme/reviewed","state":"success"}]' ;;
   *statuses*) echo '[]' ;;
+  *"-X GET"*comments*) echo '[]' ;;
   *) echo '{}' ;;
 esac
 `);
@@ -115,7 +125,7 @@ esac
     writeFileSync(prReady, `#!/bin/sh\necho "$*" >> "${join(root, 'pr-ready.log')}"\necho "PR $2 is ready: CLEAN"\n`);
     chmodSync(gh, 0o755);
     chmodSync(prReady, 0o755);
-    const run = spawnSync(process.execPath, [script, '--all'], { cwd: root, encoding: 'utf8', env: { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady } });
+    const run = spawnSync(process.execPath, [script, '--all'], { cwd: root, encoding: 'utf8', env: { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady, SHIP_REVIEWED_ENFORCE: '1' } });
     assert.equal(run.status, 0, run.stderr);
     const lines = run.stdout.trim().split('\n').map((line) => JSON.parse(line));
     assert.deepEqual(lines.map((line) => [line.pr, line.action]), [[1, 'keep'], [2, 'draft'], [3, 'keep']]);
@@ -127,6 +137,16 @@ esac
     assert.equal(readFileSync(join(root, 'pr-ready.log'), 'utf8').trim(), 'acme/widgets 1 --timeout 30');
     const dry = spawnSync(process.execPath, [script, '--pr', '2', '--dry-run'], { cwd: root, encoding: 'utf8', env: { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady } });
     assert.equal(dry.status, 0, dry.stderr);
+    // Enforcement off (the default): the same PR gets one comment per head and stays ready.
+    writeFileSync(log, '');
+    const env = { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady };
+    delete env.SHIP_REVIEWED_ENFORCE;
+    const warned = spawnSync(process.execPath, [script, '--pr', '2'], { cwd: root, encoding: 'utf8', env });
+    assert.equal(warned.status, 0, warned.stderr);
+    assert.equal(JSON.parse(warned.stdout).action, 'warn');
+    const calls2 = readFileSync(log, 'utf8');
+    assert.doesNotMatch(calls2, /convertPullRequestToDraft|markPullRequestReady/);
+    assert.match(calls2, /issues\/2\/comments -f body=<!-- ship-ready-gate:warn b{40} -->\nNot ready to merge yet: no `acme\/reviewed`/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
