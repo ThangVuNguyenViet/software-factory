@@ -19,6 +19,12 @@ What a click does
       nothing in a rebase that applies cleanly, so the owner's look still covers it; a rebase that conflicts stops and says so.
    4. Waits until GitHub shows the head CLEAN (mergeable, CI passing), which is what AO's merge requires.
    5. Merges through AO: `ao pr merge N --url URL --expected-head-sha <head>`. AO checks again and squash-merges only that head.
+      AO knows a PR only through a live session; when it answers PR_NOT_FOUND (its owner was archived), the PR is claimed for a
+      live session (the one on its branch, else MERGE_BUTTON_FALLBACK_SESSION, software-factory-35) and the same pinned merge is
+      tried once more. AO reads GitHub through GraphQL before it merges (claim-pr, merge readiness); when it answers SCM_UNAVAILABLE
+      (that quota is spent), a click on the confirm page, and only a click, merges through GitHub's REST API instead, still pinned:
+      `gh api -X PUT repos/R/pulls/N/merge -f sha=<head>` as the owner's gh login; GitHub refuses it if the head moved. A failure
+      is shown on the confirm page in plain words; there is never an unpinned merge.
    6. Claims the merge in the ledger (repo, pr, merged head) and runs the merge reaction (after_merge.settle_claimed): closes the
       PR's issues, closes out its AO session, and lets the loop start the next ticket. GitHub's merge event later finds the claim and
       only acknowledges it.
@@ -53,6 +59,8 @@ SHIP = os.environ.get('MERGE_BUTTON_SHIP', str(ROOT / 'bin' / 'ship'))
 CI_WAIT = int(os.environ.get('MERGE_BUTTON_CI_WAIT', '1800'))
 POLL = int(os.environ.get('MERGE_BUTTON_POLL', '15'))
 TOKEN_TTL = 600
+FALLBACK_SESSION = os.environ.get('MERGE_BUTTON_FALLBACK_SESSION', 'software-factory-35')
+LIVE = {'working', 'idle', 'needs_input', 'stuck', 'waiting', 'blocked'}  # AO session states that can own a PR
 READY_STATES = {'CLEAN', 'HAS_HOOKS'}  # REST mergeable_state, upper-cased
 REVIEW_DONE = 'up_to_date'
 
@@ -178,8 +186,8 @@ def wait_until_clean(repo, pr, head, timeout=CI_WAIT, every=POLL, clock=time.mon
     return pull
 
 
-def merge(repo, pr, sha, checkout, session=None):
-    """The click. Returns what happened, for the owner."""
+def merge(repo, pr, sha, checkout, session=None, rest_fallback=False):
+    """The click. Returns what happened, for the owner. `rest_fallback` is set only by the confirm page's POST."""
     checkout = str(Path(checkout).resolve())
     log_click(checkout, repo=repo, pr=int(pr), sha=sha)
     with ledger.merging(repo, pr):
@@ -189,12 +197,10 @@ def merge(repo, pr, sha, checkout, session=None):
         head, rebased = rebase_onto_base(checkout, pull, sha)
         pull = wait_until_clean(repo, pr, head)
         review = review_with_waiver(repo, pr, pull['url'], head, session)
-        done = run(AO, 'pr', 'merge', str(pr), '--url', pull['url'], '--expected-head-sha', head, timeout=300)
-        if done.returncode:
-            raise Stopped(f'AO refused the merge of {head[:9]}: {(done.stderr or done.stdout).strip()[-300:]}')
+        via = ao_merge(repo, pr, pull, head, rest_fallback)
         merged = pull_state(repo, pr)
         merge_commit = (merged.get('mergeCommit') or {}).get('oid')
-        facts = {'reviewed': sha, 'head': head, 'mergeCommit': merge_commit, 'review': review, 'rebased': rebased}
+        facts = {'reviewed': sha, 'head': head, 'mergeCommit': merge_commit, 'review': review, 'rebased': rebased, 'via': via}
         if not ledger.claim(repo, pr, head, 'merge-button', **facts):
             return {'merged': head, **facts, 'handled': 'already, by another path'}
         from after_merge import settle_claimed
@@ -202,6 +208,91 @@ def merge(repo, pr, sha, checkout, session=None):
         outcome = settle_claimed(repo, pr, head, sha, merge_commit, review=review, rebased=rebased)
         ledger.finish(repo, pr, head, outcome)
         return {'merged': head, **facts, 'outcome': outcome}
+
+
+# What AO's error codes mean, in the owner's words, for the confirm page.
+AO_REASONS = {
+    'PR_NOT_FOUND': 'AO does not track this PR (the session that owned it is gone)',
+    'SCM_UNAVAILABLE': 'AO could not read the PR from GitHub (its GitHub GraphQL quota is probably spent)',
+    'PR_NOT_MERGEABLE': 'GitHub says the PR cannot be merged as it is: closed, a draft, or conflicting (its branch may be being rebased)',
+    'PR_HEAD_CHANGED': 'the branch moved after the page was made',
+    'PR_PRECONDITIONS': 'GitHub does not show the PR ready to merge (checks or review)',
+}
+
+
+def plain(said):
+    """AO's answer as the owner reads it: each known code's meaning with the code, else the answer's tail."""
+    known = [f'{meaning} ({code})' for code, meaning in AO_REASONS.items() if code in said]
+    return '; '.join(known) if known else said.strip()[-300:]
+
+
+def ao_merge(repo, pr, pull, head, rest_fallback=False):
+    """Merges `head` and returns how: 'ao', 'ao after claim', or 'github rest'. Raises Stopped, saying why, when nothing merged.
+
+    `ao pr merge` pinned to `head`. AO answers PR_NOT_FOUND for a PR whose owning session was archived; then the PR is claimed for a
+    live session and the same pinned merge is tried once more. When AO cannot reach GitHub (SCM_UNAVAILABLE) and the owner clicked
+    (`rest_fallback`), GitHub's REST merge with the same pin does it."""
+    command = (AO, 'pr', 'merge', str(pr), '--url', pull['url'], '--expected-head-sha', head)
+    done = run(*command, timeout=300)
+    if not done.returncode:
+        return 'ao'
+    said = (done.stderr or done.stdout).strip()
+    if 'PR_NOT_FOUND' in said or 'Unknown PR' in said:
+        session = live_owner(pull.get('headRefName', ''))
+        claimed = run(AO, 'session', 'claim-pr', session, pull['url'], timeout=60)
+        if claimed.returncode:
+            said = (claimed.stderr or claimed.stdout).strip()
+            step = f'AO does not track PR {pr} (its session is gone), and claiming it for {session} failed'
+        else:
+            done = run(*command, timeout=300)
+            if not done.returncode:
+                return 'ao after claim'
+            said = (done.stderr or done.stdout).strip()
+            step = f'AO does not track PR {pr}; it was claimed for {session}, and the merge of {head[:9]} still failed'
+    else:
+        step = f'AO refused the merge of {head[:9]}'
+    if rest_fallback and 'SCM_UNAVAILABLE' in said:
+        rest_merge(repo, pr, head, why=f'{step}: {plain(said)}')
+        return 'github rest'
+    raise Stopped(f'{step}: {plain(said)}. Nothing merged.')
+
+
+def rest_merge(repo, pr, head, why):
+    """GitHub's REST squash merge of `head` only (GitHub refuses it when the head moved), as the owner's gh login."""
+    done = run(
+        ghcache.GH, 'api', '-X', 'PUT', f'repos/{repo}/pulls/{pr}/merge', '-f', f'sha={head}', '-f', 'merge_method=squash', timeout=120
+    )
+    try:
+        answer = json.loads(done.stdout or '{}')
+    except ValueError:
+        answer = {}
+    if done.returncode or not answer.get('merged'):
+        status = (
+            'the branch moved'
+            if 'HTTP 409' in done.stderr
+            else 'GitHub says it cannot be merged as it is'
+            if 'HTTP 405' in done.stderr
+            else ''
+        )
+        detail = answer.get('message') or (done.stderr or done.stdout).strip()[-300:]
+        raise Stopped(
+            f"{why}. GitHub's own merge of {head[:9]} was refused too: {status + ': ' if status else ''}{detail}. Nothing merged."
+        )
+
+
+def live_owner(branch):
+    """The live AO session whose branch the PR's branch belongs to, else FALLBACK_SESSION."""
+    listed = run(AO, 'session', 'ls', '--json', timeout=60)
+    try:
+        sessions = json.loads(listed.stdout or '{}').get('data', [])
+    except ValueError:
+        sessions = []
+    for session in sessions:
+        own = session.get('branch') or ''
+        namespace = own.removesuffix('/root')
+        if own and (branch == own or branch.startswith((namespace + '/', own + '-'))) and session.get('status') in LIVE:
+            return session['id']
+    return FALLBACK_SESSION
 
 
 # The loopback server. Tokens are one-time and short-lived; nothing is served beyond 127.0.0.1.
@@ -278,7 +369,7 @@ class Handler(BaseHTTPRequestHandler):
                 403, page('Expired', '<p class="bad">This confirm page has expired. Open the link on the review page again.</p>')
             )
         try:
-            done = merge(task['repo'], task['pr'], task['sha'], task['checkout'])
+            done = merge(task['repo'], task['pr'], task['sha'], task['checkout'], rest_fallback=True)
         except ledger.Busy as busy:
             return self._send(409, page('Busy', f'<p class="warn">{html.escape(str(busy))}</p>'))
         except (Refused, Stopped) as stop:

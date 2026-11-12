@@ -285,6 +285,161 @@ class Button(WithLedger):
         self.assertTrue(later['already'])
         self.assertEqual(self.handled, [('seen', 7)])
 
+    def unknown_to_ao(self, merged, claim_ok=True, retry_ok=True, sessions=()):
+        """An AO that answers PR_NOT_FOUND to the first merge, as it did for #93 once software-factory-51 was archived."""
+        merges = []
+
+        def run(*command, cwd=None, timeout=900):
+            args = command[1:]
+            self.ao_calls.append(args)
+            if args[:2] == ('pr', 'merge'):
+                merges.append(args)
+                if len(merges) == 1:
+                    return subprocess.CompletedProcess(command, 1, '', 'error: PR_NOT_FOUND: Unknown PR')
+                if not retry_ok:
+                    return subprocess.CompletedProcess(command, 1, '', 'error: PR_PRECONDITIONS')
+                merged()
+                return subprocess.CompletedProcess(command, 0, '{}', '')
+            if args[:2] == ('session', 'ls'):
+                return subprocess.CompletedProcess(command, 0, json.dumps({'data': list(sessions)}), '')
+            if args[:2] == ('session', 'claim-pr'):
+                return subprocess.CompletedProcess(command, 0 if claim_ok else 1, '', '' if claim_ok else 'session not found')
+            if args[:2] == ('review', 'ls'):
+                return subprocess.CompletedProcess(command, 0, json.dumps({'reviews': []}), '')
+            return subprocess.CompletedProcess(command, 0, '', '')
+
+        return run
+
+    def pinned_merges(self):
+        return [c for c in self.ao_calls if c[:2] == ('pr', 'merge')]
+
+    def test_a_pr_ao_lost_is_claimed_for_the_live_owner_and_merged_at_the_same_pin(self):
+        ledger.record_reviewed('o/r', 7, A)
+        gh = FakeGitHub(head=A)
+        owners = [
+            {'id': 'sf-51', 'status': 'exited', 'branch': 'feature'},
+            {'id': 'sf-60', 'status': 'working', 'branch': 'feature'},
+        ]
+        with (
+            mock.patch.object(button, 'pull_state', gh),
+            mock.patch.object(
+                button, 'run', self.unknown_to_ao(lambda: gh.pull.update(state='MERGED', mergeCommit={'oid': M}), sessions=owners)
+            ),
+            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
+        ):
+            done = button.merge('o/r', 7, A, self.checkout)
+        self.assertEqual(done['merged'], A)
+        self.assertIn(('session', 'claim-pr', 'sf-60', 'https://github.com/o/r/pull/7'), self.ao_calls)
+        pinned = ('pr', 'merge', '7', '--url', 'https://github.com/o/r/pull/7', '--expected-head-sha', A)
+        self.assertEqual(self.pinned_merges(), [pinned, pinned])
+
+    def test_with_no_live_owner_the_pr_is_claimed_for_the_fallback_session(self):
+        self.assertEqual(button.FALLBACK_SESSION, 'software-factory-35')
+        ledger.record_reviewed('o/r', 7, A)
+        gh = FakeGitHub(head=A)
+        with (
+            mock.patch.object(button, 'pull_state', gh),
+            mock.patch.object(button, 'run', self.unknown_to_ao(lambda: gh.pull.update(state='MERGED', mergeCommit={'oid': M}))),
+            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
+        ):
+            button.merge('o/r', 7, A, self.checkout)
+        self.assertIn(('session', 'claim-pr', 'software-factory-35', 'https://github.com/o/r/pull/7'), self.ao_calls)
+
+    def test_a_retry_that_still_fails_says_why_and_never_merges_unpinned(self):
+        ledger.record_reviewed('o/r', 7, A)
+        with (
+            mock.patch.object(button, 'pull_state', FakeGitHub(head=A)),
+            mock.patch.object(button, 'run', self.unknown_to_ao(lambda: None, retry_ok=False)),
+            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
+            self.assertRaises(button.Stopped) as stopped,
+        ):
+            button.merge('o/r', 7, A, self.checkout)
+        self.assertIn('claimed for software-factory-35', str(stopped.exception))
+        self.assertIn('PR_PRECONDITIONS', str(stopped.exception))
+        self.assertEqual(len(self.pinned_merges()), 2)
+        self.assertTrue(all(c[-2:] == ('--expected-head-sha', A) for c in self.pinned_merges()))
+
+    def test_a_failed_claim_stops_before_a_second_merge(self):
+        ledger.record_reviewed('o/r', 7, A)
+        with (
+            mock.patch.object(button, 'pull_state', FakeGitHub(head=A)),
+            mock.patch.object(button, 'run', self.unknown_to_ao(lambda: None, claim_ok=False)),
+            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
+            self.assertRaises(button.Stopped) as stopped,
+        ):
+            button.merge('o/r', 7, A, self.checkout)
+        self.assertIn('claiming it for software-factory-35 failed: session not found', str(stopped.exception))
+        self.assertEqual(len(self.pinned_merges()), 1)
+
+    def ao_without_github(self, rest):
+        """AO that cannot reach GitHub (SCM_UNAVAILABLE); `rest` answers the owner's `gh api -X PUT .../merge`."""
+
+        def run(*command, cwd=None, timeout=900):
+            if command[0] == button.ghcache.GH:
+                self.gh_calls.append(command[1:])
+                return rest()
+            self.ao_calls.append(command[1:])
+            if command[1:3] == ('pr', 'merge'):
+                return subprocess.CompletedProcess(command, 1, '', 'error: SCM_UNAVAILABLE: SCM unavailable')
+            if command[1:3] == ('review', 'ls'):
+                return subprocess.CompletedProcess(command, 0, json.dumps({'reviews': []}), '')
+            return subprocess.CompletedProcess(command, 0, '', '')
+
+        self.gh_calls = []
+        return run
+
+    def test_when_ao_cannot_reach_github_the_click_merges_through_rest_at_the_same_pin(self):
+        ledger.record_reviewed('o/r', 7, A)
+        gh = FakeGitHub(head=A)
+
+        def rest():
+            gh.pull.update(state='MERGED', mergeCommit={'oid': M})
+            return subprocess.CompletedProcess((), 0, json.dumps({'merged': True, 'sha': M}), '')
+
+        with (
+            mock.patch.object(button, 'pull_state', gh),
+            mock.patch.object(button, 'run', self.ao_without_github(rest)),
+            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
+        ):
+            done = button.merge('o/r', 7, A, self.checkout, rest_fallback=True)
+        self.assertEqual(done['via'], 'github rest')
+        self.assertEqual(self.gh_calls, [('api', '-X', 'PUT', 'repos/o/r/pulls/7/merge', '-f', f'sha={A}', '-f', 'merge_method=squash')])
+
+    def test_without_a_click_ao_being_unable_to_reach_github_stops_in_plain_words(self):
+        ledger.record_reviewed('o/r', 7, A)
+        with (
+            mock.patch.object(button, 'pull_state', FakeGitHub(head=A)),
+            mock.patch.object(button, 'run', self.ao_without_github(lambda: self.fail('no REST merge from a script'))),
+            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
+            self.assertRaises(button.Stopped) as stopped,
+        ):
+            button.merge('o/r', 7, A, self.checkout)
+        self.assertIn('AO could not read the PR from GitHub', str(stopped.exception))
+        self.assertIn('(SCM_UNAVAILABLE)', str(stopped.exception))
+        self.assertEqual(self.gh_calls, [])
+
+    def test_a_rest_merge_github_refuses_says_so_and_merges_nothing(self):
+        ledger.record_reviewed('o/r', 7, A)
+        refused = lambda: subprocess.CompletedProcess((), 1, json.dumps({'message': 'Head branch was modified.'}), 'HTTP 409')
+        with (
+            mock.patch.object(button, 'pull_state', FakeGitHub(head=A)),
+            mock.patch.object(button, 'run', self.ao_without_github(refused)),
+            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
+            self.assertRaises(button.Stopped) as stopped,
+        ):
+            button.merge('o/r', 7, A, self.checkout, rest_fallback=True)
+        self.assertIn('the branch moved: Head branch was modified.', str(stopped.exception))
+        self.assertIn('Nothing merged', str(stopped.exception))
+
+    def test_ao_codes_read_in_plain_words(self):
+        said = button.plain('error: PR_NOT_MERGEABLE: Pull request is not mergeable')
+        self.assertEqual(
+            said,
+            'GitHub says the PR cannot be merged as it is: closed, a draft, or conflicting (its branch may be being rebased) (PR_NOT_MERGEABLE)',
+        )
+        self.assertIn('(SCM_UNAVAILABLE)', button.plain('SCM_UNAVAILABLE'))
+        self.assertEqual(button.plain('something else'), 'something else')
+
     def test_ci_failing_on_the_head_stops_without_merging(self):
         ledger.record_reviewed('o/r', 7, A)
         gh = FakeGitHub(head=A, merge_state='UNSTABLE', ci='FAILURE')
@@ -448,7 +603,7 @@ class Server(WithLedger):
             self.assertIn('Merged', self.post(token))
             self.assertEqual(self.post(token), 403)
             self.assertEqual(self.post('made-up'), 403)
-        merge.assert_called_once_with('o/r', '7', A, '/c')
+        merge.assert_called_once_with('o/r', '7', A, '/c', rest_fallback=True)
 
     def test_a_page_for_another_sha_gets_no_form(self):
         ledger.record_reviewed('o/r', 7, B)
