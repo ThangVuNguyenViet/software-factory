@@ -267,7 +267,7 @@ def page(title, body):
     return (
         '<!doctype html><meta charset="utf-8"><title>' + html.escape(title) + '</title>'
         '<style>body{font:15px/1.5 -apple-system,sans-serif;max-width:640px;margin:40px auto;padding:0 16px}'
-        'code{background:#f1f3f5;padding:0 4px;border-radius:4px}button{font-size:16px;padding:8px 18px}'
+        ':root{color-scheme:light dark}code{background:rgba(127,127,127,.2);padding:0 4px;border-radius:4px;overflow-wrap:anywhere}button{font-size:16px;padding:8px 18px}'
         '.bad{color:#b42318}.warn{color:#9a6700}</style>' + body
     ).encode()
 
