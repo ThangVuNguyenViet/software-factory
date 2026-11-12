@@ -225,9 +225,20 @@ def settle_seen(repo, pr, pull):
     return done
 
 
+def recorded_review(repo, pr, head):
+    """The code review state bin/review-gate last recorded for `head`: 'waived' when the owner opted out, 'none' when nothing was
+    recorded. Anything but up_to_date and waived is unfinished."""
+    path = ledger.root() / 'reviewed' / f'{ledger.slug(repo, pr)}.review.json'
+    try:
+        seen = json.loads(path.read_text()).get(head) or {}
+    except (OSError, ValueError):
+        seen = {}
+    return 'waived' if seen.get('waived') else seen.get('review', 'none')
+
+
 def review_line(review):
     """The loud line for a merge whose head had no finished AO review (owner, 2026-11-12). None when the review finished."""
-    if review in (None, 'up_to_date'):
+    if review in (None, 'up_to_date', 'waived'):
         return None
     return f'Merged without a finished code review (state: {review}).'
 
@@ -243,6 +254,8 @@ def settle(repo, pr, pull, reviewed, checkout, dry=False, source='github', revie
     if not ledger.claim(repo, pr, head, source, reviewed=reviewed, mergeCommit=merge_commit):
         earlier = ledger.claimed(repo, pr, head) or {}
         return {**outcome, 'already': True, 'by': earlier.get('source'), **(earlier.get('outcome') or {})}
+    if review is None:
+        review = recorded_review(repo, pr, head)
     outcome = settle_claimed(repo, pr, head, reviewed, merge_commit, review=review, pull=pull)
     ledger.finish(repo, pr, head, outcome)
     return outcome

@@ -428,6 +428,17 @@ class Server(WithLedger):
         self.assertIn('Code review for this commit: running', body)
         merge.assert_not_called()
 
+    def test_a_waived_review_shows_without_a_warning(self):
+        ledger.record_reviewed('o/r', 7, A)
+        with (
+            mock.patch.object(button, 'pull_state', FakeGitHub(head=A)),
+            mock.patch('after_merge.recorded_review', return_value='waived'),
+            mock.patch.object(button, 'review_state') as live,
+        ):
+            body = self.get({'repo': 'o/r', 'pr': '7', 'sha': A, 'checkout': '/c'})
+        self.assertIn('<p class="">Code review for this commit: waived</p>', body)
+        live.assert_not_called()
+
     def test_post_acts_once_per_token(self):
         ledger.record_reviewed('o/r', 7, A)
         with mock.patch.object(button, 'pull_state', FakeGitHub(head=A)), mock.patch.object(button, 'review_state', return_value='none'):
