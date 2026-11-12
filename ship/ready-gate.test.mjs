@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { askPrReady, draftComment, ghCall, readyVerdict } from './ready-gate.mjs';
+
+const script = fileURLToPath(new URL('./ready-gate.mjs', import.meta.url));
+const head = `2dea83aa1${'0'.repeat(31)}`;
+const context = 'ship/reviewed';
+const status = (state, name = context) => ({ context: name, state });
+const clean = () => ({ ok: true, reason: 'CLEAN' });
+const verdict = (overrides) => readyVerdict({ draft: false, head, statuses: [], context, mergeable: clean, ...overrides });
+
+test('a draft stays a draft unless --promote and it is reviewed and clean', () => {
+  assert.equal(verdict({ draft: true, statuses: [status('success')] }).action, 'keep');
+  assert.equal(verdict({ draft: true, statuses: [status('success')], promote: true }).action, 'ready');
+  assert.equal(verdict({ draft: true, promote: true }).action, 'keep');
+});
+
+test('a ready PR whose head is reviewed and merges cleanly stays ready', () => {
+  assert.deepEqual(verdict({ statuses: [status('success'), status('pending')] }), { action: 'keep', reason: `reviewed at ${head}` });
+});
+
+test('a ready PR with no review of its head goes back to draft, and bin/pr-ready is not asked', () => {
+  let asked = false;
+  const result = verdict({ statuses: [status('success', 'other/check')], mergeable: () => { asked = true; return clean(); } });
+  assert.equal(result.action, 'draft');
+  assert.match(result.reason, /no `ship\/reviewed` on 2dea83aa1/);
+  assert.equal(asked, false);
+});
+
+test('a push after the review (newest status pending) sends it back to draft', () => {
+  assert.match(verdict({ statuses: [status('pending'), status('success')] }).reason, /is pending on/);
+});
+
+test('a reviewed PR that bin/pr-ready says cannot merge goes back to draft with its reason', () => {
+  const result = verdict({ statuses: [status('success')], mergeable: () => ({ ok: false, reason: 'PR 9 is DIRTY: it conflicts with its base' }) });
+  assert.deepEqual(result, { action: 'draft', reason: 'PR 9 is DIRTY: it conflicts with its base' });
+});
+
+test('the status context comes from ship.json, not a fixed name', () => {
+  assert.equal(verdict({ context: 'acme/reviewed', statuses: [status('success', 'acme/reviewed')] }).action, 'keep');
+});
+
+test('the comment names the head sha, the status and how the PR leaves draft', () => {
+  const text = draftComment(head, 'no review', context);
+  assert.ok(text.includes(head));
+  assert.match(text, /`ship\/reviewed`/);
+  assert.match(text, /publishing its review marks it ready again/);
+  assert.doesNotMatch(text, /revert|scripts\/ship\/run\.sh/i);
+});
+
+test('bin/pr-ready is called with the repo, the PR and the local page, and its last line is the reason', () => {
+  const calls = [];
+  const ok = askPrReady('o/r', 9, '/w/review.html', (bin, args) => { calls.push(args); return 'PR 9 is ready: CLEAN at 2dea83aa1\n'; });
+  assert.deepEqual(ok, { ok: true, reason: 'PR 9 is ready: CLEAN at 2dea83aa1' });
+  assert.deepEqual(calls[0], ['o/r', '9', '--page', '/w/review.html', '--timeout', '30']);
+  const failed = askPrReady('o/r', 9, null, () => { throw Object.assign(new Error('x'), { status: 1, stderr: 'PR 9 is BEHIND: rebase it\n' }); });
+  assert.deepEqual(failed, { ok: false, reason: 'PR 9 is BEHIND: rebase it' });
+});
+
+test('a rate-limited gh call backs off and tries again; another failure is not retried', () => {
+  const pauses = [];
+  let calls = 0;
+  const run = () => {
+    calls += 1;
+    if (calls < 3) throw Object.assign(new Error('gh failed'), { stderr: 'API rate limit exceeded for user' });
+    return '{"ok":1}';
+  };
+  assert.equal(ghCall(['api', 'x'], { run, sleep: (s) => pauses.push(s) }), '{"ok":1}');
+  assert.deepEqual(pauses, [15, 60]);
+  assert.throws(() => ghCall(['api', 'x'], { run: () => { throw Object.assign(new Error('404'), { stderr: 'Not Found' }); }, sleep: () => {} }), /404/);
+});
+
+test('end to end with --all: reads through REST, drafts the unreviewed PR, comments, and leaves the rest', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ship-ready-gate-'));
+  try {
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/widgets.git'], { cwd: root });
+    writeFileSync(join(root, 'ship.json'), '{"review":{"context":"acme/reviewed"}}');
+    const pulls = [
+      { number: 1, node_id: 'PR_1', state: 'open', draft: false, head: { ref: 'a', sha: 'a'.repeat(40) } },
+      { number: 2, node_id: 'PR_2', state: 'open', draft: false, head: { ref: 'b', sha: 'b'.repeat(40) } },
+      { number: 3, node_id: 'PR_3', state: 'open', draft: true, head: { ref: 'c', sha: 'c'.repeat(40) } },
+    ];
+    const log = join(root, 'gh.log');
+    const gh = join(root, 'gh');
+    writeFileSync(gh, `#!/bin/sh
+echo "$*" >> "${log}"
+case "$*" in
+  *"pulls?state=open"*) echo '${JSON.stringify(pulls)}' ;;
+  *"pulls/2"*) echo '${JSON.stringify(pulls[1])}' ;;
+  *"commits/${'a'.repeat(40)}/statuses"*) echo '[{"context":"acme/reviewed","state":"success"}]' ;;
+  *statuses*) echo '[]' ;;
+  *) echo '{}' ;;
+esac
+`);
+    const prReady = join(root, 'pr-ready');
+    writeFileSync(prReady, `#!/bin/sh\necho "$*" >> "${join(root, 'pr-ready.log')}"\necho "PR $2 is ready: CLEAN"\n`);
+    chmodSync(gh, 0o755);
+    chmodSync(prReady, 0o755);
+    const run = spawnSync(process.execPath, [script, '--all'], { cwd: root, encoding: 'utf8', env: { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady } });
+    assert.equal(run.status, 0, run.stderr);
+    const lines = run.stdout.trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(lines.map((line) => [line.pr, line.action]), [[1, 'keep'], [2, 'draft'], [3, 'keep']]);
+    const calls = readFileSync(log, 'utf8');
+    assert.match(calls, /api -X GET repos\/acme\/widgets\/pulls\?state=open/);
+    assert.match(calls, /convertPullRequestToDraft.*id=PR_2/);
+    assert.doesNotMatch(calls, /id=PR_1|id=PR_3|markPullRequestReady/);
+    assert.match(calls, /repos\/acme\/widgets\/issues\/2\/comments -f body=Back to draft: no `acme\/reviewed` on b{40}/);
+    assert.equal(readFileSync(join(root, 'pr-ready.log'), 'utf8').trim(), 'acme/widgets 1 --timeout 30');
+    const dry = spawnSync(process.execPath, [script, '--pr', '2', '--dry-run'], { cwd: root, encoding: 'utf8', env: { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady } });
+    assert.equal(dry.status, 0, dry.stderr);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
