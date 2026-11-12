@@ -10,6 +10,7 @@
     { "name": "ticket loop", "run": "cd loop/scripts && uv run -q --no-project --with pyyaml python -m unittest test_loop test_after_merge test_eligibility" },
     { "name": "explainer", "run": "node --test explainer/*.test.mjs" },
     { "name": "Pi sees every skill", "run": "bin/agent-skills --check && node --test pi/agent-skills/*.test.mjs", "static": true },
+    { "name": "ship scripts", "run": "node --test ship/*.test.mjs", "static": true },
     { "name": "AO role tools", "run": "cd pi/ao-role-tools && npm ci --ignore-scripts --legacy-peer-deps && node --test *.test.mjs", "static": true }
   ],
   "design": {

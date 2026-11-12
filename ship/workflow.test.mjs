@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+const workflow = readFileSync(new URL('../.github/workflows/ship-reviewed.yml', import.meta.url), 'utf8');
+
+test('the ship-reviewed workflow is reusable and its caller runs on ready_for_review and by hand', () => {
+  assert.match(workflow, /^on:\n {2}workflow_call:/m);
+  assert.match(workflow, /types: \[opened, synchronize, reopened, ready_for_review\]/);
+  assert.match(workflow, /workflow_dispatch:/);
+});
+
+test('it runs the ready gate from software-factory main with bin/pr-ready, never from the PR', () => {
+  assert.match(workflow, /repository: ThangVuNguyenViet\/software-factory\n\s+ref: main/);
+  assert.match(workflow, /SHIP_PR_READY: .*\/\.software-factory\/bin\/pr-ready/);
+  assert.match(workflow, /node \.software-factory\/ship\/ready-gate\.mjs --repo "\$REPO" --pr "\$PR"/);
+  assert.match(workflow, /--all/);
+  assert.doesNotMatch(workflow, /ref: \$\{\{ github\.head_ref/);
+});
+
+test('the pending status never overwrites a review that landed first, and its name comes from ship.json', () => {
+  assert.match(workflow, /\.review\.context \/\/ "ship\/reviewed"/);
+  assert.match(workflow, /if \[ "\$state" = success \]; then exit 0; fi/);
+});
