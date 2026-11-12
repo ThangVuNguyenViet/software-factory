@@ -7,6 +7,7 @@ import { delimiter, join } from 'node:path';
 import { JobRegistry } from './jobs.mjs';
 import { describeWaiting } from './inbox.mjs';
 import { INTERRUPTED, repairOrphanToolCalls } from './repair.mjs';
+import { FOREGROUND_LIMIT_SECONDS, foregroundWait, isBareSleep } from './foreground.mjs';
 
 export const YIELD_AFTER_SECONDS = 120;
 export const MAX_WAIT_SECONDS = 120;
@@ -17,6 +18,7 @@ const DROPPED_ENV = ['PI_SESSION_ID', 'PI_SESSION_FILE', 'PI_PROVIDER', 'PI_MODE
 export const BACKGROUND_GUIDELINES = [
   'bash: set background: true for a server, a watcher or a long build or test run; it returns a job id at once. Read it later with bash_job.',
   'bash: a command still running after yield_after seconds (default 120) moves to the background and keeps running; the result gives its job id. Do not run it again.',
+  `bash: a command that only waits (sleep over ${FOREGROUND_LIMIT_SECONDS} s, a polling loop, watch, wait, tail -f) runs in the background at once. To wait for a gate or a build, start it with background: true and poll with bash_job wait; never sleep in bash.`,
   'bash: when a message for you arrives while a command runs, the command moves to the background and the result shows the message. Act on the message first.',
   'bash_job: action status lists jobs; output returns new log output since the last read; wait blocks up to `seconds` (max 120) and returns early when the job ends or a message arrives; kill stops the job and its children.',
 ];
@@ -66,6 +68,7 @@ export function installBackgroundBash(pi, opts) {
   if (!createBashToolDefinition) throw new Error('installBackgroundBash needs Pi\'s createBashToolDefinition');
   const jobsRoot = opts.jobsRoot ?? join(tmpdir(), 'ao-pi-jobs');
   const yieldAfterDefault = opts.yieldAfterSeconds ?? YIELD_AFTER_SECONDS;
+  const foregroundLimit = opts.foregroundLimitSeconds ?? FOREGROUND_LIMIT_SECONDS;
   let registry;
   /** Set while a message waits that the model was told about; ends with the turn. */
   let yielding = false;
@@ -83,7 +86,7 @@ export function installBackgroundBash(pi, opts) {
   };
 
   /** Run until the job exits, it is time to yield, or the tool is aborted. */
-  async function watch(job, reg, { ctx, signal, yieldAt, onUpdate }) {
+  async function watch(job, reg, { ctx, signal, yieldAt, shortYieldAt, onUpdate }) {
     let streamed = 0;
     for (;;) {
       // Wait first: a quick command ends here and never costs an AO call.
@@ -93,6 +96,8 @@ export function installBackgroundBash(pi, opts) {
       if (yieldAt !== undefined && Date.now() >= yieldAt) return { why: 'timeout' };
       const waiting = await inbox.check(ctx);
       if (waiting) return { why: 'message', waiting };
+      // A message is queued (one the model was already told about counts too): do not wait the long limit.
+      if (shortYieldAt !== undefined && Date.now() >= shortYieldAt && (inbox.steer || inbox.announced.size > 0)) return { why: 'timeout', short: true };
       if (onUpdate) {
         const chunk = reg.readFrom(job, streamed);
         if (chunk.length > 0) {
@@ -115,7 +120,11 @@ export function installBackgroundBash(pi, opts) {
     offsets.set(job.id, size);
     const why = outcome.why === 'message'
       ? 'A message arrived for you, so this command moved to the background and keeps running.'
-      : `The command did not finish within ${outcome.seconds}s and moved to the background; it keeps running.`;
+      : outcome.why === 'waits'
+        ? `Not run in the foreground: ${outcome.reason}, which would hold you for the whole wait. It runs in the background instead.\nDo not sleep in bash to wait. Poll with bash_job { action: "wait", job: "${job.id}", seconds: 60 }, which returns early when the job ends or a message arrives.`
+        : outcome.why === 'started'
+          ? 'Started in the background.'
+          : `The command did not finish within ${outcome.seconds}s and moved to the background; it keeps running.`;
     const parts = [text, `${why}\nJob ${job.id} (pid ${job.pid}). Log: ${job.log}\nRead it with bash_job { action: "output", job: "${job.id}" }; stop it with action "kill".`];
     if (outcome.waiting) parts.push(describeWaiting(outcome.waiting));
     const body = parts.filter(Boolean).join('\n\n');
@@ -160,6 +169,15 @@ export function installBackgroundBash(pi, opts) {
       const reg = jobs(ctx);
       const env = shellEnv(pi, ctx, getAgentDir);
       const job = reg.start({ command: params.command, cwd: ctx.cwd ?? process.cwd(), env, toolCallId });
+      // A command that exists to wait never holds the worker, whatever the model asked for.
+      const waits = params.background ? undefined : foregroundWait(params.command, foregroundLimit);
+      if (waits) {
+        offsets.set(job.id, 0);
+        const waiting = await inbox.check(ctx);
+        if (waiting) yieldTo(waiting);
+        const result = movedResult(reg, job, { why: 'waits', reason: waits, waiting });
+        return { ...result, isError: true };
+      }
       if (params.background) {
         if (params.timeout) reg.deadline(job, params.timeout * 1000);
         offsets.set(job.id, 0);
@@ -167,8 +185,12 @@ export function installBackgroundBash(pi, opts) {
         if (waiting) yieldTo(waiting);
         return movedResult(reg, job, { why: 'started', waiting, seconds: 0 });
       }
-      const yieldSeconds = Math.min(params.yield_after ?? yieldAfterDefault, params.timeout ?? Infinity);
-      const outcome = await watch(job, reg, { ctx, signal, yieldAt: Date.now() + yieldSeconds * 1000, onUpdate });
+      // A bare sleep, or any queued message, gets the short limit instead of the default.
+      const defaultYield = isBareSleep(params.command) ? Math.min(yieldAfterDefault, foregroundLimit) : yieldAfterDefault;
+      const yieldSeconds = Math.min(params.yield_after ?? defaultYield, params.timeout ?? Infinity);
+      const started = Date.now();
+      const shortYieldAt = params.yield_after === undefined && foregroundLimit < yieldSeconds ? started + foregroundLimit * 1000 : undefined;
+      const outcome = await watch(job, reg, { ctx, signal, yieldAt: started + yieldSeconds * 1000, shortYieldAt, onUpdate });
       if (outcome.why === 'aborted') {
         await reg.kill(job.id);
         const { text } = output(reg, job);
@@ -184,7 +206,7 @@ export function installBackgroundBash(pi, opts) {
       }
       if (outcome.why === 'timeout' || outcome.why === 'message') {
         if (outcome.waiting) yieldTo(outcome.waiting);
-        return movedResult(reg, job, { ...outcome, seconds: yieldSeconds });
+        return movedResult(reg, job, { ...outcome, seconds: outcome.short ? foregroundLimit : yieldSeconds });
       }
       const { text, truncated } = output(reg, job);
       const exitCode = job.exitCode;
@@ -204,7 +226,7 @@ export function installBackgroundBash(pi, opts) {
     label: 'bash job',
     description: 'Background bash jobs: status lists them; output returns log output since the last read; wait blocks up to `seconds` (max 120) and returns when the job ends or a message for you arrives; kill stops a job and its children.',
     promptSnippet: 'Read, wait on, or stop background bash jobs',
-    promptGuidelines: BACKGROUND_GUIDELINES.slice(3),
+    promptGuidelines: BACKGROUND_GUIDELINES.filter((line) => line.startsWith('bash_job')),
     parameters: Type
       ? Type.Object({
         action: Type.Union([Type.Literal('status'), Type.Literal('output'), Type.Literal('wait'), Type.Literal('kill')]),

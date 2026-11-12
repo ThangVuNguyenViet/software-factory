@@ -136,6 +136,16 @@ For workers (`background.mjs`, `jobs.mjs`, `inbox.mjs`, `repair.mjs`):
   until the turn ends, so the script stops and the model reads the message. AO
   still delivers its queued turn after the turn ends, and the model is told not
   to redo the work.
+- **Commands that only wait never run in the foreground** (`foreground.mjs`).
+  A command that sleeps more than 20 s in total (`sleep 295; tail -2
+  /tmp/ship-636b.log`, any chain with `;`, `&&`, `||` or newlines), a
+  `while`/`until` poll, a `for` loop that sleeps, `watch`, `wait` or `tail -f`
+  starts as a background job at once. The result is an error naming the
+  reason, the job id and log path, and tells the model to poll with `bash_job
+  wait`. Quoted text is not read as a command. A bare `sleep` under the limit
+  runs, and with a message queued every command yields at 20 s instead of 120 s.
+  This is a check in code: a prompt rule did not stop hackathon-120 from holding
+  itself 295 s at a time.
 - **`bash_job`**: `status` (all jobs, or one), `output` (new output since the last
   read), `wait` (at most 120 s; returns early when the job ends or a message
   arrives: the timer-free way for a script to poll), `kill` (TERM to the process
