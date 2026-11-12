@@ -1,4 +1,8 @@
 import shellQuote from 'shell-quote';
+import { fileURLToPath } from 'node:url';
+
+/** software-factory's bin/factory-status, beside this package; the orchestrator types the bare word. */
+export const FACTORY_STATUS = fileURLToPath(new URL('../../bin/factory-status', import.meta.url));
 
 /** Tools a codemode script may call for the orchestrator (nested calls). */
 export const NESTED_TOOLS = Object.freeze(['read', 'bash', 'grep', 'find', 'ls']);
@@ -6,7 +10,7 @@ export const NESTED_TOOLS = Object.freeze(['read', 'bash', 'grep', 'find', 'ls']
 export const ORCHESTRATOR_TOOLS = Object.freeze([...NESTED_TOOLS, 'codemode']);
 export const FILTERS = Object.freeze(['head', 'tail', 'grep', 'rg', 'jq', 'wc', 'sort', 'uniq', 'cut']);
 
-const ALLOWED_FORMS = 'ao … (ao pr merge only with --url and a 40-hex --expected-head-sha), gh issue …, gh pr view|list|diff|checks, gh pr merge N --squash --match-head-commit <40 hex>, GET-only gh api, read-only git status|log|show|diff|branch, ls, pwd';
+const ALLOWED_FORMS = 'factory-status [--json] [--project ID] [--hours N] (the fresh PR state of every project), ao … (ao pr merge only with --url and a 40-hex --expected-head-sha), gh issue …, gh pr view|list|diff|checks, gh pr merge N --squash --match-head-commit <40 hex>, GET-only gh api, read-only git status|log|show|diff|branch, ls, pwd';
 const PIPE_HINT = `Pipes go only into ${FILTERS.join(', ')}, reading piped input (no file arguments, no output options).`;
 const REDIRECT = `Redirection is not allowed except one trailing 2>&1 on the first command. ${PIPE_HINT}`;
 const CHAIN = 'Run one command per call: ;, &&, ||, & and unquoted newlines are not allowed. Put multi-line text inside quotes.';
@@ -255,7 +259,21 @@ function checkGhMerge(args) {
   if (!flags['--squash'] || !SHA40.test(flags['--match-head-commit'] ?? '')) fail(`gh pr merge needs exactly: ${GH_MERGE_FORM}.`);
 }
 
+const FACTORY_STATUS_FORM = 'factory-status [--json] [--project <id>]... [--hours <number>]';
+
+/** factory-status is read-only: only its own flags, with plain values. */
+function checkFactoryStatus(args) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--json') continue;
+    if (arg === '--project' && /^[A-Za-z0-9._-]+$/u.test(args[i + 1] ?? '')) { i++; continue; }
+    if (arg === '--hours' && /^[0-9]+(\.[0-9]+)?$/u.test(args[i + 1] ?? '')) { i++; continue; }
+    fail(`factory-status takes only: ${FACTORY_STATUS_FORM}. ${arg} is not allowed here.`);
+  }
+}
+
 function checkFirst([program, ...args]) {
+  if (program === 'factory-status') return checkFactoryStatus(args);
   if (program === 'ao' && args[0] === 'pr' && args[1] === 'merge') return checkAoMerge(args.slice(2));
   if (program === 'ao' && args[0] === 'spawn' && args.some((arg, i) => (arg === '--mode' && args[i + 1] === 'tui') || arg === '--mode=tui')) {
     fail('ao spawn --mode tui starts a Pi session that can never switch to Chat (owner rule O6). Spawn without --mode, or with --mode chat.');
@@ -294,6 +312,13 @@ export function commandBlockReason(command) {
 }
 
 export const isAllowedCommand = (command) => commandBlockReason(command) === undefined;
+
+/** The allowed bare `factory-status` runs software-factory's copy beside this package, whatever the PATH. */
+export function resolveFactoryStatus(command, script = FACTORY_STATUS) {
+  const [first, ...filters] = parseCommand(command);
+  if (first.words[0] !== 'factory-status') return command;
+  return [shellQuote.quote([script, ...first.words.slice(1)]) + (first.stderr ? ' 2>&1' : ''), ...filters.map((segment) => segment.text)].join(' | ');
+}
 
 /** Disable repository-configured executors during permitted git inspection. */
 export function hardenGitCommand(command) {

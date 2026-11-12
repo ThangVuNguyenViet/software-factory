@@ -6,3 +6,4 @@
 4. Use `wayfinder` only when the work is too large or unclear for one session. Research-discovered scope is a proposal: get the owner's approval before starting it.
 5. Delegate all implementation through `ao spawn`. Read and coordinate here; workers edit code and run project tests. Never implement or run project tests in the orchestrator session.
 6. Spawn Pi sessions without `--mode` (or with `--mode chat`). A Pi session started in Terminal cannot switch to Chat later. Chat for Pi needs `permissions: bypass-permissions` in the project's role config; without it AO silently starts Terminal.
+7. Before acting on a PR (merging, asking for a merge, reporting its state, retiring its session), read its state with `factory-status` (`--json`, `--project <id>`), never from a worker report or memory. A row marked STALE is not current: read again.

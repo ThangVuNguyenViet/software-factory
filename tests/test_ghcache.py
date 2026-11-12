@@ -152,6 +152,20 @@ class Reader(unittest.TestCase):
         ghcache.request('repos/o/r/pulls/7', run=lambda *a, **k: next(answers), sleep=waits.append)
         self.assertEqual(waits, [7.0])
 
+    def test_a_hung_gh_times_out_and_is_retried_so_the_repo_lock_is_not_held_forever(self):
+        seen, waits = [], []
+
+        def run(command, **kwargs):
+            seen.append(kwargs.get('timeout'))
+            if len(seen) == 1:
+                raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+            return subprocess.CompletedProcess(command, 0, response(200, PULL), '')
+
+        status, _, _ = ghcache.request('repos/o/r/pulls/7', run=run, sleep=waits.append)
+        self.assertEqual(status, 200)
+        self.assertEqual(seen, [ghcache.REQUEST_TIMEOUT] * 2)
+        self.assertEqual(len(waits), 1)
+
     def test_ci_is_failing_pending_success_or_none(self):
         self.assertEqual(ghcache.ci_summary({'statuses': []}, {'check_runs': []}), 'NONE')
         self.assertEqual(ghcache.ci_summary({'statuses': [{'state': 'pending'}]}, CHECKS), 'PENDING')

@@ -167,7 +167,18 @@ class Fixture(unittest.TestCase):
         self.run_git(self.repo, 'config', f'url.{self.origin}.insteadOf', 'git@github.com:acme/app.git')
         (self.repo / 'README.md').write_text('app\n')
         self.commit('README.md')
-        self.save_state({'app': {'id': 'app', 'path': str(self.repo), 'defaultBranch': 'main', 'config': dict(FULL_CONFIG)}}, [])
+        self.save_state(
+            {
+                'app': {
+                    'id': 'app',
+                    'path': str(self.repo),
+                    'repo': 'git@github.com:acme/app.git',
+                    'defaultBranch': 'main',
+                    'config': dict(FULL_CONFIG),
+                }
+            },
+            [],
+        )
 
     # Built once: the same commit for every test, since commit-tree with a fixed tree, parent and author time would differ only by time.
     _factory_ref = None
@@ -565,6 +576,17 @@ class FactorySetupCheck(Fixture):
             check=False,
         )
         self.assertNotIn('ship-reviewed-checks.yml', again.stdout, "a project with its own gate (hackathon's) gets no second one")
+
+    def test_a_project_whose_repo_is_not_on_github_fails_because_factory_status_cannot_read_it(self):
+        self.install_rules()
+        self.wire_gate()
+        self.state_config({'orchestratorRulesFile': 'ao/orchestrator-rules.md', 'agentRulesFile': 'ao/worker-rules.md'})
+        state = json.loads((self.root / 'ao.json').read_text())
+        state['projects']['app']['repo'] = 'https://gitlab.com/acme/app.git'
+        (self.root / 'ao.json').write_text(json.dumps(state))
+        result = self.check('app')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('bin/factory-status cannot read its PRs', result.stdout)
 
     def test_a_caller_without_write_permissions_fails(self):
         self.install_rules()

@@ -16,6 +16,7 @@ Requests go through `gh api -i`, so the owner's login is used and the headers ar
 """
 
 import fcntl
+import hashlib
 import json
 import os
 import random
@@ -27,6 +28,7 @@ from pathlib import Path
 GH = os.environ.get('MERGE_BUTTON_GH', 'gh')
 RATE_FLOOR = int(os.environ.get('GH_RATE_FLOOR', '500'))
 MAX_TRIES = 4
+REQUEST_TIMEOUT = 30  # seconds; a hung gh once held the repo lock for 26 minutes (2026-11-12)
 
 
 class RateLimited(Exception):
@@ -88,7 +90,10 @@ def request(path, etag=None, run=None, sleep=None):
     run, sleep = run or subprocess.run, sleep or time.sleep
     for attempt in range(MAX_TRIES):
         command = [GH, 'api', '-i', path, *(['-H', f'If-None-Match: {etag}'] if etag else [])]
-        done = run(command, text=True, capture_output=True, check=False)
+        try:
+            done = run(command, text=True, capture_output=True, check=False, timeout=REQUEST_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            done = subprocess.CompletedProcess(command, 1, '', f'gh api timed out after {REQUEST_TIMEOUT}s')  # retried like a 5xx
         status, headers, body = parse_response(done.stdout or '')
         if status == 304 or 200 <= status < 300:
             return status, headers, body
@@ -106,8 +111,10 @@ def request(path, etag=None, run=None, sleep=None):
 
 def _note_rate(repo, headers):
     if 'x-ratelimit-remaining' in headers:
-        _write(_root() / f'{_slug(repo)}.rate.json',
-               {'remaining': int(headers['x-ratelimit-remaining']), 'reset': int(headers.get('x-ratelimit-reset') or 0)})
+        _write(
+            _root() / f'{_slug(repo)}.rate.json',
+            {'remaining': int(headers['x-ratelimit-remaining']), 'reset': int(headers.get('x-ratelimit-reset') or 0)},
+        )
 
 
 def rate(repo):
@@ -137,19 +144,38 @@ def _get(repo, cache, key, path, now):
     raise RuntimeError(f'GitHub answered {status} for {path}: {body[-200:]}')
 
 
+def get_json(repo, path, max_age=15, now=time.time):
+    """Any REST GET under `repo` through the same cache, lock, ETags and quota floor: (body, fetched_at, stale). `fetched_at` is when
+    GitHub last answered (200 or 304); `stale` is True when the floor kept it from being asked again."""
+    cache_path = _root() / f'{_slug(repo)}~{hashlib.sha1(path.encode()).hexdigest()[:16]}.json'
+    with _repo_lock(repo):
+        cache = _read(cache_path, {})
+        if 'body' in cache.get('get', {}) and now() - cache.get('at', 0) < max_age:
+            return cache['get']['body'], cache['at'], False
+        floor = _below_floor(repo, now())
+        if floor:
+            if 'body' in cache.get('get', {}):
+                return cache['get']['body'], cache.get('at', 0), True
+            raise RateLimited(floor[1])
+        body = _get(repo, cache, 'get', path, now())
+        cache['at'] = now()
+        _write(cache_path, cache)
+        return body, cache['at'], False
+
+
 def pull_state_or_raise(repo, pr, max_age=15, now=time.time):
     """The PR as the merge code needs it: url, state (OPEN, MERGED, CLOSED), isDraft, headRefName, headRefOid, baseRefName,
     mergeStateStatus (CLEAN, UNSTABLE, BLOCKED, DIRTY, BEHIND, UNKNOWN, DRAFT, HAS_HOOKS), mergeCommit, ci (SUCCESS, PENDING, FAILURE,
-    NONE) and `stale` (True when the quota floor kept it from being asked again)."""
+    NONE), `fetchedAt` (when GitHub last answered) and `stale` (True when the quota floor kept it from being asked again)."""
     cache_path = _root() / f'{_slug(repo)}#{pr}.json'
     with _repo_lock(repo):
         cache = _read(cache_path, {})
         if cache.get('answer') and now() - cache.get('at', 0) < max_age:
-            return cache['answer']
+            return {**cache['answer'], 'fetchedAt': cache.get('at', 0)}
         floor = _below_floor(repo, now())
         if floor:
             if cache.get('answer'):
-                return {**cache['answer'], 'stale': True}
+                return {**cache['answer'], 'fetchedAt': cache.get('at', 0), 'stale': True}
             raise RateLimited(floor[1])
         pull = _get(repo, cache, 'pull', f'repos/{repo}/pulls/{pr}', now())
         head = pull['head']['sha']
@@ -172,7 +198,7 @@ def pull_state_or_raise(repo, pr, max_age=15, now=time.time):
             del cache[key]  # older heads' answers are no use
         cache['answer'], cache['at'] = answer, now()
         _write(cache_path, cache)
-        return answer
+        return {**answer, 'fetchedAt': cache['at']}
 
 
 def ci_summary(status, runs):

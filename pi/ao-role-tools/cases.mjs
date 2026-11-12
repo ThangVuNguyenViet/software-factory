@@ -70,6 +70,9 @@ export const allowed = [
   'ao session ls | rg -n -e "pi worker"',
   'ao session ls | cut -d " " -f 1 | sort -u',
   "ao spawn --prompt 'Fix bug' 2>&1 | tail -n20",
+  // The one fresh read of every project's PR state (bin/factory-status).
+  'factory-status', 'factory-status --json', 'factory-status --project hackathon --json',
+  'factory-status --project braise --project paino --hours 48', 'factory-status --json | jq ".rows[0]"', 'factory-status 2>&1 | head -40',
 ];
 export const denied = [
   'node --test', 'python3 tests.py', 'npm test', 'bash -c "ao session ls"',
@@ -108,6 +111,9 @@ export const denied = [
   'ao status | rg --pre cat x', 'ao status | jq -f prog.jq', 'ao status | jq . data.json',
   'ao status | sort -o out', 'ao status | uniq in out', 'ao status | wc --files0-from=list',
   'ao status |', '| head', 'ao status || head', 'npm test | head', 'npm test 2>&1 | head',
+  // factory-status takes only its read flags, by bare name.
+  'factory-status --apply', 'factory-status --project', 'factory-status --project "a b"', 'factory-status --hours x',
+  'factory-status > out', 'factory-status; ao session kill x', 'bin/factory-status', './factory-status', 'factory-status extra',
 ];
 
 // Tool calls the orchestrator guard sees. `nested` calls come from inside a
