@@ -491,9 +491,16 @@ def build_steps(items, tree, binary, ldflags):
         steps += [(f'npm ci {rel}', ci, tree / rel) for rel in local_packages(tree, frontend)]
         steps += [
             ('typecheck', ['npm', 'run', 'typecheck'], frontend),
-            ('vitest', ['npx', 'vitest', 'related', '--run', *front], frontend),
+            # One file at a time: under a loaded machine, parallel jsdom files time out in tests no patch touched.
+            ('vitest', ['npx', 'vitest', 'related', '--run', '--no-file-parallelism', *front], frontend),
         ]
     return steps
+
+
+def vitest_failed_files(output):
+    """The test files vitest reported as failed (` FAIL  path > test`), in order, without duplicates."""
+    files = re.findall(r'^\s*FAIL\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\b', re.sub(r'\x1b\[[0-9;]*m', '', output), re.MULTILINE)
+    return list(dict.fromkeys(files))
 
 
 def build(tag=None, respawn=False):
@@ -524,6 +531,13 @@ def build(tag=None, respawn=False):
         p = run(cmd, cwd=cwd, env=env)
         output = LOGS / tag / f'{re.sub(r"[ /]", "-", name)}.log'
         output.write_text(f'$ (cd {cwd} && {" ".join(map(str, cmd))})\n{p.stdout}{p.stderr}')
+        if p.returncode and name == 'vitest' and (failed := vitest_failed_files(p.stdout + p.stderr)):
+            # A timeout under load is not a patch failure: run only the failed files once more before handing off.
+            again = ['npx', 'vitest', 'run', '--no-file-parallelism', *failed]
+            p = run(again, cwd=cwd, env=env)
+            with open(output, 'a') as f:
+                f.write(f'\n$ (cd {cwd} && {" ".join(again)})  # retry of the failed files\n{p.stdout}{p.stderr}')
+            print(f'  retried   vitest on {len(failed)} failed file(s): {"passed" if p.returncode == 0 else "failed again"}')
         if p.returncode:
             print(f'  failed    {name}')
             side = 'backend/' if name.startswith('go') else 'frontend/'

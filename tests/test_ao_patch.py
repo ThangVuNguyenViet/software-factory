@@ -67,6 +67,13 @@ FAKE_NPM = r"""#!/usr/bin/env python3
 import json, os, sys
 with open(os.path.join(os.environ['FAKE_AO_DIR'], 'npm.jsonl'), 'a') as f:
     f.write(json.dumps({'cwd': os.getcwd(), 'args': sys.argv[1:]}) + '\n')
+mode = os.environ.get('FAKE_VITEST')
+if sys.argv[1:3] == ['vitest', 'related'] and mode:
+    print(' FAIL  src/slow.test.tsx > times out under load')
+    print(' FAIL  src/slow.test.tsx > another')
+    sys.exit(1)
+if sys.argv[1:3] == ['vitest', 'run'] and mode == 'broken':
+    print(' FAIL  src/slow.test.tsx > still fails'); sys.exit(1)
 """
 
 
@@ -337,6 +344,29 @@ class AoPatch(unittest.TestCase):
             ],
         )
         self.assertTrue((self.cache / 'logs/v0.1.1/npm-ci-packages-product-ui.log').exists())
+
+    def frontend_patch(self):
+        self.write('frontend/package.json', '{}')
+        self.write('frontend/src/chat.ts', 'export const thought = 1\n')
+        self.commit_and_tag('v0.1.1')
+        self.make_patch('0001-thought.patch', 'frontend/src/chat.ts', '= 1', '= 2')
+        self.ao_patch('rebase', '--tag', 'v0.1.1', check=0)
+
+    def test_vitest_retries_only_the_failed_files_once_before_a_hand_off(self):
+        self.frontend_patch()
+        p = self.ao_patch('build', '--tag', 'v0.1.1', check=0, env={'FAKE_VITEST': 'flaky'})
+        self.assertIn('retried   vitest on 1 failed file(s): passed', p.stdout)
+        calls = [json.loads(line)['args'] for line in (self.fake / 'npm.jsonl').read_text().splitlines()]
+        self.assertIn(['vitest', 'related', '--run', '--no-file-parallelism', 'src/chat.ts'], calls)
+        self.assertIn(['vitest', 'run', '--no-file-parallelism', 'src/slow.test.tsx'], calls)
+        self.assertEqual(self.spawn_calls(), [])
+
+    def test_vitest_that_fails_again_hands_off(self):
+        self.frontend_patch()
+        p = self.ao_patch('build', '--tag', 'v0.1.1', check=1, env={'FAKE_VITEST': 'broken'})
+        self.assertIn('failed again', p.stdout)
+        self.assertEqual(len(self.spawn_calls()), 1)
+        self.assertIn('retry of the failed files', (self.cache / 'logs/v0.1.1/vitest.log').read_text())
 
     def test_build_hides_the_ao_sessions_own_variables_from_go_test(self):
         self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
