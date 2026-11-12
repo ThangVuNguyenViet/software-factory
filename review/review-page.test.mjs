@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -24,7 +24,7 @@ test('the light-only fixture fails, naming every kind of colour it writes down',
 test('check exits 1 on the fixture and 0 on the templates in this repository', () => {
   const bad = cli('check', join(HERE, 'fixtures', 'light-only.html'))
   assert.equal(bad.status, 1)
-  assert.match(bad.stderr, /colour problems: a review page takes its colours from review\/review-page\.css/)
+  assert.match(bad.stderr, /problems: a review page takes its colours from review\/review-page\.css/)
   const repo = cli('check')
   assert.equal(repo.status, 0, repo.stderr)
 })
@@ -101,4 +101,56 @@ test('build writes the page and fails when the body brings its own colour', () =
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('PR 76 description fixture: Mermaid cannot parse its sequence diagram', async () => {
+  const { checkText } = await import('./mermaid-check.mjs')
+  const problems = (await checkText('pr-76-description.md', fixture('pr-76-description.md'))).join('\n')
+  assert.match(problems, /pr-76-description\.md:6: Mermaid cannot parse it: Parse error on line 12/)
+  assert.match(problems, /output \/ wait \/ kill/)
+})
+
+test('semicolon fixture: a ";" in a state label is named with the stray states it makes', async () => {
+  const { checkText } = await import('./mermaid-check.mjs')
+  const problems = (await checkText('semicolon-label.html', fixture('semicolon-label.html'))).join('\n')
+  assert.match(problems, /semicolon-label\.html:3: a ';' in a label \(diagram line 5\)/)
+  assert.match(problems, /stray states ';', 'sent', 'as', 'a', 'new', 'prompt'/)
+})
+
+test('the same diagrams pass once fixed', async () => {
+  const { checkText } = await import('./mermaid-check.mjs')
+  const fixedSemicolon = fixture('semicolon-label.html').replace('turn ends; sent', 'turn ends, sent')
+  assert.deepEqual(await checkText('fixed.html', fixedSemicolon), [])
+  const escaped = fixture('semicolon-label.html').replace('turn ends; sent', 'turn ends#59; sent')
+  assert.deepEqual(await checkText('escaped.html', escaped), [])
+  const fixed76 = fixture('pr-76-description.md').replace('keeps running; bash_job output / wait / kill', 'keeps running, read with bash_job (output, wait, kill)')
+  assert.deepEqual(await checkText('fixed.md', fixed76), [])
+})
+
+test('diagrams are found in Markdown fences, .mmd files and pages, not in the shared style or script', async () => {
+  const { diagramsIn } = await import('./mermaid-check.mjs')
+  assert.equal(diagramsIn('a.md', 'x\n```mermaid\nflowchart TD\n  A --> B\n```\n~~~mermaid\ngraph LR\n  C --> D\n~~~\n').length, 2)
+  assert.equal(diagramsIn('a.mmd', 'flowchart TD\n  A --> B\n').length, 1)
+  const page = build({ title: 'T', body: '<pre class="mermaid">\nflowchart TD\n  A --&gt; B\n</pre>' })
+  const found = diagramsIn('p.html', page)
+  assert.equal(found.length, 1)
+  assert.match(found[0].source, /A --> B/)
+})
+
+test('build writes no page whose diagram does not parse', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-page-'))
+  try {
+    writeFileSync(join(dir, 'body.html'), '<pre class="mermaid">\nstateDiagram-v2\n  A --> B: done; next\n</pre>')
+    const run = cli('build', '--title', 'T', '--body', join(dir, 'body.html'), '--out', join(dir, 'page.html'))
+    assert.equal(run.status, 1)
+    assert.match(run.stderr, /stray states/)
+    assert.equal(existsSync(join(dir, 'page.html')), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('every diagram in this repository parses', () => {
+  const run = cli('mermaid')
+  assert.equal(run.status, 0, run.stderr)
 })

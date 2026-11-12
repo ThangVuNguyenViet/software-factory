@@ -57,7 +57,7 @@ stateDiagram-v2
     Rebasing --> Building: every patch applied or already upstream
     Building --> Resolving: go build / go test / typecheck / vitest fails
     Building --> Ready: all green
-    Resolving --> Resolving: rerun or watch (same tag: no second worker)
+    Resolving --> Resolving: rerun or watch (same tag, no second worker)
     Resolving --> Rebasing: worker merges the PR with refreshed patches
     Ready --> Idle: notify "patched build ready" (once per build)
     Ready --> Installing: bin/ao-patch install, or watch --auto-install
