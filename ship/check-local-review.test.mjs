@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { fromRest, owners, registeredPage, toDraft, verdicts } from './check-local-review.mjs';
 import { repoSlug, shipConfig } from './config.mjs';
-import { factsBlock, stamped } from './stamp.mjs';
+import { factsBlock, receiptPath, stamped, writeReceipt } from './stamp.mjs';
 
 const script = fileURLToPath(new URL('./check-local-review.mjs', import.meta.url));
 const sha = 'c9680064cd8f84f56f6db1860331d127ce10891a';
@@ -86,7 +86,8 @@ test('end to end: one REST list, the page found among the session\'s registered 
     writeFileSync(join(root, 'key'), 'k'.repeat(64));
     const merge = `http://127.0.0.1:8765/merge?repo=acme%2Fwidgets&pr=7&sha=${sha}`;
     const facts = factsBlock({ commit: sha, prUrl: 'https://github.com/acme/widgets/pull/7', merge, gate: { ok: true, commit: sha } });
-    writeFileSync(join(root, 'data', 'artifacts', 'acme-4', 'page.html'), stamped('<html><head></head><body><h1>Review</h1></body></html>', facts, sha, 'k'.repeat(64)));
+    const page = join(root, 'data', 'artifacts', 'acme-4', 'page.html');
+    writeFileSync(page, stamped('<html><head></head><body><h1>Review</h1></body></html>', facts, sha, 'k'.repeat(64)));
     const pulls = [
       { number: 7, node_id: 'N7', draft: false, head: { ref: 'a', sha } },
       { number: 8, node_id: 'N8', draft: false, head: { ref: 'b', sha: other } },
@@ -101,12 +102,20 @@ test('end to end: one REST list, the page found among the session\'s registered 
 esac
 `);
     const env = { ...process.env, SHIP_GH: gh, SHIP_AO: aoBin, AO_DATA_DIR: join(root, 'data'), AO_PROJECT_ID: 'acme', SHIP_PAGE_KEY: join(root, 'key') };
+    // Registered and stamped but never reported to the session: it fails, naming the missing report.
+    const unreported = spawnSync(process.execPath, [script], { cwd: repo, encoding: 'utf8', env });
+    assert.match(unreported.stdout, /#7 c9680064c MISSING: .*was not reported to its session/);
+    process.env.SHIP_PAGE_KEY = env.SHIP_PAGE_KEY;
+    writeReceipt(page, { head: sha, session: 'acme-4', merge });
+    delete process.env.SHIP_PAGE_KEY;
+    writeFileSync(join(root, 'gh.log'), '');
+    writeFileSync(join(root, 'ao.log'), '');
     const run = spawnSync(process.execPath, [script], { cwd: repo, encoding: 'utf8', env });
     assert.equal(run.status, 1, run.stderr);
     assert.match(run.stdout, /#7 c9680064c ok: .*artifacts\/acme-4\/page\.html/);
     assert.match(run.stdout, /#8 000000000 MISSING: session acme-5 registered no review page as an artifact/);
     assert.match(run.stdout, /#3 000000000 draft, exempt/);
-    assert.match(run.stderr, /#8\. Build one with make review, stamp it with node ship\/stamp\.mjs .*and register it as an artifact/);
+    assert.match(run.stderr, /#8\. Build one with make review, stamp it with node ship\/stamp\.mjs .*publish it with node ship\/publish\.mjs/);
     assert.match(readFileSync(join(root, 'gh.log'), 'utf8'), /^api -X GET repos\/acme\/widgets\/pulls\?state=open/);
     assert.equal(readFileSync(join(root, 'ao.log'), 'utf8').split('\n').filter((line) => line === 'session ls --json').length, 1, 'the session list is read once');
     assert.equal(spawnSync(process.execPath, [script, '--warn'], { cwd: repo, encoding: 'utf8', env }).status, 0);

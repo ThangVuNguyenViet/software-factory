@@ -90,7 +90,7 @@ const MERGE = (sha) => `http://127.0.0.1:1/merge?repo=acme%2Fwidgets&pr=7&sha=${
 const signed = (sha) => stamped('<html><head></head><body><h1>Review</h1></body></html>',
   factsBlock({ commit: sha, prUrl: 'https://github.com/acme/widgets/pull/7', merge: MERGE(sha), gate: { ok: true, commit: sha } }), sha, KEY);
 
-function checkout({ page }) {
+function checkout({ page, pairs = true }) {
   const root = mkdtempSync(join(tmpdir(), 'ship-publish-repo-'));
   const run = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
   run('init', '-q', '-b', 'main');
@@ -101,16 +101,21 @@ function checkout({ page }) {
   const report = join(root, 'report');
   mkdirSync(join(report, 'pairs'), { recursive: true });
   writeFileSync(join(report, 'request.json'), JSON.stringify({ pr: 7, commit }));
-  writeFileSync(join(report, 'pairs', 'home-before.png'), 'b');
-  writeFileSync(join(report, 'pairs', 'home-after.png'), 'a');
+  if (pairs) {
+    writeFileSync(join(report, 'pairs', 'home-before.png'), 'b');
+    writeFileSync(join(report, 'pairs', 'home-after.png'), 'a');
+  }
   writeFileSync(join(report, 'review.md'), '**Blocking**\n\n- None.\n');
   if (page) writeFileSync(join(root, 'page.html'), page);
   const gh = join(root, 'gh');
   writeFileSync(gh, `#!/bin/sh\necho "$@" >> "${join(root, 'gh.log')}"\necho '{"body":"Fixes #3.","headRefOid":"${commit}","state":"OPEN"}'\n`);
   chmodSync(gh, 0o755);
-  const env = { ...process.env, SHIP_GH: gh, SHIP_PAGE_KEY: join(keyDir, 'key') };
+  const ao = join(root, 'ao');
+  writeFileSync(ao, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${join(root, 'ao.log')}"\n`);
+  chmodSync(ao, 0o755);
+  const env = { ...process.env, SHIP_GH: gh, SHIP_AO: ao, SHIP_PAGE_KEY: join(keyDir, 'key'), AO_SESSION_ID: 'acme-4' };
   const publish = (...extra) => spawnSync(process.execPath, [script, '--report', report, '--page', join(root, 'page.html'), ...extra], { cwd: root, encoding: 'utf8', env });
-  return { root, report, publish };
+  return { root, report, publish, env };
 }
 
 test('--dry-run writes the description for a stamped page and changes nothing on GitHub', () => {
@@ -140,5 +145,48 @@ test('the review status goes on the PR only from a page stamped for its head; a 
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  }
+});
+
+test('a worker that publishes gets exactly one checkpoint with the page and the Merge link for that head, and a receipt', async () => {
+  const { root, publish, env } = checkout({ page: signed(commit), pairs: false });
+  try {
+    const run = publish();
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(JSON.parse(run.stdout).reported, 'reported');
+    const page = join(root, 'page.html');
+    const calls = readFileSync(join(root, 'ao.log'), 'utf8').trim().split('\n');
+    assert.deepEqual(calls.map((line) => line.split(' ').slice(0, 2).join(' ')), ['artifact add', 'report --checkpoint']);
+    assert.equal(calls[0], `artifact add ${page}`);
+    assert.ok(calls[1].includes(`--artifact ${page}`), calls[1]);
+    assert.ok(calls[1].includes('--pr-created https://github.com/acme/widgets/pull/7'), calls[1]);
+    assert.ok(calls[1].includes(`Merge this commit: ${MERGE(commit)}`), calls[1]);
+    assert.equal(calls.filter((line) => line.startsWith('report')).length, 1);
+    const { reportProblem } = await import('./stamp.mjs');
+    process.env.SHIP_PAGE_KEY = env.SHIP_PAGE_KEY;
+    try {
+      assert.equal(reportProblem(page, commit), null);
+      writeFileSync(page, readFileSync(page, 'utf8').replace('Review', 'Review, edited'));
+      assert.match(reportProblem(page, commit), /changed after it was reported/);
+    } finally {
+      delete process.env.SHIP_PAGE_KEY;
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('outside a worker session nothing is reported, and the page then fails the local check', () => {
+  const { root, report, env: worker } = checkout({ page: signed(commit), pairs: false });
+  try {
+    const env = { ...worker };
+    delete env.AO_SESSION_ID;
+    const run = spawnSync(process.execPath, [script, '--report', report, '--page', join(root, 'page.html')], { cwd: root, encoding: 'utf8', env });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(JSON.parse(run.stdout).reported, /not reported: no AO_SESSION_ID/);
+    assert.ok(!existsSync(join(root, 'ao.log')));
+    assert.ok(!existsSync(join(root, 'page.html.reported.json')), 'no receipt, so check-local-review fails the PR');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
