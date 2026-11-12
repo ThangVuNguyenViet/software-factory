@@ -435,10 +435,43 @@ def request_approval(args):
     )
     # Where the dashboard finds this checkout's approval: inside its git directory, so it never enters a commit.
     Path(sh(['git', 'rev-parse', '--git-path', 'ship-report']).stdout.strip()).write_text(str(report.resolve()))
-    (report / 'approval.md').write_text(approval_document(report, args.summary, commit, gate_result, since, documents))
+    document = approval_document(report, args.summary, commit, gate_result, since, documents)
+    merge = merge_link(args.pr, commit, report) if args.pr else None
+    if merge:
+        document += f'\n## Merge\n\nCommit `{commit}`. [Merge this commit]({merge}): it opens a confirm page on this Mac.\n'
+    (report / 'approval.md').write_text(document)
     if design and args.pr:
         put_in_pr(args.pr, design)
-    print(f'Review needed: {args.summary} (commit {commit[:9]}); page {report / "approval.md"}. Reply `ship` or `changes: <notes>`.')
+    print(f'Review needed: {args.summary} (commit {commit[:9]}); page {report / "approval.md"}.' + (f' Merge: {merge}' if merge else ''))
+
+
+def merge_link(pr, commit, report):
+    """Records in the merge ledger that the page shows `commit`, and returns the local Merge link (bin/merge-button), or None."""
+    shown = sh([gh_binary(), 'pr', 'view', str(pr), '--json', 'url', '--jq', '.url'])
+    url = shown.stdout.strip() if shown.returncode == 0 else ''
+    found = re.match(r'^https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+$', url)
+    if not found:
+        return None  # no PR URL from GitHub: the page goes out without a merge link rather than with a wrong one
+    repo = found.group(1)
+    button = Path(__file__).resolve().parent / 'merge-button'
+    made = sh(
+        [
+            sys.executable,
+            str(button),
+            'link',
+            '--repo',
+            repo,
+            '--pr',
+            str(pr_number(url)),
+            '--sha',
+            commit,
+            '--checkout',
+            sh(['git', 'rev-parse', '--show-toplevel']).stdout.strip(),
+            '--page',
+            str(report / 'approval.md'),
+        ]
+    )
+    return made.stdout.strip() if made.returncode == 0 else None
 
 
 def record(args):

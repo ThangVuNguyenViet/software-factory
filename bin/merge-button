@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""The owner's Merge button on a review page, run on this Mac. Nothing merges that the page did not show.
+
+  merge-button link --repo OWNER/NAME --pr N --sha SHA [--checkout DIR] [--page PATH]
+        record that the review page of PR N shows SHA (the ledger) and print the link the page carries:
+        http://127.0.0.1:<port>/merge?repo=..&pr=..&sha=..  (a plain link; the page needs no script)
+  merge-button serve [--port 8765]
+        the confirm page and the merge, bound to 127.0.0.1 only; launchd keeps it running (bin/dev.dartdesk.merge-button.plist)
+  merge-button merge --repo OWNER/NAME --pr N --sha SHA --checkout DIR
+        the same merge from a terminal
+
+What a click does
+  GET /merge shows a confirm page: the PR, the commit the page showed, GitHub's state for it now, and AO's review of it. The page's
+  form carries a one-time token; only POST /merge with that token acts. Then, holding a per-PR lock:
+   1. Logs the click (plans/reports/loop/events.jsonl in the checkout) before anything else.
+   2. Refuses a SHA that is not the one recorded for the page (`link`), or a PR whose head moved since: the owner never saw it.
+   3. Brings the branch onto current main (`git rebase origin/<base>` in a temporary worktree). If main moved, the rebased commit is new:
+      runs `bin/ship gate` on it, pushes with --force-with-lease pinned to SHA, and waits for GitHub CI on the new head. Code changes
+      nothing in a rebase that applies cleanly, so the owner's look still covers it; a rebase that conflicts stops and says so.
+   4. Waits until GitHub shows the head CLEAN (mergeable, CI passing), which is what AO's merge requires.
+   5. Merges through AO: `ao pr merge N --url URL --expected-head-sha <head>`. AO checks again and squash-merges only that head.
+   6. Claims the merge in the ledger (repo, pr, merged head) and runs the merge reaction (after_merge.settle_claimed): closes the
+      PR's issues, closes out its AO session, and lets the loop start the next ticket. GitHub's merge event later finds the claim and
+      only acknowledges it.
+  AO's own review of the head is shown, and a missing or unfinished one is written next to the merge, never hidden.
+  Nothing here or in the merge reaction ever reverts a merge (owner, 2026-11-12, every project): missing evidence is a note only.
+  GitHub is read through loop/scripts/ghcache.py: REST, one shared answer per PR, ETags, a quota floor and backoff.
+Exit codes of `merge`: 0 merged, 1 refused (nothing changed), 2 stopped part-way (said why; nothing merged).
+"""
+
+import argparse
+import html
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
+
+import ghcache
+import ledger
+
+PORT = int(os.environ.get('MERGE_BUTTON_PORT', '8765'))
+AO = os.environ.get('MERGE_BUTTON_AO') or 'ao'
+SHIP = os.environ.get('MERGE_BUTTON_SHIP', str(ROOT / 'bin' / 'ship'))
+CI_WAIT = int(os.environ.get('MERGE_BUTTON_CI_WAIT', '1800'))
+POLL = int(os.environ.get('MERGE_BUTTON_POLL', '15'))
+TOKEN_TTL = 600
+READY_STATES = {'CLEAN', 'HAS_HOOKS'}  # REST mergeable_state, upper-cased
+REVIEW_DONE = 'up_to_date'
+
+
+class Refused(Exception):
+    """Nothing changed; say why."""
+
+
+class Stopped(Exception):
+    """Something changed (a push) but nothing merged; say why."""
+
+
+def run(*command, cwd=None, timeout=900):
+    try:
+        return subprocess.run(command, text=True, capture_output=True, cwd=cwd, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as failed:
+        return subprocess.CompletedProcess(command, 1, '', str(failed))
+
+
+def pull_state(repo, pr, max_age=15):
+    """GitHub's view of the PR now, through the shared, conditional, rate-floored REST cache (loop/scripts/ghcache.py)."""
+    try:
+        return ghcache.pull_state_or_raise(repo, pr, max_age)
+    except ghcache.RateLimited as limited:
+        raise Stopped(str(limited)) from None
+    except RuntimeError as failed:
+        raise Refused(f'GitHub could not be read: {failed}') from None
+
+
+def review_state(pr_url, sha, session=None):
+    """AO's own review of exactly this head: up_to_date (finished, no changes asked), changes_requested, running, needs_review,
+    ineligible, or none. Anything but up_to_date counts as unfinished."""
+    listed = run(AO, 'review', 'ls', *([session] if session else []), '--json', timeout=60)
+    try:
+        reviews = json.loads(listed.stdout).get('reviews', []) if listed.returncode == 0 else []
+    except ValueError:
+        reviews = []
+    for review in reviews:
+        if review.get('prUrl') == pr_url and review.get('targetSha') == sha:
+            return review.get('status') or 'none'
+    return 'none'
+
+
+def log_click(checkout, **event):
+    path = Path(checkout) / 'plans/reports/loop/events.jsonl'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'a') as events:
+        events.write(json.dumps({'event': 'merge-click', 'from': 'merge-button', 'at': ledger.now(), **event}) + '\n')
+
+
+def checks(repo, pr, sha):
+    """What the confirm page shows, and the reason to refuse if there is one."""
+    shown = ledger.reviewed(repo, pr)
+    pull = pull_state(repo, pr)
+    reasons = []
+    if not shown:
+        reasons.append('no review page was made for this PR with a merge link')
+    elif shown != sha:
+        reasons.append(f'the latest review page shows {shown[:9]}, not {sha[:9]}: open the latest page')
+    if pull['state'] != 'OPEN':
+        reasons.append(f'the PR is {pull["state"].lower()}')
+    elif pull['headRefOid'] != sha:
+        reasons.append(f'the branch moved to {pull["headRefOid"][:9]} after the page was made: commits nobody reviewed')
+    if pull['isDraft']:
+        reasons.append('the PR is a draft')
+    return pull, reasons
+
+
+def rebase_onto_base(checkout, pull, sha):
+    """The commit to merge: `sha` when the branch already sits on current base, else `sha` rebased onto it, gated and pushed."""
+    base, branch = pull['baseRefName'], pull['headRefName']
+    run('git', '-C', checkout, 'fetch', '-q', 'origin', base, branch)
+    if run('git', '-C', checkout, 'merge-base', '--is-ancestor', f'origin/{base}', sha).returncode == 0:
+        return sha, None
+    with tempfile.TemporaryDirectory() as tmp:
+        where = str(Path(tmp) / 'rebase')
+        added = run('git', '-C', checkout, 'worktree', 'add', '-q', '--detach', where, sha)
+        if added.returncode:
+            raise Refused(f'could not check out {sha[:9]}: {added.stderr.strip()[-300:]}')
+        try:
+            rebased = run('git', '-C', where, 'rebase', '-q', f'origin/{base}')
+            if rebased.returncode:
+                run('git', '-C', where, 'rebase', '--abort')
+                raise Refused(f'{branch} conflicts with current {base}; its worker resolves it and makes a new page')
+            new = run('git', '-C', where, 'rev-parse', 'HEAD').stdout.strip()
+            report = Path(tmp) / 'gate'
+            gate = run(SHIP, 'gate', '--report', str(report), cwd=where, timeout=3600)
+            if gate.returncode:
+                raise Refused(f'the gate failed on {sha[:9]} rebased onto current {base}: {(gate.stderr or gate.stdout).strip()[-400:]}')
+            pushed = run('git', '-C', where, 'push', '-q', f'--force-with-lease={branch}:{sha}', 'origin', f'HEAD:refs/heads/{branch}')
+            if pushed.returncode:
+                raise Refused(f'the push was refused (someone pushed to {branch}): {pushed.stderr.strip()[-300:]}')
+            return new, {'from': sha, 'to': new, 'base': base}
+        finally:
+            run('git', '-C', checkout, 'worktree', 'remove', '--force', where)
+
+
+def wait_until_clean(repo, pr, head, timeout=CI_WAIT, every=POLL, clock=time.monotonic, sleep=time.sleep):
+    """GitHub's state for `head` once it is CLEAN, or the last state seen. Raises Stopped when CI fails or the head moves."""
+
+    def look():
+        pull = pull_state(repo, pr)
+        if pull['headRefOid'] != head:
+            raise Stopped(f'the branch moved to {pull["headRefOid"][:9]} while waiting')
+        if pull['ci'] in ('FAILURE', 'ERROR'):
+            raise Stopped(f'CI failed on {head[:9]}')
+        if pull.get('stale'):
+            return None  # below the quota floor: wait, never merge on an old answer
+        return pull if pull['mergeStateStatus'] in READY_STATES and pull['ci'] == 'SUCCESS' else None
+
+    pull = ledger.wait_for(look, timeout, every, clock=clock, sleep=sleep)
+    if pull is None:
+        last = pull_state(repo, pr)
+        raise Stopped(f'GitHub still shows {last["mergeStateStatus"]} with CI {last["ci"]} for {head[:9]} after {timeout // 60} min')
+    return pull
+
+
+def merge(repo, pr, sha, checkout, session=None):
+    """The click. Returns what happened, for the owner."""
+    checkout = str(Path(checkout).resolve())
+    log_click(checkout, repo=repo, pr=int(pr), sha=sha)
+    with ledger.merging(repo, pr):
+        pull, reasons = checks(repo, pr, sha)
+        if reasons:
+            raise Refused('; '.join(reasons))
+        head, rebased = rebase_onto_base(checkout, pull, sha)
+        pull = wait_until_clean(repo, pr, head)
+        review = review_state(pull['url'], head, session)
+        done = run(AO, 'pr', 'merge', str(pr), '--url', pull['url'], '--expected-head-sha', head, timeout=300)
+        if done.returncode:
+            raise Stopped(f'AO refused the merge of {head[:9]}: {(done.stderr or done.stdout).strip()[-300:]}')
+        merged = pull_state(repo, pr)
+        merge_commit = (merged.get('mergeCommit') or {}).get('oid')
+        facts = {'reviewed': sha, 'head': head, 'mergeCommit': merge_commit, 'review': review, 'rebased': rebased}
+        if not ledger.claim(repo, pr, head, 'merge-button', **facts):
+            return {'merged': head, **facts, 'handled': 'already, by another path'}
+        from after_merge import settle_claimed
+
+        outcome = settle_claimed(repo, pr, head, sha, merge_commit, review=review, rebased=rebased)
+        ledger.finish(repo, pr, head, outcome)
+        return {'merged': head, **facts, 'outcome': outcome}
+
+
+# The loopback server. Tokens are one-time and short-lived; nothing is served beyond 127.0.0.1.
+TOKENS = {}
+
+
+def page(title, body):
+    return (
+        '<!doctype html><meta charset="utf-8"><title>' + html.escape(title) + '</title>'
+        '<style>body{font:15px/1.5 -apple-system,sans-serif;max-width:640px;margin:40px auto;padding:0 16px}'
+        'code{background:#f1f3f5;padding:0 4px;border-radius:4px}button{font-size:16px;padding:8px 18px}'
+        '.bad{color:#b42318}.warn{color:#9a6700}</style>' + body
+    ).encode()
+
+
+def confirm_page(repo, pr, sha, checkout):
+    try:
+        pull, reasons = checks(repo, pr, sha)
+    except Refused as refused:
+        return page('Cannot merge', f'<h1>Cannot merge PR {html.escape(str(pr))}</h1><p class="bad">{html.escape(str(refused))}</p>')
+    review = review_state(pull['url'], sha)
+    rows = [
+        (
+            f'<p><a href="{html.escape(pull["url"])}">{html.escape(repo)}#{html.escape(str(pr))}</a>, '
+            f'commit <code>{html.escape(sha[:12])}</code> (the one on your review page)</p>'
+        ),
+        f'<p>GitHub: {html.escape(pull["mergeStateStatus"])}, CI {html.escape(pull["ci"])}</p>',
+        f'<p class="{"" if review == REVIEW_DONE else "warn"}">Code review for this commit: {html.escape(review)}</p>',
+    ]
+    if reasons:
+        return page(
+            'Cannot merge',
+            f'<h1>Cannot merge PR {html.escape(str(pr))}</h1>{"".join(rows)}'
+            + ''.join(f'<p class="bad">{html.escape(r)}</p>' for r in reasons),
+        )
+    token = secrets.token_urlsafe(24)
+    TOKENS[token] = {'repo': repo, 'pr': str(pr), 'sha': sha, 'checkout': checkout, 'until': time.time() + TOKEN_TTL}
+    return page(
+        f'Merge PR {pr}',
+        f'<h1>Merge PR {html.escape(str(pr))}?</h1>{"".join(rows)}'
+        '<p>It is brought onto current main first; if main moved, the gate runs again before the merge.</p>'
+        f'<form method="post" action="/merge"><input type="hidden" name="token" value="{token}">'
+        '<button type="submit">Merge</button></form>',
+    )
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, status, body):
+        self.send_response(status)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        query = dict(urllib.parse.parse_qsl(url.query))
+        if url.path != '/merge' or not {'repo', 'pr', 'sha'} <= set(query):
+            return self._send(404, page('Not found', '<p>Not found.</p>'))
+        checkout = query.get('checkout') or str(checkout_for(query['repo']) or '')
+        if not checkout:
+            return self._send(400, page('No checkout', f'<p class="bad">No checkout of {html.escape(query["repo"])} on this Mac.</p>'))
+        return self._send(200, confirm_page(query['repo'], query['pr'], query['sha'], checkout))
+
+    def do_POST(self):
+        if self.path != '/merge':
+            return self._send(404, page('Not found', '<p>Not found.</p>'))
+        length = int(self.headers.get('Content-Length') or 0)
+        form = dict(urllib.parse.parse_qsl(self.rfile.read(min(length, 4096)).decode()))
+        task = TOKENS.pop(form.get('token', ''), None)
+        if not task or task['until'] < time.time():
+            return self._send(
+                403, page('Expired', '<p class="bad">This confirm page has expired. Open the link on the review page again.</p>')
+            )
+        try:
+            done = merge(task['repo'], task['pr'], task['sha'], task['checkout'])
+        except ledger.Busy as busy:
+            return self._send(409, page('Busy', f'<p class="warn">{html.escape(str(busy))}</p>'))
+        except (Refused, Stopped) as stop:
+            return self._send(409, page('Not merged', f'<h1>Not merged</h1><p class="bad">{html.escape(str(stop))}</p>'))
+        return self._send(200, page('Merged', f'<h1>Merged</h1><pre>{html.escape(json.dumps(done, indent=2))}</pre>'))
+
+    def log_message(self, *args):
+        pass
+
+
+def checkout_for(repo):
+    from after_merge import checkout_for as find
+
+    return find(repo)
+
+
+def serve(port):
+    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    print(f'merge-button: http://127.0.0.1:{port}/merge', flush=True)
+    server.serve_forever()
+
+
+def link(repo, pr, sha, checkout=None, page_path=None, port=PORT):
+    ledger.record_reviewed(repo, pr, sha, page=page_path, via='merge-button link')
+    query = {'repo': repo, 'pr': str(pr), 'sha': sha, **({'checkout': str(Path(checkout).resolve())} if checkout else {})}
+    return f'http://127.0.0.1:{port}/merge?{urllib.parse.urlencode(query)}'
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest='command', required=True)
+    made = commands.add_parser('link')
+    made.add_argument('--repo', required=True)
+    made.add_argument('--pr', required=True)
+    made.add_argument('--sha', required=True)
+    made.add_argument('--checkout')
+    made.add_argument('--page')
+    served = commands.add_parser('serve')
+    served.add_argument('--port', type=int, default=PORT)
+    merged = commands.add_parser('merge')
+    merged.add_argument('--repo', required=True)
+    merged.add_argument('--pr', required=True)
+    merged.add_argument('--sha', required=True)
+    merged.add_argument('--checkout', required=True)
+    args = parser.parse_args(argv)
+    if args.command == 'link':
+        print(link(args.repo, args.pr, args.sha, args.checkout, args.page))
+        return 0
+    if args.command == 'serve':
+        serve(args.port)
+        return 0
+    try:
+        print(json.dumps(merge(args.repo, args.pr, args.sha, args.checkout), indent=2))
+    except (Refused, ledger.Busy) as refused:
+        print(f'merge-button: refused: {refused}', file=sys.stderr)
+        return 1
+    except Stopped as stopped:
+        print(f'merge-button: stopped, nothing merged: {stopped}', file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

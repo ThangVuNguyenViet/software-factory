@@ -101,6 +101,24 @@ class ShipDesignDiff(unittest.TestCase):
         self.assertIn('Not drawn: design-diff:', (self.report / 'approval.md').read_text())
         self.assertIn('needs a name and a kind', (self.report / 'design.md').read_text())
 
+    def test_the_page_ends_with_the_local_merge_link_and_the_ledger_records_its_commit(self):
+        ledger_dir = Path(self.tmp.name) / 'ledger'
+        gh = Path(self.tmp.name) / 'gh-url'
+        gh.write_text(
+            '#!/bin/sh\ncase "$*" in *--jq*) echo https://github.com/o/r/pull/7 ;; *view*) cat '
+            + str(self.body)
+            + ' ;; *) cat > /dev/null ;; esac\n'
+        )
+        gh.chmod(0o755)
+        self.env.update(SHIP_GH=str(gh), SHIP_LEDGER_DIR=str(ledger_dir), MERGE_BUTTON_PORT='8765')
+        done = self.request('--pr', '7')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, text=True, capture_output=True, check=True).stdout.strip()
+        approval = (self.report / 'approval.md').read_text()
+        self.assertIn(f'Commit `{commit}`. [Merge this commit](http://127.0.0.1:8765/merge?repo=o%2Fr&pr=7&sha={commit}', approval)
+        self.assertEqual(json.loads((ledger_dir / 'reviewed' / 'o__r#7.json').read_text())['sha'], commit)
+        self.assertIn('Merge: http://127.0.0.1:8765/merge?', done.stdout)
+
     def test_a_project_without_design_layers_gets_no_section(self):
         self.write('ship.json', json.dumps({'steps': [{'name': 'tests', 'run': 'true'}]}))
         self.commit('no layers')

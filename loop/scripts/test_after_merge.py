@@ -1,4 +1,6 @@
 import json
+import os
+from unittest import mock
 import subprocess
 import tempfile
 import unittest
@@ -77,7 +79,7 @@ class AfterMerge(unittest.TestCase):
 
 
 class Settle(unittest.TestCase):
-    """The merge is the owner's verdict: the commit the page showed closes the ticket and the session; any other proposes a revert."""
+    """The merge is the owner's verdict: the commit the page showed closes the ticket and the session; any other gets a note; nothing is ever reverted. revert."""
 
     PULL: ClassVar[dict] = {
         'headRefName': 'ao/x/root',
@@ -89,12 +91,13 @@ class Settle(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.settled = Path(self.tmp.name) / 'settled.json'
+        self.ledger_dir = Path(self.tmp.name) / 'ledger'
+        self.env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': str(self.ledger_dir)})
+        self.env.start()
+        self.addCleanup(self.env.stop)
         self.calls = []
         patches = {
-            'SETTLED': self.settled,
             'settle_seen': self.fake('seen', {'closed': [9]}),
-            'propose_revert': self.fake('revert', {'revert': 'https://github.com/o/r/pull/2'}),
         }
         self.saved = {name: getattr(after_merge, name) for name in patches}
         for name, value in patches.items():
@@ -124,19 +127,13 @@ class Settle(unittest.TestCase):
         self.assertTrue(again['already'])
         self.assertEqual(self.calls, ['seen'])
 
-    def test_an_unseen_head_proposes_a_revert_and_closes_nothing(self):
+    def test_an_unseen_head_gets_a_note_naming_both_commits_and_nothing_else(self):
         done = after_merge.settle('o/r', 7, self.PULL, 'b' * 40, Path('/c'))
-        self.assertEqual((done['verdict'], done['revert']), ('unseen', 'https://github.com/o/r/pull/2'))
-        self.assertEqual(self.calls, ['revert'])
-        body = merge_comment(7, [], {'settled': done})
-        self.assertIn('not the reviewed `bbbbbbbbb`', body)
-        self.assertIn('Merge it to take them out, or close it to keep them', body)
-
-    def test_a_revert_that_failed_is_tried_again_on_the_next_event(self):
-        after_merge.propose_revert = self.fake('revert', {'revert_error': 'push: denied'})
-        after_merge.settle('o/r', 7, self.PULL, 'b' * 40, Path('/c'))
-        after_merge.settle('o/r', 7, self.PULL, 'b' * 40, Path('/c'))
-        self.assertEqual(self.calls, ['revert', 'revert'])
+        self.assertEqual(done['verdict'], 'unseen')
+        self.assertEqual(done['note'], f"The review page showed `{'b' * 40}`; the merged head is `{'a' * 40}`.")
+        self.assertEqual(self.calls, [])
+        self.assertNotIn('revert', json.dumps(done).lower())
+        self.assertTrue(after_merge.settle('o/r', 7, self.PULL, 'b' * 40, Path('/c'))['already'])  # one note per merge
 
     def test_without_a_review_on_record_nothing_is_closed_or_reverted(self):
         done = after_merge.settle('o/r', 7, self.PULL, None, Path('/c'))
@@ -146,7 +143,7 @@ class Settle(unittest.TestCase):
     def test_a_dry_run_acts_on_nothing(self):
         self.assertTrue(after_merge.settle('o/r', 7, self.PULL, 'b' * 40, Path('/c'), dry=True)['dry'])
         self.assertEqual(self.calls, [])
-        self.assertFalse(self.settled.exists())
+        self.assertFalse(self.ledger_dir.exists())
 
 
 class CloseOut(unittest.TestCase):
@@ -176,59 +173,6 @@ class CloseOut(unittest.TestCase):
         self.assertIn('the commit you reviewed (`aaaaaaaaa`)', body)
         self.assertIn('Closed #9.', body)
         self.assertIn('AO session `software-factory-3` ended.', body)
-
-
-class RevertForReal(unittest.TestCase):
-    """propose_revert against a local origin: the merge is reverted on a new branch, pushed, and no checkout changes."""
-
-    def test_the_revert_branch_undoes_the_merge(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp).resolve()
-            origin, checkout = tmp / 'origin.git', tmp / 'checkout'
-            env_git = lambda cwd, *a: subprocess.run(
-                ['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-C', str(cwd), *a], text=True, capture_output=True, check=True
-            ).stdout.strip()
-            subprocess.run(['git', 'init', '-q', '--bare', '-b', 'main', str(origin)], check=True)
-            subprocess.run(['git', 'clone', '-q', str(origin), str(checkout)], check=True, capture_output=True)
-            (checkout / 'a.txt').write_text('base\n')
-            env_git(checkout, 'add', '.')
-            env_git(checkout, 'commit', '-qm', 'base')
-            env_git(checkout, 'push', '-q', 'origin', 'HEAD:main')
-            env_git(checkout, 'switch', '-qc', 'feature')
-            (checkout / 'a.txt').write_text('unseen\n')
-            env_git(checkout, 'commit', '-qam', 'unseen change')
-            env_git(checkout, 'switch', '-q', 'main')
-            env_git(checkout, 'merge', '-q', '--no-ff', '-m', 'Merge PR 7', 'feature')
-            env_git(checkout, 'push', '-q', 'origin', 'main')
-            merge = env_git(checkout, 'rev-parse', 'HEAD')
-            created = []
-            saved = after_merge.run
-
-            def run(*command, cwd=None):
-                if command[:3] == ('gh', 'pr', 'list'):
-                    return subprocess.CompletedProcess(command, 0, '', '')
-                if command[:3] == ('gh', 'pr', 'create'):
-                    created.append(command)
-                    return subprocess.CompletedProcess(command, 0, 'https://github.com/o/r/pull/8\n', '')
-                if command[:2] == ('git', '-C') and 'revert' in command:
-                    command = ('git', '-c', 'user.name=t', '-c', 'user.email=t@t', *command[1:])
-                return saved(*command, cwd=cwd)
-
-            after_merge.run = run
-            try:
-                pull = {'headRefOid': 'b' * 40, 'mergeCommit': {'oid': merge}, 'baseRefName': 'main'}
-                done = after_merge.propose_revert('o/r', 7, pull, 'a' * 40, checkout)
-            finally:
-                after_merge.run = saved
-            self.assertEqual(done, {'revert': 'https://github.com/o/r/pull/8'})
-            reverted = subprocess.run(
-                ['git', '-C', str(origin), 'show', 'revert/pr-7:a.txt'], text=True, capture_output=True, check=True
-            ).stdout
-            self.assertEqual(reverted, 'base\n')
-            self.assertEqual(env_git(checkout, 'rev-parse', 'HEAD'), merge)
-            self.assertEqual(len(env_git(checkout, 'worktree', 'list').splitlines()), 1)
-            self.assertIn('--base', created[0])
-            self.assertIn('Nothing is reverted until you choose.', created[0][-1])
 
 
 if __name__ == '__main__':
