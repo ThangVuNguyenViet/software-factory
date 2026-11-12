@@ -63,5 +63,16 @@ class ReviewPageRules(unittest.TestCase):
         self.assertIn('--pr <N>', text)
 
 
+class NarrationRule(unittest.TestCase):
+    """pi workers wrote about 964 output tokens per call against 357 under Claude Code (owner, 2026-11-13). AO's own prompt says to
+    narrate before each call and cannot be changed; this rule narrows it for turns nobody is watching."""
+
+    SENTENCE = 'When nobody is watching (no owner message this turn), narrate once per batch of related tool calls, not before each call.'
+
+    def test_the_rule_is_in_the_first_section_word_for_word(self):
+        first = RULES.read_text().split('\n# ', 1)[0]
+        self.assertIn(f'- {self.SENTENCE}\n', first)
+
+
 if __name__ == '__main__':
     unittest.main()
