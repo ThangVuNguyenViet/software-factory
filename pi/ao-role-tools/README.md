@@ -40,12 +40,35 @@ Bash accepts one allowed command, optionally followed by one trailing `2>&1`
 and pipes into stdin-only read filters: `head`, `tail`, `grep`, `rg`, `jq`, `wc`,
 `sort`, `uniq`, `cut` (no file arguments; output and file-reading options such as
 `sort -o`, `grep -f`, `rg --pre`, `jq -f`, `tail -f` are denied). For example,
-`ao status 2>&1 | head -20` is allowed. The allowed commands are `ao ...`, `gh issue ...`, `gh pr view|list|diff|checks ...`,
+`ao status 2>&1 | head -20` is allowed. The allowed commands are `ao ...` (with `ao pr merge` only in the pinned form below), `gh issue ...`, `gh pr view|list|diff|checks ...`, the pinned `gh pr merge` below,
 GET-only `gh api` without request fields/input, inspection-only `git
 status|log|show|diff|branch`, `ls`, or `pwd`. Git options are conservatively
 allowlisted; branch creation/deletion/renaming and output-file flags are denied.
 Permitted Git commands disable the pager and fsmonitor; diff-producing commands
 also disable external diff and textconv.
+
+### Merges the owner approved (orchestrator only)
+
+The orchestrator merges a PR after the owner clicks Merge, so two merge forms
+pass, and only when pinned to the reviewed head:
+
+- `ao pr merge <N> --url https://github.com/<owner>/<repo>/pull/<N> --expected-head-sha <40 hex>`
+- `gh pr merge <N> --squash --match-head-commit <40 hex>` (the fallback when AO's
+  merge cannot run)
+
+Each flag must appear exactly once, with its value as the next word. The url must
+name the same PR number, and the sha must be 40 lowercase hex characters. Every
+other flag is refused (`--admin`, `--auto`, `--delete-branch`, `--merge`,
+`--rebase`, `--body`, `=`-joined values), and so is a merge without the pin, any
+other `gh pr` write, any other `gh` subcommand, non-GET `gh api`, git writes, and
+chaining, redirection or a pipe into a non-filter. Nested codemode bash uses the
+same policy. The worker gate is unchanged: workers still cannot merge (W5, C4).
+
+Risk: the orchestrator can now merge any PR it names, in any repository on
+github.com, without a human in the loop at call time. The pin means it can only
+merge the exact commit it names, so a push after the owner's review makes the
+merge fail rather than land unreviewed code. The guard checks the form, not
+whether the owner approved that sha. That stays a role rule.
 
 Block reasons name the rejected part and the allowed form (for example: redirection,
 a non-filter after a pipe, a file argument to a filter, chaining, expansion, a
@@ -233,6 +256,12 @@ loadout (orchestrator without codemode, worker codemode a no-op under pi-acp)
 returns on the next session start or `/reload`. To keep the extension but drop
 orchestrator codemode, remove `'codemode'` from `ORCHESTRATOR_TOOLS` in
 `policy.mjs`: the outer call is then blocked again.
+
+Rollback of orchestrator merges only: revert the commit that added
+`checkAoMerge`/`checkGhMerge` in `policy.mjs`. `gh pr merge` is then blocked
+again and `ao pr merge` falls back to the broad `ao …` rule; to block it too,
+make `checkAoMerge` always `fail(...)`. Takes effect on `/reload` or a new
+orchestrator session.
 
 Full rollback: remove this package entry from `~/.pi/agent/settings.json` → `packages`
 and reload/restart Pi. Clear only the software-factory project's
