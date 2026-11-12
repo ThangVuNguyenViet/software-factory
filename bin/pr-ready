@@ -3,10 +3,12 @@
 
   pr-ready <owner/name> <pr> [--page FILE] [--timeout SECONDS]
 
-Ready means: the PR is open, GitHub's merge state is CLEAN (or HAS_HOOKS, clean with pre-receive hooks), and, with --page, the head
+Ready means: the PR is open, its base is the repository's default branch, GitHub's merge state is CLEAN (or HAS_HOOKS, clean with pre-receive hooks), and, with --page, the head
 commit the page shows is the PR's current head. While GitHub says UNKNOWN (it computes mergeability lazily after a push or a merge to
 the base) it asks again every PR_READY_POLL_SECONDS (default 3) until --timeout (default 90). Otherwise it exits 1 and prints one line
-saying why: DIRTY (conflicts with the base), BEHIND, BLOCKED, UNSTABLE, DRAFT, closed, merged, or a page showing another commit.
+saying why: DIRTY (conflicts with the base), BEHIND, BLOCKED, UNSTABLE, DRAFT, closed, merged, a base that is not the default branch,
+or a page showing another commit. A PR stacked on another PR's branch is never ready: GitHub would merge it into that branch, not
+the default branch, and the work would never reach it (PRs 91 and 92, 2026-11-12). Retarget it to the default branch first.
 Exit 2 means GitHub could not be read.
 
 UNSTABLE whose only failing checks are the review gate itself counts as ready: that gate (the not-reviewed-yet job, or the `reviewed`
@@ -173,6 +175,9 @@ def check(repo, pr, page=None, timeout=90.0, poll=None, sleep=time.sleep, clock=
             return False, f'PR {pr} is already merged', pull
         if pull.get('state') != 'open':
             return False, f'PR {pr} is {pull.get("state")}', pull
+        stacked = stacked_on(pull)
+        if stacked:
+            return False, stacked.format(pr=pr), pull
         merge_state = state_of(pull)
         if merge_state != 'UNKNOWN' or clock() >= deadline:
             break
@@ -184,6 +189,19 @@ def check(repo, pr, page=None, timeout=90.0, poll=None, sleep=time.sleep, clock=
     if merge_state not in READY:
         return False, f'PR {pr} is {merge_state}: {WHY.get(merge_state, "GitHub will not merge it as it is")}', pull
     return finish(pr, page, head, merge_state, pull)
+
+
+def stacked_on(pull):
+    """Why a PR whose base is not the repository's default branch is not ready, as a template with {pr}, or None. Both names come from
+    the same REST read of the PR (base.ref and base.repo.default_branch), so it costs no request."""
+    base = pull.get('base') or {}
+    default = (base.get('repo') or {}).get('default_branch')
+    if not base.get('ref') or not default or base['ref'] == default:
+        return None
+    return (
+        f'PR {{pr}} is stacked on {base["ref"]}, not {default}: a merge would land in that branch and never reach {default}; '
+        f'retarget it to {default} once the PR below merges'
+    )
 
 
 def finish(pr, page, head, merge_state, pull):
