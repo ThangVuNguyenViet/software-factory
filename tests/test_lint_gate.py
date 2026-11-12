@@ -51,7 +51,7 @@ class Planted(unittest.TestCase):
         listed = subprocess.run(
             ['uvx', 'ruff@0.17.4', 'check', '--show-files', '.'], cwd=ROOT, capture_output=True, text=True, check=False
         ).stdout
-        for name in ('bin/check-explainer', 'bin/gh-agent', 'bin/dev.dartdesk.worktree-sweep.plist'):
+        for name in ('bin/check-explainer', 'bin/gh-agent', 'bin/review-page', 'bin/dev.dartdesk.worktree-sweep.plist'):
             self.assertNotIn(f'/{name}\n', listed, name)
         self.assertIn('/bin/ship\n', listed)
 
@@ -64,6 +64,15 @@ class Planted(unittest.TestCase):
             'procedures/lint-probe.test.mjs', "import test from 'node:test';\ntest('fails', () => { throw new Error('planted'); });\n"
         )
         self.assertNotEqual(run('procedures').returncode, 0)
+
+    def test_review_page_step_fails_on_a_page_with_its_own_colours(self):
+        # A hand-written page with light colours was unreadable in AO's dark mode (pi-steer-review.html, 2026-11-12).
+        self.assertTrue(step('review pages follow the theme')['static'])
+        self.assertEqual(run('review pages follow the theme').returncode, 0)
+        self.plant('lint-probe-review.html', (ROOT / 'review' / 'fixtures' / 'light-only.html').read_text())
+        result = run('review pages follow the theme')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('lint-probe-review.html:5: a <style> block writes a colour down (#1d1d1f)', result.stderr)
 
 
 if __name__ == '__main__':

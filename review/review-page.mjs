@@ -1,0 +1,269 @@
+#!/usr/bin/env node
+// Builds review pages that follow the reader's light or dark theme, and fails any page or template that writes colours down.
+//
+//   node review/review-page.mjs build --title T --body body.html [--out page.html]
+//       Wraps an HTML body fragment in the shared stylesheet (review-page.css) and Mermaid theme (review-theme.js).
+//   node review/review-page.mjs restyle <old-page.html> [--out page.html]
+//       Rebuilds a hand-written page with the shared stylesheet: drops its <style> and Mermaid set-up, turns Mermaid
+//       `style X fill:#...` lines into the shared good/bad/warn/context classes, and keeps the body as it was.
+//   node review/review-page.mjs check [FILE ...]
+//       Fails (exit 1) when a page or template has a colour of its own: a hex colour, rgb()/hsl()/oklch()..., or a named colour
+//       in a colour property, in CSS, a style attribute, an SVG paint, a Mermaid source or a script; or when a page sets up
+//       Mermaid itself instead of using review-theme.js. With no FILE it checks the page templates and every .html file in this
+//       repository (ship.json runs it that way), so a PR cannot add a page that ignores the reader's theme.
+//
+// review-page.css and review-theme.js are the only files allowed to hold colours. A built page carries them in
+// <style data-review-shared> and <script data-review-theme>, which `check` accepts only when they match those files exactly.
+
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(HERE, '..')
+export const SHARED_CSS = readFileSync(join(HERE, 'review-page.css'), 'utf8')
+export const THEME_JS = readFileSync(join(HERE, 'review-theme.js'), 'utf8')
+
+// The repository's review page templates that `check` reads with no arguments. review-page.css and review-theme.js are the shared
+// source and are not listed. design/graph.mjs is not a page: its Mermaid classDefs go to GitHub's PR description, and
+// review-theme.js redraws those classes in the page's theme.
+export const TEMPLATES = ['explainer/explainer.css', 'explainer/render-explainer.mjs', 'review/review-page.mjs']
+
+/** The templates, and every HTML page committed to the repository except the fixtures that show what the check fails. */
+export function defaultFiles(root = ROOT) {
+  let pages = []
+  try {
+    pages = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '*.html', '*.htm'], { cwd: root, encoding: 'utf8' }).split('\n')
+  } catch {
+    pages = []
+  }
+  return [...TEMPLATES, ...pages.filter((file) => file && !file.startsWith('review/fixtures/'))].map((file) => join(root, file))
+}
+
+const NAMED = [
+  'aliceblue', 'antiquewhite', 'aqua', 'aquamarine', 'azure', 'beige', 'bisque', 'black', 'blanchedalmond', 'blue', 'blueviolet', 'brown',
+  'burlywood', 'cadetblue', 'chartreuse', 'chocolate', 'coral', 'cornflowerblue', 'cornsilk', 'crimson', 'cyan', 'darkblue', 'darkcyan',
+  'darkgoldenrod', 'darkgray', 'darkgreen', 'darkgrey', 'darkkhaki', 'darkmagenta', 'darkolivegreen', 'darkorange', 'darkorchid', 'darkred',
+  'darksalmon', 'darkseagreen', 'darkslateblue', 'darkslategray', 'darkslategrey', 'darkturquoise', 'darkviolet', 'deeppink', 'deepskyblue',
+  'dimgray', 'dimgrey', 'dodgerblue', 'firebrick', 'floralwhite', 'forestgreen', 'fuchsia', 'gainsboro', 'ghostwhite', 'gold', 'goldenrod',
+  'gray', 'green', 'greenyellow', 'grey', 'honeydew', 'hotpink', 'indianred', 'indigo', 'ivory', 'khaki', 'lavender', 'lavenderblush',
+  'lawngreen', 'lemonchiffon', 'lightblue', 'lightcoral', 'lightcyan', 'lightgoldenrodyellow', 'lightgray', 'lightgreen', 'lightgrey',
+  'lightpink', 'lightsalmon', 'lightseagreen', 'lightskyblue', 'lightslategray', 'lightslategrey', 'lightsteelblue', 'lightyellow', 'lime',
+  'limegreen', 'linen', 'magenta', 'maroon', 'mediumaquamarine', 'mediumblue', 'mediumorchid', 'mediumpurple', 'mediumseagreen',
+  'mediumslateblue', 'mediumspringgreen', 'mediumturquoise', 'mediumvioletred', 'midnightblue', 'mintcream', 'mistyrose', 'moccasin',
+  'navajowhite', 'navy', 'oldlace', 'olive', 'olivedrab', 'orange', 'orangered', 'orchid', 'palegoldenrod', 'palegreen', 'paleturquoise',
+  'palevioletred', 'papayawhip', 'peachpuff', 'peru', 'pink', 'plum', 'powderblue', 'purple', 'rebeccapurple', 'red', 'rosybrown',
+  'royalblue', 'saddlebrown', 'salmon', 'sandybrown', 'seagreen', 'seashell', 'sienna', 'silver', 'skyblue', 'slateblue', 'slategray',
+  'slategrey', 'snow', 'springgreen', 'steelblue', 'tan', 'teal', 'thistle', 'tomato', 'turquoise', 'violet', 'wheat', 'white', 'whitesmoke',
+  'yellow', 'yellowgreen',
+]
+const HEX = /(?<![&\w])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])/g
+const FUNCTION = /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*[-+.\d][^)]*\)/g
+const COLOUR_PROPERTY = '(?:color|background(?:-color)?|fill|stroke|border(?:-(?:top|right|bottom|left|block|inline))?(?:-color)?|outline(?:-color)?|box-shadow|text-shadow|text-decoration-color|caret-color|accent-color|column-rule(?:-color)?|stop-color|flood-color|lighting-color)'
+const NAMED_IN_PROPERTY = new RegExp(`(?<![\\w-])${COLOUR_PROPERTY}\\s*[:=]\\s*["']?[^;"'{}\\n]*?(?<![\\w-])(${NAMED.join('|')})(?![\\w-])`, 'gi')
+const MERMAID_THEME = /\b(?:mermaid\.initialize|mermaid\.run|mermaid\.init)\b|['"]?theme['"]?\s*:\s*['"](?:default|dark|neutral|forest)['"]/g
+
+const lineOf = (text, at) => text.slice(0, at).split('\n').length
+
+/** Every colour written down in `text`, as { line, found }; `offset` is the text's line in its file, less one. */
+export function coloursIn(text, offset = 0) {
+  const found = []
+  for (const pattern of [HEX, FUNCTION, NAMED_IN_PROPERTY]) {
+    for (const match of text.matchAll(pattern)) {
+      if (pattern === HEX && /(?:href=["']?|url\(\s*)$/.test(text.slice(Math.max(0, match.index - 8), match.index))) continue
+      found.push({ line: offset + lineOf(text, match.index), found: (pattern === NAMED_IN_PROPERTY ? match[0].trim() : match[0]).slice(0, 80) })
+    }
+  }
+  return found.sort((a, b) => a.line - b.line)
+}
+
+const blocks = (html, tag) => [...html.matchAll(new RegExp(`<${tag}\\b([^>]*)>([\\s\\S]*?)</${tag}>`, 'gi'))]
+
+/** What is wrong with one file: a review page (.html) or a template (.css, .js, .mjs). Each problem is "file:line: what". */
+export function check(name, text) {
+  const problems = []
+  const say = (line, what) => problems.push(`${name}:${line}: ${what}`)
+  const colours = (part, at, where) => {
+    for (const { line, found } of coloursIn(part, lineOf(text, at) - 1)) say(line, `${where} writes a colour down (${found}); use the theme variables from review/review-page.css`)
+  }
+  if (!/\.html?$/i.test(name)) {
+    colours(text, 0, 'the template')
+    return problems
+  }
+  const shared = new Set()
+  // The rest of the page, with the shared blocks blanked line for line: their comments mention <pre class="mermaid"> as text.
+  let rest = text
+  const blank = (match) => {
+    rest = rest.slice(0, match.index) + match[0].replace(/[^\n]/g, ' ') + rest.slice(match.index + match[0].length)
+  }
+  for (const match of blocks(text, 'style')) {
+    if (/\bdata-review-shared\b/.test(match[1])) {
+      if (match[2].trim() !== SHARED_CSS.trim()) say(lineOf(text, match.index), 'its shared stylesheet differs from review/review-page.css; rebuild the page with review/review-page.mjs')
+      shared.add(match.index)
+      blank(match)
+      continue
+    }
+    colours(match[0], match.index, 'a <style> block')
+  }
+  for (const match of blocks(text, 'script')) {
+    if (/\bdata-review-theme\b/.test(match[1])) {
+      if (match[2].trim() !== THEME_JS.trim()) say(lineOf(text, match.index), 'its Mermaid theme differs from review/review-theme.js; rebuild the page with review/review-page.mjs')
+      shared.add(match.index)
+      blank(match)
+      continue
+    }
+    colours(match[2], match.index + match[0].indexOf('>') + 1, 'a script')
+    for (const hit of match[0].matchAll(MERMAID_THEME)) say(lineOf(text, match.index + hit.index), `the page sets up Mermaid itself (${hit[0]}); leave <pre class="mermaid"> to review/review-theme.js`)
+  }
+  for (const match of rest.matchAll(/<script\b[^>]*\bsrc=["'][^"']*mermaid[^"']*["'][^>]*>/gi)) say(lineOf(text, match.index), 'the page loads Mermaid itself; leave <pre class="mermaid"> to review/review-theme.js')
+  for (const match of rest.matchAll(/<link\b[^>]*rel=["']?stylesheet[^>]*>/gi)) {
+    if (!/fonts\.googleapis\.com/.test(match[0])) say(lineOf(text, match.index), 'the page links a stylesheet; review pages carry only review/review-page.css')
+  }
+  for (const match of rest.matchAll(/\sstyle\s*=\s*("([^"]*)"|'([^']*)')/gi)) colours(match[1], match.index, 'a style attribute')
+  for (const match of rest.matchAll(/\s(?:fill|stroke|color|bgcolor|stop-color)\s*=\s*("[^"]*"|'[^']*')/gi)) {
+    if (!/var\(|none|currentColor|transparent|inherit|url\(/i.test(match[1])) say(lineOf(text, match.index), `an attribute writes a colour down (${match[0].trim()}); use a class from review/review-page.css`)
+  }
+  for (const match of [...blocks(rest, 'pre'), ...blocks(rest, 'div')]) {
+    if (/class=["'][^"']*\bmermaid\b/.test(match[1])) colours(match[2], match.index, 'a Mermaid diagram')
+  }
+  const hasMermaid = /<(?:pre|div)\b[^>]*class=["'][^"']*\bmermaid\b/i.test(rest)
+  if (!shared.size && !problems.length) say(1, 'the page does not carry review/review-page.css; build it with review/review-page.mjs')
+  else if (hasMermaid && ![...blocks(text, 'script')].some((m) => /\bdata-review-theme\b/.test(m[1]))) say(1, 'the page has Mermaid but not review/review-theme.js; build it with review/review-page.mjs')
+  return problems
+}
+
+const escape = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+
+/** A whole page around an HTML body fragment, with the shared stylesheet and Mermaid theme inlined so it works as one file. */
+export function build({ title, body }) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="generator" content="software-factory review/review-page.mjs">
+<title>${escape(title)}</title>
+<style data-review-shared>
+${SHARED_CSS.trim()}
+</style>
+</head>
+<body>
+<main>
+${body.trim()}
+</main>
+<script data-review-theme>
+${THEME_JS.trim()}
+</script>
+</body>
+</html>
+`
+}
+
+// The shared classes a Mermaid `style X fill:#...` line becomes, by the hue of its fill (or stroke).
+function semanticClass(style) {
+  // The stroke carries the hue; a fill is often a wash too pale to tell green from grey.
+  const colour = (style.match(/stroke\s*:\s*(#[0-9a-fA-F]{3,8})/) ?? style.match(/fill\s*:\s*(#[0-9a-fA-F]{3,8})/) ?? [])[1]
+  if (!colour) return 'context'
+  let hex = colour.slice(1)
+  if (hex.length <= 4) hex = [...hex.slice(0, 3)].map((c) => c + c).join('')
+  const [r, g, b] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255)
+  const max = Math.max(r, g, b)
+  const spread = max - Math.min(r, g, b)
+  if (spread < 0.06) return 'context'
+  const hue = max === r ? ((g - b) / spread + 6) % 6 : max === g ? (b - r) / spread + 2 : (r - g) / spread + 4
+  const degrees = hue * 60
+  if (degrees < 25 || degrees >= 330) return 'bad'
+  if (degrees < 70) return 'warn'
+  if (degrees < 170) return 'good'
+  return 'context'
+}
+
+/** Mermaid source with every hard-coded colour turned into one of the shared classes. */
+export function restyleMermaid(source) {
+  const flow = /^\s*(?:flowchart|graph)\b/m.test(source)
+  return source
+    .split('\n')
+    .flatMap((line) => {
+      const style = line.match(/^(\s*)style\s+(\S+)\s+(.*)$/)
+      if (style) return [`${style[1]}class ${style[2]} ${semanticClass(style[3])}`]
+      const def = line.match(/^(\s*)classDef\s+(\S+)\s+(.*)$/)
+      if (def && /#[0-9a-fA-F]{3}|rgb|hsl/.test(def[3])) return [`${def[1]}classDef ${def[2]} ${def[3].split(',').filter((part) => !/(fill|stroke|color)\s*:/.test(part) || /stroke-(width|dasharray)/.test(part)).join(',') || 'stroke-width:1px'}`]
+      if (flow && /^\s*linkStyle\b/.test(line)) return [line.replace(/(\s|,)(?:stroke|color|fill)\s*:\s*#[0-9a-fA-F]{3,8},?/g, '$1').replace(/[\s,]+$/, '').replace(/linkStyle\s+(\S+)$/, 'linkStyle $1 stroke-width:2px')]
+      return [line]
+    })
+    .join('\n')
+}
+
+/** A hand-written page rebuilt with the shared stylesheet: its body and diagrams stay, its own colours go. */
+export function restyle(html) {
+  const title = (html.match(/<title>([\s\S]*?)<\/title>/i) ?? [])[1]?.trim() ?? 'Review'
+  let body = (html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i) ?? [])[1] ?? html.replace(/^[\s\S]*?<\/head>/i, '')
+  body = body
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, '')
+    .replace(/^\s*<main\b[^>]*>([\s\S]*)<\/main>\s*$/i, '$1')
+    .replace(/<(pre|div)\b[^>]*class=["'][^"']*\bmermaid\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, tag, source) => `<pre class="mermaid">${restyleMermaid(source)}</pre>`)
+    .replace(/\s(fill|stroke|stop-color|color|bgcolor)\s*=\s*"([^"]*)"/gi, (whole, name, value) => (coloursIn(`${name}:${value}`).length ? ` ${name}="currentColor"` : whole))
+    .replace(/\sstyle\s*=\s*"([^"]*)"/gi, (whole, css) => {
+      const kept = css.split(';').filter((part) => part.trim() && coloursIn(part).length === 0).join(';')
+      return kept ? ` style="${kept}"` : ''
+    })
+  return build({ title: title.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'), body })
+}
+
+function option(args, name) {
+  const at = args.indexOf(name)
+  return at === -1 ? undefined : args[at + 1]
+}
+
+function main(argv) {
+  const [command, ...args] = argv
+  const write = (html) => {
+    const out = option(args, '--out')
+    if (out) writeFileSync(out, html)
+    else process.stdout.write(html)
+    const problems = check(out ?? 'page.html', html)
+    if (problems.length) {
+      console.error(problems.join('\n'))
+      return 1
+    }
+    return 0
+  }
+  if (command === 'build') {
+    const title = option(args, '--title')
+    const body = option(args, '--body')
+    if (!title || !body) {
+      console.error('Usage: review-page.mjs build --title TITLE --body BODY.html [--out PAGE.html]')
+      return 2
+    }
+    return write(build({ title, body: readFileSync(body, 'utf8') }))
+  }
+  if (command === 'restyle') {
+    const input = args.find((arg, at) => !arg.startsWith('--') && args[at - 1] !== '--out')
+    if (!input) {
+      console.error('Usage: review-page.mjs restyle OLD.html [--out PAGE.html]')
+      return 2
+    }
+    return write(restyle(readFileSync(input, 'utf8')))
+  }
+  if (command === 'check') {
+    const files = args.length ? args : defaultFiles()
+    const problems = files.flatMap((file) => {
+      if (!existsSync(file)) return [`${file}: no such file`]
+      const name = relative(process.cwd(), file) || file
+      return check(name, readFileSync(file, 'utf8'))
+    })
+    if (problems.length) {
+      console.error(`${problems.join('\n')}\n\n${problems.length} colour problem${problems.length === 1 ? '' : 's'}: a review page takes its colours from review/review-page.css, so it reads in light and dark mode.`)
+      return 1
+    }
+    console.log(`review pages: ${files.length === 1 ? 'the file takes its' : `all ${files.length} files take their`} colours from the theme`)
+    return 0
+  }
+  console.error('Usage: review-page.mjs build|restyle|check ... (see the top of review/review-page.mjs)')
+  return 2
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2))
