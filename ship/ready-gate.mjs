@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Keeps a PR a draft until it is reviewed (owner, 2026-11-12). A PR may be ready only when
 //   1. the review status (ship.json review.context, default ship/reviewed) is success on its current head; the publish step posts it
-//      only after it checked the review page stamped for that head;
+//      only after it checked the review page stamped for that head. With --local, a valid local receipt from bin/ship-local for that
+//      head (gate passed, signed on this machine, page unchanged; ship/receipt.mjs) counts the same, so GitHub need not be reachable;
 //   2. bin/pr-ready says GitHub can merge it as it is (open, CLEAN). This gate calls it and never re-checks mergeability itself;
 //   3. with --local (on the reviewing machine), the PR's review page is a registered artifact of the session that owns the PR and
 //      carries, signed by ship/stamp.mjs on this machine, the head sha, the PR link, the local Merge link for that sha and the gate
@@ -22,6 +23,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { aoJson, registeredPage } from './check-local-review.mjs';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
+import { receiptProblem } from './receipt.mjs';
 import { draftComment, enforcing, getJson, ghCall, setDraft } from './github.mjs';
 
 export { draftComment, enforcing };
@@ -38,11 +40,16 @@ const prReadyPath = () => process.env.SHIP_PR_READY || join(dirname(fileURLToPat
  * `local()` is the registered page check, {page, problem}, asked only with --local; `mergeable(page)` is bin/pr-ready's answer,
  * {ok, reason}. Each is asked only when the checks before it passed.
  */
-export function readyVerdict({ draft, head, statuses, context, mergeable, local = null, promote = false }) {
+export function readyVerdict({ draft, head, statuses, context, mergeable, local = null, promote = false, receipt = null }) {
   const latest = statuses.find((status) => status.context === context);
   let problem = null;
   let page = null;
-  if (latest?.state !== 'success') problem = latest ? `\`${context}\` is ${latest.state} on ${head}, not success` : `no \`${context}\` on ${head}`;
+  // The local receipt (bin/ship-local) stands in for the GitHub status, so a billing-blocked Actions or an API outage never blocks a PR.
+  const localWhy = receipt ? receipt() : 'no local receipt checked';
+  if (latest?.state !== 'success' && localWhy) {
+    problem = latest ? `\`${context}\` is ${latest.state} on ${head}, not success` : `no \`${context}\` on ${head}`;
+    if (receipt) problem += `, and ${localWhy}`;
+  }
   if (!problem && local) ({ page, problem } = local());
   if (!problem) {
     const answer = mergeable(page);
@@ -72,6 +79,7 @@ function gate(repo, pull, options, config) {
   const local = options.local ? () => registeredPage({ repo, project: options.project, number: pull.number, head, ao: options.ao }) : null;
   const verdict = readyVerdict({
     draft: pull.draft, head, statuses, context: config.context, local, promote: options.promote,
+    receipt: options.local ? () => receiptProblem(repo, pull.number, head) : null,
     mergeable: (page) => askPrReady(repo, pull.number, page),
   });
   if (verdict.action === 'draft' && !options.enforce) {

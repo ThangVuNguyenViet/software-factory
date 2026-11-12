@@ -4,7 +4,8 @@
 //
 //   node ship/check-local-review.mjs [--repo OWNER/NAME] [--project ID] [--warn] [--to-draft]
 //
-// A page counts only when it is a registered artifact of the Orchestrator session that owns the PR (`ao session ls --json` names the
+// A valid local receipt from bin/ship-local for the head (ship/receipt.mjs) counts first, with no Orchestrator or GitHub call beyond the
+// PR list. Otherwise a page counts only when it is a registered artifact of the Orchestrator session that owns the PR (`ao session ls --json` names the
 // session by PR number in the project; `ao session get <id> --json` lists its artifactFiles) and it carries, for the PR's head sha,
 // what ship/stamp.mjs writes and signs: the head sha, the PR link, the local Merge link for that sha and the gate passed on it, and
 // ship/publish.mjs reported it to that session's thread with the Merge link (its signed receipt, PAGE.reported.json). A hand-written,
@@ -19,6 +20,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
 import { draftComment, enforcing, ghCall, setDraft } from './github.mjs';
+import { receiptFile, receiptProblem } from './receipt.mjs';
 import { pageProblem, reportProblem } from './stamp.mjs';
 
 /** Why the page cannot stand for the PR at `head`: its stamp (stamp.mjs), then whether ship/publish.mjs reported it to the session. */
@@ -102,7 +104,10 @@ function main(argv) {
   const prs = fromRest(JSON.parse(ghCall(['api', '-X', 'GET', `repos/${repo}/pulls?state=open&per_page=100`, '--paginate'])));
   let listing;
   const ao = (args) => (args[1] === 'ls' ? (listing ??= aoJson(args)) : aoJson(args));
-  const results = verdicts(prs, (pr) => registeredPage({ repo, project, number: pr.number, head: pr.head, ao }));
+  // A valid local receipt (bin/ship-local) is the review: it names the page, the gate passed on the head, and the page bytes.
+  const results = verdicts(prs, (pr) => (receiptProblem(repo, pr.number, pr.head) === null
+    ? { page: receiptFile(repo, pr.number, pr.head), problem: null }
+    : registeredPage({ repo, project, number: pr.number, head: pr.head, ao })));
   for (const result of results) {
     const state = result.draft ? 'draft, exempt' : result.page ? `ok: ${result.page}` : `MISSING: ${result.problem}`;
     console.log(`#${result.number} ${String(result.head).slice(0, 9)} ${state}`);
