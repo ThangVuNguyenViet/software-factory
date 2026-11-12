@@ -1,0 +1,358 @@
+"""The capacity rules: bin/capacity (the spawn guard's decision), bin/reap-orphans, bin/retire-idle and the disk floor of
+bin/disk-report, against a fake ao, sysctl, df, ps and kill in a temporary folder."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'bin'))
+import machine
+
+GIB = 1024**3
+NOW = '2026-11-12T10:00:00+00:00'
+
+FAKE_AO = textwrap.dedent(
+    """\
+    #!/usr/bin/env python3
+    import json, os, sys
+    state = json.load(open(os.environ['FAKE_AO_STATE']))
+    args = sys.argv[1:]
+    if args[:2] == ['project', 'get']:
+        project = state['projects'].get(args[2])
+        if not project:
+            sys.exit('no project')
+        print(json.dumps({'status': 'ok', 'project': project}))
+    elif args[:2] in (['session', 'top'], ['session', 'ls']):
+        print(json.dumps({'data': state['sessions']}))
+    else:
+        sys.exit('fake ao: unexpected ' + ' '.join(args))
+    """
+)
+
+
+def worker(sid, project='hackathon', state='active', last=NOW, unpushed=0, prs=(), status=None, rss=300 * 2**20, kind='worker'):
+    return {
+        'id': sid, 'projectId': project, 'kind': kind, 'status': status or ('working' if state == 'active' else 'idle'),
+        'isTerminated': status in ('terminated', 'killed'), 'activity': {'state': state, 'lastActivityAt': last},
+        'branchState': {'commits': 1, 'unpushed': unpushed}, 'prs': list(prs), 'rssBytes': rss,
+    }  # fmt: skip
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix='capacity-test-')).resolve()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+        self.project = self.root / 'hackathon'
+        self.project.mkdir()
+        self.env = {
+            **os.environ,
+            'HOME': str(self.root),
+            'AO': str(self.tool('ao', FAKE_AO)),
+            'FAKE_AO_STATE': str(self.root / 'ao.json'),
+            'AO_DATA_DIR': str(self.root / 'ao-data'),
+            'CAPACITY_SYSCTL': str(self.root / 'bin' / 'sysctl'),
+            'CAPACITY_DF': str(self.root / 'bin' / 'df'),
+            'CAPACITY_NOW': NOW,
+            'PYTHONDONTWRITEBYTECODE': '1',
+        }
+        self.env.pop('AO_SESSION_ID', None)
+        self.sessions([])
+        self.machine(pressure=1, swap=(1000, 8192), free_gib=200)
+
+    def tool(self, name, source):
+        path = self.bin / name
+        path.write_text(source)
+        path.chmod(0o755)
+        return path
+
+    def sessions(self, sessions, ship=None):
+        projects = {'hackathon': {'id': 'hackathon', 'path': str(self.project)}}
+        (self.root / 'ao.json').write_text(json.dumps({'projects': projects, 'sessions': sessions}))
+        if ship is not None:
+            (self.project / 'ship.json').write_text(json.dumps(ship))
+
+    def machine(self, pressure, swap, free_gib):
+        used, total = swap
+        self.tool(
+            'sysctl',
+            '#!/bin/sh\ncase "$2" in\n'
+            f'  kern.memorystatus_vm_pressure_level) echo {pressure} ;;\n'
+            f'  vm.swapusage) echo "total = {total:.2f}M  used = {used:.2f}M  free = {total - used:.2f}M  (encrypted)" ;;\n'
+            'esac\n',
+        )
+        kib = int(free_gib * 1024 * 1024)
+        self.tool('df', f'#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\necho "/dev/x 999999999 1 {kib} 1% /"\n')
+
+    def run_bin(self, name, *args, ok=None):
+        result = subprocess.run([str(ROOT / 'bin' / name), *args], env=self.env, capture_output=True, text=True, timeout=60, check=False)
+        if ok is not None:
+            self.assertEqual(result.returncode, ok, result.stdout + result.stderr)
+        return result
+
+
+class SpawnGuard(Fixture):
+    """bin/capacity check: the answer pi/ao-role-tools/capacity-guard.mjs and loop/scripts/launch.py act on."""
+
+    def test_allows_below_every_threshold(self):
+        self.sessions([worker(f'hackathon-{i}') for i in range(5)])
+        self.machine(pressure=2, swap=(6400, 8192), free_gib=10.5)
+        result = self.run_bin('capacity', 'check', '--project', 'hackathon', ok=0)
+        self.assertIn('room for a session', result.stdout)
+
+    def test_refuses_at_the_worker_cap_and_names_the_cheapest_to_retire(self):
+        orphan = worker('hackathon-1', status='exited', state='exited', rss=900 * 2**20)
+        idle = worker('hackathon-2', state='idle', last='2026-11-12T07:00:00+00:00', rss=500 * 2**20)
+        busy = [worker(f'hackathon-{i}') for i in range(3, 9)]
+        self.sessions([orphan, idle, *busy, worker('paino-1', project='paino')])
+        result = self.run_bin('capacity', 'check', '--project', 'hackathon', ok=1)
+        self.assertIn('7 live workers in hackathon, the cap is 6', result.stdout, 'exited sessions do not count; idle ones do')
+        lines = result.stdout.splitlines()
+        first = lines.index('Cheapest to retire first:')
+        self.assertIn('hackathon-1', lines[first + 1], 'an exited session still holding memory is cheapest')
+        self.assertIn('bin/reap-orphans', lines[first + 1])
+        self.assertIn('hackathon-2', lines[first + 2])
+        self.assertIn('idle 3.0 h', lines[first + 2])
+        self.assertNotIn('hackathon-3 ', result.stdout, 'a working session is never offered')
+
+    def test_the_machine_cap_counts_every_project_and_standalone_orchestrators_included(self):
+        others = [worker(f'paino-{i}', project='paino') for i in range(6)] + [worker(f'braise-{i}', project='braise') for i in range(3)]
+        others += [
+            worker('standalone-1', project=''),
+            worker('hackathon-108', kind='orchestrator'),
+            worker('nestle-vn-1', project='nestle-vn'),
+        ]
+        self.sessions(others)
+        result = self.run_bin('capacity', 'check', '--project', 'hackathon', ok=1)
+        self.assertIn(
+            '12 live agent sessions on this Mac (paino 6, braise 3, hackathon 1, nestle-vn 1, standalone 1), the machine cap is 12',
+            result.stdout,
+        )
+        self.sessions(others[:-1] + [worker('nestle-vn-1', project='nestle-vn', status='exited', state='exited')])
+        self.run_bin('capacity', 'check', '--project', 'hackathon', ok=0)
+        self.run_bin('capacity', 'check', ok=0)
+
+    def test_the_cap_is_per_project_and_read_from_ship_json(self):
+        self.sessions([worker(f'hackathon-{i}') for i in range(3)], ship={'capacity': {'maxWorkers': 3}})
+        self.assertIn('the cap is 3', self.run_bin('capacity', 'check', '--project', 'hackathon', ok=1).stdout)
+        self.sessions([worker(f'hackathon-{i}') for i in range(3)], ship={'capacity': {'maxWorkers': 4}})
+        self.run_bin('capacity', 'check', '--project', 'hackathon', ok=0)
+        self.sessions([], ship={'capacity': {'maxWorkers': 'six'}})
+        self.run_bin('capacity', 'check', '--project', 'hackathon', ok=2)
+
+    def test_refuses_at_memory_pressure_3_and_above(self):
+        for level, code in ((2, 0), (3, 1), (4, 1)):
+            self.machine(pressure=level, swap=(0, 1024), free_gib=100)
+            result = self.run_bin('capacity', 'check', '--project', 'hackathon', ok=code)
+            if code:
+                self.assertIn(f'memory pressure is level {level}', result.stdout)
+
+    def test_refuses_above_80_percent_swap(self):
+        self.machine(pressure=1, swap=(8000, 10000), free_gib=100)
+        self.run_bin('capacity', 'check', '--project', 'hackathon', ok=0)
+        self.machine(pressure=1, swap=(8100, 10000), free_gib=100)
+        self.assertIn('swap is 81% used', self.run_bin('capacity', 'check', '--project', 'hackathon', ok=1).stdout)
+
+    def test_refuses_below_10_gib_free(self):
+        self.machine(pressure=1, swap=(0, 1024), free_gib=9.9)
+        self.assertIn('9.9 GiB free', self.run_bin('capacity', 'check', '--project', 'hackathon', ok=1).stdout)
+
+    def test_the_four_failed_spawns_of_2026_11_12_would_have_been_refused(self):
+        """Measured on this Mac while spawns failed with "peer disconnected before response": swap 17.2 of 18.0 GiB, 7 live
+        software-factory workers, and earlier the same day 1 GiB free. Each alone refuses; together all are named."""
+        self.sessions([worker(f'hackathon-{i}') for i in range(7)])
+        self.machine(pressure=1, swap=(17.2 * 1024, 18.0 * 1024), free_gib=1.0)
+        result = self.run_bin('capacity', 'check', '--project', 'hackathon', ok=1)
+        for part in ('7 live workers', 'swap is 96% used (17.2 of 18.0 GiB)', '1.0 GiB free'):
+            self.assertIn(part, result.stdout)
+        found = json.loads(self.run_bin('capacity', 'check', '--project', 'hackathon', '--json', ok=1).stdout)
+        self.assertFalse(found['allowed'])
+        self.assertEqual(len(found['reasons']), 3)
+
+    def test_unmeasurable_ao_refuses(self):
+        self.env['AO'] = str(self.tool('broken-ao', '#!/bin/sh\nexit 1\n'))
+        self.run_bin('capacity', 'check', '--project', 'hackathon', ok=2)
+
+
+class ClaudeHook(Fixture):
+    """`bin/capacity claude-hook`: the same guard for Claude Code sessions (braise), as a PreToolUse hook."""
+
+    def hook(self, command, tool='Bash'):
+        event = json.dumps({'tool_name': tool, 'tool_input': {'command': command}})
+        return subprocess.run(
+            [str(ROOT / 'bin/capacity'), 'claude-hook'], input=event, env=self.env, capture_output=True, text=True, timeout=60, check=False
+        )
+
+    def test_refuses_ao_spawn_without_room_with_exit_2_and_lets_the_rest_through(self):
+        self.machine(pressure=4, swap=(0, 1024), free_gib=100)
+        refused = self.hook('cd x && ao spawn --project hackathon --prompt "go"')
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn('memory pressure is level 4', refused.stderr)
+        self.assertEqual(self.hook('ao session ls').returncode, 0)
+        self.assertEqual(self.hook('echo ao spawn').returncode, 0)
+        self.assertEqual(self.hook('ao spawn --project hackathon', tool='Read').returncode, 0)
+        self.assertEqual(self.hook('bin/capacity override --minutes 9 --reason x').returncode, 2)
+        self.machine(pressure=1, swap=(0, 1024), free_gib=100)
+        self.assertEqual(self.hook('ao spawn --project hackathon --prompt go').returncode, 0)
+
+
+class Override(Fixture):
+    def test_the_owner_override_lets_a_refused_spawn_through_until_it_ends(self):
+        self.machine(pressure=4, swap=(0, 1024), free_gib=100)
+        path = Path(self.env['AO_DATA_DIR']) / 'capacity-override.json'
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({'until': '2026-11-12T10:30:00+00:00', 'reason': 'owner demo'}))
+        result = self.run_bin('capacity', 'check', '--project', 'hackathon', ok=0)
+        self.assertIn('allowed by the owner override', result.stdout)
+        path.write_text(json.dumps({'until': '2026-11-12T09:59:00+00:00', 'reason': 'expired'}))
+        self.run_bin('capacity', 'check', '--project', 'hackathon', ok=1)
+
+    def test_the_override_refuses_inside_an_ao_session_and_without_a_terminal(self):
+        self.env['AO_SESSION_ID'] = 'hackathon-3'
+        result = self.run_bin('capacity', 'override', '--minutes', '30', '--reason', 'x', ok=1)
+        self.assertIn("owner's", result.stderr)
+        del self.env['AO_SESSION_ID']
+        self.assertIn('from a terminal', self.run_bin('capacity', 'override', '--minutes', '30', '--reason', 'x', ok=1).stderr)
+        self.assertFalse((Path(self.env['AO_DATA_DIR']) / 'capacity-override.json').exists())
+
+
+PS = """\
+  101     1  501  900000 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon AO_PROJECT_ID=hackathon AO_SESSION_ID=hackathon-1
+  102   101  501  200000 /opt/homebrew/bin/claude -p --model opus --system-prompt-file /tmp/pi-claude-code-x AO_SESSION_ID=hackathon-1
+  103   101  501    5000 node scripts/ship-gate.mjs AO_SESSION_ID=hackathon-1
+  201     1  501  800000 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon AO_SESSION_ID=hackathon-2
+  301     1  501  700000 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon AO_SESSION_ID=gone-9
+  401     1  501   10000 /Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao chat-host hackathon-1 x AO_SESSION_ID=hackathon-1
+  402     1  501   10000 /Applications/Docker.app/Contents/MacOS/com.docker.backend AO_SESSION_ID=hackathon-1
+  403     1  501   10000 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --load-extension=/u/.pi/agent/x AO_SESSION_ID=hackathon-1
+  404     1  501   10000 /Applications/Visual Studio Code.app/Contents/MacOS/Electron node /u/pi-coding-agent/x AO_SESSION_ID=hackathon-1
+  405     1  501   10000 /Applications/Docker.app/Contents/MacOS/com.docker.vmnetd node /u/ao-pi-acp/x AO_SESSION_ID=hackathon-1
+  501     1    0  700000 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon AO_SESSION_ID=hackathon-1
+  601     1  501  700000 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon
+"""
+
+
+class Reaper(Fixture):
+    def setUp(self):
+        super().setUp()
+        (self.root / 'ps.txt').write_text(PS.replace(' 501 ', f' {os.getuid()} '))
+        self.kills = self.root / 'kills'
+        self.env['REAP_PS'] = str(self.root / 'ps.txt')
+        self.env['REAP_KILL'] = str(self.tool('kill', f'#!/bin/sh\necho "$@" >> {self.kills}\n'))
+        self.sessions([worker('hackathon-1', status='exited', state='exited'), worker('hackathon-2')])
+
+    def reaped(self, *args):
+        found = json.loads(self.run_bin('reap-orphans', '--json', *args, ok=0).stdout)
+        return sorted(o['pid'] for o in found['orphans'])
+
+    def test_dry_run_lists_agent_processes_of_exited_or_deleted_sessions_and_kills_nothing(self):
+        self.assertEqual(self.reaped(), [101, 102, 301])
+        self.assertFalse(self.kills.exists(), 'dry run is the default')
+        text = self.run_bin('reap-orphans', ok=0).stdout
+        self.assertIn('would stop (dry run', text)
+        self.assertIn('hackathon-1: AO session exited', text)
+        self.assertIn('gone-9: not listed by AO (deleted)', text)
+
+    def test_never_live_workers_test_runners_the_app_docker_browsers_or_other_users(self):
+        reaped = self.reaped()
+        for pid, what in ((201, 'a live worker'), (103, 'a gate, not an agent'), (401, 'the AO app'), (402, 'Docker'), (403, 'a browser'), (404, 'an editor'), (405, 'Docker'),
+                          (501, 'another user'), (601, 'no AO session')):  # fmt: skip
+            self.assertNotIn(pid, reaped, what)
+
+    def test_apply_sends_plain_sigterm_only(self):
+        self.reaped('--apply')
+        self.assertEqual(sorted(self.kills.read_text().splitlines()), ['101', '102', '301'], 'one `kill PID` each: no -9, no signal flag')
+
+    def test_unreadable_ao_touches_nothing(self):
+        self.env['AO'] = str(self.tool('broken-ao', '#!/bin/sh\nexit 1\n'))
+        self.run_bin('reap-orphans', '--apply', ok=2)
+        self.assertFalse(self.kills.exists())
+
+    def test_the_launchd_plist_runs_the_dry_run_every_10_minutes_and_logs(self):
+        plist = (ROOT / 'bin' / 'dev.dartdesk.reap-orphans.plist').read_text()
+        self.assertIn('<string>/Users/vietthangvunguyen/Workspace/software-factory/bin/reap-orphans</string>', plist)
+        self.assertNotIn('--apply', plist.split('<plist')[1], 'the scheduled run never stops anything')
+        self.assertIn('<key>StartInterval</key><integer>600</integer>', plist)
+        self.assertIn('Library/Logs/reap-orphans.log', plist)
+
+
+class RetireIdle(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.archive_log = self.root / 'archived'
+        self.env['SESSION_ARCHIVE'] = str(
+            self.tool('session-archive', f'#!/bin/sh\necho "$@" >> {self.archive_log}\necho \'{{"action":"archived"}}\'\n')
+        )
+        old = '2026-11-12T07:30:00+00:00'
+        self.sessions([
+            worker('hackathon-1', state='idle', last=old),
+            worker('hackathon-2', state='idle', last='2026-11-12T08:30:00+00:00'),
+            worker('hackathon-3', state='idle', last=old, unpushed=2),
+            worker('hackathon-4', state='idle', last=old, prs=[{'number': 7, 'state': 'open'}]),
+            worker('hackathon-5', state='idle', last=old, prs=[{'number': 8, 'state': 'merged'}]),
+            worker('hackathon-6', state='active', last=old),
+            worker('hackathon-7', state='idle', last=old, kind='orchestrator'),
+            {**worker('hackathon-8', state='idle', last=old), 'branchState': None},
+        ])  # fmt: skip
+
+    def test_only_idle_workers_past_2_hours_with_everything_pushed_and_no_open_pr(self):
+        found = json.loads(self.run_bin('retire-idle', '--json', ok=0).stdout)
+        self.assertEqual([f['id'] for f in found], ['hackathon-1', 'hackathon-5'])
+        self.assertFalse(self.archive_log.exists(), 'dry run is the default')
+
+    def test_apply_calls_session_archive_for_each_and_a_refusal_is_reported(self):
+        self.run_bin('retire-idle', '--apply', ok=0)
+        self.assertEqual(self.archive_log.read_text().splitlines(), ['--apply --json hackathon-1', '--apply --json hackathon-5'])
+        self.tool('session-archive', '#!/bin/sh\necho \'{"action":"refused","reason":"dirty worktree"}\'\nexit 3\n')
+        found = json.loads(self.run_bin('retire-idle', '--apply', '--json', ok=0).stdout)
+        self.assertEqual({f['outcome'] for f in found}, {'refused'})
+        self.assertEqual(found[0]['detail'], 'dirty worktree')
+
+    def test_without_session_archive_nothing_is_archived(self):
+        self.env['SESSION_ARCHIVE'] = str(self.root / 'missing')
+        found = json.loads(self.run_bin('retire-idle', '--apply', '--json', ok=0).stdout)
+        self.assertEqual({f['outcome'] for f in found}, {'skipped'})
+
+    def test_the_idle_limit_is_per_project(self):
+        self.sessions(json.loads((self.root / 'ao.json').read_text())['sessions'], ship={'capacity': {'idleHours': 1}})
+        found = json.loads(self.run_bin('retire-idle', '--json', ok=0).stdout)
+        self.assertIn('hackathon-2', [f['id'] for f in found])
+
+
+class DiskFloor(Fixture):
+    def test_alerts_and_exits_3_below_the_floor(self):
+        self.machine(pressure=1, swap=(0, 1024), free_gib=9.5)
+        result = self.run_bin('disk-report', '--root', str(self.root / 'none'), '--top', '1', ok=3)
+        first = result.stdout.splitlines()[0]
+        self.assertTrue(first.startswith('DISK FLOOR ALERT: 9.5 GiB free'), first)
+        self.assertIn('below the 10 GiB floor', first)
+        self.assertIn('bin/worktree-sweep --apply', first)
+
+    def test_quiet_above_the_floor_and_the_floor_comes_from_ship_json_or_the_flag(self):
+        self.machine(pressure=1, swap=(0, 1024), free_gib=12)
+        self.assertIn('Free disk: 12.0 GiB', self.run_bin('disk-report', '--root', str(self.root / 'none'), ok=0).stdout)
+        self.sessions([], ship={'capacity': {'diskFloorGiB': 20}})
+        self.run_bin('disk-report', '--root', str(self.root / 'none'), '--project', 'hackathon', ok=3)
+        self.run_bin('disk-report', '--root', str(self.root / 'none'), '--floor', '5', ok=0)
+        found = json.loads(self.run_bin('disk-report', '--root', str(self.root / 'none'), '--json', '--floor', '15', ok=3).stdout)
+        self.assertTrue(found['floor']['below'])
+
+
+class Thresholds(unittest.TestCase):
+    def test_defaults(self):
+        self.assertEqual(
+            machine.DEFAULTS,
+            {'maxWorkers': 6, 'maxSessionsMachine': 12, 'memoryPressureLevel': 3, 'swapPercent': 80, 'diskFloorGiB': 10, 'idleHours': 2},
+        )
+
+
+if __name__ == '__main__':
+    unittest.main()

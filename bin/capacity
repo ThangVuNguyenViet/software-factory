@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Whether this Mac has room for one more agent session, and what to retire when it does not. The spawn guard asks this before
+every `ao spawn`: pi/ao-role-tools/capacity-guard.mjs for orchestrators and workers in every project, and loop/scripts/launch.py for
+the ticket loop.
+
+  capacity check [--project ID] [--json]     exit 0 room, 1 refused (with the reasons and the cheapest things to retire), 2 unmeasured
+  capacity override --minutes N --reason TEXT    the owner lets spawns through for N minutes (at most 240)
+  capacity override --clear
+  capacity claude-hook                        Claude Code PreToolUse hook (JSON on stdin): exit 2 refuses an `ao spawn` without room
+
+A spawn is refused when any of these holds (limits from the project's ship.json `capacity`, see bin/machine.py):
+  - live workers in the project >= maxWorkers (6)
+  - live agent sessions on this Mac, all projects and standalone, orchestrators included >= maxSessionsMachine (12)
+  - macOS memory pressure level >= memoryPressureLevel (3; macOS reports 1 normal, 2 warning, 4 critical)
+  - swap used > swapPercent (80) percent
+  - free disk < diskFloorGiB (10) GiB
+
+The override is the owner's: it refuses to run inside an AO session (AO_SESSION_ID set) or without a terminal on stdin, the
+orchestrator's bash policy cannot run it, and the worker gate refuses it. It lives in $AO_DATA_DIR/capacity-override.json.
+"""
+
+import argparse
+import datetime
+import io
+import json
+import os
+import re
+import shlex
+import sys
+from contextlib import redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import machine
+
+RETIRE_SHOWN = 5
+
+
+def decide(project_id, measured, sessions, limit, at=None):
+    """(reasons refused, candidates to retire). Pure: the test drives it with recorded measurements."""
+    reasons = []
+    workers = machine.live_workers([s for s in sessions if not project_id or s.get('projectId') == project_id])
+    machine_wide = [s for s in sessions if not machine.is_dead(s)]
+    if len(machine_wide) >= limit['maxSessionsMachine']:
+        projects = {}
+        for s in machine_wide:
+            projects[s.get('projectId') or 'standalone'] = projects.get(s.get('projectId') or 'standalone', 0) + 1
+        split = ', '.join(f'{name} {count}' for name, count in sorted(projects.items(), key=lambda kv: (-kv[1], kv[0])))
+        reasons.append(f'{len(machine_wide)} live agent sessions on this Mac ({split}), the machine cap is {limit["maxSessionsMachine"]}')
+    if project_id and len(workers) >= limit['maxWorkers']:
+        reasons.append(f'{len(workers)} live workers in {project_id}, the cap is {limit["maxWorkers"]} (ship.json capacity.maxWorkers)')
+    if measured['pressure'] is not None and measured['pressure'] >= limit['memoryPressureLevel']:
+        reasons.append(f'memory pressure is level {measured["pressure"]}, the limit is below {limit["memoryPressureLevel"]}')
+    if measured['swapPercent'] is not None and measured['swapPercent'] > limit['swapPercent']:
+        used, total = measured['swap']
+        reasons.append(
+            f'swap is {measured["swapPercent"]:.0f}% used ({used / 1024:.1f} of {total / 1024:.1f} GiB), the limit is {limit["swapPercent"]}%'
+        )
+    if measured['diskFree'] < limit['diskFloorGiB'] * machine.GIB:
+        reasons.append(
+            f'{measured["diskFree"] / machine.GIB:.1f} GiB free on {measured["diskPath"]}, the floor is {limit["diskFloorGiB"]} GiB'
+        )
+    return reasons, machine.retire_candidates(sessions, limit['idleHours'], at)
+
+
+def describe(candidates):
+    lines = []
+    for session, why in candidates[:RETIRE_SHOWN]:
+        size = machine.human(session.get('rssBytes') or 0)
+        lines.append(f'  - {session["id"]} ({session.get("projectId") or "standalone"}, {size}): {why}')
+    if len(candidates) > RETIRE_SHOWN:
+        lines.append(f'  … {len(candidates) - RETIRE_SHOWN} more')
+    return lines
+
+
+def check(project_id, as_json):
+    try:
+        limit = machine.limits(project_id)
+        sessions = machine.live_sessions()
+    except (machine.Unavailable, ValueError) as error:
+        print(f'capacity: cannot measure: {error}', file=sys.stderr)
+        return 2
+    measured = machine.measure()
+    reasons, candidates = decide(project_id, measured, sessions, limit)
+    override = machine.active_override()
+    if as_json:
+        print(json.dumps({
+            'allowed': not reasons or bool(override), 'reasons': reasons, 'limits': limit, 'measured': measured,
+            'override': override, 'retire': [{'id': s['id'], 'rssBytes': s.get('rssBytes'), 'why': why} for s, why in candidates],
+        }, indent=1))  # fmt: skip
+    elif not reasons:
+        print(f'capacity: room for a session ({summary(measured)})')
+    else:
+        verb = 'allowed by the owner override' if override else 'refused'
+        print(f'capacity: spawn {verb}: ' + '; '.join(reasons) + '.')
+        if override:
+            print(f'  override until {override["until"]}: {override.get("reason", "")}')
+        if candidates:
+            print('Cheapest to retire first:')
+            print('\n'.join(describe(candidates)))
+        else:
+            print('Nothing is idle or orphaned: wait for a worker to finish, or free disk with bin/disk-report and bin/worktree-sweep.')
+    return 0 if not reasons or override else 1
+
+
+def summary(measured):
+    swap = 'swap unknown' if measured['swapPercent'] is None else f'swap {measured["swapPercent"]:.0f}%'
+    pressure = 'pressure unknown' if measured['pressure'] is None else f'pressure level {measured["pressure"]}'
+    return f'{pressure}, {swap}, {measured["diskFree"] / machine.GIB:.1f} GiB free'
+
+
+def override(minutes, reason, clear):
+    if os.environ.get('AO_SESSION_ID'):
+        print("capacity: the override is the owner's; it does not run inside an AO session.", file=sys.stderr)
+        return 1
+    if not sys.stdin.isatty():
+        print("capacity: the override is the owner's; run it from a terminal.", file=sys.stderr)
+        return 1
+    path = machine.override_path()
+    if clear:
+        path.unlink(missing_ok=True)
+        print('capacity: override cleared')
+        return 0
+    if not reason or not minutes or not 0 < minutes <= machine.OVERRIDE_MAX_MINUTES:
+        print(f'capacity: give --minutes 1..{machine.OVERRIDE_MAX_MINUTES} and --reason', file=sys.stderr)
+        return 1
+    until = machine.now() + datetime.timedelta(minutes=minutes)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'until': until.isoformat(), 'reason': reason}) + '\n')
+    print(f'capacity: spawns allowed past the limits until {until.isoformat()}')
+    return 0
+
+
+PREFIXES = {'env', 'command', 'exec', 'nohup', 'time', 'sudo'}
+
+
+def spawn_projects(command, env=os.environ):
+    """The project of each `ao spawn` in a shell command (same reading as pi/ao-role-tools/capacity-guard.mjs spawnProjects)."""
+    found = []
+    for part in re.split(r'&&|\|\||[;&|\n]', command):
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            words = part.split()
+        head = 0
+        while head < len(words) and (words[head] in PREFIXES or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', words[head])):
+            head += 1
+        if head + 1 >= len(words) or not re.search(r'(^|/)ao$', words[head]) or words[head + 1] != 'spawn':
+            continue
+        args = words[head + 2 :]
+        if '--standalone' in args:
+            found.append('')
+            continue
+        value = next((a.split('=', 1)[1] for a in args if a.startswith('--project=')), None)
+        if value is None and '--project' in args and args.index('--project') + 1 < len(args):
+            value = args[args.index('--project') + 1]
+        found.append(value or env.get('AO_PROJECT_ID', ''))
+    return found
+
+
+def claude_hook(stdin):
+    """A Claude Code PreToolUse hook: exit 2 with the reason on stderr refuses the Bash call (Claude shows it to the agent)."""
+    try:
+        event = json.loads(stdin.read() or '{}')
+    except ValueError:
+        return 0
+    command = (event.get('tool_input') or {}).get('command')
+    if event.get('tool_name') != 'Bash' or not isinstance(command, str):
+        return 0
+    if re.search(r'(^|[\s/;&|])capacity\s+override\b|capacity-override\.json', command):
+        print("Blocked: the capacity override is the owner's alone. Ask the owner, or retire a session first.", file=sys.stderr)
+        return 2
+    for project in dict.fromkeys(spawn_projects(command)):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = check(project or None, False)
+        if code:
+            what = 'this Mac has no room for another session' if code == 1 else "this Mac's capacity could not be measured"
+            print(f'Blocked: ao spawn{" in " + project if project else ""}: {what}.\n{out.getvalue().strip()}\n'
+                  'Retire one of the sessions named above (exited ones first), then spawn again. Only the owner can override '
+                  '(bin/capacity override).', file=sys.stderr)  # fmt: skip
+            return 2
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    sub = parser.add_subparsers(dest='command', required=True)
+    checking = sub.add_parser('check')
+    checking.add_argument('--project')
+    checking.add_argument('--json', action='store_true')
+    owner = sub.add_parser('override')
+    owner.add_argument('--minutes', type=int)
+    owner.add_argument('--reason')
+    owner.add_argument('--clear', action='store_true')
+    sub.add_parser('claude-hook')
+    args = parser.parse_args(argv)
+    if args.command == 'claude-hook':
+        return claude_hook(sys.stdin)
+    if args.command == 'check':
+        return check(args.project, args.json)
+    return override(args.minutes, args.reason, args.clear)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
