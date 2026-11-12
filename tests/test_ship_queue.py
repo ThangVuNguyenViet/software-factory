@@ -136,8 +136,8 @@ class GateQueue(unittest.TestCase):
         self.assertEqual(self.took_order(), ['H', 'P', 'B1', 'B2', 'B3'])
 
     def test_a_gate_waiting_on_memory_keeps_its_place_without_holding_the_slot(self):
-        """The replay the owner asked for: A then B, A meets memory pressure, A still runs first and B second."""
-        self.level.write_text('2')
+        """The replay the owner asked for: A then B, A meets critical memory pressure, A still runs first and B second."""
+        self.level.write_text('4')
         self.start('A', 0.3)
         self.start('B', 0.3)
         time.sleep(0.6)
@@ -154,6 +154,29 @@ class GateQueue(unittest.TestCase):
         a_left = next(at for at, name, event in events if (name, event) == ('A', 'left'))
         b_took = next(at for at, name, event in events if (name, event) == ('B', 'took'))
         self.assertLessEqual(a_left, b_took)
+
+    def test_a_memory_warning_does_not_hold_a_gate_back(self):
+        # Level 2 never clears while swap is full; a gate measured at level 2 ran 500 s with no failure (software-factory-36).
+        self.level.write_text('2')
+        self.start('A', 0.1)
+        self.wait_for('A took', timeout=3)
+        self.finish()
+
+    def test_critical_pressure_is_waited_out_for_a_bounded_time_then_the_gate_runs_and_says_so(self):
+        self.level.write_text('4')
+        proc = self.start('A', 0.1, SHIP_MEMORY_WAIT_SECONDS='0.5')
+        self.wait_for('A took', timeout=5)
+        self.finish()
+        self.assertIn('still critical after 0 min; running the gate anyway', proc.stdout.read())
+
+    def test_the_level_that_waits_is_configurable(self):
+        self.level.write_text('2')
+        self.start('A', 0.1, SHIP_MEMORY_WAIT_LEVEL='2')
+        time.sleep(0.5)
+        self.assertEqual(self.took_order(), [])
+        self.level.write_text('1')
+        self.wait_for('A took', timeout=5)
+        self.finish()
 
     def test_a_crashed_holder_is_reaped_and_the_next_gate_runs(self):
         crashed = self.start('A', 60)
@@ -357,6 +380,28 @@ class GateTimeout(unittest.TestCase):
         finally:
             holder.kill()
             holder.wait()
+
+    def test_a_gate_that_ran_under_critical_pressure_says_so_in_gate_json(self):
+        level = Path(self.tmp.name) / 'level'
+        level.write_text('4')
+        sysctl = Path(self.tmp.name) / 'sysctl'
+        sysctl.write_text(f'#!/bin/sh\ncat {level}\n')
+        sysctl.chmod(0o755)
+        (self.repo / 'ship.json').write_text(json.dumps({'steps': [{'name': 'quick', 'run': f'echo 1 > {level}'}]}))
+        subprocess.run(['git', 'commit', '-qam', 'quick'], cwd=self.repo, env=self.env, check=True)
+        env = {**self.env, 'SHIP_SYSCTL': str(sysctl), 'SHIP_MEMORY_WAIT_SECONDS': '0.3'}
+        done = subprocess.run(
+            [str(SHIP), 'gate', '--report', str(self.report), '--base', 'main'],
+            check=False,
+            cwd=self.repo,
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        result = json.loads((self.report / 'gate.json').read_text())
+        self.assertEqual(result['ranUnderMemoryPressure']['level'], 4)
+        self.assertIn('running the gate anyway', done.stdout)
 
     def test_ship_json_sets_the_time_limit_in_minutes(self):
         env = {k: v for k, v in self.env.items() if k != 'SHIP_GATE_TIMEOUT_SECONDS'}

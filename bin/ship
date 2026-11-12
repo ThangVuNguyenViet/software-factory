@@ -234,7 +234,7 @@ def gate(args):
             )
     code, steps = 0, []
     ticket = {'pr': args.pr, 'head': head(), 'static': bool(args.static), 'report': str(report.resolve())}
-    with shipgate.machine_gate(ticket):
+    with shipgate.machine_gate(ticket) as slot:
         deadline = time.monotonic() + gate_timeout(config)
         for step in planned:
             if code:
@@ -253,7 +253,14 @@ def gate(args):
                     **({'timedOut': True} if code == EXIT_TIMED_OUT else {}),
                 }
             )
-    result = {'ok': code == 0, 'commit': head(), 'base': base, 'steps': steps, **({'staticOnly': True} if args.static else {})}
+    result = {
+        'ok': code == 0,
+        'commit': head(),
+        'base': base,
+        'steps': steps,
+        **({'staticOnly': True} if args.static else {}),
+        **({'ranUnderMemoryPressure': slot.ran_under_pressure} if slot.ran_under_pressure else {}),
+    }
     (report / 'gate.json').write_text(json.dumps(result, indent=1))
     failed = next((step['step'] for step in steps if step.get('exitCode')), None)
     print(f'gate {"passed" if code == 0 else f"FAILED at {failed}"}; report {report}')
@@ -354,6 +361,15 @@ def approval_document(report, summary, commit, gate_result, since, documents):
     lines = [f'# {summary}', '', f'Commit `{commit[:9]}`', '']
     if gate_result.get('unrunnable'):
         lines += [f'**Checks not run here:** {gate_result["unrunnable"]}', '']
+    pressure = gate_result.get('ranUnderMemoryPressure')
+    if pressure:
+        lines += [
+            (
+                f'**Checks ran under critical memory pressure** (level {pressure["level"]}) after waiting '
+                f'{round(pressure["waitedSeconds"] / 60)} min for it to fall.'
+            ),
+            '',
+        ]
     asked = [item['notes'] for item in verdicts(report) if item['verdict'] == 'changes' and item.get('notes')]
     if asked:
         lines += ['## What you asked for last time', '', asked[-1], '']

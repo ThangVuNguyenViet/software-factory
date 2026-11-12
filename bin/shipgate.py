@@ -8,8 +8,9 @@ Full test suites that overlap overload the machine, so gates take a run slot (by
            was alive (a Mac that slept) writes it again with its first time, so it keeps its place.
   holder   the gate that holds a slot writes who it is beside the lock (ship-gate.lock.holder, ship-gate.lock.slotN.holder) and removes
            it when it ends; `ship status` and the review tooling read it.
-  memory   the gate at the front waits for memory pressure to fall before it takes the slot, so a gate that waits on memory keeps its
-           place and never holds the slot.
+  memory   the gate at the front waits while memory pressure is critical (level 4; SHIP_MEMORY_WAIT_LEVEL) before it takes the slot,
+           for at most SHIP_MEMORY_WAIT_SECONDS (5 min), then runs anyway and says so. It keeps its place and never holds the slot. A
+           warning (level 2) does not wait: with swap full it never clears, and a gate measured at level 2 ran 500 s with no failure.
   slots    ship-gate.lock is slot 0 and ship-gate.lock.slotN the others. The kernel drops a flock when its process dies, however it
            dies, and children do not inherit it.
   timeout  the caller ends a gate that runs longer than its limit and frees the slot (see `ship gate`).
@@ -18,7 +19,7 @@ The files match the queue of the earlier deepseek-stack `ship` (pid, at, checkou
 
 Settings: SHIP_GATE_LOCK (the lock path; tests point it at a temporary directory), SHIP_GATE_CONCURRENCY or {"maxConcurrency": N} in
 ship-gate.lock.config.json beside the lock, SHIP_GATE_POLL_SECONDS, SHIP_GATE_SAY_SECONDS, SHIP_GATE_STALE_SECONDS, SHIP_SYSCTL,
-SHIP_MEMORY_POLL_SECONDS, SHIP_MEMORY_WAIT_SECONDS, SHIP_PROGRESS_FILE. No network calls: the queue reads and writes local files only.
+SHIP_MEMORY_POLL_SECONDS, SHIP_MEMORY_WAIT_SECONDS, SHIP_MEMORY_WAIT_LEVEL, SHIP_PROGRESS_FILE. No network calls: the queue reads and writes local files only.
 """
 
 import fcntl
@@ -56,7 +57,12 @@ def memory_poll_seconds():
 
 
 def memory_wait_seconds():
-    return float(os.environ.get('SHIP_MEMORY_WAIT_SECONDS', '600'))
+    return float(os.environ.get('SHIP_MEMORY_WAIT_SECONDS', '300'))
+
+
+def memory_wait_level():
+    """The pressure level a gate waits out before it starts: 4, critical. macOS reports 1 normal, 2 warning, 4 critical."""
+    return int(os.environ.get('SHIP_MEMORY_WAIT_LEVEL', '4'))
 
 
 def sh(args):
@@ -406,6 +412,8 @@ class machine_gate:
         self.slot = None
         self.since = None
         self.awake = None
+        # Set when the gate started while memory pressure was critical, after the bounded wait.
+        self.ran_under_pressure = None
 
     def __enter__(self):
         self.paths.lock.parent.mkdir(parents=True, exist_ok=True)
@@ -460,12 +468,17 @@ class machine_gate:
             ahead = [t for t in live_tickets(self.paths, skip_stale=frozen) if order(t) < order(self.ticket)]
             if not ahead:
                 # Memory pressure is waited out here, before the slot is taken: this gate keeps its place and holds nothing.
-                if memory_level() >= 2 and memory_waited < memory_wait_seconds():
-                    if not memory_waited:
-                        say('ship: next in the queue; waiting for memory pressure on this machine to fall before taking the gate')
-                    time.sleep(memory_poll_seconds())
-                    memory_waited += memory_poll_seconds()
-                    continue
+                level = memory_level()
+                if level >= memory_wait_level():
+                    if memory_waited < memory_wait_seconds():
+                        if not memory_waited:
+                            say('ship: next in the queue; memory pressure is critical, so waiting for it to fall before taking the gate')
+                        time.sleep(memory_poll_seconds())
+                        memory_waited += memory_poll_seconds()
+                        continue
+                    if not self.ran_under_pressure:
+                        say(f'ship: memory pressure is still critical after {minutes(memory_waited)}; running the gate anyway')
+                    self.ran_under_pressure = {'level': level, 'waitedSeconds': round(memory_waited)}
                 index, lock = self.take(limit)
                 if lock:
                     self.slot, self.lock, self.since = index, lock, time.time()
