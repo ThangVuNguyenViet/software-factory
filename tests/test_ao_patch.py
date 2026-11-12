@@ -250,19 +250,41 @@ class AoPatch(unittest.TestCase):
         subprocess.run(['git', '-C', str(self.cache / 'trees/v0.2.0'), 'am', '--abort'], capture_output=True, check=True, env=self.env)
         third = self.ao_patch('rebase', '--tag', 'v0.2.0', check=1)
         self.assertIn('already owns v0.2.0', third.stdout)
-        # Even once the resolver session has ended, the tag keeps its one resolver unless --respawn is given.
+        # The prompt carries the conflicting hunks and the rule.
+        self.assertIn('Conflicting hunks:', prompt)
+        self.assertIn('<<<<<<<', prompt)
+        self.assertIn('fix the patch, keep the same behaviour, regenerate the patch file', prompt)
+        self.assertIn('CLEAN on GitHub, do not merge', prompt)
+        self.assertIn('attempt 1 of 2', prompt)
+        # The first resolver ends without a fix: the next failure starts attempt 2, once.
         rows = json.loads((self.fake / 'sessions.json').read_text())
         rows[0]['isTerminated'] = True
         (self.fake / 'sessions.json').write_text(json.dumps(rows))
-        ended = self.ao_patch('rebase', '--tag', 'v0.2.0', check=1)
-        self.assertIn('It has ended without a fix', ended.stdout)
+        retry = self.ao_patch('rebase', '--tag', 'v0.2.0', check=1)
+        self.assertIn('spawned resolver 2 of 2', retry.stdout)
         self.ao_patch('rebase', '--tag', 'v0.2.0', check=1)
-        self.assertEqual((self.fake / 'notifications.log').read_text().count('ended without a fix'), 1)
-        # And if AO forgot the session entirely, state.json still remembers the spawn.
+        self.assertEqual(len(self.spawn_calls()), 2)
+        # The second ends too: the cap holds, the orchestrator gets one needs-input message and the Mac one notification.
+        rows = json.loads((self.fake / 'sessions.json').read_text())
+        for row in rows:
+            row['isTerminated'] = True
+        (self.fake / 'sessions.json').write_text(json.dumps(rows))
+        capped = self.ao_patch('rebase', '--tag', 'v0.2.0', check=1, env={'AO_PATCH_ORCHESTRATOR': 'software-factory-5'})
+        self.assertIn('ao-patch needs the owner: 2 resolver workers could not fix the patches for v0.2.0', capped.stdout)
+        self.ao_patch('rebase', '--tag', 'v0.2.0', check=1, env={'AO_PATCH_ORCHESTRATOR': 'software-factory-5'})
+        self.assertEqual(len(self.spawn_calls()), 2)
+        sends = [c for c in self.spawns() if c[:1] == ['send']]
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(sends[0][sends[0].index('--session') + 1], 'software-factory-5')
+        self.assertTrue(sends[0][sends[0].index('--message') + 1].startswith('NEEDS INPUT: '))
+        self.assertEqual((self.fake / 'notifications.log').read_text().count('needs the owner'), 1)
+        # --respawn starts one more past the cap; AO forgetting every session never adds one by itself.
+        self.ao_patch('rebase', '--tag', 'v0.2.0', '--respawn', check=1)
+        self.assertEqual(len(self.spawn_calls()), 3)
         (self.fake / 'sessions.json').write_text('[]')
         self.ao_patch('rebase', '--tag', 'v0.2.0', check=1)
         self.ao_patch('watch', check=0)
-        self.assertEqual(len(self.spawn_calls()), 1)
+        self.assertEqual(len(self.spawn_calls()), 3)
 
     def test_resolver_flow_export_then_rerun_is_clean(self):
         self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
@@ -298,6 +320,37 @@ class AoPatch(unittest.TestCase):
         # export after the drop leaves only the patch that is still needed.
         self.ao_patch('export', '--tag', 'v0.2.0', check=0)
         self.assertEqual([p.name for p in (self.kit / 'patches').iterdir()], ['0001-other-two.patch'])
+
+    def test_watch_reports_a_droppable_patch_once_and_the_lock_drops_it(self):
+        self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
+        self.make_patch('0002-other-two.patch', 'backend/internal/chat/default.go', 'Other = 1', 'Other = 2', why='w', drop='d')
+        self.write('backend/internal/chat/default.go', 'package chat\n\nconst DefaultHarness = "pi"\n\nconst Other = 1\n')
+        self.commit_and_tag('v0.2.0')
+        self.make_app('0.2.0')
+        first = self.ao_patch('watch', check=0)
+        self.assertIn('v0.2.0 already contains 0001-pi-default.patch', first.stdout)
+        self.assertIn('Patched AO daemon for v0.2.0 is ready', first.stdout)
+        # The 6-hourly pass is current and quiet about it.
+        self.assertNotIn('already contains', self.ao_patch('watch', check=0).stdout)
+        # The step it names: rebase writes a lock without the dropped patch.
+        self.ao_patch('rebase', '--tag', 'v0.2.0', check=0)
+        self.assertEqual(json.loads((self.kit / 'upstream.lock').read_text())['patches'], ['0002-other-two.patch'])
+
+    def test_a_failed_build_keeps_the_last_green_build_and_a_reset_keeps_uncommitted_work(self):
+        self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
+        self.ao_patch('rebase', '--tag', 'v0.1.0', check=0)
+        self.ao_patch('build', '--tag', 'v0.1.0', check=0)
+        green = json.loads((self.cache / 'builds/v0.1.0/build.json').read_text())
+        self.ao_patch('build', '--tag', 'v0.1.0', check=1, env={'FAKE_GO_TEST_FAIL': '1'})
+        self.assertEqual(json.loads((self.cache / 'builds/v0.1.0/build.json').read_text()), green)
+        self.assertTrue((self.cache / 'builds/v0.1.0/ao').exists())
+        tree = self.cache / 'trees/v0.1.0'
+        (tree / 'backend/internal/chat/default.go').write_text('package chat // half-done fix\n')
+        p = self.ao_patch('rebase', '--tag', 'v0.1.0', check=0)
+        self.assertIn('saved     uncommitted work', p.stdout)
+        refs = self.git('for-each-ref', '--format=%(refname)', 'refs/ao-patch/saved/', cwd=tree).split()
+        self.assertEqual(len(refs), 1)
+        self.assertIn('half-done fix', self.git('show', f'{refs[0]}:backend/internal/chat/default.go', cwd=tree))
 
     def test_status_reports_conflicts_and_lock(self):
         self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
