@@ -41,7 +41,8 @@ FAKE_AO = textwrap.dedent(
             save()
             sys.exit('fake ao: whole-config replacement is not allowed in tests')
         config = state['projects'][args[2]].setdefault('config', {})
-        for name, key in (('--orchestrator-rules-file', 'orchestratorRulesFile'), ('--agent-rules-file', 'agentRulesFile')):
+        for name, key in (('--orchestrator-rules-file', 'orchestratorRulesFile'), ('--agent-rules-file', 'agentRulesFile'),
+                          ('--orchestrator-rules', 'orchestratorRules'), ('--agent-rules', 'agentRules')):
             if flag(name):
                 config[key] = flag(name)[-1]
         if flag('--post-create'):
@@ -94,6 +95,38 @@ FULL_CONFIG = {
 }
 
 
+def factory_commit(files=None, drop=()):
+    """A commit object in software-factory's repository: HEAD's tree with `files` ({path: text}) written and `drop` removed, touching no
+    branch, index or working file. Tests read software-factory's rules from it (SOFTWARE_FACTORY_REF) instead of origin/main."""
+
+    def git(*args, stdin=None, env=None):
+        return subprocess.run(
+            ['git', '-C', str(ROOT), *args], input=stdin, env=env, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    with tempfile.TemporaryDirectory() as scratch:
+        env = {
+            **os.environ,
+            'GIT_INDEX_FILE': str(Path(scratch) / 'index'),
+            'GIT_AUTHOR_NAME': 't',
+            'GIT_AUTHOR_EMAIL': 't@t',
+            'GIT_COMMITTER_NAME': 't',
+            'GIT_COMMITTER_EMAIL': 't@t',
+        }
+        git('read-tree', 'HEAD', env=env)
+        for path, text in (files or {}).items():
+            blob = git('hash-object', '-w', '--stdin', stdin=text)
+            git('update-index', '--add', '--cacheinfo', f'100644,{blob},{path}', env=env)
+        for path in drop:
+            git('update-index', '--force-remove', path, env=env)
+        tree = git('write-tree', env=env)
+        return git('commit-tree', tree, '-p', 'HEAD', '-m', 'factory', env=env)
+
+
+def factory_text(ref, path):
+    return subprocess.run(['git', '-C', str(ROOT), 'show', f'{ref}:{path}'], capture_output=True, text=True, check=True).stdout
+
+
 def load_factory_setup():
     import importlib.machinery
     import importlib.util
@@ -124,6 +157,7 @@ class Fixture(unittest.TestCase):
             'FAKE_AO_STATE': str(self.root / 'ao.json'),
             'FAKE_GH_LOG': str(self.root / 'gh.json'),
             'SOFTWARE_FACTORY': '/factory',
+            'SOFTWARE_FACTORY_REF': self.factory_ref(),
         }
         self.origin = self.root / 'origin.git'
         self.run_git(self.root, 'init', '--bare', '-b', 'main', str(self.origin))
@@ -134,6 +168,15 @@ class Fixture(unittest.TestCase):
         (self.repo / 'README.md').write_text('app\n')
         self.commit('README.md')
         self.save_state({'app': {'id': 'app', 'path': str(self.repo), 'defaultBranch': 'main', 'config': dict(FULL_CONFIG)}}, [])
+
+    # Built once: the same commit for every test, since commit-tree with a fixed tree, parent and author time would differ only by time.
+    _factory_ref = None
+
+    @classmethod
+    def factory_ref(cls):
+        if Fixture._factory_ref is None:
+            Fixture._factory_ref = factory_commit()
+        return Fixture._factory_ref
 
     def tool(self, name, source):
         path = self.root / 'bin' / name
@@ -172,10 +215,28 @@ class Fixture(unittest.TestCase):
         return [c for c in self.state()['calls'] if c[:2] in (['project', 'set-config'], ['automation', 'create'])]
 
     def install_rules(self):
+        """Project-only rules files, as factory-setup leaves them."""
+        fs = load_factory_setup()
         for name in ('orchestrator-rules.md', 'worker-rules.md'):
             (self.repo / 'ao').mkdir(exist_ok=True)
-            (self.repo / 'ao' / name).write_text('managed by software-factory bin/factory-setup\n')
+            (self.repo / 'ao' / name).write_text(fs.PROJECT_HEADER)
         self.commit('ao')
+
+    def install_old_copy(self, extra=''):
+        """The copies factory-setup used to install: a "managed by" header, all of software-factory's rules, and maybe a project line."""
+        for name in ('orchestrator-rules.md', 'worker-rules.md'):
+            (self.repo / 'ao').mkdir(exist_ok=True)
+            path = f'ao/{name}'
+            (self.repo / path).write_text(
+                f'<!-- managed by software-factory bin/factory-setup. Edit {path} in software-factory -->\n\n'
+                + factory_text(self.factory_ref(), path)
+                + extra
+            )
+        self.commit('ao')
+
+    def shared(self, ref=None):
+        ref = ref or self.factory_ref()
+        return {'agentRules': factory_text(ref, 'ao/worker-rules.md'), 'orchestratorRules': factory_text(ref, 'ao/orchestrator-rules.md')}
 
     def main_head(self):
         return self.run_git(self.origin, 'rev-parse', 'main').stdout.strip()
@@ -193,8 +254,7 @@ class FactorySetup(Fixture):
         branches = self.run_git(self.origin, 'branch', '--list', 'factory-setup/rules-*').stdout.split()
         self.assertEqual(len(branches), 1)
         pushed = self.run_git(self.origin, 'show', f'{branches[0]}:ao/worker-rules.md').stdout
-        self.assertTrue(pushed.startswith('<!-- managed by software-factory bin/factory-setup.'))
-        self.assertIn((ROOT / 'ao' / 'worker-rules.md').read_text(), pushed)
+        self.assertEqual(pushed, load_factory_setup().PROJECT_HEADER, 'a new project file holds no shared rule')
         create = [c for c in self.gh_calls() if c[:2] == ['pr', 'create']]
         self.assertEqual(len(create), 1)
         self.assertEqual(create[0][create[0].index('--base') + 1], 'main')
@@ -298,10 +358,99 @@ class FactorySetup(Fixture):
         self.assertIn('+ automation "Weekly research scan"', result.stdout)
 
     def test_stale_rules_files_get_a_pr_but_keep_the_config(self):
-        self.install_rules()
+        self.install_old_copy()
         result = self.setup()
         self.assertIn('+ opened rules PR', result.stdout)
         self.assertEqual(self.state()['projects']['app']['config']['agentRulesFile'], 'ao/worker-rules.md')
+
+
+class SharedRulesInline(Fixture):
+    """Option A (owner, 2026-11-13): software-factory's rules reach a project through its inline AO rules, read from software-factory's
+    main, and the project's own files keep only its own lines. AO 0.14.11 gives a session the inline rules and then the file."""
+
+    def test_the_inline_rules_are_software_factorys_rules_on_main(self):
+        self.install_rules()
+        self.setup()
+        config = self.state()['projects']['app']['config']
+        for field, text in self.shared().items():
+            self.assertEqual(config[field], text, field)
+        flags = next(c for c in self.state()['calls'] if c[:2] == ['project', 'set-config'])
+        self.assertIn('--agent-rules', flags)
+        self.assertIn('--orchestrator-rules', flags)
+
+    def test_an_unmerged_rule_never_reaches_a_project(self):
+        self.install_rules()
+        (ROOT / 'ao' / 'worker-rules.md').read_text()  # this checkout's copy may carry a branch's rule; main's is what is written
+        later = factory_commit({'ao/worker-rules.md': factory_text(self.factory_ref(), 'ao/worker-rules.md') + '- BRANCH-ONLY rule.\n'})
+        self.setup()
+        self.assertNotIn('BRANCH-ONLY', self.state()['projects']['app']['config']['agentRules'])
+        self.setup(env={'SOFTWARE_FACTORY_REF': later})
+        self.assertIn('- BRANCH-ONLY rule.', self.state()['projects']['app']['config']['agentRules'])
+
+    def test_an_old_copy_is_trimmed_to_the_projects_own_lines(self):
+        self.install_old_copy(extra='\n# This project\n\n- PROJECT-ONLY: run make e2e before the gate.\n')
+        self.setup()
+        branch = self.run_git(self.origin, 'branch', '--list', 'factory-setup/rules-*').stdout.split()[0]
+        pushed = self.run_git(self.origin, 'show', f'{branch}:ao/worker-rules.md').stdout
+        fs = load_factory_setup()
+        self.assertEqual(pushed, fs.PROJECT_HEADER + '\n# This project\n\n- PROJECT-ONLY: run make e2e before the gate.\n')
+
+    def test_a_line_an_older_software_factory_had_is_dropped_too(self):
+        old = factory_text(self.factory_ref(), 'ao/worker-rules.md')
+        self.assertIn('- Report meaningful milestones', old)
+        renamed = old.replace('- Report meaningful milestones', '- Report the meaningful milestones')
+        newer = factory_commit({'ao/worker-rules.md': renamed})
+        self.install_old_copy()
+        self.setup(env={'SOFTWARE_FACTORY_REF': newer})
+        branch = self.run_git(self.origin, 'branch', '--list', 'factory-setup/rules-*').stdout.split()[0]
+        self.assertEqual(self.run_git(self.origin, 'show', f'{branch}:ao/worker-rules.md').stdout, load_factory_setup().PROJECT_HEADER)
+
+    def sync(self, *args, env=None):
+        return subprocess.run(
+            [str(SCRIPT), '--sync-rules', *args], env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=60, check=False
+        )
+
+    def test_sync_rules_writes_once_and_leaves_a_matching_project_alone(self):
+        self.install_rules()
+        self.state_config({'agentRulesFile': 'ao/worker-rules.md', 'orchestratorRulesFile': 'ao/orchestrator-rules.md'})
+        first = self.sync()
+        self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
+        self.assertEqual(len(self.writes()), 1)
+        self.save_state(self.state()['projects'], self.state()['automations'])
+        again = self.sync()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(self.writes(), [], 'a project whose config already matches is not written')
+        self.assertFalse([c for c in self.gh_calls() if c[:2] == ['pr', 'create']], 'project-only files need no PR')
+        self.assertIn('= config: the shared rules match', again.stdout)
+
+    def test_sync_rules_follows_a_new_rule_on_main_and_keeps_every_other_field(self):
+        self.install_rules()
+        self.state_config({'agentRulesFile': 'ao/worker-rules.md', 'orchestratorRulesFile': 'ao/orchestrator-rules.md'})
+        self.sync()
+        later = factory_commit({'ao/worker-rules.md': factory_text(self.factory_ref(), 'ao/worker-rules.md') + '- A rule merged later.\n'})
+        self.sync(env={'SOFTWARE_FACTORY_REF': later})
+        config = self.state()['projects']['app']['config']
+        self.assertTrue(config['agentRules'].endswith('- A rule merged later.\n'))
+        for key, value in FULL_CONFIG.items():
+            self.assertEqual(config[key], value, key)
+
+    def test_sync_rules_skips_a_project_factory_setup_never_set_up(self):
+        result = self.sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.writes(), [])
+        self.assertNotIn('## app', result.stdout)
+
+    def test_sync_rules_dry_run_writes_nothing(self):
+        self.install_rules()
+        self.state_config({'agentRulesFile': 'ao/worker-rules.md'})
+        result = self.sync('--dry-run', 'app')
+        self.assertEqual(self.writes(), [])
+        self.assertIn('+++ b/app.config.agentRules', result.stdout)
+
+    def state_config(self, fields):
+        state = self.state()
+        state['projects']['app']['config'].update(fields)
+        Path(self.env['FAKE_AO_STATE']).write_text(json.dumps(state))
 
 
 class FactorySetupCheck(Fixture):
@@ -321,7 +470,7 @@ class FactorySetupCheck(Fixture):
     def test_a_bare_project_fails_naming_each_gap(self):
         result = self.check()
         self.assertEqual(result.returncode, 1)
-        self.assertIn('app: lacks 3', result.stdout)
+        self.assertIn('app: lacks 5', result.stdout)
         self.assertIn('orchestratorRulesFile is not set', result.stdout)
         self.assertIn('agentRulesFile is not set', result.stdout)
         self.assertIn('no workflow on origin/main runs the ready gate', result.stdout)
@@ -334,19 +483,56 @@ class FactorySetupCheck(Fixture):
         self.assertEqual(result.returncode, 1)
         self.assertIn('names ao/worker-rules.md, which is not on origin/main', result.stdout)
 
+    def configured(self):
+        return {'orchestratorRulesFile': 'ao/orchestrator-rules.md', 'agentRulesFile': 'ao/worker-rules.md', **self.shared()}
+
     def test_a_project_with_rules_and_gate_passes(self):
         self.install_rules()
         self.wire_gate()
-        self.state_config({'orchestratorRulesFile': 'ao/orchestrator-rules.md', 'agentRulesFile': 'ao/worker-rules.md'})
+        self.state_config(self.configured())
         result = self.check('app')
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn('app: ok', result.stdout)
         self.assertIn('no ui.globs', result.stdout, 'a project without UI globs is warned, not failed')
 
+    def test_inline_rules_that_differ_from_main_fail_naming_the_project(self):
+        self.install_rules()
+        self.wire_gate()
+        self.state_config(self.configured())
+        later = factory_commit({'ao/worker-rules.md': factory_text(self.factory_ref(), 'ao/worker-rules.md') + '- A rule merged later.\n'})
+        result = subprocess.run(
+            [str(SCRIPT), '--check', 'app'], env={**self.env, 'SOFTWARE_FACTORY_REF': later}, capture_output=True, text=True, check=False
+        )
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('app: lacks 1', result.stdout)
+        self.assertIn('agentRules differs from software-factory', result.stdout)
+        self.assertIn('bin/factory-setup --sync-rules app', result.stdout)
+
+    def test_missing_inline_rules_fail(self):
+        self.install_rules()
+        self.wire_gate()
+        self.state_config({'orchestratorRulesFile': 'ao/orchestrator-rules.md', 'agentRulesFile': 'ao/worker-rules.md'})
+        result = self.check('app')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('agentRules is not set', result.stdout)
+        self.assertIn('orchestratorRules is not set', result.stdout)
+
+    def test_a_copy_of_the_shared_rules_in_the_project_file_fails(self):
+        self.install_old_copy()
+        self.wire_gate()
+        self.state_config(self.configured())
+        result = self.check('app')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("ao/worker-rules.md on origin/main still carries software-factory's shared rules", result.stdout)
+
     def test_the_rules_pr_adds_the_ready_gate_once_software_factory_has_it(self):
-        branch = self.run_git(ROOT, 'rev-parse', 'HEAD').stdout.strip()
+        without_gate = factory_commit(drop=['.github/workflows/ship-reviewed.yml'])
         missing = subprocess.run(
-            [str(SCRIPT), '--dry-run', 'app'], env={**self.env, 'SOFTWARE_FACTORY_REF': branch}, capture_output=True, text=True, check=False
+            [str(SCRIPT), '--dry-run', 'app'],
+            env={**self.env, 'SOFTWARE_FACTORY_REF': without_gate},
+            capture_output=True,
+            text=True,
+            check=False,
         )
         self.assertIn('ready gate not installed', missing.stdout, 'not offered while ship-reviewed.yml is not on software-factory yet')
         factory = subprocess.run(
@@ -355,7 +541,7 @@ class FactorySetupCheck(Fixture):
         owner = factory.split(':')[-1].split('/')[-2]
         self.run_git(self.repo, 'remote', 'set-url', 'origin', f'git@github.com:{owner}/app.git')
         self.run_git(self.repo, 'config', f'url.{self.origin}.insteadOf', f'git@github.com:{owner}/app.git')
-        with_gate = self.fake_factory_ref_with_gate()
+        with_gate = factory_commit({'.github/workflows/ship-reviewed.yml': 'name: ship reviewed\n'})
         result = subprocess.run(
             [str(SCRIPT), '--dry-run', 'app'],
             env={**self.env, 'SOFTWARE_FACTORY_REF': with_gate},
@@ -380,31 +566,9 @@ class FactorySetupCheck(Fixture):
         )
         self.assertNotIn('ship-reviewed-checks.yml', again.stdout, "a project with its own gate (hackathon's) gets no second one")
 
-    def fake_factory_ref_with_gate(self):
-        """A commit object in software-factory's repository whose tree has ship-reviewed.yml, without touching any branch."""
-        blob = subprocess.run(
-            ['git', '-C', str(ROOT), 'hash-object', '-w', '--stdin'],
-            input='name: ship reviewed\n',
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        tree = subprocess.run(
-            ['git', '-C', str(ROOT), 'mktree'], input=f'100644 blob {blob}\tship-reviewed.yml\n', capture_output=True, text=True, check=True
-        ).stdout.strip()
-        github = subprocess.run(
-            ['git', '-C', str(ROOT), 'mktree'], input=f'040000 tree {tree}\tworkflows\n', capture_output=True, text=True, check=True
-        ).stdout.strip()
-        root = subprocess.run(
-            ['git', '-C', str(ROOT), 'mktree'], input=f'040000 tree {github}\t.github\n', capture_output=True, text=True, check=True
-        ).stdout.strip()
-        return subprocess.run(
-            ['git', '-C', str(ROOT), 'commit-tree', root, '-m', 'gate'], env=self.env, capture_output=True, text=True, check=True
-        ).stdout.strip()
-
     def test_a_caller_without_write_permissions_fails(self):
         self.install_rules()
-        self.state_config({'orchestratorRulesFile': 'ao/orchestrator-rules.md', 'agentRulesFile': 'ao/worker-rules.md'})
+        self.state_config(self.configured())
         workflows = self.repo / '.github' / 'workflows'
         workflows.mkdir(parents=True)
         (workflows / 'ship-reviewed-checks.yml').write_text(

@@ -4,14 +4,23 @@
   factory-setup PROJECT_ID              apply, printing a diff of everything it changes
   factory-setup --dry-run PROJECT_ID    print the same diff, change nothing
   factory-setup --check [PROJECT_ID ...]  change nothing; exit 1 naming each project (every AO project by default) that lacks
-                                        the rules files in its config or the ready gate on its default branch
+                                        the rules in its config, carries a stale or copied shared rule, or lacks the ready gate
+  factory-setup --sync-rules [--dry-run] [PROJECT_ID ...]
+                                        only the shared rules (1 and 2 below), for the named projects or every project already set
+                                        up; writes nothing for a project that already matches. The merge reaction runs it after
+                                        every software-factory merge (loop/scripts/after_merge.py).
 
 What a factory project gets:
-  1. ao/orchestrator-rules.md and ao/worker-rules.md in its repository. AO only takes repo-relative rules files, so the two files from
-     software-factory are copied into the target repo under a "managed by" header, through a pull request on a branch named after their
-     content. Nothing is committed to the default branch. software-factory itself is the source and gets no copy.
-  2. orchestratorRulesFile / agentRulesFile pointing at those files. This is set only once both files are on the default branch on
-     origin, because a rules file that is missing at session start breaks the session.
+  1. The shared rules, software-factory's ao/orchestrator-rules.md and ao/worker-rules.md as they are on its origin/main (never this
+     checkout's copy, so an unmerged branch installs nothing), in the project's inline orchestratorRules / agentRules. A spawned
+     session gets the inline rules and then its rules file in one section (checked on AO 0.14.11, 2026-11-13), so no project keeps a
+     copy of software-factory's rules and a software-factory merge needs no PR in any project. software-factory itself is the source:
+     its sessions read the files, and it gets no inline copy.
+  2. ao/orchestrator-rules.md and ao/worker-rules.md in the project's repository holding only what is specific to that project, under
+     a one-line header. Every line software-factory's rules ever had is dropped, so an old "managed by" copy shrinks to the project's
+     own lines. They change only through a pull request on a branch named after their content; nothing is committed to the default
+     branch. orchestratorRulesFile / agentRulesFile point at them, set only once both are on the default branch on origin, because a
+     rules file that is missing at session start breaks the session.
   3. postCreate gets `<software-factory>/bin/worktree-bootstrap .` when the default branch tracks a .worktreeinclude or a pnpm-lock.yaml.
      Other postCreate entries are kept.
   4. workersRequestReview: true. `ao project set-config` has no field flag for it, and --config-json replaces the whole config, so this
@@ -20,6 +29,8 @@ What a factory project gets:
 
 --check is what every project must have before an agent works there, read from AO and origin's default branch:
   - orchestratorRulesFile and agentRulesFile set, and both files on the default branch;
+  - orchestratorRules and agentRules equal to software-factory's rules on its origin/main, and no line of those rules in the
+    project's files (software-factory itself: its files on main, and no inline rules, which would give its sessions every rule twice);
   - the ready gate (a PR stays a draft until its head is reviewed): a workflow calling software-factory's ship-reviewed.yml, or the
     project's own ready-gate script run by a workflow. software-factory's ship/ready-gate.mjs is the gate; this only checks it is wired.
     Where it is missing, the rules PR also adds a caller of it, once ship-reviewed.yml is on software-factory's default branch;
@@ -31,10 +42,12 @@ read back and every field this script does not own is compared with the original
 Environment: AO and GH choose the binaries (defaults: `ao`, and bin/gh-agent beside this script when it exists, else `gh`).
 FACTORY_SETUP_TICKET adds a `Ticket: <value>` trailer to the rules commit, for projects whose checks require one.
 SOFTWARE_FACTORY sets the checkout written into postCreate (default: the path of the software-factory AO project, else this checkout).
+SOFTWARE_FACTORY_REF is the software-factory commit the shared rules and the ready gate are read from (default: origin/main, fetched).
 """
 
 import argparse
 import difflib
+import functools
 import hashlib
 import json
 import os
@@ -47,11 +60,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RULES = {'orchestratorRulesFile': 'ao/orchestrator-rules.md', 'agentRulesFile': 'ao/worker-rules.md'}
 RULES_FLAGS = {'orchestratorRulesFile': '--orchestrator-rules-file', 'agentRulesFile': '--agent-rules-file'}
-HEADER = (
-    '<!-- managed by software-factory bin/factory-setup. Edit {path} in software-factory and rerun '
-    '`bin/factory-setup {project}`; changes made here are overwritten. -->\n\n'
+# The shared rules, written inline: field -> the software-factory file it holds.
+INLINE = {'orchestratorRules': 'ao/orchestrator-rules.md', 'agentRules': 'ao/worker-rules.md'}
+INLINE_FLAGS = {'orchestratorRules': '--orchestrator-rules', 'agentRules': '--agent-rules'}
+# The header of the old copies, which held all of software-factory's rules.
+COPY_HEADER = '<!-- managed by software-factory bin/factory-setup.'
+PROJECT_HEADER = (
+    "<!-- Rules for this project only. software-factory's shared rules reach its sessions through the project's inline AO rules "
+    '(bin/factory-setup); do not copy them here. -->\n'
 )
-OWNED = {'orchestratorRulesFile', 'agentRulesFile', 'postCreate'}
+OWNED = {'orchestratorRulesFile', 'agentRulesFile', 'postCreate', *INLINE}
 FORBIDDEN_FLAGS = {'--config-json', '--clear'}
 AUTOMATION_NAME = 'Weekly research scan'
 AUTOMATION_CRON = '0 9 * * 1'
@@ -153,8 +171,56 @@ def tracked_files(repo, ref):
     return git(repo, 'ls-tree', '-r', '--name-only', ref).stdout.splitlines()
 
 
-def wanted_rules(project_id):
-    return {path: HEADER.format(path=path, project=project_id) + (ROOT / path).read_text() for path in RULES.values()}
+def factory_ref():
+    return os.environ.get('SOFTWARE_FACTORY_REF', 'origin/main')
+
+
+@functools.cache
+def shared_rules():
+    """{inline field: text} of software-factory's rules on factory_ref(), or None when a file is not there."""
+    ref = factory_ref()
+    if ref == 'origin/main':
+        git(ROOT, 'fetch', '--quiet', 'origin', 'main', check=False)
+    texts = {field: file_on(ROOT, ref, path) for field, path in INLINE.items()}
+    return None if None in texts.values() else texts
+
+
+@functools.cache
+def shared_lines():
+    """Every non-blank line software-factory's rules files have had up to factory_ref(): what a project file must not repeat."""
+    lines = set()
+    for path in INLINE.values():
+        for commit in git(ROOT, 'log', '--format=%H', factory_ref(), '--', path, check=False).stdout.split():
+            lines.update(line.strip() for line in (file_on(ROOT, commit, path) or '').splitlines() if line.strip())
+    return lines
+
+
+def project_only(text):
+    """The project's own lines of a rules file: without either header and without any line software-factory's rules have had."""
+    kept = []
+    for line in (text or '').splitlines():
+        if line.startswith(COPY_HEADER) or line == PROJECT_HEADER.rstrip('\n'):
+            continue
+        if line.strip() and line.strip() in shared_lines():
+            continue
+        if line.strip() or (kept and kept[-1].strip()):
+            kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    return '\n'.join(kept)
+
+
+def wanted_rules(current):
+    """{path: text} of the project's rules files: the header, then its own lines."""
+    wanted = {}
+    for path in RULES.values():
+        own = project_only(current.get(path))
+        wanted[path] = PROJECT_HEADER + (f'\n{own}\n' if own else '')
+    return wanted
+
+
+def is_source(repo):
+    return normalize_url(remote_url(repo)) == normalize_url(remote_url(ROOT))
 
 
 READY_GATE_CALLER_PATH = '.github/workflows/ship-reviewed-checks.yml'
@@ -204,9 +270,8 @@ def ready_gate_plan(repo, ref):
     if ready_gate_wired(repo, ref):
         return {}, None
     # The gate must be on software-factory's default branch before a project calls it; the last fetch is enough to know.
-    factory_ref = os.environ.get('SOFTWARE_FACTORY_REF', 'origin/main')
-    if file_on(ROOT, factory_ref, READY_GATE_WORKFLOW) is None:
-        return {}, f'! ready gate not installed: {READY_GATE_WORKFLOW} is not on software-factory {factory_ref} yet (software-factory#89)'
+    if file_on(ROOT, factory_ref(), READY_GATE_WORKFLOW) is None:
+        return {}, f'! ready gate not installed: {READY_GATE_WORKFLOW} is not on software-factory {factory_ref()} yet (software-factory#89)'
     factory_owner = (github_slug(remote_url(ROOT)) or '/').split('/')[0]
     owner = (github_slug(remote_url(repo)) or '/').split('/')[0]
     if owner != factory_owner:
@@ -240,13 +305,15 @@ def open_rules_pr(repo, slug, branch, base, files, project_id):
     if not on_origin:
         push_rules_branch(repo, branch, base, files)
     body = (
-        'Installs the AO rules files every factory project uses, copied from software-factory `ao/`, and, when the project has none, '
-        'the ready gate that keeps a PR a draft until its head is reviewed.\n\n'
-        f'- `{RULES["orchestratorRulesFile"]}`: standing instructions for orchestrator sessions\n'
-        f'- `{RULES["agentRulesFile"]}`: standing instructions for worker sessions\n\n'
-        'Both start with a "managed by software-factory bin/factory-setup" header. Edit them in software-factory, not here.\n'
-        f'After this merges, `bin/factory-setup {project_id}` points the project config at them. Until then the config is left alone, '
-        'because a missing rules file breaks session start.\n'
+        "Keeps only this project's own AO rules in `ao/`, and, when the project has none, adds the ready gate that keeps a PR a draft "
+        'until its head is reviewed.\n\n'
+        f'- `{RULES["orchestratorRulesFile"]}`: orchestrator rules for this project only\n'
+        f'- `{RULES["agentRulesFile"]}`: worker rules for this project only\n\n'
+        "software-factory's shared rules no longer live here: `bin/factory-setup` writes them into this project's inline AO rules "
+        '(orchestratorRules / agentRules), and every software-factory merge updates them with no PR here. A spawned session gets the '
+        'inline rules and then these files. Every line the shared rules ever had is dropped from these files.\n'
+        f'If the files are new, `bin/factory-setup {project_id}` points the project config at them after this merges; a missing rules '
+        'file breaks session start.\n'
     )
     created = run(
         [
@@ -260,7 +327,7 @@ def open_rules_pr(repo, slug, branch, base, files, project_id):
             '--base',
             base,
             '--title',
-            'chore(ao): install factory rules files',
+            'chore(ao): keep only project rules in ao/; shared rules come from software-factory',
             '--body',
             body,
         ]
@@ -277,7 +344,7 @@ def push_rules_branch(repo, branch, base, files):
             (tree / path).parent.mkdir(parents=True, exist_ok=True)
             (tree / path).write_text(content)
         git(tree, 'add', *files)
-        message = 'chore(ao): install factory rules files\n\nManaged by software-factory bin/factory-setup.'
+        message = 'chore(ao): keep only project rules in ao/\n\nShared rules come from software-factory bin/factory-setup, inline.'
         # A project whose checks refuse a commit without a ticket trailer (hackathon's check-ticket-trailer) names it here.
         if os.environ.get('FACTORY_SETUP_TICKET'):
             message += f'\n\nTicket: {os.environ["FACTORY_SETUP_TICKET"]}'
@@ -297,13 +364,16 @@ def plan_rules(project, dry_run, out):
         out.append(f'! git fetch origin {base} failed; using the last fetched origin/{base}')
     ref = f'origin/{base}'
     current = {path: file_on(repo, ref, path) for path in RULES.values()}
-    if normalize_url(remote_url(repo)) == normalize_url(remote_url(ROOT)):
+    if is_source(repo):
         out.append(f'= rules files: this is the software-factory repo; {", ".join(RULES.values())} are the source')
         missing = [path for path, text in current.items() if text is None]
         if missing:
             out.append(f'! not on {ref} yet: {", ".join(missing)}')
         return not missing
-    wanted = wanted_rules(project['id'])
+    if shared_rules() is None:
+        out.append(f"! rules files left alone: software-factory's rules are not on {factory_ref()}, so no line can be told shared")
+        return all(current[path] is not None for path in RULES.values())
+    wanted = wanted_rules(current)
     gate, note = ready_gate_plan(repo, ref)
     if note:
         out.append(note)
@@ -311,7 +381,7 @@ def plan_rules(project, dry_run, out):
     current.update({path: file_on(repo, ref, path) for path in gate})
     stale = {path: text for path, text in wanted.items() if current[path] != text}
     if not stale:
-        out.append(f'= rules files: {", ".join(RULES.values())} on {ref} match software-factory')
+        out.append(f'= rules files: {", ".join(RULES.values())} on {ref} hold only project rules')
         return True
     for path, text in stale.items():
         out.append(text_diff(f'{project["id"]}:{path}', current[path], text).rstrip('\n'))
@@ -337,10 +407,17 @@ def plan_rules(project, dry_run, out):
     return on_branch
 
 
+def wanted_inline(project):
+    """{field: text} of the shared rules the project's config should hold inline; none for software-factory itself."""
+    if is_source(Path(project['path'])) or shared_rules() is None:
+        return {}
+    return dict(shared_rules())
+
+
 def wanted_config(project, rules_ready, factory):
     config = project.get('config') or {}
     repo = Path(project['path'])
-    wanted = {}
+    wanted = wanted_inline(project)
     if rules_ready:
         wanted.update(RULES)
     files = tracked_files(repo, f'origin/{project.get("defaultBranch") or "main"}')
@@ -356,6 +433,8 @@ def flags_for(changes):
     for key, value in changes.items():
         if key in RULES_FLAGS:
             flags += [RULES_FLAGS[key], value]
+        elif key in INLINE_FLAGS:
+            flags += [INLINE_FLAGS[key], value]
         elif key == 'postCreate':
             for command in value:
                 flags += ['--post-create', command]
@@ -369,14 +448,40 @@ def dump(config):
 
 
 def config_diff(project_id, before, after):
-    return ''.join(
-        difflib.unified_diff(
-            dump(before).splitlines(keepends=True),
-            dump(after).splitlines(keepends=True),
-            fromfile=f'a/{project_id}.config.json',
-            tofile=f'b/{project_id}.config.json',
+    """The config as JSON, with each inline rules field shown as a text diff of its own rather than one long JSON string."""
+    shown = [
+        text_diff(f'{project_id}.config.{field}', before.get(field), after[field])
+        for field in INLINE
+        if field in after and before.get(field) != after[field]
+    ]
+    plain_before = {k: v for k, v in before.items() if k not in INLINE}
+    plain_after = {k: v for k, v in after.items() if k not in INLINE}
+    shown.append(
+        ''.join(
+            difflib.unified_diff(
+                dump(plain_before).splitlines(keepends=True),
+                dump(plain_after).splitlines(keepends=True),
+                fromfile=f'a/{project_id}.config.json',
+                tofile=f'b/{project_id}.config.json',
+            )
         )
     )
+    return ''.join(shown)
+
+
+def write_config(project_id, before, changes, dry_run, out):
+    """Prints and, unless dry_run, applies `changes` with field flags, then reads the config back."""
+    if not changes:
+        return
+    out.append(config_diff(project_id, before, {**before, **changes}).rstrip('\n'))
+    if dry_run:
+        return
+    set_config(project_id, flags_for(changes))
+    after = get_project(project_id).get('config') or {}
+    check_preserved(before, after)
+    missed = sorted(key for key, value in changes.items() if after.get(key) != value)
+    if missed:
+        raise Failure(f'set-config did not apply: {", ".join(missed)}')
 
 
 def check_preserved(before, after):
@@ -418,19 +523,39 @@ def setup(project_id, dry_run):
     before = project.get('config') or {}
     rules_ready = plan_rules(project, dry_run, out)
     changes = wanted_config(project, rules_ready, factory_path())
-    if changes:
-        out.append(config_diff(project_id, before, {**before, **changes}).rstrip('\n'))
-        if not dry_run:
-            set_config(project_id, flags_for(changes))
-            after = get_project(project_id).get('config') or {}
-            check_preserved(before, after)
-            missed = sorted(key for key, value in changes.items() if after.get(key) != value)
-            if missed:
-                raise Failure(f'set-config did not apply: {", ".join(missed)}')
-    else:
+    write_config(project_id, before, changes, dry_run, out)
+    if not changes:
         out.append('= config: nothing to change')
     plan_review(before, out)
     plan_automation(project_id, dry_run, out)
+    return out
+
+
+def set_up(config):
+    """Whether factory-setup has set this project up: it carries any rules field."""
+    return any(config.get(field) for field in (*RULES, *INLINE))
+
+
+def sync_rules(project_ids, dry_run):
+    """Only the shared rules: the inline fields and the project-only rules files. A project that already matches is not written."""
+    if shared_rules() is None:
+        raise Failure(f"software-factory's rules are not on {factory_ref()}")
+    if not project_ids:
+        listed = json.loads(ao('project', 'ls', '--json').stdout).get('projects', [])
+        project_ids = [p['id'] for p in listed]
+        project_ids = [i for i in project_ids if set_up(get_project(i).get('config') or {})]
+    out = [f'# factory-setup --sync-rules from software-factory {factory_ref()}{" (dry run)" if dry_run else ""}']
+    for project_id in project_ids:
+        project = get_project(project_id)
+        before = project.get('config') or {}
+        out.append(f'## {project_id}')
+        rules_ready = plan_rules(project, dry_run, out)
+        changes = {key: value for key, value in wanted_inline(project).items() if before.get(key) != value}
+        if rules_ready:
+            changes.update({key: value for key, value in RULES.items() if before.get(key) != value})
+        write_config(project_id, before, changes, dry_run, out)
+        if not changes:
+            out.append('= config: the shared rules match')
     return out
 
 
@@ -450,6 +575,7 @@ def check_project(project):
             failures.append(f'{field} is not set (bin/factory-setup {project["id"]} sets it to {path})')
         elif file_on(repo, ref, value) is None:
             failures.append(f'{field} names {value}, which is not on {ref}')
+    failures += rules_problems(project, repo, ref)
     if not ready_gate_wired(repo, ref):
         failures.append(f'no workflow on {ref} runs the ready gate (a caller of software-factory {READY_GATE_WORKFLOW})')
     failures += caller_problems(repo, ref)
@@ -460,6 +586,27 @@ def check_project(project):
     if not ui.get('globs'):
         warnings.append('ship.json has no ui.globs, so only session artifact pages count as UI for the worker gate and bin/ui-references')
     return failures, warnings
+
+
+def rules_problems(project, repo, ref):
+    """How the project's shared rules differ from software-factory's on factory_ref(): stale inline rules, or a copied line."""
+    config = project.get('config') or {}
+    if is_source(repo):
+        doubled = [field for field in INLINE if config.get(field)]
+        return [f'{field} is set on software-factory itself, so its sessions get the rules twice' for field in doubled]
+    shared = shared_rules()
+    if shared is None:
+        return [f"software-factory's rules are not on {factory_ref()}"]
+    problems = []
+    for field, text in shared.items():
+        if config.get(field) != text:
+            state = 'is not set' if not config.get(field) else f'differs from software-factory {factory_ref()} {INLINE[field]}'
+            problems.append(f'{field} {state} (bin/factory-setup --sync-rules {project["id"]} writes it)')
+    for path in RULES.values():
+        text = file_on(repo, ref, path)
+        if text is not None and wanted_rules({path: text})[path] != text:
+            problems.append(f"{path} on {ref} still carries software-factory's shared rules; merge the rules PR factory-setup opens")
+    return problems
 
 
 def check(project_ids):
@@ -483,9 +630,17 @@ def main(argv=None):
     parser.add_argument('project_id', nargs='*')
     parser.add_argument('--dry-run', action='store_true', help='print the diff and change nothing')
     parser.add_argument('--check', action='store_true', help='change nothing; fail for each project that lacks the rules or the ready gate')
+    parser.add_argument('--sync-rules', action='store_true', help='only the shared rules, for the named or every set-up project')
     args = parser.parse_args(argv)
     if args.check:
         return check(args.project_id)
+    if args.sync_rules:
+        try:
+            print('\n'.join(sync_rules(args.project_id, args.dry_run)))
+        except Failure as error:
+            print(f'factory-setup: {error}', file=sys.stderr)
+            return 1
+        return 0
     if len(args.project_id) != 1:
         parser.error('name one project to set up')
     args.project_id = args.project_id[0]

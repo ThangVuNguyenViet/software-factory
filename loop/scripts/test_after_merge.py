@@ -1,11 +1,11 @@
 import json
 import os
-from unittest import mock
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from typing import ClassVar
+from unittest import mock
 
 import after_merge
 from on_github import merge_comment
@@ -130,7 +130,7 @@ class Settle(unittest.TestCase):
     def test_an_unseen_head_gets_a_note_naming_both_commits_and_nothing_else(self):
         done = after_merge.settle('o/r', 7, self.PULL, 'b' * 40, Path('/c'))
         self.assertEqual(done['verdict'], 'unseen')
-        self.assertEqual(done['note'], f"The review page showed `{'b' * 40}`; the merged head is `{'a' * 40}`.")
+        self.assertEqual(done['note'], f'The review page showed `{"b" * 40}`; the merged head is `{"a" * 40}`.')
         self.assertEqual(self.calls, [])
         self.assertNotIn('revert', json.dumps(done).lower())
         self.assertTrue(after_merge.settle('o/r', 7, self.PULL, 'b' * 40, Path('/c'))['already'])  # one note per merge
@@ -173,6 +173,34 @@ class CloseOut(unittest.TestCase):
         self.assertIn('the commit you reviewed (`aaaaaaaaa`)', body)
         self.assertIn('Closed #9.', body)
         self.assertIn('AO session `software-factory-3` ended.', body)
+
+
+class SharedRules(unittest.TestCase):
+    """A software-factory merge brings every factory project's inline rules up to main (option A, owner 2026-11-13); other repos do not."""
+
+    def setUp(self):
+        self.ran = []
+        self.saved = after_merge.run
+
+        def fake_run(*command, cwd=None):
+            if command[:2] == ('git', '-C'):
+                return self.saved(*command, cwd=cwd)
+            self.ran.append(command)
+            return subprocess.CompletedProcess(command, 0, '## hackathon\n= config: the shared rules match\n', '')
+
+        after_merge.run = fake_run
+        self.addCleanup(setattr, after_merge, 'run', self.saved)
+        self.slug = after_merge.repo_slug(after_merge.ROOT)
+
+    def test_a_software_factory_merge_runs_sync_rules(self):
+        outcome = after_merge.settle_claimed(self.slug, 7, 'b' * 40, 'a' * 40, 'm' * 40, pull={'headRefOid': 'b' * 40})
+        self.assertEqual([c[1:] for c in self.ran], [(str(after_merge.ROOT / 'bin' / 'factory-setup'), '--sync-rules')])
+        self.assertTrue(outcome['rules_synced']['ok'])
+
+    def test_a_merge_in_another_repository_does_not(self):
+        outcome = after_merge.settle_claimed('acme/app', 7, 'b' * 40, 'a' * 40, 'm' * 40, pull={'headRefOid': 'b' * 40})
+        self.assertEqual(self.ran, [])
+        self.assertNotIn('rules_synced', outcome)
 
 
 if __name__ == '__main__':
