@@ -1,0 +1,9 @@
+name: ship reviewed checks
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+jobs:
+  reviewed:
+    uses: ./.github/workflows/ship-reviewed.yml
+    secrets: inherit

@@ -47,5 +47,19 @@ class ConflictRules(unittest.TestCase):
         self.assertIn('ao report --needs-input', section)
 
 
+class ReviewPageRules(unittest.TestCase):
+    """A review page without the Merge link for its head (PR #82) came from a hand-written page and the old deepseek-stack copy of ship."""
+
+    def test_names_the_repo_ship_and_never_the_old_copy_as_the_one_to_use(self):
+        text = RULES.read_text()
+        self.assertIn("Use this repository's `bin/ship`", text)
+        self.assertIn('never `~/Workspace/deepseek-stack/bin/ship`', text)
+
+    def test_page_is_made_by_request_approval_then_stamped(self):
+        text = RULES.read_text()
+        self.assertLess(text.index('bin/ship request-approval --report'), text.index('node ship/stamp.mjs --report'))
+        self.assertIn('--pr <N>', text)
+
+
 if __name__ == '__main__':
     unittest.main()
