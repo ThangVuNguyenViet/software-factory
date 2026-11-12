@@ -1,8 +1,16 @@
 #!/usr/bin/env python3
-"""The deterministic steps of the ship routine, shared by every project. AO owns the sessions, the AI review and the merge.
+"""The one ship command, shared by every project (owner, 2026-11-12: exactly one ship). Run inside the PR's worktree.
 
-Work reaches the main branch only through these steps: a gate, AO's review, then the owner's `ship` or `changes: <notes>` on the
-exact commit they were shown, merged by AO at that commit. Run inside the ticket's checkout (an AO worker's worktree).
+  ship --pr N --page FILE [--summary TEXT] [--base BRANCH] [--report DIR] [--no-gate]
+                                                the default path, what a worker runs when a PR is pushed and its review page
+                                                built: the gate, the stamped page with its Merge link posted to the thread before
+                                                and after the gate, and the signed receipt the Merge button reads. No GitHub call.
+                                                The steps are in bin/ship-local, which this runs; `bin/ship-local` itself is an old
+                                                name for the same command.
+
+The steps below stay for the scripts that call them (bin/ship-local runs `ship gate`; hackathon's ship-review skill runs `diff`,
+`gate`, `request-approval` and `record`). `request-approval`, `record`, `merge` and `review` are the old GitHub path: each prints
+a line on stderr naming what replaces it, and still runs.
 
   ship path                                     print where this checkout's report belongs: inside its git directory, so a reboot
                                                 keeps it and it never enters a commit
@@ -856,7 +864,37 @@ def merge(args):
     print(f'merged {approved[:9]} through AO.')
 
 
+# Steps of the old path: each still runs, after one line on stderr naming what replaces it.
+DEPRECATED = {
+    'request-approval': 'the review page and its Merge link come from `bin/ship --pr N --page FILE`',
+    'record': "the owner's verdict is the Merge button or a PR review, not a typed word",
+    'merge': "the owner's Merge button merges the reviewed head (bin/merge-button); workers never merge",
+    'review': "AO's native review runs once per head (`ao review trigger`); `ship review` rounds add nothing to it",
+}
+SUBCOMMANDS = ('path', 'diff', 'gate', 'status', 'request-approval', 'record', 'merge', 'review')
+
+
+def default_path(argv):
+    """`ship --pr N --page FILE ...`: the steps in bin/ship-local, with its flags."""
+    import importlib.machinery
+    import importlib.util
+
+    loader = importlib.machinery.SourceFileLoader('ship_local', str(Path(__file__).resolve().parent / 'ship-local'))
+    spec = importlib.util.spec_from_loader('ship_local', loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module.main(argv, prog='ship')
+
+
 def main():
+    argv = sys.argv[1:]
+    if not argv or argv[0] in ('-h', '--help'):
+        print(__doc__)
+        sys.exit(0 if argv else 2)
+    if argv[0] not in SUBCOMMANDS:
+        sys.exit(default_path(argv))
+    if argv[0] in DEPRECATED:
+        print(f'ship: `ship {argv[0]}` is deprecated: {DEPRECATED[argv[0]]}.', file=sys.stderr)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('path').set_defaults(run=path)

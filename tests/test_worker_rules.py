@@ -53,7 +53,8 @@ class ReviewPageRules(unittest.TestCase):
     def test_names_the_repo_ship_and_never_the_old_copy_as_the_one_to_use(self):
         text = RULES.read_text()
         self.assertIn("Use software-factory's `bin/ship`", text)
-        self.assertIn('bin/ship-local --pr <N> --page <page.html>', text)
+        self.assertIn('bin/ship --pr <N> --page <page.html>', text)
+        self.assertIn('the one ship command', text)
         self.assertIn('makes no GitHub call', text)
         self.assertIn('never `~/Workspace/deepseek-stack/bin/ship`', text)
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""The one command a worker runs when it finishes a PR. It works with no network: no gh, no GitHub REST or GraphQL call.
+"""The steps of `bin/ship --pr N --page FILE`, the one command a worker runs when it finishes a PR. It works with no network: no gh,
+no GitHub REST or GraphQL call. `bin/ship-local` is the old name: run directly, it prints a line saying so and does the same.
 
-  ship-local --pr N --page FILE [--summary TEXT] [--base BRANCH] [--no-gate]
+  ship --pr N --page FILE [--summary TEXT] [--base BRANCH] [--no-gate]
 
 Run in the PR's worktree, with the review page FILE built (bin/review-page build) and everything committed. It:
   1. writes the local Merge link for HEAD (bin/merge-button's link: the ledger records that the page shows HEAD), and
@@ -180,8 +181,8 @@ def gate_from(report, head):
     return {'state': 'passed' if gate.get('ok') else 'failed', 'position': None, 'commit': head, 'steps': gate.get('steps', [])}
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(argv=None, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--pr', required=True, type=int)
     parser.add_argument('--page', required=True)
     parser.add_argument('--summary', default='')
@@ -253,4 +254,5 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    print('ship-local: `bin/ship-local` is deprecated: run `bin/ship --pr N --page FILE` (same flags).', file=sys.stderr)
     sys.exit(main())
