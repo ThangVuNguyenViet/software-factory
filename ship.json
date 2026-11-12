@@ -8,6 +8,7 @@
     { "name": "ticket loop", "run": "cd loop/scripts && uv run -q --no-project --with pyyaml python -m unittest test_loop test_after_merge test_eligibility" },
     { "name": "explainer", "run": "node --test explainer/*.test.mjs" },
     { "name": "Pi sees every skill", "run": "bin/agent-skills --check && node --test pi/agent-skills/*.test.mjs", "static": true },
+    { "name": "ship scripts", "run": "node --test ship/*.test.mjs && node ship/provider-neutral.mjs", "static": true },
     { "name": "AO role tools", "run": "cd pi/ao-role-tools && npm ci --ignore-scripts --legacy-peer-deps && node --test *.test.mjs", "static": true }
   ],
   "design": {
@@ -17,5 +18,6 @@
       { "name": "Script imports", "kind": "imports-ts", "root": ".", "exclude": ["tests/fixtures", "plans"], "watch": ["design/", "explainer/", "procedures/"] }
     ]
   },
+  "review": { "procedure": ["bin/ship", "procedures/ship.procedure.yaml", "ship", "loop/scripts/after_merge.py", "loop/scripts/ledger.py", "bin/merge-button"] },
   "ci": { "toolchains": { "python": "3.12", "uv": "latest", "node": "26", "pnpm": "10" } }
 }
