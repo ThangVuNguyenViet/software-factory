@@ -11,6 +11,7 @@ the ticket loop.
 A spawn is refused when any of these holds (limits from the project's ship.json `capacity`, see bin/machine.py):
   - live workers in the project >= maxWorkers (6)
   - live agent sessions on this Mac, all projects and standalone, orchestrators included >= maxSessionsMachine (12)
+  - AO worktrees of the project >= maxWorktrees (15)
   - macOS memory pressure level >= memoryPressureLevel (3; macOS reports 1 normal, 2 warning, 4 critical)
   - swap used > swapPercent (80) percent
   - free disk < diskFloorGiB (10) GiB
@@ -49,6 +50,12 @@ def decide(project_id, measured, sessions, limit, at=None):
         reasons.append(f'{len(machine_wide)} live agent sessions on this Mac ({split}), the machine cap is {limit["maxSessionsMachine"]}')
     if project_id and len(workers) >= limit['maxWorkers']:
         reasons.append(f'{len(workers)} live workers in {project_id}, the cap is {limit["maxWorkers"]} (ship.json capacity.maxWorkers)')
+    trees = measured.get('worktrees')
+    if project_id and trees is not None and len(trees) >= limit['maxWorktrees']:
+        reasons.append(
+            f'{len(trees)} AO worktrees for {project_id}, the cap is {limit["maxWorktrees"]} (ship.json capacity.maxWorktrees); '
+            f'bin/prune-worktrees --project {project_id} removes those of exited and terminated sessions'
+        )
     if measured['pressure'] is not None and measured['pressure'] >= limit['memoryPressureLevel']:
         reasons.append(f'memory pressure is level {measured["pressure"]}, the limit is below {limit["memoryPressureLevel"]}')
     if measured['swapPercent'] is not None and measured['swapPercent'] > limit['swapPercent']:
@@ -80,7 +87,7 @@ def check(project_id, as_json):
     except (machine.Unavailable, ValueError) as error:
         print(f'capacity: cannot measure: {error}', file=sys.stderr)
         return 2
-    measured = machine.measure()
+    measured = {**machine.measure(), 'worktrees': machine.worktrees(project_id) if project_id else None}
     reasons, candidates = decide(project_id, measured, sessions, limit)
     override = machine.active_override()
     if as_json:

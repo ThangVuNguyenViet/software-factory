@@ -10,14 +10,18 @@ A process is reaped only when all of these hold:
     pi-claude-code starts, or a bun or node process running a Pi package. Shells, test runners and anything else are left;
   - it is not Docker, a browser, an editor or the Agent Orchestrator app, by command line, whatever its environment says;
   - its owner is this user.
-Its descendants that pass the same checks go with it. --apply sends plain SIGTERM (`kill PID`), never SIGKILL, and prints each PID;
+Its descendants that pass the same checks go with it.
+
+It also stops leftover preview servers: a process matching a pattern in any project's ship.json `capacity.previewServers` (hackathon:
+serve-studio-preview.mjs), whose parent is launchd because the gate, capture or test run that started it has exited, and that has run
+for an hour or more. bin/gate-census lists the same leftovers. --apply sends plain SIGTERM (`kill PID`), never SIGKILL, and prints each PID;
 a process that ignores it is reported on the next run. AO is read once (`ao session ls --all --include-terminated --json`); when it
 cannot be read, nothing is touched.
 
 bin/dev.dartdesk.reap-orphans.plist runs this dry run every 10 minutes into ~/Library/Logs/reap-orphans.log. It is not loaded by
 anything here; the owner loads it.
 
-Environment: AO (the ao binary), REAP_PS (a file holding `ps -axww -E -o pid=,ppid=,uid=,rss=,command=` output, for tests),
+Environment: AO (the ao binary), REAP_PS (a file holding `ps -axww -E -o pid=,ppid=,uid=,rss=,etime=,command=` output, for tests),
 REAP_KILL (the kill binary).
 """
 
@@ -49,19 +53,45 @@ def processes():
         text = Path(os.environ['REAP_PS']).read_text()
     else:
         text = subprocess.run(
-            ['ps', '-axww', '-E', '-o', 'pid=,ppid=,uid=,rss=,command='], text=True, capture_output=True, check=True
+            ['ps', '-axww', '-E', '-o', 'pid=,ppid=,uid=,rss=,etime=,command='], text=True, capture_output=True, check=True
         ).stdout
     found = []
     for line in text.splitlines():
-        parts = line.split(None, 4)
-        if len(parts) < 5 or not parts[0].isdigit():
+        parts = line.split(None, 5)
+        if len(parts) < 6 or not parts[0].isdigit():
             continue
-        pid, ppid, uid, rss, rest = parts
+        pid, ppid, uid, rss, etime, rest = parts
         session = SESSION.search(rest)
         # ps -E appends the environment after the command; the command is what comes before the first NAME=value of it.
         command = re.split(r'\s[A-Z_][A-Z0-9_]*=', rest, maxsplit=1)[0]
-        found.append({'pid': int(pid), 'ppid': int(ppid), 'uid': int(uid), 'rss': int(rss) * 1024, 'command': command,
+        found.append({'pid': int(pid), 'ppid': int(ppid), 'uid': int(uid), 'rss': int(rss) * 1024, 'age': seconds(etime), 'command': command,
                       'session': session.group(1) if session else None})  # fmt: skip
+    return found
+
+
+def seconds(etime):
+    """ps etime ([[dd-]hh:]mm:ss) in seconds; 0 when it cannot be read."""
+    days, _, rest = etime.rpartition('-')
+    try:
+        parts = [int(p) for p in rest.split(':')]
+        while len(parts) < 3:
+            parts.insert(0, 0)
+        return int(days or 0) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+    except ValueError:
+        return 0
+
+
+PREVIEW_MIN_SECONDS = 3600
+
+
+def leftover_previews(procs, uid, patterns):
+    """[(process, reason)]: preview servers (ship.json capacity.previewServers) whose starter has exited (parent pid 1) and that have
+    run an hour or more, so a preview an agent just started in the background is left alone."""
+    found = []
+    for proc in machine.leftover_previews([p for p in procs if p['uid'] == uid and not NEVER.search(p['command'])], patterns):
+        if proc['age'] >= PREVIEW_MIN_SECONDS:
+            owner = f' of {proc["session"]}' if proc.get('session') else ''
+            found.append((proc, f'preview server{owner}: its starter has exited, running {proc["age"] // 3600} h'))
     return found
 
 
@@ -110,7 +140,10 @@ def main(argv=None):
     except machine.Unavailable as error:
         print(f'reap-orphans: AO cannot be read, so nothing is touched: {error}', file=sys.stderr)
         return 2
-    found = orphans(processes(), states, os.getuid())
+    procs = processes()
+    found = orphans(procs, states, os.getuid())
+    taken = {p['pid'] for p, _ in found}
+    found += [pair for pair in leftover_previews(procs, os.getuid(), machine.preview_patterns()) if pair[0]['pid'] not in taken]
     stopped, failed = [], []
     if args.apply:
         for proc, _ in found:

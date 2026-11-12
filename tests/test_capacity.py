@@ -234,19 +234,21 @@ class Override(Fixture):
 
 
 PS = """\
-  101     1  501  900000 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon AO_PROJECT_ID=hackathon AO_SESSION_ID=hackathon-1
-  102   101  501  200000 /opt/homebrew/bin/claude -p --model opus --system-prompt-file /tmp/pi-claude-code-x AO_SESSION_ID=hackathon-1
-  103   101  501    5000 node scripts/ship-gate.mjs AO_SESSION_ID=hackathon-1
-  201     1  501  800000 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon AO_SESSION_ID=hackathon-2
-  301     1  501  700000 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon AO_SESSION_ID=gone-9
-  401     1  501   10000 /Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao chat-host hackathon-1 x AO_SESSION_ID=hackathon-1
-  402     1  501   10000 /Applications/Docker.app/Contents/MacOS/com.docker.backend AO_SESSION_ID=hackathon-1
-  403     1  501   10000 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --load-extension=/u/.pi/agent/x AO_SESSION_ID=hackathon-1
-  404     1  501   10000 /Applications/Visual Studio Code.app/Contents/MacOS/Electron node /u/pi-coding-agent/x AO_SESSION_ID=hackathon-1
-  405     1  501   10000 /Applications/Docker.app/Contents/MacOS/com.docker.vmnetd node /u/ao-pi-acp/x AO_SESSION_ID=hackathon-1
-  501     1    0  700000 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon AO_SESSION_ID=hackathon-1
-  601     1  501  700000 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon
-"""
+  101     1  501  900000 02:00:00 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon AO_PROJECT_ID=hackathon AO_SESSION_ID=hackathon-1
+  102   101  501  200000 02:00:00 /opt/homebrew/bin/claude -p --model opus --system-prompt-file /tmp/pi-claude-code-x AO_SESSION_ID=hackathon-1
+  103   101  501    5000 02:00:00 node scripts/ship-gate.mjs AO_SESSION_ID=hackathon-1
+  201     1  501  800000 02:00:00 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon AO_SESSION_ID=hackathon-2
+  301     1  501  700000 02:00:00 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon AO_SESSION_ID=gone-9
+  401     1  501   10000 02:00:00 /Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao chat-host hackathon-1 x AO_SESSION_ID=hackathon-1
+  402     1  501   10000 02:00:00 /Applications/Docker.app/Contents/MacOS/com.docker.backend AO_SESSION_ID=hackathon-1
+  403     1  501   10000 02:00:00 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --load-extension=/u/.pi/agent/x AO_SESSION_ID=hackathon-1
+  404     1  501   10000 02:00:00 /Applications/Visual Studio Code.app/Contents/MacOS/Electron node /u/pi-coding-agent/x AO_SESSION_ID=hackathon-1
+  405     1  501   10000 02:00:00 /Applications/Docker.app/Contents/MacOS/com.docker.vmnetd node /u/ao-pi-acp/x AO_SESSION_ID=hackathon-1
+  501     1    0  700000 02:00:00 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon AO_SESSION_ID=hackathon-1
+  701     1  501   90000 10:20:00 /opt/homebrew/bin/node /w/hackathon-162/recommendation-module/scripts/serve-studio-preview.mjs /tmp/studio-split-x/deployment.json AO_SESSION_ID=hackathon-2
+  702     1  501   90000 00:05:00 /opt/homebrew/bin/node /w/hackathon-9/recommendation-module/scripts/serve-studio-preview.mjs /tmp/d.json AO_SESSION_ID=hackathon-2
+  703   201  501   90000 10:00:00 /opt/homebrew/bin/node /w/x/recommendation-module/scripts/serve-studio-preview.mjs /tmp/e.json AO_SESSION_ID=hackathon-2
+  601     1  501  700000 02:00:00 /opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon"""
 
 
 class Reaper(Fixture):
@@ -291,6 +293,131 @@ class Reaper(Fixture):
         self.assertNotIn('--apply', plist.split('<plist')[1], 'the scheduled run never stops anything')
         self.assertIn('<key>StartInterval</key><integer>600</integer>', plist)
         self.assertIn('Library/Logs/reap-orphans.log', plist)
+
+
+class PreviewServers(Fixture):
+    """A preview server left by an exited gate, capture or test run: bin/reap-orphans stops it, bin/gate-census lists it."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / 'ps.txt').write_text(PS.replace(' 501 ', f' {os.getuid()} '))
+        self.kills = self.root / 'kills'
+        self.env.update({
+            'REAP_PS': str(self.root / 'ps.txt'),
+            'REAP_KILL': str(self.tool('kill', f'#!/bin/sh\necho "$@" >> {self.kills}\n')),
+            'CAPACITY_PREVIEW_PATTERNS': 'serve-studio-preview[.]mjs',
+        })  # fmt: skip
+        self.sessions([worker('hackathon-1', status='exited', state='exited'), worker('hackathon-2')])
+
+    def test_the_reaper_stops_a_preview_whose_starter_is_gone_and_only_with_apply(self):
+        found = json.loads(self.run_bin('reap-orphans', '--json', ok=0).stdout)
+        previews = [o['pid'] for o in found['orphans'] if 'preview server' in o['reason']]
+        self.assertEqual(previews, [701], "a live session's server counts too; one under an hour old or with a live parent does not")
+        self.assertFalse(self.kills.exists(), 'dry run is the default')
+        self.run_bin('reap-orphans', '--apply', ok=0)
+        self.assertIn('701', self.kills.read_text().split())
+        self.assertNotIn('702', self.kills.read_text().split())
+        self.assertNotIn('703', self.kills.read_text().split())
+
+    def test_without_preview_patterns_no_server_is_touched(self):
+        self.env['CAPACITY_PREVIEW_PATTERNS'] = ''
+        found = json.loads(self.run_bin('reap-orphans', '--json', ok=0).stdout)
+        self.assertEqual([o for o in found['orphans'] if 'preview server' in o['reason']], [])
+
+    def test_the_census_lists_leftover_previews_and_does_not_fail_for_them(self):
+        ps = self.root / 'census-ps'
+        ps.write_text(
+            '#!/bin/sh\ncat <<EOF\n'
+            '  701     1 10:20:00 node /w/recommendation-module/scripts/serve-studio-preview.mjs /tmp/a.json\n'
+            '  703   201 10:00:00 node /w/recommendation-module/scripts/serve-studio-preview.mjs /tmp/b.json\n'
+            '  201     1 10:00:00 node vitest\nEOF\n'
+        )
+        ps.chmod(0o755)
+        env = {**self.env, 'SHIP_PS': str(ps), 'SHIP_GATE_LOCK': str(self.root / 'gate.lock'), 'SHIP_GATE_HEAVY': 'nothing-heavy-here'}
+        result = subprocess.run([str(ROOT / 'bin/gate-census'), '--json'], env=env, capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([p['pid'] for p in json.loads(result.stdout)['leftoverPreviews']], [701])
+
+
+class Worktrees(Fixture):
+    """The worktree cap (bin/capacity) and bin/prune-worktrees."""
+
+    def setUp(self):
+        super().setUp()
+        self.trees = Path(self.env['AO_DATA_DIR']) / 'worktrees' / 'hackathon'
+        self.archive_log = self.root / 'archived'
+        self.env['SESSION_ARCHIVE'] = str(
+            self.tool('session-archive', f'#!/bin/sh\necho "$@" >> {self.archive_log}\necho \'{{"action":"archived","reason":"ok"}}\'\n')
+        )
+
+    def tree(self, name, dirty=False, unpushed=False):
+        path = self.trees / name
+        path.mkdir(parents=True)
+        run = lambda *a: subprocess.run(['git', '-C', str(path), *a], capture_output=True, check=True)
+        run('init', '-q', '-b', 'main')
+        run('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'c')
+        if not unpushed:
+            run('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        if dirty:
+            (path / 'notes.txt').write_text('x')
+        return path
+
+    def test_capacity_refuses_at_the_worktree_cap_and_reads_it_from_ship_json(self):
+        for i in range(15):
+            (self.trees / f'hackathon-{i}').mkdir(parents=True)
+        (self.trees / 'orchestrator').mkdir()
+        self.assertIn(
+            '15 AO worktrees for hackathon, the cap is 15', self.run_bin('capacity', 'check', '--project', 'hackathon', ok=1).stdout
+        )
+        self.sessions([], ship={'capacity': {'maxWorktrees': 16}})
+        self.run_bin('capacity', 'check', '--project', 'hackathon', ok=0)
+
+    def setup_sessions(self):
+        self.tree('hackathon-1')
+        self.tree('hackathon-2', dirty=True)
+        self.tree('hackathon-3', unpushed=True)
+        self.tree('hackathon-4')
+        self.tree('hackathon-5')
+        self.tree('stray-9')
+        self.sessions([
+            worker('hackathon-1', status='exited', state='exited'),
+            worker('hackathon-2', status='terminated', state='exited'),
+            worker('hackathon-3', status='exited', state='exited'),
+            worker('hackathon-4', state='idle'),
+            worker('hackathon-5'),
+        ])  # fmt: skip
+
+    def test_dry_run_lists_exited_and_terminated_sessions_and_changes_nothing(self):
+        self.setup_sessions()
+        rows = {r['session']: r for r in json.loads(self.run_bin('prune-worktrees', '--project', 'hackathon', '--json', ok=0).stdout)}
+        self.assertEqual(rows['hackathon-1']['action'], 'clean and pushed')
+        self.assertEqual(rows['hackathon-2']['action'], 'rescue first')
+        self.assertIn('1 uncommitted', rows['hackathon-2']['detail'])
+        self.assertEqual(rows['hackathon-3']['action'], 'rescue first')
+        self.assertIn('1 commit(s) on no remote branch', rows['hackathon-3']['detail'])
+        self.assertEqual(rows['hackathon-4']['action'], 'live, left alone')
+        self.assertEqual(rows['hackathon-5']['action'], 'live, left alone')
+        self.assertEqual(rows['stray-9']['action'], 'left')
+        self.assertFalse(self.archive_log.exists())
+
+    def test_apply_archives_through_session_archive_never_a_live_session_then_runs_cleanup(self):
+        self.setup_sessions()
+        self.run_bin('prune-worktrees', '--project', 'hackathon', '--apply', ok=0)
+        self.assertEqual(
+            sorted(self.archive_log.read_text().splitlines()),
+            ['--apply --json hackathon-1', '--apply --json hackathon-2', '--apply --json hackathon-3'],
+            'the archive rescues the dirty and unpushed ones first; live and unlisted ones are never passed',
+        )
+        calls = json.loads((self.root / 'ao.json').read_text())['calls']
+        self.assertIn(['session', 'cleanup', '--project', 'hackathon'], calls)
+        self.assertEqual(json.loads((self.root / 'ao.json').read_text())['cleanupStdin'], 'yes\n')
+
+    def test_without_session_archive_nothing_is_archived(self):
+        self.setup_sessions()
+        self.env['SESSION_ARCHIVE'] = str(self.root / 'missing')
+        rows = json.loads(self.run_bin('prune-worktrees', '--project', 'hackathon', '--apply', '--json', ok=0).stdout)
+        self.assertEqual({r.get('outcome') for r in rows if r['action'] in ('clean and pushed', 'rescue first')}, {'skipped'})
+        self.assertTrue((self.trees / 'hackathon-2').exists())
 
 
 class RetireIdle(Fixture):
@@ -478,6 +605,7 @@ class Thresholds(unittest.TestCase):
                 'hardSwapPercent': 95,
                 'maxWorkers': 6,
                 'maxSessionsMachine': 12,
+                'maxWorktrees': 15,
                 'memoryPressureLevel': 3,
                 'swapPercent': 80,
                 'diskFloorGiB': 10,

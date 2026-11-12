@@ -5,6 +5,10 @@ Limits come from the `capacity` object of a project's ship.json (its checkout on
 
   maxWorkers           6   live worker sessions in the project before a spawn is refused
   maxSessionsMachine   12  live agent sessions on this Mac, every project and standalone, orchestrators included: memory is shared
+  maxWorktrees         15  AO worktrees of the project ($AO_DATA_DIR/worktrees/<project>) before a spawn is refused; bin/prune-worktrees
+                           removes those of exited and terminated sessions
+  previewServers       []  regular expressions for the project's preview servers (hackathon: "serve-studio-preview[.]mjs"); one whose
+                           parent has exited is a leftover that bin/gate-census lists and bin/reap-orphans stops
   memoryPressureLevel  3   refuse at this macOS pressure level or above (macOS reports 1 normal, 2 warning, 4 critical)
   swapPercent          80  refuse when more than this share of swap is in use
   diskFloorGiB         10  refuse, and bin/disk-report alerts, below this much free disk
@@ -31,6 +35,7 @@ DEFAULTS = {
     'hardSwapPercent': 95,
     'maxWorkers': 6,
     'maxSessionsMachine': 12,
+    'maxWorktrees': 15,
     'memoryPressureLevel': 3,
     'swapPercent': 80,
     'diskFloorGiB': 10,
@@ -119,6 +124,45 @@ def project_path(project_id):
     return ao_json('project', 'get', project_id)['project']['path']
 
 
+def preview_patterns():
+    """The previewServers patterns of every AO project's ship.json (CAPACITY_PREVIEW_PATTERNS, one per line, replaces them)."""
+    given = os.environ.get('CAPACITY_PREVIEW_PATTERNS')
+    if given is not None:
+        return [line for line in given.splitlines() if line.strip()]
+    try:
+        projects = ao_json('project', 'ls').get('projects') or []
+    except Unavailable:
+        return []
+    found = set()
+    for project in projects:
+        try:
+            config = json.loads((Path(project_path(project['id'])) / 'ship.json').read_text()).get('capacity') or {}
+        except (Unavailable, KeyError, OSError, ValueError):
+            continue
+        found.update(p for p in config.get('previewServers') or [] if isinstance(p, str) and p)
+    return sorted(found)
+
+
+def leftover_previews(procs, patterns):
+    """Preview servers whose starter is gone: the command matches a pattern and the parent is launchd (pid 1), so the gate, capture or
+    test run that started it has exited. Each proc is a dict with at least pid, ppid and command. A bad pattern is skipped."""
+    compiled = []
+    for pattern in patterns:
+        try:
+            compiled.append(re.compile(pattern))
+        except re.error:
+            continue
+    return [p for p in procs if p.get('ppid') == 1 and any(rx.search(p.get('command', '')) for rx in compiled)]
+
+
+def worktrees(project_id):
+    """The session worktree folders AO keeps for a project (its orchestrator's folder not counted)."""
+    root = ao_data() / 'worktrees' / project_id
+    if not root.is_dir():
+        return []
+    return sorted(p.name for p in root.iterdir() if p.is_dir() and p.name != 'orchestrator')
+
+
 def capacity_config(ship_json_text):
     """The `capacity` object of a ship.json text, {} when absent. Raises ValueError for a value that is not a non-negative number."""
     config = json.loads(ship_json_text or '{}').get('capacity') or {}
@@ -135,6 +179,14 @@ def limits(project_id=None):
         ship = Path(project_path(project_id)) / 'ship.json'
         found.update({k: v for k, v in capacity_config(ship.read_text() if ship.exists() else '').items() if k in DEFAULTS})
     return found
+
+
+def limits_or_default(project_id):
+    """limits(project_id), or the defaults when the project or its ship.json cannot be read."""
+    try:
+        return limits(project_id)
+    except (Unavailable, ValueError, OSError):
+        return dict(DEFAULTS)
 
 
 def parse_time(text):
