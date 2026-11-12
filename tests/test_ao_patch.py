@@ -186,6 +186,7 @@ class AoPatch(unittest.TestCase):
             'AO_PATCH_APP': str(self.app),
             'AO_PATCH_PROJECT': 'software-factory',
             'AO_PATCH_RESTART_WAIT': '0',
+            'AO_PATCH_NO_GATE': '1',
             'GIT_AUTHOR_NAME': 't',
             'GIT_AUTHOR_EMAIL': 't@t',
             'GIT_COMMITTER_NAME': 't',

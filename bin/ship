@@ -234,7 +234,13 @@ def gate(args):
             )
     code, steps = 0, []
     ticket = {'pr': args.pr, 'head': head(), 'static': bool(args.static), 'report': str(report.resolve())}
-    with shipgate.machine_gate(ticket) as slot:
+    try:
+        guard = shipgate.worktree_guard(' '.join(sys.argv)).__enter__()
+    except shipgate.GateAlreadyRunning as error:
+        sys.exit(f'ship: {error}')
+    with guard, shipgate.machine_gate(ticket) as slot:
+        # A step that calls bin/gate-run (a project's own gate script) runs inside this slot instead of queueing behind it.
+        os.environ['SHIP_GATE_HELD'] = str(os.getpid())
         deadline = time.monotonic() + gate_timeout(config)
         for step in planned:
             if code:
