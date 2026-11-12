@@ -7,7 +7,7 @@ import { RESEARCH_PROCEDURE, hasPageMarker, matchAny, referenceFiles, referenceP
 /**
  * The worker's tool_call gate: the owner rules a worker breaks by acting, refused before the tool runs.
  *
- * - UI before research (owner rules O1, O2): WRITING a UI file needs a references.json with at least 3 studied references in
+ * - UI before research (owner rules O2, W7): WRITING a UI file needs a references.json with at least 3 studied references in
  *   the session's research folder, $AO_DATA_DIR/artifacts/$AO_SESSION_ID/research[/<topic>]/references.json. UI files are the
  *   project's ship.json `ui.globs` and any .html written into the session artifact folder, except an owner-reading page:
  *   one carrying the page marker (<meta name="review-page"> or <meta name="explainer">, or the shared review stylesheet that
@@ -75,7 +75,7 @@ export function researchBlock(why, artifacts, config) {
   const expected = join(artifacts, 'research', '<topic>', 'references.json');
   const detail = files.length ? problems.flat().slice(0, 6).join('; ') : `${expected} does not exist`;
   return block(
-    `${why}. UI is built only after its references are studied (owner rules O1, O2). Missing: ${detail}. ` +
+    `${why}. UI is built only after its references are studied (owner rules O2, W7). Missing: ${detail}. ` +
     `Run the ui-research procedure first (software-factory ${RESEARCH_PROCEDURE}): it screenshots at least ${config.minReferences} ` +
     `real products with ao browser screenshot and writes ${expected}, each reference with "url", "screenshot", "takeaway" and "avoid".`,
   );
