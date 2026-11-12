@@ -3,6 +3,11 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+# A called workflow gets no more than its caller grants; with the repository's read-only default every run failed at startup.
+permissions:
+  statuses: write
+  pull-requests: write
+  contents: read
 jobs:
   reviewed:
     uses: ./.github/workflows/ship-reviewed.yml

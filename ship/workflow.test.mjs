@@ -23,7 +23,18 @@ test('the pending status never overwrites a review that landed first, and its na
   assert.match(workflow, /if \[ "\$state" = success \]; then exit 0; fi/);
 });
 
-test('CI enforces: with the publish step on main, a ready PR without the review status goes back to draft', () => {
-  assert.match(workflow, /SHIP_REVIEWED_ENFORCE: '1'/);
-  assert.ok(existsSync(new URL('./publish.mjs', import.meta.url)), 'enforcement needs the step that posts the status');
+test('CI warns only for now: enforcement is off until every open PR has published its page and the owner agrees', () => {
+  assert.equal((workflow.match(/SHIP_REVIEWED_ENFORCE: '[01]'/g) ?? []).length, 1, 'one switch for the whole job');
+  assert.match(workflow, /SHIP_REVIEWED_ENFORCE: '0'/);
+  // A pending status turns every PR from CLEAN to UNSTABLE, so warn-only posts none.
+  assert.match(workflow, /if: github\.event_name == 'pull_request' && env\.SHIP_REVIEWED_ENFORCE == '1'/);
+  assert.ok(existsSync(new URL('./publish.mjs', import.meta.url)), 'the step that posts the status is on main for when it is turned on');
+});
+
+test('the caller grants the write permissions the reusable workflow asks for, or every run fails at startup', () => {
+  const caller = readFileSync(new URL('../.github/workflows/ship-reviewed-checks.yml', import.meta.url), 'utf8');
+  for (const permission of ['statuses: write', 'pull-requests: write', 'contents: read']) {
+    assert.ok(workflow.includes(permission), permission);
+    assert.ok(caller.includes(permission), `the caller lacks ${permission}`);
+  }
 });
