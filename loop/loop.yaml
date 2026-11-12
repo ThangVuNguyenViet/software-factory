@@ -17,7 +17,7 @@ events:
   thread-done: [housekeep, sweep, list, dispatch]   # an AO session ended, so room and blockers changed
   accept:      [housekeep, sweep, list, dispatch]   # the owner pressed Accept on a research, plan or explainer page; with tickets named it runs --start instead
 
-# What the loop may start by itself. While `launch` is false, everything waits for the owner's `start <n>`.
+# What the loop may start by itself (owner, 2026-11-12: yes to autostart, at most 4 running). With `launch: false`, everything waits for the owner's `start <n>`.
 autostart:
   max_running: 4            # the loop's live AO sessions at once (a ticket's issue session, or `propose <lane>`); LOOP_MAX_ACTIVE overrides. The Mac's room, not a goal.
   park:                     # out of POC scope (owner, 2026-11-07): never started; eligibility.py proposes to close a ticket that matches. Matched on the title.
@@ -28,7 +28,7 @@ autostart:
     nestle: {match: '(?i)nestl', project: nestle-vn}
     factory: {match: '(?i)^software-factory\b', project: software-factory}
   harness:                  # the AO harness of a started session; empty uses the AO project's worker agent
-  launch: false             # owner: nothing starts without `start <n>`; launch.py only says what it would start. The owner's start always spawns.
+  launch: true              # owner, 2026-11-12: start the next unblocked ticket without `start <n>`, within max_running (never above 4, loop.py HARD_CAP). The owner's start always spawns.
 
 # Deterministic steps: a script reads {"state": {...}} on stdin and prints the keys it adds as JSON.
 run:

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import loop
 
@@ -96,7 +97,7 @@ class Sweep(unittest.TestCase):
     def test_agents_at_work_use_up_the_room(self):
         def build(root):
             make(root, 'a', 4, 'ready-for-agent')
-        found = self.run_sweep(build, active=3)
+        found = self.run_sweep(build, active=loop.MAX_ACTIVE)
         self.assertEqual(found['queue'], [])
         self.assertEqual(found['held_for_room'], 1)
 
@@ -256,8 +257,30 @@ class Autostart(unittest.TestCase):
         self.assertEqual(loop.lane_of(self.ticket(433, effort='kfc-headless-recommendation'), spec['lanes']), 'kfc')
         self.assertEqual(loop.lane_of(self.ticket(32, 'nestle-vn'), spec['lanes']), 'nestle')
         self.assertEqual(loop.lane_project(spec['lanes'], 'nestle'), 'nestle-vn')
-        self.assertIs(spec['launch'], False, "nothing starts without the owner's start <n>")
+        self.assertIs(spec['launch'], True, 'owner, 2026-11-12: the loop starts the next unblocked ticket by itself')
+        self.assertLessEqual(loop.max_running(spec), 4)
         self.assertNotIn('worker', spec, 'workers are AO sessions, not a headless command')
+
+
+class AtMostFour(unittest.TestCase):
+    """Owner, 2026-11-12: autostart, never more than 4 of the loop's sessions at once, whatever the config or environment says."""
+
+    def test_the_cap_holds_against_config_and_environment(self):
+        self.assertEqual(loop.max_running({'max_running': 4}), 4)
+        self.assertEqual(loop.max_running({'max_running': 2}), 2)
+        self.assertEqual(loop.max_running({'max_running': 12}), 4)
+        with mock.patch.dict(os.environ, {'LOOP_MAX_ACTIVE': '9'}):
+            self.assertEqual(loop.max_running({'max_running': 2}), 4)
+        with mock.patch.dict(os.environ, {'LOOP_MAX_ACTIVE': '1'}):
+            self.assertEqual(loop.max_running({'max_running': 4}), 1)
+
+    def test_launch_starts_only_what_room_under_four_leaves(self):
+        import launch
+
+        tasks = [{'step': 'start', 'ticket': {'repo': 'hackathon', 'number': n}} for n in range(10)]
+        picked = launch.todo({'tasks': tasks}, ['hackathon#90', 'hackathon#91', 'hackathon#92'], {'max_running': 12}, owner=False)
+        self.assertEqual(len(picked), 1)
+        self.assertEqual(launch.todo({'tasks': tasks}, [f'hackathon#{n}' for n in range(90, 94)], {'max_running': 4}, owner=False), [])
 
 
 class Housekeep(unittest.TestCase):
@@ -374,7 +397,9 @@ class Launch(unittest.TestCase):
     def test_the_loop_starts_nothing_by_itself_while_launch_is_off(self):
         import launch
         self.dispatch([self.ticket(433)])
-        done = launch.launch(sessions=[], sources=self.SOURCES, spawn=lambda c: self.fail('spawned without start <n>'))
+        off = {**loop.load_spec(), 'autostart': {**loop.load_spec()['autostart'], 'launch': False}}
+        with mock.patch.object(launch, 'load_spec', return_value=off):
+            done = launch.launch(sessions=[], sources=self.SOURCES, spawn=lambda c: self.fail('spawned without start <n>'))
         self.assertEqual((done['launched'], done['off'], done['would_launch']), ([], True, ['hackathon#433']))
 
     def test_the_loop_starts_only_within_the_room_when_launch_is_on(self):

@@ -18,7 +18,15 @@ DONE = {'resolved', 'done', 'closed', 'wontfix'}
 # A ticket on its way: built and waiting on the owner, so work that needs it can stack on its branch.
 BUILT = {'in-review'}
 OWNER = {'needs-info', 'ready-for-human', 'in-review'}
-MAX_ACTIVE = int(os.environ.get('LOOP_MAX_ACTIVE', '3'))
+# The loop's live sessions at once (owner, 2026-11-12: autostart within max 4). Config and LOOP_MAX_ACTIVE may lower it, never raise it.
+HARD_CAP = 4
+MAX_ACTIVE = min(HARD_CAP, int(os.environ.get('LOOP_MAX_ACTIVE', str(HARD_CAP))))
+
+
+def max_running(autostart=None):
+    """How many of the loop's sessions may run at once: loop.yaml's autostart.max_running or LOOP_MAX_ACTIVE, never above HARD_CAP."""
+    wanted = os.environ.get('LOOP_MAX_ACTIVE') or (autostart or {}).get('max_running') or HARD_CAP
+    return max(0, min(HARD_CAP, int(wanted)))
 # A ticket or effort untouched for longer than this may no longer say what is true.
 STALE_DAYS = 14
 FIELD = re.compile(r'^(Status|Type|Blocked by):[ \t]*(.*)$')
@@ -257,7 +265,7 @@ def not_running(tickets, running):
 def autostart_tasks(proposed, running, autostart, agent):
     """The tasks the loop starts by itself: the proposal's tickets taken one lane at a time in turn, then one `propose` task for each lane
     with nothing to start and nothing running, all within the room `max_running` leaves. A ticket already running is not started twice."""
-    room = max(0, int(os.environ.get('LOOP_MAX_ACTIVE', autostart.get('max_running', MAX_ACTIVE))) - len(running))
+    room = max(0, max_running(autostart) - len(running))
     lanes = autostart.get('lanes') or {}
     by_lane = {}
     for ticket in proposed:
