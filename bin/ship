@@ -7,10 +7,14 @@ exact commit they were shown, merged by AO at that commit. Run inside the ticket
   ship path                                     print where this checkout's report belongs: inside its git directory, so a reboot
                                                 keeps it and it never enters a commit
   ship diff --report DIR [--base BRANCH]        write the diff files the review reads; a BRANCH other than the default stacks this PR on that one
-  ship gate --report DIR [--base BRANCH] [--static]
+  ship gate --report DIR [--base BRANCH] [--static] [--pr N]
                                                 run the project's checks (ship.json) as named steps, static ones first, stopping at the
                                                 first failure; write each step to DIR/gate.json, and the diff files. --static runs only the
-                                                static steps (what CI calls) and never counts as a passed gate
+                                                static steps (what CI calls) and never counts as a passed gate. Gates on this machine run
+                                                in the order they asked (bin/shipgate.py); one running longer than ship.json's
+                                                "timeoutMinutes" (SHIP_GATE_TIMEOUT_SECONDS, default 60 min) is ended and frees the gate
+  ship status [--json]                          who holds the machine's gate and for how long, and each waiting gate's place, the gates
+                                                ahead of it and a guess at its wait
   ship request-approval --report DIR --summary TEXT [--pr N]
                                                 pin the commit, write DIR/approval.md, print the `Review needed:` line; when
                                                 ship.json declares design layers, draw the design diff (design/design-diff.mjs) into
@@ -29,8 +33,19 @@ exact commit they were shown, merged by AO at that commit. Run inside the ticket
 AO_SESSION_ID names the worker session whose PR is reviewed (AO sets it); SHIP_AO replaces the ao binary and SHIP_GH the gh binary.
 """
 
-import argparse, fcntl, json, os, re, shutil, signal, subprocess, sys, time
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import shipgate
 
 MAX_REWORKS = 2
 # Anthropic's code review fixes: at most three agent review rounds, then the approach is rethought rather than patched again.
@@ -78,52 +93,26 @@ def verdicts(report):
 MEMORY_POLL_SECONDS = float(os.environ.get('SHIP_MEMORY_POLL_SECONDS', 5))
 # Three readings in a row, so a passing peak does not stop a gate.
 MEMORY_CRITICAL_POLLS = 3
-MEMORY_WAIT_SECONDS = 600
 # EX_TEMPFAIL: run it again later.
 EXIT_TRY_LATER = 75
+# What timeout(1) exits with when it ends a command.
+EXIT_TIMED_OUT = 124
+GATE_TIMEOUT_SECONDS = 3600
+memory_level = shipgate.memory_level
 
 
-def memory_level():
-    """macOS's memory pressure: 1 normal, 2 warning, 4 critical. A test suite on top of critical pressure can freeze the machine."""
-    try:
-        return int(
-            subprocess.run(
-                [os.environ.get('SHIP_SYSCTL', 'sysctl'), '-n', 'kern.memorystatus_vm_pressure_level'],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            ).stdout
-        )
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return 1
+def gate_timeout(config):
+    """Seconds a whole gate may hold the machine's gate: SHIP_GATE_TIMEOUT_SECONDS, else ship.json's timeoutMinutes, else an hour."""
+    raw = os.environ.get('SHIP_GATE_TIMEOUT_SECONDS')
+    if raw:
+        return float(raw)
+    minutes = (config or {}).get('timeoutMinutes')
+    return float(minutes) * 60 if isinstance(minutes, (int, float)) and minutes > 0 else float(GATE_TIMEOUT_SECONDS)
 
 
-class machine_gate:
-    """One gate at a time across every project, since full test suites that overlap overload the machine. The kernel drops the
-    lock when this process dies, however it dies, and its children do not inherit it, so a crash cannot leave the queue stuck."""
-
-    def __enter__(self):
-        path = Path(os.environ.get('SHIP_GATE_LOCK', Path.home() / '.dsh/state/ship-gate.lock'))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.lock = open(path, 'w')
-        try:
-            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print('ship: waiting for another gate on this machine to finish', flush=True)
-            fcntl.flock(self.lock, fcntl.LOCK_EX)
-        waited = 0
-        while memory_level() >= 2 and waited < MEMORY_WAIT_SECONDS:
-            if not waited:
-                print('ship: waiting for memory pressure on this machine to fall', flush=True)
-            time.sleep(MEMORY_POLL_SECONDS)
-            waited += MEMORY_POLL_SECONDS
-
-    def __exit__(self, *_):
-        self.lock.close()
-
-
-def run_gate(command):
-    """Runs the gate at low priority in a process group of its own, and ends whatever it left running, also when this is stopped."""
+def run_gate(command, deadline=None):
+    """Runs the gate at low priority in a process group of its own, and ends whatever it left running, also when this is stopped.
+    Past `deadline` (time.monotonic()) the step is ended and EXIT_TIMED_OUT returned, so a hung suite frees the machine's gate."""
     # A test runner defaults to one thread per core, which alone can overload the machine; a project's own setting wins.
     env = {'VITEST_MAX_WORKERS': str(max(2, (os.cpu_count() or 4) // 4)), **os.environ}
     child = subprocess.Popen(command, shell=True, start_new_session=True, env=env, preexec_fn=lambda: os.nice(10))
@@ -136,8 +125,20 @@ def run_gate(command):
     try:
         while True:
             try:
-                return child.wait(timeout=MEMORY_POLL_SECONDS)
+                wait = MEMORY_POLL_SECONDS if deadline is None else max(0.01, min(MEMORY_POLL_SECONDS, deadline - time.monotonic()))
+                return child.wait(timeout=wait)
             except subprocess.TimeoutExpired:
+                if deadline is not None and time.monotonic() >= deadline:
+                    print(
+                        'ship: stopped the gate because it ran past its time limit and the other gates on this machine wait for it.',
+                        flush=True,
+                    )
+                    # A hung step may ignore SIGTERM; the slot is freed either way.
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                    return EXIT_TIMED_OUT
                 critical = critical + 1 if memory_level() >= 4 else 0
                 if critical >= MEMORY_CRITICAL_POLLS:
                     print(
@@ -151,6 +152,12 @@ def run_gate(command):
         # Nothing is left to end. macOS says EPERM rather than ESRCH while the group's last members are exiting.
         except (ProcessLookupError, PermissionError):
             pass
+
+
+def status(args):
+    """Reads the machine's gate from its local files only (no GitHub call), so any tool can show who holds it and who waits."""
+    state = shipgate.snapshot()
+    print(json.dumps(state, indent=1) if args.json else shipgate.status_text(state))
 
 
 def path(_args):
@@ -213,7 +220,8 @@ def gate(args):
         )
         print(f'only Markdown changed, so no suite ran; report {report}')
         return
-    planned = gate_steps(read_json('ship.json'))
+    config = read_json('ship.json')
+    planned = gate_steps(config)
     if args.static:
         planned = [step for step in planned if step['static']]
         if not planned:
@@ -221,14 +229,16 @@ def gate(args):
                 'ship: ship.json lists no static steps, so `ship gate --static` would pass without checking anything; mark the lint, type and rule steps "static": true.'
             )
     code, steps = 0, []
-    with machine_gate():
+    ticket = {'pr': args.pr, 'head': head(), 'static': bool(args.static), 'report': str(report.resolve())}
+    with shipgate.machine_gate(ticket):
+        deadline = time.monotonic() + gate_timeout(config)
         for step in planned:
             if code:
                 steps.append({'step': step['name'], 'static': step['static'], 'skipped': True})
                 continue
             print(f'ship: {step["name"]}', flush=True)
             started = time.time()
-            code = run_gate(step['run'])
+            code = run_gate(step['run'], deadline)
             steps.append(
                 {
                     'step': step['name'],
@@ -236,6 +246,7 @@ def gate(args):
                     'exitCode': code,
                     'seconds': round(time.time() - started),
                     **({'stoppedForMemory': True} if code == EXIT_TRY_LATER else {}),
+                    **({'timedOut': True} if code == EXIT_TIMED_OUT else {}),
                 }
             )
     result = {'ok': code == 0, 'commit': head(), 'base': base, 'steps': steps, **({'staticOnly': True} if args.static else {})}
@@ -692,7 +703,11 @@ def main():
     p.add_argument('--base')
     p.add_argument('--unrunnable')
     p.add_argument('--static', action='store_true')
+    p.add_argument('--pr', default=os.environ.get('SHIP_PR'))
     p.set_defaults(run=gate)
+    p = commands.add_parser('status')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(run=status)
     p = commands.add_parser('request-approval')
     p.add_argument('--report', required=True)
     p.add_argument('--summary', required=True)

@@ -1,0 +1,373 @@
+"""The machine's gate queue (bin/shipgate.py), replayed with real processes under a temporary lock path, never the live one.
+
+The first test reproduces what held hackathon's gates for 89 minutes on 12 Nov 2026: software-factory's bin/ship took the lock with a
+blocking flock, so a gate that polls every few seconds lost every hand-over. The rest show the fix: first come, first served; memory
+waits outside the slot; dead, crashed and stale gates are reaped; a waiting gate sees its place; two slots when configured; a timeout.
+"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SHIP = ROOT / 'bin' / 'ship'
+WORKER = ROOT / 'tests' / 'fixtures' / 'ship_queue' / 'gate_worker.py'
+
+
+class GateQueue(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.lock = root / 'state' / 'ship-gate.lock'
+        self.lock.parent.mkdir()
+        self.log = root / 'events.log'
+        self.log.touch()
+        self.level = root / 'level'
+        self.level.write_text('1')
+        sysctl = root / 'sysctl'
+        sysctl.write_text(f'#!/bin/sh\ncat {self.level}\n')
+        sysctl.chmod(0o755)
+        self.env = {
+            **os.environ,
+            'SHIP_GATE_LOCK': str(self.lock),
+            'SHIP_SYSCTL': str(sysctl),
+            'SHIP_CAFFEINATE': 'true',
+            'SHIP_GATE_POLL_SECONDS': '0.1',
+            'SHIP_GATE_SAY_SECONDS': '0.2',
+            'SHIP_MEMORY_POLL_SECONDS': '0.1',
+            'SHIP_PROGRESS_FILE': str(root / 'progress.log'),
+        }
+        for key in ('SHIP_GATE_CONCURRENCY', 'SHIP_GATE_STALE_SECONDS', 'AO_SESSION_ID', 'SHIP_PR'):
+            self.env.pop(key, None)
+        self.procs = []
+
+    def tearDown(self):
+        for proc in self.procs:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            for stream in (proc.stdout, proc.stderr):
+                if stream:
+                    stream.close()
+        self.tmp.cleanup()
+
+    def start(self, name, hold, mode='new', **env):
+        proc = subprocess.Popen(
+            [sys.executable, str(WORKER), name, str(self.log), str(hold), mode],
+            cwd=self.tmp.name,
+            env={**self.env, **env},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.procs.append(proc)
+        self.wait_for(f'{name} asked')
+        return proc
+
+    def events(self):
+        rows = [line.split() for line in self.log.read_text().splitlines()]
+        return [(float(at), name, event) for at, name, event in rows]
+
+    def wait_for(self, text, timeout=20):
+        end = time.time() + timeout
+        while time.time() < end:
+            if any(f'{name} {event}' == text for _, name, event in self.events()):
+                return
+            time.sleep(0.02)
+        self.fail(f'{text!r} never happened: {self.log.read_text()}')
+
+    def took_order(self):
+        return [name for _, name, event in self.events() if event == 'took']
+
+    def finish(self):
+        for proc in self.procs:
+            proc.wait(timeout=30)
+            if proc.returncode != -signal.SIGKILL:
+                self.assertEqual(proc.returncode, 0, proc.stderr.read())
+
+    def status(self):
+        done = subprocess.run([str(SHIP), 'status', '--json'], check=False, cwd=self.tmp.name, env=self.env, text=True, capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def queue_dir(self):
+        return self.lock.with_name(self.lock.name + '.queue')
+
+    def holder_file(self):
+        return self.lock.with_name(self.lock.name + '.holder')
+
+    # The bug, with the code before this change.
+
+    def test_before_the_fix_a_polling_gate_loses_every_hand_over_to_blocking_gates(self):
+        # deepseek-stack's gate polls every 0.5 s; software-factory's old gates block in the kernel and win each release.
+        self.start('H', 0.6, 'blocking')
+        self.wait_for('H took')
+        self.start('P', 0.1, 'poll', SHIP_GATE_POLL_SECONDS='0.5')
+        for name in ('B1', 'B2', 'B3'):
+            self.start(name, 0.6, 'blocking')
+        self.finish()
+        # P asked second, yet ran last: with "0 queued ahead" all along, as hackathon's loop-618 gate reported.
+        self.assertEqual(self.took_order(), ['H', 'B1', 'B2', 'B3', 'P'])
+
+    def test_before_the_fix_a_gate_held_the_lock_while_it_waited_for_memory(self):
+        self.level.write_text('2')
+        self.start('A', 0.1, 'blocking', SHIP_MEMORY_WAIT_SECONDS='30')
+        time.sleep(0.5)
+        state = self.status()
+        # Nothing runs, but the slot is taken.
+        self.assertEqual(state['unknownHolders'], [0])
+        self.level.write_text('1')
+        self.finish()
+
+    # The fix.
+
+    def test_gates_run_in_the_order_they_asked_whoever_else_arrives(self):
+        self.start('H', 0.6)
+        self.wait_for('H took')
+        for name in ('P', 'B1', 'B2', 'B3'):
+            self.start(name, 0.2)
+        self.finish()
+        self.assertEqual(self.took_order(), ['H', 'P', 'B1', 'B2', 'B3'])
+
+    def test_a_gate_waiting_on_memory_keeps_its_place_without_holding_the_slot(self):
+        """The replay the owner asked for: A then B, A meets memory pressure, A still runs first and B second."""
+        self.level.write_text('2')
+        self.start('A', 0.3)
+        self.start('B', 0.3)
+        time.sleep(0.6)
+        state = self.status()
+        # Nobody holds the slot while memory is high: no holder file and the flock is free.
+        self.assertEqual(state['holders'], [])
+        self.assertEqual(state['unknownHolders'], [])
+        self.assertEqual([(t['pr'], t['position']) for t in state['queue']], [('A', 1), ('B', 2)])
+        self.assertEqual(self.took_order(), [])
+        self.level.write_text('1')
+        self.finish()
+        self.assertEqual(self.took_order(), ['A', 'B'])
+        events = self.events()
+        a_left = next(at for at, name, event in events if (name, event) == ('A', 'left'))
+        b_took = next(at for at, name, event in events if (name, event) == ('B', 'took'))
+        self.assertLessEqual(a_left, b_took)
+
+    def test_a_crashed_holder_is_reaped_and_the_next_gate_runs(self):
+        crashed = self.start('A', 60)
+        self.wait_for('A took')
+        self.start('B', 0.1)
+        self.assertEqual(self.status()['holders'][0]['pr'], 'A')
+        crashed.send_signal(signal.SIGKILL)
+        crashed.wait()
+        self.wait_for('B took', timeout=5)
+        self.finish()
+        self.assertEqual(self.took_order(), ['A', 'B'])
+        # A's holder file named a dead pid; B wrote over it and removed its own on exit.
+        self.assertFalse(self.holder_file().exists())
+
+    def test_a_holder_file_of_a_dead_gate_is_removed_by_status(self):
+        dead = subprocess.run(
+            [sys.executable, '-c', 'import os; print(os.getpid())'], check=False, capture_output=True, text=True
+        ).stdout.strip()
+        self.holder_file().write_text(json.dumps({'pid': int(dead), 'at': time.time(), 'since': time.time(), 'repo': 'gone'}))
+        self.assertEqual(self.status()['holders'], [])
+        self.assertFalse(self.holder_file().exists())
+
+    def test_a_ticket_of_a_dead_gate_is_reaped(self):
+        dead = int(
+            subprocess.run([sys.executable, '-c', 'import os; print(os.getpid())'], check=False, capture_output=True, text=True).stdout
+        )
+        self.queue_dir().mkdir()
+        (self.queue_dir() / f'{dead}.json').write_text(json.dumps({'pid': dead, 'at': time.time() - 100, 'beat': time.time()}))
+        self.start('B', 0.1)
+        self.wait_for('B took', timeout=5)
+        self.finish()
+        self.assertFalse((self.queue_dir() / f'{dead}.json').exists())
+
+    def test_a_stale_ticket_of_a_live_but_frozen_process_is_reaped(self):
+        # A live pid (this test) whose ticket stopped being refreshed: a frozen gate, or a pid reused by another program.
+        self.queue_dir().mkdir()
+        frozen = self.queue_dir() / f'{os.getpid()}.json'
+        frozen.write_text(json.dumps({'pid': os.getpid(), 'at': time.time() - 100, 'beat': time.time() - 100}))
+        self.start('B', 0.1, SHIP_GATE_STALE_SECONDS='5')
+        self.wait_for('B took', timeout=5)
+        self.finish()
+        self.assertFalse(frozen.exists())
+
+    def test_a_fresh_ticket_of_a_live_process_is_not_reaped(self):
+        self.queue_dir().mkdir()
+        live = self.queue_dir() / f'{os.getpid()}.json'
+        live.write_text(json.dumps({'pid': os.getpid(), 'at': time.time() - 1, 'beat': time.time() + 3600}))
+        self.start('B', 0.1)
+        time.sleep(0.5)
+        self.assertEqual(self.took_order(), [])
+        live.unlink()
+        self.wait_for('B took', timeout=5)
+        self.finish()
+
+    def test_a_ticket_of_deepseek_stacks_ship_keeps_its_place(self):
+        # Both programs share one queue: a gate of either kind waits for the other's earlier ticket.
+        self.start('H', 0.5)
+        self.wait_for('H took')
+        self.start('P', 0.2, 'poll', SHIP_GATE_POLL_SECONDS='0.1')
+        self.start('N', 0.2)
+        self.finish()
+        self.assertEqual(self.took_order(), ['H', 'P', 'N'])
+
+    def test_a_waiting_gate_prints_its_place_and_status_reports_the_queue(self):
+        report = Path(self.tmp.name) / 'report'
+        report.mkdir()
+        (report / 'gate.json').write_text(json.dumps({'steps': [{'seconds': 300}, {'seconds': 120}]}))
+        self.start('A', 60)
+        self.wait_for('A took')
+        b = self.start('B', 0.1)
+        self.start('C', 0.1)
+        time.sleep(0.6)
+        state = self.status()
+        holder = state['holders'][0]
+        self.assertEqual((holder['repo'], holder['pr']), ('test/A', 'A'))
+        self.assertIn('since', holder)
+        self.assertEqual([(t['pr'], t['position'], t['ahead']) for t in state['queue']], [('B', 1, 0), ('C', 2, 1)])
+        # The holder is guessed at 15 minutes (no history yet); C waits for the holder and for B.
+        self.assertGreater(state['queue'][1]['estimatedWaitSeconds'], state['queue'][0]['estimatedWaitSeconds'])
+        text = subprocess.run([str(SHIP), 'status'], check=False, cwd=self.tmp.name, env=self.env, text=True, capture_output=True).stdout
+        self.assertIn('held by test/A (PR A', text)
+        self.assertIn('queue 2: test/C (PR C', text)
+        progress = (Path(self.tmp.name) / 'progress.log').read_text()
+        self.assertIn('queued at position 2, 1 ahead; gate held by test/A (PR A', progress)
+        for proc in list(self.procs):
+            proc.kill()
+        b.wait()
+
+    def test_the_wait_is_estimated_from_recent_runs(self):
+        history = self.lock.with_name(self.lock.name + '.history.jsonl')
+        history.write_text(''.join(json.dumps({'seconds': s, 'static': False}) + '\n' for s in (100, 200, 300)))
+        self.start('A', 60)
+        self.wait_for('A took')
+        self.start('B', 0.1)
+        self.start('C', 0.1)
+        time.sleep(0.4)
+        queue = self.status()['queue']
+        # Median of recent runs: 200 s for the holder, then 200 s more for B.
+        self.assertAlmostEqual(queue[0]['estimatedWaitSeconds'], 200, delta=5)
+        self.assertAlmostEqual(queue[1]['estimatedWaitSeconds'], 400, delta=5)
+
+    def test_two_slots_let_two_gates_run_together(self):
+        self.lock.with_name(self.lock.name + '.config.json').write_text(json.dumps({'maxConcurrency': 2}))
+        self.start('A', 1.0)
+        self.start('B', 1.0)
+        self.start('C', 0.1)
+        self.finish()
+        took = {name: at for at, name, event in self.events() if event == 'took'}
+        left = {name: at for at, name, event in self.events() if event == 'left'}
+        self.assertLess(took['B'], left['A'])
+        self.assertGreaterEqual(took['C'], min(left['A'], left['B']))
+        self.assertEqual(self.took_order(), ['A', 'B', 'C'])
+
+    def test_one_slot_is_the_default(self):
+        self.start('A', 0.5)
+        self.start('B', 0.1)
+        self.finish()
+        took = {name: at for at, name, event in self.events() if event == 'took'}
+        left = {name: at for at, name, event in self.events() if event == 'left'}
+        self.assertGreaterEqual(took['B'], left['A'])
+
+
+class GateTimeout(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.repo, self.report = root / 'repo', root / 'report'
+        self.repo.mkdir()
+        self.lock = root / 'gate.lock'
+        self.env = {
+            **os.environ,
+            'SHIP_GATE_LOCK': str(self.lock),
+            'SHIP_SYSCTL': 'false',
+            'SHIP_CAFFEINATE': 'true',
+            'SHIP_MEMORY_POLL_SECONDS': '0.1',
+            'SHIP_GATE_TIMEOUT_SECONDS': '1',
+            'GIT_AUTHOR_NAME': 't',
+            'GIT_AUTHOR_EMAIL': 't@t',
+            'GIT_COMMITTER_NAME': 't',
+            'GIT_COMMITTER_EMAIL': 't@t',
+        }
+        for args in (('init', '-q', '-b', 'main'), ('commit', '-q', '--allow-empty', '-m', 'base'), ('switch', '-qc', 'work')):
+            subprocess.run(['git', *args], cwd=self.repo, env=self.env, check=True)
+        (self.repo / 'a.py').write_text('a = 1\n')
+        (self.repo / 'ship.json').write_text(
+            json.dumps({'steps': [{'name': 'hangs', 'run': 'trap "" TERM; sleep 30'}, {'name': 'after', 'run': 'true'}]})
+        )
+        subprocess.run(['git', 'add', '.'], cwd=self.repo, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'work'], cwd=self.repo, env=self.env, check=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_hung_gate_is_ended_and_frees_the_slot(self):
+        started = time.time()
+        done = subprocess.run(
+            [str(SHIP), 'gate', '--report', str(self.report), '--base', 'main', '--pr', '7'],
+            check=False,
+            cwd=self.repo,
+            env=self.env,
+            text=True,
+            capture_output=True,
+        )
+        self.assertLess(time.time() - started, 15)
+        self.assertEqual(done.returncode, 124, done.stdout + done.stderr)
+        steps = json.loads((self.report / 'gate.json').read_text())['steps']
+        self.assertTrue(steps[0]['timedOut'])
+        self.assertTrue(steps[1]['skipped'])
+        self.assertIn('time limit', done.stdout)
+        self.assertFalse(self.lock.with_name(self.lock.name + '.holder').exists())
+        self.assertEqual(list(self.lock.with_name(self.lock.name + '.queue').glob('*.json')), [])
+        history = self.lock.with_name(self.lock.name + '.history.jsonl').read_text().splitlines()
+        self.assertEqual(json.loads(history[-1])['pr'], '7')
+
+    def test_a_markdown_only_change_never_waits_in_the_queue(self):
+        # A review page or document change skips the suite, so it must not queue behind a gate that holds the slot.
+        self.env['SHIP_GATE_TIMEOUT_SECONDS'] = '60'
+        (self.repo / 'notes.md').write_text('# Notes\n')
+        subprocess.run(['git', 'rm', '-q', 'a.py', 'ship.json'], cwd=self.repo, check=True)
+        subprocess.run(['git', 'add', '.'], cwd=self.repo, check=True)
+        subprocess.run(['git', 'reset', '-q', '--soft', 'HEAD~1'], cwd=self.repo, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'notes only'], cwd=self.repo, env=self.env, check=True)
+        holder = subprocess.Popen(
+            [sys.executable, str(WORKER), 'H', str(Path(self.tmp.name) / 'events.log'), '30'], env=self.env, cwd=self.tmp.name
+        )
+        try:
+            while not self.lock.with_name(self.lock.name + '.holder').exists():
+                time.sleep(0.05)
+            started = time.time()
+            done = subprocess.run(
+                [str(SHIP), 'gate', '--report', str(self.report), '--base', 'main'],
+                check=False,
+                cwd=self.repo,
+                env=self.env,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn('only Markdown changed', done.stdout)
+            self.assertLess(time.time() - started, 10)
+        finally:
+            holder.kill()
+            holder.wait()
+
+    def test_ship_json_sets_the_time_limit_in_minutes(self):
+        env = {k: v for k, v in self.env.items() if k != 'SHIP_GATE_TIMEOUT_SECONDS'}
+        code = (
+            'import importlib.machinery as m, importlib.util as u; loader = m.SourceFileLoader("s", "bin/ship"); '
+            's = u.module_from_spec(u.spec_from_loader("s", loader)); loader.exec_module(s); '
+            'print(s.gate_timeout({"timeoutMinutes": 2}), s.gate_timeout({}))'
+        )
+        out = subprocess.run([sys.executable, '-c', code], check=False, cwd=ROOT, env=env, text=True, capture_output=True)
+        self.assertEqual(out.stdout.split(), ['120.0', '3600.0'], out.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

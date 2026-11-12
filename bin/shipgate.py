@@ -1,0 +1,530 @@
+"""The machine-wide gate slot that every `ship gate` on this Mac takes before it runs a project's checks, in the order the gates asked.
+
+Full test suites that overlap overload the machine, so gates take a run slot (by default one) in first-come order:
+
+  queue    each gate writes a ticket, ship-gate.lock.queue/<pid>.json, with one atomic create, and takes a free slot only when its
+           ticket is first; it removes the ticket as it takes the slot. A ticket whose pid is dead, or that has not been refreshed for
+           the stale limit, is removed, so a crashed or frozen gate never blocks the queue. A gate whose ticket was removed while it
+           was alive (a Mac that slept) writes it again with its first time, so it keeps its place.
+  holder   the gate that holds a slot writes who it is beside the lock (ship-gate.lock.holder, ship-gate.lock.slotN.holder) and removes
+           it when it ends; `ship status` and the review tooling read it.
+  memory   the gate at the front waits for memory pressure to fall before it takes the slot, so a gate that waits on memory keeps its
+           place and never holds the slot.
+  slots    ship-gate.lock is slot 0 and ship-gate.lock.slotN the others. The kernel drops a flock when its process dies, however it
+           dies, and children do not inherit it.
+  timeout  the caller ends a gate that runs longer than its limit and frees the slot (see `ship gate`).
+
+The files match the queue of the earlier deepseek-stack `ship` (pid, at, checkout, branch; same holder file), so both share one queue.
+
+Settings: SHIP_GATE_LOCK (the lock path; tests point it at a temporary directory), SHIP_GATE_CONCURRENCY or {"maxConcurrency": N} in
+ship-gate.lock.config.json beside the lock, SHIP_GATE_POLL_SECONDS, SHIP_GATE_SAY_SECONDS, SHIP_GATE_STALE_SECONDS, SHIP_SYSCTL,
+SHIP_MEMORY_POLL_SECONDS, SHIP_MEMORY_WAIT_SECONDS, SHIP_PROGRESS_FILE. No network calls: the queue reads and writes local files only.
+"""
+
+import fcntl
+import json
+import os
+import re
+import signal
+import statistics
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+# A ticket not refreshed for this long belongs to a frozen gate or a reused pid; a waiting gate refreshes it every poll.
+STALE_SECONDS = float(os.environ.get('SHIP_GATE_STALE_SECONDS', '600'))
+# A ticket from the earlier deepseek-stack `ship` is never refreshed, so only a dead pid or a day of age removes it.
+LEGACY_STALE_SECONDS = 24 * 3600
+# A ticket that does not parse may be half written by the earlier `ship`, which writes in place; it is removed only after this long.
+UNREADABLE_SECONDS = 60
+# What a gate is guessed to take when nothing on this machine says otherwise.
+DEFAULT_ESTIMATE_SECONDS = 900
+HISTORY_KEEP = 200
+
+
+def poll_seconds():
+    return float(os.environ.get('SHIP_GATE_POLL_SECONDS', '2'))
+
+
+def say_seconds():
+    return float(os.environ.get('SHIP_GATE_SAY_SECONDS', '30'))
+
+
+def memory_poll_seconds():
+    return float(os.environ.get('SHIP_MEMORY_POLL_SECONDS', '5'))
+
+
+def memory_wait_seconds():
+    return float(os.environ.get('SHIP_MEMORY_WAIT_SECONDS', '600'))
+
+
+def sh(args):
+    try:
+        return subprocess.run(args, check=False, text=True, capture_output=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+def memory_level():
+    """macOS's memory pressure: 1 normal, 2 warning, 4 critical. A test suite on top of critical pressure can freeze the machine."""
+    try:
+        return int(
+            subprocess.run(
+                [os.environ.get('SHIP_SYSCTL', 'sysctl'), '-n', 'kern.memorystatus_vm_pressure_level'],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            ).stdout
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 1
+
+
+def say(text):
+    """A status line on stdout and, in a checkout with a ship run (its git directory's ship-run folder), in that run's progress log.
+    SHIP_PROGRESS_FILE names another log."""
+    print(text, flush=True)
+    try:
+        log = os.environ.get('SHIP_PROGRESS_FILE')
+        if not log:
+            git_dir = sh(['git', 'rev-parse', '--absolute-git-dir'])
+            log = str(Path(git_dir) / 'ship-run' / 'progress.log') if git_dir else ''
+        if log and Path(log).parent.is_dir():
+            with open(log, 'a') as out:
+                out.write(f'{time.strftime("%H:%M:%S")} {text}\n')
+    except OSError:
+        pass
+
+
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def read_json(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def write_atomic(path, value, exclusive=False):
+    """Writes the whole file or nothing, so no reader sees half of it; `exclusive` fails when the file exists."""
+    path = Path(path)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+    tmp.write_text(json.dumps(value))
+    try:
+        if exclusive:
+            os.link(tmp, path)
+        else:
+            os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+class Paths:
+    def __init__(self, lock=None):
+        self.lock = Path(lock or os.environ.get('SHIP_GATE_LOCK') or Path.home() / '.dsh/state/ship-gate.lock')
+        self.queue = self.lock.with_name(self.lock.name + '.queue')
+        self.config = self.lock.with_name(self.lock.name + '.config.json')
+        self.history = self.lock.with_name(self.lock.name + '.history.jsonl')
+
+    def slot(self, index):
+        return self.lock if index == 0 else self.lock.with_name(f'{self.lock.name}.slot{index}')
+
+    def holder(self, index):
+        return self.slot(index).with_name(self.slot(index).name + '.holder')
+
+    def ticket(self, pid):
+        return self.queue / f'{pid}.json'
+
+
+def max_concurrency(paths):
+    """How many gates run at once: SHIP_GATE_CONCURRENCY, else maxConcurrency in the config file beside the lock, else 1."""
+    raw = os.environ.get('SHIP_GATE_CONCURRENCY') or (read_json(paths.config) or {}).get('maxConcurrency') or 1
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return 1
+
+
+def order(ticket):
+    return (float(ticket.get('at', 0)), int(ticket.get('pid', 0)))
+
+
+def live_tickets(paths, reap=True, skip_stale=False):
+    """The queue's tickets, oldest first. Removes those of dead gates and, unless `skip_stale` (the caller itself was frozen, as on a
+    Mac that slept, so every other gate looks stale too), those not refreshed within the stale limit."""
+    now, tickets = time.time(), []
+    for entry in sorted(paths.queue.glob('*.json')) if paths.queue.is_dir() else []:
+        ticket = read_json(entry)
+        if not isinstance(ticket, dict) or 'pid' not in ticket or 'at' not in ticket:
+            try:
+                if reap and now - entry.stat().st_mtime > UNREADABLE_SECONDS:
+                    entry.unlink(missing_ok=True)
+            except OSError:
+                pass
+            continue
+        if 'beat' in ticket:
+            stale = not skip_stale and now - float(ticket['beat']) > STALE_SECONDS
+        else:
+            stale = now - float(ticket['at']) > LEGACY_STALE_SECONDS
+        if not alive(ticket['pid']) or stale:
+            if reap:
+                entry.unlink(missing_ok=True)
+            continue
+        tickets.append(ticket)
+    return sorted(tickets, key=order)
+
+
+def holders(paths, limit=None, reap=True):
+    """Who holds each slot, from the holder files; a file whose gate died is removed."""
+    found = []
+    for index in range(max(limit or max_concurrency(paths), 8)):
+        file = paths.holder(index)
+        if not file.exists():
+            continue
+        holder = read_json(file)
+        if not isinstance(holder, dict) or not alive(holder.get('pid')):
+            if reap and holder is not None:
+                file.unlink(missing_ok=True)
+            continue
+        found.append({**holder, 'slot': index})
+    return found
+
+
+def slot_free(paths, index):
+    """Whether nobody holds the slot's flock, for `ship status`; it takes and drops the lock in one step, never while waiting."""
+    try:
+        with open(paths.slot(index), 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+
+
+def gate_seconds(report):
+    """How long the last gate in `report` ran, from its gate.json, or None."""
+    result = read_json(Path(report) / 'gate.json') if report else None
+    steps = [step.get('seconds') for step in (result or {}).get('steps', []) if isinstance(step.get('seconds'), (int, float))]
+    return sum(steps) if steps else None
+
+
+def history(paths, static=None):
+    lines = []
+    try:
+        lines = paths.history.read_text().splitlines()[-HISTORY_KEEP:]
+    except OSError:
+        pass
+    runs = []
+    for line in lines:
+        try:
+            run = json.loads(line)
+        except ValueError:
+            continue
+        if static is None or bool(run.get('static')) == bool(static):
+            runs.append(run)
+    return runs
+
+
+def estimate(paths, ticket):
+    """Seconds a gate is expected to run: its own last run in the same report (gate.json), else the median of recent runs of the same
+    kind on this machine, else 15 minutes."""
+    if isinstance(ticket.get('estimateSeconds'), (int, float)):
+        return ticket['estimateSeconds']
+    own = gate_seconds(ticket.get('report'))
+    if own:
+        return own
+    recent = [run['seconds'] for run in history(paths, ticket.get('static'))[-20:] if isinstance(run.get('seconds'), (int, float))]
+    return round(statistics.median(recent)) if recent else DEFAULT_ESTIMATE_SECONDS
+
+
+def snapshot(paths=None):
+    """Who holds the gate and who waits, with each waiting gate's place, the gates ahead of it and a guess at its wait."""
+    paths = paths or Paths()
+    limit = max_concurrency(paths)
+    now = time.time()
+    held = holders(paths, limit)
+    holder_pids = {int(holder['pid']) for holder in held}
+    # The earlier deepseek-stack `ship` keeps its ticket while it runs.
+    waiting = [ticket for ticket in live_tickets(paths) if int(ticket['pid']) not in holder_pids]
+    # A slot whose flock is taken with no holder file belongs to an older `ship` that leaves no trace.
+    unknown = [index for index in range(limit) if not any(h['slot'] == index for h in held) and not slot_free(paths, index)]
+    free_at = sorted(
+        [max(0, estimate(paths, holder) - (now - float(holder.get('since', holder.get('at', now))))) for holder in held]
+        + [DEFAULT_ESTIMATE_SECONDS] * len(unknown)
+    )
+    free_at = (free_at + [0] * limit)[:limit]
+    queue = []
+    for position, ticket in enumerate(waiting, 1):
+        free_at.sort()
+        wait = free_at[0]
+        queue.append(
+            {
+                **ticket,
+                'position': position,
+                'ahead': position - 1,
+                'waitedSeconds': round(now - float(ticket['at'])),
+                'estimatedWaitSeconds': round(wait),
+            }
+        )
+        free_at[0] = wait + estimate(paths, ticket)
+    return {
+        'lock': str(paths.lock),
+        'maxConcurrency': limit,
+        'holders': [{**holder, 'heldSeconds': round(now - float(holder.get('since', holder.get('at', now))))} for holder in held],
+        'unknownHolders': unknown,
+        'queue': queue,
+    }
+
+
+def minutes(seconds):
+    return f'{round(seconds / 60)} min'
+
+
+def describe(who):
+    """One line naming a gate: repository, PR, head and session when known, else its checkout."""
+    parts = [who.get('repo') or who.get('branch') or who.get('checkout') or 'a gate']
+    if who.get('pr'):
+        parts.append(f'PR {who["pr"]}')
+    if who.get('head'):
+        parts.append(f'head {str(who["head"])[:9]}')
+    if who.get('session'):
+        parts.append(f'session {who["session"]}')
+    parts.append(f'pid {who.get("pid")}')
+    return ' '.join(parts[:1]) + (f' ({", ".join(parts[1:])})' if len(parts) > 1 else '')
+
+
+def status_text(state):
+    lines = [f'gate: {state["maxConcurrency"]} slot(s) at {state["lock"]}']
+    for holder in state['holders']:
+        lines.append(f'  held by {describe(holder)} for {minutes(holder["heldSeconds"])}')
+    for index in state['unknownHolders']:
+        lines.append(f'  slot {index} held by an older `ship` that writes no holder file')
+    if not state['holders'] and not state['unknownHolders']:
+        lines.append('  free')
+    if not state['queue']:
+        lines.append('queue: empty')
+    for ticket in state['queue']:
+        lines.append(
+            f'queue {ticket["position"]}: {describe(ticket)}, waited {minutes(ticket["waitedSeconds"])}, {ticket["ahead"]} ahead, '
+            f'about {minutes(ticket["estimatedWaitSeconds"])} to wait'
+        )
+    return '\n'.join(lines)
+
+
+def checkout_info():
+    """What a gate says about itself from its checkout and environment; no network."""
+    origin = sh(['git', 'config', '--get', 'remote.origin.url'])
+    match = re.search(r'[:/]([^/:]+/[^/]+?)(?:\.git)?/?$', origin)
+    return {
+        'checkout': os.getcwd(),
+        'branch': sh(['git', 'branch', '--show-current']),
+        'repo': match.group(1) if match else Path(sh(['git', 'rev-parse', '--show-toplevel']) or os.getcwd()).name,
+        'head': sh(['git', 'rev-parse', 'HEAD']),
+        'session': os.environ.get('AO_SESSION_ID') or None,
+        'pr': os.environ.get('SHIP_PR') or None,
+    }
+
+
+def keep_awake():
+    """Keeps the Mac awake while this process lives, in the queue and in the run: a sleeping Mac freezes the gate in the slot."""
+    try:
+        return subprocess.Popen(
+            [os.environ.get('SHIP_CAFFEINATE', 'caffeinate'), '-is', '-w', str(os.getpid())],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return None
+
+
+def open_slot(paths, index):
+    """The slot's lock file, kept open by the gate that holds it for as long as it runs (the flock lives as long as the file)."""
+    return paths.slot(index).open('a')
+
+
+class _Tick(Exception):
+    pass
+
+
+def lock_or_wait(lock, seconds):
+    """Waits up to `seconds` in the kernel for the flock, beside any older `ship` blocked on the same file, so the front of the queue
+    is not outrun by a waiter that blocks; True when it holds the lock."""
+    if threading.current_thread() is not threading.main_thread() or seconds <= 0:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            time.sleep(max(seconds, 0))
+            return False
+    armed = [True]
+
+    def tick(*_):
+        if armed[0]:
+            raise _Tick
+
+    previous = signal.signal(signal.SIGALRM, tick)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        armed[0] = False
+        return True
+    except _Tick:
+        armed[0] = False
+        # The tick may land just after the lock was taken; asking again on the same open file says which.
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+    finally:
+        armed[0] = False
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+class machine_gate:
+    """`with machine_gate(info):` waits for this gate's turn and holds a run slot for the block. `info` adds what the ticket and holder
+    file say (repo, pr, head, session, static, report); the checkout fills in the rest."""
+
+    def __init__(self, info=None, paths=None):
+        self.paths = paths or Paths()
+        self.info = {key: value for key, value in (info or {}).items() if value is not None}
+        self.lock = None
+        self.slot = None
+        self.since = None
+        self.awake = None
+
+    def __enter__(self):
+        self.paths.lock.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.queue.mkdir(exist_ok=True)
+        now = time.time()
+        self.ticket = {**checkout_info(), **self.info, 'pid': os.getpid(), 'at': now, 'beat': now}
+        self.ticket['estimateSeconds'] = estimate(self.paths, self.ticket)
+        self.last_beat = now
+        self.file = self.paths.ticket(os.getpid())
+        self.file.unlink(missing_ok=True)
+        write_atomic(self.file, self.ticket, exclusive=True)
+        self.awake = keep_awake()
+        try:
+            self.wait_for_turn()
+        except BaseException:
+            self.leave()
+            raise
+        return self
+
+    def beat(self):
+        """Refreshes the ticket, and writes it again with its first time if it was removed."""
+        now = time.time()
+        self.last_beat, self.ticket['beat'] = now, now
+        write_atomic(self.file, self.ticket)
+
+    def holder_record(self):
+        record = {key: value for key, value in self.ticket.items() if key != 'beat'}
+        return {**record, 'at': self.since, 'since': self.since, 'slot': self.slot}
+
+    def take(self, limit):
+        """A free slot, or None. Slot 0 is also waited on in the kernel for one poll, beside any older `ship` blocked on it."""
+        for index in range(limit):
+            lock = open_slot(self.paths, index)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                lock.close()
+                continue
+            return index, lock
+        lock = open_slot(self.paths, 0)
+        if lock_or_wait(lock, poll_seconds()):
+            return 0, lock
+        lock.close()
+        return None, None
+
+    def wait_for_turn(self):
+        asked, next_say, memory_waited = time.monotonic(), 0.0, 0.0
+        while True:
+            frozen = time.time() - self.last_beat > STALE_SECONDS
+            self.beat()
+            limit = max_concurrency(self.paths)
+            ahead = [t for t in live_tickets(self.paths, skip_stale=frozen) if order(t) < order(self.ticket)]
+            if not ahead:
+                # Memory pressure is waited out here, before the slot is taken: this gate keeps its place and holds nothing.
+                if memory_level() >= 2 and memory_waited < memory_wait_seconds():
+                    if not memory_waited:
+                        say('ship: next in the queue; waiting for memory pressure on this machine to fall before taking the gate')
+                    time.sleep(memory_poll_seconds())
+                    memory_waited += memory_poll_seconds()
+                    continue
+                index, lock = self.take(limit)
+                if lock:
+                    self.slot, self.lock, self.since = index, lock, time.time()
+                    write_atomic(self.paths.holder(index), self.holder_record())
+                    self.file.unlink(missing_ok=True)
+                    if time.monotonic() - asked > 1:
+                        say(f'ship: took the gate after {minutes(time.monotonic() - asked)} in the queue')
+                    return
+            now = time.monotonic()
+            if now >= next_say:
+                say(self.position_line(ahead, now - asked))
+                next_say = now + say_seconds()
+            if ahead:
+                time.sleep(poll_seconds())
+
+    def position_line(self, ahead, waited):
+        state = snapshot(self.paths)
+        mine = next((t for t in state['queue'] if int(t['pid']) == os.getpid()), None)
+        held = '; '.join(f'held by {describe(h)} for {minutes(h["heldSeconds"])}' for h in state['holders'])
+        if state['unknownHolders'] and not held:
+            held = 'held by an older `ship` that writes no holder file'
+        wait = f', about {minutes(mine["estimatedWaitSeconds"])} to wait' if mine else ''
+        return f'ship: queued at position {len(ahead) + 1}, {len(ahead)} ahead; gate {held or "free"}; waited {minutes(waited)}{wait}'
+
+    def leave(self):
+        if self.slot is not None:
+            holder = read_json(self.paths.holder(self.slot))
+            if holder and int(holder.get('pid', 0)) == os.getpid():
+                self.paths.holder(self.slot).unlink(missing_ok=True)
+            self.record_run()
+        if hasattr(self, 'file'):
+            self.file.unlink(missing_ok=True)
+        if self.lock:
+            self.lock.close()
+            self.lock = None
+        self.slot = None
+        if self.awake:
+            self.awake.terminate()
+            self.awake = None
+
+    def record_run(self):
+        run = {
+            'at': self.since,
+            'seconds': round(time.time() - self.since),
+            'repo': self.ticket.get('repo'),
+            'pr': self.ticket.get('pr'),
+            'static': bool(self.ticket.get('static')),
+        }
+        try:
+            with open(self.paths.history, 'a') as out:
+                out.write(json.dumps(run) + '\n')
+            lines = self.paths.history.read_text().splitlines()
+            if len(lines) > 2 * HISTORY_KEEP:
+                write_lines = '\n'.join(lines[-HISTORY_KEEP:]) + '\n'
+                tmp = self.paths.history.with_name(self.paths.history.name + f'.{os.getpid()}.tmp')
+                tmp.write_text(write_lines)
+                os.replace(tmp, self.paths.history)
+        except OSError:
+            pass
+
+    def __exit__(self, *_):
+        self.leave()
