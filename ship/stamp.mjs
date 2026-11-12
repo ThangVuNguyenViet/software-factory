@@ -11,13 +11,15 @@
 //   - the local Merge link for that exact sha (bin/merge-button link, which request-approval put in approval.md),
 //   - the gate state: passed on that sha (gate.json), with its steps.
 // The signature is an HMAC over the whole page with a key kept only on this machine (SHIP_PAGE_KEY, default ~/.dsh/state/ship-page.key,
-// made on first use), in <meta name="ship-review" content="commit=SHA sig=HEX">. So a hand-written page, or a page edited after it was
+// made on first use with mode 0600, outside every repository, never committed; a key file inside a git checkout is refused). With no
+// key, every page fails the check with a message saying so: nothing passes unverified), in <meta name="ship-review" content="commit=SHA sig=HEX">. So a hand-written page, or a page edited after it was
 // stamped, fails pageProblem. It refuses to stamp when the gate did not pass on that sha or there is no Merge link. Only this
 // repository's bin/ship request-approval writes that link, so a page made with an older copy of ship cannot be stamped.
 // It asks the Merge link's address whether the merge-button server answers (bin/merge-button serve, kept running by launchd). When it
 // does not, the page says so in a loud line above the link, rather than linking to a dead address in silence; the server is the owner's
 // to start (it merges as their account), so this never starts it.
 // Stamping again replaces the block and the signature, so a rebuilt page is stamped the same way.
+import { spawnSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -32,6 +34,8 @@ const escape = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;',
 /** This machine's page key; made (0600) on first use when `create`. */
 function pageKey(create) {
   const file = keyFile();
+  const inRepo = spawnSync('git', ['-C', dirname(file), 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+  if (inRepo.status === 0 && existsSync(dirname(file))) throw new Error(`the page key ${file} is inside the git checkout ${inRepo.stdout.trim()}; keep it outside every repository`);
   if (!existsSync(file)) {
     if (!create) return null;
     mkdirSync(dirname(file), { recursive: true });
@@ -77,7 +81,8 @@ export function pageProblem(file, head, { repo, pr } = {}) {
   if (gate[1] !== 'passed' || gate[2] !== head) return `${file} shows the gate ${gate[1]} on ${gate[2].slice(0, 9)}, not passed on ${short}`;
   const stamp = text.match(STAMP);
   const key = pageKey(false);
-  if (!stamp || stamp[1] !== head || !key || stamp[2] !== sign(key, head, text)) {
+  if (!key) return `this machine has no page key at ${keyFile()}, so no page can be verified; stamp a page with ship/stamp.mjs to make it`;
+  if (!stamp || stamp[1] !== head || stamp[2] !== sign(key, head, text)) {
     return `${file} is not stamped by ship/stamp.mjs on this machine, or was changed after it was stamped`;
   }
   return null;

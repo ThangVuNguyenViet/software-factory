@@ -155,3 +155,20 @@ test('a Merge button server that does not answer gets a loud line on the page; o
     server.close();
   }
 });
+
+test('without this machine\'s page key every page fails with a message, and a key inside a git checkout is refused', () => {
+  const w = workspace();
+  try {
+    assert.equal(w.stamp().status, 0);
+    rmSync(join(w.root, 'key'));
+    assert.match(w.check(), /no page key at .*key, so no page can be verified/);
+    const repo = join(w.root, 'repo');
+    mkdirSync(repo);
+    spawnSync('git', ['init', '-q', repo]);
+    const run = spawnSync(process.execPath, [script, '--report', w.report, '--page', w.page], { encoding: 'utf8', env: { ...process.env, SHIP_PAGE_KEY: join(repo, 'ship-page.key') } });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /inside the git checkout .*keep it outside every repository/);
+  } finally {
+    w.done();
+  }
+});
