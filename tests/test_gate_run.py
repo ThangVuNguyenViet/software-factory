@@ -1,0 +1,332 @@
+"""bin/gate-run, the one wrapper every gate entry point calls, and bin/gate-census, which finds gates that skipped it.
+
+12 Nov 2026: ten hackathon ship runs were alive in five worktrees, two per worktree, and an ao-patch vitest ran with no gate at all.
+These replay that with real processes under a temporary lock path (SHIP_GATE_LOCK), never the machine's own gate.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+GATE_RUN = ROOT / 'bin' / 'gate-run'
+CENSUS = ROOT / 'bin' / 'gate-census'
+SHIP = ROOT / 'bin' / 'ship'
+
+
+class GateRun(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.lock = root / 'state' / 'ship-gate.lock'
+        self.lock.parent.mkdir()
+        self.log = root / 'events.log'
+        self.log.touch()
+        self.env = {
+            **os.environ,
+            'SHIP_GATE_LOCK': str(self.lock),
+            'SHIP_SYSCTL': 'false',
+            'SHIP_CAFFEINATE': 'true',
+            'SHIP_GATE_POLL_SECONDS': '0.1',
+            'SHIP_GATE_SAY_SECONDS': '0.2',
+            'SHIP_PROGRESS_FILE': str(root / 'progress.log'),
+            'GIT_AUTHOR_NAME': 't',
+            'GIT_AUTHOR_EMAIL': 't@t',
+            'GIT_COMMITTER_NAME': 't',
+            'GIT_COMMITTER_EMAIL': 't@t',
+        }
+        for key in ('SHIP_GATE_HELD', 'SHIP_GATE_CONCURRENCY', 'AO_SESSION_ID', 'SHIP_PR'):
+            self.env.pop(key, None)
+        self.trees = {name: self.worktree(name) for name in ('one', 'two')}
+        self.procs = []
+
+    def tearDown(self):
+        for proc in self.procs:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            for stream in (proc.stdout, proc.stderr):
+                if stream:
+                    stream.close()
+        self.tmp.cleanup()
+
+    def worktree(self, name):
+        path = Path(self.tmp.name) / name
+        path.mkdir()
+        for args in (('init', '-q', '-b', 'main'), ('commit', '-q', '--allow-empty', '-m', 'base')):
+            subprocess.run(['git', *args], cwd=path, env=self.env, check=True)
+        return path
+
+    def step(self, name, hold):
+        """A shell command that logs when it starts and ends, holding the gate in between."""
+        return [
+            'sh',
+            '-c',
+            f'echo "$(date +%s.%N) {name} start" >> {self.log}; sleep {hold}; echo "$(date +%s.%N) {name} end" >> {self.log}',
+        ]
+
+    def start(self, tree, name, hold, *extra, cwd=None):
+        proc = subprocess.Popen(
+            [sys.executable, str(GATE_RUN), '--label', name, *extra, '--', *self.step(name, hold)],
+            cwd=cwd or self.trees[tree],
+            env=self.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.procs.append(proc)
+        return proc
+
+    def events(self):
+        return [line.split()[1:] for line in self.log.read_text().splitlines()]
+
+    def wait_until(self, check, timeout=60):
+        end = time.time() + timeout
+        while time.time() < end:
+            if check():
+                return
+            time.sleep(0.05)
+        self.fail(f'timed out; log: {self.log.read_text()}')
+
+    def queued(self):
+        return list(self.lock.with_name(self.lock.name + '.queue').glob('*.json'))
+
+    def test_two_concurrent_starts_run_one_after_the_other_in_the_order_they_asked(self):
+        first = self.start('one', 'A', 4.0)
+        self.wait_until(lambda: ['A', 'start'] in self.events())
+        second = self.start('two', 'B', 0.2)
+        self.wait_until(lambda: len(self.queued()) == 1 or ['A', 'end'] in self.events())
+        for proc in (first, second):
+            proc.wait(timeout=120)
+            self.assertEqual(proc.returncode, 0, proc.stderr.read())
+        self.assertEqual(self.events(), [['A', 'start'], ['A', 'end'], ['B', 'start'], ['B', 'end']])
+        # The second said where it stood and who held the gate while it waited (stdout and the run's progress log).
+        self.assertIn('queued at position 1, 0 ahead; gate held by A', (Path(self.tmp.name) / 'progress.log').read_text())
+
+    def test_a_second_gate_in_the_same_worktree_is_refused_at_once(self):
+        first = self.start('one', 'A', 60)
+        self.wait_until(lambda: ['A', 'start'] in self.events())
+        second = self.start('one', 'B', 0.1)
+        second.wait(timeout=60)
+        # It did not wait for A: A still runs.
+        self.assertIsNone(first.poll())
+        self.assertEqual(second.returncode, 3)
+        err = second.stderr.read()
+        self.assertIn(f'a gate is already running for {self.trees["one"].resolve()}', err)
+        self.assertIn(f'pid {first.pid}', err)
+        first.kill()
+        self.assertNotIn(['B', 'start'], self.events())
+
+    def test_a_subfolder_of_the_same_worktree_is_the_same_worktree(self):
+        sub = self.trees['one'] / 'apps' / 'web'
+        sub.mkdir(parents=True)
+        self.start('one', 'A', 60)
+        self.wait_until(lambda: ['A', 'start'] in self.events())
+        second = self.start('one', 'B', 0.1, cwd=sub)
+        second.wait(timeout=60)
+        self.assertEqual(second.returncode, 3)
+
+    def test_a_queued_gate_also_blocks_a_second_start_in_its_worktree(self):
+        self.start('two', 'H', 60)
+        self.wait_until(lambda: ['H', 'start'] in self.events())
+        self.start('one', 'A', 0.1)
+        self.wait_until(lambda: len(self.queued()) == 1, timeout=60)
+        again = self.start('one', 'B', 0.1)
+        again.wait(timeout=60)
+        self.assertEqual(again.returncode, 3)
+
+    def test_a_gate_run_inside_ship_gate_runs_in_its_slot_instead_of_queueing_behind_it(self):
+        tree = self.trees['one']
+        (tree / 'a.py').write_text('a = 1\n')
+        inner = f'{sys.executable} {GATE_RUN} --label inner -- sh -c "echo inner ran"'
+        (tree / 'ship.json').write_text(json.dumps({'steps': [{'name': 'project gate', 'run': inner}]}))
+        subprocess.run(['git', 'switch', '-qc', 'work'], cwd=tree, check=True)
+        subprocess.run(['git', 'add', '.'], cwd=tree, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'work'], cwd=tree, env=self.env, check=True)
+        done = subprocess.run(
+            [str(SHIP), 'gate', '--report', str(Path(self.tmp.name) / 'report'), '--base', 'main'],
+            cwd=tree,
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=180,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('inner ran', done.stdout)
+
+    def test_ship_gate_refuses_a_second_gate_for_the_same_worktree(self):
+        tree = self.trees['one']
+        (tree / 'ship.json').write_text(json.dumps({'gate': 'true'}))
+        (tree / 'a.py').write_text('a = 1\n')
+        subprocess.run(['git', 'add', '.'], cwd=tree, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'gate'], cwd=tree, env=self.env, check=True)
+        self.start('one', 'A', 60)
+        self.wait_until(lambda: ['A', 'start'] in self.events())
+        done = subprocess.run(
+            [str(SHIP), 'gate', '--report', str(Path(self.tmp.name) / 'report'), '--base', 'HEAD~1'],
+            cwd=self.trees['one'],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('a gate is already running for', done.stderr)
+
+    def test_one_per_worktree_refuses_a_second_ship_run_without_queueing_the_first(self):
+        # hackathon's run.sh: the run itself takes no slot (its heavy steps do), but two runs in one worktree are refused.
+        def ship_run(name, hold):
+            return subprocess.Popen(
+                [sys.executable, str(GATE_RUN), '--one-per-worktree', 'ship-run', '--', *self.step(name, hold)],
+                cwd=self.trees['one'],
+                env=self.env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+
+        first = ship_run('A', 60)
+        self.procs.append(first)
+        self.wait_until(lambda: ['A', 'start'] in self.events())
+        self.assertEqual(self.queued(), [])
+        second = ship_run('B', 0.1)
+        self.procs.append(second)
+        second.wait(timeout=60)
+        self.assertEqual(second.returncode, 3)
+        self.assertIn('a ship-run is already running for', second.stderr.read())
+        # A gate in the same worktree is still allowed: the run's own gate step takes it.
+        gate = self.start('one', 'G', 0.1)
+        gate.wait(timeout=60)
+        self.assertEqual(gate.returncode, 0, gate.stderr.read())
+
+    def test_a_check_under_a_holder_that_sets_no_variable_runs_in_its_slot(self):
+        # deepseek-stack's ship writes a holder file but no SHIP_GATE_HELD; a gate-run beneath it must not queue behind it.
+        holder = self.lock.with_name(self.lock.name + '.holder')
+        holder.write_text(json.dumps({'pid': os.getpid(), 'checkout': str(self.trees['two'])}))
+        env = {k: v for k, v in self.env.items() if k != 'SHIP_GATE_HELD'}
+        done = subprocess.run(
+            [sys.executable, str(GATE_RUN), '--', 'sh', '-c', 'echo inside'],
+            cwd=self.trees['one'],
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('inside', done.stdout)
+
+    def test_a_timeout_ends_the_command_and_frees_the_gate(self):
+        proc = self.start('one', 'A', 60, '--timeout', '2')
+        proc.wait(timeout=60)
+        self.assertEqual(proc.returncode, 124)
+        self.assertFalse(self.lock.with_name(self.lock.name + '.holder').exists())
+        self.assertNotIn(['A', 'end'], self.events())
+
+    def test_the_exit_status_is_the_commands(self):
+        done = subprocess.run([sys.executable, str(GATE_RUN), '--', 'sh', '-c', 'exit 7'], cwd=self.trees['one'], env=self.env, check=False)
+        self.assertEqual(done.returncode, 7)
+
+
+class GateCensus(unittest.TestCase):
+    """The census reads a fake `ps` (SHIP_PS) of the 12 Nov picture and the holder file of a temporary gate."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.lock = root / 'ship-gate.lock'
+        self.table = root / 'ps.txt'
+        ps = root / 'ps'
+        ps.write_text(f'#!/bin/sh\ncat {self.table}\n')
+        ps.chmod(0o755)
+        self.env = {**os.environ, 'SHIP_GATE_LOCK': str(self.lock), 'SHIP_PS': str(ps)}
+        self.env.pop('SHIP_GATE_CONCURRENCY', None)
+        # Live pids for the holder file: this test process is the gate in the slot.
+        self.holder = os.getpid()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def census(self, rows, holder=True):
+        self.table.write_text('\n'.join(rows) + '\n')
+        if holder:
+            self.lock.with_name(self.lock.name + '.holder').write_text(json.dumps({'pid': self.holder, 'checkout': '/w/122', 'since': 0}))
+        done = subprocess.run([str(CENSUS), '--json'], env=self.env, text=True, capture_output=True, check=False)
+        return done.returncode, json.loads(done.stdout)
+
+    def test_one_gate_in_the_slot_and_others_waiting_passes(self):
+        code, state = self.census(
+            [
+                f'{self.holder} 1 01:50:00 python3 bin/ship gate --report r122',
+                f'900001 {self.holder} 30:00 node scripts/ship-gate.mjs',
+                '900002 900001 09:00 node node_modules/.bin/vitest run',
+                '900010 1 01:41:00 bash scripts/ship/run.sh summary',
+                '900011 900010 01:41:00 python3 deepseek-stack/bin/ship gate --report r144',
+            ]
+        )
+        self.assertEqual(code, 0, state)
+        self.assertEqual([(g['state'], g['pid']) for g in state['running']], [('in gate', self.holder)])
+        self.assertEqual([g['pid'] for g in state['waiting']], [900010])
+
+    def test_a_check_started_outside_the_gate_fails_the_census(self):
+        code, state = self.census(
+            [
+                f'{self.holder} 1 01:50:00 python3 bin/ship gate --report r122',
+                f'900001 {self.holder} 30:00 node scripts/ship-gate.mjs',
+                # ao-patch watch's vitest and a hand-run lint: no ship gate or gate-run above them.
+                '900020 1 58:00 python3 bin/ao-patch watch',
+                '900021 900020 05:00 npm exec vitest run --no-file-parallelism src/a.test.tsx',
+                '900030 1 01:47 node scripts/lint-gate.mjs eslint apps/web',
+                '900031 900030 01:44 node node_modules/.bin/tsc -p tsconfig.json',
+            ]
+        )
+        self.assertEqual(code, 1)
+        outside = sorted(w['pid'] for g in state['running'] if g['state'] == 'OUTSIDE' for w in g['work'])
+        # The tsc under the lint script is the lint's own work, not a third gate.
+        self.assertEqual(outside, [900021, 900030])
+
+    def test_two_gates_in_one_worktree_are_a_duplicate(self):
+        # Two real ship runs in one temporary worktree, as hackathon-144 and four others had on 12 Nov; the real `ps` lists them.
+        tree = Path(self.tmp.name) / 'tree'
+        (tree / 'scripts' / 'ship').mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q'], cwd=tree, check=True)
+        run_sh = tree / 'scripts' / 'ship' / 'run.sh'
+        run_sh.write_text('#!/bin/sh\nsleep 30\n')
+        run_sh.chmod(0o755)
+        runs = [subprocess.Popen(['sh', 'scripts/ship/run.sh', 'summary'], cwd=tree) for _ in range(2)]
+        try:
+            env = {k: v for k, v in self.env.items() if k != 'SHIP_PS'}
+            for _ in range(50):
+                done = subprocess.run([str(CENSUS), '--json'], env=env, text=True, capture_output=True, check=False)
+                state = json.loads(done.stdout)
+                if any(Path(t).resolve() == tree.resolve() for t in state['duplicates']):
+                    break
+                time.sleep(0.1)
+            mine = {t: pids for t, pids in state['duplicates'].items() if Path(t).resolve() == tree.resolve()}
+            self.assertEqual(sorted(next(iter(mine.values()))), sorted(r.pid for r in runs), state['duplicates'])
+            self.assertEqual(done.returncode, 1)
+        finally:
+            for run in runs:
+                run.kill()
+                run.wait()
+
+    def test_the_text_lists_pid_worktree_and_age(self):
+        self.table.write_text(
+            f'{self.holder} 1 01:50:00 python3 bin/ship gate --report r\n900001 {self.holder} 30:00 node scripts/ship-gate.mjs\n'
+        )
+        self.lock.with_name(self.lock.name + '.holder').write_text(json.dumps({'pid': self.holder, 'checkout': '/w/122'}))
+        out = subprocess.run([str(CENSUS)], env=self.env, text=True, capture_output=True, check=False).stdout
+        self.assertIn('1 gate(s) running, 1 allowed', out)
+        self.assertRegex(out, rf'in gate\s+pid {self.holder}\s+1h50m')
+        self.assertIn('node scripts/ship-gate.mjs', out)
+
+
+if __name__ == '__main__':
+    unittest.main()

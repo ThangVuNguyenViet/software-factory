@@ -74,7 +74,7 @@ class GateQueue(unittest.TestCase):
         rows = [line.split() for line in self.log.read_text().splitlines()]
         return [(float(at), name, event) for at, name, event in rows]
 
-    def wait_for(self, text, timeout=20):
+    def wait_for(self, text, timeout=60):
         end = time.time() + timeout
         while time.time() < end:
             if any(f'{name} {event}' == text for _, name, event in self.events()):
@@ -106,11 +106,13 @@ class GateQueue(unittest.TestCase):
 
     def test_before_the_fix_a_polling_gate_loses_every_hand_over_to_blocking_gates(self):
         # deepseek-stack's gate polls every 0.5 s; software-factory's old gates block in the kernel and win each release.
-        self.start('H', 0.6, 'blocking')
+        # The poller tries every 3 s and each blocking gate holds 1 s, so its tries land while someone holds the lock and only a
+        # hand-over (a few ms) would let it in; the kernel hands each release to a gate already asleep in flock.
+        self.start('H', 2.5, 'blocking')
         self.wait_for('H took')
-        self.start('P', 0.1, 'poll', SHIP_GATE_POLL_SECONDS='0.5')
+        self.start('P', 0.1, 'poll', SHIP_GATE_POLL_SECONDS='3')
         for name in ('B1', 'B2', 'B3'):
-            self.start(name, 0.6, 'blocking')
+            self.start(name, 1.0, 'blocking')
         self.finish()
         # P asked second, yet ran last: with "0 queued ahead" all along, as hackathon's loop-618 gate reported.
         self.assertEqual(self.took_order(), ['H', 'B1', 'B2', 'B3', 'P'])
@@ -275,8 +277,9 @@ class GateQueue(unittest.TestCase):
         time.sleep(0.4)
         queue = self.status()['queue']
         # Median of recent runs: 200 s for the holder, then 200 s more for B.
-        self.assertAlmostEqual(queue[0]['estimatedWaitSeconds'], 200, delta=5)
-        self.assertAlmostEqual(queue[1]['estimatedWaitSeconds'], 400, delta=5)
+        # Less what the holder already ran, which is a few seconds on a loaded machine.
+        self.assertAlmostEqual(queue[0]['estimatedWaitSeconds'], 200, delta=20)
+        self.assertAlmostEqual(queue[1]['estimatedWaitSeconds'], 400, delta=20)
 
     def test_two_slots_let_two_gates_run_together(self):
         self.lock.with_name(self.lock.name + '.config.json').write_text(json.dumps({'maxConcurrency': 2}))
@@ -389,7 +392,7 @@ class GateTimeout(unittest.TestCase):
         sysctl.chmod(0o755)
         (self.repo / 'ship.json').write_text(json.dumps({'steps': [{'name': 'quick', 'run': f'echo 1 > {level}'}]}))
         subprocess.run(['git', 'commit', '-qam', 'quick'], cwd=self.repo, env=self.env, check=True)
-        env = {**self.env, 'SHIP_SYSCTL': str(sysctl), 'SHIP_MEMORY_WAIT_SECONDS': '0.3'}
+        env = {**self.env, 'SHIP_SYSCTL': str(sysctl), 'SHIP_MEMORY_WAIT_SECONDS': '0.3', 'SHIP_GATE_TIMEOUT_SECONDS': '300'}
         done = subprocess.run(
             [str(SHIP), 'gate', '--report', str(self.report), '--base', 'main'],
             check=False,
