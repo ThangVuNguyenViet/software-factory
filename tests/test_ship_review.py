@@ -126,12 +126,64 @@ class ShipThroughAO(unittest.TestCase):
         logged = json.loads(Path(self.env['SHIP_REVIEW_LOG']).read_text().splitlines()[-1])
         self.assertEqual((logged['rounds'], logged['passed'], logged['reviewer']), (2, True, 'ao'))
 
-    def test_no_agent_merges_the_owners_merge_on_github_is_the_approval(self):
-        # Owner, 2026-11-12: approval is the Merge button on GitHub; `ship merge` is gone and `verify-merge` checks the merge.
-        done = self.ship('merge', '--report', str(self.report), '--pr', URL)
-        self.assertNotEqual(done.returncode, 0)
+    def pin(self, commit=None):
+        """request-approval's pin: the commit the review page shows. No typed verdict is involved (owner, 2026-11-12)."""
+        self.report.mkdir(exist_ok=True)
+        commit = commit or self.git('rev-parse', 'HEAD')
+        (self.report / 'request.json').write_text(json.dumps({'commit': commit, 'pr': '7', 'stackedOn': None}))
+        return commit
+
+    def test_the_local_merge_action_merges_exactly_the_page_commit_through_ao_and_checks_it(self):
+        shown = self.pin()
+        self.answer('gh', 'pr view', 'main')
+        done = self.ship('merge', '--report', str(self.report), '--pr', URL, '--commit', shown)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(['pr', 'merge', '7', '--url', URL, '--expected-head-sha', shown], self.calls('ao'))
+        self.assertFalse([c for c in self.calls('gh') if c[:2] == ['pr', 'merge']], 'gh never merges')
+        check = json.loads((self.report / 'merge-check.json').read_text())
+        self.assertEqual((check['ok'], check['source'], check['merged']), (True, 'local', shown))
+
+    def test_the_local_merge_refuses_a_page_of_another_commit_or_a_moved_branch(self):
+        shown = self.pin()
+        self.assertIn('nothing merges', self.ship('merge', '--report', str(self.report), '--pr', URL, '--commit', 'f' * 40).stderr)
+        self.commit('b.py', 'b = 9\n', 'after the page')
+        self.assertIn(
+            'not at the commit the page showed', self.ship('merge', '--report', str(self.report), '--pr', URL, '--commit', shown).stderr
+        )
         self.assertFalse([c for c in self.calls('ao') if c[:2] == ['pr', 'merge']])
-        self.assertFalse([c for c in self.calls('gh') if c[:2] == ['pr', 'merge']])
+
+    def test_a_merge_ao_refuses_records_nothing(self):
+        shown = self.pin()
+        self.answer('gh', 'pr view', 'main')
+        self.answer('ao', 'pr merge', 'head changed', code=1)
+        done = self.ship('merge', '--report', str(self.report), '--pr', URL, '--commit', shown)
+        self.assertEqual(done.returncode, 1)
+        self.assertFalse((self.report / 'merged.json').exists())
+        self.assertFalse((self.report / 'merge-check.json').exists())
+
+    def test_a_stacked_pr_waits_for_the_one_below(self):
+        shown = self.pin()
+        request = json.loads((self.report / 'request.json').read_text())
+        (self.report / 'request.json').write_text(json.dumps({**request, 'stackedOn': 'below'}))
+        self.answer('gh', 'pr view', 'below')
+        done = self.ship('merge', '--report', str(self.report), '--pr', URL, '--commit', shown)
+        self.assertIn('ship that one first', done.stderr)
+
+    def test_the_github_event_after_a_local_merge_is_acknowledged_with_the_same_result(self):
+        shown = self.pin()
+        self.answer('gh', 'pr view', 'main')
+        self.ship('merge', '--report', str(self.report), '--pr', URL, '--commit', shown)
+        first = json.loads((self.report / 'merge-check.json').read_text())
+        again = self.ship('verify-merge', '--report', str(self.report), '--pr', '7', '--merged-head', shown, '--source', 'github')
+        self.assertEqual(again.returncode, 0)
+        self.assertIn('already checked; same result', again.stderr)
+        echoed = json.loads(again.stdout.strip().splitlines()[-1])
+        self.assertEqual(
+            {k: echoed[k] for k in ('key', 'ok', 'reviewed', 'merged', 'at')},
+            {k: first[k] for k in ('key', 'ok', 'reviewed', 'merged', 'at')},
+        )
+        self.assertEqual(echoed['seenFrom'], ['local', 'github'])
+
 
 if __name__ == '__main__':
     unittest.main()

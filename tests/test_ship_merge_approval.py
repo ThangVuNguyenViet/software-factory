@@ -90,9 +90,10 @@ class ShipMergeApproval(unittest.TestCase):
         for said in (done.stdout, approval):
             self.assertNotRegex(said, r'(?i)reply `?ship|say ship|changes: <notes>')
 
-    def test_ship_cannot_be_recorded_as_a_verdict_and_ship_merge_is_gone(self):
+    def test_ship_cannot_be_recorded_as_a_verdict_and_merge_needs_the_page_commit(self):
         self.request()
         self.assertNotEqual(self.ship('record', 'ship', '--report', str(self.report)).returncode, 0)
+        # The local merge action takes the page's commit, never a recorded word.
         self.assertNotEqual(self.ship('merge', '--report', str(self.report), '--pr', '7').returncode, 0)
         self.assertEqual(self.ship('record', 'changes', '--report', str(self.report), '--notes', 'bigger').returncode, 0)
 
@@ -101,6 +102,22 @@ class ShipMergeApproval(unittest.TestCase):
         done = self.ship('verify-merge', '--report', str(self.report), '--merged-head', commit, '--merge-commit', 'm' * 40)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(json.loads((self.report / 'merge-check.json').read_text())['ok'])
+
+    def test_the_same_merge_reported_twice_returns_the_stored_result_and_comments_once(self):
+        reviewed, _ = self.request()
+        self.write('c.py', 'c = 3\n')
+        later = self.commit('pushed after the page')
+        args = ('verify-merge', '--report', str(self.report), '--pr', '7', '--merged-head', later, '--comment')
+        first = self.ship(*args, '--source', 'event')
+        self.comment.unlink()
+        second = self.ship(*args, '--source', 'github')
+        self.assertEqual((first.returncode, second.returncode), (3, 3))
+        self.assertFalse(self.comment.exists(), 'a repeat posts nothing')
+        one, two = (json.loads(done.stdout.strip().splitlines()[-1]) for done in (first, second))
+        self.assertEqual(one['key'], two['key'])
+        self.assertEqual(one['at'], two['at'])
+        self.assertTrue(one['key'].endswith(f'#7@{later}'))
+        self.assertEqual(two['reviewed'], reviewed)
 
     def test_a_merge_of_a_later_commit_is_reported_loudly_with_a_revert_proposal_and_nothing_reverted(self):
         reviewed, _ = self.request()
@@ -152,7 +169,7 @@ TEMPLATES = [
     ROOT / 'loop' / 'loop.yaml',
     *sorted((ROOT / 'skills').rglob('*.md')),
 ]
-FORBIDDEN = re.compile(r'(?i)say ship|ship button|reply `?ship|answer `ship`|changes: <notes>|`ship` or `changes|ship merge')
+FORBIDDEN = re.compile(r'(?i)say ship|ship button|reply `?ship|answer `ship`|changes: <notes>|`ship` or `changes|after the owner.s `ship`')
 
 
 class NoTypedVerdictWords(unittest.TestCase):

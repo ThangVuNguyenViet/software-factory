@@ -31,7 +31,11 @@ it back. Nobody types a verdict word and no agent merges. Run inside the ticket'
                                                 Exit 0 when it matches; exit 3 with a loud report and a revert proposal when it does not
                                                 or when no page was built; exit 2 when the PR has not merged. A merge event passes
                                                 --merged-head and --merge-commit and needs no GitHub call; --comment also posts the report
-                                                on the PR. It never reverts anything itself.
+                                                on the PR. It never reverts anything itself. One (repo, pr, merged sha) is checked once:
+                                                reported again from another --source, it returns the stored result and posts nothing.
+  ship merge --report DIR --pr N --commit SHA   the owner's local merge action on the review page: merge through AO
+                                                (`ao pr merge N --expected-head-sha SHA`) only when SHA is the commit the page showed,
+                                                then run the verify-merge check as --source local. Agents never run it.
 
 AO_SESSION_ID names the worker session whose PR is reviewed (AO sets it); SHIP_AO replaces the ao binary and SHIP_GH the gh binary.
 """
@@ -446,7 +450,9 @@ def request_approval(args):
     (report / 'approval.md').write_text(approval_document(report, args.summary, commit, gate_result, since, documents, args.pr))
     if design and args.pr:
         put_in_pr(args.pr, design)
-    print(f'Review needed: {args.summary} (commit {commit[:9]}); page {report / "approval.md"}. {pr_link(args.pr) or "the PR"}: {VERDICT_LINE}')
+    print(
+        f'Review needed: {args.summary} (commit {commit[:9]}); page {report / "approval.md"}. {pr_link(args.pr) or "the PR"}: {VERDICT_LINE}'
+    )
 
 
 def record(args):
@@ -636,25 +642,34 @@ def page_commit(report):
     return found.group(1) if found else None
 
 
-def verify_merge(args):
-    """Checks a merge the owner made on GitHub against the commit the review page showed. A merge event (software-factory-20's merge-click
-    bus) calls this with --merged-head and --merge-commit; without them it asks GitHub. A mismatch is reported loudly with a revert
-    proposal and exit 3, and nothing is reverted: the owner decides."""
-    report = Path(args.report)
+def repo_slug():
+    url = sh(['git', 'remote', 'get-url', 'origin']).stdout.strip()
+    return re.sub(r'\.git$', '', re.sub(r'^(git@github\.com:|https://github\.com/)', '', url)) or None
+
+
+def merge_key(repo, pr, merged):
+    """The key one merge is checked under, whoever reports it: the owner's local merge action, GitHub's merge event, or a person."""
+    return f'{repo or "-"}#{pr or "-"}@{merged}'
+
+
+def check_merge(report, pr, merged, merge_commit=None, source='github', comment=False):
+    """Checks that `merged` (the PR head that merged) is the commit the review page showed, and returns the result and its exit code.
+    The same (repo, pr, merged sha) always returns the same stored result, so a merge reported twice (the local merge action, then
+    GitHub's event for the same merge) is acknowledged, not checked or commented on again. Nothing is ever reverted here."""
+    report = Path(report)
     request = read_json(report / 'request.json') or {}
-    pr = args.pr or request.get('pr')
-    merged, merge_commit, link = args.merged_head, args.merge_commit, pr_link(pr)
-    if not merged:
-        if not pr:
-            sys.exit('ship: no PR is named (--pr, or request.json); cannot check the merge.')
-        shown = sh([gh_binary(), 'pr', 'view', str(pr), '--json', 'state,headRefOid,mergeCommit,url'])
-        pull = json.loads(shown.stdout) if shown.returncode == 0 and shown.stdout.strip() else None
-        if not pull:
-            sys.exit(f'ship: could not read PR {pr} from GitHub: {shown.stderr.strip()}')
-        if pull.get('state') != 'MERGED':
-            print(f'ship: PR {pr} is {str(pull.get("state")).lower()}, not merged; nothing to check.')
-            sys.exit(EXIT_NOT_MERGED)
-        merged, merge_commit, link = pull['headRefOid'], (pull.get('mergeCommit') or {}).get('oid'), pull.get('url') or link
+    pr = str(pr or request.get('pr') or '') or None
+    repo = repo_slug()
+    key = merge_key(repo, pr, merged)
+    ledger = report / 'merge-checks'
+    stored = ledger / (re.sub(r'[^A-Za-z0-9._-]+', '_', key) + '.json')
+    if stored.exists():
+        result = read_json(stored)
+        result.setdefault('seenFrom', [])
+        if source not in result['seenFrom']:
+            result['seenFrom'].append(source)
+            stored.write_text(json.dumps(result, indent=1))
+        return result, (0 if result['ok'] else EXIT_UNREVIEWED_MERGE), True
     reviewed, stamped = request.get('commit'), page_commit(report)
     problems = []
     if not reviewed:
@@ -668,8 +683,10 @@ def verify_merge(args):
         unreviewed = [line for line in sh(['git', 'log', '--oneline', f'{reviewed}..{merged}']).stdout.splitlines() if line]
     revert = f'git revert -m 1 {merge_commit}' if merge_commit else 'git revert -m 1 <merge commit>'
     result = {
+        'key': key,
         'ok': not problems,
-        'pr': str(pr) if pr else None,
+        'repo': repo,
+        'pr': pr,
         'reviewed': reviewed,
         'pageStamp': stamped,
         'merged': merged,
@@ -677,23 +694,115 @@ def verify_merge(args):
         'unreviewedCommits': unreviewed,
         'problems': problems,
         **({'proposal': f'{revert} on the default branch, then a new review of {merged[:9]}'} if problems else {}),
+        'source': source,
+        'seenFrom': [source],
         'at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
     }
-    report.mkdir(parents=True, exist_ok=True)
+    ledger.mkdir(parents=True, exist_ok=True)
+    stored.write_text(json.dumps(result, indent=1))
     (report / 'merge-check.json').write_text(json.dumps(result, indent=1))
-    print(json.dumps(result))
-    if not problems:
-        print(f'ship: PR {pr} merged {merged[:9]}, the commit its review page showed.', file=sys.stderr)
-        return
-    lines = [
-        f'UNREVIEWED MERGE on PR {pr}: {"; ".join(problems)}.',
-        *(['Commits nobody reviewed:', *(f'  {line}' for line in unreviewed)] if unreviewed else []),
-        f'Proposed: `{revert}` on the default branch, then a new review page for {merged[:9]}. Nothing was reverted; the owner decides.',
+    if problems:
+        lines = unreviewed_report(result, revert)
+        print('\n'.join(lines), file=sys.stderr)
+        if comment and pr:
+            sh([gh_binary(), 'pr', 'comment', str(pr), '--body-file', '-'], input='\n\n'.join(lines))
+    return result, (0 if result['ok'] else EXIT_UNREVIEWED_MERGE), False
+
+
+def unreviewed_report(result, revert):
+    return [
+        f'UNREVIEWED MERGE on PR {result["pr"]}: {"; ".join(result["problems"])}.',
+        *(['Commits nobody reviewed:', *(f'  {line}' for line in result['unreviewedCommits'])] if result['unreviewedCommits'] else []),
+        f'Proposed: `{revert}` on the default branch, then a new review page for {result["merged"][:9]}. Nothing was reverted; the owner decides.',
     ]
-    print('\n'.join(lines), file=sys.stderr)
-    if args.comment and pr:
-        sh([gh_binary(), 'pr', 'comment', str(pr), '--body-file', '-'], input='\n\n'.join(lines))
-    sys.exit(EXIT_UNREVIEWED_MERGE)
+
+
+def verify_merge(args):
+    """`ship verify-merge`: check_merge for a merge reported by anyone. With --merged-head it trusts the caller (an event or the local merge
+    action) and asks nothing; without it, it reads the merge from GitHub."""
+    report = Path(args.report)
+    request = read_json(report / 'request.json') or {}
+    pr = args.pr or request.get('pr')
+    merged, merge_commit = args.merged_head, args.merge_commit
+    if not merged:
+        if not pr:
+            sys.exit('ship: no PR is named (--pr, or request.json); cannot check the merge.')
+        shown = sh([gh_binary(), 'pr', 'view', str(pr), '--json', 'state,headRefOid,mergeCommit'])
+        pull = json.loads(shown.stdout) if shown.returncode == 0 and shown.stdout.strip() else None
+        if not pull:
+            sys.exit(f'ship: could not read PR {pr} from GitHub: {shown.stderr.strip()}')
+        if pull.get('state') != 'MERGED':
+            print(f'ship: PR {pr} is {str(pull.get("state")).lower()}, not merged; nothing to check.')
+            sys.exit(EXIT_NOT_MERGED)
+        merged, merge_commit = pull['headRefOid'], (pull.get('mergeCommit') or {}).get('oid')
+    result, code, repeat = check_merge(report, pr, merged, merge_commit, args.source, args.comment)
+    print(json.dumps(result))
+    if repeat:
+        print(f'ship: merge {result["key"]} was already checked; same result.', file=sys.stderr)
+    elif code == 0:
+        print(f'ship: PR {result["pr"]} merged {merged[:9]}, the commit its review page showed.', file=sys.stderr)
+    sys.exit(code)
+
+
+def merge(args):
+    """The owner's local merge action on the review page (owner, 2026-11-12): merges, through AO, only the commit the page showed. It is the
+    owner's click, never an agent's step; agents do not run it. AO rechecks readiness and refuses a head that moved. The merge is then
+    checked with check_merge under its (repo, pr, merged sha) key, so GitHub's later merge event for it is only acknowledged."""
+    report = Path(args.report)
+    request = read_json(report / 'request.json')
+    if not request:
+        sys.exit('ship: no review page was built (no request.json); nothing merges.')
+    approved = request['commit']
+    if args.commit != approved:
+        sys.exit(f'ship: the page shows {args.commit[:9]}, but the pinned review is {approved[:9]}; nothing merges.')
+    if head() != approved:
+        sys.exit('ship: the branch is not at the commit the page showed; nothing merges.')
+    url = pr_url(args.pr)
+    number = pr_number(url)
+    # Asked of GitHub, not of the report: the base changes when the PR below merges.
+    pull = sh([gh_binary(), 'pr', 'view', url, '--json', 'baseRefName', '--jq', '.baseRefName'])
+    live_base = pull.stdout.strip() or None
+    stacked_on = request.get('stackedOn')
+    if stacked_on:
+        if live_base is None:
+            sys.exit(f'ship: could not read the base of this PR from GitHub, and it was stacked on {stacked_on}; nothing merges.')
+        if live_base == stacked_on:
+            sys.exit(f'ship: this PR sits on {stacked_on}, which has not merged; ship that one first.')
+        # The PR below may have changed after this one was built and reviewed on it; merging then would ship a mix nobody saw.
+        repo = url.split('/pull/')[0].removeprefix('https://github.com/')
+        below = sh(
+            [
+                gh_binary(),
+                'pr',
+                'list',
+                '--repo',
+                repo,
+                '--state',
+                'merged',
+                '--head',
+                stacked_on,
+                '--json',
+                'headRefOid',
+                '--jq',
+                '.[0].headRefOid',
+            ]
+        )
+        if below.stdout.strip():
+            sh(['git', 'fetch', 'origin'])
+            if sh(['git', 'merge-base', '--is-ancestor', below.stdout.strip(), approved]).returncode != 0:
+                sys.exit(f'ship: {stacked_on} changed after this PR was built on it; update this branch and ask for approval again.')
+    elif live_base and live_base.split('/')[-1] != default_base().split('/')[-1]:
+        sys.exit(f'ship: this PR sits on {live_base}, which has not merged; ship that one first.')
+    result = ao('pr', 'merge', str(number), '--url', url, '--expected-head-sha', approved)
+    print((result.stdout + result.stderr).strip())
+    if result.returncode:
+        sys.exit(result.returncode)
+    (report / 'merged.json').write_text(json.dumps({'commit': approved, 'pr': url, 'by': 'ao', 'at': time.strftime('%Y-%m-%dT%H:%M:%S%z')}))
+    print(f'merged {approved[:9]} through AO.')
+    merged = sh([gh_binary(), 'pr', 'view', url, '--json', 'mergeCommit', '--jq', '.mergeCommit.oid']).stdout.strip() or None
+    result, code, _ = check_merge(report, number, approved, merged, 'local')
+    print(json.dumps(result))
+    sys.exit(code)
 
 
 def main():
@@ -727,7 +836,13 @@ def main():
     p.add_argument('--merged-head', help='the PR head sha at merge, from the merge event; without it GitHub is asked')
     p.add_argument('--merge-commit', help='the merge commit on the default branch, from the merge event')
     p.add_argument('--comment', action='store_true', help='also post the report on the PR when the merge is unreviewed')
+    p.add_argument('--source', default='github', help='who reported the merge: github, local, event, or a name; the result is the same')
     p.set_defaults(run=verify_merge)
+    p = commands.add_parser('merge')
+    p.add_argument('--report', required=True)
+    p.add_argument('--pr', required=True)
+    p.add_argument('--commit', required=True, help='the commit the review page shows; the merge refuses any other')
+    p.set_defaults(run=merge)
     review = commands.add_parser('review').add_subparsers(dest='step', required=True)
     p = review.add_parser('trigger')
     p.add_argument('--report', required=True)
