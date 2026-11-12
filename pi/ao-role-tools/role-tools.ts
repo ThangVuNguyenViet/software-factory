@@ -2,6 +2,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { ORCHESTRATOR_TOOLS, guardToolCall, hardenGitCommand } from './policy.mjs';
 import { installBackgroundBash } from './background.mjs';
 import { Inbox } from './inbox.mjs';
+import { guardWorkerCall } from './worker-gate.mjs';
 
 export type Registrar = (pi: ExtensionAPI) => void;
 
@@ -67,7 +68,8 @@ export function createAoRoleTools(registerCodemode: Registrar, helpers: PiHelper
     });
 
     // Nested calls from codemode scripts arrive here too, with parentToolCallId.
-    pi.on('tool_call', (event) => {
+    pi.on('tool_call', (event, ctx) => {
+      if (worker) return guardWorkerCall(event, { cwd: ctx?.cwd });
       if (!orchestrator) return;
       const blocked = guardToolCall(event);
       if (blocked) return blocked;

@@ -61,6 +61,40 @@ execute in bash, so they are denied; inside single quotes they are literal.
 Variable expansion is intentionally denied: use explicit ids. Executable paths,
 wrappers, environment assignments and Git global-option prefixes are denied.
 
+## Worker gate (owner rules)
+
+`worker-gate.mjs` is the worker's `tool_call` guard; `role-tools.ts` calls it for
+every worker tool call, nested codemode calls included. It refuses:
+
+- **UI before research (O1, O2).** A `write`/`edit`, a bash redirection, `tee`,
+  `cp`/`mv` destination, `ao artifact add` or `ao report --artifact` of a UI file,
+  until the session's research folder
+  (`$AO_DATA_DIR/artifacts/$AO_SESSION_ID/research[/<topic>]/references.json`) lists
+  at least 3 references, each with an http(s) `url`, a `screenshot` file that
+  exists (relative to the JSON), and one-line `takeaway` and `avoid`. UI files are
+  every `.html` in the session artifact folder and the project's `ship.json` →
+  `ui.globs` (repository globs such as `"apps/*/src/screens/**"`). `ui.exempt`
+  adds files that are not UI; review pages (`review*.html`, `*-review.html`),
+  tests and `research/**` are always exempt; `ui.minReferences` raises the
+  minimum. The block names the missing file and `procedures/ui-research`. An
+  artifact never reaches the PR gate, so this is what stops a page built with no
+  research: hackathon-138's first landing page is the replay test.
+- **Nested subagents (W1):** `task`, `Task`, `subagent`, `Agent` and similar tools.
+- **Merges (W5, C4):** `gh pr merge`, `ao pr merge`, the merge API, a push to `main`/`master`.
+- **Unpinned force pushes (C3):** `--force`, `-f`, `+refspec`, `--force-with-lease`
+  without `=<branch>:<sha>`.
+
+The orchestrator's bash policy also refuses `ao spawn --mode tui` (O6). Bash is
+read as shell words, so a script that writes the file itself is not caught; the
+gate stops the plain path. `bash_job` is never blocked.
+
+`references.mjs` holds the references schema and the UI globs for both the
+worker gate and `ui-references.mjs` (run as `bin/ui-references`), the PR-side check: a change touching
+`ui.globs` fails unless it commits a `references.json` under `ui.research`
+(default `docs/research/ui/<topic>/`) and the PR description cites each url.
+Tests: `worker-gate.test.mjs`, `ui-references.test.mjs`. `ao/owner-rules.md`
+names them per rule.
+
 ## Verified interception boundary
 
 Checked against the installed AO Pi v2 distribution, using its

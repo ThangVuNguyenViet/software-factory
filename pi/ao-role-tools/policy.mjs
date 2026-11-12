@@ -220,6 +220,9 @@ function checkGit([subcommand, ...args]) {
 }
 
 function checkFirst([program, ...args]) {
+  if (program === 'ao' && args[0] === 'spawn' && args.some((arg, i) => (arg === '--mode' && args[i + 1] === 'tui') || arg === '--mode=tui')) {
+    fail('ao spawn --mode tui starts a Pi session that can never switch to Chat (owner rule O6). Spawn without --mode, or with --mode chat.');
+  }
   if (program === 'ao' || program === 'ls') return;
   if (program === 'pwd') {
     if (args.length === 0 || (args.length === 1 && ['-L', '-P'].includes(args[0]))) return;
