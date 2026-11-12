@@ -1,4 +1,6 @@
 import json
+import os
+from unittest import mock
 import subprocess
 import tempfile
 import unittest
@@ -89,10 +91,12 @@ class Settle(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.settled = Path(self.tmp.name) / 'settled.json'
+        self.ledger_dir = Path(self.tmp.name) / 'ledger'
+        self.env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': str(self.ledger_dir)})
+        self.env.start()
+        self.addCleanup(self.env.stop)
         self.calls = []
         patches = {
-            'SETTLED': self.settled,
             'settle_seen': self.fake('seen', {'closed': [9]}),
             'propose_revert': self.fake('revert', {'revert': 'https://github.com/o/r/pull/2'}),
         }
@@ -146,7 +150,7 @@ class Settle(unittest.TestCase):
     def test_a_dry_run_acts_on_nothing(self):
         self.assertTrue(after_merge.settle('o/r', 7, self.PULL, 'b' * 40, Path('/c'), dry=True)['dry'])
         self.assertEqual(self.calls, [])
-        self.assertFalse(self.settled.exists())
+        self.assertFalse(self.ledger_dir.exists())
 
 
 class CloseOut(unittest.TestCase):

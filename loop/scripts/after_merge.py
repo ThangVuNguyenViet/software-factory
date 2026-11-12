@@ -13,7 +13,8 @@ report's request.json, else the newest PR commit GitHub marks `ship/reviewed` su
   unseen   commits the page never showed merged: open a revert PR (`git revert` of the merge, in a temporary worktree) and ask the owner,
            on the merged PR, to merge the revert or close it to keep the change. Nothing is reverted without them.
   unknown  no review page is on record: say so on the PR and ask the owner; nothing is closed or reverted.
-Each merge commit is settled once (plans/reports/loop/settled.json), so a replayed or doubled event does nothing twice.
+Each merge is handled once (loop/scripts/ledger.py, keyed repo, PR and merged head), whether the owner's local merge button
+or GitHub's merge event sees it first; the other path only acknowledges it.
 """
 
 import json
@@ -24,6 +25,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
+import ledger
 from loop import ROOT
 
 # The runner runs the loop with macOS's /usr/bin/python3 (3.9), which has no datetime.UTC.
@@ -31,7 +33,6 @@ UTC = timezone.utc  # noqa: UP017
 
 # Where AO keeps its sessions' worktrees: AO_DATA_DIR, else ~/.ao/data.
 AO_WORKTREES = Path(os.environ.get('AO_DATA_DIR') or Path.home() / '.ao/data') / 'worktrees'
-SETTLED = ROOT / 'plans/reports/loop/settled.json'
 REVIEWED = 'ship/reviewed'
 # How many of a PR's newest commits are searched for the one the review page marked.
 REVIEW_SEARCH = 30
@@ -154,21 +155,6 @@ def verdict(merged_head, reviewed):
     if not reviewed:
         return 'unknown'
     return 'seen' if merged_head == reviewed else 'unseen'
-
-
-def load_settled(path=None):
-    try:
-        return json.loads(Path(path or SETTLED).read_text())
-    except (OSError, ValueError):
-        return {}
-
-
-def mark_settled(key, outcome, path=None):
-    path = Path(path or SETTLED)
-    done = load_settled(path)
-    done[key] = {**outcome, 'at': datetime.now(UTC).isoformat(timespec='seconds')}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(done, indent=2) + '\n')
 
 
 def owning_sessions(sessions, branch):
@@ -295,23 +281,54 @@ def propose_revert(repo, pr, pull, reviewed, checkout):
     return {'revert': made.stdout.strip().splitlines()[-1]}
 
 
-def settle(repo, pr, pull, reviewed, checkout, dry=False):
-    """Acts on the verdict once per merge commit."""
-    key = f'{repo}#{pr}@{pull["mergeCommit"]["oid"]}'
-    seen = verdict(pull['headRefOid'], reviewed)
-    outcome = {'verdict': seen, 'reviewed': reviewed, 'merged_head': pull['headRefOid']}
+def review_line(review):
+    """The loud line for a merge whose head had no finished AO review (owner, 2026-11-12). None when the review finished."""
+    if review in (None, 'up_to_date'):
+        return None
+    return f'Merged without a finished code review (state: {review}).'
+
+
+def settle(repo, pr, pull, reviewed, checkout, dry=False, source='github', review=None):
+    """Acts on the verdict once per merge (ledger.claim on repo, pr and merged head). A second path only acknowledges."""
+    head = pull['headRefOid']
+    merge_commit = (pull.get('mergeCommit') or {}).get('oid')
+    seen = verdict(head, reviewed)
+    outcome = {'verdict': seen, 'reviewed': reviewed, 'merged_head': head}
     if dry:
         return {**outcome, 'dry': True}
-    if key in load_settled():
-        return {**outcome, 'already': True}
+    if not ledger.claim(repo, pr, head, source, reviewed=reviewed, mergeCommit=merge_commit):
+        earlier = ledger.claimed(repo, pr, head) or {}
+        return {**outcome, 'already': True, 'by': earlier.get('source'), **(earlier.get('outcome') or {})}
+    outcome = settle_claimed(repo, pr, head, reviewed, merge_commit, review=review, pull=pull, checkout=checkout)
+    if 'revert_error' in outcome:
+        ledger.release(repo, pr, head)  # the next event or sweep tries the revert again
+    else:
+        ledger.finish(repo, pr, head, outcome)
+    return outcome
+
+
+def settle_claimed(repo, pr, head, reviewed, merge_commit, review=None, rebased=None, pull=None, checkout=None):
+    """The merge reaction, run only by the path that claimed the merge. A head the merge button rebased onto current main counts as
+    the reviewed commit: the click named `rebased['from']`, the gate passed on `rebased['to']`."""
+    if pull is None:
+        shown = run('gh', 'pr', 'view', str(pr), '--repo', repo, '--json', 'headRefName,headRefOid,mergeCommit,baseRefName,closingIssuesReferences')
+        pull = json.loads(shown.stdout) if shown.returncode == 0 else {'headRefName': None, 'headRefOid': head}
+        pull['mergeCommit'] = pull.get('mergeCommit') or {'oid': merge_commit}
+    page_sha = reviewed
+    if rebased and rebased.get('from') == reviewed and rebased.get('to') == head:
+        page_sha = head
+    seen = verdict(head, page_sha)
+    outcome = {'verdict': seen, 'reviewed': reviewed, 'merged_head': head, **({'rebased': rebased} if rebased else {})}
+    line = review_line(review)
+    if review is not None:
+        outcome['review'] = review
+    if line:
+        outcome['review_warning'] = line
     if seen == 'seen':
         outcome.update(settle_seen(repo, pr, pull))
-    elif seen == 'unseen' and checkout:
-        outcome.update(propose_revert(repo, pr, pull, reviewed, checkout))
     elif seen == 'unseen':
-        outcome['revert_error'] = f'no checkout of {repo} on this Mac'
-    if 'revert_error' not in outcome:
-        mark_settled(key, outcome)
+        checkout = checkout or checkout_for(repo)
+        outcome.update(propose_revert(repo, pr, pull, reviewed, checkout) if checkout else {'revert_error': f'no checkout of {repo} on this Mac'})
     return outcome
 
 
@@ -321,7 +338,7 @@ def after_merge(repo, pr):
     outcome, pull, reviewed, checkout = cleanup(repo, pr, dry)
     if pull is None:
         return outcome
-    reviewed = reviewed or reviewed_on_github(repo, pr)
+    reviewed = reviewed or ledger.reviewed(repo, pr) or reviewed_on_github(repo, pr)
     outcome['settled'] = settle(repo, pr, pull, reviewed, checkout, dry)
     return outcome
 
@@ -382,6 +399,11 @@ def merge_lines(outcome):
     lines = []
     settled = (outcome or {}).get('settled') or {}
     seen = (outcome or {}).get('record') or {}
+    if settled.get('already'):
+        lines.append(f"Already handled by the {settled.get('by') or 'other'} path; this event only acknowledges it.")
+        return lines
+    if settled.get('review_warning'):
+        lines.append(f"**{settled['review_warning']}**")
     if settled.get('verdict') == 'seen':
         lines.append(f'It merged the commit you reviewed (`{settled["reviewed"][:9]}`).')
         if settled.get('closed'):
