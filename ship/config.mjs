@@ -6,6 +6,8 @@
 //     "project": "<id>",              the Orchestrator project whose sessions register the review pages (AO_PROJECT_ID wins)
 //     "build": "<command>",           what builds the page, named in messages that ask for a new one
 //     "publisher": "<name>",          the ship/publishers/ adapter to ask for; SHIP_PUBLISHER wins. Empty: the session's, else local
+//     "skip": ["*.md", ...],          files whose change needs no code review (bin/ship_review.py DEFAULT_SKIP when absent)
+//     "effort": "medium",             the AO reviewer's effort for this project's one review per head
 //   }
 //
 // Every key is optional; the defaults are below. A misspelt key fails, so a setting is never silently ignored.
@@ -17,6 +19,9 @@ export const DEFAULTS = Object.freeze({
   project: null,
   build: "the project's ship procedure",
   publisher: '',
+  // Read by bin/ship_review.py, which owns their defaults; here so a project may set them without failing this check.
+  skip: null,
+  effort: 'medium',
 });
 
 /** The `review` block of `root`/ship.json with the defaults filled in. A missing ship.json gives the defaults. */

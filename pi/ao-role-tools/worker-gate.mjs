@@ -17,6 +17,8 @@ import { RESEARCH_PROCEDURE, hasPageMarker, matchAny, referenceFiles, referenceP
  * - No nested subagents (W1): subagent tools are refused.
  * - No merge (W5, C4): `gh pr merge`, `ao pr merge`, the merge API, a push to main or master.
  * - No unpinned force push (C3): --force, -f, +refspec, --force-with-lease without =<branch>:<sha>.
+ * - One code review per head (W12): `ao review trigger --rerun` and a review on another `--harness` are refused; bin/ship starts
+ *   AO's one native review, and AO itself refuses a plain trigger on a head it already reviewed.
  *
  * Bash is read as shell words split at operators. A command that hides its target (a script that writes the file
  * itself, eval, variables) is not caught: the gate stops the plain path, not a determined bypass.
@@ -133,9 +135,17 @@ const MERGE = 'Workers never merge (owner rules W5, C4): the owner merges the re
 const UNPINNED = 'Push a rewritten branch only with --force-with-lease=<branch>:<old-head-sha> (owner rule C3).';
 const GIT_VALUED = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']);
 
-/** The merge or unpinned force push one command makes, as a reason. */
+const ONE_REVIEW = "One code review per head (owner rule W12): bin/ship starts AO's native review once the gate passes; push a new head for a new review.";
+
+/** The merge, unpinned force push or second review one command makes, as a reason. */
 function gitPolicyReason([program, ...args]) {
   if ((program === 'gh' || program === 'ao') && args[0] === 'pr' && args[1] === 'merge') return `${program} pr merge. ${MERGE}`;
+  if (program === 'ao' && args[0] === 'review' && ['trigger', 'execute', 'restart'].includes(args[1])) {
+    if (args.includes('--rerun')) return `ao review ${args[1]} --rerun reviews a head again. ${ONE_REVIEW}`;
+    if (args.some((arg) => arg === '--harness' || arg.startsWith('--harness=') || arg === '--agent' || arg.startsWith('--agent='))) {
+      return `ao review ${args[1]} with a second reviewer agent. ${ONE_REVIEW}`;
+    }
+  }
   if (program === 'gh' && args[0] === 'api' && args.some((arg) => /\/pulls\/\d+\/merge\b/u.test(arg))) return `the GitHub merge API. ${MERGE}`;
   if (program !== 'git') return undefined;
   let at = 0;
