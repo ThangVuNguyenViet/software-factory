@@ -73,7 +73,7 @@ test('real Pi session', { skip }, async (t) => {
     await t.test('worker: codemode is registered and active, writes are not guarded', async () => {
       const { session, cwd, runScript } = await startSession('worker');
       assert.ok(session.getAllTools().some((tool) => tool.name === 'codemode'));
-      assert.deepEqual(session.getActiveToolNames(), ['read', 'bash', 'edit', 'write', 'codemode']);
+      assert.deepEqual(session.getActiveToolNames(), ['read', 'bash', 'edit', 'write', 'bash_job', 'codemode']);
       const run = await runScript("await tools.write({ path: 'w.txt', content: 'ok' }); return 'wrote'");
       assert.match(run.text, /Script completed[\s\S]*wrote/u);
       assert.equal(readFileSync(join(cwd, 'w.txt'), 'utf8'), 'ok');

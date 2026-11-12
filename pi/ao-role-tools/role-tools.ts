@@ -1,5 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { ORCHESTRATOR_TOOLS, guardToolCall, hardenGitCommand } from './policy.mjs';
+import { installBackgroundBash } from './background.mjs';
+import { Inbox } from './inbox.mjs';
 
 export type Registrar = (pi: ExtensionAPI) => void;
 
@@ -19,13 +21,23 @@ function ensureCodemode(pi: ExtensionAPI, register: Registrar): boolean {
   return registered();
 }
 
+/** Pi helpers the background bash tool builds on; extension.ts passes Pi's own. */
+export type PiHelpers = Record<string, unknown> & { createBashToolDefinition?: unknown };
+
 /** `registerCodemode` is Pi's createCodemodeExtension(); extension.ts passes it. */
-export function createAoRoleTools(registerCodemode: Registrar) {
+export function createAoRoleTools(registerCodemode: Registrar, helpers: PiHelpers = {}) {
   return function aoRoleTools(pi: ExtensionAPI) {
     let orchestrator = false;
+    // Until the role is known, bash behaves as Pi's own (the orchestrator's) bash.
+    let worker = false;
+    if (helpers.createBashToolDefinition) {
+      const inbox = new Inbox({ exec: (cmd: string, args: string[], options: object) => pi.exec(cmd, args, options), sessionId: process.env.AO_SESSION_ID });
+      installBackgroundBash(pi, { ...helpers, inbox, enabled: () => worker, jobsRoot: process.env.AO_PI_JOBS_DIR });
+    }
 
     pi.on('session_start', async (_event, ctx) => {
       orchestrator = false;
+      worker = false;
       const sessionId = process.env.AO_SESSION_ID;
       if (!sessionId) return;
       let kind: unknown;
@@ -44,6 +56,7 @@ export function createAoRoleTools(registerCodemode: Registrar) {
       }
       // The guard is on before codemode can be registered or activated.
       orchestrator = kind === 'orchestrator';
+      worker = kind === 'worker';
       const codemode = ensureCodemode(pi, registerCodemode);
       if (orchestrator) {
         pi.setActiveTools(ORCHESTRATOR_TOOLS.filter((name) => name !== 'codemode' || codemode));

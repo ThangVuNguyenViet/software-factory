@@ -108,12 +108,81 @@ writes leave no file, a blocked `git` repository fsmonitor never runs). It skips
 when AO's Pi is not installed (CI). Live runs with a real model, in both
 the Pi CLI and the pi-acp construction, are recorded in the review page.
 
+## A running command never holds a worker
+
+Without this, Pi's `bash` returns only when the command exits, and Pi hands
+queued messages to the model only after the running tool calls end. A worker in
+`sleep 300` read an `ao send` 4 min 21 s late (live repro, software-factory-37).
+Inside codemode the whole script is one tool call, and scripts have no timers.
+See `docs/research/research-261112-pi-tool-call-blocks-steer.md`.
+
+For workers (`background.mjs`, `jobs.mjs`, `inbox.mjs`, `repair.mjs`):
+
+- **`bash`** is Pi's bash with two extra parameters. Each command runs as a job
+  in its own process group, with its output in a log file. A short command
+  returns as before: output, exit code, `timeout` kills. `background: true`
+  returns a job id at once. A command still running after `yield_after` seconds
+  (default 120) keeps running in the background, and the result gives its job id
+  and log. With `timeout` at or under `yield_after`, the command is killed at the
+  timeout as before.
+- **A message moves the command to the background at once.** While a command
+  runs, the tool checks Pi's queue (a steer: Pi's own UI, or `ao send --steer`
+  through AO patch 0002, seen on Pi's `input` event) and AO's queue (a plain `ao
+  send`, or any message while 0002 is not installed). AO is read with one local
+  `ao session get <id> --transcript 40 --json` at most once per second, and only
+  while a command runs: no GitHub call. The result shows the message, so the
+  model reads it in the same turn. In a codemode script, `tools.bash` resolves
+  with `{ job, background: true }`; later calls in that script are refused
+  until the turn ends, so the script stops and the model reads the message. AO
+  still delivers its queued turn after the turn ends, and the model is told not
+  to redo the work.
+- **`bash_job`**: `status` (all jobs, or one), `output` (new output since the last
+  read), `wait` (at most 120 s; returns early when the job ends or a message
+  arrives: the timer-free way for a script to poll), `kill` (TERM to the process
+  group, KILL after 1.5 s).
+- **Restarts.** Each job is recorded next to its log, in
+  `$TMPDIR/ao-pi-jobs/<Pi session id>/` (or `AO_PI_JOBS_DIR`). `session_shutdown`
+  (quit, reload, new session) kills the session's jobs. `session_start` adopts a
+  job only if its pid still has the start time recorded for it; any other record
+  is marked lost, and that pid is never signalled. A daemon kill skips
+  `session_shutdown`, so its jobs keep running until the restarted session
+  adopts them, and its `session_shutdown` kills them.
+- **Orphan tool calls.** A session killed during a tool call keeps the call with
+  no result, and Anthropic rejects every later request (`tool_use ids were found
+  without tool_result blocks`, software-factory-31 after the 08:53 restart). Pi's
+  own providers add a placeholder; the `claude-code` provider does not. A
+  `context` hook adds an error result (`Interrupted: the session stopped...`,
+  naming the job if it still runs) right after the call, before every request.
+  It changes only the request, not the session file. It skips calls that have a
+  result anywhere, and calls in errored or aborted messages, which providers
+  drop. Applied twice, it changes nothing.
+
+**Orchestrator:** none of this. `bash` runs Pi's own bash unchanged, after the
+single-command guard; `background` and `yield_after` are refused, and so is
+`bash_job`, both directly and nested. The orphan repair applies to every role.
+
+The extension has no reach into AO's own queue: when a steer is refused
+(`CHAT_STEER_UNSUPPORTED`, without patch 0002), the message still becomes a
+queued AO turn, and the next queue check finds it.
+
 ## Checks and rollback
 
 From this directory: `npm ci --ignore-scripts --legacy-peer-deps` then
 `node --test *.test.mjs` (Node 22.18+ for native TypeScript stripping; CI uses 26).
 `ship.json` runs the same checks. `cases.mjs` is the executed allow/deny table used
 by the visual review page. There is one runtime dependency, pinned with a lockfile.
+
+`background.test.mjs` covers orphan repair, the job registry (process groups,
+adopt or ignore after a restart) and the inbox (rate limit, one interruption per
+message). `background.e2e.test.mjs` runs the owner's repro in a real Pi session:
+the model runs `sleep 300`, a steer comes 1 s later, and the model reads it in the
+same turn (0.04 to 0.11 s after it was sent; the turn ends after about 1 s, not
+300 s). It also covers a plain AO-queued message, a codemode script, auto-yield
+with `bash_job wait`, an explicit timeout, the orchestrator refusals, a restored
+transcript with an orphan, and that no job outlives its session.
+
+Rollback of the background jobs only: revert that commit. Pi's own bash returns,
+and jobs still running are left alone (kill them from `$TMPDIR/ao-pi-jobs`).
 
 Rollback of the codemode change only: revert this PR's commit. The previous
 loadout (orchestrator without codemode, worker codemode a no-op under pi-acp)

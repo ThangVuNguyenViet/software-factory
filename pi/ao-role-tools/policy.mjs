@@ -282,6 +282,9 @@ export function guardToolCall(event) {
     return { block: true, reason: `Blocked: ${String(name)} is not available ${where}. Delegate implementation via ao spawn.` };
   }
   if (event.toolName === 'bash') {
+    if (event.input?.background !== undefined || event.input?.yield_after !== undefined) {
+      return { block: true, reason: 'Blocked: background jobs are for workers. Run one short command, or delegate long work via ao spawn.' };
+    }
     const reason = commandBlockReason(event.input?.command);
     if (reason) return { block: true, reason: `Blocked: ${reason}` };
   }

@@ -101,4 +101,11 @@ export const toolCalls = [
   { label: 'alias bash_', toolName: 'bash_', nested: true, input: { command: 'ao status' }, allowed: false },
   { label: 'alias mcp__shell__bash', toolName: 'mcp__shell__bash', nested: true, input: { command: 'ao status' }, allowed: false },
   { label: 'missing tool name', toolName: undefined, nested: true, input: {}, allowed: false },
+  // Background jobs are worker-only: they would outlive the call and dodge the single-command policy.
+  { label: 'bash background: true', toolName: 'bash', input: { command: 'ao status', background: true }, allowed: false, reason: /background jobs are for workers/u },
+  { label: 'bash yield_after', toolName: 'bash', input: { command: 'ao status', yield_after: 5 }, allowed: false, reason: /background jobs are for workers/u },
+  { label: 'bash background: false', toolName: 'bash', input: { command: 'ao status', background: false }, allowed: false, reason: /background jobs are for workers/u },
+  { label: 'nested bash background', toolName: 'bash', nested: true, input: { command: 'ao status', background: true }, allowed: false, reason: /background jobs are for workers/u, script: "await tools.bash({ command: 'ao status', background: true })" },
+  { label: 'bash_job', toolName: 'bash_job', input: { action: 'status' }, allowed: false, reason: /bash_job is not available to the orchestrator/u },
+  { label: 'nested bash_job', toolName: 'bash_job', nested: true, input: { action: 'kill', job: 'job-1' }, allowed: false, reason: /bash_job is not available inside codemode/u },
 ];
