@@ -104,6 +104,7 @@ class ShipLocal(unittest.TestCase):
         self.assertEqual([receipt['gate']['state'], receipt['gate']['commit']], ['passed', self.head])
         self.assertEqual(receipt['pageSha256'], hashlib.sha256(self.page.read_bytes()).hexdigest())
         self.assertIn(f'sha={self.head}', receipt['merge'])
+        self.assertNotIn('checkout=', receipt['merge'], 'the link must not name a worktree that is removed before the owner clicks')
         self.assertEqual(receipt['session'], 'acme-4')
         self.assertTrue(receipt['reported'])
         key = (self.state / 'key').read_text().strip().encode()

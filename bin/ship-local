@@ -124,17 +124,12 @@ def write_receipt(receipt, key, paths):
 
 
 def merge_link(repo, pr, head, page):
-    """The Merge link for `head`; records in the ledger that the page shows it (bin/merge-button link, no network)."""
+    """The Merge link for `head`; records in the ledger that the page shows it (bin/merge-button link, no network).
+
+    It names only repo, PR and sha, never this worktree: a worker's worktree (often a temporary one) is gone by the time the owner
+    clicks, so bin/merge-button finds the repository's main checkout on this Mac itself (after_merge.checkout_for)."""
     ledger.record_reviewed(repo, pr, head, page=str(page), via='ship-local')
-    query = '&'.join(
-        f'{k}={v}'
-        for k, v in (
-            ('repo', repo.replace('/', '%2F')),
-            ('pr', pr),
-            ('sha', head),
-            ('checkout', git('rev-parse', '--show-toplevel').replace('/', '%2F')),
-        )
-    )
+    query = '&'.join(f'{k}={v}' for k, v in (('repo', repo.replace('/', '%2F')), ('pr', pr), ('sha', head)))
     return f'http://127.0.0.1:{PORT}/merge?{query}'
 
 
