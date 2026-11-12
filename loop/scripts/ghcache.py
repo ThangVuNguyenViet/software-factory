@@ -87,13 +87,14 @@ def parse_response(raw):
     return status, headers, body
 
 
-def request(path, etag=None, run=None, sleep=None):
-    """One GET with backoff. Returns (status, headers, body); 304 means the ETag still matches."""
+def request(path, etag=None, run=None, sleep=None, cwd=None):
+    """One GET with backoff. Returns (status, headers, body); 304 means the ETag still matches. `cwd` is where gh expands a
+    {owner}/{repo} placeholder in `path` from the checkout's remote."""
     run, sleep = run or subprocess.run, sleep or time.sleep
     for attempt in range(MAX_TRIES):
         command = [GH, 'api', '-i', path, *(['-H', f'If-None-Match: {etag}'] if etag else [])]
         try:
-            done = run(command, text=True, capture_output=True, check=False, timeout=REQUEST_TIMEOUT)
+            done = run(command, text=True, capture_output=True, check=False, timeout=REQUEST_TIMEOUT, **({'cwd': cwd} if cwd else {}))
         except subprocess.TimeoutExpired:
             done = subprocess.CompletedProcess(command, 1, '', f'gh api timed out after {REQUEST_TIMEOUT}s')  # retried like a 5xx
         status, headers, body = parse_response(done.stdout or '')
@@ -217,3 +218,52 @@ def ci_summary(status, runs, notes=None):
     states = [ci_state.status_state(s)[0] for s in (status or {}).get('statuses', [])]
     states += [ci_state.check_state(run, (notes or {}).get(run.get('id')))[0] for run in (runs or {}).get('check_runs', [])]
     return ci_state.summary(states)
+
+
+def _next_page(link):
+    """The path of the rel="next" page in a Link header, relative to the API root, or None."""
+    for part in (link or '').split(','):
+        if 'rel="next"' in part:
+            url = part.split(';')[0].strip().strip('<>')
+            return url.split('://', 1)[-1].split('/', 1)[-1]
+    return None
+
+
+def get_all(repo, path, max_pages=50, cwd=None, max_age=None):
+    """Every item of the REST list at `path` (a single object is a list of one), following Link pages, as (items, stale).
+
+    Each page is asked again with its stored ETag, so an unchanged list costs no quota; list in created order (sort=created&
+    direction=asc) so a new item changes only the last page. Below the quota floor the stored items come back with stale=True, or
+    RateLimited when there are none. An answer younger than `max_age` seconds (GH_LIST_MAX_AGE, default 120) is used with no request
+    at all: the loop reads the same lists several times per event. Shares the repo lock, rate record and backoff with
+    pull_state_or_raise."""
+    max_age = float(os.environ.get('GH_LIST_MAX_AGE', '120')) if max_age is None else max_age
+    cache_path = _root() / f'{_slug(repo)}~{hashlib.sha1(path.encode()).hexdigest()[:16]}.json'
+    with _repo_lock(repo):
+        cache = _read(cache_path, {})
+        if 'items' in cache and time.time() - cache.get('at', 0) < max_age:
+            return cache['items'], False
+        floor = _below_floor(repo, time.time())
+        if floor:
+            if 'items' in cache:
+                return cache['items'], True
+            raise RateLimited(floor[1])
+        items, page, pages = [], path, 0
+        while page and pages < max_pages:
+            stored = (cache.get('pages') or {}).get(page) or {}
+            status, headers, body = request(page, stored.get('etag'), cwd=cwd)
+            _note_rate(repo, headers)
+            if status == 304 and 'body' in stored:
+                value, following = stored['body'], stored.get('next')
+            elif 200 <= status < 300:
+                value, following = json.loads(body), _next_page(headers.get('link'))
+                cache.setdefault('pages', {})[page] = {'etag': headers.get('etag'), 'body': value, 'next': following}
+            elif headers.get('x-ratelimit-remaining') == '0':
+                raise RateLimited(int(headers.get('x-ratelimit-reset') or time.time() + 60))
+            else:
+                raise RuntimeError(f'GitHub answered {status} for {page}: {body[-200:]}')
+            items += value if isinstance(value, list) else [value]
+            page, pages = following, pages + 1
+        cache['items'], cache['at'] = items, time.time()
+        _write(cache_path, cache)
+        return items, False

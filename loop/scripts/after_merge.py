@@ -29,9 +29,10 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import ghcache
 import ledger
 
-from loop import ROOT
+from loop import CLOSES, ROOT
 
 # The runner runs the loop with macOS's /usr/bin/python3 (3.9), which has no datetime.UTC.
 UTC = timezone.utc  # noqa: UP017
@@ -46,6 +47,32 @@ SIGNED = '\n\n---\n_Posted by the ticket loop (software-factory loop/)_'
 
 def run(*command, cwd=None):
     return subprocess.run(command, text=True, capture_output=True, cwd=cwd)
+
+
+def rest_get(repo, path):
+    """One REST answer through ghcache (shared, ETag, quota floor), or None when GitHub cannot be read. No GraphQL."""
+    try:
+        items = ghcache.get_all(repo, path, max_pages=1)[0]
+    except (ghcache.RateLimited, RuntimeError, ValueError):
+        return None
+    # A list path (pulls?…) stays a list; a single object (pulls/7, issues/9) comes back as a list of one.
+    return items if '?' in path else (items[0] if items else None)
+
+
+def pull_rest(repo, pr):
+    """The merged PR in the shape the merge reaction reads: headRefName, headRefOid, baseRefName, mergeCommit, closingIssuesReferences
+    (the issues its body closes with a GitHub keyword, "Closes #n"). None when GitHub cannot be read."""
+    pull = rest_get(repo, f'repos/{repo}/pulls/{pr}')
+    if not isinstance(pull, dict):
+        return None
+    numbers = dict.fromkeys(int(n) for n in CLOSES.findall(pull.get('body') or ''))
+    return {
+        'headRefName': pull['head']['ref'],
+        'headRefOid': pull['head']['sha'],
+        'baseRefName': pull['base']['ref'],
+        'mergeCommit': {'oid': pull['merge_commit_sha']} if pull.get('merged_at') else None,
+        'closingIssuesReferences': [{'number': n} for n in numbers],
+    }
 
 
 def repo_slug(checkout):
@@ -188,8 +215,8 @@ def settle_seen(repo, pr, pull):
     done = {'closed': [], 'sessions': []}
     for issue in pull.get('closingIssuesReferences') or []:
         number = issue.get('number')
-        shown = run('gh', 'issue', 'view', str(number), '--repo', repo, '--json', 'state', '--jq', '.state')
-        if shown.stdout.strip() == 'OPEN':
+        shown = rest_get(repo, f'repos/{repo}/issues/{number}')
+        if isinstance(shown, dict) and shown.get('state') == 'open':
             closed = run(
                 'gh',
                 'issue',
@@ -278,10 +305,7 @@ def settle_claimed(repo, pr, head, reviewed, merge_commit, review=None, rebased=
     """The merge reaction, run only by the path that claimed the merge. A head the merge button rebased onto current main counts as
     the reviewed commit: the click named `rebased['from']`, the gate passed on `rebased['to']`."""
     if pull is None:
-        shown = run(
-            'gh', 'pr', 'view', str(pr), '--repo', repo, '--json', 'headRefName,headRefOid,mergeCommit,baseRefName,closingIssuesReferences'
-        )
-        pull = json.loads(shown.stdout) if shown.returncode == 0 else {'headRefName': None, 'headRefOid': head}
+        pull = pull_rest(repo, pr) or {'headRefName': None, 'headRefOid': head}
         pull['mergeCommit'] = pull.get('mergeCommit') or {'oid': merge_commit}
     page_sha = reviewed
     if rebased and rebased.get('from') == reviewed and rebased.get('to') == head:
@@ -323,21 +347,11 @@ def after_merge(repo, pr):
 
 def cleanup(repo, pr, dry):
     """(outcome, the merged PR, the reviewed commit on record here, the repository's checkout)."""
-    shown = run(
-        'gh',
-        'pr',
-        'view',
-        str(pr),
-        '--repo',
-        repo,
-        '--json',
-        'state,headRefName,headRefOid,mergeCommit,baseRefName,closingIssuesReferences',
-    )
-    if shown.returncode:
-        return {'error': shown.stderr.strip()[-300:]}, None, None, None
-    pull = json.loads(shown.stdout)
-    if pull['state'] != 'MERGED':
-        return {'error': f'PR {pr} is {pull["state"].lower()}, not merged'}, None, None, None
+    pull = pull_rest(repo, pr)
+    if pull is None:
+        return {'error': f'GitHub could not be read for PR {pr} (REST, through ghcache)'}, None, None, None
+    if not pull['mergeCommit']:
+        return {'error': f'PR {pr} is not merged'}, None, None, None
     branch = pull['headRefName']
     checkout = checkout_for(repo)
     if not checkout:
@@ -350,11 +364,12 @@ def cleanup(repo, pr, dry):
     if folder.exists() and not dry:
         outcome['record'] = record(folder, pull, checkout / 'plans/reports')
     reviewed = (outcome.get('record') or {}).get('reviewed') or (ship_report_request(path) or {}).get('commit')
-    opened = run('gh', 'pr', 'list', '--repo', repo, '--head', branch, '--state', 'open', '--json', 'number')
+    owner = repo.split('/')[0]
+    opened = rest_get(repo, f'repos/{repo}/pulls?state=open&head={owner}:{branch}&per_page=100')
     keep = reasons_to_keep(
         dirty=bool(run('git', '-C', path, 'status', '--porcelain').stdout.strip()),
         unpushed=bool(run('git', '-C', path, 'log', '--oneline', 'HEAD', '--not', '--remotes').stdout.strip()),
-        open_prs=[p['number'] for p in json.loads(opened.stdout or '[]')] if opened.returncode == 0 else ['(could not ask GitHub)'],
+        open_prs=[p['number'] for p in opened] if isinstance(opened, list) else ['(could not ask GitHub)'],
         has_env=any(Path(path).glob('.env*')),
         in_use=in_use(path),
         ao=ao_managed(path),
