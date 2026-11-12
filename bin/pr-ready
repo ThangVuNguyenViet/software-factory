@@ -50,7 +50,9 @@ STAMPS = (
 
 
 REVIEW_CHECKS = tuple(
-    name.strip() for name in os.environ.get('PR_READY_REVIEW_CHECKS', 'not-reviewed-yet,reviewed,reviewed / reviewed').split(',') if name.strip()
+    name.strip()
+    for name in os.environ.get('PR_READY_REVIEW_CHECKS', 'not-reviewed-yet,reviewed,reviewed / reviewed').split(',')
+    if name.strip()
 )
 REVIEW_STATUS = 'ship/reviewed'
 FAILED = ('failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure', 'error')
