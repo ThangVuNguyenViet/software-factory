@@ -31,7 +31,7 @@ def chart(cycle, summary):
             stuck.setdefault(stage, []).append(f'{SHORT.get(repo, repo)} {n}')
         for stage, n in (s.get('missing') or {}).items():
             missing[stage] = missing.get(stage, 0) + n
-    lines = ['stateDiagram-v2', '  direction LR', '  [*] --> idea', '  idea: Idea or owner request']
+    lines = ['stateDiagram-v2', '  direction TB', '  [*] --> idea', '  idea: Idea or owner request']
     for stage in cycle['stages']:
         note = f' ({" · ".join(stuck[stage["id"]])} stuck)' if stage['id'] in stuck else ''
         lines.append(f'  {stage["id"]}: {stage["title"]}{note}')
@@ -43,6 +43,29 @@ def chart(cycle, summary):
         tone = 'bad' if stage['id'] in stuck else ('warn' if missing.get(stage['id']) else 'good')
         lines.append(f'  class {stage["id"]} {tone}')
     return '\n'.join(lines)
+
+
+def cards(cycle, summary):
+    """One card per stage, in order, with each repository's PRs stuck there: the statechart read top to bottom."""
+    e = html.escape
+    out = ['<div class="grid3">']
+    for i, stage in enumerate(cycle['stages'], 1):
+        stuck = [(SHORT.get(repo, repo), (s.get('at') or {}).get(stage['id'])) for repo, s in summary.items()]
+        stuck = [(name, n) for name, n in stuck if n]
+        missing = sum((s.get('missing') or {}).get(stage['id'], 0) for s in summary.values())
+        tone, label = (
+            ('bad', 'PRs stuck here')
+            if stuck
+            else (('warn', f'{missing} PRs further on lack it') if missing else ('good', 'no PR misses it'))
+        )
+        who = {'pr': 'every PR', 'idea': 'ideas only', 'merged': 'after merge'}[stage['applies']]
+        lines = ''.join(f'<div>{e(name)}: <b>{n}</b></div>' for name, n in stuck)
+        out.append(
+            f'<div class="card"><span class="tag {tone}">{i}. {e(label)}</span><h3>{e(stage["title"])}</h3>'
+            f'<div class="small">{e(who)} · {e(stage["who"])}</div>{lines}</div>'
+        )
+    out.append('</div>')
+    return '\n'.join(out)
 
 
 def body(report, cycle, gaps=''):
@@ -64,6 +87,8 @@ def body(report, cycle, gaps=''):
             '<p class="small">Red: PRs are stuck at this stage (their first missing artifact). Amber: PRs further along also lack it. '
             'Green: no PR misses it. Counts are PRs.</p>'
         ),
+        cards(cycle, summary),
+        '<h3>Transitions</h3>',
         f'<pre class="mermaid">{e(chart(cycle, summary))}</pre>',
         '<h2>Per repository</h2>',
         (
@@ -74,7 +99,7 @@ def body(report, cycle, gaps=''):
     for repo, s in summary.items():
         if 'unreadable' in s:
             out.append(
-                f'<tr><td>{e(SHORT.get(repo, repo))}</td><td colspan="4" class="warn">could not be read here: {e(s["unreadable"][:160])}</td></tr>'
+                f'<tr><td>{e(SHORT.get(repo, repo))}</td><td colspan="4" class="warn">not readable from this run ({e(s["unreadable"].split(":")[0][:60])}); the Mac run adds it</td></tr>'
             )
             continue
         at = ', '.join(f'{e(k)} {v}' for k, v in sorted(s['at'].items(), key=lambda kv: -kv[1]))
