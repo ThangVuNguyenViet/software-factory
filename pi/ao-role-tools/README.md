@@ -262,6 +262,27 @@ is its own prompt and there is no editor to restore into.
 `delivery-split.test.mjs` has one test per rule; `delivery.e2e.test.mjs` checks it
 in a real Pi session bound as TUI and as RPC.
 
+## Pictures in a terminal reply open in one tap
+
+In a terminal (`tui`) session in Orchestrator, a reply that holds ```` ```mermaid ````
+fences or names picture files that exist (`![alt](shot.png)`, or a bare path such as
+`shots/panel.png`) becomes one page when the run settles (`agent_before_settle`,
+`visuals.mjs`):
+
+- `review/markdown-page.mjs` builds it from the reply: each diagram (flowchart,
+  `stateDiagram-v2`, ...) zooms with the wheel, pans with a drag and fits again on a
+  double-click; each picture opens full size on a tap; the reader's light or dark theme.
+- It is saved under `$AO_DATA_DIR/artifacts/$AO_SESSION_ID/visuals/`, registered with
+  `ao artifact add` and opened with `ao preview`.
+- The reply gets one line, `Visuals (2 diagrams, 1 picture): ao://sessions/<project>/<session>/artifacts/visuals/<page>.html`.
+  A standalone session (empty project ID) has no session link, so the line names the
+  page's path and says it was saved as an artifact and opened.
+
+Why: `ao render` refuses terminal sessions (`SESSION_MODE_MISMATCH`) and `ao preview`
+of a `.md` file shows Mermaid fences as code. Chat (pi-acp) sessions, runs that
+failed or were stopped, sessions outside Orchestrator and replies without pictures get
+nothing. A failed `ao` command is named under the link.
+
 ## Checks and rollback
 
 From this directory: `npm ci --ignore-scripts --legacy-peer-deps` then

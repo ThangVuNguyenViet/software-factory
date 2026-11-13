@@ -6,6 +6,7 @@ import { guardWorkerCall } from './worker-gate.mjs';
 import { ReportFilter } from './report-filter.mjs';
 import { splitDelivery } from './delivery-split.mjs';
 import { capacityBlock } from './capacity-guard.mjs';
+import { installVisuals } from './visuals.mjs';
 
 export type Registrar = (pi: ExtensionAPI) => void;
 
@@ -26,7 +27,7 @@ function ensureCodemode(pi: ExtensionAPI, register: Registrar): boolean {
 }
 
 /** Pi helpers the background bash tool builds on; extension.ts passes Pi's own. */
-export type PiHelpers = Record<string, unknown> & { createBashToolDefinition?: unknown };
+export type PiHelpers = Record<string, unknown> & { createBashToolDefinition?: unknown; env?: NodeJS.ProcessEnv };
 
 /** `registerCodemode` is Pi's createCodemodeExtension(); extension.ts passes it. */
 export function createAoRoleTools(registerCodemode: Registrar, helpers: PiHelpers = {}) {
@@ -38,6 +39,8 @@ export function createAoRoleTools(registerCodemode: Registrar, helpers: PiHelper
       const inbox = new Inbox({ exec: (cmd: string, args: string[], options: object) => pi.exec(cmd, args, options), sessionId: process.env.AO_SESSION_ID });
       installBackgroundBash(pi, { ...helpers, inbox, enabled: () => worker, jobsRoot: process.env.AO_PI_JOBS_DIR });
     }
+    // A terminal reply with Mermaid or picture paths becomes one zoomable page, opened and linked (visuals.mjs). Any role.
+    installVisuals(pi, { env: helpers.env ?? process.env });
 
     pi.on('session_start', async (_event, ctx) => {
       orchestrator = false;
