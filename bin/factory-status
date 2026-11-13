@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""One fresh read of every factory project's pull requests, so nobody acts on a worker's report or a remembered state (owner, 2026-11-12).
+
+  factory-status [--project ID ...] [--json] [--hours H]
+
+For every project in `ao project ls` (or each --project) it prints the open PRs and the PRs merged or closed in the last H hours
+(default 24), each with:
+  - the full 40-hex head sha, the state (OPEN, DRAFT, MERGED with merged_at and the merge commit, CLOSED),
+  - GitHub's mergeStateStatus and the checks summary on that head (open PRs only),
+  - the AO session(s) that own the PR and their state,
+  - fetched_at: when GitHub last answered for that row, and its age.
+
+A row whose data is older than STALE_AFTER (120 s) says STALE. Below the quota floor ghcache keeps the last answer, so such a row is
+STALE too. Nothing here is a verdict that a PR is ready: it is the state, with its age.
+
+GitHub is read only through loop/scripts/ghcache.py: REST, ETags (an unchanged answer is a free 304), one lock per repo shared with the
+merge button and the reactor, and its one quota floor (ghcache.RATE_FLOOR). Per repo: one list call (`pulls?state=all`, newest update
+first, one page of 100), then for each open PR the shared per-PR read (pull, combined status, check runs). AO is read with
+`ao project ls/get` and one `ao session ls -a --include-terminated`.
+
+Exit: 0 when every row is fresh, 3 when any row is STALE or a repo could not be read, 2 when AO itself cannot be read.
+Environment: AO names the ao binary; MERGE_BUTTON_GH the gh binary (as for ghcache); SHIP_LEDGER_DIR the cache folder.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
+
+import ghcache
+
+UTC = timezone.utc  # noqa: UP017 (3.9 has no datetime.UTC)
+STALE_AFTER = 120
+LIST_MAX_AGE = 30
+PULL_MAX_AGE = 30
+
+
+class AoUnreadable(Exception):
+    pass
+
+
+def ao_json(*args):
+    done = subprocess.run([os.environ.get('AO', 'ao'), *args, '--json'], text=True, capture_output=True, check=False)
+    if done.returncode != 0:
+        raise AoUnreadable(f'ao {" ".join(args)} failed: {(done.stderr or done.stdout).strip()[:300]}')
+    try:
+        return json.loads(done.stdout)
+    except ValueError as error:
+        raise AoUnreadable(f'ao {" ".join(args)} printed no JSON: {error}') from error
+
+
+def github_slug(url):
+    match = re.match(
+        r'^(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?$', (url or '').strip()
+    )
+    return match.group(1) if match else None
+
+
+def projects(only):
+    ids = only or [p['id'] for p in ao_json('project', 'ls').get('projects', [])]
+    found = []
+    for project_id in ids:
+        project = ao_json('project', 'get', project_id).get('project') or {}
+        found.append({'id': project_id, 'repo': github_slug(project.get('repo')), 'remote': project.get('repo')})
+    return found
+
+
+def owners(sessions, project_id, number):
+    """The sessions of `project_id` that list PR `number`, live ones first: [{id, status, activity}]."""
+    own = [
+        {'id': s['id'], 'status': s.get('status'), 'activity': s.get('activity'), 'terminated': bool(s.get('isTerminated'))}
+        for s in sessions
+        if s.get('projectId') == project_id and any(str(pr.get('number')) == str(number) for pr in s.get('prs') or [])
+    ]
+    return sorted(own, key=lambda s: (s['terminated'], s['id']))
+
+
+def parse_time(text):
+    return datetime.strptime(text, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=UTC).timestamp() if text else None
+
+
+def iso(seconds):
+    return datetime.fromtimestamp(seconds, UTC).strftime('%Y-%m-%dT%H:%M:%SZ') if seconds else None
+
+
+def rows_for(project, sessions, hours, clock, read=None, pull_state=None):
+    """The rows of one project, and a problem string when its repo could not be read. `clock()` is the time, for ghcache too."""
+    read = read or (lambda repo, path, max_age: ghcache.get_json(repo, path, max_age, now=clock))
+    pull_state = pull_state or (lambda repo, pr, max_age: ghcache.pull_state_or_raise(repo, pr, max_age, now=clock))
+    now = clock()
+    repo = project['repo']
+    if not repo:
+        return [], f'{project["id"]}: {project["remote"]!r} is not a GitHub repository'
+    try:
+        pulls, listed_at, list_stale = read(repo, f'repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=100', LIST_MAX_AGE)
+    except (ghcache.RateLimited, RuntimeError, ValueError) as error:
+        return [], f'{project["id"]}: {repo} could not be read: {error}'
+    since = now - hours * 3600
+    rows = []
+    for pull in pulls:
+        closed = parse_time(pull.get('closed_at'))
+        if pull.get('state') != 'open' and not (closed and closed >= since):
+            continue
+        row = {
+            'project': project['id'],
+            'repo': repo,
+            'number': pull['number'],
+            'title': pull.get('title', ''),
+            'url': pull.get('html_url'),
+            'head': pull['head']['sha'],
+            'branch': pull['head']['ref'],
+            'base': pull['base']['ref'],
+            'state': 'MERGED' if pull.get('merged_at') else ('DRAFT' if pull.get('draft') else pull['state'].upper()),
+            'merged_at': pull.get('merged_at'),
+            'merge_commit': pull.get('merge_commit_sha') if pull.get('merged_at') else None,
+            'closed_at': pull.get('closed_at'),
+            'merge_state': None,
+            'checks': None,
+            'fetched_at': listed_at,
+            'stale_source': list_stale,
+            'sessions': owners(sessions, project['id'], pull['number']),
+        }
+        if pull.get('state') == 'open':
+            try:
+                state = pull_state(repo, pull['number'], PULL_MAX_AGE)
+                row.update(head=state['headRefOid'], merge_state=state['mergeStateStatus'], checks=state['ci'])
+                row['fetched_at'] = min(listed_at, state.get('fetchedAt', 0))
+                row['stale_source'] = list_stale or bool(state.get('stale'))
+            except (ghcache.RateLimited, RuntimeError, ValueError, KeyError) as error:
+                row['error'] = str(error)
+        rows.append(row)
+    return rows, None
+
+
+def finish(row, now):
+    age = now - (row['fetched_at'] or 0)
+    row['age_seconds'] = int(age)
+    row['stale'] = bool(row.pop('stale_source') or age > STALE_AFTER or row.get('error'))
+    row['fetched_at'] = iso(row['fetched_at'])
+    return row
+
+
+def collect(only=(), hours=24, now=time.time, read=None, pull_state=None):
+    """Repos are read in parallel (ghcache's lock is per repo, so one repo never waits on another); rows keep project order."""
+    sessions = ao_json('session', 'ls', '-a', '--include-terminated').get('data') or []
+    rows, problems = [], []
+    found_all = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        found_all = list(pool.map(lambda project: rows_for(project, sessions, hours, now, read, pull_state), projects(list(only))))
+    for found, problem in found_all:
+        rows += found
+        if problem:
+            problems.append(problem)
+    stamp = now()
+    return {
+        'fetched_at': iso(stamp),
+        'stale_after_seconds': STALE_AFTER,
+        'rows': [finish(row, stamp) for row in rows],
+        'problems': problems,
+    }
+
+
+def table(report):
+    lines = [f'factory-status at {report["fetched_at"]} (a row older than {report["stale_after_seconds"]}s says STALE)']
+    head = ('PROJECT', 'PR', 'STATE', 'HEAD', 'MERGE', 'CHECKS', 'SESSION', 'FETCHED')
+    body = []
+    for row in report['rows']:
+        state = row['state']
+        if state == 'MERGED':
+            state = f'MERGED {row["merged_at"]} as {row["merge_commit"]}'
+        sessions = ','.join(f'{s["id"]}({s["status"]})' for s in row['sessions']) or '-'
+        fetched = f'{row["fetched_at"]} ({row["age_seconds"]}s)' + (' STALE' if row['stale'] else '')
+        body.append(
+            (row['project'], f'#{row["number"]}', state, row['head'], row['merge_state'] or '-', row['checks'] or '-', sessions, fetched)
+        )
+    widths = [max(len(str(r[i])) for r in [head, *body]) for i in range(len(head) - 1)]
+    for r in [head, *body]:
+        lines.append('  '.join(str(cell).ljust(widths[i]) for i, cell in enumerate(r[:-1])) + '  ' + str(r[-1]))
+    lines += [f'! {problem}' for problem in report['problems']]
+    lines += [f'! {row["project"]} #{row["number"]}: {row["error"]}' for row in report['rows'] if row.get('error')]
+    if any(row['stale'] for row in report['rows']) or report['problems']:
+        lines.append('STALE: some rows are older than the limit or could not be read; read again before acting on them.')
+    return '\n'.join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--project', action='append', default=[], help='one AO project id; repeat for more (default: every project)')
+    parser.add_argument('--json', action='store_true', help='print one JSON object')
+    parser.add_argument('--hours', type=float, default=24, help='also list PRs merged or closed in the last H hours (default 24)')
+    args = parser.parse_args(argv)
+    try:
+        report = collect(args.project, args.hours)
+    except AoUnreadable as error:
+        print(f'factory-status: {error}', file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=1) if args.json else table(report))
+    return 3 if report['problems'] or any(row['stale'] for row in report['rows']) else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

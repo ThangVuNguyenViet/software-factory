@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { ORCHESTRATOR_TOOLS, guardToolCall, hardenGitCommand } from './policy.mjs';
+import { ORCHESTRATOR_TOOLS, guardToolCall, hardenGitCommand, resolveFactoryStatus } from './policy.mjs';
 import { installBackgroundBash } from './background.mjs';
 import { Inbox } from './inbox.mjs';
 import { guardWorkerCall } from './worker-gate.mjs';
@@ -74,7 +74,7 @@ export function createAoRoleTools(registerCodemode: Registrar, helpers: PiHelper
       const blocked = guardToolCall(event);
       if (blocked) return blocked;
       if (event.toolName === 'bash') {
-        event.input.command = hardenGitCommand(event.input.command as string);
+        event.input.command = resolveFactoryStatus(hardenGitCommand(event.input.command as string));
       }
     });
   };

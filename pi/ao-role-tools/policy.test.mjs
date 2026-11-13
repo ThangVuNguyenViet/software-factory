@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { allowed, denied, mergeAllowed, mergeDenied, toolCalls } from './cases.mjs';
-import { isAllowedCommand, commandBlockReason, guardToolCall, hardenGitCommand, shellWords, ORCHESTRATOR_TOOLS, NESTED_TOOLS } from './policy.mjs';
+import { existsSync, accessSync, constants } from 'node:fs';
+import { isAllowedCommand, commandBlockReason, guardToolCall, hardenGitCommand, resolveFactoryStatus, shellWords, FACTORY_STATUS, ORCHESTRATOR_TOOLS, NESTED_TOOLS } from './policy.mjs';
+
+test('factory-status is an orchestrator read command that runs software-factory bin/factory-status', () => {
+  assert.equal(isAllowedCommand('factory-status --json'), true);
+  assert.ok(existsSync(FACTORY_STATUS), FACTORY_STATUS);
+  accessSync(FACTORY_STATUS, constants.X_OK);
+  assert.equal(resolveFactoryStatus('factory-status --json 2>&1 | head -5'), `${FACTORY_STATUS} --json 2>&1 | head -5`);
+  assert.equal(resolveFactoryStatus('ao session ls'), 'ao session ls');
+  assert.match(commandBlockReason('factory-status --apply'), /factory-status takes only/u);
+});
 
 for (const command of allowed) test(`ALLOW ${JSON.stringify(command)}`, () => assert.equal(isAllowedCommand(command), true));
 for (const command of denied) test(`BLOCK ${JSON.stringify(command)}`, () => assert.equal(isAllowedCommand(command), false));

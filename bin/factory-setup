@@ -34,6 +34,7 @@ What a factory project gets:
   - the ready gate (a PR stays a draft until its head is reviewed): a workflow calling software-factory's ship-reviewed.yml, or the
     project's own ready-gate script run by a workflow. software-factory's ship/ready-gate.mjs is the gate; this only checks it is wired.
     Where it is missing, the rules PR also adds a caller of it, once ship-reviewed.yml is on software-factory's default branch;
+  - an AO repo that is a GitHub remote, so bin/factory-status (the one fresh read of PR state) can list the project's PRs;
   - and, as a warning, ship.json ui.globs, without which the worker gate and bin/ui-references know no UI file but artifact pages.
 
 Config is written only with field flags of `ao project set-config`. --config-json and --clear are refused. After writing, the config is
@@ -576,6 +577,8 @@ def check_project(project):
         elif file_on(repo, ref, value) is None:
             failures.append(f'{field} names {value}, which is not on {ref}')
     failures += rules_problems(project, repo, ref)
+    if not github_slug(project.get('repo') or ''):
+        failures.append(f'its AO repo {project.get("repo")!r} is not a GitHub remote, so bin/factory-status cannot read its PRs')
     if not ready_gate_wired(repo, ref):
         failures.append(f'no workflow on {ref} runs the ready gate (a caller of software-factory {READY_GATE_WORKFLOW})')
     failures += caller_problems(repo, ref)
