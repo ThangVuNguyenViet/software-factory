@@ -43,7 +43,7 @@ def _text(run):
 def needs_evidence(run):
     """A completed GitHub Actions run that failed with no output of its own: only its annotations (or its job) say whether it ran."""
     return (
-        run.get('status') == 'completed'
+        run.get('status') in (None, 'completed')
         and run.get('conclusion') not in OK + NO_VERDICT
         and ((run.get('app') or {}).get('slug') in (None, ACTIONS))
         and not NOT_STARTED.search(_text(run))
@@ -53,7 +53,7 @@ def needs_evidence(run):
 
 def check_state(run, annotations=None, job=None):
     """(state, why) of one check run. `annotations` is its annotations list and `job` its Actions job, when the caller read them."""
-    if run.get('status') != 'completed':
+    if run.get('status') not in (None, 'completed') or not run.get('conclusion'):
         return PENDING, run.get('status') or 'queued'
     conclusion = run.get('conclusion') or ''
     if conclusion in OK:

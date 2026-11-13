@@ -172,6 +172,19 @@ class Reader(unittest.TestCase):
         self.assertEqual(ghcache.ci_summary(STATUS, {'check_runs': [{'status': 'completed', 'conclusion': 'failure'}]}), 'FAILURE')
         self.assertEqual(ghcache.ci_summary(STATUS, CHECKS), 'SUCCESS')
 
+    def test_a_job_github_never_started_is_not_run_never_failure(self):
+        refused = {
+            'id': 9,
+            'status': 'completed',
+            'conclusion': 'failure',
+            'app': {'slug': 'github-actions'},
+            'output': {'annotations_count': 1},
+        }
+        billing = {9: [{'message': 'recent account payments have failed or your spending limit needs to be increased'}]}
+        self.assertEqual(ghcache.ci_summary(STATUS, {'check_runs': [refused]}, billing), 'NOT_RUN')
+        self.assertEqual(ghcache.ci_summary(STATUS, {'check_runs': [refused, *CHECKS['check_runs']]}, billing), 'SUCCESS')
+        self.assertEqual(ghcache.ci_summary(STATUS, {'check_runs': [{'status': 'completed', 'conclusion': 'startup_failure'}]}), 'NOT_RUN')
+
 
 if __name__ == '__main__':
     unittest.main()
