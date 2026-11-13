@@ -87,7 +87,7 @@ class WithWatch(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': self.tmp.name})
+        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': self.tmp.name, 'SDLC_CHECK': 'true'})
         env.start()
         self.addCleanup(env.stop)
         self.reactions, self.sent = [], []

@@ -189,7 +189,21 @@ def checks(repo, pr, sha):
         reasons.append('GitHub has not finished checking whether it merges cleanly; open the link again in a minute')
     if not reasons:
         reasons += failed_checks(repo, sha)
+    if not reasons:
+        reasons += sdlc_reasons(repo, pr)
     return pull, receipt, reasons
+
+
+def sdlc_reasons(repo, pr):
+    """The stages of sdlc/sdlc.json the PR still lacks (sf#162); the receipt above proves the gate and the reviewed head. Fails closed."""
+    check = os.environ.get('SDLC_CHECK') or str(Path(__file__).resolve().parent / 'sdlc-check')
+    done = subprocess.run(
+        [check, '--gate', 'merge', '--repo', repo, '--pr', str(pr), '--skip', 'gate,reviewed'], capture_output=True, text=True, check=False
+    )
+    if done.returncode == 0:
+        return []
+    said = (done.stdout + done.stderr).strip().splitlines()
+    return [said[-1] if said else f'bin/sdlc-check exited {done.returncode}']
 
 
 def merge(repo, pr, sha, checkout, session=None):

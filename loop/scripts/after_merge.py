@@ -298,7 +298,11 @@ def sync_shared_rules(repo, root=ROOT):
         return None
     done = run(sys.executable, str(root / 'bin' / 'factory-setup'), '--sync-rules', cwd=root)
     lines = (done.stdout + done.stderr).strip().splitlines()
-    return {'ok': done.returncode == 0, 'lines': lines[-40:]}
+    # The SDLC (sf#162): bring the main checkout's sdlc/WORKFLOW.md, which every repository's AGENTS.md points at, up to this merge,
+    # and say which repository's block is missing or edited. Harness-agnostic, unlike the AO rules above.
+    sdlc = run(sys.executable, str(root / 'bin' / 'sdlc-sync'), 'pull', cwd=root)
+    lines += ['SDLC: ' + line for line in (sdlc.stdout + sdlc.stderr).strip().splitlines()]
+    return {'ok': done.returncode == 0 and sdlc.returncode == 0, 'lines': lines[-40:]}
 
 
 def settle_claimed(repo, pr, head, reviewed, merge_commit, review=None, rebased=None, pull=None):

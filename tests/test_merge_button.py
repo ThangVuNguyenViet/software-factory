@@ -48,7 +48,7 @@ class WithLedger(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': str(Path(self.tmp.name) / 'ledger')})
+        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': str(Path(self.tmp.name) / 'ledger'), 'SDLC_CHECK': 'true'})
         env.start()
         self.addCleanup(env.stop)
         self.handled = []

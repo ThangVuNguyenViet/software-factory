@@ -128,7 +128,7 @@ esac
     writeFileSync(prReady, `#!/bin/sh\necho "$*" >> "${join(root, 'pr-ready.log')}"\necho "PR $2 is ready: CLEAN"\n`);
     chmodSync(gh, 0o755);
     chmodSync(prReady, 0o755);
-    const run = spawnSync(process.execPath, [script, '--all'], { cwd: root, encoding: 'utf8', env: { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady, SHIP_REVIEWED_ENFORCE: '1' } });
+    const run = spawnSync(process.execPath, [script, '--all'], { cwd: root, encoding: 'utf8', env: { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady, SDLC_CHECK: 'true', SHIP_REVIEWED_ENFORCE: '1' } });
     assert.equal(run.status, 0, run.stderr);
     const lines = run.stdout.trim().split('\n').map((line) => JSON.parse(line));
     assert.deepEqual(lines.map((line) => [line.pr, line.action]), [[1, 'keep'], [2, 'draft'], [3, 'keep']]);
@@ -138,11 +138,11 @@ esac
     assert.doesNotMatch(calls, /id=PR_1|id=PR_3|markPullRequestReady/);
     assert.match(calls, /repos\/acme\/widgets\/issues\/2\/comments -f body=Back to draft: no `acme\/reviewed` on b{40}/);
     assert.equal(readFileSync(join(root, 'pr-ready.log'), 'utf8').trim(), 'acme/widgets 1 --timeout 30');
-    const dry = spawnSync(process.execPath, [script, '--pr', '2', '--dry-run'], { cwd: root, encoding: 'utf8', env: { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady } });
+    const dry = spawnSync(process.execPath, [script, '--pr', '2', '--dry-run'], { cwd: root, encoding: 'utf8', env: { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady, SDLC_CHECK: 'true' } });
     assert.equal(dry.status, 0, dry.stderr);
     // Enforcement off (the default): the same PR gets one comment per head and stays ready.
     writeFileSync(log, '');
-    const env = { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady };
+    const env = { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady, SDLC_CHECK: 'true' };
     delete env.SHIP_REVIEWED_ENFORCE;
     const warned = spawnSync(process.execPath, [script, '--pr', '2'], { cwd: root, encoding: 'utf8', env });
     assert.equal(warned.status, 0, warned.stderr);
@@ -198,4 +198,22 @@ test('with no GitHub status, readyVerdict keeps a draft for a failed or other-he
     }
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a reviewed PR that skipped an SDLC stage is not promoted, and a ready one goes back to draft naming the stage (sf#162)', () => {
+  const missing = () => 'PR 9 may not go ready: missing Linked ship review page for the head';
+  const promoted = verdict({ draft: true, statuses: [status('success')], promote: true, sdlc: missing });
+  assert.equal(promoted.action, 'keep');
+  assert.match(promoted.reason, /Linked ship review page/);
+  assert.equal(verdict({ statuses: [status('success')], sdlc: missing }).action, 'draft');
+  assert.equal(verdict({ draft: true, statuses: [status('success')], promote: true, sdlc: () => null }).action, 'ready');
+});
+
+test('sdlcProblem fails closed when bin/sdlc-check cannot run', async () => {
+  const { sdlcProblem } = await import('./sdlc.mjs');
+  assert.equal(sdlcProblem('o/r', 9, 'ready', [], () => ''), null);
+  const failing = () => { const error = new Error('x'); error.status = 1; error.stdout = 'PR 9 may not go ready: missing Ticket'; throw error; };
+  assert.match(sdlcProblem('o/r', 9, 'ready', [], failing), /missing Ticket/);
+  const absent = () => { const error = new Error('ENOENT'); error.code = 'ENOENT'; throw error; };
+  assert.match(sdlcProblem('o/r', 9, 'ready', [], absent), /sdlc-check exited/);
 });
