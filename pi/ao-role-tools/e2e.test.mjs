@@ -74,7 +74,9 @@ async function startSession(kind, { tokensPerSecond } = {}) {
 }
 
 test('real Pi session', { skip }, async (t) => {
-  const saved = { PATH: process.env.PATH, AO_SESSION_ID: process.env.AO_SESSION_ID };
+  const saved = { PATH: process.env.PATH, AO_SESSION_ID: process.env.AO_SESSION_ID, SHIP_LEDGER_DIR: process.env.SHIP_LEDGER_DIR };
+  // The report filter remembers shown reports in the ledger folder; a fresh one per run, so an earlier run's report is not "shown before".
+  process.env.SHIP_LEDGER_DIR = mkdtempSync(join(tmpdir(), 'e2e-ledger-'));
   try {
     await t.test('worker: codemode is registered and active, writes are not guarded', async () => {
       const { session, cwd, runScript } = await startSession('worker');
@@ -153,5 +155,7 @@ test('real Pi session', { skip }, async (t) => {
     process.env.PATH = saved.PATH;
     if (saved.AO_SESSION_ID === undefined) delete process.env.AO_SESSION_ID;
     else process.env.AO_SESSION_ID = saved.AO_SESSION_ID;
+    if (saved.SHIP_LEDGER_DIR === undefined) delete process.env.SHIP_LEDGER_DIR;
+    else process.env.SHIP_LEDGER_DIR = saved.SHIP_LEDGER_DIR;
   }
 });
