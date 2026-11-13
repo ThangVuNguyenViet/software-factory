@@ -10,6 +10,7 @@ script ...) together with everything it started. Each such tree is put under the
 Waiting gates (a `ship gate` or `gate-run` process with no heavy work yet) are listed, and do not count. Two gate processes for the same
 worktree are listed as a duplicate.
 
+Preview servers whose starter has exited (ship.json capacity.previewServers, parent pid 1) are listed as leftovers; they do not fail it.
 Exits 1 when more gates run than maxConcurrency (shipgate: 1 unless configured) or a worktree has two gates, else 0.
 SHIP_GATE_HEAVY replaces the pattern; SHIP_PS replaces `ps` (tests). Reads processes and local files only.
 """
@@ -23,6 +24,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import machine
 import shipgate
 
 HEAVY = (
@@ -157,6 +159,11 @@ def census(pattern=None):
         'running': gates,
         'waiting': sorted(waiting, key=lambda e: -e['age']),
         'duplicates': duplicates,
+        # Preview servers left by an exited gate, capture or test run (ship.json capacity.previewServers): listed, never counted.
+        'leftoverPreviews': [
+            {'pid': p['pid'], 'age': p['age'], 'command': p['command'][:160]}
+            for p in machine.leftover_previews([p for pid, p in table.items() if pid not in me], machine.preview_patterns())
+        ],
         'ok': len(gates) <= limit and not duplicates,
     }
 
@@ -178,6 +185,10 @@ def text(state):
             lines.append(f'  waiting  pid {gate["pid"]:<7} {age(gate["age"]):>7}  {gate["worktree"]}')
     for tree, pids in state['duplicates'].items():
         lines.append(f'DUPLICATE gates for {tree}: pids {", ".join(map(str, pids))}')
+    if state.get('leftoverPreviews'):
+        lines.append(f'{len(state["leftoverPreviews"])} leftover preview server(s), their starter gone (bin/reap-orphans stops them)')
+        for proc in state['leftoverPreviews']:
+            lines.append(f'  leftover pid {proc["pid"]:<7} {age(proc["age"]):>7}  {proc["command"][:100]}')
     if not state['ok']:
         lines.append('FAIL: more gates run than the machine allows; the OUTSIDE ones skipped `ship gate` / `bin/gate-run`.')
     return '\n'.join(lines)

@@ -5,6 +5,7 @@ import { Inbox } from './inbox.mjs';
 import { guardWorkerCall } from './worker-gate.mjs';
 import { ReportFilter } from './report-filter.mjs';
 import { splitDelivery } from './delivery-split.mjs';
+import { capacityBlock } from './capacity-guard.mjs';
 
 export type Registrar = (pi: ExtensionAPI) => void;
 
@@ -90,10 +91,14 @@ export function createAoRoleTools(registerCodemode: Registrar, helpers: PiHelper
     });
 
     // Nested calls from codemode scripts arrive here too, with parentToolCallId.
-    pi.on('tool_call', (event, ctx) => {
-      if (worker) return guardWorkerCall(event, { cwd: ctx?.cwd });
+    // Every ao spawn, from either role, first asks bin/capacity for room (capacity-guard.mjs).
+    const exec = (cmd: string, args: string[], options: object) => pi.exec(cmd, args, options);
+    const spawnGuard = (event: { toolName?: string; input?: { command?: unknown } }) =>
+      event.toolName === 'bash' ? capacityBlock(event.input?.command, { exec }) : undefined;
+    pi.on('tool_call', async (event, ctx) => {
+      if (worker) return guardWorkerCall(event, { cwd: ctx?.cwd }) ?? (await spawnGuard(event));
       if (!orchestrator) return;
-      const blocked = guardToolCall(event);
+      const blocked = guardToolCall(event) ?? (await spawnGuard(event));
       if (blocked) return blocked;
       if (event.toolName === 'bash') {
         event.input.command = resolveFactoryStatus(hardenGitCommand(event.input.command as string));

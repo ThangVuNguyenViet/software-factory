@@ -396,7 +396,7 @@ class Launch(unittest.TestCase):
         import launch
         self.dispatch([self.ticket(433), self.ticket(9, 'software-factory')])
         calls = []
-        done = launch.launch(owner=True, sessions=[], sources=self.SOURCES,
+        done = launch.launch(owner=True, sessions=[], sources=self.SOURCES, capacity=lambda p: None,
                              spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='Spawned hackathon-9', stderr=''))
         self.assertEqual(done['launched'], ['hackathon#433', 'software-factory#9'])
         first = calls[0]
@@ -405,12 +405,24 @@ class Launch(unittest.TestCase):
         self.assertIn('"number": 433', first[first.index('--prompt') + 1])
         self.assertEqual(calls[1][1:6], ['spawn', '--project', 'software-factory', '--issue', '9'])
 
+    def test_a_spawn_the_capacity_guard_refuses_is_not_started(self):
+        import launch
+        self.dispatch([self.ticket(433), self.ticket(9, 'software-factory')])
+        asked, calls = [], []
+        refuse = lambda project: asked.append(project) or ('capacity: spawn refused: swap is 95% used' if project == 'hackathon' else None)  # noqa: E731
+        done = launch.launch(owner=True, sessions=[], sources=self.SOURCES, capacity=refuse,
+                             spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='Spawned', stderr=''))
+        self.assertEqual(asked, ['hackathon', 'software-factory'], 'asked once per spawn, for its project')
+        self.assertEqual(done['launched'], ['software-factory#9'])
+        self.assertIn('swap is 95% used', done['failed']['hackathon#433'])
+        self.assertEqual([c[3] for c in calls], ['software-factory'])
+
     def test_a_ticket_with_a_live_ao_session_is_skipped(self):
         import launch
         self.dispatch([self.ticket(433), self.ticket(434)])
         calls = []
         live = [{'id': 'hackathon-7', 'projectId': 'hackathon', 'issueId': '433', 'displayName': 'x'}]
-        done = launch.launch(owner=True, sessions=live, sources=self.SOURCES,
+        done = launch.launch(owner=True, sessions=live, sources=self.SOURCES, capacity=lambda p: None,
                              spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='', stderr=''))
         self.assertEqual((done['launched'], done['already_running']), (['hackathon#434'], ['hackathon#433']))
         self.assertEqual(len(calls), 1)
@@ -449,7 +461,7 @@ class Launch(unittest.TestCase):
         import launch
         self.dispatch([self.ticket(1), self.ticket(2)])
         answers = iter([SimpleNamespace(returncode=1, stdout='', stderr='project not found'), SimpleNamespace(returncode=0, stdout='', stderr='')])
-        done = launch.launch(owner=True, sessions=[], sources=self.SOURCES, spawn=lambda c: next(answers))
+        done = launch.launch(owner=True, sessions=[], sources=self.SOURCES, capacity=lambda p: None, spawn=lambda c: next(answers))
         self.assertEqual((done['launched'], list(done['failed'])), (['hackathon#2'], ['hackathon#1']))
 
     def test_the_merged_pr_hears_what_can_start_and_that_nothing_starts_alone(self):

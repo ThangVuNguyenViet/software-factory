@@ -112,7 +112,17 @@ def todo(dispatch, running, autostart, owner):
     return picked
 
 
-def launch(dry_run=False, owner=False, spawn=None, sessions=None, sources=None):
+def capacity_check(project):
+    """bin/capacity's answer for one more session in `project`: None when there is room, else its message (reasons and what to retire)."""
+    done = subprocess.run([sys.executable, str(ROOT / 'bin/capacity'), 'check', '--project', project], text=True, capture_output=True, cwd=ROOT)
+    return None if done.returncode == 0 else (done.stdout + done.stderr).strip()[-600:]
+
+
+def spawn_project(command):
+    return command[command.index('--project') + 1]
+
+
+def launch(dry_run=False, owner=False, spawn=None, sessions=None, sources=None, capacity=None):
     """Starts each task that may start now as an AO session. The owner's `start <n>` (owner=True) starts its tickets at once; the loop
     starts tasks by itself only when loop.yaml `autostart.launch` is true. Every start is logged to events.jsonl."""
     dispatch = json.loads((LOOP / 'dispatch.json').read_text()) if (LOOP / 'dispatch.json').exists() else {}
@@ -131,10 +141,17 @@ def launch(dry_run=False, owner=False, spawn=None, sessions=None, sources=None):
         return {'launched': [], 'would_launch': [key(t) for t in tasks], 'already_running': skipped,
                 'commands': [spawn_command(t, sources, autostart.get('harness'))[:-1] for t in tasks]}
     spawn = spawn or (lambda command: subprocess.run(command, text=True, capture_output=True, cwd=ROOT))
+    capacity = capacity or capacity_check
     LOOP.mkdir(parents=True, exist_ok=True)
     started, failed = [], {}
     for task in tasks:
-        done = spawn(spawn_command(task, sources, autostart.get('harness')))
+        command = spawn_command(task, sources, autostart.get('harness'))
+        # The same spawn guard the Pi sessions get (pi/ao-role-tools/capacity-guard.mjs), measured again before each start.
+        refused = capacity(spawn_project(command))
+        if refused:
+            failed[key(task)] = refused
+            continue
+        done = spawn(command)
         if done.returncode:
             failed[key(task)] = (done.stderr or done.stdout).strip()[-300:]
             continue
