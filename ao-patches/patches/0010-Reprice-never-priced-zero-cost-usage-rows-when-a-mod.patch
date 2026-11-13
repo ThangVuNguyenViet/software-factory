@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ao-patch <ao-patch@localhost>
+Date: Fri, 13 Nov 2026 14:19:49 +0700
+Subject: [PATCH] Reprice never-priced zero-cost usage rows when a model's
+ price changes
+
+Setting a price override for claude-opus-5-5[1m] and
+claude-sonnet-5-5[1m] saved the overrides but repriced none of their
+10,330 usage rows. Those rows were stored before any catalog priced the
+model, as estimated_cost_nanos = 0 with an empty pricing_version. The
+model reprice pass selected only NULL costs and catalog or override
+versions, and the guarded update refused the same rows.
+
+Both the candidate query and the update now also accept a zero cost
+with an empty pricing_version: no version vouches for that zero, so it
+is unpriced. A zero that a version vouches for (agent-reported or
+known) is left alone, as before.
+
+Why: price overrides for [1m] models leave every past row at $0, so usage reads as free.
+Drop-when: upstream reprices rows whose estimated_cost_nanos is 0 with an empty pricing_version (or stops storing 0 for unpriced rows and migrates them to NULL).
+---
+ .../internal/storage/sqlite/gen/usage.sql.go  |  2 +
+ .../internal/storage/sqlite/queries/usage.sql |  2 +
+ .../storage/sqlite/store/usage_store_test.go  | 61 +++++++++++++++++++
+ 3 files changed, 65 insertions(+)
+
+diff --git a/backend/internal/storage/sqlite/gen/usage.sql.go b/backend/internal/storage/sqlite/gen/usage.sql.go
+index a216694..ee49181 100644
+--- a/backend/internal/storage/sqlite/gen/usage.sql.go
++++ b/backend/internal/storage/sqlite/gen/usage.sql.go
+@@ -1365,6 +1365,7 @@ SELECT event.id, event.binding_id, event.usage_source_id, event.provider_id, eve
+ FROM model_usage_events event
+ WHERE event.model_id = ?1
+   AND (event.estimated_cost_nanos IS NULL
++       OR (event.estimated_cost_nanos = 0 AND event.pricing_version = '')
+        OR event.pricing_version LIKE 'ao-catalog:%'
+        OR event.pricing_version LIKE 'ao-override:%')
+   AND event.id > ?2
+@@ -2146,6 +2147,7 @@ WHERE id = ?6
+   AND pricing_version = ?18
+   AND estimated_cost_nanos IS ?19
+   AND (estimated_cost_nanos IS NULL
++       OR (estimated_cost_nanos = 0 AND pricing_version = '')
+        OR pricing_version LIKE 'ao-catalog:%'
+        OR pricing_version LIKE 'ao-override:%')
+ RETURNING binding_id
+diff --git a/backend/internal/storage/sqlite/queries/usage.sql b/backend/internal/storage/sqlite/queries/usage.sql
+index 20e98da..a7442aa 100644
+--- a/backend/internal/storage/sqlite/queries/usage.sql
++++ b/backend/internal/storage/sqlite/queries/usage.sql
+@@ -535,6 +535,7 @@ WHERE id = sqlc.arg(id)
+   AND pricing_version = sqlc.arg(expected_pricing_version)
+   AND estimated_cost_nanos IS sqlc.narg(expected_estimated_cost_nanos)
+   AND (estimated_cost_nanos IS NULL
++       OR (estimated_cost_nanos = 0 AND pricing_version = '')
+        OR pricing_version LIKE 'ao-catalog:%'
+        OR pricing_version LIKE 'ao-override:%')
+ RETURNING binding_id;
+@@ -561,6 +562,7 @@ SELECT sqlc.embed(event)
+ FROM model_usage_events event
+ WHERE event.model_id = sqlc.arg(model_id)
+   AND (event.estimated_cost_nanos IS NULL
++       OR (event.estimated_cost_nanos = 0 AND event.pricing_version = '')
+        OR event.pricing_version LIKE 'ao-catalog:%'
+        OR event.pricing_version LIKE 'ao-override:%')
+   AND event.id > sqlc.arg(after_id)
+diff --git a/backend/internal/storage/sqlite/store/usage_store_test.go b/backend/internal/storage/sqlite/store/usage_store_test.go
+index d370e5d..33f402f 100644
+--- a/backend/internal/storage/sqlite/store/usage_store_test.go
++++ b/backend/internal/storage/sqlite/store/usage_store_test.go
+@@ -2467,3 +2467,64 @@ func TestUsageStoreRejectsUnknownHarnessAndKind(t *testing.T) {
+ 		t.Fatal("InsertUsageSource accepted an unknown source kind")
+ 	}
+ }
++
++// Item 1 (standalone-26): a price override for claude-opus-5-5[1m] left all its
++// rows at estimated_cost_nanos = 0 with an empty pricing_version. Those rows
++// were stored before any catalog priced the model, so the zero is "never
++// priced", not a reported cost; the model reprice pass must select and update
++// them, while a zero that a version vouches for stays untouched.
++func TestModelRepriceSelectsZeroCostRowsWithNoPricingVersion(t *testing.T) {
++	dataDir := t.TempDir()
++	s := sqlitetest.MustOpenAt(t, dataDir)
++	ctx := context.Background()
++	now := time.Unix(1700000000, 0).UTC()
++	sess := seedUsageSession(t, s, domain.HarnessPi)
++	source := seedUsageSource(t, s, sess, now)
++	unpriced := pricedCandidateEvent("unpriced-zero")
++	reported := pricedCandidateEvent("reported-zero")
++	known := pricedCandidateEvent("known-zero")
++	for _, event := range []*domain.ModelUsageEvent{&unpriced, &reported, &known} {
++		event.ModelID = "claude-opus-5-5[1m]"
++	}
++	mustNoError(t, s.ApplyUsageChunk(ctx, source.ID, 0, source.UpdatedAt, domain.SourceCursorState{
++		ByteOffset: 10, State: domain.UsageSourceActive, UpdatedAt: now,
++	}, []domain.ModelUsageEvent{unpriced, reported, known}))
++
++	raw, err := sql.Open("sqlite", "file:"+filepath.Join(dataDir, "ao.db"))
++	mustNoError(t, err)
++	t.Cleanup(func() { _ = raw.Close() })
++	_, err = raw.Exec(`UPDATE model_usage_events SET estimated_cost_nanos = 0, pricing_version = '' WHERE source_event_key = 'unpriced-zero'`)
++	mustNoError(t, err)
++	_, err = raw.Exec(`UPDATE model_usage_events SET estimated_cost_nanos = 0, pricing_version = 'pi:reported' WHERE source_event_key = 'reported-zero'`)
++	mustNoError(t, err)
++	_, err = raw.Exec(`UPDATE model_usage_events SET estimated_cost_nanos = 0, pricing_version = 'known' WHERE source_event_key = 'known-zero'`)
++	mustNoError(t, err)
++
++	candidates, err := s.ListUsageModelCostCandidates(ctx, "claude-opus-5-5[1m]", 0)
++	mustNoError(t, err)
++	if len(candidates) != 1 || candidates[0].SourceEventKey != "unpriced-zero" {
++		t.Fatalf("candidates = %+v, want only the unpriced zero row", candidates)
++	}
++
++	total := int64(123456)
++	applied, err := s.ApplyUsageCostUpdates(ctx, []domain.UsageCostUpdate{{
++		Candidate: candidates[0],
++		Costs:     domain.UsageEventCosts{EstimatedCostNanos: &total, PricingVersion: "ao-override:test"},
++	}}, now.Add(time.Minute))
++	mustNoError(t, err)
++	if applied != 1 {
++		t.Fatalf("applied = %d, want the override price written", applied)
++	}
++	var cost int64
++	var version string
++	mustNoError(t, raw.QueryRow(`SELECT estimated_cost_nanos, pricing_version FROM model_usage_events WHERE source_event_key = 'unpriced-zero'`).Scan(&cost, &version))
++	if cost != total || version != "ao-override:test" {
++		t.Fatalf("repriced row = %d %q", cost, version)
++	}
++	for key, want := range map[string]string{"reported-zero": "pi:reported", "known-zero": "known"} {
++		mustNoError(t, raw.QueryRow(`SELECT estimated_cost_nanos, pricing_version FROM model_usage_events WHERE source_event_key = ?`, key).Scan(&cost, &version))
++		if cost != 0 || version != want {
++			t.Fatalf("%s = %d %q, want 0 %q untouched", key, cost, version, want)
++		}
++	}
++}
