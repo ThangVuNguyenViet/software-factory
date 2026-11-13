@@ -53,13 +53,15 @@ class ReviewPageRules(unittest.TestCase):
     def test_names_the_repo_ship_and_never_the_old_copy_as_the_one_to_use(self):
         text = RULES.read_text()
         self.assertIn("Use software-factory's `bin/ship`", text)
+        self.assertIn('bin/ship-local --pr <N> --page <page.html>', text)
+        self.assertIn('makes no GitHub call', text)
         self.assertIn('never `~/Workspace/deepseek-stack/bin/ship`', text)
 
-    def test_page_is_made_by_request_approval_then_stamped(self):
+    def test_ship_local_posts_the_page_before_and_after_the_gate(self):
         text = RULES.read_text()
-        self.assertLess(text.index('bin/ship request-approval --report'), text.index('ship/stamp.mjs --report'))
-        self.assertLess(text.index('ship/stamp.mjs --report'), text.index('ship/publish.mjs --report'))
-        self.assertIn('reports it to this thread in one checkpoint with the local Merge link', text)
+        self.assertIn('posts the page with the local Merge link for that head to this thread while the gate waits', text)
+        self.assertIn('posts the page again with the result', text)
+        self.assertIn('ship/publish.mjs', text)
         self.assertIn('--pr <N>', text)
 
 
