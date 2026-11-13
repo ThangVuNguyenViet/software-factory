@@ -711,6 +711,15 @@ class AoPatch(unittest.TestCase):
             self.assertRegex(head, r'(?m)^Why: \S', path.name)
             self.assertRegex(head, r'(?m)^Drop-when: \S', path.name)
 
+    def test_ao_merge_leaves_hosted_ci_out_of_its_precondition(self):
+        # Owner, 2026-11-13: no part of the workflow depends on GitHub Actions. Without this patch `ao pr merge` refuses every PR with
+        # PR_PRECONDITIONS_UNMET while Actions is refused for billing.
+        (patch,) = (ROOT / 'ao-patches' / 'patches').glob('*-Merge-a-pinned-head-without-waiting-on-hosted-CI.patch')
+        text = patch.read_text()
+        self.assertIn('CI:                 domain.CIPassing,', text)
+        self.assertIn('TestActionServiceMerge_HostedCIDoesNotBlockAPinnedHead', text)
+        self.assertRegex(text.split('\n---\n', 1)[0], r'(?m)^Drop-when: upstream lets a project or AO setting leave CI out')
+
 
 if __name__ == '__main__':
     unittest.main()
