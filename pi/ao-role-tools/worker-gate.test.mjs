@@ -155,6 +155,18 @@ test('workers never merge and never force push without a pinned lease', () => {
   ]) assert.equal(guard(bash(command)), undefined, command);
 });
 
+// bin/ship_review.py starts the one review; this gate refuses a second one.
+test('one code review per head: no --rerun and no second reviewer agent (W12)', () => {
+  const { guard } = world();
+  for (const command of [
+    'ao review trigger --rerun', 'ao review trigger --pr https://github.com/o/r/pull/7 --rerun 2>&1 | tail -1',
+    'ao review trigger software-factory-24 --pr u --harness claude-code', 'ao review restart --agent=codex', 'ao review execute --rerun',
+  ]) assert.match(guard(bash(command))?.reason ?? '', /One code review per head \(owner rule W12\)/, command);
+  for (const command of ['ao review ls --json', 'ao review trigger --pr https://github.com/o/r/pull/7 --effort medium', 'ao review cancel']) {
+    assert.equal(guard(bash(command)), undefined, command);
+  }
+});
+
 test('workers use no nested subagents; bash_job is never blocked', () => {
   const { guard } = world();
   for (const toolName of ['task', 'Task', 'subagent', 'Agent']) assert.match(guard({ toolName, input: {} }).reason, /owner rule W1/u);

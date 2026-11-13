@@ -9,8 +9,9 @@
                                                 name for the same command.
 
 The steps below stay for the scripts that call them (bin/ship-local runs `ship gate`; hackathon's ship-review skill runs `diff`,
-`gate`, `request-approval` and `record`). `request-approval`, `record`, `merge` and `review` are the old GitHub path: each prints
-a line on stderr naming what replaces it, and still runs.
+`gate`, `request-approval` and `record`). `request-approval`, `record` and `merge` are the old GitHub path: each prints a line on
+stderr naming what replaces it, and still runs. `ship review` (rounds of AO's reviewer) is removed: the default path starts AO's
+native review once per head, skips it for docs, lock and generated files (ship.json review.skip) and records it in the receipt.
 
   ship path                                     print where this checkout's report belongs: inside its git directory, so a reboot
                                                 keeps it and it never enters a commit
@@ -29,12 +30,6 @@ a line on stderr naming what replaces it, and still runs.
                                                 DIR/design.md, the approval page and the PR description, never failing for it
   ship record ship|changes --report DIR [--notes TEXT]
                                                 write the owner's verdict; refused when the branch moved since request-approval
-  ship review trigger --report DIR --pr N [--rerun]
-                                                start AO's reviewer on this session's PR (`ao review trigger --pr <url>`); refused after
-                                                three rounds without an approval, so the author rethinks the approach and the owner decides
-  ship review status --report DIR --pr N        read AO's review of the PR (`ao review ls --json`) and write DIR/review.json: exits 0
-                                                when AO approved the PR's current head, 1 when it asked for changes, 3 while it runs or
-                                                has not reviewed this head; logs rounds-to-pass to SHIP_REVIEW_LOG (runs/review-rounds.jsonl)
   ship merge --report DIR --pr N                merge only the approved commit through AO:
                                                 `ao pr merge N --url <PR url> --expected-head-sha <approved commit>`
 
@@ -62,11 +57,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import shipgate
 
 MAX_REWORKS = 2
-# Anthropic's code review fixes: at most three agent review rounds, then the approach is rethought rather than patched again.
-MAX_REVIEW_ROUNDS = 3
-# What `ship review status` exits with: approved, changes requested, not done yet.
-REVIEW_EXIT = {'approved': 0, 'changes_requested': 1, 'pending': 3}
-REVIEW_LOG = Path(os.environ.get('SHIP_REVIEW_LOG', Path(__file__).resolve().parent.parent / 'runs' / 'review-rounds.jsonl'))
 # The design diff generator lives beside this script, so every project that ships through it draws its design diff the same way.
 DESIGN_DIFF = Path(__file__).resolve().parent.parent / 'design' / 'design-diff.mjs'
 DESIGN_SECONDS = 1800
@@ -524,7 +514,7 @@ def approval_document(report, summary, commit, gate_result, since, documents):
 
 
 def review_text(report, commit):
-    """AO's review of this commit (review.json, from `ship review status`), else the worker's review.md."""
+    """AO's review of this commit (review.json), else the worker's review.md."""
     seen = read_json(report / 'review.json')
     if seen:
         if seen.get('commit') != commit:
@@ -594,9 +584,7 @@ def request_approval(args):
     if blocked:
         sys.exit(f'ship: no review page for a PR GitHub cannot merge as it is: {blocked}')
     if not (report / 'review.json').exists() and not (report / 'review.md').exists():
-        sys.exit(
-            f"ship: no review in {report}; run `ship review trigger` and `ship review status` (AO's review) before approval is requested."
-        )
+        sys.exit(f"ship: no review in {report}; AO's review of this head or a review.md comes first.")
     base = base_of(report, None)
     documents = markdown_only_changes(base)
     design = design_diff(report, base)
@@ -715,109 +703,6 @@ def pr_number(url):
     return int(url.rstrip('/').rsplit('/', 1)[-1])
 
 
-def review_state(report):
-    return read_json(report / 'review-rounds.json', {'rounds': []})
-
-
-def log_review(report, rounds, passed):
-    REVIEW_LOG.parent.mkdir(parents=True, exist_ok=True)
-    entry = {
-        'at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
-        'repo': Path(sh(['git', 'rev-parse', '--show-toplevel']).stdout.strip()).name,
-        'branch': sh(['git', 'branch', '--show-current']).stdout.strip(),
-        'report': str(report.resolve()),
-        'rounds': rounds,
-        'passed': passed,
-        'reviewer': 'ao',
-    }
-    with REVIEW_LOG.open('a') as log:
-        log.write(json.dumps(entry) + '\n')
-
-
-def review_trigger(args):
-    """Starts AO's reviewer on this PR's head. A round is one reviewed head; after three without an approval the approach is rethought."""
-    report = Path(args.report)
-    report.mkdir(parents=True, exist_ok=True)
-    state = review_state(report)
-    commit = head()
-    rounds = [r for r in state['rounds'] if r['commit'] != commit]
-    if len(rounds) >= MAX_REVIEW_ROUNDS and not any(r.get('verdict') == 'approved' for r in state['rounds']):
-        log_review(report, len(rounds), False)
-        sys.exit(
-            f'ship: {len(rounds)} review rounds without passing; rethink the approach instead of patching it again. '
-            'The run stops here for the owner.'
-        )
-    remote = unpushed(commit)
-    if remote:
-        sys.exit(f'ship: {commit[:9]} is not pushed (GitHub has {remote[:9]}); AO reviews what is on the PR, so push first.')
-    url = pr_url(args.pr)
-    started = ao('review', 'trigger', '--pr', url, *(['--rerun'] if args.rerun else []))
-    print((started.stdout + started.stderr).strip())
-    if started.returncode:
-        sys.exit(started.returncode)
-    if not any(r['commit'] == commit for r in state['rounds']):
-        state['rounds'].append({'round': len(state['rounds']) + 1, 'commit': commit, 'pr': url})
-    (report / 'review-rounds.json').write_text(json.dumps(state, indent=1))
-    print(
-        f'review round {len([r for r in state["rounds"]])} of {MAX_REVIEW_ROUNDS} started on {commit[:9]}; check it with `ship review status`.'
-    )
-
-
-def ao_review(reviews, url):
-    """AO's review entry of PR `url` from `ao review ls --json`, or None."""
-    return next(
-        (r for r in (reviews or {}).get('reviews', []) if r.get('prUrl') == url or str(r.get('prNumber')) == str(pr_number(url))), None
-    )
-
-
-def review_verdict(entry, commit):
-    """approved, changes_requested or pending, for AO's latest run on `commit`. A run on another head says nothing about this one."""
-    run = (entry or {}).get('latestRun') or {}
-    if run.get('targetSha') != commit or run.get('verdict') not in ('approved', 'changes_requested'):
-        return 'pending'
-    return run['verdict']
-
-
-def review_status(args):
-    """Reads AO's review of the PR's current head and writes it to DIR/review.json, which request-approval puts on the owner's page."""
-    report = Path(args.report)
-    report.mkdir(parents=True, exist_ok=True)
-    url = pr_url(args.pr)
-    listed = ao('review', 'ls', '--json')
-    try:
-        reviews = json.loads(listed.stdout) if listed.returncode == 0 else None
-    except ValueError:
-        reviews = None
-    if reviews is None:
-        sys.exit(f"ship: could not read AO's reviews (`ao review ls --json`): {listed.stderr.strip()[-300:]}")
-    commit = head()
-    entry = ao_review(reviews, url)
-    verdict = review_verdict(entry, commit)
-    run = (entry or {}).get('latestRun') or {}
-    (report / 'review.json').write_text(
-        json.dumps(
-            {
-                'pr': url,
-                'commit': commit,
-                'verdict': verdict,
-                'status': run.get('status'),
-                'run': run.get('id'),
-                'body': run.get('body', ''),
-            },
-            indent=1,
-        )
-    )
-    state = review_state(report)
-    for done in state['rounds']:
-        if done['commit'] == commit and verdict != 'pending' and done.get('verdict') != verdict:
-            done['verdict'] = verdict
-            (report / 'review-rounds.json').write_text(json.dumps(state, indent=1))
-            if verdict == 'approved':
-                log_review(report, done['round'], True)
-    print(f'AO review of {commit[:9]}: {verdict}' + (f' ({run.get("status")})' if verdict == 'pending' and run.get('status') else '') + '.')
-    sys.exit(REVIEW_EXIT[verdict])
-
-
 def merge(args):
     """Merges the commit the owner approved, through AO, which rechecks merge readiness and refuses a head that moved."""
     report = Path(args.report)
@@ -869,9 +754,12 @@ DEPRECATED = {
     'request-approval': 'the review page and its Merge link come from `bin/ship --pr N --page FILE`',
     'record': "the owner's verdict is the Merge button or a PR review, not a typed word",
     'merge': "the owner's Merge button merges the reviewed head (bin/merge-button); workers never merge",
-    'review': "AO's native review runs once per head (`ao review trigger`); `ship review` rounds add nothing to it",
 }
-SUBCOMMANDS = ('path', 'diff', 'gate', 'status', 'request-approval', 'record', 'merge', 'review')
+SUBCOMMANDS = ('path', 'diff', 'gate', 'status', 'request-approval', 'record', 'merge')
+# Removed: `ship review trigger|status` ran AO's reviewer in rounds of up to three per PR, a second path beside the native review.
+REMOVED = {
+    'review': "removed: the one code review is AO's native review, started at most once per head by `bin/ship --pr N --page FILE`",
+}
 
 
 def default_path(argv):
@@ -891,6 +779,8 @@ def main():
     if not argv or argv[0] in ('-h', '--help'):
         print(__doc__)
         sys.exit(0 if argv else 2)
+    if argv[0] in REMOVED:
+        sys.exit(f'ship: `ship {argv[0]}` is {REMOVED[argv[0]]}.')
     if argv[0] not in SUBCOMMANDS:
         sys.exit(default_path(argv))
     if argv[0] in DEPRECATED:
@@ -926,16 +816,6 @@ def main():
     p.add_argument('--report', required=True)
     p.add_argument('--pr', required=True)
     p.set_defaults(run=merge)
-    review = commands.add_parser('review').add_subparsers(dest='step', required=True)
-    p = review.add_parser('trigger')
-    p.add_argument('--report', required=True)
-    p.add_argument('--pr', required=True)
-    p.add_argument('--rerun', action='store_true')
-    p.set_defaults(run=review_trigger)
-    p = review.add_parser('status')
-    p.add_argument('--report', required=True)
-    p.add_argument('--pr', required=True)
-    p.set_defaults(run=review_status)
     args = parser.parse_args()
     args.run(args)
 

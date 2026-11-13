@@ -18,15 +18,15 @@ test('the graph is the same on every run and lists every node and edge of the YA
 test('an unbounded loop, a cycle, an unknown node and a second end are each refused', () => {
   const broken = (change) => { const p = ship(); change(p); return check(p).join('\n') }
   assert.match(broken((p) => { delete p.nodes.find((n) => n.id === 'owner').outcomes[1].max }), /needs max/)
-  assert.match(broken((p) => { p.nodes.find((n) => n.id === 'gate').depends_on = ['merge'] }), /cycle without a bounded loop/)
+  assert.match(broken((p) => { p.nodes.find((n) => n.id === 'review').depends_on = ['merge'] }), /cycle without a bounded loop/)
   assert.match(broken((p) => { p.nodes.find((n) => n.id === 'merge').depends_on = ['nowhere'] }), /unknown node nowhere/)
   assert.match(broken((p) => { p.nodes.push({ id: 'again', kind: 'end', depends_on: ['merge'] }) }), /exactly one end node/)
 })
 
-test('the review is AO\'s and the merge goes through AO at the approved commit', () => {
+test('one ship command, one review in AO, and no second reviewer', () => {
   const nodes = Object.fromEntries(ship().nodes.map((node) => [node.id, node]))
-  assert.match(nodes.review_trigger.run, /^ship review trigger /)
-  assert.match(nodes.review_status.run, /^ship review status /)
-  assert.match(nodes.merge.run, /^ship merge /)
+  assert.match(nodes.ship.run, /^ship --pr <number> --page /)
+  assert.equal(ship().nodes.filter((node) => node.kind === 'agents').length, 1)
+  assert.ok(!ship().nodes.some((node) => /ship review|--rerun/.test(node.run ?? '')))
   assert.match(graph(ship()), /runs in AO/)
 })

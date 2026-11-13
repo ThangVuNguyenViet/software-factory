@@ -1,46 +1,29 @@
-# The ship routine as data. `procedure.mjs graph` draws it and `check` validates it. Command and human steps are enforced by
-# bin/ship, which refuses anything out of order; the review is AO's reviewer, and the merge goes through AO at the approved commit.
+# The ship routine as data. `procedure.mjs graph` draws it and `check` validates it. Command steps are bin/ship's one default path
+# (`bin/ship --pr N --page FILE`); the review is AO's native reviewer, at most once per head, and the merge is the owner's Merge button.
 name: ship
-description: Gate, AO's review, owner approval, then an AO merge of only the approved commit.
+description: One command runs the gate, posts the page, starts AO's one review of the head and writes the receipt; the owner merges.
 inputs: [reportDir]
 nodes:
-  - id: review_trigger
+  - id: ship
     kind: command
-    title: Start AO's reviewer on the PR head, at most three rounds
-    run: ship review trigger --report {reportDir} --pr <number>
-    on_fail: after three rounds without an approval the author rethinks the approach and the run stops for the owner
+    title: Gate, stamped page posted before and after it, signed receipt
+    run: ship --pr <number> --page <page.html>
+    on_fail: back to the worker to fix
   - id: review
     kind: agents
-    title: AO's reviewer reads the PR head and comments inline
-    depends_on: [review_trigger]
-  - id: review_status
-    kind: command
-    title: Read AO's verdict on this head
-    depends_on: [review]
-    run: ship review status --report {reportDir} --pr <number>
-    on_fail: changes requested go back to the worker, who fixes, pushes and starts review_trigger again
-  - id: gate
-    kind: command
-    title: Run the full gate once, on the final commit
-    depends_on: [review_status]
-    run: ship gate --report {reportDir}
-    on_fail: back to the worker to fix
-  - id: request_approval
-    kind: command
-    title: Pin the commit and write the approval page
-    depends_on: [gate]
-    run: ship request-approval --report {reportDir} --summary "<what changes>"
+    title: AO's native review of this head, once; skipped for docs, lock and generated files
+    depends_on: [ship]
   - id: owner
     kind: human
-    title: Owner reads the approval page
-    depends_on: [request_approval]
+    title: Owner reads the page, with the review verdict on it
+    depends_on: [review]
     outcomes:
-      - { label: ship, to: merge }
-      - { label: "changes: notes", to: review_trigger, loop: true, max: 2 }
+      - { label: merge, to: merge }
+      - { label: "changes: notes", to: ship, loop: true, max: 2 }
   - id: merge
     kind: command
-    title: AO merges only the approved commit, bottom of a stack first
-    run: ship merge --report {reportDir} --pr <number>
+    title: The Merge button merges only the head the receipt names
+    run: merge-button (the owner's click)
   - id: done
     kind: end
     depends_on: [merge]

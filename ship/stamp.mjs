@@ -124,8 +124,11 @@ export function reportProblem(file, head) {
   return null;
 }
 
+/** The states of the one code review a head gets (bin/ship_review.py), as the receipt and the page name them. */
+export const REVIEW_STATES = ['skipped', 'started', 'running', 'approved', 'changes_requested', 'failed'];
+
 /** The facts block the page carries. */
-export function factsBlock({ commit, prUrl, merge, gate, serverUp = true, gateState = 'passed', gatePosition = null }) {
+export function factsBlock({ commit, prUrl, merge, gate, serverUp = true, gateState = 'passed', gatePosition = null, reviewState = null, reviewText = null }) {
   const steps = (gate?.steps ?? []).filter((step) => !step.skipped).map((step) => step.step);
   const gateText = {
     passed: gate?.markdownOnly ? 'passed: only Markdown changed, so no test ran' : `passed${steps.length ? ` (${steps.join(', ')})` : ''}`,
@@ -137,7 +140,7 @@ export function factsBlock({ commit, prUrl, merge, gate, serverUp = true, gateSt
 <h2>Merge</h2>
 <p>This page shows commit <code data-head-sha="${commit}">${commit}</code>. Pull request: <a href="${escape(prUrl)}">${escape(prUrl)}</a>.</p>
 <p>Gate: <span data-gate="${gateState}" data-gate-commit="${commit}">${escape(gateText)}</span> on <code>${commit.slice(0, 9)}</code>.</p>
-${serverUp ? '' : `<p data-merge-server="down"><strong>The Merge button server is not answering at ${escape(new URL(merge).host)}. Start it on this Mac (bin/merge-button serve) before you press Merge.</strong></p>\n`}<p><a href="${escape(merge)}">Merge this commit</a>: it opens a confirm page on this Mac and merges only <code>${commit.slice(0, 9)}</code>.</p>
+${reviewState ? `<p>Code review: <span data-review="${escape(reviewState)}">${escape(reviewText ?? reviewState)}</span>.</p>\n` : ''}${serverUp ? '' : `<p data-merge-server="down"><strong>The Merge button server is not answering at ${escape(new URL(merge).host)}. Start it on this Mac (bin/merge-button serve) before you press Merge.</strong></p>\n`}<p><a href="${escape(merge)}">Merge this commit</a>: it opens a confirm page on this Mac and merges only <code>${commit.slice(0, 9)}</code>.</p>
 </section>`;
 }
 
@@ -184,13 +187,15 @@ async function main(argv) {
   const report = value('--report');
   const page = value('--page');
   if (!report || !page) {
-    console.error('usage: node ship/stamp.mjs --report DIR --page FILE [--gate-state passed|failed|queued|running] [--gate-position N]');
+    console.error('usage: node ship/stamp.mjs --report DIR --page FILE [--gate-state passed|failed|queued|running] [--gate-position N] [--review-state STATE --review-text TEXT]');
     process.exit(2);
   }
   if (!existsSync(page)) throw new Error(`${page} is missing; write or build the page first.`);
   const gateState = value('--gate-state') ?? 'passed';
   if (!['passed', 'failed', 'queued', 'running'].includes(gateState)) throw new Error(`--gate-state is passed, failed, queued or running, not ${gateState}`);
-  const facts = { ...factsFrom(report, gateState), gatePosition: value('--gate-position') ?? null };
+  const reviewState = value('--review-state') ?? null;
+  if (reviewState && !REVIEW_STATES.includes(reviewState)) throw new Error(`--review-state is one of ${REVIEW_STATES.join(', ')}, not ${reviewState}`);
+  const facts = { ...factsFrom(report, gateState), gatePosition: value('--gate-position') ?? null, reviewState, reviewText: value('--review-text') ?? null };
   facts.serverUp = await serverAnswers(facts.merge);
   if (!facts.serverUp) console.error(`stamp: the Merge button server is not answering at ${new URL(facts.merge).host}; the page says so.`);
   writeFileSync(page, stamped(readFileSync(page, 'utf8'), factsBlock(facts), facts.commit, pageKey(true)));

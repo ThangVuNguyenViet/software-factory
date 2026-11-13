@@ -1,5 +1,6 @@
-"""bin/ship review and merge through AO: the reviewer is `ao review trigger`, its verdict `ao review ls --json`, and the merge
-`ao pr merge <n> --url --expected-head-sha <approved commit>`. Stand-in `ao` and `gh` log their calls and answer from files."""
+"""bin/ship's old merge through AO (`ao pr merge <n> --url --expected-head-sha <approved commit>`), and `ship review`, removed: the one
+code review is AO's native review once per head (tests/test_ship_one_review.py). Stand-in `ao` and `gh` log their calls and answer from
+files."""
 
 import json
 import os
@@ -44,7 +45,6 @@ class ShipThroughAO(unittest.TestCase):
             'STUB_LOG': str(self.log),
             'SHIP_REPO': 'o/r',
             'STUB_DIR': str(self.stubs),
-            'SHIP_REVIEW_LOG': str(root / 'review-rounds.jsonl'),
             'GIT_AUTHOR_NAME': 't',
             'GIT_AUTHOR_EMAIL': 't@t',
             'GIT_COMMITTER_NAME': 't',
@@ -82,54 +82,11 @@ class ShipThroughAO(unittest.TestCase):
     def calls(self, tool):
         return [call[1:] for call in map(json.loads, self.log.read_text().splitlines()) if call[0] == tool] if self.log.exists() else []
 
-    def reviewed(self, verdict, sha=None, status='completed'):
-        run = {'id': 'r1', 'status': status, 'verdict': verdict, 'targetSha': sha or self.git('rev-parse', 'HEAD'), 'body': 'Looks right.'}
-        self.answer('ao', 'review ls', json.dumps({'reviews': [{'prUrl': URL, 'prNumber': 7, 'latestRun': run}]}))
-
-    def test_trigger_starts_aos_reviewer_on_the_pr_url(self):
-        done = self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn(['review', 'trigger', '--pr', URL], self.calls('ao'))
-        self.assertIn('round 1 of 3', done.stdout)
-
-    def test_a_refused_trigger_says_why_and_fails(self):
-        self.answer('ao', 'review trigger', 'REVIEW_HEAD_ALREADY_REVIEWED: push new commits or pass --rerun', code=1)
+    def test_ship_review_is_removed_and_says_what_replaced_it(self):
         done = self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7')
         self.assertEqual(done.returncode, 1)
-        self.assertIn('REVIEW_HEAD_ALREADY_REVIEWED', done.stdout)
-
-    def test_a_fourth_round_without_an_approval_is_refused(self):
-        for n in (1, 2, 3):
-            self.assertEqual(self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7').returncode, 0)
-            self.commit('b.py', f'b = {n + 10}\n', f'fix {n}')
-        refused = self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7')
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn('rethink the approach', refused.stderr)
-        self.assertEqual(len([c for c in self.calls('ao') if c[:2] == ['review', 'trigger']]), 3)
-
-    def test_status_reads_aos_verdict_for_this_head_only(self):
-        self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7')
-        self.reviewed('approved')
-        done = self.ship('review', 'status', '--report', str(self.report), '--pr', '7')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(json.loads((self.report / 'review.json').read_text())['verdict'], 'approved')
-        self.reviewed('changes_requested')
-        self.assertEqual(self.ship('review', 'status', '--report', str(self.report), '--pr', '7').returncode, 1)
-        self.reviewed('approved', sha='0' * 40)
-        self.assertEqual(
-            self.ship('review', 'status', '--report', str(self.report), '--pr', '7').returncode, 3, 'another head says nothing'
-        )
-        self.reviewed('', status='running')
-        self.assertEqual(self.ship('review', 'status', '--report', str(self.report), '--pr', '7').returncode, 3)
-
-    def test_an_approval_logs_rounds_to_pass(self):
-        self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7')
-        self.commit('b.py', 'b = 3\n', 'fix')
-        self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7')
-        self.reviewed('approved')
-        self.ship('review', 'status', '--report', str(self.report), '--pr', '7')
-        logged = json.loads(Path(self.env['SHIP_REVIEW_LOG']).read_text().splitlines()[-1])
-        self.assertEqual((logged['rounds'], logged['passed'], logged['reviewer']), (2, True, 'ao'))
+        self.assertIn("the one code review is AO's native review, started at most once per head", done.stderr)
+        self.assertEqual(self.calls('ao'), [], 'a removed step reaches AO')
 
     def approve(self, commit=None):
         self.report.mkdir(exist_ok=True)
