@@ -1,6 +1,7 @@
 {
   "steps": [
     { "name": "ruff check", "run": "python3 bin/ratchet --name ruff --baseline lint/ruff-baseline.json -- uvx ruff@0.17.4 check --output-format=json .", "static": true },
+    { "name": "SDLC page and AGENTS.md block", "run": "bin/sdlc-sync workflow --check && bin/sdlc-sync check . && python3 bin/rule-table --check AGENTS.md", "static": true },
     { "name": "owner rules", "run": "python3 bin/rule-table --strict ao/owner-rules.md", "static": true },
     { "name": "UI references", "run": "bin/ui-references --base origin/main", "static": true },
     { "name": "ruff format", "run": "uvx ruff@0.17.4 format --check .", "static": true },

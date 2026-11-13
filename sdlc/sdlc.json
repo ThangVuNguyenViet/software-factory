@@ -1,0 +1,85 @@
+{
+  "about": "The one SDLC every project follows (owner, 2026-11-13: 'MAKE SURE ALL PROJECTS FOLLOW THE FULL CYCLE OF OUR SDLC'). States in order, each with the artifact that proves it and the check bin/sdlc-check runs. bin/sdlc-sync writes sdlc/WORKFLOW.md from this file; every repository's AGENTS.md points at that page, so no repository keeps a copy. Harness-agnostic: nothing here names AO, a Claude Project or Pi.",
+  "version": 1,
+  "repos": [
+    { "slug": "ThangVuNguyenViet/hackathon", "path": "~/Workspace/hackathon", "default": "main" },
+    { "slug": "ThangVuNguyenViet/paino", "path": "~/Workspace/paino", "default": "main" },
+    { "slug": "ThangVuNguyenViet/braise", "path": "~/Workspace/braise", "default": "main" },
+    { "slug": "Braise-Lab/nestle-vn", "path": "~/Workspace/nestle-vn", "default": "master" },
+    { "slug": "ThangVuNguyenViet/software-factory", "path": "~/Workspace/software-factory", "default": "main" }
+  ],
+  "idea_labels": ["wayfinder:map", "needs-explainer", "use-case", "idea"],
+  "not_in_cycle": { "head_ref": "^wip/", "why": "preserved local work from 2026-11-11, not a change in the cycle; close it or give it a ticket" },
+  "merged_window_days": 7,
+  "stages": [
+    {
+      "id": "ticket", "title": "Ticket", "who": "agent", "applies": "pr",
+      "artifact": "A GitHub issue the PR closes or names (`Closes #n`, `Ticket: n`, `owner/repo#n`).",
+      "check": "ticket"
+    },
+    {
+      "id": "explainer", "title": "Use-case explainer", "who": "agent", "applies": "idea",
+      "artifact": "A link to the use-case explainer page (domain-explainer skill) on the ticket, its map or the PR.",
+      "check": "text", "pattern": "(?i)explainer|explainers/|use-case diagram"
+    },
+    {
+      "id": "research", "title": "Research checked and saved", "who": "agent", "applies": "pr",
+      "artifact": "A link to saved research (`research/…`, `docs/research/…`, a research page) on the ticket, its map or the PR, or a `Research: none needed, <why>` line.",
+      "check": "text", "pattern": "(?i)\\bresearch(?:/|:| note| page|\\b.*saved)|docs/research|find-prior-research"
+    },
+    {
+      "id": "wayfinder", "title": "Placed on the map (wayfinder)", "who": "agent", "applies": "pr",
+      "artifact": "The ticket is a sub-issue of a `wayfinder:map` issue, or names its map (`Map: #n`).",
+      "check": "map"
+    },
+    {
+      "id": "grill", "title": "Ask pinned down (grill)", "who": "owner+agent", "applies": "idea",
+      "artifact": "The grill's answers: a `grill-log.jsonl` link or a Decisions section on the ticket or its map.",
+      "check": "text", "pattern": "(?i)grill|decisions(?:-so-far| so far)?\\b"
+    },
+    {
+      "id": "build", "title": "Built as stacked PRs", "who": "agent", "applies": "pr",
+      "artifact": "The PR's base is the default branch or the head branch of another open PR (a stack).",
+      "check": "stack"
+    },
+    {
+      "id": "gate", "title": "Local gate passed on the head", "who": "script", "applies": "pr",
+      "artifact": "Commit status `local/gate` success on the PR's head (bin/local-ci), or `ship/reviewed` success, which the ship script posts only after the gate passed.",
+      "check": "status", "contexts": ["local/gate", "ship/reviewed"]
+    },
+    {
+      "id": "review", "title": "Linked ship review page for the head", "who": "script", "applies": "pr",
+      "artifact": "The PR description links the published review page and names the head commit (7+ characters).",
+      "check": "review_link", "pattern": "(?i)https://claude\\.ai/(?:code/)?artifact/\\S+|https?://\\S*review\\S*\\.html|file://\\S*review\\S*\\.html"
+    },
+    {
+      "id": "ship_command", "title": "Terminal ship command on the page", "who": "script", "applies": "pr",
+      "artifact": "The PR description or page shows the terminal command that merges this PR at the reviewed head, e.g. `node scripts/ship/merge.mjs <n>` or `bin/ship --pr <n>`.",
+      "check": "ship_command", "pattern": "(?:merge\\.mjs|bin/ship(?:-merge)?|\\bship)\\s+(?:--pr\\s+)?{pr}\\b|merge-button"
+    },
+    {
+      "id": "reviewed", "title": "Reviewed head marked (ready)", "who": "script", "applies": "pr",
+      "artifact": "Commit status `ship/reviewed` success on the head, and the PR is out of draft.",
+      "check": "status", "contexts": ["ship/reviewed"], "ready": true
+    },
+    {
+      "id": "merge", "title": "Owner merges the reviewed head", "who": "owner", "applies": "merged",
+      "artifact": "The ticket loop's merge comment says it merged the commit the owner reviewed.",
+      "check": "merge_comment", "pattern": "(?i)ticket loop ran", "bad": "(?i)no review page is on record|merged without|not the reviewed"
+    },
+    {
+      "id": "startable", "title": "Unblocked tickets listed as startable", "who": "script", "applies": "merged",
+      "artifact": "The same merge comment lists what can start (`Ready to start` or `Nothing can start`), and nothing starts without `start <n>`.",
+      "check": "text_comments", "pattern": "(?i)ready to start|nothing can start|reply `start"
+    }
+  ],
+  "transitions": [
+    ["idea", "ticket"], ["ticket", "explainer", "idea"], ["ticket", "research"], ["explainer", "research"],
+    ["research", "wayfinder"], ["wayfinder", "grill", "idea"], ["wayfinder", "build"], ["grill", "build"],
+    ["build", "gate"], ["gate", "build", "gate failed"], ["gate", "review"], ["review", "ship_command"],
+    ["ship_command", "reviewed"], ["reviewed", "build", "owner asks for changes"], ["reviewed", "merge"],
+    ["merge", "startable"], ["startable", "ticket", "owner replies start n"]
+  ],
+  "gate_ready": ["ticket", "explainer", "research", "wayfinder", "grill", "build", "gate", "review", "ship_command"],
+  "gate_merge": ["ticket", "explainer", "research", "wayfinder", "grill", "build", "gate", "review", "ship_command", "reviewed"]
+}
