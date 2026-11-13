@@ -1,0 +1,65 @@
+---
+title: "One CareHub conversation between the bot and staff"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks P1, P2, P3, P4, P5
+  }
+  class lg0 breaks
+  s0: Bot answering, the bot answers
+  s1: Staff handling, staff hold it
+  s2: Bot answering, staff hold it
+  s3: Bot answering while staff hold it, customer unanswered (breaks P3, P4)
+  s4: Needs staff, the bot answers (breaks P5)
+  s5: Needs staff, staff hold it
+  s6: Bot wrote while staff held the chat (breaks P1)
+  s7: Bot replied from a cancelled question (breaks P2)
+  [*] --> s0
+  s0 --> s1: staff press Take over or staff reply in the inbox or staff reply in Seller Center
+  s0 --> s2: staff reply in Seller Center
+  s1 --> s0: staff end the chat in Seller Center or staff press Hand back to bot
+  s1 --> s2: staff press Hand back to bot
+  s2 --> s3: the customer writes
+  s2 --> s1: staff press Take over or staff reply in the inbox
+  s2 --> s0: staff end the chat in Seller Center
+  s0 --> s4: the bot asks staff a question
+  s0 --> s5: the bot hands the chat to staff
+  s1 --> s3: staff press Hand back to bot
+  s3 --> s1: staff press Take over or staff reply in the inbox
+  s3 --> s2: staff reply in Seller Center
+  s3 --> s0: staff end the chat in Seller Center
+  s4 --> s5: the bot hands the chat to staff or staff reply in Seller Center or staff press Take over
+  s4 --> s1: staff press Take over or staff reply in the inbox or staff reply in Seller Center
+  s5 --> s1: staff reply in the inbox or staff reply in Seller Center or staff press Take over
+  s5 --> s4: staff end the chat in Seller Center or staff press Hand back to bot
+  s1 --> s5: the bot hands the chat to staff
+  s2 --> s5: the bot asks staff a question or the bot hands the chat to staff
+  s4 --> s2: staff reply in Seller Center
+  s4 --> s0: staff answer the bot's question
+  s1 --> s6: the bot sends its reply
+  s2 --> s6: the bot sends its reply
+  s3 --> s5: the bot asks staff a question or the bot hands the chat to staff
+  s5 --> s6: the bot sends its reply
+  s5 --> s2: staff reply in Seller Center or staff answer the bot's question
+  s3 --> s6: the bot sends its reply
+  s5 --> s3: staff answer the bot's question
+  s4 --> s7: the bot sends its reply
+  s0 --> s7: the bot sends its reply
+  s5 --> s7: the bot sends its reply
+  s1 --> s7: the bot sends its reply
+  s2 --> s7: the bot sends its reply
+  s6 --> s7: the bot sends its reply
+  s3 --> s7: the bot sends its reply
+  class s0 teal
+  class s1 blue
+  class s2 blue
+  class s3 blue
+  class s4 yellow
+  class s5 yellow
+  class s6 tan
+  class s7 tan
+  class s6 breaks
+  class s7 breaks
+  class s3 breaks
+  class s4 breaks
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834

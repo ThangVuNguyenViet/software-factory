@@ -9,6 +9,7 @@ The prose's six steps became this graph, with the lookups and API calls moved in
 | 1. Check saved research first | `prior`: `bin/find-prior-research` ranks memory, `/mnt/project-files/research`, `docs/research`, `docs/wayfinder/*/assets`, the grill logs and closed issues |
 | 2. Place it with Wayfinder | `prepare`: `bin/wayfinder-frontier`, one GraphQL call; `relevant`: a decision; `pick`: the agent |
 | 3. `/batch-grill-me` | `grill`: the agent asks only what the record does not answer; `log-grill`: `bin/grill-log` saves the round, so it is never asked again |
+| 3b. Flow promises (software-factory#52) | `flows`: for an idea with several actors or async events, the optional flow-promises check; its seed goes in `docs/flows/<flow>/` |
 | 4. Research only what is missing | `research`: the agent |
 | 5. The idea explainer (software-factory#11) | `explain`: the domain-explainer procedure (software-factory#15); `verdict`: the owner's `ship` or `changes` |
 | 6. File the tickets yourself | `write-tickets`: the agent writes `tickets.yaml`; `file`: `bin/file-tickets`, idempotent on the title |

@@ -174,6 +174,25 @@ steps:
       - name: grill_log
         type: string
         description: The effort's grill-log.jsonl.
+    inputs_to: flows
+
+  - name: flows
+    kind: client_task
+    description: >
+      Offer the optional flow-promises check when the idea has several actors or async events (more than one person, a queue, a
+      webhook, a timer, a machine that sleeps), and check in its seed folder under docs/flows/<flow>/; skip it otherwise.
+    inputs:
+      - name: idea
+        type: string
+      - name: effort
+        type: string
+      - name: grill_log
+        type: string
+    template: assets/flows.md
+    outputs:
+      - name: flow
+        type: string
+        description: The seed folder (docs/flows/<flow>), or "skipped:" and the reason.
     inputs_to: research
 
   - name: research
@@ -258,6 +277,8 @@ steps:
         type: string
       - name: explainer_url
         type: string
+      - name: flow
+        type: string
       - name: folder
         type: string
     template: assets/tickets.md
@@ -317,4 +338,5 @@ anti_patterns:
   - Filing tickets by hand with gh, or before the owner said ship to the explainer.
   - Writing the explainer's HTML; the domain-explainer procedure draws it from JSON.
   - Writing the grill answers anywhere but through the log-grill step.
+  - Running flow-promises on a one-person flow, or writing a promise into the model before the owner picked it.
 ```
