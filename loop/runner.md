@@ -1,6 +1,6 @@
 # The loop's runner on the Mac
 
-GitHub pushes merges, CI results and ticket changes to a self-hosted GitHub Actions runner on the owner's Mac (`.github/workflows/ticket-loop.yml`). The runner runs `loop/scripts/on_github.py` from the Mac's main software-factory checkout, which runs the loop. No timer: the runner keeps one connection to GitHub open and GitHub sends it each job. The loop proposes; the owner's `start <n>` starts a ticket as an AO worker session (`run_loop.py --start <n>` → `ao spawn --project <p> --issue <n>`). AO owns the session, its worktree, the review and the merge.
+GitHub pushes merges, CI results and ticket changes to a self-hosted GitHub Actions runner on the owner's Mac (`.github/workflows/ticket-loop.yml`). The runner runs `loop/scripts/on_github.py` from the Mac's main software-factory checkout, which runs the loop. No timer: the runner keeps one connection to GitHub open and GitHub sends it each job. The loop starts the next unblocked tickets by itself within loop.yaml's `autostart` room, and the owner's `start <n>` starts one at once, each as an AO worker session (`ao spawn --project <p> --issue <n>`). AO owns the session and its worktree; the owner merges from the review page's local Merge link.
 
 ```mermaid
 flowchart LR

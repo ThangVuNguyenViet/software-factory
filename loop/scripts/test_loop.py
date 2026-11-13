@@ -169,7 +169,7 @@ class Sweep(unittest.TestCase):
         text = loop.review_list([{'effort': 'a', 'number': 5, 'title': 'Q', 'status': 'needs-info'}], [{'summary': 'S', 'report': 'r', 'pr': 9, 'commit': 'abc'}])
         lines = text.splitlines()
         self.assertEqual(lines[0], 'BLUF: 1 review page to ship, 1 ticket waiting on you, 0 tickets ready to start.')
-        self.assertTrue(lines[1].startswith('R: owner: answer `ship`'))
+        self.assertTrue(lines[1].startswith('R: owner: press Merge on each review page'))
 
 
 def startable(number, repo='here', **extra):

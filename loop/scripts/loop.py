@@ -1,7 +1,7 @@
 """What the ticket loop's scripts share: the tickets, the proposal and the owner's review list. No model; GitHub is read through `gh`,
 the work in progress through AO (`ao session ls --json`).
-The loop never edits a ticket. Nothing starts without the owner's `start <n>` (loop.yaml `autostart.launch: false`); a started ticket is an
-AO worker session (`ao spawn --project <p> --issue <n>`), within loop.yaml's `autostart` room.
+The loop never edits a ticket. With loop.yaml `autostart.launch: true` it starts the next unblocked tickets itself, within `autostart`'s room;
+with `launch: false` nothing starts without the owner's `start <n>`. A started ticket is an AO worker session (`ao spawn --project <p> --issue <n>`).
 A ticket's status comes from its GitHub issue. A legacy ticket file counts only while no issue carries it."""
 import json
 import os
@@ -493,7 +493,7 @@ def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=N
     pages = [p for p in pages if not p.get('blocked')]
     lines = [f'BLUF: {plural(len(pages), "review page")} to ship, {plural(len(waiting), "ticket")} waiting on you, '
              f'{plural(len(proposed), "ticket")} ready to start' + (f', {plural(len(to_close), "ticket")} proposed to close.' if to_close else '.'),
-             'R: owner: answer `ship` or `changes: <notes>` on each review page; answer `start <n>` to start a ticket sooner'
+             'R: owner: press Merge on each review page (its local Merge link), or request changes on the PR; answer `start <n>` to start a ticket sooner'
              + ('; reply the `close` line to close a proposed ticket.' if to_close else '.'),
              '', '## State', '']
     lines += [f"- **Ship?** {p['summary'] or p['report']} (PR {p['pr']}, {p['commit']})" for p in pages] or ['- No review pages waiting.']

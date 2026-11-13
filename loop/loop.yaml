@@ -3,7 +3,8 @@
 # only as AO worker sessions, `ao spawn --project <p> --issue <n> --name ...` (scripts/launch.py), never as a headless command.
 # Each event writes a ranked proposal and `start` tasks for clearly unblocked, in-scope tickets to plans/reports/loop/, with no model.
 # scripts/on_github.py runs the loop for one GitHub event (merge, ci, ticket); no timer polls GitHub.
-# Nothing starts without the owner's `start <n>`: run_loop.py --start <n> spawns those tickets in AO, skipping any with a live AO session.
+# The loop starts the next unblocked tickets by itself within `autostart.max_running` (autostart.launch: true); the owner's `start <n>`
+# (run_loop.py --start <n>) starts one at once. Either way it spawns in AO, skipping any ticket with a live AO session.
 # Every start is logged in plans/reports/loop/events.jsonl.
 # Housekeeping is code too (scripts/housekeep.py): an issue whose closing PR merged is closed. Worktrees are AO's and go with their session.
 # Workers take every routine GitHub and cleanup step themselves (assets/routine.md); only live proofs, prod deploys, canaries and .env wait for the owner.
@@ -11,8 +12,8 @@
 
 # What wakes the loop. Each event runs its steps in order; state accumulates from one step's output to the next.
 events:
-  ship:        [housekeep, sweep, list, dispatch]   # `ship merge` merged a PR through AO
-  merge:       [housekeep, sweep, list, dispatch]   # a merge by reply or on GitHub
+  ship:        [housekeep, sweep, list, dispatch]   # the owner pressed Merge on a review page's local Merge link (bin/merge-button)
+  merge:       [housekeep, sweep, list, dispatch]   # a merge seen on GitHub
   ci:          [housekeep, sweep, list, dispatch]   # a subscribed PR's CI finished
   thread-done: [housekeep, sweep, list, dispatch]   # an AO session ended, so room and blockers changed
   accept:      [housekeep, sweep, list, dispatch]   # the owner pressed Accept on a research, plan or explainer page; with tickets named it runs --start instead
@@ -45,15 +46,15 @@ run:
     script: scripts/dispatch.py       # writes the proposal and the `start`/`propose` tasks that fit the room to dispatch.json
     adds: [dispatch]
 
-# Judgment steps: an AO worker session runs these, only when the owner asks. Nothing else here needs one.
+# Judgment steps: an AO worker session runs these, started by the loop's autostart or by the owner. Nothing else here needs one.
 agent:
   start:
-    when: the owner answers start <n>   # one AO session per ticket (ao spawn --issue), stacked on `stack_on` when set
+    when: autostart has room for the ticket, or the owner answers start <n>   # one AO session per ticket (ao spawn --issue), stacked on `stack_on` when set
     template: assets/start.md
-    then: AO's review and merge       # the worker's PR, its visual review page, `ao review trigger`; the owner's `ship` merges through AO
+    then: the owner's review and merge   # the worker's PR, bin/ship-local's page and Merge link in its thread, `ao review trigger`; the owner merges from the page's local Merge link
   propose:
     when: a lane has nothing startable and nothing running, or the owner asks for new features
-    template: assets/propose.md       # saved research, Wayfinder, /batch-grill-me, research what is missing, idea explainer (owner ship), spec, tickets
+    template: assets/propose.md       # saved research, Wayfinder, /batch-grill-me, research what is missing, idea explainer (owner accepts), spec, tickets
   eligibility:
     when: the decision model was unsure or could not answer whether a ticket is still worth starting (scripts/eligibility.py)
     template: assets/eligibility.md   # one task for every paused question; answers with eligibility.py --answer, closes nothing
