@@ -492,7 +492,7 @@ class FactorySetupCheck(Fixture):
         self.assertEqual(result.returncode, 1)
         (self.root / 'pi-settings.json').write_text('{}')
         result = self.check()
-        self.assertIn('app: lacks 4', result.stdout)
+        self.assertIn('app: lacks 6', result.stdout)
         self.assertIn('preRemove lacks the rescue hook', result.stdout)
         self.assertIn('spawn guard missing for Pi sessions', result.stdout)
         self.assertIn('orchestratorRulesFile is not set', result.stdout)

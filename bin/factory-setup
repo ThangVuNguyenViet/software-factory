@@ -420,8 +420,9 @@ def push_rules_branch(repo, branch, base, files):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def plan_rules(project, dry_run, out):
-    """Returns True when both rules files are on the default branch, so the config may point at them."""
+def plan_rules(project, dry_run, out, guard=True):
+    """Returns True when both rules files are on the default branch, so the config may point at them. guard=False (--sync-rules)
+    leaves the Claude Code spawn-guard hook to a full setup, so a rules sync opens no PR for it."""
     repo = Path(project['path'])
     base = project.get('defaultBranch') or 'main'
     fetched = git(repo, 'fetch', '--quiet', 'origin', base, check=False)
@@ -442,7 +443,7 @@ def plan_rules(project, dry_run, out):
     gate, note = ready_gate_plan(repo, ref)
     if note:
         out.append(note)
-    if 'claude-code' in harnesses(project):
+    if guard and 'claude-code' in harnesses(project):
         hook = claude_hook_settings(file_on(repo, ref, CLAUDE_SETTINGS), factory_path())
         if hook:
             gate[CLAUDE_SETTINGS] = hook
@@ -624,7 +625,7 @@ def sync_rules(project_ids, dry_run):
         project = get_project(project_id)
         before = project.get('config') or {}
         out.append(f'## {project_id}')
-        rules_ready = plan_rules(project, dry_run, out)
+        rules_ready = plan_rules(project, dry_run, out, guard=False)
         changes = {key: value for key, value in wanted_inline(project).items() if before.get(key) != value}
         if rules_ready:
             changes.update({key: value for key, value in RULES.items() if before.get(key) != value})
