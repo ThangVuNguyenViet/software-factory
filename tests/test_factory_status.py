@@ -1,7 +1,9 @@
 """bin/factory-status: one fresh read of every project's PRs, with its age. GitHub and AO are fakes; ghcache's real cache runs."""
 
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -178,6 +180,15 @@ class FactoryStatus(unittest.TestCase):
         self.clock[0] += 60
         report = status.collect(now=lambda: self.clock[0])
         self.assertTrue(all(row['stale'] for row in report['rows']))
+
+    def test_each_run_leaves_its_answer_for_the_orchestrators_report_filter(self):
+        self.clock[0] = status.parse_time('2027-01-15T08:00:00Z')
+        answer = self.report()
+        with mock.patch.object(status, 'collect', lambda *a, **k: answer), contextlib.redirect_stdout(io.StringIO()):
+            status.main(['--json'])
+        saved = json.loads((Path(os.environ['SHIP_LEDGER_DIR']) / 'factory-status.json').read_text())
+        self.assertEqual(sorted(row['number'] for row in saved['rows']), [6, 7])
+        self.assertEqual(saved['stale_after_seconds'], 120)
 
     def test_one_quota_floor_constant_is_shared_with_ghcache(self):
         self.assertIs(status.ghcache, ghcache)

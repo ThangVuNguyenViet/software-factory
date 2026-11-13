@@ -18,6 +18,9 @@ merge button and the reactor, and its one quota floor (ghcache.RATE_FLOOR). Per 
 first, one page of 100), then for each open PR the shared per-PR read (pull, combined status, check runs). AO is read with
 `ao project ls/get` and one `ao session ls -a --include-terminated`.
 
+Each run also writes its JSON answer to SHIP_LEDGER_DIR/factory-status.json (default ~/.dsh/state/ship-ledger), where the
+orchestrator's Pi extension (pi/ao-role-tools/reports.mjs) reads it to mark worker reports that describe an older PR state.
+
 Exit: 0 when every row is fresh, 3 when any row is STALE or a repo could not be read, 2 when AO itself cannot be read.
 Environment: AO names the ao binary; MERGE_BUTTON_GH the gh binary (as for ghcache); SHIP_LEDGER_DIR the cache folder.
 """
@@ -192,6 +195,19 @@ def table(report):
     return '\n'.join(lines)
 
 
+def last_answer_path():
+    return Path(os.environ.get('SHIP_LEDGER_DIR') or Path.home() / '.dsh/state/ship-ledger') / 'factory-status.json'
+
+
+def save(report):
+    """The last answer, for readers that must not call GitHub themselves (the orchestrator's report filter)."""
+    path = last_answer_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+    tmp.write_text(json.dumps(report))
+    os.replace(tmp, path)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--project', action='append', default=[], help='one AO project id; repeat for more (default: every project)')
@@ -203,6 +219,7 @@ def main(argv=None):
     except AoUnreadable as error:
         print(f'factory-status: {error}', file=sys.stderr)
         return 2
+    save(report)
     print(json.dumps(report, indent=1) if args.json else table(report))
     return 3 if report['problems'] or any(row['stale'] for row in report['rows']) else 0
 

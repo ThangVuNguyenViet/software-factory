@@ -3,6 +3,7 @@ import { ORCHESTRATOR_TOOLS, guardToolCall, hardenGitCommand, resolveFactoryStat
 import { installBackgroundBash } from './background.mjs';
 import { Inbox } from './inbox.mjs';
 import { guardWorkerCall } from './worker-gate.mjs';
+import { ReportFilter } from './report-filter.mjs';
 
 export type Registrar = (pi: ExtensionAPI) => void;
 
@@ -65,6 +66,15 @@ export function createAoRoleTools(registerCodemode: Registrar, helpers: PiHelper
         pi.setActiveTools([...new Set([...pi.getActiveTools(), 'codemode'])]);
       }
       if (!codemode) ctx.ui.notify('codemode could not be registered in this Pi host; the other tools are unchanged.', 'warning');
+    });
+
+    // Worker reports reach the orchestrator as prompts; each is shown once, and marked STALE when factory-status has read a newer
+    // state of the PR it describes (reports.mjs says why).
+    const reports = new ReportFilter({ sessionId: process.env.AO_SESSION_ID });
+    pi.on('input', (event: { text: string }) => {
+      if (!orchestrator || typeof event.text !== 'string') return;
+      const text = reports.filter(event.text);
+      if (text !== event.text) return { action: 'transform', text };
     });
 
     // Nested calls from codemode scripts arrive here too, with parentToolCallId.
