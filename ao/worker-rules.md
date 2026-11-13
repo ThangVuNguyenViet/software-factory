@@ -10,7 +10,7 @@
 - Owner approval applies only to the reviewed commit; never merge without it.
 - Before writing any UI a person sees (a screen, page, landing page or artifact page), run the `ui-research` procedure in software-factory (`procedures/ui-research`): it screenshots real products with `ao browser screenshot` and writes `research/<topic>/references.json` in the session artifact directory. Cite each reference URL in the PR description.
 - When nobody is watching (no owner message this turn), narrate once per batch of related tool calls, not before each call.
-- In Orchestrator, nothing goes through the cloud: no hosted artifact, no CDN, no hosted CI dependency; the review page and its Merge button are local. Claude Code sessions may publish with Claude's Artifact tool.
+- In Orchestrator, nothing goes through the cloud: no hosted artifact, no CDN, no hosted CI dependency; the review page and its Merge button are local. A session publishes the page through the publisher ship.json's `review.publisher` names (SHIP_PUBLISHER wins); the adapters live in `ship/publishers/`.
 - Hosted CI is optional and the local gate is the truth: a GitHub Actions job refused for billing or never started is CI not run, never a blocker; no status line or report calls it one.
 
 # When AO says your PR has merge conflicts
