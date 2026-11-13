@@ -166,9 +166,9 @@ test('nested codemode calls are gated the same way', () => {
   assert.equal(guard({ ...write(join(artifacts, 'x.html')), parentToolCallId: 'outer' })?.block, true);
 });
 
-test('orchestrator: ao spawn --mode tui is refused (owner rule O6)', () => {
-  assert.match(commandBlockReason('ao spawn --mode tui --name x --prompt y'), /owner rule O6/u);
-  assert.match(commandBlockReason('ao spawn --mode=tui --name x'), /owner rule O6/u);
+test('orchestrator: ao spawn --mode tui is refused (owner rule O7)', () => {
+  assert.match(commandBlockReason('ao spawn --mode tui --name x --prompt y'), /owner rule O7/u);
+  assert.match(commandBlockReason('ao spawn --mode=tui --name x'), /owner rule O7/u);
   assert.equal(commandBlockReason('ao spawn --mode chat --name x --prompt y'), undefined);
   assert.equal(commandBlockReason('ao spawn --name x --prompt "build the tui screen"'), undefined);
 });

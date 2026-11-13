@@ -183,7 +183,7 @@ test('a long command does not hold the agent', { skip, timeout: 120_000 }, async
       await shutdown();
     });
 
-    await t.test('orchestrator: bash is Pi\'s own, background and bash_job are refused', async () => {
+    await t.test('orchestrator: bash is Pi\'s own, background, bash_job and codemode are refused', async () => {
       rmSync(queueFile, { force: true });
       const { ai, faux, session, toolEnds, shutdown } = await startWorker({ kind: 'orchestrator', queueFile, jobsRoot });
       assert.equal(session.getActiveToolNames().includes('bash_job'), false);
@@ -203,14 +203,15 @@ test('a long command does not hold the agent', { skip, timeout: 120_000 }, async
       // Not active, and the guard blocks it by name if another extension activates it.
       assert.match(textOf(ends[2].result), /bash_job (not found|is not available to the orchestrator)/u);
       assert.match(textOf(ends[1].result), /background jobs are for workers/u);
-      // Nested in a script too.
+      // No codemode for the orchestrator, so no script can reach bash either.
       faux.setResponses([
-        ai.fauxAssistantMessage(ai.fauxToolCall('codemode', { code: "try { await tools.bash({ command: 'ao status', background: true }); return 'ran' } catch (e) { return e.message }" }), { stopReason: 'toolUse' }),
+        ai.fauxAssistantMessage(ai.fauxToolCall('codemode', { code: "await tools.bash({ command: 'ao status', background: true })" }), { stopReason: 'toolUse' }),
         ai.fauxAssistantMessage('ok'),
       ]);
       await session.prompt('go');
       const outer = toolEnds.filter((event) => event.toolName === 'codemode').at(-1);
-      assert.match(textOf(outer.result), /background jobs are for workers/u);
+      assert.equal(outer.isError, true);
+      assert.match(textOf(outer.result), /codemode (not found|is not available to the orchestrator)/u);
       await shutdown();
     });
 

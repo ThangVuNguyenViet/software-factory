@@ -1,69 +1,69 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { accessSync, constants, existsSync } from 'node:fs';
 import { allowed, denied, mergeAllowed, mergeDenied, toolCalls } from './cases.mjs';
-import { existsSync, accessSync, constants } from 'node:fs';
-import { isAllowedCommand, commandBlockReason, guardToolCall, hardenGitCommand, resolveFactoryStatus, shellWords, FACTORY_STATUS, ORCHESTRATOR_TOOLS, NESTED_TOOLS } from './policy.mjs';
+import {
+  isAllowedCommand, commandBlockReason, guardToolCall, resolveFactoryCommand, shellWords, capToolOutput, isOrchestratorWorkspace,
+  FACTORY_BIN, ORCHESTRATOR_TOOLS, OUTPUT_LIMIT,
+} from './policy.mjs';
 
-test('factory-status is an orchestrator read command that runs software-factory bin/factory-status', () => {
-  assert.equal(isAllowedCommand('factory-status --json'), true);
-  assert.ok(existsSync(FACTORY_STATUS), FACTORY_STATUS);
-  accessSync(FACTORY_STATUS, constants.X_OK);
-  assert.equal(resolveFactoryStatus('factory-status --json 2>&1 | head -5'), `${FACTORY_STATUS} --json 2>&1 | head -5`);
-  assert.equal(resolveFactoryStatus('ao session ls'), 'ao session ls');
-  assert.match(commandBlockReason('factory-status --apply'), /factory-status takes only/u);
-});
+// factory-status arrives with software-factory PR 111; until then its rows are skipped, not failed.
+const factoryStatus = existsSync(FACTORY_BIN['factory-status']);
+const needsFactoryStatus = (command) => /^factory-status\b/u.test(command) && !factoryStatus;
 
-for (const command of allowed) test(`ALLOW ${JSON.stringify(command)}`, () => assert.equal(isAllowedCommand(command), true));
+for (const command of allowed) {
+  test(`ALLOW ${JSON.stringify(command)}`, { skip: needsFactoryStatus(command) && 'bin/factory-status (PR 111) not in this checkout' }, () => {
+    assert.equal(commandBlockReason(command), undefined);
+  });
+}
 for (const command of denied) test(`BLOCK ${JSON.stringify(command)}`, () => assert.equal(isAllowedCommand(command), false));
 for (const command of mergeAllowed) test(`ALLOW merge ${JSON.stringify(command)}`, () => assert.equal(isAllowedCommand(command), true));
 for (const command of mergeDenied) test(`BLOCK merge ${JSON.stringify(command)}`, () => assert.equal(isAllowedCommand(command), false));
 
-test('merge block reasons give the pinned form', () => {
-  assert.match(commandBlockReason('ao pr merge 90'), /--expected-head-sha <40 hex>/u);
-  assert.match(commandBlockReason('gh pr merge 90 --squash'), /--match-head-commit <40 hex>/u);
+test('the orchestrator has bash and nothing else', () => {
+  assert.deepEqual(ORCHESTRATOR_TOOLS, ['bash']);
+  for (const toolName of ['read', 'grep', 'find', 'ls', 'codemode', 'edit', 'write', 'bash_job']) {
+    assert.match(guardToolCall({ toolName, input: {} }).reason, /not available to the orchestrator.*ao spawn/su, toolName);
+  }
 });
 
-test('shell words preserve multiline quoted payload and joined quote fragments', () => {
-  assert.deepEqual(shellWords("ao send --message 'owner'\\''s choice\non two lines'"), ['ao', 'send', '--message', "owner's choice\non two lines"]);
+test('every removed program is refused by name and points to a worker', () => {
+  for (const program of ['read', 'grep', 'rg', 'find', 'ls', 'cat', 'git', 'gh', 'python', 'python3', 'node', 'jq', 'sqlite3', 'tail', 'head', 'less']) {
+    assert.match(commandBlockReason(`${program} x`), new RegExp(`^${program} is not available to the orchestrator.*ao spawn`, 'su'), program);
+  }
 });
 
 test('block reasons name the rejected part and the allowed form', () => {
-  const reason = (command) => guardToolCall({ toolName: 'bash', input: { command } }).reason;
-  assert.match(reason('ao status > out'), /Redirection is not allowed.*2>&1.*Pipes go only into head, tail, grep, rg, jq, wc, sort, uniq, cut/su);
-  assert.match(reason('ao status | tee out'), /tee cannot follow a pipe.*head, tail/su);
-  assert.match(reason('ao status | head -20 notes.txt'), /reads piped input only/u);
-  assert.match(reason('ao status && touch f'), /one command per call/u);
-  assert.match(reason('ao spawn --prompt "$(id)"'), /expansion/u);
-  assert.match(reason('gh api repos/o/r -X POST'), /only GET/u);
-  assert.match(reason('git checkout main'), /git checkout is not allowed.*read-only/su);
-  assert.match(reason('python3 -c 1'), /python3 is not available.*ao spawn/su);
-  for (const command of ['ao status > out', 'ao status | tee out', 'ao status | head x', 'ao status && ls', 'git status --made-up']) {
-    assert.doesNotMatch(commandBlockReason(command), /ao spawn/u, command);
-  }
-  assert.match(guardToolCall({ toolName: 'edit', input: {} }).reason, /edit is not available.*ao spawn/su);
+  assert.match(commandBlockReason('ao status | head'), /Pipes are not allowed/u);
+  assert.match(commandBlockReason('ao status > out'), /Redirection is not allowed except one trailing 2>&1/u);
+  assert.match(commandBlockReason('ao status && ls'), /one command per call/u);
+  assert.match(commandBlockReason('ao spawn --prompt "$(id)"'), /expansion/u);
+  assert.match(commandBlockReason('ao browser screenshot'), /ao browser is not available.*orchestrator-status/su);
+  assert.match(commandBlockReason('ao session history x'), /only ao session ls\|list\|get\|restore/u);
+  assert.match(commandBlockReason('ao session get x --transcript 5'), /transcript is a worker's job/u);
+  assert.match(commandBlockReason('ao pr merge 90'), /--expected-head-sha <40 hex>/u);
+  assert.match(commandBlockReason('ao spawn --mode tui'), /owner rule O7/u);
+  assert.match(commandBlockReason('orchestrator-status --json'), /orchestrator-status takes only/u);
+  assert.match(commandBlockReason('factory-status --json'), /orchestrator-status, the short view/u);
+  assert.match(commandBlockReason('ao session kill worker-1'), /owner rule O9.*session-archive --apply/su);
+  assert.match(commandBlockReason('session-archive --pre-remove'), /session-archive needs a session id/u);
 });
 
-test('git hardening keeps 2>&1 and filters', () => {
-  assert.equal(
-    hardenGitCommand('git log --oneline 2>&1 | head -n 5'),
-    'git --no-pager -c core.fsmonitor\\=false log --no-ext-diff --no-textconv --oneline 2>&1 | head -n 5',
-  );
+test('shell words keep a multiline quoted payload and joined quote fragments', () => {
+  assert.deepEqual(shellWords("ao send --message 'owner'\\''s choice\non two lines'"), ['ao', 'send', '--message', "owner's choice\non two lines"]);
 });
 
-test('orchestrator loadout: read tools plus codemode; scripts reach only the read tools', () => {
-  assert.deepEqual(ORCHESTRATOR_TOOLS, ['read', 'bash', 'grep', 'find', 'ls', 'codemode']);
-  assert.deepEqual(NESTED_TOOLS, ['read', 'bash', 'grep', 'find', 'ls']);
-  for (const toolName of ORCHESTRATOR_TOOLS) {
-    assert.equal(guardToolCall({ toolName, input: { command: 'pwd' } }), undefined);
-  }
-  for (const toolName of ['edit', 'write', 'tool_search', 'mcp__server__read', 'custom', 'powershell']) {
-    assert.match(guardToolCall({ toolName, input: {} }).reason, /ao spawn/u);
-    assert.match(guardToolCall({ toolName, input: {}, parentToolCallId: 'outer' }).reason, /inside codemode scripts.*ao spawn/su);
-  }
-  for (const command of [undefined, null, 3, 'npm test']) {
-    assert.equal(guardToolCall({ toolName: 'bash', input: { command } }).block, true);
-    assert.equal(guardToolCall({ toolName: 'bash', input: { command }, parentToolCallId: 'outer' }).block, true);
-  }
+test('orchestrator-status and factory-status run software-factory\'s own copies', () => {
+  assert.ok(existsSync(FACTORY_BIN['orchestrator-status']), FACTORY_BIN['orchestrator-status']);
+  accessSync(FACTORY_BIN['orchestrator-status'], constants.X_OK);
+  assert.equal(resolveFactoryCommand('orchestrator-status --project hackathon 2>&1'), `${FACTORY_BIN['orchestrator-status']} --project hackathon 2>&1`);
+  assert.equal(resolveFactoryCommand('factory-status', { 'factory-status': '/x/bin/factory-status' }), '/x/bin/factory-status');
+  assert.equal(resolveFactoryCommand('ao session ls'), 'ao session ls');
+});
+
+test('factory-status is refused, not run from PATH, while software-factory has no copy', () => {
+  if (factoryStatus) return;
+  assert.match(commandBlockReason('factory-status'), /not installed in this software-factory checkout/u);
 });
 
 for (const call of toolCalls) {
@@ -77,10 +77,22 @@ for (const call of toolCalls) {
   });
 }
 
-test('nested bash uses exactly the direct bash policy', () => {
-  for (const command of [...allowed, ...denied, ...mergeAllowed, ...mergeDenied]) {
-    const direct = guardToolCall({ toolName: 'bash', input: { command } });
-    const nested = guardToolCall({ toolName: 'bash', input: { command }, parentToolCallId: 'outer' });
-    assert.deepEqual(nested, direct, command);
-  }
+test('every bash result the orchestrator gets is cut at OUTPUT_LIMIT characters', () => {
+  assert.equal(capToolOutput({ content: [{ type: 'text', text: 'short' }] }), undefined);
+  const long = 'x'.repeat(OUTPUT_LIMIT * 4);
+  const patch = capToolOutput({ content: [{ type: 'text', text: long }] });
+  const text = patch.content[0].text;
+  assert.ok(text.startsWith('x'.repeat(OUTPUT_LIMIT)));
+  assert.ok(text.length < OUTPUT_LIMIT + 250);
+  assert.match(text, new RegExp(`output cut at ${OUTPUT_LIMIT} of ${OUTPUT_LIMIT * 4} characters.*orchestrator-status`, 'su'));
+});
+
+test('an AO orchestrator checkout is recognised from its path alone', () => {
+  const data = '/Users/o/.ao/data';
+  assert.equal(isOrchestratorWorkspace(`${data}/worktrees/hackathon/orchestrator`, data), true);
+  assert.equal(isOrchestratorWorkspace(`${data}/worktrees/hackathon/orchestrator/apps/web`, `${data}/`), true);
+  assert.equal(isOrchestratorWorkspace(`${data}/worktrees/hackathon/hackathon-12`, data), false);
+  assert.equal(isOrchestratorWorkspace(`${data}/worktrees/orchestrator`, data), false);
+  assert.equal(isOrchestratorWorkspace('/tmp/worktrees/hackathon/orchestrator', data), false);
+  assert.equal(isOrchestratorWorkspace(`${data}/worktrees/hackathon/orchestrator`, undefined), false);
 });

@@ -82,11 +82,24 @@ test('the orchestrator extension runs every prompt through the filter; a worker 
       };
       createAoRoleTools(() => {})(api);
       await handlers.session_start[0]({}, { ui: { notify: () => {} } });
-      const input = (text) => handlers.input.map((h) => h({ text })).find(Boolean);
-      assert.equal(input(batch(['checkpoint', 'sf-56', NOTE])), undefined);
+      // Pi chains input transforms: each hook gets the text the one before it returned (the digest runs after the filter).
+      const input = (text) => {
+        let out;
+        for (const h of handlers.input) {
+          const result = h({ text: out?.text ?? text });
+          if (result) out = result;
+        }
+        return out;
+      };
+      const first = input(batch(['checkpoint', 'sf-56', NOTE]));
       const second = input(batch(['checkpoint', 'sf-56', NOTE]));
-      if (kind === 'orchestrator') assert.match(second.text, /shown before/u);
-      else assert.equal(second, undefined);
+      if (kind === 'orchestrator') {
+        assert.doesNotMatch(first?.text ?? '', /shown before/u);
+        assert.match(second.text, /shown before/u);
+      } else {
+        assert.equal(first, undefined);
+        assert.equal(second, undefined);
+      }
     }
   } finally {
     if (saved.id === undefined) delete process.env.AO_SESSION_ID; else process.env.AO_SESSION_ID = saved.id;
