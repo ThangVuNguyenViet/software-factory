@@ -3,7 +3,7 @@
   "version": 1,
   "repos": [
     { "slug": "ThangVuNguyenViet/hackathon", "path": "~/Workspace/hackathon", "default": "main" },
-    { "slug": "ThangVuNguyenViet/paino", "path": "~/Workspace/paino", "default": "main" },
+    { "slug": "Braise-Lab/paino", "path": "~/Workspace/paino", "default": "main" },
     { "slug": "ThangVuNguyenViet/braise", "path": "~/Workspace/braise", "default": "main" },
     { "slug": "Braise-Lab/nestle-vn", "path": "~/Workspace/nestle-vn", "default": "master" },
     { "slug": "ThangVuNguyenViet/software-factory", "path": "~/Workspace/software-factory", "default": "main" }

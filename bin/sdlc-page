@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SHORT = {
     'ThangVuNguyenViet/hackathon': 'hackathon',
-    'ThangVuNguyenViet/paino': 'paino',
+    'Braise-Lab/paino': 'paino',
     'ThangVuNguyenViet/braise': 'braise',
     'Braise-Lab/nestle-vn': 'nestle-vn',
     'ThangVuNguyenViet/software-factory': 'sf',
