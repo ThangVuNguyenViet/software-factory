@@ -467,7 +467,7 @@ class SharedRulesInline(Fixture):
 
 
 class FactorySetupCheck(Fixture):
-    """--check: a project lacking the rules files or the ready gate fails, and names what it lacks."""
+    """--check: a project lacking the rules files fails, and names what it lacks. No GitHub Actions workflow is ever required."""
 
     def check(self, *projects):
         return subprocess.run([str(SCRIPT), '--check', *projects], env=self.env, capture_output=True, text=True, timeout=60, check=False)
@@ -483,11 +483,11 @@ class FactorySetupCheck(Fixture):
     def test_a_bare_project_fails_naming_each_gap(self):
         result = self.check()
         self.assertEqual(result.returncode, 1)
-        self.assertIn('app: lacks 6', result.stdout)
+        self.assertIn('app: lacks 5', result.stdout)
         self.assertIn('preRemove lacks the rescue hook', result.stdout)
         self.assertIn('orchestratorRulesFile is not set', result.stdout)
         self.assertIn('agentRulesFile is not set', result.stdout)
-        self.assertIn('no workflow on origin/main runs the ready gate', result.stdout)
+        self.assertNotIn('ready gate', result.stdout, 'hosted CI is optional: no workflow is a gap (owner, 2026-11-13)')
         self.assertEqual(self.writes(), [], '--check changes nothing')
 
     def test_rules_set_but_absent_from_the_default_branch_fail(self):
@@ -544,22 +544,8 @@ class FactorySetupCheck(Fixture):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("ao/worker-rules.md on origin/main still carries software-factory's shared rules", result.stdout)
 
-    def test_the_rules_pr_adds_the_ready_gate_once_software_factory_has_it(self):
-        without_gate = factory_commit(drop=['.github/workflows/ship-reviewed.yml'])
-        missing = subprocess.run(
-            [str(SCRIPT), '--dry-run', 'app'],
-            env={**self.env, 'SOFTWARE_FACTORY_REF': without_gate},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertIn('ready gate not installed', missing.stdout, 'not offered while ship-reviewed.yml is not on software-factory yet')
-        factory = subprocess.run(
-            ['git', '-C', str(ROOT), 'remote', 'get-url', 'origin'], capture_output=True, text=True, check=True
-        ).stdout.strip()
-        owner = factory.split(':')[-1].split('/')[-2]
-        self.run_git(self.repo, 'remote', 'set-url', 'origin', f'git@github.com:{owner}/app.git')
-        self.run_git(self.repo, 'config', f'url.{self.origin}.insteadOf', f'git@github.com:{owner}/app.git')
+    def test_setup_installs_no_actions_workflow(self):
+        # Owner, 2026-11-13: the workflow must not depend on GitHub Actions; the local receipt is the ready gate.
         with_gate = factory_commit({'.github/workflows/ship-reviewed.yml': 'name: ship reviewed\n'})
         result = subprocess.run(
             [str(SCRIPT), '--dry-run', 'app'],
@@ -568,22 +554,8 @@ class FactorySetupCheck(Fixture):
             text=True,
             check=False,
         )
-        self.assertIn('+++ b/app:.github/workflows/ship-reviewed-checks.yml', result.stdout)
-        self.assertIn(f'uses: {owner}/software-factory/.github/workflows/ship-reviewed.yml@main', result.stdout)
-        self.assertIn('+  statuses: write', result.stdout, 'a caller without permissions fails at startup')
-        self.assertIn('+  pull-requests: write', result.stdout)
-        workflows = self.repo / '.github' / 'workflows'
-        workflows.mkdir(parents=True)
-        (workflows / 'own-gate.yml').write_text('run: node scripts/ship/ready-gate.mjs --all\n')
-        self.commit('.github')
-        again = subprocess.run(
-            [str(SCRIPT), '--dry-run', 'app'],
-            env={**self.env, 'SOFTWARE_FACTORY_REF': with_gate},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertNotIn('ship-reviewed-checks.yml', again.stdout, "a project with its own gate (hackathon's) gets no second one")
+        self.assertNotIn('.github/workflows', result.stdout)
+        self.assertNotIn('ready gate not installed', result.stdout)
 
     def test_a_project_whose_repo_is_not_on_github_fails_because_factory_status_cannot_read_it(self):
         self.install_rules()
@@ -606,8 +578,8 @@ class FactorySetupCheck(Fixture):
         )
         self.commit('.github')
         result = self.check('app')
-        self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('calls the ready gate without statuses: write, pull-requests: write', result.stdout)
+        self.assertNotIn('app: lacks', result.stdout, 'a broken workflow is a warning, never a gap')
 
     def test_the_caller_it_installs_grants_the_permissions(self):
         fs = load_factory_setup()
