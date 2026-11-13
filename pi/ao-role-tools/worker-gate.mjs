@@ -113,6 +113,22 @@ function writtenFiles(words) {
 
 // `ao artifact add`, `ao report --artifact`, `ao preview` and `ao render` only show a file that already exists: never gated.
 
+// Owner, 2026-11-13 (W11): hosted CI is optional and the local gate is the truth. A GitHub Actions job refused for billing or never
+// started is "CI not run" (loop/scripts/ci_state.py), never a blocker, so no worker report may call it one.
+const HOSTED_CI = /\b(billing|spending limit|payments have failed|actions minutes|github actions|hosted ci|ci (?:is )?(?:red|failing|failed|blocked))\b/iu;
+const AS_BLOCKER = /\b(block|blocked|blocker|blocking|stuck|cannot merge|can't merge|waiting on)\b/iu;
+const CI_NOT_RUN =
+  'Hosted CI is optional and the local gate is the truth (owner rule W11): a GitHub Actions job refused for billing or never started is CI not run, never a blocker. Report the local gate result instead.';
+
+/** The blocker report one `ao report` makes about hosted CI or Actions billing, as a reason. */
+function hostedCiBlockerReason(words) {
+  if (words[0] !== 'ao' || words[1] !== 'report') return undefined;
+  const text = words.slice(2).map((arg) => (arg.startsWith('--note=') ? arg.slice(7) : arg)).filter((arg) => !arg.startsWith('--')).join(' ');
+  if (!HOSTED_CI.test(text)) return undefined;
+  const asBlocker = words.includes('--stuck') || words.includes('--needs-input') || AS_BLOCKER.test(text);
+  return asBlocker ? `a report that calls hosted CI a blocker. ${CI_NOT_RUN}` : undefined;
+}
+
 const MERGE = 'Workers never merge (owner rules W5, C4): the owner merges the reviewed commit. Push the branch and report the PR head.';
 const UNPINNED = 'Push a rewritten branch only with --force-with-lease=<branch>:<old-head-sha> (owner rule C3).';
 const GIT_VALUED = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']);
@@ -170,7 +186,7 @@ export function guardWorkerCall(event, context = {}) {
   }
   if (name !== 'bash' || typeof event.input?.command !== 'string') return undefined;
   for (const words of segments(event.input.command)) {
-    const policy = gitPolicyReason(words);
+    const policy = gitPolicyReason(words) ?? hostedCiBlockerReason(words);
     if (policy) return block(policy);
     for (const { file, from } of writtenFiles(words)) {
       const blocked = check(file, from ? read(from) : undefined);

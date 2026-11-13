@@ -190,3 +190,23 @@ test('--force-if-includes is harmless beside a pinned lease and refused alone', 
   assert.equal(guard(bash('git push --force-with-lease=ao/x:0123abcd --force-if-includes origin ao/x')), undefined);
   assert.equal(guard(bash('git push --force-if-includes origin ao/x'))?.block, true);
 });
+
+test('W11: a report that calls Actions billing or hosted CI a blocker is refused; a report of CI not run is not', () => {
+  const { guard } = world();
+  for (const command of [
+    'ao report --stuck --note "GitHub Actions billing is blocking the PR"',
+    'ao report --needs-input --note "CI is red: recent account payments have failed"',
+    'ao report --checkpoint --note "Blocked: spending limit on Actions, cannot merge"',
+    'ao report "blocker: hosted CI failed on billing"',
+  ]) {
+    const answer = guard(bash(command));
+    assert.equal(answer?.block, true, command);
+    assert.match(answer.reason, /W11/u);
+    assert.match(answer.reason, /CI not run/u);
+  }
+  for (const command of [
+    'ao report --checkpoint --note "Local gate passed on 7875ed3; CI not run"',
+    'ao report --done --note "PR 140 ready; local receipt signed"',
+    'ao report --stuck --note "the gate fails: test_pr_ready, 2 failures"',
+  ]) assert.equal(guard(bash(command)), undefined, command);
+});

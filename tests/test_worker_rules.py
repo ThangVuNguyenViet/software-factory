@@ -89,5 +89,22 @@ class NoCloudRule(unittest.TestCase):
         self.assertIn(f'- {self.SENTENCE}\n', first)
 
 
+class HostedCiRule(unittest.TestCase):
+    """Owner, 2026-11-13, stated many times: the workflow must not depend on GitHub Actions, and a billing block is never a blocker."""
+
+    SENTENCE = (
+        'Hosted CI is optional and the local gate is the truth: a GitHub Actions job refused for billing or never started is CI not '
+        'run, never a blocker; no status line or report calls it one.'
+    )
+
+    def test_the_rule_is_in_the_first_section_word_for_word(self):
+        first = RULES.read_text().split('\n# ', 1)[0]
+        self.assertIn(f'- {self.SENTENCE}\n', first)
+
+    def test_the_owner_rule_table_names_the_gate_that_enforces_it(self):
+        row = next(line for line in (RULES.parent / 'owner-rules.md').read_text().splitlines() if line.startswith('| W11 '))
+        self.assertIn('worker-gate.mjs', row)
+
+
 if __name__ == '__main__':
     unittest.main()
