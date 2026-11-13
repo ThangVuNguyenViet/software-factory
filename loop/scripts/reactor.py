@@ -19,6 +19,9 @@ Each fact becomes an inbox line with an idempotency key; a key already done is s
   conflicting     a `conflicting` line in the attention list, then bin/pr-rebase one: the DIRTY or BEHIND PR is rebased onto its
                   base, gated through the machine queue and pushed pinned to its old head (two tries, then needs-input)
   session ended   room may have freed: run the loop (`thread-done`), whose launch.py starts tickets within max_running when allowed
+  ticket changed  an issue of a factory repository was opened, labelled, closed or reopened since the last sweep: run the loop
+                  (`--event ticket`), which reads blockers and the queue again. This is what ticket-loop.yml's `issues` trigger did on the
+                  self-hosted runner; the sweep needs neither GitHub Actions nor the runner (owner, 2026-11-13)
 
   reactor.py run            follow the stream and sweep every 5 minutes, forever (launchd: bin/dev.dartdesk.reactor.plist)
   reactor.py sweep          one sweep, then exit
@@ -189,6 +192,25 @@ def recently_merged(repo, since):
     return json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else []
 
 
+def changed_tickets(repo, since):
+    """Issues of `repo` (never PRs) updated since `since` (ISO time), as (number, state, updated_at), one REST GET."""
+    done = subprocess.run(
+        [
+            GH,
+            'api',
+            '-X',
+            'GET',
+            f'repos/{repo}/issues?state=all&sort=updated&direction=desc&per_page=30&since={since}',
+            '--jq',
+            '[.[] | select(.pull_request == null) | [.number, .state, .updated_at]]',
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    return [tuple(item) for item in json.loads(done.stdout)] if done.returncode == 0 and done.stdout.strip() else []
+
+
 def sweep(repos=None, now=time.time):
     """One pass over every factory repository; returns what it enqueued."""
     marker = state_dir() / 'last-sweep'
@@ -203,6 +225,9 @@ def sweep(repos=None, now=time.time):
         for pr in recently_merged(repo, since):
             if enqueue('merged', f'merged:{repo}#{pr}', repo=repo, pr=pr):
                 found.append(('merged', repo, pr))
+        for number, state, updated in changed_tickets(repo, since):
+            if enqueue('ticket', f'ticket:{repo}#{number}@{updated}', repo=repo, issue=number, state=state):
+                found.append(('ticket', repo, number))
         for pr in open_prs(repo):
             try:
                 pull = ghcache.pull_state_or_raise(repo, pr, max_age=SWEEP_SECONDS)
@@ -300,7 +325,20 @@ def default_actions():
         )
         return {'loop': done.returncode == 0 or done.stderr.strip()[-300:]}
 
-    return {'merged': merged, 'head': review, 'review': review, 'conflicting': conflicting, 'session_ended': session_ended}
+    def ticket(item):
+        done = subprocess.run(
+            [sys.executable, str(HERE / 'on_github.py'), '--event', 'ticket'], text=True, capture_output=True, check=False, cwd=ROOT
+        )
+        return {'loop': done.returncode == 0 or done.stderr.strip()[-300:]}
+
+    return {
+        'merged': merged,
+        'head': review,
+        'review': review,
+        'conflicting': conflicting,
+        'session_ended': session_ended,
+        'ticket': ticket,
+    }
 
 
 def run_forever():
