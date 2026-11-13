@@ -23,7 +23,16 @@ Each fact becomes an inbox line with an idempotency key; a key already done is s
                   (`--event ticket`), which reads blockers and the queue again. This is what ticket-loop.yml's `issues` trigger did on the
                   self-hosted runner; the sweep needs neither GitHub Actions nor the runner (owner, 2026-11-13)
 
-  reactor.py run            follow the stream and sweep every 5 minutes, forever (launchd: bin/dev.dartdesk.reactor.plist)
+  3. GitHub's own webhook deliveries, forwarded to this Mac by `gh webhook forward` (one per repository, the owner's gh login, no
+     public address, no GitHub Actions): pull_request and issues events reach a local port and become the same facts the moment they
+     happen. While the forwarders run, the sweep is only the fallback, every REACTOR_FALLBACK_SWEEP_SECONDS (30 minutes); without them
+     (no `gh webhook` extension, no admin right on the repository) it stays at 5 minutes.
+
+A new head also runs bin/local-ci on-push: what the project's pull_request workflows did on GitHub Actions (the pending review status,
+the ready gate), and the static checks for a ready PR whose head has no local result (owner, 2026-11-13: workflows run locally, never
+on GitHub Actions; issues and PRs are tracking only).
+
+  reactor.py run            follow the stream and the webhooks, sweep as above, forever (launchd: bin/dev.dartdesk.reactor.plist)
   reactor.py sweep          one sweep, then exit
   reactor.py drain          handle what is in the inbox, then exit
 
@@ -31,10 +40,12 @@ Never merges, never reverts; the only push is bin/pr-rebase's, pinned with --for
 """
 
 import argparse
+import http.server
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -47,6 +58,12 @@ import ghcache
 import ledger
 
 SWEEP_SECONDS = int(os.environ.get('REACTOR_SWEEP_SECONDS', '300'))
+FALLBACK_SWEEP_SECONDS = int(os.environ.get('REACTOR_FALLBACK_SWEEP_SECONDS', '1800'))
+WEBHOOK_PORT = int(os.environ.get('REACTOR_WEBHOOK_PORT', '8787'))
+WEBHOOK_EVENTS = 'pull_request,issues'
+# The inbox is appended by the webhook server's threads and drained by the main one.
+INBOX_LOCK = threading.RLock()
+WAKE = threading.Event()
 DAEMON = os.environ.get('REACTOR_DAEMON') or 'http://127.0.0.1:{port}'
 RUNNING_JSON = Path(os.environ.get('AO_RUNNING_JSON') or Path.home() / '.ao/running.json')
 REPOS = [r for r in os.environ.get('REACTOR_REPOS', 'ThangVuNguyenViet/software-factory,ThangVuNguyenViet/hackathon').split(',') if r]
@@ -82,11 +99,95 @@ def append(path, item):
 
 def enqueue(kind, key, **facts):
     """Adds one fact to the inbox unless its key is already in the inbox or done."""
-    known = {item['key'] for item in read_lines(inbox_path())} | {item['key'] for item in read_lines(done_path())}
-    if key in known:
-        return False
-    append(inbox_path(), {'kind': kind, 'key': key, 'at': ledger.now(), **facts})
+    with INBOX_LOCK:
+        known = {item['key'] for item in read_lines(inbox_path())} | {item['key'] for item in read_lines(done_path())}
+        if key in known:
+            return False
+        append(inbox_path(), {'kind': kind, 'key': key, 'at': ledger.now(), **facts})
+    WAKE.set()
     return True
+
+
+# GitHub's webhooks, forwarded to this Mac --------------------------------------------------------------------------------------------
+
+
+def facts_from_webhook(event, payload):
+    """The inbox facts one GitHub webhook delivery becomes: the same keys the sweep uses, so whichever sees it first handles it."""
+    repo = (payload.get('repository') or {}).get('full_name')
+    if not repo:
+        return
+    if event == 'pull_request':
+        pull, action = payload.get('pull_request') or {}, payload.get('action')
+        pr = pull.get('number')
+        if action == 'closed' and pull.get('merged'):
+            yield 'merged', f'merged:{repo}#{pr}', {'repo': repo, 'pr': pr}
+        elif action in ('opened', 'synchronize', 'reopened', 'ready_for_review') and pull.get('state') == 'open':
+            sha = (pull.get('head') or {}).get('sha')
+            # ready_for_review keeps the head, so its own key lets a draft that turned ready get its checks.
+            suffix = '+ready' if action == 'ready_for_review' else ''
+            yield 'head', f'head:{repo}#{pr}@{sha}{suffix}', {'repo': repo, 'pr': pr, 'sha': sha}
+    elif event == 'issues' and 'pull_request' not in (payload.get('issue') or {}):
+        issue = payload.get('issue') or {}
+        if payload.get('action') in ('opened', 'closed', 'reopened', 'labeled', 'unlabeled'):
+            number = issue.get('number')
+            yield (
+                'ticket',
+                f'ticket:{repo}#{number}@{issue.get("updated_at")}',
+                {'repo': repo, 'issue': number, 'state': issue.get('state')},
+            )
+
+
+class WebhookHandler(http.server.BaseHTTPRequestHandler):
+    """Takes `gh webhook forward`'s POSTs on 127.0.0.1 only and turns each into inbox facts."""
+
+    def do_POST(self):  # noqa: N802 (http.server's name)
+        try:
+            body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            payload = json.loads(body or b'{}')
+            for kind, key, facts in facts_from_webhook(self.headers.get('X-GitHub-Event', ''), payload):
+                enqueue(kind, key, **facts)
+            self.send_response(204)
+        except (ValueError, OSError):
+            self.send_response(400)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def serve_webhooks(port=WEBHOOK_PORT):
+    """The local end of the forwarders, in a thread of its own. Returns the server, or None when the port is taken."""
+    try:
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', port), WebhookHandler)
+    except OSError:
+        return None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def forwarder_available():
+    try:
+        return subprocess.run([GH, 'webhook', '--help'], capture_output=True, check=False, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def start_forwarders(repos, port=WEBHOOK_PORT, running=None):
+    """One `gh webhook forward` per repository, started again when one ended. Returns {repo: process}."""
+    running = dict(running or {})
+    log = state_dir() / 'webhook-forward.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    for repo in repos:
+        if repo in running and running[repo].poll() is None:
+            continue
+        out = open(log, 'a')
+        running[repo] = subprocess.Popen(
+            [GH, 'webhook', 'forward', f'--repo={repo}', f'--events={WEBHOOK_EVENTS}', f'--url=http://127.0.0.1:{port}/'],
+            stdout=out,
+            stderr=out,
+            start_new_session=True,
+        )
+    return running
 
 
 # The stream ---------------------------------------------------------------------------------------------------------------------
@@ -255,6 +356,11 @@ def handle(item, act):
 
 def drain(act):
     """Handles every inbox fact not yet done, oldest first, each once. A fact whose handler fails stays in the inbox for next time."""
+    with INBOX_LOCK:
+        return _drain(act)
+
+
+def _drain(act):
     done_keys = {item['key'] for item in read_lines(done_path())}
     handled = []
     for item in read_lines(inbox_path()):
@@ -294,6 +400,17 @@ def pr_rebase(*args):
     return 'started'
 
 
+def local_ci_on_push(item):
+    """bin/local-ci on-push for a new head: the project's push checks, run on this Mac instead of GitHub Actions."""
+    if os.environ.get('REACTOR_NO_LOCAL_CI'):
+        return 'off'
+    args = [sys.executable, str(ROOT / 'bin' / 'local-ci'), 'on-push', '--repo', item['repo'], '--pr', str(item['pr'])]
+    done = subprocess.run(args + (['--sha', item['sha']] if item.get('sha') else []), text=True, capture_output=True, check=False)
+    if done.returncode:
+        return {'error': done.stderr.strip()[-300:]}
+    return json.loads(done.stdout or '{}').get('gate', 'ran')
+
+
 def default_actions():
     """What each fact does on this Mac."""
 
@@ -310,6 +427,9 @@ def default_actions():
             check=False,
         )
         return {'review_gate': done.returncode == 0 or done.stderr.strip()[-300:]}
+
+    def head(item):
+        return {**review(item), 'local_ci': local_ci_on_push(item)}
 
     def conflicting(item):
         attention = state_dir() / 'attention.jsonl'
@@ -333,7 +453,7 @@ def default_actions():
 
     return {
         'merged': merged,
-        'head': review,
+        'head': head,
         'review': review,
         'conflicting': conflicting,
         'session_ended': session_ended,
@@ -341,18 +461,34 @@ def default_actions():
     }
 
 
+def follow_in_background():
+    """Orchestrator's stream in a thread of its own, reconnecting; a stream that is down costs nothing but a retry every minute."""
+
+    def loop():
+        while True:
+            try:
+                follow()
+            except (OSError, ValueError):
+                time.sleep(60)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
 def run_forever():
-    actions, last_sweep = default_actions(), 0.0
+    actions, last_sweep, forwarders = default_actions(), 0.0, {}
+    server = serve_webhooks()
+    webhooks = server is not None and forwarder_available()
+    follow_in_background()
     while True:
-        if time.time() - last_sweep >= SWEEP_SECONDS:
+        if webhooks:
+            forwarders = start_forwarders(REPOS, running=forwarders)
+        every = FALLBACK_SWEEP_SECONDS if webhooks else SWEEP_SECONDS
+        if time.time() - last_sweep >= every:
             sweep()
             last_sweep = time.time()
         drain(actions)
-        try:
-            follow(stop=lambda: time.time() - last_sweep >= SWEEP_SECONDS)
-        except OSError:
-            time.sleep(10)  # the daemon restarts or is down: the cursor keeps the place
-        drain(actions)
+        WAKE.wait(timeout=max(1.0, min(60.0, every - (time.time() - last_sweep))))
+        WAKE.clear()
 
 
 def main(argv=None):

@@ -1,5 +1,6 @@
 {
   "steps": [
+    { "name": "no GitHub Actions", "run": "python3 bin/local-ci no-actions", "static": true },
     { "name": "ruff check", "run": "python3 bin/ratchet --name ruff --baseline lint/ruff-baseline.json -- uvx ruff@0.17.4 check --output-format=json .", "static": true },
     { "name": "owner rules", "run": "python3 bin/rule-table --strict ao/owner-rules.md", "static": true },
     { "name": "UI references", "run": "bin/ui-references --base origin/main", "static": true },
@@ -23,5 +24,8 @@
       { "name": "Script imports", "kind": "imports-ts", "root": ".", "exclude": ["tests/fixtures", "plans"], "watch": ["design/", "explainer/", "procedures/"] }
     ]
   },
-  "ci": { "toolchains": { "python": "3.12", "uv": "latest", "node": "26", "pnpm": "10" } }
+  "localCi": {
+    "onPush": ["node ship/ready-gate.mjs --repo {repo} --pr {pr}"],
+    "onPushPaths": ["ship.json", "ship", "bin", "loop/scripts"]
+  }
 }

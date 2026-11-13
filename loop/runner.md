@@ -1,6 +1,6 @@
 # The loop's runner on the Mac
 
-GitHub pushes merges, CI results and ticket changes to a self-hosted GitHub Actions runner on the owner's Mac (`.github/workflows/ticket-loop.yml`). The runner runs `loop/scripts/on_github.py` from the Mac's main software-factory checkout, which runs the loop. No timer: the runner keeps one connection to GitHub open and GitHub sends it each job. The loop starts the next unblocked tickets by itself within loop.yaml's `autostart` room, and the owner's `start <n>` starts one at once, each as an AO worker session (`ao spawn --project <p> --issue <n>`). AO owns the session and its worktree; the owner merges from the review page's local Merge link.
+**Retired 2026-11-13: no GitHub Actions, so no runner.** Merges and ticket changes reach the reactor on the Mac (`loop/scripts/reactor.py`, launchd `bin/dev.dartdesk.reactor.plist`): GitHub's webhooks forwarded by `gh webhook forward` (install once: `gh extension install cli/gh-webhook`), with its sweep as the fallback. The reactor runs `loop/scripts/on_github.py`, which runs the loop. The runner setup below is kept for history only; unregister the runner. The loop starts the next unblocked tickets by itself within loop.yaml's `autostart` room, and the owner's `start <n>` starts one at once, each as an AO worker session (`ao spawn --project <p> --issue <n>`). AO owns the session and its worktree; the owner merges from the review page's local Merge link.
 
 ```mermaid
 flowchart LR
