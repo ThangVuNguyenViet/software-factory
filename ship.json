@@ -13,6 +13,7 @@
     { "name": "Mermaid diagrams parse", "run": "cd review && pnpm install --frozen-lockfile --silent && cd .. && bin/review-page mermaid", "static": true },
     { "name": "Pi sees every skill", "run": "bin/agent-skills --check && node --test pi/agent-skills/*.test.mjs", "static": true },
     { "name": "ship scripts", "run": "node --test ship/*.test.mjs", "static": true },
+    { "name": "provider-neutral ship", "run": "node lint/check-ship-provider-neutral.mjs && node --test lint/*.test.mjs", "static": true },
     { "name": "AO role tools", "run": "cd pi/ao-role-tools && npm ci --ignore-scripts --legacy-peer-deps && node --test *.test.mjs", "static": true }
   ],
   "design": {
