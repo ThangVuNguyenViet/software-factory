@@ -69,6 +69,15 @@ def sh(args, **kw):
     return subprocess.run(args, text=True, capture_output=True, **kw)
 
 
+def ps(*args):
+    """What `ps` prints, or nothing when it cannot run: a sandbox (sandbox-exec, as `bin/ship` runs with the network off) may deny the
+    setuid /bin/ps, and the gate's clean-up must not turn a passed step into a crash. The process group is still ended without it."""
+    try:
+        return sh(['ps', *args]).stdout
+    except OSError:
+        return ''
+
+
 def head():
     return sh(['git', 'rev-parse', 'HEAD']).stdout.strip()
 
@@ -146,7 +155,7 @@ def tagged_pids(tag):
                     pass
     else:
         # macOS: -E appends each process's environment to its command line.
-        for row in sh(['ps', '-axwwE', '-o', 'pid=,command=']).stdout.splitlines():
+        for row in ps('-axwwE', '-o', 'pid=,command=').splitlines():
             pid, _, line = row.strip().partition(' ')
             if pid.isdigit() and needle in line.split():
                 pids.add(int(pid))
@@ -157,7 +166,7 @@ def tagged_pids(tag):
 def descendants(root):
     """The pids below `root` in the process tree now, from one `ps` call."""
     children = {}
-    for row in sh(['ps', '-axo', 'pid=,ppid=']).stdout.splitlines():
+    for row in ps('-axo', 'pid=,ppid=').splitlines():
         parts = row.split()
         if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
             children.setdefault(int(parts[1]), []).append(int(parts[0]))
@@ -197,7 +206,7 @@ def running(pid):
         return False
     except PermissionError:
         return True
-    return not sh(['ps', '-o', 'stat=', '-p', str(pid)]).stdout.strip().startswith('Z')
+    return not ps('-o', 'stat=', '-p', str(pid)).strip().startswith('Z')
 
 
 def run_gate(command, deadline=None):
