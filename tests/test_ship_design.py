@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,11 +28,24 @@ class ShipDesignDiff(unittest.TestCase):
         sysctl = root / 'sysctl'
         sysctl.write_text('#!/bin/sh\necho 1\n')
         sysctl.chmod(0o755)
-        # A stand-in gh: `pr view` prints the body in body.md, `pr edit --body-file -` replaces it.
+        # A stand-in gh for the REST calls: GET pulls/7 returns body.md as the PR's body and its URL; PATCH with {"body"} replaces it.
+        # Anything else (GraphQL, `gh pr view`) is logged to graphql.log, which the tests require to stay empty.
         self.body = root / 'body.md'
         self.body.write_text('What this PR does.\n')
+        self.graphql = root / 'graphql.log'
         gh = root / 'gh'
-        gh.write_text(f'#!/bin/sh\nif [ "$2" = view ]; then cat {self.body}; else cat > {self.body}; fi\n')
+        gh.write_text(
+            f'#!{sys.executable}\n'
+            'import json, sys\n'
+            f'body = {str(self.body)!r}\n'
+            'args = sys.argv[1:]\n'
+            "if args[:3] == ['api', '-X', 'GET'] and args[3].endswith('/pulls/7'):\n"
+            "    print(json.dumps({'body': open(body).read(), 'html_url': 'https://github.com/o/r/pull/7'}))\n"
+            "elif args[:3] == ['api', '-X', 'PATCH'] and args[3].endswith('/pulls/7'):\n"
+            "    open(body, 'w').write(json.load(sys.stdin)['body'])\n"
+            'else:\n'
+            f'    open({str(self.graphql)!r}, "a").write(" ".join(args) + "\\n")\n'
+        )
         gh.chmod(0o755)
         # A stand-in bin/pr-ready: prints and exits with what the test writes to ready.txt (first line the exit code).
         self.ready = root / 'ready.txt'
@@ -127,13 +141,7 @@ class ShipDesignDiff(unittest.TestCase):
 
     def test_the_page_ends_with_the_local_merge_link_and_the_ledger_records_its_commit(self):
         ledger_dir = Path(self.tmp.name) / 'ledger'
-        gh = Path(self.tmp.name) / 'gh-url'
-        gh.write_text(
-            '#!/bin/sh\ncase "$*" in *--jq*) echo https://github.com/o/r/pull/7 ;; *view*) cat '
-            + str(self.body)
-            + ' ;; *) cat > /dev/null ;; esac\n'
-        )
-        gh.chmod(0o755)
+        gh = Path(self.env['SHIP_GH'])
         self.env.update(SHIP_GH=str(gh), SHIP_LEDGER_DIR=str(ledger_dir), MERGE_BUTTON_PORT='8765')
         done = self.request('--pr', '7')
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -146,13 +154,7 @@ class ShipDesignDiff(unittest.TestCase):
     def test_a_page_stamped_after_request_approval_passes_and_a_hand_written_one_names_the_missing_merge_link(self):
         # End to end with this repository's bin/ship (PR #82: a hand-written page with no Merge link was shown to the owner).
         root = Path(self.tmp.name)
-        gh = root / 'gh-url'
-        gh.write_text(
-            '#!/bin/sh\ncase "$*" in *--jq*) echo https://github.com/o/r/pull/7 ;; *view*) cat '
-            + str(self.body)
-            + ' ;; *) cat > /dev/null ;; esac\n'
-        )
-        gh.chmod(0o755)
+        gh = Path(self.env['SHIP_GH'])
         self.env.update(SHIP_GH=str(gh), SHIP_LEDGER_DIR=str(root / 'ledger'), MERGE_BUTTON_PORT='1', SHIP_PAGE_KEY=str(root / 'key'))
         self.assertEqual(self.request('--pr', '7').returncode, 0)
         commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, text=True, capture_output=True, check=True).stdout.strip()
@@ -175,6 +177,16 @@ class ShipDesignDiff(unittest.TestCase):
         built, written = json.loads(subprocess.run(['node', '-e', check], env=self.env, text=True, capture_output=True, check=True).stdout)
         self.assertIsNone(built)
         self.assertIn(f'lacks the Merge link for {commit[:9]}', written)
+
+    def test_the_pr_description_and_merge_link_use_rest_only(self):
+        self.env.update(SHIP_LEDGER_DIR=str(Path(self.tmp.name) / 'ledger'), MERGE_BUTTON_PORT='8765')
+        done = self.request('--pr', '7')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('<!-- design-diff:start -->', self.body.read_text())
+        self.assertIn('Merge: http://127.0.0.1:8765/merge?', done.stdout)
+        self.assertFalse(
+            self.graphql.exists() and self.graphql.read_text().strip(), self.graphql.read_text() if self.graphql.exists() else ''
+        )
 
     def test_a_project_without_design_layers_gets_no_section(self):
         self.write('ship.json', json.dumps({'steps': [{'name': 'tests', 'run': 'true'}]}))

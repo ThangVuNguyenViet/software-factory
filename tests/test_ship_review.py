@@ -42,6 +42,7 @@ class ShipThroughAO(unittest.TestCase):
             'SHIP_AO': str(self.stubs / 'ao'),
             'SHIP_GH': str(self.stubs / 'gh'),
             'STUB_LOG': str(self.log),
+            'SHIP_REPO': 'o/r',
             'STUB_DIR': str(self.stubs),
             'SHIP_REVIEW_LOG': str(root / 'review-rounds.jsonl'),
             'GIT_AUTHOR_NAME': 't',
@@ -53,7 +54,7 @@ class ShipThroughAO(unittest.TestCase):
         self.commit('a.py', 'a = 1\n', 'base')
         self.git('switch', '-qc', 'work')
         self.commit('b.py', 'b = 2\n', 'first change')
-        self.answer('gh', 'pr view', URL)
+        self.pull()
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -65,6 +66,10 @@ class ShipThroughAO(unittest.TestCase):
         (self.repo / name).write_text(text)
         self.git('add', '.')
         self.git('commit', '-qm', message)
+
+    def pull(self, base='main'):
+        """GitHub's REST answer for PR 7 (`gh api -X GET repos/o/r/pulls/7`): its URL and its base."""
+        self.answer('gh', 'api -X', json.dumps({'html_url': URL, 'number': 7, 'base': {'ref': base}}))
 
     def answer(self, tool, first_two, text, code=0):
         stem = self.stubs / f'{tool}-{first_two.replace(" ", "-")}'
@@ -135,11 +140,12 @@ class ShipThroughAO(unittest.TestCase):
 
     def test_merge_asks_ao_to_merge_exactly_the_approved_head(self):
         approved = self.approve()
-        self.answer('gh', 'pr view', 'main')
+        self.pull('main')
         done = self.ship('merge', '--report', str(self.report), '--pr', URL)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn(['pr', 'merge', '7', '--url', URL, '--expected-head-sha', approved], self.calls('ao'))
         self.assertFalse([c for c in self.calls('gh') if c[:2] == ['pr', 'merge']], 'gh never merges')
+        self.assertTrue(all(c[:3] == ['api', '-X', 'GET'] for c in self.calls('gh')), 'only REST reads, no GraphQL')
         self.assertEqual(json.loads((self.report / 'merged.json').read_text())['commit'], approved)
 
     def test_merge_refuses_without_the_owners_ship_or_on_a_moved_branch(self):
@@ -153,7 +159,7 @@ class ShipThroughAO(unittest.TestCase):
 
     def test_a_merge_ao_refuses_records_nothing(self):
         self.approve()
-        self.answer('gh', 'pr view', 'main')
+        self.pull('main')
         self.answer('ao', 'pr merge', 'head changed', code=1)
         done = self.ship('merge', '--report', str(self.report), '--pr', URL)
         self.assertEqual(done.returncode, 1)
@@ -163,9 +169,35 @@ class ShipThroughAO(unittest.TestCase):
         approved = self.approve()
         request = json.loads((self.report / 'request.json').read_text())
         (self.report / 'request.json').write_text(json.dumps({**request, 'stackedOn': 'below', 'commit': approved}))
-        self.answer('gh', 'pr view', 'below')
+        self.pull('below')
         done = self.ship('merge', '--report', str(self.report), '--pr', URL)
         self.assertIn('ship that one first', done.stderr)
+
+    def test_a_pr_below_that_changed_after_this_one_was_built_stops_the_merge(self):
+        # The PR below merged (base is now main) at a head this branch does not contain; read through REST, never `gh pr list`.
+        approved = self.approve()
+        request = json.loads((self.report / 'request.json').read_text())
+        (self.report / 'request.json').write_text(json.dumps({**request, 'stackedOn': 'below', 'commit': approved}))
+        self.git('switch', '-qc', 'elsewhere', 'main')
+        self.commit('c.py', 'c = 3\n', 'not in work')
+        foreign = self.git('rev-parse', 'HEAD')
+        self.git('switch', '-q', 'work')
+        gh = self.stubs / 'gh'
+        gh.write_text(
+            '#!/usr/bin/env python3\nimport json, os, sys\n'
+            "open(os.environ['STUB_LOG'], 'a').write(json.dumps(['gh', *sys.argv[1:]]) + '\\n')\n"
+            'path = sys.argv[4]\n'
+            "if 'pulls?state=closed' in path:\n"
+            f"    print(json.dumps([{{'merged_at': '2026-11-12T00:00:00Z', 'head': {{'sha': '{foreign}'}}}}]))\n"
+            'else:\n'
+            f"    print(json.dumps({{'html_url': '{URL}', 'base': {{'ref': 'main'}}}}))\n"
+        )
+        done = self.ship('merge', '--report', str(self.report), '--pr', URL)
+        self.assertIn('below changed after this PR was built on it', done.stderr)
+        listed = [c for c in self.calls('gh') if 'pulls?state=closed' in ' '.join(c)]
+        self.assertEqual(listed[0][:4], ['api', '-X', 'GET', 'repos/o/r/pulls?state=closed&head=o:below&per_page=10'])
+        self.assertFalse([c for c in self.calls('gh') if c[:2] in (['pr', 'view'], ['pr', 'list'])], 'no GraphQL')
+        self.assertFalse([c for c in self.calls('ao') if c[:2] == ['pr', 'merge']])
 
 
 if __name__ == '__main__':
