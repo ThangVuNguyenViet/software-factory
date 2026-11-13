@@ -1,4 +1,5 @@
-"""What the ticket loop's scripts share: the tickets, the proposal and the owner's review list. No model; GitHub is read through `gh`,
+"""What the ticket loop's scripts share: the tickets, the proposal and the owner's review list. No model; GitHub is read through REST
+only (loop/scripts/ghcache.py: ETags, the shared quota floor, backoff; GraphQL's quota ran out on 2026-11-12 and stopped every run),
 the work in progress through AO (`ao session ls --json`).
 The loop never edits a ticket. With loop.yaml `autostart.launch: true` it starts the next unblocked tickets itself, within `autostart`'s room;
 with `launch: false` nothing starts without the owner's `start <n>`. A started ticket is an AO worker session (`ao spawn --project <p> --issue <n>`).
@@ -11,6 +12,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ghcache  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILL = Path(__file__).resolve().parents[1]
@@ -36,22 +40,8 @@ GITHUB_REPOSITORY = re.compile(r'github\.com[/:]([\w.-]+)/([\w.-]+?)(?:\.git)?$'
 LEGACY_TITLE = re.compile(r'\(ticket (\d+)\)\s*$', re.I)
 # The labels the loop reads, those that hold a ticket back first: an issue carrying one of them does not start.
 ISSUE_STATUSES = ('parked', 'needs-info', 'ready-for-human', 'ready-for-agent')
-ISSUES_QUERY = '''query($owner: String!, $name: String!, $endCursor: String) {
-  repository(owner: $owner, name: $name) {
-    issues(states: OPEN, labels: ["needs-info", "ready-for-human", "ready-for-agent"], first: 50, after: $endCursor, orderBy: {field: CREATED_AT, direction: ASC}) {
-      pageInfo { hasNextPage endCursor }
-      nodes {
-        number title url updatedAt body
-        assignees { totalCount }
-        labels(first: 20) { nodes { name } }
-        parent { title }
-        blockedBy(first: 50) {
-          nodes { number state closedByPullRequestsReferences(first: 1, includeClosedPrs: false) { nodes { headRefName } } }
-        }
-      }
-    }
-  }
-}'''
+# Closing keywords GitHub links a PR to the issue it closes by (its body's "Closes #n").
+CLOSES = re.compile(r'\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b', re.I)
 
 
 def state():
@@ -118,41 +108,91 @@ def running_sessions(sessions, sources, every=()):
     return list(dict.fromkeys(running))
 
 
-def gh_read(args, root):
-    """A GitHub it cannot read stops the run: an empty proposal would read as nothing to do, and a closed ticket as still open."""
-    run = subprocess.run(['gh', *args], text=True, capture_output=True, cwd=root)
-    if run.returncode:
-        raise SystemExit(f"loop: could not read GitHub's issues: {run.stderr.strip()[-400:]}")
-    return json.loads(run.stdout)
+class Repo(str):
+    """owner/name of a source, for the cache's keys and the REST paths, and where `gh` runs. This checkout's own repository stays
+    `{owner}/{repo}`, which gh fills in from the checkout's origin remote."""
+
+    root = None
 
 
-def issue_ticket(issue, repo, own, now=None):
-    """One GitHub issue in the shape of a ticket. Only its open blockers count, each with the branch of the open PR that closes it, if any."""
-    labels = [label['name'] for label in issue['labels']['nodes']]
-    updated = time.mktime(time.strptime(issue['updatedAt'], '%Y-%m-%dT%H:%M:%SZ')) - time.timezone
+def repo_slug(owner_name, root):
+    repo = Repo('/'.join(owner_name))
+    repo.root = root
+    return repo
+
+
+def rest(repo, path, max_pages=50):
+    """Every item at a REST path through ghcache. A GitHub it cannot read stops the run: an empty proposal would read as nothing to
+    do, and a closed ticket as still open."""
+    try:
+        return ghcache.get_all(repo, path, max_pages, cwd=getattr(repo, 'root', None))[0]
+    except (ghcache.RateLimited, RuntimeError, ValueError) as failed:
+        raise SystemExit(f"loop: could not read GitHub's issues: {failed}") from None
+
+
+def open_issues(repo):
+    """The open issues carrying a label the loop reads, oldest first. REST joins labels with AND, so one list per label."""
+    found = {}
+    for name in ('needs-info', 'ready-for-human', 'ready-for-agent'):
+        for issue in rest(repo, f'repos/{repo}/issues?state=open&labels={name}&sort=created&direction=asc&per_page=100'):
+            if 'pull_request' not in issue:
+                found[issue['number']] = issue
+    return [found[number] for number in sorted(found)]
+
+
+def closing_branches(repo):
+    """The head branch of each open PR, by the issue number its body closes ("Closes #n")."""
+    branches = {}
+    for pull in rest(repo, f'repos/{repo}/pulls?state=open&sort=created&direction=asc&per_page=100'):
+        for number in CLOSES.findall(pull.get('body') or ''):
+            branches.setdefault(int(number), pull['head']['ref'])
+    return branches
+
+
+def blockers(repo, issue, branches):
+    """The open issues blocking `issue`, each with the branch of the open PR that closes it, if any. Asked only when GitHub's summary
+    says the issue is blocked."""
+    if not (issue.get('issue_dependencies_summary') or {}).get('blocked_by'):
+        return []
+    found = rest(repo, f"repos/{repo}/issues/{issue['number']}/dependencies/blocked_by?per_page=100")
+    return [{'number': b['number'], 'branch': branches.get(b['number'])} for b in found if b['state'] == 'open']
+
+
+def parent_title(repo, issue, titles):
+    url = issue.get('parent_issue_url')
+    if not url:
+        return None
+    if url not in titles:
+        # The parent's own URL names its repository; this checkout's is asked by placeholder like every other path.
+        path = f"repos/{repo}/issues/{url.rstrip('/').rsplit('/', 1)[-1]}"
+        titles[url] = (rest(repo, path) or [{}])[0].get('title')
+    return titles[url]
+
+
+def issue_ticket(issue, repo, own, now=None, open_blockers=(), parent=None):
+    """One GitHub issue (REST shape) in the shape of a ticket. Only its open blockers count, each with the branch of the open PR that
+    closes it, if any."""
+    labels = [label['name'] for label in issue['labels']]
+    updated = time.mktime(time.strptime(issue['updated_at'], '%Y-%m-%dT%H:%M:%SZ')) - time.timezone
     return {
-        'source': 'github', 'repo': repo, 'own': own, 'base': str(ROOT), 'effort': (issue.get('parent') or {}).get('title') or 'GitHub',
-        'number': issue['number'], 'path': issue['url'], 'title': issue['title'], 'note': '',
-        'body': issue.get('body') or '', 'updated_at': issue['updatedAt'],
+        'source': 'github', 'repo': repo, 'own': own, 'base': str(ROOT), 'effort': parent or 'GitHub',
+        'number': issue['number'], 'path': issue['html_url'], 'title': issue['title'], 'note': '',
+        'body': issue.get('body') or '', 'updated_at': issue['updated_at'],
         'status': next(status for status in ISSUE_STATUSES if status in labels),
         'type': next((label.split(':', 1)[1] for label in labels if label.startswith('wayfinder:')), ''), 'blockers': [],
-        'assigned': issue['assignees']['totalCount'] > 0, 'updated_days': int(((now or time.time()) - updated) // 86400),
-        'open_blockers': [
-            {'number': found['number'], 'branch': next((pr['headRefName'] for pr in found['closedByPullRequestsReferences']['nodes']), None)}
-            for found in issue['blockedBy']['nodes'] if found['state'] == 'OPEN'
-        ],
+        'assigned': len(issue.get('assignees') or []) > 0, 'updated_days': int(((now or time.time()) - updated) // 86400),
+        'open_blockers': list(open_blockers),
     }
 
 
-def carrying_issues(owner_name, root):
+def carrying_issues(slug):
     """Which legacy numbers an issue carries, and whether one of those issues is still open."""
-    owner, name = owner_name
-    repository = [] if owner.startswith('{') else ['--repo', f'{owner}/{name}']
     carried = {}
-    for issue in gh_read(['issue', 'list', '--state', 'all', '--limit', '5000', '--json', 'title,state', *repository], root):
+    for issue in rest(slug, f'repos/{slug}/issues?state=all&sort=created&direction=asc&per_page=100'):
         legacy = LEGACY_TITLE.search(issue['title'])
-        if legacy:
-            carried[int(legacy.group(1))] = carried.get(int(legacy.group(1))) == 'OPEN' and 'OPEN' or issue['state']
+        if legacy and 'pull_request' not in issue:
+            state = issue['state'].upper()
+            carried[int(legacy.group(1))] = carried.get(int(legacy.group(1))) == 'OPEN' and 'OPEN' or state
     return carried
 
 
@@ -171,10 +211,15 @@ def every_ticket(root=ROOT, sources=None):
         owner_name = on_github(source)
         if not owner_name:
             continue
-        owner, name = owner_name
-        pages = gh_read(['api', 'graphql', '--paginate', '--slurp', '-f', f'query={ISSUES_QUERY}', '-F', f'owner={owner}', '-F', f'name={name}'], root)
-        issues += [issue_ticket(issue, repo, 'remote' not in source) for page in pages for issue in page['data']['repository']['issues']['nodes']]
-        carried[repo] = carrying_issues(owner_name, root)
+        slug = repo_slug(owner_name, root)
+        found = open_issues(slug)
+        branches = closing_branches(slug) if any((i.get('issue_dependencies_summary') or {}).get('blocked_by') for i in found) else {}
+        titles = {}
+        issues += [
+            issue_ticket(issue, repo, 'remote' not in source, open_blockers=blockers(slug, issue, branches), parent=parent_title(slug, issue, titles))
+            for issue in found
+        ]
+        carried[repo] = carrying_issues(slug)
     return issues + [with_issue_status(t, carried.get(t['repo'], {})) for t in tickets(root, sources)]
 
 
@@ -337,16 +382,16 @@ def pull_requests(root=ROOT, sources=None):
         owner_name = on_github(source)
         if not owner_name:
             continue
-        where = [] if 'remote' not in source else ['--repo', '/'.join(owner_name)]
-        run = subprocess.run(['gh', 'pr', 'list', '--state', 'all', '--limit', '300', '--json', 'number,state,title,body,headRefName', *where],
-                             cwd=root, text=True, capture_output=True)
         try:
-            pulls = json.loads(run.stdout) if run.returncode == 0 else None
-        except ValueError:
-            pulls = None
-        if pulls is None:
+            slug = repo_slug(owner_name, root)
+            pulls = ghcache.get_all(slug, f'repos/{slug}/pulls?state=all&sort=created&direction=desc&per_page=100', max_pages=3, cwd=root)[0]
+        except (SystemExit, ghcache.RateLimited, RuntimeError, ValueError):
             return None
-        found += [{**pull, 'repo': repo} for pull in pulls]
+        found += [
+            {'number': p['number'], 'state': 'MERGED' if p.get('merged_at') else p['state'].upper(), 'title': p['title'],
+             'body': p.get('body') or '', 'headRefName': p['head']['ref'], 'repo': repo}
+            for p in pulls
+        ]
     return found
 
 

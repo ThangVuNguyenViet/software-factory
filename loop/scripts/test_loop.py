@@ -15,19 +15,35 @@ import loop
 
 
 OWN = {'here': {'trackers': ['docs/wayfinder']}}
-# Stands in for GitHub: a `gh` on PATH answers from the file in STUB_GH_ISSUES, so no test reaches the network, and fails without one.
+# Stands in for GitHub's REST API: `gh api -i <path>` on PATH answers from the file in STUB_GH_ISSUES, so no test reaches the network,
+# and fails without one. A GraphQL call, or any `gh` command other than `api`, fails the test: the loop reads GitHub through REST only.
 STUB_GH = '''#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 path = os.environ.get('STUB_GH_ISSUES')
 if not path:
     sys.exit('error connecting to api.github.com')
+args = sys.argv[1:]
+if args[:1] != ['api'] or 'graphql' in args:
+    sys.exit('stub gh: the loop must use REST only, got: ' + ' '.join(args))
 data = json.load(open(path))
-if sys.argv[1] == 'pr':
-    print('[]')
-elif sys.argv[1] == 'issue':
-    print(json.dumps(data['titles']))
+url = next(a for a in args[1:] if not a.startswith('-') and not a.startswith('If-None-Match'))
+route, _, query = url.partition('?')
+params = dict(p.split('=', 1) for p in query.split('&') if '=' in p)
+if re.fullmatch(r'repos/[^/]+/[^/]+/issues', route) and params.get('state') == 'open':
+    body = [i for i in data['open'] if params.get('labels') in [l['name'] for l in i['labels']]]
+elif re.fullmatch(r'repos/[^/]+/[^/]+/issues', route):
+    body = data['titles']
+elif re.fullmatch(r'repos/[^/]+/[^/]+/pulls', route):
+    body = data.get('pulls', [])
+elif route.endswith('/dependencies/blocked_by'):
+    number = int(route.split('/')[-3])
+    body = next(i for i in data['open'] if i['number'] == number)['_blocked_by']
+elif re.fullmatch(r'repos/[^/]+/[^/]+/issues/\\d+', route):
+    body = data['parents'][route.split('/')[-1]]
 else:
-    print(json.dumps([{'data': {'repository': {'issues': {'nodes': data['open']}}}}]))
+    sys.exit('stub gh: unexpected path ' + url)
+print('HTTP/2.0 200 OK\\nX-Ratelimit-Remaining: 4000\\nX-Ratelimit-Reset: 9999999999\\n')
+print(json.dumps(body))
 '''
 stub = None
 
@@ -42,6 +58,7 @@ def setUpModule():
     gh.write_text(STUB_GH)
     gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
     os.environ['PATH'] = f"{stub.name}:{os.environ['PATH']}"
+    os.environ['SHIP_LEDGER_DIR'] = str(Path(stub.name, 'ledger'))  # ghcache's answers stay in the test's folder
     with_issues([])
 
 
@@ -50,19 +67,33 @@ def tearDownModule():
 
 
 def with_issues(issues, titles=()):
+    """GitHub as the test needs it: these open issues, these issue titles and states (for legacy files), an open PR closing each
+    blocker that has a branch, and the parents the issues name."""
+    import shutil
+    shutil.rmtree(Path(stub.name, 'ledger'), ignore_errors=True)  # a fresh GitHub: no cached answer from an earlier test
+    pulls, parents = [], {}
+    for found in issues:
+        for blocker in found['_blocked_by']:
+            if blocker.get('_branch'):
+                pulls.append({'number': 900 + blocker['number'], 'state': 'open', 'title': 'x', 'body': f"Closes #{blocker['number']}",
+                              'head': {'ref': blocker['_branch']}, 'merged_at': None})
+        if found.get('_parent'):
+            parents[str(1000 + found['number'])] = {'number': 1000 + found['number'], 'title': found['_parent']}
+    titles = [{'number': 2000 + n, 'title': t['title'], 'state': t['state'].lower()} for n, t in enumerate(titles)]
     path = Path(stub.name, 'issues.json')
-    path.write_text(json.dumps({'open': issues, 'titles': list(titles)}))
+    path.write_text(json.dumps({'open': issues, 'titles': titles, 'pulls': pulls, 'parents': parents}))
     os.environ['STUB_GH_ISSUES'] = str(path)
 
 
 def issue(number, labels=('ready-for-agent',), assignees=0, blocked_by=(), parent=None):
+    """One open issue as GitHub's REST API returns it."""
+    blockers = [{'number': n, 'state': state.lower(), '_branch': branch} for n, state, branch in blocked_by]
     return {
-        'number': number, 'title': f'Issue {number}', 'url': f'https://github.com/o/r/issues/{number}', 'updatedAt': '2026-01-01T00:00:00Z',
-        'assignees': {'totalCount': assignees}, 'labels': {'nodes': [{'name': name} for name in labels]}, 'parent': {'title': parent} if parent else None,
-        'blockedBy': {'nodes': [
-            {'number': n, 'state': state, 'closedByPullRequestsReferences': {'nodes': [{'headRefName': branch}] if branch else []}}
-            for n, state, branch in blocked_by
-        ]},
+        'number': number, 'title': f'Issue {number}', 'html_url': f'https://github.com/o/r/issues/{number}', 'updated_at': '2026-01-01T00:00:00Z',
+        'assignees': [{'login': 'x'}] * assignees, 'labels': [{'name': name} for name in labels], 'body': '',
+        'parent_issue_url': f'https://api.github.com/repos/o/r/issues/{1000 + number}' if parent else None, '_parent': parent,
+        'issue_dependencies_summary': {'blocked_by': sum(1 for b in blockers if b['state'] == 'open'), 'total_blocked_by': len(blockers)},
+        '_blocked_by': blockers,
     }
 
 
@@ -626,6 +657,14 @@ class Issues(unittest.TestCase):
         with_issues([issue(5, labels=('needs-info',), parent='The map')])
         with tempfile.TemporaryDirectory() as root:
             self.assertIn('The map #5: Issue 5 (needs-info)', loop.review_list(loop.every_ticket(Path(root), OWN), []))
+
+    def test_the_loop_reads_github_through_rest_only(self):
+        # 2026-11-12: the GraphQL quota ran out and stopped every loop run. The stand-in gh refuses GraphQL and any `gh pr`/`gh issue`
+        # read (those go through GraphQL); this checks no script of the sweep or the merge reaction names one again.
+        for name in ('loop.py', 'sweep.py', 'after_merge.py', 'eligibility.py', 'reactor.py', 'needs_review.py'):
+            text = (loop.SKILL / 'scripts' / name).read_text()
+            for read in ("'graphql'", "'pr', 'view'", "'pr', 'list'", "'issue', 'view'", "'issue', 'list'"):
+                self.assertNotIn(read, text, f'{name} reads GitHub through GraphQL ({read})')
 
     def test_a_github_it_cannot_read_stops_the_run_instead_of_looking_empty(self):
         saved = os.environ.pop('STUB_GH_ISSUES')

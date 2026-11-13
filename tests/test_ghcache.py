@@ -188,3 +188,62 @@ class Reader(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PagedLists(unittest.TestCase):
+    """get_all: every page of a REST list, revalidated with ETags; what the ticket loop's issue sweep reads instead of GraphQL."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': self.tmp.name, 'GH_LIST_MAX_AGE': '0'})
+        env.start()
+        self.addCleanup(env.stop)
+        self.calls, self.remaining = [], 4000
+        patched = mock.patch.object(ghcache.subprocess, 'run', self.fake)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def fake(self, command, **kwargs):
+        self.calls.append(command)
+        path = command[3]
+        etag = f'"{path}"'
+        if '-H' in command and command[command.index('-H') + 1] == f'If-None-Match: {etag}':
+            return subprocess.CompletedProcess(command, 1, response(304, None, remaining=self.remaining), 'gh: HTTP 304')
+        page = 2 if 'page=2' in path else 1
+        link = '' if page == 2 else 'Link: <https://api.github.com/repos/o/r/issues?state=open&per_page=1&page=2>; rel="next"\n'
+        return subprocess.CompletedProcess(
+            command, 0, response(200, [{'number': page}], etag=etag, remaining=self.remaining, extra=link), ''
+        )
+
+    def test_every_page_is_read_through_rest(self):
+        items, stale = ghcache.get_all('o/r', 'repos/o/r/issues?state=open&per_page=1')
+        self.assertEqual(([i['number'] for i in items], stale), ([1, 2], False))
+        self.assertEqual(
+            [c[3] for c in self.calls], ['repos/o/r/issues?state=open&per_page=1', 'repos/o/r/issues?state=open&per_page=1&page=2']
+        )
+        self.assertFalse(any('graphql' in ' '.join(c) for c in self.calls))
+
+    def test_an_unchanged_list_is_asked_with_etags_and_kept(self):
+        ghcache.get_all('o/r', 'repos/o/r/issues?state=open&per_page=1')
+        self.calls.clear()
+        items, _ = ghcache.get_all('o/r', 'repos/o/r/issues?state=open&per_page=1')
+        self.assertEqual([i['number'] for i in items], [1, 2])
+        self.assertTrue(all('If-None-Match' in ' '.join(c) for c in self.calls))
+
+    def test_a_fresh_answer_is_used_with_no_request(self):
+        with mock.patch.dict(os.environ, {'GH_LIST_MAX_AGE': '600'}):
+            ghcache.get_all('o/r', 'repos/o/r/issues?state=open&per_page=1')
+            self.calls.clear()
+            ghcache.get_all('o/r', 'repos/o/r/issues?state=open&per_page=1')
+        self.assertEqual(self.calls, [])
+
+    def test_below_the_floor_the_last_list_comes_back_stale(self):
+        ghcache.get_all('o/r', 'repos/o/r/issues?state=open&per_page=1')
+        self.remaining = 10
+        ghcache.get_all('o/r', 'repos/o/r/issues?state=closed&per_page=1')  # records the low quota
+        self.calls.clear()
+        items, stale = ghcache.get_all('o/r', 'repos/o/r/issues?state=open&per_page=1')
+        self.assertEqual(([i['number'] for i in items], stale, self.calls), ([1, 2], True, []))
+        with self.assertRaises(ghcache.RateLimited):
+            ghcache.get_all('o/r', 'repos/o/r/pulls?state=open')
