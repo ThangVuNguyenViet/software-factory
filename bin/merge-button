@@ -524,8 +524,8 @@ def confirm_page(repo, pr, sha, checkout):
     return page(
         f'Merge PR {pr}',
         f'<h1>Merge PR {html.escape(str(pr))}?</h1>{"".join(rows)}'
-        '<p>Squash-merges exactly this head. If the branch moves first, GitHub refuses it.</p>'
-        f'<form method="post" action="/merge"><input type="hidden" name="token" value="{token}">'
+        + ('' if conflicted(pull) else '<p>Squash-merges exactly this head. If the branch moves first, GitHub refuses it.</p>')
+        + f'<form method="post" action="/merge"><input type="hidden" name="token" value="{token}">'
         '<button type="submit">Merge</button></form>',
     )
 
