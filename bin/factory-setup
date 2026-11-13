@@ -4,7 +4,7 @@
   factory-setup PROJECT_ID              apply, printing a diff of everything it changes
   factory-setup --dry-run PROJECT_ID    print the same diff, change nothing
   factory-setup --check [PROJECT_ID ...]  change nothing; exit 1 naming each project (every AO project by default) that lacks
-                                        the rules in its config, carries a stale or copied shared rule, or lacks the ready gate
+                                        the rules in its config or carries a stale or copied shared rule
   factory-setup --sync-rules [--dry-run] [PROJECT_ID ...]
                                         only the shared rules (1 and 2 below), for the named projects or every project already set
                                         up; writes nothing for a project that already matches. The merge reaction runs it after
@@ -33,9 +33,9 @@ What a factory project gets:
   - orchestratorRulesFile and agentRulesFile set, and both files on the default branch;
   - orchestratorRules and agentRules equal to software-factory's rules on its origin/main, and no line of those rules in the
     project's files (software-factory itself: its files on main, and no inline rules, which would give its sessions every rule twice);
-  - the ready gate (a PR stays a draft until its head is reviewed): a workflow calling software-factory's ship-reviewed.yml, or the
-    project's own ready-gate script run by a workflow. software-factory's ship/ready-gate.mjs is the gate; this only checks it is wired.
-    Where it is missing, the rules PR also adds a caller of it, once ship-reviewed.yml is on software-factory's default branch;
+  - no GitHub Actions workflow (owner, 2026-11-13): hosted CI is optional and the local gate and its signed receipt are the truth, so
+    a project needs no ready-gate workflow and setup installs none. A ship-reviewed caller a project still has is only checked, as a
+    warning, for the permissions without which its runs fail at startup;
   - an AO repo that is a GitHub remote, so bin/factory-status (the one fresh read of PR state) can list the project's PRs;
   - the rescue hook (session-archive --pre-remove) in preRemove, so AO's own workspace removal cannot lose unsaved work;
   - and, as a warning, ship.json ui.globs, without which the worker gate and bin/ui-references know no UI file but artifact pages.
@@ -46,7 +46,7 @@ read back and every field this script does not own is compared with the original
 Environment: AO and GH choose the binaries (defaults: `ao`, and bin/gh-agent beside this script when it exists, else `gh`).
 FACTORY_SETUP_TICKET adds a `Ticket: <value>` trailer to the rules commit, for projects whose checks require one.
 SOFTWARE_FACTORY sets the checkout written into postCreate (default: the path of the software-factory AO project, else this checkout).
-SOFTWARE_FACTORY_REF is the software-factory commit the shared rules and the ready gate are read from (default: origin/main, fetched).
+SOFTWARE_FACTORY_REF is the software-factory commit the shared rules are read from (default: origin/main, fetched).
 """
 
 import argparse
@@ -270,9 +270,10 @@ def ready_gate_wired(repo, ref):
     return [f for f in workflows if any(marker in (file_on(repo, ref, f) or '') for marker in READY_GATE_MARKERS)]
 
 
-def ready_gate_plan(repo, ref):
-    """({path: text} to add, note): a caller of software-factory's ready gate, when the project has none and can call ours."""
-    if ready_gate_wired(repo, ref):
+def ready_gate_plan(repo, ref, install=False):
+    """({path: text} to add, note): a caller of software-factory's ready-gate workflow, only when asked for (`install`). Setup asks for
+    none (owner, 2026-11-13): the local receipt is the ready gate, and no part of the workflow may depend on GitHub Actions."""
+    if not install or ready_gate_wired(repo, ref):
         return {}, None
     # The gate must be on software-factory's default branch before a project calls it; the last fetch is enough to know.
     if file_on(ROOT, factory_ref(), READY_GATE_WORKFLOW) is None:
@@ -310,8 +311,7 @@ def open_rules_pr(repo, slug, branch, base, files, project_id):
     if not on_origin:
         push_rules_branch(repo, branch, base, files)
     body = (
-        "Keeps only this project's own AO rules in `ao/`, and, when the project has none, adds the ready gate that keeps a PR a draft "
-        'until its head is reviewed.\n\n'
+        "Keeps only this project's own AO rules in `ao/`.\n\n"
         f'- `{RULES["orchestratorRulesFile"]}`: orchestrator rules for this project only\n'
         f'- `{RULES["agentRulesFile"]}`: worker rules for this project only\n\n'
         "software-factory's shared rules no longer live here: `bin/factory-setup` writes them into this project's inline AO rules "
@@ -593,9 +593,8 @@ def check_project(project):
         failures.append(
             f'preRemove lacks the rescue hook <software-factory>/{RESCUE_HOOK}, so AO can delete unsaved work (bin/factory-setup {project["id"]} adds it)'
         )
-    if not ready_gate_wired(repo, ref):
-        failures.append(f'no workflow on {ref} runs the ready gate (a caller of software-factory {READY_GATE_WORKFLOW})')
-    failures += caller_problems(repo, ref)
+    # No workflow is required: a missing ready-gate workflow is no gap (the local receipt is the gate), and a broken one only warns.
+    warnings += caller_problems(repo, ref)
     try:
         ui = json.loads(file_on(repo, ref, 'ship.json') or '{}').get('ui') or {}
     except ValueError:
