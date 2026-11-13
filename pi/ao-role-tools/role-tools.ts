@@ -4,6 +4,7 @@ import { installBackgroundBash } from './background.mjs';
 import { Inbox } from './inbox.mjs';
 import { guardWorkerCall } from './worker-gate.mjs';
 import { ReportFilter } from './report-filter.mjs';
+import { splitDelivery } from './delivery-split.mjs';
 
 export type Registrar = (pi: ExtensionAPI) => void;
 
@@ -66,6 +67,17 @@ export function createAoRoleTools(registerCodemode: Registrar, helpers: PiHelper
         pi.setActiveTools([...new Set([...pi.getActiveTools(), 'codemode'])]);
       }
       if (!codemode) ctx.ui.notify('codemode could not be registered in this Pi host; the other tools are unchanged.', 'warning');
+    });
+
+    // Another session's `ao send` typed into the owner's half-written prompt: send only the delivery, give the owner's text back.
+    // TUI only: in RPC (chat) hosts the delivery arrives as its own prompt and there is no editor to restore into. Registered before
+    // the report filter, so Pi's chained transforms hand that filter the delivery alone.
+    pi.on('input', (event, ctx) => {
+      if (ctx?.mode !== 'tui' || event.source !== 'interactive') return;
+      const split = splitDelivery(event.text);
+      if (!split) return;
+      ctx.ui.setEditorText(split.draft);
+      return { action: 'transform', text: split.deliveries };
     });
 
     // Worker reports reach the orchestrator as prompts; each is shown once, and marked STALE when factory-status has read a newer
