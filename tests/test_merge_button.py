@@ -2,12 +2,16 @@
 
 The owner's five cases (2026-11-12): click then event, event then click, two events together, a mismatched sha, and a runner that was
 offline when the merge happened (the sweep finds it later). Each merge is handled once; the other paths only acknowledge.
-GitHub and AO are replaced by fakes; git runs for real where the rebase matters."""
+The click merges on the local review receipt (ship-local-receipt/1) with one pinned REST merge. GitHub (`gh api`) and AO are fakes that
+fail on GraphQL or `ao pr merge`, and any socket beyond 127.0.0.1 fails the test."""
 
+import hashlib
+import hmac
 import importlib.machinery
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -196,46 +200,166 @@ class ExactlyOnce(WithLedger):
         self.assertEqual(self.handled, [('seen', 7)])
 
 
+def no_network(host_port, *args, **kwargs):
+    host = host_port[0] if isinstance(host_port, tuple) else host_port
+    if host not in ('127.0.0.1', 'localhost'):
+        raise AssertionError(f'network call to {host} in a test')
+    return REAL_CONNECT(host_port, *args, **kwargs)
+
+
+REAL_CONNECT = socket.create_connection
+
+
 class FakeGitHub:
-    """Stands in for the shared GitHub reader: answers with a PR whose state the test sets."""
+    """The owner's `gh api -i` for one PR, by REST only. A GraphQL call or `ao pr merge` fails the test. The PUT merge is the only
+    call that changes the PR; it honours the sha pin as GitHub does."""
 
-    def __init__(self, head, state='OPEN', merge_state='CLEAN', ci='SUCCESS', draft=False, base='main'):
+    def __init__(self, test, head=A, state='open', draft=False, mergeable=True, mergeable_state='blocked', body='Closes #9.'):
+        self.test, self.calls, self.ao = test, [], []
         self.pull = {
-            'url': 'https://github.com/o/r/pull/7',
+            'html_url': 'https://github.com/o/r/pull/7',
             'state': state,
-            'isDraft': draft,
-            'headRefName': 'feature',
-            'headRefOid': head,
-            'baseRefName': base,
-            'mergeStateStatus': merge_state,
-            'mergeable': 'MERGEABLE',
-            'mergeCommit': None,
-            'ci': ci,
+            'merged': False,
+            'draft': draft,
+            'head': {'ref': 'feature', 'sha': head},
+            'base': {'ref': 'main'},
+            'mergeable': mergeable,
+            'mergeable_state': mergeable_state,  # blocked: CI never reports (Actions is billing-blocked)
+            'merge_commit_sha': None,
+            'body': body,
         }
+        self.issues = {9: {'number': 9, 'state': 'open'}}
+        self.refuse_merge = None
 
-    def __call__(self, *args):
-        return dict(self.pull)
+    def answer(self, status, body):
+        raw = f'HTTP/2.0 {status} X\nX-Ratelimit-Remaining: 4000\nX-Ratelimit-Reset: 9999999999\n\n{json.dumps(body)}'
+        return subprocess.CompletedProcess((), 0 if status < 400 else 1, raw, '' if status < 400 else f'gh: HTTP {status}')
+
+    def __call__(self, *command, cwd=None, timeout=900):
+        joined = ' '.join(map(str, command))
+        self.test.assertNotIn('graphql', joined.lower())
+        if command[0] == button.AO:
+            self.test.assertNotEqual(command[1:3], ('pr', 'merge'), 'ao pr merge on the local-first path')
+            self.ao.append(command[1:])
+            if command[1:3] == ('review', 'ls'):
+                return subprocess.CompletedProcess(command, 0, json.dumps({'reviews': []}), '')
+            return subprocess.CompletedProcess(command, 0, '', '')
+        self.test.assertEqual(command[:4], (button.ghcache.GH, 'api', '-i', '-X'))
+        method, path, fields = command[4], command[5], dict(f.split('=', 1) for f in command[7::2])
+        self.calls.append((method, path, fields))
+        if (method, path) == ('GET', 'repos/o/r/pulls/7'):
+            return self.answer(200, self.pull)
+        if (method, path) == ('PUT', 'repos/o/r/pulls/7/merge'):
+            if self.pull['merged'] or self.refuse_merge:
+                return self.answer(self.refuse_merge or 405, {'message': 'Pull Request is not mergeable'})
+            if fields.get('sha') != self.pull['head']['sha']:
+                return self.answer(409, {'message': 'Head branch was modified. Review and try the merge again.'})
+            self.pull.update(merged=True, state='closed', merge_commit_sha=M)
+            return self.answer(200, {'merged': True, 'sha': M})
+        if (method, path) == ('POST', 'repos/o/r/issues/7/comments'):
+            return self.answer(201, {'id': 1})
+        if path.startswith('repos/o/r/issues/'):
+            issue = self.issues.get(int(path.rsplit('/', 1)[1]))
+            if issue is None:
+                return self.answer(404, {'message': 'Not Found'})
+            if method == 'PATCH':
+                issue.update(state=fields['state'])
+            return self.answer(200, issue)
+        self.test.fail(f'unexpected GitHub call {method} {path}')
+
+    def merges(self):
+        return [c for c in self.calls if c[0] == 'PUT']
+
+    def writes(self):
+        return [c for c in self.calls if c[0] != 'GET']
 
 
-class Button(WithLedger):
+class WithReceipt(WithLedger):
     def setUp(self):
         super().setUp()
+        key = Path(self.tmp.name) / 'ship-page.key'
+        key.write_text('k' * 64 + '\n')
+        env = mock.patch.dict(os.environ, {'SHIP_PAGE_KEY': str(key)})
+        env.start()
+        self.addCleanup(env.stop)
+        net = mock.patch.object(socket, 'create_connection', no_network)
+        net.start()
+        self.addCleanup(net.stop)
         self.checkout = tempfile.mkdtemp(dir=self.tmp.name)
-        self.ao_calls = []
+        self.page = Path(self.tmp.name) / 'review.html'
+        self.page.write_text('<h1>PR 7</h1>')
 
-    def fake_ao(self, merged_by_ao):
-        def run(*command, cwd=None, timeout=900):
-            if command[:1] == (button.AO,):
-                self.ao_calls.append(command[1:])
-                if command[1:3] == ('pr', 'merge'):
-                    merged_by_ao()
-                    return subprocess.CompletedProcess(command, 0, '{}', '')
-                if command[1:3] == ('review', 'ls'):
-                    return subprocess.CompletedProcess(command, 0, json.dumps({'reviews': []}), '')
-            return subprocess.CompletedProcess(command, 0, '', '')
+    def write_receipt(self, head=A, gate='passed', gate_commit=None, sign=True, **changes):
+        receipt = {
+            'schema': 'ship-local-receipt/1',
+            'repo': 'o/r',
+            'pr': 7,
+            'head': head,
+            'base': 'c' * 40,
+            'page': str(self.page),
+            'pageSha256': hashlib.sha256(self.page.read_bytes()).hexdigest(),
+            'merge': f'http://127.0.0.1:8765/merge?repo=o%2Fr&pr=7&sha={head}',
+            'gate': {
+                'state': gate,
+                'position': None,
+                'commit': gate_commit or head,
+                'steps': [{'step': 'tests', 'exitCode': 0, 'seconds': 3}],
+            },
+            'session': 'software-factory-35',
+            'reported': '2026-11-12T09:30:00Z',
+            'at': '2026-11-12T09:30:00Z',
+            **changes,
+        }
+        receipt['sig'] = ledger.receipt_sig(ledger.page_key(), receipt) if sign else 'f' * 64
+        path = ledger.receipt_path('o/r', 7, head)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(receipt))
+        return receipt
 
-        return run
+    def click(self, gh, sha=A):
+        with mock.patch.object(button, 'run', gh):
+            return button.merge('o/r', 7, sha, self.checkout)
 
+
+class Receipt(WithReceipt):
+    def test_a_valid_receipt_reads_back(self):
+        self.write_receipt()
+        found, why = ledger.receipt('o/r', 7, A)
+        self.assertIsNone(why)
+        self.assertEqual(found['head'], A)
+
+    def test_the_signature_is_hmac_over_sorted_compact_json_without_sig(self):
+        receipt = {'b': 1, 'a': {'d': 2, 'c': 'é'}, 'sig': 'x'}
+        canonical = b'{"a":{"c":"\\u00e9","d":2},"b":1}'
+        self.assertEqual(ledger.receipt_sig('key', receipt), hmac.new(b'key', canonical, hashlib.sha256).hexdigest())
+
+    def test_each_broken_field_is_named(self):
+        cases = {
+            'sig': {'sign': False},
+            'gate.state': {'gate': 'queued'},
+            'gate.commit': {'gate_commit': B},
+            'schema': {'schema': 'other/1'},
+            'repo': {'repo': 'o/other'},
+            'pr': {'pr': 8},
+        }
+        for field, change in cases.items():
+            self.write_receipt(**change)
+            found, why = ledger.receipt('o/r', 7, A)
+            self.assertIsNone(found, field)
+            self.assertIn(f'({field})', why, field)
+
+    def test_a_page_edited_after_the_receipt_is_refused(self):
+        self.write_receipt()
+        self.page.write_text('<h1>edited</h1>')
+        self.assertIn('(pageSha256)', ledger.receipt('o/r', 7, A)[1])
+
+    def test_no_key_no_merge(self):
+        self.write_receipt()
+        os.environ['SHIP_PAGE_KEY'] = str(Path(self.tmp.name) / 'missing.key')
+        self.assertIn('no page key', ledger.receipt('o/r', 7, A)[1])
+
+
+class Button(WithReceipt):
     def test_a_link_records_the_page_and_is_loopback_only(self):
         url = button.link('o/r', 7, A, port=8765)
         parts = urllib.parse.urlparse(url)
@@ -243,311 +367,124 @@ class Button(WithLedger):
         self.assertEqual(urllib.parse.parse_qs(parts.query)['sha'], [A])
         self.assertEqual(ledger.reviewed('o/r', 7), A)
 
-    def test_a_sha_the_page_did_not_show_is_refused_before_anything_runs(self):
-        ledger.record_reviewed('o/r', 7, A)
-        gh = FakeGitHub(head=A)
-        with mock.patch.object(button, 'pull_state', gh), self.assertRaises(button.Refused) as refused:
-            button.merge('o/r', 7, B, self.checkout)
-        self.assertIn('latest review page shows aaaaaaaaa', str(refused.exception))
-        events = Path(self.checkout, 'plans/reports/loop/events.jsonl').read_text()
-        self.assertIn('"merge-click"', events)  # logged before refusing
-
-    def test_a_branch_that_moved_after_the_page_is_refused(self):
-        ledger.record_reviewed('o/r', 7, A)
-        with mock.patch.object(button, 'pull_state', FakeGitHub(head=B)), self.assertRaises(button.Refused) as refused:
-            button.merge('o/r', 7, A, self.checkout)
-        self.assertIn('moved to bbbbbbbbb', str(refused.exception))
-
-    def test_a_draft_is_refused(self):
-        ledger.record_reviewed('o/r', 7, A)
-        with mock.patch.object(button, 'pull_state', FakeGitHub(head=A, draft=True)), self.assertRaises(button.Refused):
-            button.merge('o/r', 7, A, self.checkout)
-
-    def test_a_clean_head_on_current_main_merges_through_ao_and_is_handled_once(self):
-        ledger.record_reviewed('o/r', 7, A)
-        gh = FakeGitHub(head=A)
-
-        def merged():
-            gh.pull.update(state='MERGED', mergeCommit={'oid': M})
-
-        with (
-            mock.patch.object(button, 'pull_state', gh),
-            mock.patch.object(button, 'run', self.fake_ao(merged)),
-            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
-        ):
-            done = button.merge('o/r', 7, A, self.checkout)
+    def test_a_click_with_a_receipt_merges_once_pinned_without_waiting_for_ci(self):
+        self.write_receipt()
+        gh = FakeGitHub(self)  # mergeable_state blocked: CI never reports
+        done = self.click(gh)
         self.assertEqual(done['merged'], A)
-        self.assertIn(('pr', 'merge', '7', '--url', 'https://github.com/o/r/pull/7', '--expected-head-sha', A), self.ao_calls)
-        self.assertEqual(done['outcome']['verdict'], 'seen')
-        self.assertEqual(done['review'], 'none')
-        self.assertEqual(done['outcome']['review_warning'], 'Merged without a finished code review (state: none).')
+        self.assertEqual(done['mergeCommit'], M)
+        self.assertEqual(gh.merges(), [('PUT', 'repos/o/r/pulls/7/merge', {'sha': A, 'merge_method': 'squash'})])
+        self.assertEqual([c for c in gh.calls if c[1] == 'repos/o/r/pulls/7'], [('GET', 'repos/o/r/pulls/7', {})])  # one read
+        comment = next(c for c in gh.calls if c[0] == 'POST')[2]['body']
+        self.assertIn(f'Merged `{A}`', comment)
+        self.assertIn(f'Gate: passed on `{A}` (tests ok)', comment)
+        self.assertIn(str(self.page), comment)
+        self.assertEqual(done['outcome']['closed'], [9])
+        self.assertEqual(gh.issues[9]['state'], 'closed')
+        self.assertEqual(ledger.claimed('o/r', 7, A)['source'], 'merge-button')
+        self.assertTrue(any(c[:3] == ('send', '--session', 'software-factory-35') for c in gh.ao))
+        self.assertFalse([c for c in gh.calls if c[0] == 'DELETE'])
+        events = Path(self.checkout, 'plans/reports/loop/events.jsonl').read_text()
+        self.assertIn('"merge-click"', events)
+
+    def test_a_second_click_handles_nothing_twice(self):
+        self.write_receipt()
+        gh = FakeGitHub(self)
+        self.click(gh)
+        writes = list(gh.writes())
+        again = self.click(gh)
+        self.assertEqual(again['handled'], 'already')
+        self.assertEqual(gh.writes(), writes)
+        self.assertEqual(len(gh.merges()), 1)
+
+    def test_the_merge_event_after_a_click_only_acknowledges(self):
+        self.write_receipt()
+        self.click(FakeGitHub(self))
         later = after_merge.settle('o/r', 7, {'headRefOid': A, 'mergeCommit': {'oid': M}, 'headRefName': 'feature'}, A, Path('/c'))
         self.assertTrue(later['already'])
-        self.assertEqual(self.handled, [('seen', 7)])
+        self.assertEqual(self.handled, [])  # the event closed nothing: the click's bookkeeping already did
 
-    def unknown_to_ao(self, merged, claim_ok=True, retry_ok=True, sessions=()):
-        """An AO that answers PR_NOT_FOUND to the first merge, as it did for #93 once software-factory-51 was archived."""
-        merges = []
+    def refused(self, gh, sha=A):
+        with self.assertRaises(button.Refused) as refused:
+            self.click(gh, sha)
+        self.assertEqual(gh.writes(), [])
+        return str(refused.exception)
 
-        def run(*command, cwd=None, timeout=900):
-            args = command[1:]
-            self.ao_calls.append(args)
-            if args[:2] == ('pr', 'merge'):
-                merges.append(args)
-                if len(merges) == 1:
-                    return subprocess.CompletedProcess(command, 1, '', 'error: PR_NOT_FOUND: Unknown PR')
-                if not retry_ok:
-                    return subprocess.CompletedProcess(command, 1, '', 'error: PR_PRECONDITIONS')
-                merged()
-                return subprocess.CompletedProcess(command, 0, '{}', '')
-            if args[:2] == ('session', 'ls'):
-                return subprocess.CompletedProcess(command, 0, json.dumps({'data': list(sessions)}), '')
-            if args[:2] == ('session', 'claim-pr'):
-                return subprocess.CompletedProcess(command, 0 if claim_ok else 1, '', '' if claim_ok else 'session not found')
-            if args[:2] == ('review', 'ls'):
-                return subprocess.CompletedProcess(command, 0, json.dumps({'reviews': []}), '')
-            return subprocess.CompletedProcess(command, 0, '', '')
+    def test_no_receipt_is_refused(self):
+        self.assertIn('no local review receipt for aaaaaaaaa', self.refused(FakeGitHub(self)))
 
-        return run
+    def test_a_head_other_than_the_receipt_is_refused(self):
+        self.write_receipt(head=A)
+        why = self.refused(FakeGitHub(self, head=B), sha=B)
+        self.assertIn('no local review receipt for bbbbbbbbb', why)
+        why = self.refused(FakeGitHub(self, head=B), sha=A)
+        self.assertIn('the branch moved to bbbbbbbbb', why)
 
-    def pinned_merges(self):
-        return [c for c in self.ao_calls if c[:2] == ('pr', 'merge')]
+    def test_a_draft_is_refused(self):
+        self.write_receipt()
+        self.assertIn('the PR is a draft', self.refused(FakeGitHub(self, draft=True)))
 
-    def test_a_pr_ao_lost_is_claimed_for_the_live_owner_and_merged_at_the_same_pin(self):
-        ledger.record_reviewed('o/r', 7, A)
-        gh = FakeGitHub(head=A)
-        owners = [
-            {'id': 'sf-51', 'status': 'exited', 'branch': 'feature'},
-            {'id': 'sf-60', 'status': 'working', 'branch': 'feature'},
-        ]
-        with (
-            mock.patch.object(button, 'pull_state', gh),
-            mock.patch.object(
-                button, 'run', self.unknown_to_ao(lambda: gh.pull.update(state='MERGED', mergeCommit={'oid': M}), sessions=owners)
-            ),
-            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
-        ):
-            done = button.merge('o/r', 7, A, self.checkout)
+    def test_a_conflict_is_refused(self):
+        self.write_receipt()
+        self.assertIn('feature conflicts with main', self.refused(FakeGitHub(self, mergeable=False, mergeable_state='dirty')))
+
+    def test_a_gate_that_has_not_passed_is_refused(self):
+        self.write_receipt(gate='failed')
+        self.assertIn('the gate has not passed: it is failed (gate.state)', self.refused(FakeGitHub(self)))
+
+    def test_a_short_sha_is_refused_before_github_is_asked(self):
+        gh = FakeGitHub(self)
+        self.assertIn('full 40-character commit', self.refused(gh, sha='a' * 12))
+        self.assertEqual(gh.calls, [])
+
+    def test_a_sha_the_latest_page_does_not_show_is_refused(self):
+        self.write_receipt()
+        ledger.record_reviewed('o/r', 7, B)
+        self.assertIn('latest review page shows bbbbbbbbb', self.refused(FakeGitHub(self)))
+
+    def test_a_merge_github_refuses_says_so_and_claims_nothing(self):
+        self.write_receipt()
+        gh = FakeGitHub(self)
+        gh.refuse_merge = 405
+        with mock.patch.object(button, 'run', gh), self.assertRaises(button.Stopped) as stopped:
+            button.merge('o/r', 7, A, self.checkout)
+        self.assertIn('GitHub says it cannot be merged as it is: Pull Request is not mergeable. Nothing merged.', str(stopped.exception))
+        self.assertIsNone(ledger.claimed('o/r', 7, A))
+        self.assertEqual([c[0] for c in gh.writes()], ['PUT'])
+
+    def test_below_the_quota_floor_github_is_not_asked(self):
+        self.write_receipt()
+        button.ghcache._note_rate('o/r', {'x-ratelimit-remaining': '10', 'x-ratelimit-reset': '9999999999'})
+        gh = FakeGitHub(self)
+        self.assertIn('quota is below', self.refused(gh))
+        self.assertEqual(gh.calls, [])
+
+    def test_linked_issues_come_from_the_body(self):
+        body = 'Closes #9, fixes o/r#12 and Resolves: #9. See #4. Fixes other/x#5.'
+        self.assertEqual(button.linked_issues('o/r', body), [9, 12])
+
+    def test_a_pr_with_no_live_worker_merges_with_no_claim(self):
+        # Braise, 12 Nov: no live braise worker; claiming for software-factory-35 gave PR_PROJECT_MISMATCH. The button claims nothing.
+        self.write_receipt(session=None)
+        gh = FakeGitHub(self)
+        done = self.click(gh)
         self.assertEqual(done['merged'], A)
-        self.assertIn(('session', 'claim-pr', 'sf-60', 'https://github.com/o/r/pull/7'), self.ao_calls)
-        pinned = ('pr', 'merge', '7', '--url', 'https://github.com/o/r/pull/7', '--expected-head-sha', A)
-        self.assertEqual(self.pinned_merges(), [pinned, pinned])
+        self.assertEqual(len(gh.merges()), 1)
+        self.assertEqual([c for c in gh.ao if c[:1] == ('session',) or 'claim-pr' in c], [])
+        self.assertEqual([c for c in gh.ao if c[:1] != ('review',)], [])  # with no session to tell, AO is only read for its review
+        self.assertNotIn('told', done['outcome'])
 
-    def test_with_no_live_owner_the_pr_is_claimed_for_the_fallback_session(self):
-        self.assertEqual(button.FALLBACK_SESSION, 'software-factory-35')
-        ledger.record_reviewed('o/r', 7, A)
-        gh = FakeGitHub(head=A)
-        with (
-            mock.patch.object(button, 'pull_state', gh),
-            mock.patch.object(button, 'run', self.unknown_to_ao(lambda: gh.pull.update(state='MERGED', mergeCommit={'oid': M}))),
-            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
-        ):
-            button.merge('o/r', 7, A, self.checkout)
-        self.assertIn(('session', 'claim-pr', 'software-factory-35', 'https://github.com/o/r/pull/7'), self.ao_calls)
-
-    def test_a_retry_that_still_fails_says_why_and_never_merges_unpinned(self):
-        ledger.record_reviewed('o/r', 7, A)
-        with (
-            mock.patch.object(button, 'pull_state', FakeGitHub(head=A)),
-            mock.patch.object(button, 'run', self.unknown_to_ao(lambda: None, retry_ok=False)),
-            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
-            self.assertRaises(button.Stopped) as stopped,
-        ):
-            button.merge('o/r', 7, A, self.checkout)
-        self.assertIn('claimed for software-factory-35', str(stopped.exception))
-        self.assertIn('PR_PRECONDITIONS', str(stopped.exception))
-        self.assertEqual(len(self.pinned_merges()), 2)
-        self.assertTrue(all(c[-2:] == ('--expected-head-sha', A) for c in self.pinned_merges()))
-
-    def test_a_failed_claim_stops_before_a_second_merge(self):
-        ledger.record_reviewed('o/r', 7, A)
-        with (
-            mock.patch.object(button, 'pull_state', FakeGitHub(head=A)),
-            mock.patch.object(button, 'run', self.unknown_to_ao(lambda: None, claim_ok=False)),
-            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
-            self.assertRaises(button.Stopped) as stopped,
-        ):
-            button.merge('o/r', 7, A, self.checkout)
-        self.assertIn('claiming it for software-factory-35 failed: session not found', str(stopped.exception))
-        self.assertEqual(len(self.pinned_merges()), 1)
-
-    def ao_without_github(self, rest):
-        """AO that cannot reach GitHub (SCM_UNAVAILABLE); `rest` answers the owner's `gh api -X PUT .../merge`."""
-
-        def run(*command, cwd=None, timeout=900):
-            if command[0] == button.ghcache.GH:
-                self.gh_calls.append(command[1:])
-                return rest()
-            self.ao_calls.append(command[1:])
-            if command[1:3] == ('pr', 'merge'):
-                return subprocess.CompletedProcess(command, 1, '', 'error: SCM_UNAVAILABLE: SCM unavailable')
-            if command[1:3] == ('review', 'ls'):
-                return subprocess.CompletedProcess(command, 0, json.dumps({'reviews': []}), '')
-            return subprocess.CompletedProcess(command, 0, '', '')
-
-        self.gh_calls = []
-        return run
-
-    def test_when_ao_cannot_reach_github_the_click_merges_through_rest_at_the_same_pin(self):
-        ledger.record_reviewed('o/r', 7, A)
-        gh = FakeGitHub(head=A)
-
-        def rest():
-            gh.pull.update(state='MERGED', mergeCommit={'oid': M})
-            return subprocess.CompletedProcess((), 0, json.dumps({'merged': True, 'sha': M}), '')
-
-        with (
-            mock.patch.object(button, 'pull_state', gh),
-            mock.patch.object(button, 'run', self.ao_without_github(rest)),
-            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
-        ):
-            done = button.merge('o/r', 7, A, self.checkout, rest_fallback=True)
-        self.assertEqual(done['via'], 'github rest')
-        self.assertEqual(self.gh_calls, [('api', '-X', 'PUT', 'repos/o/r/pulls/7/merge', '-f', f'sha={A}', '-f', 'merge_method=squash')])
-
-    def test_without_a_click_ao_being_unable_to_reach_github_stops_in_plain_words(self):
-        ledger.record_reviewed('o/r', 7, A)
-        with (
-            mock.patch.object(button, 'pull_state', FakeGitHub(head=A)),
-            mock.patch.object(button, 'run', self.ao_without_github(lambda: self.fail('no REST merge from a script'))),
-            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
-            self.assertRaises(button.Stopped) as stopped,
-        ):
-            button.merge('o/r', 7, A, self.checkout)
-        self.assertIn('AO could not read the PR from GitHub', str(stopped.exception))
-        self.assertIn('(SCM_UNAVAILABLE)', str(stopped.exception))
-        self.assertEqual(self.gh_calls, [])
-
-    def test_a_rest_merge_github_refuses_says_so_and_merges_nothing(self):
-        ledger.record_reviewed('o/r', 7, A)
-        refused = lambda: subprocess.CompletedProcess((), 1, json.dumps({'message': 'Head branch was modified.'}), 'HTTP 409')
-        with (
-            mock.patch.object(button, 'pull_state', FakeGitHub(head=A)),
-            mock.patch.object(button, 'run', self.ao_without_github(refused)),
-            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
-            self.assertRaises(button.Stopped) as stopped,
-        ):
-            button.merge('o/r', 7, A, self.checkout, rest_fallback=True)
-        self.assertIn('the branch moved: Head branch was modified.', str(stopped.exception))
-        self.assertIn('Nothing merged', str(stopped.exception))
-
-    def test_ao_codes_read_in_plain_words(self):
-        said = button.plain('error: PR_NOT_MERGEABLE: Pull request is not mergeable')
-        self.assertEqual(
-            said,
-            'GitHub says the PR cannot be merged as it is: closed, a draft, or conflicting (its branch may be being rebased) (PR_NOT_MERGEABLE)',
-        )
-        self.assertIn('(SCM_UNAVAILABLE)', button.plain('SCM_UNAVAILABLE'))
-        self.assertEqual(button.plain('something else'), 'something else')
-
-    def test_ci_failing_on_the_head_stops_without_merging(self):
-        ledger.record_reviewed('o/r', 7, A)
-        gh = FakeGitHub(head=A, merge_state='UNSTABLE', ci='FAILURE')
-        with (
-            mock.patch.object(button, 'pull_state', gh),
-            mock.patch.object(button, 'run', self.fake_ao(lambda: None)),
-            mock.patch.object(button, 'rebase_onto_base', return_value=(A, None)),
-            self.assertRaises(button.Stopped),
-        ):
-            button.merge('o/r', 7, A, self.checkout)
-        self.assertFalse(any(call[:2] == ('pr', 'merge') for call in self.ao_calls))
-
-    def test_waiting_for_clean_gives_up_after_the_timeout(self):
-        gh = FakeGitHub(head=A, merge_state='BLOCKED', ci='PENDING')
-        ticks = iter(range(0, 10_000, 30))
-        with mock.patch.object(button, 'pull_state', gh), self.assertRaises(button.Stopped) as stopped:
-            button.wait_until_clean('o/r', 7, A, timeout=60, every=30, clock=lambda: next(ticks), sleep=lambda s: None)
-        self.assertIn('BLOCKED with CI PENDING', str(stopped.exception))
+    def test_no_graphql_and_no_ao_merge_in_the_source(self):
+        source = (ROOT / 'bin' / 'merge-button').read_text()
+        code = source.split('"""', 2)[2]  # past the docstring, which names what it never does
+        self.assertNotIn("'graphql'", code.lower())
+        self.assertNotIn('/graphql', code.lower())
+        self.assertNotIn("'pr', 'merge'", code)
+        self.assertNotIn('ghcache.pull_state_or_raise', code)
+        self.assertNotIn('claim-pr', code)
 
 
-class Rebase(unittest.TestCase):
-    """rebase_onto_base against a real local origin: on current main nothing moves; behind main it rebases, gates, and pushes with a
-    lease on the page's sha; a conflict refuses and pushes nothing."""
-
-    def git(self, cwd, *args):
-        return subprocess.run(
-            ['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-C', str(cwd), *args], text=True, capture_output=True, check=True
-        ).stdout.strip()
-
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(subprocess.run, ['rm', '-rf', str(self.tmp)], check=False)
-        self.origin, self.checkout = self.tmp / 'origin.git', self.tmp / 'checkout'
-        subprocess.run(['git', 'init', '-q', '--bare', '-b', 'main', str(self.origin)], check=True)
-        subprocess.run(['git', 'clone', '-q', str(self.origin), str(self.checkout)], check=True, capture_output=True)
-        (self.checkout / 'a.txt').write_text('base\n')
-        self.git(self.checkout, 'add', '.')
-        self.git(self.checkout, 'commit', '-qm', 'base')
-        self.git(self.checkout, 'push', '-q', 'origin', 'HEAD:main')
-        self.git(self.checkout, 'switch', '-qc', 'feature')
-        (self.checkout / 'b.txt').write_text('feature\n')
-        self.git(self.checkout, 'add', '.')
-        self.git(self.checkout, 'commit', '-qm', 'feature')
-        self.git(self.checkout, 'push', '-q', 'origin', 'feature')
-        self.sha = self.git(self.checkout, 'rev-parse', 'HEAD')
-        self.git(self.checkout, 'switch', '-q', 'main')
-        self.gate = self.tmp / 'ship'
-        self.gate.write_text('#!/bin/sh\necho gate ran >> "$GATE_LOG"\n')
-        self.gate.chmod(0o755)
-        self.log = self.tmp / 'gate.log'
-        self.pull = {'baseRefName': 'main', 'headRefName': 'feature'}
-
-    def rebase(self):
-        env = mock.patch.dict(
-            os.environ,
-            {
-                'GATE_LOG': str(self.log),
-                'GIT_AUTHOR_NAME': 't',
-                'GIT_AUTHOR_EMAIL': 't@t',
-                'GIT_COMMITTER_NAME': 't',
-                'GIT_COMMITTER_EMAIL': 't@t',
-            },
-        )
-        with env, mock.patch.object(button, 'SHIP', str(self.gate)):
-            return button.rebase_onto_base(str(self.checkout), self.pull, self.sha)
-
-    def advance_main(self, name, text):
-        self.git(self.checkout, 'switch', '-q', 'main')
-        (self.checkout / name).write_text(text)
-        self.git(self.checkout, 'add', '.')
-        self.git(self.checkout, 'commit', '-qm', f'main changes {name}')
-        self.git(self.checkout, 'push', '-q', 'origin', 'main')
-
-    def test_on_current_main_nothing_is_rebased_or_gated(self):
-        self.assertEqual(self.rebase(), (self.sha, None))
-        self.assertFalse(self.log.exists())
-
-    def test_behind_main_it_rebases_gates_and_pushes_with_a_lease(self):
-        self.advance_main('c.txt', 'main\n')
-        head, rebased = self.rebase()
-        self.assertNotEqual(head, self.sha)
-        self.assertEqual(rebased, {'from': self.sha, 'to': head, 'base': 'main'})
-        self.assertEqual(self.log.read_text(), 'gate ran\n')
-        self.assertEqual(self.git(self.origin, 'rev-parse', 'feature'), head)
-        self.assertEqual(self.git(self.origin, 'merge-base', 'main', 'feature'), self.git(self.origin, 'rev-parse', 'main'))
-        self.assertEqual(len(self.git(self.checkout, 'worktree', 'list').splitlines()), 1)
-
-    def test_a_conflict_with_main_refuses_and_pushes_nothing(self):
-        self.advance_main('b.txt', 'main wrote this\n')
-        with self.assertRaises(button.Refused) as refused:
-            self.rebase()
-        self.assertIn('conflicts with current main', str(refused.exception))
-        self.assertEqual(self.git(self.origin, 'rev-parse', 'feature'), self.sha)
-
-    def test_a_push_someone_made_after_the_page_breaks_the_lease(self):
-        self.advance_main('c.txt', 'main\n')
-        other = self.tmp / 'other'
-        subprocess.run(['git', 'clone', '-q', '-b', 'feature', str(self.origin), str(other)], check=True, capture_output=True)
-        (other / 'd.txt').write_text('unseen\n')
-        self.git(other, 'add', '.')
-        self.git(other, 'commit', '-qm', 'pushed after the page')
-        self.git(other, 'push', '-q', 'origin', 'feature')
-        with self.assertRaises(button.Refused) as refused:
-            self.rebase()
-        self.assertIn('push was refused', str(refused.exception))
-
-
-class Server(WithLedger):
+class Server(WithReceipt):
     """The confirm page acts only on POST with a fresh one-time token, and listens on 127.0.0.1 only."""
 
     def setUp(self):
@@ -571,22 +508,24 @@ class Server(WithLedger):
     def test_it_binds_to_loopback_only(self):
         self.assertEqual(self.server.server_address[0], '127.0.0.1')
 
-    def test_get_shows_a_confirm_form_and_changes_nothing(self):
-        ledger.record_reviewed('o/r', 7, A)
-        with (
-            mock.patch.object(button, 'pull_state', FakeGitHub(head=A)),
-            mock.patch.object(button, 'review_state', return_value='running'),
-            mock.patch.object(button, 'merge') as merge,
-        ):
+    def test_get_shows_the_receipt_and_a_confirm_form_and_changes_nothing(self):
+        self.write_receipt()
+        gh = FakeGitHub(self)
+        with mock.patch.object(button, 'run', gh), mock.patch.object(button, 'merge') as merge:
             body = self.get({'repo': 'o/r', 'pr': '7', 'sha': A, 'checkout': '/c'})
         self.assertIn('<form method="post" action="/merge">', body)
-        self.assertIn('Code review for this commit: running', body)
+        self.assertIn(f'head <code>{A}</code>', body)
+        self.assertIn(f'Gate: passed on <code>{A[:12]}</code>', body)
+        self.assertIn(f'href="{self.page.as_uri()}"', body)
+        self.assertIn('Code review for this commit: none', body)
+        self.assertNotIn('CI', body)
+        self.assertEqual(gh.writes(), [])
         merge.assert_not_called()
 
     def test_a_waived_review_shows_without_a_warning(self):
-        ledger.record_reviewed('o/r', 7, A)
+        self.write_receipt()
         with (
-            mock.patch.object(button, 'pull_state', FakeGitHub(head=A)),
+            mock.patch.object(button, 'run', FakeGitHub(self)),
             mock.patch('after_merge.recorded_review', return_value='waived'),
             mock.patch.object(button, 'review_state') as live,
         ):
@@ -595,22 +534,31 @@ class Server(WithLedger):
         live.assert_not_called()
 
     def test_post_acts_once_per_token(self):
-        ledger.record_reviewed('o/r', 7, A)
-        with mock.patch.object(button, 'pull_state', FakeGitHub(head=A)), mock.patch.object(button, 'review_state', return_value='none'):
+        self.write_receipt()
+        with mock.patch.object(button, 'run', FakeGitHub(self)):
             self.get({'repo': 'o/r', 'pr': '7', 'sha': A, 'checkout': '/c'})
         token = next(iter(button.TOKENS))
         with mock.patch.object(button, 'merge', return_value={'merged': A}) as merge:
             self.assertIn('Merged', self.post(token))
             self.assertEqual(self.post(token), 403)
             self.assertEqual(self.post('made-up'), 403)
-        merge.assert_called_once_with('o/r', '7', A, '/c', rest_fallback=True)
+        merge.assert_called_once_with('o/r', '7', A, '/c')
 
-    def test_a_page_for_another_sha_gets_no_form(self):
-        ledger.record_reviewed('o/r', 7, B)
-        with mock.patch.object(button, 'pull_state', FakeGitHub(head=A)), mock.patch.object(button, 'review_state', return_value='none'):
+    def test_a_click_through_the_server_merges_once(self):
+        self.write_receipt()
+        gh = FakeGitHub(self)
+        with mock.patch.object(button, 'run', gh):
+            self.get({'repo': 'o/r', 'pr': '7', 'sha': A, 'checkout': self.checkout})
+            token = next(iter(button.TOKENS))
+            self.assertIn('Merged', self.post(token))
+            self.assertEqual(self.post(token), 403)
+        self.assertEqual(len(gh.merges()), 1)
+
+    def test_no_receipt_gets_no_form_and_says_why(self):
+        with mock.patch.object(button, 'run', FakeGitHub(self)):
             body = self.get({'repo': 'o/r', 'pr': '7', 'sha': A, 'checkout': '/c'})
         self.assertNotIn('<form', body)
-        self.assertIn('latest review page shows bbbbbbbbb', body)
+        self.assertIn('no local review receipt for aaaaaaaaa', body)
         self.assertEqual(button.TOKENS, {})
 
 
