@@ -13,7 +13,7 @@ Offer the flow-promises check only when the idea has several actors or async eve
 
 A form, a page, a report or a one-person flow gets none: return `flow` as `skipped: ` followed by one line saying why. So does an idea whose flow already has a checked model under `docs/flows/` that this idea does not change.
 
-Otherwise ask the owner one line, with the recommended answer first: "This has <actors and events>. Check its promises with a model before the tickets? (recommended: yes, about <the cost> of work)". The pilot on the ticket loop cost about one working day and found five broken promises out of six (`docs/research/research-261112-0010-flow-promises-pilot-verdict.md`). If the owner says no, or nobody is watching and the run must go on, return `skipped: ` and the reason, and name the offer in the tickets so it can run later.
+Otherwise ask the owner one line, with the recommended answer first: "This has <actors and events>. Check its promises with a model before the tickets? (recommended: yes, about <the cost> of work)". The pilot on the ticket loop cost about one working day and found five broken promises out of six (`docs/research/research-261112-0010-flow-promises-pilot-verdict.md`). If the owner says no, return `skipped: owner declined` and one line of their reason. If nobody is watching and the run must go on, return exactly `skipped: nobody answered the offer`; the tickets step then files the check as its own ticket.
 
 ## What the step does
 

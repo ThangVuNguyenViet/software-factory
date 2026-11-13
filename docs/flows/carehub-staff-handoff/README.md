@@ -36,7 +36,7 @@ Each path is replayed against the real service in hackathon's `services/carehub-
 - `staff_handoff.qnt`: the model. One variable per thing staff or the owner can see, one action per thing an actor or the world does.
 - `staff_handoff.cfg`: the promises TLC checks. `view.mts`: the words on each state and arrow.
 - `staff_handoff.mmd` / `.svg`: the check's own chart. It draws only the bug paths, because the model has more than 500 states.
-- `staff_handoff-full.mmd` / `.svg`: every state and step merged into what staff see (flow-promises step 5), drawn by `../ticket-loop/merge-chart.mjs` with the render-only view `view-full.mts`. Merges: "customer waiting" is folded in except where P3 and P4 break; a handoff and a takeover both read "staff hold it"; the bot's turn on an answer shares the arrows of its turn on a customer message. Hidden steps (all of each): the two pauses running out, the question expiring, the workflow taking the answer, and the bot's two checks before sending. The check and its report still run on the full model.
+- `staff_handoff-full.mmd` / `.svg`: every state and step merged into what staff see (flow-promises step 5), drawn by `../ticket-loop/merge-chart.mjs` with the render-only view `view-full.mts`. A state marked as breaking a promise holds only model states that break it: P3's label is a claimed customer message with no turn running under Bot answering, P5's is a reply due while staff do not hold the chat, and P1, P2 and P4 hold every state after their break. Everything else merges: "customer waiting" is folded in, a handoff and a takeover both read "staff hold it", and the bot's turn on an answer shares the arrows of its turn on a customer message. Hidden steps (all of each): the two pauses running out, the question expiring, the workflow taking the answer, and the bot's two checks before sending. The check and its report still run on the full model.
 
 ## Check it again
 
@@ -54,8 +54,8 @@ The check exits 1 while any promise breaks; it rewrites `staff_handoff.mmd` and 
 java -cp tla2tools.jar tlc2.TLC -workers 1 -dump dot,actionlabels graph staff_handoff.tla -config bare.cfg
 node ../ticket-loop/merge-chart.mjs graph.dot view-full.mts staff_handoff-full.mmd \
   --breaks "P1=Bot wrote while staff held the chat" --breaks "P2=Bot replied from a cancelled question" \
-  --breaks "P3=Bot answering while staff hold it, customer unanswered" --breaks "P4=Bot answering while staff hold it, customer unanswered" \
-  --breaks "P5=Needs staff, the bot answers"
+  --breaks "P3=Bot answering, customer left unanswered" --breaks "P4=Bot left the customer to staff after Hand back" \
+  --breaks "P5=Needs staff, reply due, the bot answers"
 node /tmp/plugins/pstack/skills/flow-promises/scripts/render.mjs staff_handoff-full.mmd staff_handoff-full.svg
 ```
 

@@ -1,6 +1,11 @@
 // Generates docs/flows/carehub-staff-handoff/staff_handoff.qnt: each action names only what it changes; every other variable is kept.
 import fs from "node:fs";
 
+if (!process.argv[2]) {
+  console.error("Usage: node gen.mjs staff_handoff.qnt <hackathon sha>");
+  process.exit(2);
+}
+
 const vars = [
   ["channel", "str", "Where the chat is: \"tiktok\" (Seller Center and the TikTok app also reach the customer) or \"web\" (the web chat and the server API)."],
   ["owner", "str", "conversations.ownership and owner_staff_id: \"bot\", \"taken\" (staff took it over in the inbox) or \"handedOff\" (the bot's handoff_to_staff)."],
