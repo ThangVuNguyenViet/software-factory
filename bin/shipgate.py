@@ -19,12 +19,14 @@ Full test suites that overlap overload the machine, so gates take a run slot (by
   slots    ship-gate.lock is slot 0 and ship-gate.lock.slotN the others. The kernel drops a flock when its process dies, however it
            dies, and children do not inherit it.
   timeout  the caller ends a gate that runs longer than its limit and frees the slot (see `ship gate`).
+  disk     a gate refuses to start while the disk holding the queue or the checkout has less than SHIP_GATE_MIN_FREE_GIB (6) free: it
+           checks before it queues and again when its turn comes, so it says so plainly instead of failing with ENOSPC halfway.
 
 The files match the queue of the earlier deepseek-stack `ship` (pid, at, checkout, branch; same holder file), so both share one queue.
 
 Settings: SHIP_GATE_LOCK (the lock path; tests point it at a temporary directory), SHIP_GATE_CONCURRENCY or {"maxConcurrency": N} in
 ship-gate.lock.config.json beside the lock, SHIP_GATE_POLL_SECONDS, SHIP_GATE_SAY_SECONDS, SHIP_GATE_STALE_SECONDS, SHIP_SYSCTL,
-SHIP_MEMORY_POLL_SECONDS, SHIP_MEMORY_WAIT_SECONDS, SHIP_MEMORY_WAIT_LEVEL, SHIP_PROGRESS_FILE, SHIP_GATE_PLACE_SECONDS. No network calls: the queue reads and writes local files only.
+SHIP_MEMORY_POLL_SECONDS, SHIP_MEMORY_WAIT_SECONDS, SHIP_MEMORY_WAIT_LEVEL, SHIP_GATE_MIN_FREE_GIB, SHIP_PROGRESS_FILE, SHIP_GATE_PLACE_SECONDS. No network calls: the queue reads and writes local files only.
 """
 
 import fcntl
@@ -32,6 +34,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import statistics
 import subprocess
@@ -74,6 +77,31 @@ def memory_wait_seconds():
 def memory_wait_level():
     """The pressure level a gate waits out before it starts: 4, critical. macOS reports 1 normal, 2 warning, 4 critical."""
     return int(os.environ.get('SHIP_MEMORY_WAIT_LEVEL', '4'))
+
+
+def min_free_gib():
+    """The free space a gate needs to start. 13 Nov 2026: a gate failed with ENOSPC in ~/.dsh/state with 4.1 GiB free."""
+    return float(os.environ.get('SHIP_GATE_MIN_FREE_GIB', '6'))
+
+
+class DiskTooFull(Exception):
+    pass
+
+
+def require_free_disk(paths=None):
+    """Raises DiskTooFull when the disk under the gate's state or the checkout has less than min_free_gib() free."""
+    floor = min_free_gib()
+    for where in dict.fromkeys(str(p) for p in (paths or [])):
+        try:
+            usage = shutil.disk_usage(where)
+        except OSError:
+            continue
+        free = usage.free / 1024**3
+        if free < floor:
+            raise DiskTooFull(
+                f'only {free:.1f} GiB is free on the disk holding {where}; a gate needs {floor:.0f} GiB, so it did not start. '
+                'Free space (bin/disk-report shows what fills the disk), then run it again.'
+            )
 
 
 def sh(args):
@@ -558,8 +586,12 @@ class machine_gate:
         # Set by the gate when a step ran past the time limit; the history line says so.
         self.timed_out = False
 
+    def disk_paths(self):
+        return [self.paths.lock.parent, os.getcwd()]
+
     def __enter__(self):
         self.paths.lock.parent.mkdir(parents=True, exist_ok=True)
+        require_free_disk(self.disk_paths())
         self.paths.queue.mkdir(exist_ok=True)
         now = time.time()
         self.ticket = {**checkout_info(), **self.info, 'pid': os.getpid(), 'at': now, 'beat': now}
@@ -572,6 +604,7 @@ class machine_gate:
         self.awake = keep_awake()
         try:
             self.wait_for_turn()
+            require_free_disk(self.disk_paths())
         except BaseException:
             self.leave()
             raise

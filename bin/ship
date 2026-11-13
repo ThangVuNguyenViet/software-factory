@@ -38,6 +38,7 @@ SHIP_PR_READY the pr-ready script and SHIP_REPO the owner/name of the repository
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -332,7 +333,14 @@ def gate(args):
         guard = shipgate.worktree_guard(' '.join(sys.argv)).__enter__()
     except shipgate.GateAlreadyRunning as error:
         sys.exit(f'ship: {error}')
-    with guard, shipgate.machine_gate(ticket) as slot:
+    stack = contextlib.ExitStack()
+    stack.push(guard)
+    try:
+        slot = stack.enter_context(shipgate.machine_gate(ticket))
+    except shipgate.DiskTooFull as error:
+        stack.close()
+        sys.exit(f'ship: {error}')
+    with stack:
         # A step that calls bin/gate-run (a project's own gate script) runs inside this slot instead of queueing behind it.
         os.environ['SHIP_GATE_HELD'] = str(os.getpid())
         deadline = Deadline(gate_timeout(config))
