@@ -78,8 +78,8 @@ class NoCloudRule(unittest.TestCase):
     """Owner, 2026-11-13 (item 14): review pages, artifacts, buttons and checks all run on this Mac."""
 
     SENTENCE = (
-        'Nothing in the Orchestrator flow goes through the cloud: no hosted artifact, no CDN, no dependence on hosted CI; '
-        'the review page and its Merge button are local.'
+        'In Orchestrator, nothing goes through the cloud: no hosted artifact, no CDN, no hosted CI dependency; '
+        "the review page and its Merge button are local. Claude Code sessions may publish with Claude's Artifact tool."
     )
 
     def test_the_rule_is_in_the_first_section_word_for_word(self):
