@@ -1,0 +1,701 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ao-patch <ao-patch@localhost>
+Date: Fri, 13 Nov 2026 14:19:49 +0700
+Subject: [PATCH] Hold deliveries while a pi TUI composer holds a draft
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+In a pi terminal session, a message another session sent while the owner
+was typing was typed into the same editor and submitted with the owner's
+half-written prompt. The send guard (composerHoldsDraft, #5711) checks the
+screen through ports.TerminalSurfaceInspector, which the pi adapter did
+not implement, so it failed open and delivered into the draft.
+
+The pi adapter now reads pi's editor: the rows between its two border
+rules, with status rows and the slash-command menu below the lower rule.
+pi draws no prompt marker and no placeholder; an empty editor holds only
+its reverse-video cursor cell, so any visible character there is a
+draft, and a rule labelled "↑ N more"/"↓ N more" is a scrolled draft.
+A turn in progress embeds its indicator in the upper rule
+("── ⠴ Working ───"), which reads as active work. Frames without that
+structure stay unknown, so the guard still fails open and destructive
+transitions still fail closed.
+
+Tests use real `tmux capture-pane -e` frames of pi 1.5.2: empty, cursor
+cell only during a turn, single-line, multi-line and in-turn drafts, the
+slash menu, plus a draft typed while a delivery arrives (caught by the
+fenced re-check) and a held delivery that goes through once the editor
+is empty again.
+
+Why: pi TUI sessions merge deliveries from other sessions into the owner's unsent draft.
+Drop-when: upstream's pi adapter implements ports.TerminalSurfaceInspector; `bin/ao-patch status` then reports this patch as already upstream.
+---
+ .../adapters/agent/pi/terminal_surface.go     | 131 ++++++++++++++++++
+ .../agent/pi/terminal_surface_test.go         | 115 +++++++++++++++
+ .../terminal_surface/active_draft.ansi        |  30 ++++
+ .../terminal_surface/active_empty.ansi        |  30 ++++
+ .../testdata/terminal_surface/idle_draft.ansi |  30 ++++
+ .../idle_draft_after_turn.ansi                |  30 ++++
+ .../testdata/terminal_surface/idle_empty.ansi |  30 ++++
+ .../idle_multiline_draft.ansi                 |  30 ++++
+ .../testdata/terminal_surface/slash_menu.ansi |  30 ++++
+ .../send_composer_guard_pi_test.go            | 130 +++++++++++++++++
+ 10 files changed, 586 insertions(+)
+ create mode 100644 backend/internal/adapters/agent/pi/terminal_surface.go
+ create mode 100644 backend/internal/adapters/agent/pi/terminal_surface_test.go
+ create mode 100644 backend/internal/adapters/agent/pi/testdata/terminal_surface/active_draft.ansi
+ create mode 100644 backend/internal/adapters/agent/pi/testdata/terminal_surface/active_empty.ansi
+ create mode 100644 backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_draft.ansi
+ create mode 100644 backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_draft_after_turn.ansi
+ create mode 100644 backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_empty.ansi
+ create mode 100644 backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_multiline_draft.ansi
+ create mode 100644 backend/internal/adapters/agent/pi/testdata/terminal_surface/slash_menu.ansi
+ create mode 100644 backend/internal/session_manager/send_composer_guard_pi_test.go
+
+diff --git a/backend/internal/adapters/agent/pi/terminal_surface.go b/backend/internal/adapters/agent/pi/terminal_surface.go
+new file mode 100644
+index 0000000..143cb33
+--- /dev/null
++++ b/backend/internal/adapters/agent/pi/terminal_surface.go
+@@ -0,0 +1,131 @@
++package pi
++
++import (
++	"strings"
++	"unicode"
++	"unicode/utf8"
++
++	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/terminalui"
++	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
++)
++
++var _ ports.TerminalSurfaceInspector = (*Plugin)(nil)
++
++// piComposerLookbackLines bounds how far above the screen's last row the
++// current editor may sit. Pi draws its editor, then any autocomplete menu (up
++// to its configured visible rows plus a counter), then a two-row footer, so a
++// composer more than this far up is not the live one.
++const piComposerLookbackLines = 24
++
++// piMinRuleWidth matches terminalui's full-width rule floor, so a short run of
++// box-drawing characters in transcript text is never taken for the editor.
++const piMinRuleWidth = 16
++
++// InspectTerminalSurface reads pi's interactive editor. Pi draws no prompt
++// marker: the editor is the text between two horizontal rules in its border
++// colour, with status rows and any slash-command menu below the lower rule.
++// While a turn runs, pi embeds its working indicator in the upper rule
++// ("── ⠴ Working ────"); a scrolled long draft labels a rule "↑ N more" or
++// "↓ N more". Any visible character between the rules is human input, because
++// pi's empty editor shows only its reverse-video cursor cell. A frame without
++// that structure is unknown, so callers fail open for sends and closed for
++// destructive transitions.
++func (p *Plugin) InspectTerminalSurface(output string) ports.TerminalSurfaceObservation {
++	lines := terminalui.PlainTerminalLines(output)
++	upper, lower, ok := piEditorRules(lines)
++	if !ok {
++		return ports.TerminalSurfaceObservation{}
++	}
++	observation := ports.TerminalSurfaceObservation{
++		Composer: ports.TerminalComposerEmpty,
++		Work:     ports.TerminalSurfaceWorkIdle,
++	}
++	for _, row := range lines[upper+1 : lower] {
++		if strings.TrimSpace(row) != "" {
++			observation.Composer = ports.TerminalComposerDraft
++			break
++		}
++	}
++	if piScrollLabel(lines[upper]) || piScrollLabel(lines[lower]) {
++		// Only a draft longer than the editor scrolls.
++		observation.Composer = ports.TerminalComposerDraft
++	}
++	if piWorkingRule(lines[upper]) {
++		observation.Work = ports.TerminalSurfaceWorkActive
++	}
++	return observation
++}
++
++// piEditorRules finds the last pair of editor rules in the bottom of the
++// screen: a lower rule, and the nearest rule above it with at most the
++// editor's rows between them. Both must be rules pi draws for its editor.
++func piEditorRules(lines []string) (upper, lower int, ok bool) {
++	start := len(lines) - piComposerLookbackLines
++	if start < 0 {
++		start = 0
++	}
++	for lower = len(lines) - 1; lower > start; lower-- {
++		if !piEditorRule(lines[lower]) {
++			continue
++		}
++		for upper = lower - 1; upper >= start; upper-- {
++			if piEditorRule(lines[upper]) {
++				// The editor always draws at least its cursor row, so two
++				// adjacent rules are some other chrome, not the editor.
++				return upper, lower, lower-upper >= 2
++			}
++		}
++		return 0, 0, false
++	}
++	return 0, 0, false
++}
++
++// piEditorRule reports whether a row is one of pi's editor borders: a plain
++// full-width rule, a rule carrying a centred scroll label, or an upper rule
++// starting with "── " and an embedded working indicator.
++func piEditorRule(line string) bool {
++	line = strings.TrimRightFunc(line, unicode.IsSpace)
++	if utf8.RuneCountInString(line) < piMinRuleWidth {
++		return false
++	}
++	if strings.Trim(line, "─") == "" {
++		return true
++	}
++	return piScrollLabel(line) || piWorkingRule(line)
++}
++
++// piScrollLabel matches pi-tui's createScrollBorder: rules on both sides of
++// " ↑ N more " or " ↓ N more ".
++func piScrollLabel(line string) bool {
++	line = strings.TrimRightFunc(line, unicode.IsSpace)
++	for _, arrow := range []string{"↑", "↓"} {
++		before, after, found := strings.Cut(line, " "+arrow+" ")
++		if !found || before == "" || strings.Trim(before, "─") != "" {
++			continue
++		}
++		label := strings.TrimRight(after, "─")
++		count, found := strings.CutSuffix(label, " more ")
++		if !found {
++			// The label may end the line when the rule has no room after it.
++			count, found = strings.CutSuffix(label, " more")
++		}
++		if found && count != "" && strings.Trim(count, "0123456789") == "" {
++			return true
++		}
++	}
++	return false
++}
++
++// piWorkingRule matches CustomEditor.renderTopBorder with an embedded working
++// indicator: "── " + status + " " + rule, where the rule runs to the edge.
++// Requiring that exact shape keeps transcript lines that merely mention
++// "Working" from reading as active.
++func piWorkingRule(line string) bool {
++	line = strings.TrimRightFunc(line, unicode.IsSpace)
++	rest, found := strings.CutPrefix(line, "── ")
++	if !found {
++		return false
++	}
++	status := strings.TrimRight(rest, "─")
++	return status != rest && strings.HasSuffix(status, " ") && strings.TrimSpace(status) != ""
++}
+diff --git a/backend/internal/adapters/agent/pi/terminal_surface_test.go b/backend/internal/adapters/agent/pi/terminal_surface_test.go
+new file mode 100644
+index 0000000..f1e49c0
+--- /dev/null
++++ b/backend/internal/adapters/agent/pi/terminal_surface_test.go
+@@ -0,0 +1,115 @@
++package pi
++
++import (
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
++)
++
++// The .ansi frames are `tmux capture-pane -p -e` captures of pi 1.5.2's
++// interactive TUI at 120x30 (paths replaced): the editor's rules are drawn in
++// its border colour, an empty editor shows only a reverse-video cursor cell,
++// and a running turn embeds "⠴ Working" in the upper rule.
++func piFrame(t *testing.T, name string) string {
++	t.Helper()
++	data, err := os.ReadFile(filepath.Join("testdata", "terminal_surface", name+".ansi"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	return string(data)
++}
++
++func TestInspectTerminalSurfaceReadsRealPiFrames(t *testing.T) {
++	cases := []struct {
++		frame    string
++		work     ports.TerminalSurfaceWorkState
++		composer ports.TerminalComposerState
++	}{
++		{"idle_empty", ports.TerminalSurfaceWorkIdle, ports.TerminalComposerEmpty},
++		{"idle_draft", ports.TerminalSurfaceWorkIdle, ports.TerminalComposerDraft},
++		{"idle_multiline_draft", ports.TerminalSurfaceWorkIdle, ports.TerminalComposerDraft},
++		{"idle_draft_after_turn", ports.TerminalSurfaceWorkIdle, ports.TerminalComposerDraft},
++		{"active_empty", ports.TerminalSurfaceWorkActive, ports.TerminalComposerEmpty},
++		{"active_draft", ports.TerminalSurfaceWorkActive, ports.TerminalComposerDraft},
++		// "/" with the command menu open below the lower rule: the menu rows
++		// are not input, the "/" is.
++		{"slash_menu", ports.TerminalSurfaceWorkIdle, ports.TerminalComposerDraft},
++	}
++	p := &Plugin{}
++	for _, tc := range cases {
++		t.Run(tc.frame, func(t *testing.T) {
++			got := p.InspectTerminalSurface(piFrame(t, tc.frame))
++			if got.Work != tc.work || got.Composer != tc.composer {
++				t.Fatalf("got work=%d composer=%d, want work=%d composer=%d", got.Work, got.Composer, tc.work, tc.composer)
++			}
++		})
++	}
++}
++
++const (
++	piRule   = "\x1b[38;2;97;133;204m────────────────────────────────────────────────────────────\x1b[39m"
++	piCursor = "\x1b[7m\x1b[39m \x1b[0m"
++	piFooter = "\x1b[38;2;126;136;142m/Users/dev/project\x1b[39m\n\x1b[38;2;126;136;142m$0.000 (sub) 0.0%/1.0M (auto)      (claude-code) claude-opus-5-5 • medium\x1b[39m"
++)
++
++func TestInspectTerminalSurfaceShapes(t *testing.T) {
++	p := &Plugin{}
++	cases := []struct {
++		name     string
++		frame    string
++		work     ports.TerminalSurfaceWorkState
++		composer ports.TerminalComposerState
++	}{
++		{
++			// pi-tui createScrollBorder: a draft taller than the editor.
++			name:     "scrolled long draft",
++			frame:    "─────────────────────── ↑ 3 more ───────────────────────\nlast visible line" + piCursor + "\n" + piRule + "\n" + piFooter,
++			work:     ports.TerminalSurfaceWorkIdle,
++			composer: ports.TerminalComposerDraft,
++		},
++		{
++			name:     "working rule with spinner only",
++			frame:    "\x1b[38;2;97;133;204m── ⠋ ─────────────────────────────────────\x1b[39m\n" + piCursor + "\n" + piRule + "\n" + piFooter,
++			work:     ports.TerminalSurfaceWorkActive,
++			composer: ports.TerminalComposerEmpty,
++		},
++		{
++			name:     "compaction indicator in the rule",
++			frame:    "── ⠋ Compacting context… ──────────────────────────────\n" + piCursor + "\n" + piRule + "\n" + piFooter,
++			work:     ports.TerminalSurfaceWorkActive,
++			composer: ports.TerminalComposerEmpty,
++		},
++		{
++			name:  "transcript mentioning Working is not a rule",
++			frame: "── Working on it\n" + piRule + "\n" + piCursor + "\n" + piRule + "\n" + piFooter,
++			work:  ports.TerminalSurfaceWorkIdle, composer: ports.TerminalComposerEmpty,
++		},
++		{name: "no editor on screen", frame: "plain transcript\nmore text\n" + piFooter},
++		{name: "a lone rule", frame: "text\n" + piRule + "\n" + piFooter},
++		{name: "adjacent rules are not an editor", frame: piRule + "\n" + piRule + "\n" + piFooter},
++		{
++			// A short box-drawing run in the transcript is not an editor rule.
++			name:  "short rules",
++			frame: "──────\n" + piCursor + "\n──────\n" + piFooter,
++		},
++		{
++			// Too far above the bottom of the screen to be the live editor.
++			name:  "editor scrolled out of the lookback",
++			frame: piRule + "\n" + "draft\n" + piRule + strings.Repeat("\ntranscript row", 30),
++		},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			got := p.InspectTerminalSurface(tc.frame)
++			if got.Work != tc.work || got.Composer != tc.composer {
++				t.Fatalf("got work=%d composer=%d, want work=%d composer=%d", got.Work, got.Composer, tc.work, tc.composer)
++			}
++			if got.NativeConversationNotStarted {
++				t.Fatal("pi never proves a fresh conversation from its screen")
++			}
++		})
++	}
++}
+diff --git a/backend/internal/adapters/agent/pi/testdata/terminal_surface/active_draft.ansi b/backend/internal/adapters/agent/pi/testdata/terminal_surface/active_draft.ansi
+new file mode 100644
+index 0000000..ce92a75
+--- /dev/null
++++ b/backend/internal/adapters/agent/pi/testdata/terminal_surface/active_draft.ansi
+@@ -0,0 +1,30 @@
++[48;2;91;40;42m
++ [38;2;157;165;169mTook 0.5s[39m
++
++
++[48;2;37;65;49m
++ [1m[38;2;222;224;225mbash_job[0m[48;2;37;65;49m [38;2;157;165;169maction="wait" job="job-mwemsmng-1" seconds=60[39m
++ [38;2;157;165;169mjob-mwemsmng-1 [exited 0] pid 5798, started 2026-11-13T07:04:18.639Z: sleep 25; echo done[39m
++
++ [38;2;157;165;169mdone[39m
++
++
++
++[49m ok. The harness ran the command in the background because of the 25-second sleep, and it printed [38;2;167;152;215mdone[39m.
++
++[48;2;33;59;73m
++ [38;2;222;224;225mUse the bash tool (foreground, not background) to run: sleep 12; echo hi[39m
++
++
++[49m [3m[38;2;150;160;164mThe user wants this to run in the foreground. The harness only backgrounds sleeps longer than 20 seconds, and this one
++[0m [3m[38;2;150;160;164mis 12, so I can just run it in the foreground.[0m
++
++[48;2;52;56;58m
++ [1m[38;2;222;224;225m$ sleep 12; echo hi[0m[48;2;52;56;58m
++
++
++[38;2;84;137;164m[49m── ⠸[39m [38;2;84;137;164mWorking ───────────────────────────────────────────────────────────────────────────────────────────────────────────
++[39mtyped while working[7m [0m
++[38;2;84;137;164m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
++[38;2;126;136;142m/Users/dev/project[39m
++[38;2;126;136;142m↑10 ↓314 R16k W2.5k CH98.3% $0.030 (sub) 0.5%/1.0M (auto)                            (claude-code) claude-opus-5-5 • low
+diff --git a/backend/internal/adapters/agent/pi/testdata/terminal_surface/active_empty.ansi b/backend/internal/adapters/agent/pi/testdata/terminal_surface/active_empty.ansi
+new file mode 100644
+index 0000000..b3e3d33
+--- /dev/null
++++ b/backend/internal/adapters/agent/pi/testdata/terminal_surface/active_empty.ansi
+@@ -0,0 +1,30 @@
++
++ [38;2;205;154;34mWarning: tmux extended-keys-format is xterm. Pi works best with csi-u. Add `set -g extended-keys-format csi-u` to
++[39m [38;2;205;154;34m~/.tmux.conf and restart tmux.[39m
++
++[48;2;33;59;73m
++ [38;2;222;224;225mUse the bash tool to run exactly: sleep 25; echo done. Then reply ok.[39m
++
++
++[48;2;91;40;42m
++ [1m[38;2;222;224;225m$ sleep 25; echo done[0m[48;2;91;40;42m
++
++ [38;2;157;165;169m... (1 earlier lines,[39m [38;2;126;136;142mctrl+o[38;2;157;165;169m to expand)[39m
++ [38;2;157;165;169mDo not sleep in bash to wait. Poll with bash_job { action: "wait", job: "job-mwemsmng-1", seconds: 60 }, which returns
++[39m [38;2;157;165;169mearly when the job ends or a message arrives.[39m
++ [38;2;157;165;169mJob job-mwemsmng-1 (pid 5798). Log:
++[39m [38;2;157;165;169m/tmp/pi-jobs/job.log
++ [38;2;157;165;169mRead it with bash_job { action: "output", job: "job-mwemsmng-1" }; stop it with action "kill".[39m
++
++ [38;2;157;165;169mTook 0.5s[39m
++
++
++[48;2;52;56;58m
++ [1m[38;2;222;224;225mbash_job[0m[48;2;52;56;58m [38;2;157;165;169maction="wait" job="job-mwemsmng-1" seconds=60[39m
++
++
++[38;2;84;137;164m[49m── ⠙[39m [38;2;84;137;164mWorking ───────────────────────────────────────────────────────────────────────────────────────────────────────────
++[7m[39m [0m
++[38;2;84;137;164m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
++[38;2;126;136;142m/Users/dev/project[39m
++[38;2;126;136;142m↑4 ↓170 R6.8k W2.3k CH92.9% $0.023 (sub) 0.5%/1.0M (auto)                            (claude-code) claude-opus-5-5 • low
+diff --git a/backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_draft.ansi b/backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_draft.ansi
+new file mode 100644
+index 0000000..bc068fe
+--- /dev/null
++++ b/backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_draft.ansi
+@@ -0,0 +1,30 @@
++
++ [38;2;228;138;122m[48;2;79;142;179m▀[49m▀█[39m  [38;2;126;136;142mv1.5.2[39m
++ [38;2;79;142;179m█▀[39m [38;2;234;182;93m█[39m [38;2;126;136;142mescape[38;2;157;165;169m interrupt · [38;2;126;136;142mctrl+c/ctrl+d[38;2;157;165;169m clear/exit · [38;2;126;136;142m/[38;2;157;165;169m commands · [38;2;126;136;142m![38;2;157;165;169m bash · [38;2;126;136;142mctrl+o[38;2;157;165;169m more[39m
++ [38;2;126;136;142mPress ctrl+o to show full startup help and loaded resources.[39m
++
++ [38;2;126;136;142mPi can explain its own features and look up its docs. Ask it how to use or extend Pi.[39m
++
++
++ [38;2;205;154;34mWarning: Anthropic subscription auth is active. Third-party harness usage draws from extra usage and is billed per
++[39m [38;2;205;154;34mtoken, not your Claude plan limits. Manage extra usage at https://claude.ai/settings/usage. Disable this warning in
++[39m [38;2;205;154;34m/settings.[39m
++
++ [38;2;205;154;34mWarning: tmux extended-keys-format is xterm. Pi works best with csi-u. Add `set -g extended-keys-format csi-u` to
++[39m [38;2;205;154;34m~/.tmux.conf and restart tmux.[39m
++
++
++
++
++
++
++
++
++
++
++[38;2;97;133;204m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
++[39mline one
++hello draft text[7m [0m
++[38;2;97;133;204m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
++[38;2;126;136;142m/Users/dev/project[39m
++[38;2;126;136;142m$0.000 (sub) 0.0%/1.0M (auto)                                                       (anthropic) claude-opus-5-5 • medium
+diff --git a/backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_draft_after_turn.ansi b/backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_draft_after_turn.ansi
+new file mode 100644
+index 0000000..3c92206
+--- /dev/null
++++ b/backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_draft_after_turn.ansi
+@@ -0,0 +1,30 @@
++ [38;2;126;136;142mPi can explain its own features and look up its docs. Ask it how to use or extend Pi.[39m
++
++[38;2;205;154;34m[Extensions][39m
++[38;2;126;136;142m  extension.ts, pi-multiprovider:multiprovider.ts, split-delivery.ts, src[39m
++
++
++ [38;2;205;154;34mWarning: tmux extended-keys-format is xterm. Pi works best with csi-u. Add `set -g extended-keys-format csi-u` to
++[39m [38;2;205;154;34m~/.tmux.conf and restart tmux.[39m
++
++[48;2;33;59;73m
++ [38;2;222;224;225mRun the bash command: sleep 15; echo done[39m
++
++
++[48;2;37;65;49m
++ [1m[38;2;222;224;225m$ sleep 15; echo done[0m[48;2;37;65;49m
++
++ [38;2;157;165;169mdone[39m
++
++ [38;2;157;165;169mTook 15.1s[39m
++
++
++[49m [38;2;234;127;129mError: Incomplete Claude Code upstream response (status 400, capture incomplete, upstream said:
++[39m [38;2;234;127;129mmessages.1.output_config: Extra inputs are not permitted)[39m
++ [38;2;157;165;169mIf this looks like a pi bug, /bug sends a report to the developers.[39m
++
++[38;2;97;133;204m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
++[39mmy follow up[7m [0m
++[38;2;97;133;204m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
++[38;2;126;136;142m/Users/dev/project[39m
++[38;2;126;136;142m↑2 ↓120 W4.3k $0.009 (sub) 2.2%/200k (auto)                             (claude-code) claude-haiku-4-5-20251001 • medium
+diff --git a/backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_empty.ansi b/backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_empty.ansi
+new file mode 100644
+index 0000000..1e722bd
+--- /dev/null
++++ b/backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_empty.ansi
+@@ -0,0 +1,30 @@
++
++ [38;2;228;138;122m[48;2;79;142;179m▀[49m▀█[39m  [38;2;126;136;142mv1.5.2[39m
++ [38;2;79;142;179m█▀[39m [38;2;234;182;93m█[39m [38;2;126;136;142mescape[38;2;157;165;169m interrupt · [38;2;126;136;142mctrl+c/ctrl+d[38;2;157;165;169m clear/exit · [38;2;126;136;142m/[38;2;157;165;169m commands · [38;2;126;136;142m![38;2;157;165;169m bash · [38;2;126;136;142mctrl+o[38;2;157;165;169m more[39m
++ [38;2;126;136;142mPress ctrl+o to show full startup help and loaded resources.[39m
++
++ [38;2;126;136;142mPi can explain its own features and look up its docs. Ask it how to use or extend Pi.[39m
++
++
++ [38;2;205;154;34mWarning: Anthropic subscription auth is active. Third-party harness usage draws from extra usage and is billed per
++[39m [38;2;205;154;34mtoken, not your Claude plan limits. Manage extra usage at https://claude.ai/settings/usage. Disable this warning in
++[39m [38;2;205;154;34m/settings.[39m
++
++ [38;2;205;154;34mWarning: tmux extended-keys-format is xterm. Pi works best with csi-u. Add `set -g extended-keys-format csi-u` to
++[39m [38;2;205;154;34m~/.tmux.conf and restart tmux.[39m
++
++
++
++
++
++
++
++
++
++
++
++[38;2;97;133;204m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
++[7m[39m [0m
++[38;2;97;133;204m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
++[38;2;126;136;142m/Users/dev/project[39m
++[38;2;126;136;142m$0.000 (sub) 0.0%/1.0M (auto)                                                       (anthropic) claude-opus-5-5 • medium
+diff --git a/backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_multiline_draft.ansi b/backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_multiline_draft.ansi
+new file mode 100644
+index 0000000..b785f72
+--- /dev/null
++++ b/backend/internal/adapters/agent/pi/testdata/terminal_surface/idle_multiline_draft.ansi
+@@ -0,0 +1,30 @@
++
++ [38;2;228;138;122m[48;2;79;142;179m▀[49m▀█[39m  [38;2;126;136;142mv1.5.2[39m
++ [38;2;79;142;179m█▀[39m [38;2;234;182;93m█[39m [38;2;126;136;142mescape[38;2;157;165;169m interrupt · [38;2;126;136;142mctrl+c/ctrl+d[38;2;157;165;169m clear/exit · [38;2;126;136;142m/[38;2;157;165;169m commands · [38;2;126;136;142m![38;2;157;165;169m bash · [38;2;126;136;142mctrl+o[38;2;157;165;169m more[39m
++ [38;2;126;136;142mPress ctrl+o to show full startup help and loaded resources.[39m
++
++ [38;2;126;136;142mPi can explain its own features and look up its docs. Ask it how to use or extend Pi.[39m
++
++
++ [38;2;205;154;34mWarning: Anthropic subscription auth is active. Third-party harness usage draws from extra usage and is billed per
++[39m [38;2;205;154;34mtoken, not your Claude plan limits. Manage extra usage at https://claude.ai/settings/usage. Disable this warning in
++[39m [38;2;205;154;34m/settings.[39m
++
++ [38;2;205;154;34mWarning: tmux extended-keys-format is xterm. Pi works best with csi-u. Add `set -g extended-keys-format csi-u` to
++[39m [38;2;205;154;34m~/.tmux.conf and restart tmux.[39m
++
++
++
++
++
++
++
++
++
++[38;2;97;133;204m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
++[39mline one
++line one
++line two[7m [0m
++[38;2;97;133;204m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
++[38;2;126;136;142m/Users/dev/project[39m
++[38;2;126;136;142m$0.000 (sub) 0.0%/1.0M (auto)                                                       (anthropic) claude-opus-5-5 • medium
+diff --git a/backend/internal/adapters/agent/pi/testdata/terminal_surface/slash_menu.ansi b/backend/internal/adapters/agent/pi/testdata/terminal_surface/slash_menu.ansi
+new file mode 100644
+index 0000000..a7f3895
+--- /dev/null
++++ b/backend/internal/adapters/agent/pi/testdata/terminal_surface/slash_menu.ansi
+@@ -0,0 +1,30 @@
++
++ [38;2;228;138;122m[48;2;79;142;179m▀[49m▀█[39m  [38;2;126;136;142mv1.5.2[39m
++ [38;2;79;142;179m█▀[39m [38;2;234;182;93m█[39m [38;2;126;136;142mescape[38;2;157;165;169m interrupt · [38;2;126;136;142mctrl+c/ctrl+d[38;2;157;165;169m clear/exit · [38;2;126;136;142m/[38;2;157;165;169m commands · [38;2;126;136;142m![38;2;157;165;169m bash · [38;2;126;136;142mctrl+o[38;2;157;165;169m more[39m
++ [38;2;126;136;142mPress ctrl+o to show full startup help and loaded resources.[39m
++
++ [38;2;126;136;142mPi can explain its own features and look up its docs. Ask it how to use or extend Pi.[39m
++
++
++ [38;2;205;154;34mWarning: Anthropic subscription auth is active. Third-party harness usage draws from extra usage and is billed per
++[39m [38;2;205;154;34mtoken, not your Claude plan limits. Manage extra usage at https://claude.ai/settings/usage. Disable this warning in
++[39m [38;2;205;154;34m/settings.[39m
++
++ [38;2;205;154;34mWarning: tmux extended-keys-format is xterm. Pi works best with csi-u. Add `set -g extended-keys-format csi-u` to
++[39m [38;2;205;154;34m~/.tmux.conf and restart tmux.[39m
++
++
++
++
++
++
++
++
++
++
++[38;2;97;133;204m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
++[39mline one
++/[7m [0m
++[38;2;97;133;204m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
++[38;2;126;136;142m/Users/dev/project[39m
++[38;2;126;136;142m$0.000 (sub) 0.0%/1.0M (auto)                                                       (anthropic) claude-opus-5-5 • medium
+diff --git a/backend/internal/session_manager/send_composer_guard_pi_test.go b/backend/internal/session_manager/send_composer_guard_pi_test.go
+new file mode 100644
+index 0000000..ccf6ed4
+--- /dev/null
++++ b/backend/internal/session_manager/send_composer_guard_pi_test.go
+@@ -0,0 +1,130 @@
++package sessionmanager
++
++import (
++	"context"
++	"errors"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++
++	piagent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/pi"
++	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
++)
++
++// piSurfaceFrame reads a real pi TUI capture kept with the pi adapter's tests.
++func piSurfaceFrame(t *testing.T, name string) string {
++	t.Helper()
++	data, err := os.ReadFile(filepath.Join("..", "adapters", "agent", "pi", "testdata", "terminal_surface", name+".ansi"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	return string(data)
++}
++
++func piComposerSendTestManager(t *testing.T, state domain.ActivityState, frames ...string) (*Manager, *fakeMessenger, *transitionRuntime) {
++	t.Helper()
++	st := newFakeStore()
++	st.sessions["s1"] = pastStartupGate(domain.SessionRecord{
++		ID: "s1", Harness: domain.HarnessPi, Mode: domain.SessionModeTUI,
++		Activity: domain.Activity{State: state, LastActivityAt: time.Now()},
++		Metadata: domain.SessionMetadata{RuntimeHandleID: "h1"},
++	})
++	msg := &fakeMessenger{}
++	m := newSendTestManager(t, piagent.New(), msg, st)
++	rt := &transitionRuntime{fakeRuntime: &fakeRuntime{}, outputForCall: func(call int) string {
++		if call > len(frames) {
++			return frames[len(frames)-1]
++		}
++		return frames[call-1]
++	}}
++	m.runtime = rt
++	m.interfaceTransition = fastComposerProbe
++	return m, msg, rt
++}
++
++// Item 15: in a pi TUI session, a delivery typed into the terminal while the
++// owner had a half-typed prompt was submitted together with it. The pi adapter
++// had no TerminalSurfaceInspector, so the composer guard failed open.
++func TestSend_PiComposerGuard(t *testing.T) {
++	ctx := context.Background()
++
++	t.Run("empty editor delivers", func(t *testing.T) {
++		m, msg, _ := piComposerSendTestManager(t, domain.ActivityIdle, piSurfaceFrame(t, "idle_empty"))
++		if err := m.Send(ctx, "s1", "report from worker", nil); err != nil {
++			t.Fatalf("Send: %v", err)
++		}
++		if len(msg.msgs) != 1 {
++			t.Fatalf("Send calls = %d, want 1", len(msg.msgs))
++		}
++	})
++
++	t.Run("cursor cell only (pi's placeholder) delivers during a turn", func(t *testing.T) {
++		m, msg, _ := piComposerSendTestManager(t, domain.ActivityActive, piSurfaceFrame(t, "active_empty"))
++		if err := m.Send(ctx, "s1", "report from worker", nil); err != nil {
++			t.Fatalf("Send: %v", err)
++		}
++		if len(msg.msgs) != 1 {
++			t.Fatalf("Send calls = %d, want 1", len(msg.msgs))
++		}
++	})
++
++	for _, frame := range []string{"idle_draft", "idle_multiline_draft", "active_draft"} {
++		t.Run(frame+" is held", func(t *testing.T) {
++			state := domain.ActivityIdle
++			if frame == "active_draft" {
++				state = domain.ActivityActive
++			}
++			m, msg, _ := piComposerSendTestManager(t, state, piSurfaceFrame(t, frame))
++			err := m.Send(ctx, "s1", "report from worker", nil)
++			if !errors.Is(err, ErrComposerBusy) {
++				t.Fatalf("Send error = %v, want ErrComposerBusy", err)
++			}
++			if len(msg.msgs) != 0 {
++				t.Fatalf("Send wrote %d message(s) onto the owner's draft", len(msg.msgs))
++			}
++		})
++	}
++
++	t.Run("draft typed while a delivery arrives is caught by the fenced re-check", func(t *testing.T) {
++		m, msg, rt := piComposerSendTestManager(t, domain.ActivityIdle, piSurfaceFrame(t, "idle_empty"), piSurfaceFrame(t, "idle_draft"))
++		gate := &fencingInputGate{}
++		m.SetTerminalInputGate(gate)
++		busy, release := m.composerBusyCheck()(ctx, *mustSession(t, m, "s1"))
++		if !busy || release != nil {
++			t.Fatalf("busy=%v release=%v, want the late draft to hold the delivery", busy, release != nil)
++		}
++		if gate.held != 1 || gate.released != 1 {
++			t.Fatalf("fence held=%d released=%d, want 1/1", gate.held, gate.released)
++		}
++		if rt.styledOutputCalls != 1+sendComposerDraftSamples {
++			t.Fatalf("captures = %d, want 1 empty probe then %d fenced draft samples", rt.styledOutputCalls, sendComposerDraftSamples)
++		}
++		if len(msg.msgs) != 0 {
++			t.Fatalf("nothing may be written while the draft is on screen, got %d", len(msg.msgs))
++		}
++	})
++
++	t.Run("held delivery goes through once the owner sends their draft", func(t *testing.T) {
++		m, msg, _ := piComposerSendTestManager(t, domain.ActivityIdle, piSurfaceFrame(t, "idle_draft"))
++		if err := m.Send(ctx, "s1", "report from worker", nil); !errors.Is(err, ErrComposerBusy) {
++			t.Fatalf("first Send error = %v, want ErrComposerBusy", err)
++		}
++		m.runtime.(*transitionRuntime).outputForCall = func(int) string { return piSurfaceFrame(t, "idle_empty") }
++		if err := m.Send(ctx, "s1", "report from worker", nil); err != nil {
++			t.Fatalf("retried Send: %v", err)
++		}
++		if len(msg.msgs) != 1 {
++			t.Fatalf("Send calls = %d, want 1", len(msg.msgs))
++		}
++	})
++}
++
++func mustSession(t *testing.T, m *Manager, id domain.SessionID) *domain.SessionRecord {
++	t.Helper()
++	rec, ok, err := m.store.GetSession(context.Background(), id)
++	if err != nil || !ok {
++		t.Fatalf("GetSession(%s): ok=%v err=%v", id, ok, err)
++	}
++	return &rec
++}
