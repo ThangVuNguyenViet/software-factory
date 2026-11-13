@@ -44,7 +44,7 @@ class Reactor(unittest.TestCase):
 
             return act
 
-        return {k: record(k) for k in ('merged', 'head', 'review', 'conflicting', 'session_ended')}
+        return {k: record(k) for k in ('merged', 'head', 'review', 'conflicting', 'session_ended', 'ticket')}
 
     def follow(self, *events):
         opened = []
@@ -107,6 +107,8 @@ class Reactor(unittest.TestCase):
 
     def test_the_sweep_finds_a_merge_the_stream_and_runner_missed(self):
         def gh(command, **kwargs):
+            if any('/issues?' in part for part in command):
+                return subprocess.CompletedProcess(command, 0, '[]', '')
             if 'state=closed' in command[2]:
                 return subprocess.CompletedProcess(command, 0, '[7]', '')
             return subprocess.CompletedProcess(command, 0, '[8]', '')
@@ -119,6 +121,27 @@ class Reactor(unittest.TestCase):
         self.assertEqual(again, [])  # the same facts are not queued twice
         reactor.drain(self.actions())
         self.assertEqual([c[0] for c in self.calls], ['merged', 'head', 'conflicting'])
+
+    def test_a_ticket_change_runs_the_loop_without_actions_or_the_runner(self):
+        # ticket-loop.yml's `issues: [labeled, unlabeled, closed, reopened]` trigger, replaced: the sweep reads changed issues itself.
+        asked = []
+
+        def gh(command, **kwargs):
+            asked.append(command)
+            if any('/issues?' in part for part in command):
+                return subprocess.CompletedProcess(command, 0, '[[41, "closed", "2026-11-13T07:00:00Z"]]', '')
+            return subprocess.CompletedProcess(command, 0, '[]', '')
+
+        with mock.patch.object(reactor.subprocess, 'run', gh):
+            found = reactor.sweep(repos=['o/r'])
+            again = reactor.sweep(repos=['o/r'])
+        self.assertEqual(found, [('ticket', 'o/r', 41)])
+        self.assertEqual(again, [])
+        issues = next(c for c in asked if any('/issues?' in part for part in c))
+        self.assertEqual(issues[1:4], ['api', '-X', 'GET'])  # REST, read only
+        reactor.drain(self.actions())
+        self.assertEqual(self.calls, [('ticket', None, None)])
+        self.assertIn('ticket', reactor.default_actions())
 
     def test_the_sweep_skips_a_repository_below_the_quota_floor(self):
         rate = reactor.ghcache._root() / 'o__r.rate.json'
