@@ -20,8 +20,14 @@ REPORT_REVIEW = ROOT / 'bin' / 'report-review'
 HEAD = 'a' * 40
 
 
-def pull(state='clean', head=HEAD, status='open', merged=False):
-    return {'state': status, 'merged': merged, 'mergeable_state': state, 'head': {'sha': head}}
+def pull(state='clean', head=HEAD, status='open', merged=False, base='main'):
+    return {
+        'state': status,
+        'merged': merged,
+        'mergeable_state': state,
+        'head': {'sha': head},
+        'base': {'ref': base, 'repo': {'default_branch': 'main'}},
+    }
 
 
 class Fakes:
@@ -224,6 +230,19 @@ class PrReady(unittest.TestCase):
         done = self.ready()
         self.assertEqual(done.returncode, 1)
         self.assertIn('UNSTABLE', done.stderr)
+
+    def test_a_pr_stacked_on_another_branch_is_never_ready(self):
+        # PRs 91 and 92 (2026-11-12): merged into a stack branch, they never reached main.
+        self.fake.answers(pull('clean', base='ao/ship-process-move/ship-local'))
+        done = self.ready('--page', str(self.fake.page(f'<meta name="pr-head" content="{HEAD}">')))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('stacked on ao/ship-process-move/ship-local, not main', done.stderr)
+        self.assertIn('retarget it to main', done.stderr)
+        self.assertEqual(len(self.fake.gh_calls()), 1, 'the base is read from the same PR request')
+
+    def test_a_pr_on_the_default_branch_is_judged_as_before(self):
+        self.fake.answers(pull('clean', base='main'))
+        self.assertEqual(self.ready().returncode, 0)
 
     def test_closed_and_merged_prs_are_refused(self):
         self.fake.answers(pull('clean', status='closed'))
