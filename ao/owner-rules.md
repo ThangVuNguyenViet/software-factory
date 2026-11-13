@@ -7,7 +7,7 @@ that code is removed. `ship.json` runs `bin/rule-table --strict ao/owner-rules.m
 - a row says `none`. A rule not enforced yet is written `none until YYYY-MM-DD: <reason>`, at most 30 days ahead, and fails on that date;
 - an enforcer or its test no longer exists, or the test no longer mentions the enforcer's file.
 
-These rules reach a project only through its AO config: `../bin/factory-setup` installs them, and `bin/factory-setup --check` fails for a project that lacks them or the ready gate (`../tests/test_factory_setup.py`).
+These rules reach a project only through its AO config: `../bin/factory-setup` writes them, from software-factory's main, into each project's inline rules, every software-factory merge re-syncs them, and `bin/factory-setup --check` fails for a project that lacks them, holds a stale or copied version, or lacks the ready gate (`../tests/test_factory_setup.py`).
 
 A new rule in either rules file gets its row here in the same change (`tests/test_owner_rules.py` fails otherwise).
 

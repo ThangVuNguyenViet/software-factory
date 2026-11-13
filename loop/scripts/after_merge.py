@@ -14,6 +14,8 @@ report's request.json, else the newest PR commit GitHub marks `ship/reviewed` su
            (owner, 2026-11-12, every project).
   unknown  no review page is on record: one plain note. Nothing is reverted.
 A merge whose code review had not finished gets one more plain line, and nothing else. No path in this file reverts anything.
+A software-factory merge also runs `bin/factory-setup --sync-rules`, which writes software-factory's rules on its origin/main into
+every set-up project's inline AO rules and leaves a project that already matches untouched, so no project needs a rules PR.
 Each merge is handled once (loop/scripts/ledger.py, keyed repo, PR and merged head), whether the owner's local merge button
 or GitHub's merge event sees it first; the other path only acknowledges it.
 """
@@ -23,10 +25,12 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import ledger
+
 from loop import ROOT
 
 # The runner runs the loop with macOS's /usr/bin/python3 (3.9), which has no datetime.UTC.
@@ -261,11 +265,22 @@ def settle(repo, pr, pull, reviewed, checkout, dry=False, source='github', revie
     return outcome
 
 
+def sync_shared_rules(repo, root=ROOT):
+    """After a software-factory merge: bring every factory project's inline rules up to software-factory's main. None for other repos."""
+    if repo_slug(root).lower() != (repo or '').lower():
+        return None
+    done = run(sys.executable, str(root / 'bin' / 'factory-setup'), '--sync-rules', cwd=root)
+    lines = (done.stdout + done.stderr).strip().splitlines()
+    return {'ok': done.returncode == 0, 'lines': lines[-40:]}
+
+
 def settle_claimed(repo, pr, head, reviewed, merge_commit, review=None, rebased=None, pull=None):
     """The merge reaction, run only by the path that claimed the merge. A head the merge button rebased onto current main counts as
     the reviewed commit: the click named `rebased['from']`, the gate passed on `rebased['to']`."""
     if pull is None:
-        shown = run('gh', 'pr', 'view', str(pr), '--repo', repo, '--json', 'headRefName,headRefOid,mergeCommit,baseRefName,closingIssuesReferences')
+        shown = run(
+            'gh', 'pr', 'view', str(pr), '--repo', repo, '--json', 'headRefName,headRefOid,mergeCommit,baseRefName,closingIssuesReferences'
+        )
         pull = json.loads(shown.stdout) if shown.returncode == 0 else {'headRefName': None, 'headRefOid': head}
         pull['mergeCommit'] = pull.get('mergeCommit') or {'oid': merge_commit}
     page_sha = reviewed
@@ -282,6 +297,9 @@ def settle_claimed(repo, pr, head, reviewed, merge_commit, review=None, rebased=
         outcome.update(settle_seen(repo, pr, pull))
     else:
         outcome['note'] = evidence_note(seen, reviewed, head)
+    rules = sync_shared_rules(repo)
+    if rules is not None:
+        outcome['rules_synced'] = rules
     return outcome
 
 
@@ -360,10 +378,10 @@ def merge_lines(outcome):
     settled = (outcome or {}).get('settled') or {}
     seen = (outcome or {}).get('record') or {}
     if settled.get('already'):
-        lines.append(f"Already handled by the {settled.get('by') or 'other'} path; this event only acknowledges it.")
+        lines.append(f'Already handled by the {settled.get("by") or "other"} path; this event only acknowledges it.')
         return lines
     if settled.get('review_warning'):
-        lines.append(f"**{settled['review_warning']}**")
+        lines.append(f'**{settled["review_warning"]}**')
     if settled.get('verdict') == 'seen':
         lines.append(f'It merged the commit you reviewed (`{settled["reviewed"][:9]}`).')
         if settled.get('closed'):
@@ -372,7 +390,7 @@ def merge_lines(outcome):
             done = {'kill': 'ended', 'tell': 'told to report done and stop'}[session['how']]
             lines.append(f'AO session `{session["id"]}` {done}' + ('.' if session['ok'] else ' (AO did not answer; do it by hand).'))
     elif settled.get('note'):
-        lines.append(f"**{settled['note']}**")
+        lines.append(f'**{settled["note"]}**')
     elif seen.get('reviewed'):
         if seen['matches']:
             lines.append(f'It merged the commit you reviewed (`{seen["reviewed"][:9]}`).')
