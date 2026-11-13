@@ -5,12 +5,15 @@ blocking  the gate of software-factory bin/ship before the fix (main b6ce2c7): a
           memory wait inside the lock
 poll      the gate of deepseek-stack's ship: a queue file and a holder file, then a non-blocking flock every SHIP_GATE_POLL_SECONDS
 
+GATE_HEAD gives a `new` gate a head (the temporary directory is not a checkout), so a rerun can claim its kept place.
+
 Appends `NAME asked`, `NAME took` and `NAME left`, each with the time, to LOG. Everything is under SHIP_GATE_LOCK, a temporary path.
 """
 
 import fcntl
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -80,7 +83,13 @@ class poll_gate:
         self.lock.close()
 
 
-gate = {'new': lambda: shipgate.machine_gate({'repo': f'test/{name}', 'pr': name}), 'blocking': blocking_gate, 'poll': poll_gate}[mode]
+gate = {
+    'new': lambda: shipgate.machine_gate({'repo': f'test/{name}', 'pr': name, 'head': os.environ.get('GATE_HEAD')}),
+    'blocking': blocking_gate,
+    'poll': poll_gate,
+}[mode]
+# Like bin/ship and gate-run: SIGTERM ends the gate through its clean-up, so its ticket goes.
+signal.signal(signal.SIGTERM, lambda number, _frame: sys.exit(128 + number))
 note('asked')
 with gate():
     note('took')
