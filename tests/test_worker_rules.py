@@ -74,5 +74,18 @@ class NarrationRule(unittest.TestCase):
         self.assertIn(f'- {self.SENTENCE}\n', first)
 
 
+class NoCloudRule(unittest.TestCase):
+    """Owner, 2026-11-13 (item 14): review pages, artifacts, buttons and checks all run on this Mac."""
+
+    SENTENCE = (
+        'Nothing in the Orchestrator flow goes through the cloud: no hosted artifact, no CDN, no dependence on hosted CI; '
+        'the review page and its Merge button are local.'
+    )
+
+    def test_the_rule_is_in_the_first_section_word_for_word(self):
+        first = RULES.read_text().split('\n# ', 1)[0]
+        self.assertIn(f'- {self.SENTENCE}\n', first)
+
+
 if __name__ == '__main__':
     unittest.main()

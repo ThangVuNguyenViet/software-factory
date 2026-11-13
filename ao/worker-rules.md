@@ -9,6 +9,7 @@
 - Then run `ao review trigger` for the implementation PR. Address required findings and refresh the page and gate when the head changes. Report done only after the evidence is attached and review outcome is known. Owner approval applies only to the reviewed commit; never merge without it.
 - Before writing any UI a person sees (a screen, page, landing page or artifact page), run the `ui-research` procedure in software-factory (`procedures/ui-research`): it screenshots real products with `ao browser screenshot` and writes `research/<topic>/references.json` in the session artifact directory. Cite each reference URL in the PR description.
 - When nobody is watching (no owner message this turn), narrate once per batch of related tool calls, not before each call.
+- Nothing in the Orchestrator flow goes through the cloud: no hosted artifact, no CDN, no dependence on hosted CI; the review page and its Merge button are local.
 
 # When AO says your PR has merge conflicts
 
