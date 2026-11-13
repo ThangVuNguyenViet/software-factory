@@ -83,7 +83,7 @@ export function main(argv, { env = process.env, run, call = gh, root } = {}) {
   const { publisher, result } = publishWith({ page, commit, pr: prUrl, merge, requested: config.publisher, env, ...(run ? { run } : {}) });
   if (!result.done) {
     const handed = result.tool ? { tool: result.tool, file_path: result.file_path ?? page, files: result.files ?? {}, capabilities: result.capabilities ?? {} } : null;
-    return { ...out, publisher, call: handed, record: handed ? recordCommand({ pr, commit, report: value('--report'), repo: value('--repo') }) : null };
+    return { ...out, publisher, call: handed, record: handed ? recordCommand({ pr, commit, report, repo: value('--repo') }) : null };
   }
   // local leaves the page where it is: nothing the owner can open from the PR, so nothing is recorded and the check still fails.
   const link = publisher === 'local' ? null : (result.link ?? result.where);
