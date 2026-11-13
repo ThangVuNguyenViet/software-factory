@@ -73,7 +73,7 @@ export function createAoRoleTools(registerCodemode: Registrar, helpers: PiHelper
     // TUI only: in RPC (chat) hosts the delivery arrives as its own prompt and there is no editor to restore into. Registered before
     // the report filter, so Pi's chained transforms hand that filter the delivery alone.
     pi.on('input', (event, ctx) => {
-      if (ctx?.mode !== 'tui') return;
+      if (ctx?.mode !== 'tui' || event.source !== 'interactive') return;
       const split = splitDelivery(event.text);
       if (!split) return;
       ctx.ui.setEditorText(split.draft);

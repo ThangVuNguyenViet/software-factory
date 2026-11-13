@@ -14,10 +14,10 @@ function hook(mode = 'tui') {
   createAoRoleTools(() => {})({ on: (name, fn) => { (handlers[name] ??= []).push(fn); }, getAllTools: () => [], getActiveTools: () => [], setActiveTools() {}, exec: async () => ({ code: 1 }) });
   const editor = [];
   // Like Pi: every input handler runs in order, each on the text the one before returned.
-  const run = (text) => {
+  const run = (text, source = 'interactive') => {
     let result;
     for (const handler of handlers.input ?? []) {
-      const out = handler({ type: 'input', text: result?.text ?? text, source: 'interactive' }, { mode, ui: { setEditorText: (value) => editor.push(value) } });
+      const out = handler({ type: 'input', text: result?.text ?? text, source }, { mode, ui: { setEditorText: (value) => editor.push(value) } });
       if (out) result = out;
     }
     return result;
@@ -45,8 +45,11 @@ test('draft on both sides: joined with the owner spacing, restored exactly', () 
   const result = h.run(`fix the  ${A}flaky test\nin the queue`);
   assert.deepEqual(result, { action: 'transform', text: A });
   assert.deepEqual(h.editor, ['fix the  flaky test\nin the queue']);
-  assert.deepEqual(splitDelivery(`line one\n${A}\nline two`), { deliveries: A, draft: 'line oneline two' });
+  // The owner's own line break where the block went in survives (review of 31f363b: it was lost).
+  assert.deepEqual(splitDelivery(`line one\n${A}\nline two`), { deliveries: A, draft: 'line one\nline two' });
+  assert.deepEqual(splitDelivery(`line one\n\n${A}\nline two`), { deliveries: A, draft: 'line one\n\nline two' });
   assert.deepEqual(splitDelivery(`line one\n\n${A}\n\nline two`), { deliveries: A, draft: 'line one\n\nline two' });
+  assert.deepEqual(splitDelivery(`line one ${A}\nline two`), { deliveries: A, draft: 'line one \nline two' });
 });
 
 test('a delivery with no draft passes through unchanged', () => {
@@ -73,5 +76,12 @@ test('two blocks plus a draft: both blocks are sent, only the owner text goes ba
 test('outside the terminal UI (RPC chat) the input is left alone', () => {
   const h = hook('rpc');
   assert.equal(h.run(`draft ${A}`), undefined);
+  assert.deepEqual(h.editor, []);
+});
+
+test('text an extension sends is left alone: only typed input holds an owner draft', () => {
+  const h = hook();
+  assert.equal(h.run(`draft ${A}`, 'extension'), undefined);
+  assert.equal(h.run(`draft ${A}`, 'rpc'), undefined);
   assert.deepEqual(h.editor, []);
 });

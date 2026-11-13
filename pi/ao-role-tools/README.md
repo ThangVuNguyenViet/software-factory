@@ -253,9 +253,12 @@ draft guard needs a terminal surface inspector, which pi's adapter lacks, so the
 block can land in the middle of what the owner is typing and both go out as one
 prompt. The `input` hook (`delivery-split.mjs`) sends only the delivery blocks,
 all of them in order, and puts the owner's own text back in the editor with
-`ctx.ui.setEditorText`, spacing as typed. A delivery alone, or input with no
-delivery, passes through unchanged. It runs only when `ctx.mode` is `tui`: in RPC
-(chat) hosts a delivery is its own prompt and there is no editor to restore into.
+`ctx.ui.setEditorText`, spacing as typed: where line breaks touch the block on
+both sides the longer run is kept, and line breaks between a block and the start
+or end of the draft (the delivery's own) are dropped. A delivery alone, or input
+with no delivery, passes through unchanged. It runs only on typed input
+(`source` `interactive`) when `ctx.mode` is `tui`: in RPC (chat) hosts a delivery
+is its own prompt and there is no editor to restore into.
 `delivery-split.test.mjs` has one test per rule; `delivery.e2e.test.mjs` checks it
 in a real Pi session bound as TUI and as RPC.
 
