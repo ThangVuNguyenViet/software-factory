@@ -496,6 +496,8 @@ class machine_gate:
         self.awake = None
         # Set when the gate started while memory pressure was critical, after the bounded wait.
         self.ran_under_pressure = None
+        # Set by the gate when a step ran past the time limit; the history line says so.
+        self.timed_out = False
 
     def __enter__(self):
         self.paths.lock.parent.mkdir(parents=True, exist_ok=True)
@@ -608,6 +610,7 @@ class machine_gate:
             'repo': self.ticket.get('repo'),
             'pr': self.ticket.get('pr'),
             'static': bool(self.ticket.get('static')),
+            **({'timedOut': True} if self.timed_out else {}),
         }
         try:
             with open(self.paths.history, 'a') as out:

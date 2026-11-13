@@ -46,6 +46,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -114,30 +115,121 @@ def gate_timeout(config):
     return float(minutes) * 60 if isinstance(minutes, (int, float)) and minutes > 0 else float(GATE_TIMEOUT_SECONDS)
 
 
+class Deadline:
+    """When a gate's time is up, on the wall clock and on the monotonic clock, whichever comes first. macOS's monotonic clock stops
+    while the Mac sleeps (a closed lid on battery sleeps even under caffeinate), so a monotonic deadline alone let PR 118's gate hold
+    the slot for 22,301 s against a 3,600 s limit, of which the Mac slept 21,999 s."""
+
+    def __init__(self, seconds):
+        self.monotonic = time.monotonic() + seconds
+        self.wall = time.time() + seconds
+
+    def left(self):
+        return min(self.monotonic - time.monotonic(), self.wall - time.time())
+
+
+# Each step's processes carry this variable, with a name of their own per run, so one that left the step's process group (setsid,
+# start_new_session, a daemon) is still found and ended; nested gates each add theirs.
+RUN_TAG = 'SHIP_GATE_RUN_'
+
+
+def tagged_pids(tag):
+    """The pids of processes whose environment holds `tag`, other than this one."""
+    needle, pids = f'{tag}=1', set()
+    proc = Path('/proc')
+    if (proc / 'self' / 'environ').exists():
+        for entry in proc.iterdir():
+            if entry.name.isdigit():
+                try:
+                    if needle.encode() in (entry / 'environ').read_bytes().split(b'\0'):
+                        pids.add(int(entry.name))
+                except OSError:
+                    pass
+    else:
+        # macOS: -E appends each process's environment to its command line.
+        for row in sh(['ps', '-axwwE', '-o', 'pid=,command=']).stdout.splitlines():
+            pid, _, line = row.strip().partition(' ')
+            if pid.isdigit() and needle in line.split():
+                pids.add(int(pid))
+    pids.discard(os.getpid())
+    return pids
+
+
+def descendants(root):
+    """The pids below `root` in the process tree now, from one `ps` call."""
+    children = {}
+    for row in sh(['ps', '-axo', 'pid=,ppid=']).stdout.splitlines():
+        parts = row.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found, todo = set(), [root]
+    while todo:
+        for pid in children.get(todo.pop(), []):
+            if pid not in found:
+                found.add(pid)
+                todo.append(pid)
+    return found
+
+
+def end_left_over(tag, known=(), grace=1.0):
+    """Ends what a step left running outside its process group: the processes carrying its tag, and `known` (its tree, read before
+    the group was ended; macOS hides the environment of its own binaries such as /bin/sleep from ps, so a tag alone misses those).
+    SIGTERM, then SIGKILL for whatever is still there after `grace`."""
+    known = set(known)
+    pids = tagged_pids(tag) | known
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 0)):
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if not pids or not wait:
+            return
+        until = time.monotonic() + wait
+        while pids and time.monotonic() < until:
+            time.sleep(0.05)
+            pids = tagged_pids(tag) | {pid for pid in known if running(pid)}
+
+
+def running(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return not sh(['ps', '-o', 'stat=', '-p', str(pid)]).stdout.strip().startswith('Z')
+
+
 def run_gate(command, deadline=None):
     """Runs the gate at low priority in a process group of its own, and ends whatever it left running, also when this is stopped.
-    Past `deadline` (time.monotonic()) the step is ended and EXIT_TIMED_OUT returned, so a hung suite frees the machine's gate."""
+    When `deadline` (a Deadline) runs out the step is ended and EXIT_TIMED_OUT returned, so a hung suite frees the machine's gate."""
+    if deadline is not None and deadline.left() <= 0:
+        print('ship: did not start this step because the gate ran past its time limit.', flush=True)
+        return EXIT_TIMED_OUT
+    tag = RUN_TAG + uuid.uuid4().hex
     # A test runner defaults to one thread per core, which alone can overload the machine; a project's own setting wins.
-    env = {'VITEST_MAX_WORKERS': str(max(2, (os.cpu_count() or 4) // 4)), **os.environ}
+    env = {'VITEST_MAX_WORKERS': str(max(2, (os.cpu_count() or 4) // 4)), **os.environ, tag: '1'}
     child = subprocess.Popen(command, shell=True, start_new_session=True, env=env, preexec_fn=lambda: os.nice(10))
 
     def stop(*_):
         raise SystemExit(143)
 
     signal.signal(signal.SIGTERM, stop)
-    critical = 0
+    critical, tree = 0, set()
     try:
         while True:
             try:
-                wait = MEMORY_POLL_SECONDS if deadline is None else max(0.01, min(MEMORY_POLL_SECONDS, deadline - time.monotonic()))
+                wait = MEMORY_POLL_SECONDS if deadline is None else max(0.01, min(MEMORY_POLL_SECONDS, deadline.left()))
                 return child.wait(timeout=wait)
             except subprocess.TimeoutExpired:
-                if deadline is not None and time.monotonic() >= deadline:
+                if deadline is not None and deadline.left() <= 0:
                     print(
                         'ship: stopped the gate because it ran past its time limit and the other gates on this machine wait for it.',
                         flush=True,
                     )
                     # A hung step may ignore SIGTERM; the slot is freed either way.
+                    tree = descendants(child.pid)
                     try:
                         os.killpg(child.pid, signal.SIGKILL)
                     except (ProcessLookupError, PermissionError):
@@ -151,11 +243,13 @@ def run_gate(command, deadline=None):
                     )
                     return EXIT_TRY_LATER
     finally:
+        tree |= descendants(child.pid)
         try:
             os.killpg(child.pid, signal.SIGTERM)
         # Nothing is left to end. macOS says EPERM rather than ESRCH while the group's last members are exiting.
         except (ProcessLookupError, PermissionError):
             pass
+        end_left_over(tag, tree)
 
 
 def status(args):
@@ -241,7 +335,7 @@ def gate(args):
     with guard, shipgate.machine_gate(ticket) as slot:
         # A step that calls bin/gate-run (a project's own gate script) runs inside this slot instead of queueing behind it.
         os.environ['SHIP_GATE_HELD'] = str(os.getpid())
-        deadline = time.monotonic() + gate_timeout(config)
+        deadline = Deadline(gate_timeout(config))
         for step in planned:
             if code:
                 steps.append({'step': step['name'], 'static': step['static'], 'skipped': True})
@@ -259,12 +353,15 @@ def gate(args):
                     **({'timedOut': True} if code == EXIT_TIMED_OUT else {}),
                 }
             )
+            if code == EXIT_TIMED_OUT:
+                slot.timed_out = True
     result = {
         'ok': code == 0,
         'commit': head(),
         'base': base,
         'steps': steps,
         **({'staticOnly': True} if args.static else {}),
+        **({'timedOut': True} if code == EXIT_TIMED_OUT else {}),
         **({'ranUnderMemoryPressure': slot.ran_under_pressure} if slot.ran_under_pressure else {}),
     }
     (report / 'gate.json').write_text(json.dumps(result, indent=1))
