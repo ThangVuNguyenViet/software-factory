@@ -11,7 +11,8 @@ or a page showing another commit. A PR stacked on another PR's branch is never r
 the default branch, and the work would never reach it (PRs 91 and 92, 2026-11-12). Retarget it to the default branch first.
 Exit 2 means GitHub could not be read.
 
-UNSTABLE whose only failing checks are the review gate itself counts as ready: that gate (the not-reviewed-yet job, or the `reviewed`
+UNSTABLE whose only failing checks are the review gate itself, or hosted jobs GitHub never started (Actions refused for billing, no
+runner: CI not run, which is never a blocker; loop/scripts/ci_state.py), counts as ready: that gate (the not-reviewed-yet job, or the `reviewed`
 job of ship-reviewed.yml) fails on a ready PR until a review page marks its head, so refusing the page for it would never end. Every
 other failed check run, or a failed commit status other than ship/reviewed, still refuses. PR_READY_REVIEW_CHECKS (comma-separated)
 names the review gate's check runs; the default covers hackathon's and software-factory's.
@@ -33,6 +34,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'loop' / 'scripts'))
+import ci_state
 
 READY = ('CLEAN', 'HAS_HOOKS')
 WHY = {
@@ -57,7 +61,6 @@ REVIEW_CHECKS = tuple(
     if name.strip()
 )
 REVIEW_STATUS = 'ship/reviewed'
-FAILED = ('failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure', 'error')
 
 
 class Unreadable(Exception):
@@ -184,7 +187,7 @@ def check(repo, pr, page=None, timeout=90.0, poll=None, sleep=time.sleep, clock=
         sleep(poll)
     head = (pull.get('head') or {}).get('sha', '')
     if merge_state == 'UNSTABLE' and head and not other_failures(repo, head):
-        merge_state = 'UNSTABLE (only the review gate, which waits for this page)'
+        merge_state = 'UNSTABLE (only the review gate, which waits for this page, or CI not run)'
         return finish(pr, page, head, merge_state, pull)
     if merge_state not in READY:
         return False, f'PR {pr} is {merge_state}: {WHY.get(merge_state, "GitHub will not merge it as it is")}', pull
@@ -213,12 +216,10 @@ def finish(pr, page, head, merge_state, pull):
 
 
 def other_failures(repo, head):
-    """The failed checks on `head` other than the review gate: check runs by name, commit statuses by context."""
-    runs = gh_api(f'repos/{repo}/commits/{head}/check-runs?per_page=100').get('check_runs') or []
-    statuses = gh_api(f'repos/{repo}/commits/{head}/status').get('statuses') or []
-    failed = [run.get('name') for run in runs if run.get('conclusion') in FAILED and run.get('name') not in REVIEW_CHECKS]
-    failed += [status.get('context') for status in statuses if status.get('state') in FAILED and status.get('context') != REVIEW_STATUS]
-    return failed
+    """The checks on `head` that really ran and failed, other than the review gate: check runs by name, commit statuses by context.
+    A job GitHub never started (billing, no runner, zero steps) is NOT RUN, never a failure (loop/scripts/ci_state.py)."""
+    found = ci_state.commit_states(gh_api, repo, head)
+    return [name for name, state, _ in found if state == ci_state.FAILED and name not in REVIEW_CHECKS and name != REVIEW_STATUS]
 
 
 def main(argv=None):

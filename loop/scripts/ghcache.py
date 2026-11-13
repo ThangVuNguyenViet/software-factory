@@ -25,6 +25,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import ci_state
+
 GH = os.environ.get('MERGE_BUTTON_GH', 'gh')
 RATE_FLOOR = int(os.environ.get('GH_RATE_FLOOR', '500'))
 MAX_TRIES = 4
@@ -165,8 +167,9 @@ def get_json(repo, path, max_age=15, now=time.time):
 
 def pull_state_or_raise(repo, pr, max_age=15, now=time.time):
     """The PR as the merge code needs it: url, state (OPEN, MERGED, CLOSED), isDraft, headRefName, headRefOid, baseRefName,
-    mergeStateStatus (CLEAN, UNSTABLE, BLOCKED, DIRTY, BEHIND, UNKNOWN, DRAFT, HAS_HOOKS), mergeCommit, ci (SUCCESS, PENDING, FAILURE,
-    NONE), `fetchedAt` (when GitHub last answered) and `stale` (True when the quota floor kept it from being asked again)."""
+    mergeStateStatus (CLEAN, UNSTABLE, BLOCKED, DIRTY, BEHIND, UNKNOWN, DRAFT, HAS_HOOKS), mergeCommit,
+    ci (SUCCESS, PENDING, FAILURE, NOT_RUN or NONE; a job GitHub never started is NOT_RUN), `fetchedAt` (when GitHub last
+    answered) and `stale` (True when the quota floor kept it from being asked again)."""
     cache_path = _root() / f'{_slug(repo)}#{pr}.json'
     with _repo_lock(repo):
         cache = _read(cache_path, {})
@@ -181,6 +184,12 @@ def pull_state_or_raise(repo, pr, max_age=15, now=time.time):
         head = pull['head']['sha']
         status = _get(repo, cache, f'status:{head}', f'repos/{repo}/commits/{head}/status', now())
         runs = _get(repo, cache, f'checks:{head}', f'repos/{repo}/commits/{head}/check-runs?per_page=100', now())
+        # A failed Actions run with no output of its own: only its annotations say whether GitHub refused to start it (billing).
+        notes = {
+            run['id']: _get(repo, cache, f'checks:notes:{run["id"]}:{head}', f'repos/{repo}/check-runs/{run["id"]}/annotations', now())
+            for run in (runs or {}).get('check_runs', [])
+            if run.get('id') and ci_state.needs_evidence(run)
+        }
         answer = {
             'url': pull['html_url'],
             'state': 'MERGED' if pull.get('merged') else pull['state'].upper(),
@@ -191,7 +200,7 @@ def pull_state_or_raise(repo, pr, max_age=15, now=time.time):
             'mergeStateStatus': (pull.get('mergeable_state') or 'unknown').upper(),
             'mergeable': pull.get('mergeable'),
             'mergeCommit': {'oid': pull['merge_commit_sha']} if pull.get('merged') else None,
-            'ci': ci_summary(status, runs),
+            'ci': ci_summary(status, runs, notes),
             'stale': False,
         }
         for key in [k for k in cache if k.startswith(('status:', 'checks:')) and not k.endswith(head)]:
@@ -201,20 +210,10 @@ def pull_state_or_raise(repo, pr, max_age=15, now=time.time):
         return {**answer, 'fetchedAt': cache['at']}
 
 
-def ci_summary(status, runs):
-    """SUCCESS, PENDING, FAILURE or NONE for one commit, from its combined status and its check runs."""
-    states = [s.get('state') for s in (status or {}).get('statuses', [])]
-    for run in (runs or {}).get('check_runs', []):
-        if run.get('status') != 'completed':
-            states.append('pending')
-        elif run.get('conclusion') in ('success', 'neutral', 'skipped'):
-            states.append('success')
-        else:
-            states.append('failure')
-    if not states:
-        return 'NONE'
-    if any(s in ('failure', 'error') for s in states):
-        return 'FAILURE'
-    if any(s == 'pending' for s in states):
-        return 'PENDING'
-    return 'SUCCESS'
+def ci_summary(status, runs, notes=None):
+    """SUCCESS, PENDING, FAILURE, NOT_RUN or NONE for one commit, from its combined status, its check runs and, for a failed Actions
+    run with no output, its annotations (`notes`, by run id). A job GitHub never started (billing, no runner) is NOT_RUN, never
+    FAILURE: hosted CI is optional and the local gate is the truth (loop/scripts/ci_state.py)."""
+    states = [ci_state.status_state(s)[0] for s in (status or {}).get('statuses', [])]
+    states += [ci_state.check_state(run, (notes or {}).get(run.get('id')))[0] for run in (runs or {}).get('check_runs', [])]
+    return ci_state.summary(states)

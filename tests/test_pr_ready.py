@@ -231,6 +231,38 @@ class PrReady(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn('UNSTABLE', done.stderr)
 
+    def test_unstable_from_a_job_github_never_started_is_ci_not_run_and_ready(self):
+        # software-factory PR 121, 2026-11-12: Actions refused both jobs for billing; zero steps, conclusion failure.
+        refused = {
+            'id': 9,
+            'name': 'static / static',
+            'status': 'completed',
+            'conclusion': 'failure',
+            'app': {'slug': 'github-actions'},
+            'output': {'annotations_count': 1},
+        }
+        billing = [
+            {'message': 'The job was not started because recent account payments have failed or your spending limit needs to be increased.'}
+        ]
+        self.fake.answers(pull('unstable'), {'check_runs': [refused]}, billing, {'statuses': []})
+        done = self.ready()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('CI not run', done.stdout)
+
+    def test_a_job_that_ran_and_failed_still_refuses(self):
+        ran = {
+            'id': 9,
+            'name': 'static / static',
+            'status': 'completed',
+            'conclusion': 'failure',
+            'app': {'slug': 'github-actions'},
+            'output': {'annotations_count': 1},
+        }
+        self.fake.answers(pull('unstable'), {'check_runs': [ran]}, [{'message': 'Process completed with exit code 1.'}], {'statuses': []})
+        done = self.ready()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('UNSTABLE', done.stderr)
+
     def test_a_pr_stacked_on_another_branch_is_never_ready(self):
         # PRs 91 and 92 (2026-11-12): merged into a stack branch, they never reached main.
         self.fake.answers(pull('clean', base='ao/ship-process-move/ship-local'))

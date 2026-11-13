@@ -45,6 +45,8 @@ UTC = timezone.utc  # noqa: UP017 (3.9 has no datetime.UTC)
 STALE_AFTER = 120
 LIST_MAX_AGE = 30
 PULL_MAX_AGE = 30
+# A hosted job GitHub never started (billing, no runner) is no verdict on the code and never a blocker (loop/scripts/ci_state.py).
+CI_LABEL = {'NOT_RUN': 'CI not run'}
 
 
 class AoUnreadable(Exception):
@@ -135,7 +137,7 @@ def rows_for(project, sessions, hours, clock, read=None, pull_state=None):
         if pull.get('state') == 'open':
             try:
                 state = pull_state(repo, pull['number'], PULL_MAX_AGE)
-                row.update(head=state['headRefOid'], merge_state=state['mergeStateStatus'], checks=state['ci'])
+                row.update(head=state['headRefOid'], merge_state=state['mergeStateStatus'], checks=CI_LABEL.get(state['ci'], state['ci']))
                 row['fetched_at'] = min(listed_at, state.get('fetchedAt', 0))
                 row['stale_source'] = list_stale or bool(state.get('stale'))
             except (ghcache.RateLimited, RuntimeError, ValueError, KeyError) as error:
