@@ -1,7 +1,7 @@
 # Write the tickets
 
 The owner approved the idea: {idea}
-Explainer: {explainer_url}. Research: {research_file}.
+Explainer: {explainer_url}. Research: {research_file}. Flow promises: {flow}.
 The map: {map}. Its frontier and body:
 
 {frontier}
@@ -27,7 +27,7 @@ tickets:
       - [ ] ...
 ```
 
-Cut the idea into tickets an agent can finish one at a time, each one shippable and reviewable on its own. Each body says why, what changes and how it is accepted. Link the approved explainer in the first ticket's body. Turn every ❓ assumption on the explainer that is still open into an open point on the ticket it touches. Set a ticket's `blocked_by` only when it cannot start before the other is done.
+Cut the idea into tickets an agent can finish one at a time, each one shippable and reviewable on its own. Each body says why, what changes and how it is accepted. Link the approved explainer in the first ticket's body. Turn every ❓ assumption on the explainer that is still open into an open point on the ticket it touches. When the flow-promises check ran, give each promise it found broken its own ticket for the owner's decision on the fix, naming the path and its replay test; when it is `skipped: nobody answered the offer`, add one `research` ticket that runs it. Set a ticket's `blocked_by` only when it cannot start before the other is done.
 
 File nothing yourself: the next step files them, with the labels `ready-for-agent` and `wayfinder:<type>`, as sub-issues of the map, with their blockers.
 

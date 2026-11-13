@@ -107,7 +107,10 @@ class ProposeSkill(unittest.TestCase):
         )
         self.assertIn('# Grill the owner', grill)
         self.assertIn("'source': 'issue'", grill, 'the grill sees what find-prior-research found')
-        research = self.resume({'answers': [{'question': 'Alert by email or push?', 'answer': 'Email'}]})
+        flows = self.resume({'answers': [{'question': 'Alert by email or push?', 'answer': 'Email'}]})
+        self.assertIn('# Check the flow', flows, 'batch-grill-me is followed by the optional flow-promises step')
+        self.assertIn('docs/flows/<flow>/', flows)
+        research = self.resume({'flow': 'skipped: one person reads one email'})
         self.assertIn('# Research only what is missing', research)
         log = self.checkout / 'docs' / 'wayfinder' / 'night-watch' / 'assets' / 'grill-log.jsonl'
         self.assertEqual([json.loads(line)['answer'] for line in log.read_text().splitlines()], ['Email'])
@@ -116,6 +119,7 @@ class ProposeSkill(unittest.TestCase):
         self.assertIn("The owner's verdict", verdict)
         tickets = self.resume({'approved': 'ship', 'explainer_url': 'https://claude.ai/artifact/x'})
         self.assertIn('# Write the tickets', tickets)
+        self.assertIn('Flow promises: skipped: one person reads one email', tickets)
         path = self.folder() / 'tickets.yaml'
         path.write_text(
             f'repo: {REPO}\nmap: 13\ntickets:\n'
