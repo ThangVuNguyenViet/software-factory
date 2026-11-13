@@ -28,12 +28,22 @@ export function globMatch(file, glob, native = path.matchesGlob) {
  * - url: the http(s) page studied; screenshot: an image file, relative to the JSON, that exists;
  * - takeaway: one line, what we take; avoid: one line, what we do not copy.
  *
- * A project configures UI in ship.json → "ui": { "globs": [...], "exempt": [...], "minReferences": 3, "research": "docs/research/ui" }.
+ * A project configures UI in ship.json → "ui": { "globs": [...], "exempt": [...], "explainers": [...], "minReferences": 3,
+ * "research": "docs/research/ui" }. "explainers" adds file name globs, relative to the session artifact folder, of owner-reading
+ * pages (explainers, walkthroughs, reports) that the worker gate never treats as UI.
  */
 
 export const RESEARCH_PROCEDURE = 'procedures/ui-research';
 export const MIN_REFERENCES = 3;
 export const DEFAULT_EXEMPT = Object.freeze(['review*.html', '*-review.html', '**/review*.html', 'research/**', '**/*.test.*', '**/*.spec.*', '**/test/**', '**/tests/**']);
+export const DEFAULT_EXPLAINERS = Object.freeze(['**/*explainer*.html', '**/*walkthrough*.html', '**/*report*.html']);
+
+/**
+ * The page marker of an owner-reading page: <meta name="review-page"> or <meta name="explainer"> (bin/review-page and
+ * explainer/render-explainer.mjs write one), or the shared review stylesheet both inline (<style data-review-shared>).
+ */
+export const hasPageMarker = (html) =>
+  /<meta\s+name=["']?(?:review-page|explainer)["'\s>]/iu.test(html) || /<style\s+data-review-shared[\s>]/iu.test(html);
 
 /** The project's UI settings from ship.json `ui`. */
 export function uiConfig(root) {
@@ -44,6 +54,7 @@ export function uiConfig(root) {
   return {
     globs: Array.isArray(ui.globs) ? ui.globs : [],
     exempt: Array.isArray(ui.exempt) ? [...DEFAULT_EXEMPT, ...ui.exempt] : [...DEFAULT_EXEMPT],
+    explainers: Array.isArray(ui.explainers) ? [...DEFAULT_EXPLAINERS, ...ui.explainers] : [...DEFAULT_EXPLAINERS],
     minReferences: Number.isInteger(ui.minReferences) && ui.minReferences > 0 ? ui.minReferences : MIN_REFERENCES,
     research: typeof ui.research === 'string' && ui.research ? ui.research : 'docs/research/ui',
   };

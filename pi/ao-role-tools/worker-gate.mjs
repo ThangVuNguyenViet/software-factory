@@ -1,16 +1,19 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import shellQuote from 'shell-quote';
-import { RESEARCH_PROCEDURE, matchAny, referenceFiles, referenceProblems, uiConfig, uiGlob } from './references.mjs';
+import { RESEARCH_PROCEDURE, hasPageMarker, matchAny, referenceFiles, referenceProblems, uiConfig, uiGlob } from './references.mjs';
 
 /**
  * The worker's tool_call gate: the owner rules a worker breaks by acting, refused before the tool runs.
  *
- * - UI before research (owner rules O1, O2): writing a UI file needs a references.json with studied references in the
- *   session's research folder, $AO_DATA_DIR/artifacts/$AO_SESSION_ID/research[/<topic>]/references.json. UI files are any
- *   .html in the session artifact folder and the project's ship.json `ui.globs`. `ao artifact add` and
- *   `ao report --artifact` of a UI page are refused the same way: an artifact never reaches the PR gate.
+ * - UI before research (owner rules O1, O2): WRITING a UI file needs a references.json with at least 3 studied references in
+ *   the session's research folder, $AO_DATA_DIR/artifacts/$AO_SESSION_ID/research[/<topic>]/references.json. UI files are the
+ *   project's ship.json `ui.globs` and any .html written into the session artifact folder, except an owner-reading page:
+ *   one carrying the page marker (<meta name="review-page"> or <meta name="explainer">, or the shared review stylesheet that
+ *   bin/review-page and the explainer renderer inline) or named by `ui.explainers` (default *explainer*, *walkthrough*,
+ *   *report* pages). Viewing is never gated: ao preview, ao render, ao artifact add and ao report --artifact of a file that
+ *   is already built pass, because the write that built it was the gated step (owner, 2026-11-12).
  * - No nested subagents (W1): subagent tools are refused.
  * - No merge (W5, C4): `gh pr merge`, `ao pr merge`, the merge API, a push to main or master.
  * - No unpinned force push (C3): --force, -f, +refspec, --force-with-lease without =<branch>:<sha>.
@@ -40,12 +43,21 @@ export function repoRoot(cwd) {
 const inside = (child, parent) => !!parent && (child === parent || child.startsWith(parent + sep));
 const posix = (path) => path.split(sep).join('/');
 
-/** Why `path` is a UI file, or undefined. */
-export function uiReason(path, { cwd, root, artifacts, config }) {
+/** Whether the page about to be written is an owner-reading page: `content` (the new text, when known) or its file name says so. */
+function readingPage(rel, content, config) {
+  if (matchAny(rel, config.explainers)) return true;
+  return typeof content === 'string' && hasPageMarker(content);
+}
+
+/**
+ * Why writing `path` is a UI write, or undefined. `content` is the text being written when the tool call carries it
+ * (write), or the file it comes from (edit of an existing page, cp source); a page with the marker is not UI.
+ */
+export function uiReason(path, { cwd, root, artifacts, config }, content) {
   const absolute = resolve(cwd, path);
   if (inside(absolute, artifacts)) {
     const rel = posix(relative(artifacts, absolute));
-    if (!rel.endsWith('.html') || matchAny(rel, config.exempt)) return undefined;
+    if (!rel.endsWith('.html') || matchAny(rel, config.exempt) || readingPage(rel, content, config)) return undefined;
     return `${absolute} is a UI page in the session artifact folder`;
   }
   if (!inside(absolute, root)) return undefined;
@@ -88,24 +100,18 @@ function segments(command) {
 
 const REDIRECTS = ['>', '>>', '>|'];
 
-/** Files a command writes: redirections, tee, and cp/mv/install/rsync destinations. */
+/** Files a command writes, each with the file its text comes from when the command copies one: redirections, tee, cp/mv/install/rsync. */
 function writtenFiles(words) {
   const files = [];
-  words.forEach((word, i) => { if (REDIRECTS.includes(word) && words[i + 1]) files.push(words[i + 1]); });
+  words.forEach((word, i) => { if (REDIRECTS.includes(word) && words[i + 1]) files.push({ file: words[i + 1] }); });
   const [program, ...args] = words;
   const plain = args.filter((arg, i) => !arg.startsWith('-') && !REDIRECTS.includes(arg) && !REDIRECTS.includes(args[i - 1]));
-  if (program === 'tee') files.push(...plain);
-  if (['cp', 'mv', 'install', 'rsync'].includes(program) && plain.length >= 2) files.push(plain.at(-1));
+  if (program === 'tee') files.push(...plain.map((file) => ({ file })));
+  if (['cp', 'mv', 'install', 'rsync'].includes(program) && plain.length >= 2) files.push({ file: plain.at(-1), from: plain.length === 2 ? plain[0] : undefined });
   return files;
 }
 
-/** Files an `ao artifact add` or `ao report --artifact` names. */
-function artifactFiles(words) {
-  if (words[0] !== 'ao') return [];
-  if (words[1] === 'artifact' && words[2] === 'add') return words.slice(3).filter((arg) => !arg.startsWith('-'));
-  if (words[1] !== 'report') return [];
-  return words.flatMap((arg, i) => (arg === '--artifact' ? [words[i + 1]] : arg.startsWith('--artifact=') ? [arg.slice(11)] : [])).filter(Boolean);
-}
+// `ao artifact add`, `ao report --artifact`, `ao preview` and `ao render` only show a file that already exists: never gated.
 
 const MERGE = 'Workers never merge (owner rules W5, C4): the owner merges the reviewed commit. Push the branch and report the PR head.';
 const UNPINNED = 'Push a rewritten branch only with --force-with-lease=<branch>:<old-head-sha> (owner rule C3).';
@@ -149,17 +155,25 @@ export function guardWorkerCall(event, context = {}) {
     if (!where) { const root = repoRoot(cwd); where = { cwd, root, artifacts: artifactDir(env), config: uiConfig(root) }; }
     return where;
   };
-  const check = (file) => {
-    const why = uiReason(file, place());
+  const read = (file) => {
+    try { return readFileSync(resolve(cwd, file), 'utf8'); } catch { return undefined; }
+  };
+  const check = (file, content) => {
+    const why = uiReason(file, place(), content);
     return why ? researchBlock(why, where.artifacts, where.config) : undefined;
   };
-  if (WRITE_TOOLS.has(name)) return typeof event.input?.path === 'string' ? check(event.input.path) : undefined;
+  if (WRITE_TOOLS.has(name)) {
+    const path = event.input?.path;
+    if (typeof path !== 'string') return undefined;
+    // write carries the new text; an edit keeps the page's head, so the file on disk says what it is.
+    return check(path, name === 'write' ? event.input.content : read(path));
+  }
   if (name !== 'bash' || typeof event.input?.command !== 'string') return undefined;
   for (const words of segments(event.input.command)) {
     const policy = gitPolicyReason(words);
     if (policy) return block(policy);
-    for (const file of [...writtenFiles(words), ...artifactFiles(words)]) {
-      const blocked = check(file);
+    for (const { file, from } of writtenFiles(words)) {
+      const blocked = check(file, from ? read(from) : undefined);
       if (blocked) return blocked;
     }
   }

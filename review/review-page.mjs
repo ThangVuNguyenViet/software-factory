@@ -151,6 +151,7 @@ export function build({ title, body }) {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="generator" content="software-factory review/review-page.mjs">
+<meta name="review-page" content="owner review">
 <title>${escape(title)}</title>
 <style data-review-shared>
 ${SHARED_CSS.trim()}

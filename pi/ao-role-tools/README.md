@@ -89,19 +89,32 @@ wrappers, environment assignments and Git global-option prefixes are denied.
 `worker-gate.mjs` is the worker's `tool_call` guard; `role-tools.ts` calls it for
 every worker tool call, nested codemode calls included. It refuses:
 
-- **UI before research (O1, O2).** A `write`/`edit`, a bash redirection, `tee`,
-  `cp`/`mv` destination, `ao artifact add` or `ao report --artifact` of a UI file,
-  until the session's research folder
-  (`$AO_DATA_DIR/artifacts/$AO_SESSION_ID/research[/<topic>]/references.json`) lists
-  at least 3 references, each with an http(s) `url`, a `screenshot` file that
+- **UI before research (O1, O2).** Writing a UI file: a `write`/`edit`, a bash
+  redirection, `tee`, or a `cp`/`mv` destination, until the session's research
+  folder (`$AO_DATA_DIR/artifacts/$AO_SESSION_ID/research[/<topic>]/references.json`)
+  lists at least 3 references, each with an http(s) `url`, a `screenshot` file that
   exists (relative to the JSON), and one-line `takeaway` and `avoid`. UI files are
-  every `.html` in the session artifact folder and the project's `ship.json` →
-  `ui.globs` (repository globs such as `"apps/*/src/screens/**"`). `ui.exempt`
-  adds files that are not UI; review pages (`review*.html`, `*-review.html`),
-  tests and `research/**` are always exempt; `ui.minReferences` raises the
-  minimum. The block names the missing file and `procedures/ui-research`. An
-  artifact never reaches the PR gate, so this is what stops a page built with no
-  research: hackathon-138's first landing page is the replay test.
+  the project's `ship.json` → `ui.globs` (repository globs such as
+  `"apps/*/src/screens/**"`) and every `.html` written into the session artifact
+  folder. `ui.exempt` adds files that are not UI; review pages (`review*.html`,
+  `*-review.html`), tests and `research/**` are always exempt; `ui.minReferences`
+  raises the minimum. The block names the missing file and `procedures/ui-research`.
+  hackathon-138's first landing page is the replay test, written in the artifact
+  folder and in the app's `ui.globs`.
+  - **Viewing is never gated.** `ao preview`, `ao render`, `ao artifact add` and
+    `ao report --artifact` only show a file that already exists, so they need no
+    `references.json`. The write that built the page was the gated step (owner,
+    2026-11-12; nestle-vn-11 and nestle-vn-12 were refused showing a finished
+    walkthrough and explainer before this).
+  - **Pages for the owner to read are not UI.** An explainer, walkthrough or
+    report page in the session artifact folder is exempt even when written, if it
+    carries the page marker (`<meta name="review-page">`, `<meta name="explainer">`,
+    or the shared stylesheet inlined as `<style data-review-shared>`) or its name
+    matches `*explainer*.html`, `*walkthrough*.html`, `*report*.html` or a
+    `ship.json` → `ui.explainers` glob. `bin/review-page build` and
+    `explainer/render-explainer.mjs` write the marker. A `write` is judged by the
+    new text, an `edit` by the page on disk, a `cp` by its source. The marker
+    never exempts a file under `ui.globs`: product UI always needs its references.
 - **Nested subagents (W1):** `task`, `Task`, `subagent`, `Agent` and similar tools.
 - **Merges (W5, C4):** `gh pr merge`, `ao pr merge`, the merge API, a push to `main`/`master`.
 - **Unpinned force pushes (C3):** `--force`, `-f`, `+refspec`, `--force-with-lease`
