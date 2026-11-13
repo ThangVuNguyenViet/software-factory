@@ -8,6 +8,10 @@
         the confirm page and the merge, bound to 127.0.0.1 only; launchd keeps it running (bin/dev.dartdesk.merge-button.plist)
   merge-button merge --repo OWNER/NAME --pr N --sha SHA --checkout DIR
         the same merge from a terminal
+  merge-button resolved --repo OWNER/NAME --pr N --from OLD --to NEW --checkout DIR
+        run by the quick agent once it resolved a conflict: gates NEW, pushes it pinned to OLD, merges NEW by its sha
+  merge-button unresolved --repo OWNER/NAME --pr N --from OLD --file PATH --why TEXT
+        run by the quick agent when it cannot resolve a file: the PR and the confirm page say which file and why
 
 Local first (owner, 2026-11-12): GitHub is the history, not the engine. GitHub Actions may never report, so the merge rests on the LOCAL
 review receipt bin/ship-local writes for the exact head (ledger.receipt: schema ship-local-receipt/1, signed with this Mac's page key,
@@ -18,14 +22,22 @@ What a click does
   of it. The page's form carries a one-time token; only POST /merge with that token acts. Then, holding a per-PR lock:
    1. Logs the click (plans/reports/loop/events.jsonl in the checkout) before anything else.
    2. Refuses, in plain words, a missing or invalid receipt, a receipt for another head, a PR that is not open, a draft, a branch that
-      moved, a conflict, or a sha the latest page does not show. GitHub is read ONCE by REST (GET pulls/N), as the owner's gh login.
+      moved, or a sha the latest page does not show. GitHub is read by REST only, as the owner's gh login: the PR, and the hosted checks
+      on the head through loop/scripts/ci_state.py. Hosted checks never hold a merge back unless one really ran and failed: a job
+      GitHub never started (billing, no runner, zero steps) is NOT RUN and ignored. The local gate receipt for the exact head is the
+      check (owner, 2026-11-13).
+   2b. A conflict with the base is not a refusal. The click starts ONE quick agent for that conflict (`ao spawn`, a short prompt,
+      one session per reviewed head, recorded in the ledger). It resolves the conflict keeping both sides' intent and runs
+      `merge-button resolved`, which runs the local gate once (`bin/ship gate`, the machine queue gate-run shares), pushes with --force-with-lease pinned to the
+      reviewed head, and merges the NEW head by its sha; the PR comment names both shas. When the agent cannot resolve a file it runs
+      `merge-button unresolved`, and the PR and the confirm page say in one line which file and why.
    3. Merges with one pinned REST call: PUT repos/R/pulls/N/merge, sha=<head>, merge_method=squash. GitHub refuses it if the head
       moved. Never GraphQL and never `ao pr merge` here: AO reads GitHub through GraphQL (SCM_UNAVAILABLE when that quota is spent).
    4. Claims the merge in the ledger (repo, pr, head); only the winner does the one bookkeeping step, by REST: a comment on the PR with
       the receipt summary, the issues the PR body closes closed, and an `ao send` to the session that wrote the receipt. Nothing is
       deleted. A second click, the merge event or the merge-watch poller finds the claim and only acknowledges it.
   AO learns of the merge from the merge-watch poller or from that `ao send`. Nothing here ever reverts a merge.
-Exit codes of `merge`: 0 merged, 1 refused (nothing changed), 2 stopped (said why; nothing merged).
+Exit codes of `merge` and `resolved`: 0 merged (or handed to the quick agent), 1 refused (nothing changed), 2 not merged (said why).
 """
 
 import argparse
@@ -44,11 +56,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
+import ci_state
 import ghcache
 import ledger
 
 PORT = int(os.environ.get('MERGE_BUTTON_PORT', '8765'))
 AO = os.environ.get('MERGE_BUTTON_AO') or 'ao'
+SHIP = os.environ.get('MERGE_BUTTON_SHIP', str(ROOT / 'bin' / 'ship'))
+SELF = str(Path(__file__).resolve())
 TOKEN_TTL = 600
 REVIEW_DONE = 'up_to_date'
 
@@ -57,8 +72,8 @@ class Refused(Exception):
     """Nothing changed; say why."""
 
 
-class Stopped(Exception):
-    """GitHub refused the merge; nothing merged. Say why."""
+class NotMerged(Exception):
+    """Nothing merged; say why in one line."""
 
 
 def run(*command, cwd=None, timeout=900):
@@ -134,8 +149,28 @@ def log_click(checkout, **event):
         events.write(json.dumps({'event': 'merge-click', 'from': 'merge-button', 'at': ledger.now(), **event}) + '\n')
 
 
+def hosted_checks(repo, sha):
+    """[(name, state, why)] of the hosted checks on `sha`, through ci_state (REST only). A job GitHub never started is not-run."""
+
+    def get(path):
+        status, body = gh('GET', path, repo=repo)
+        return body if status == 200 else None
+
+    return ci_state.commit_states(get, repo, sha)
+
+
+def failed_checks(repo, sha):
+    """The hosted checks on `sha` that really ran and failed, as one line each; [] when none did (a check that never ran is ignored)."""
+    return [f'{name} ran and failed ({why})' for name, state, why in hosted_checks(repo, sha) if state == ci_state.FAILED]
+
+
+def conflicted(pull):
+    return pull['mergeable'] is False or pull['mergeableState'] == 'dirty'
+
+
 def checks(repo, pr, sha):
-    """(pull, receipt, reasons to refuse): the local receipt for exactly `sha` and ONE REST read of the PR."""
+    """(pull, receipt, reasons to refuse): the local receipt for exactly `sha`, one REST read of the PR, and its hosted checks. A
+    conflict is not a reason: the click hands it to the quick agent (resolve_conflict)."""
     if not ledger.HEX40.fullmatch(sha or ''):
         raise Refused('the link does not name a full 40-character commit')
     receipt, why = ledger.receipt(repo, pr, sha)
@@ -150,15 +185,16 @@ def checks(repo, pr, sha):
         reasons.append(f'the branch moved to {pull["headRefOid"][:9]} after the receipt was written: commits nobody reviewed')
     if pull['isDraft']:
         reasons.append('the PR is a draft')
-    if pull['mergeable'] is False or pull['mergeableState'] == 'dirty':
-        reasons.append(f'{pull["headRefName"]} conflicts with {pull["baseRefName"]}; its worker resolves it and makes a new page')
-    elif pull['mergeable'] is None and pull['state'] == 'OPEN':
+    if pull['mergeable'] is None and pull['state'] == 'OPEN':
         reasons.append('GitHub has not finished checking whether it merges cleanly; open the link again in a minute')
+    if not reasons:
+        reasons += failed_checks(repo, sha)
     return pull, receipt, reasons
 
 
 def merge(repo, pr, sha, checkout, session=None):
-    """The click: one pinned REST squash merge of `sha` on a valid local receipt, then the bookkeeping once. Returns what happened."""
+    """The click: one pinned REST squash merge of `sha` on a valid local receipt, then the bookkeeping once. A conflict with the base
+    goes to one quick agent instead. Returns what happened."""
     checkout = str(Path(checkout).resolve())
     log_click(checkout, repo=repo, pr=int(pr), sha=sha)
     with ledger.merging(repo, pr):
@@ -167,25 +203,171 @@ def merge(repo, pr, sha, checkout, session=None):
             return {'merged': sha, 'handled': 'already', 'claim': ledger.claimed(repo, pr, sha)}
         if reasons:
             raise Refused('; '.join(reasons))
-        review = review_with_waiver(repo, pr, pull['url'], sha, session)
-        merge_commit = rest_merge(repo, pr, sha)
-        facts = {'reviewed': sha, 'head': sha, 'mergeCommit': merge_commit, 'review': review, 'via': 'github rest'}
-        if not ledger.claim(repo, pr, sha, 'merge-button', **facts):
-            return {'merged': sha, **facts, 'handled': 'already, by another path'}
-        outcome = bookkeep(repo, pr, sha, merge_commit, pull, receipt, review)
-        ledger.finish(repo, pr, sha, outcome)
-        return {'merged': sha, **facts, 'outcome': outcome}
+        if conflicted(pull):
+            return resolve_conflict(repo, pr, sha, pull, checkout)
+        return merge_head(repo, pr, sha, sha, pull, receipt, session)
+
+
+def merge_head(repo, pr, reviewed, head, pull, receipt, session=None, resolved=None):
+    """Merges `head` by its sha (one REST PUT) and does the bookkeeping once. `reviewed` is the head the page showed; a different
+    `head` is the quick agent's resolution of it, named in the PR comment."""
+    review = review_with_waiver(repo, pr, pull['url'], reviewed, session)
+    merge_commit = rest_merge(repo, pr, head)
+    facts = {'reviewed': reviewed, 'head': head, 'mergeCommit': merge_commit, 'review': review, 'via': 'github rest'}
+    if resolved:
+        facts['resolved'] = resolved
+    if not ledger.claim(repo, pr, head, 'merge-button', **facts):
+        return {'merged': head, **facts, 'handled': 'already, by another path'}
+    outcome = bookkeep(repo, pr, head, merge_commit, pull, receipt, review, reviewed=reviewed, resolved=resolved)
+    ledger.finish(repo, pr, head, outcome)
+    return {'merged': head, **facts, 'outcome': outcome}
+
+
+def project_of(repo):
+    """The AO project a repository works in: its name (as the ticket loop's project_of)."""
+    return repo.split('/')[-1]
+
+
+def resolver_prompt(repo, pr, sha, pull, checkout):
+    base, branch = pull['baseRefName'], pull['headRefName']
+    common = f'--repo {repo} --pr {pr} --from {sha}'
+    return (
+        f'Merge conflict on {repo} PR #{pr}: branch {branch} at {sha} conflicts with {base}. The owner already approved this head; '
+        'resolve it now, nothing else.\n'
+        f'1. git fetch origin {base} {branch}; git switch --detach {sha}; git merge origin/{base}.\n'
+        "2. Resolve every conflicted file keeping BOTH sides' intent: the PR's change and what landed on the base. Drop neither side "
+        'and change nothing else. git commit --no-edit.\n'
+        f'3. Run: {SELF} resolved {common} --to $(git rev-parse HEAD) --checkout "$PWD"\n'
+        '   It runs the local gate once, pushes with a lease pinned to the old head and merges the new head by its sha. If it fails, '
+        'say why in one line; do not retry the push by hand.\n'
+        f'If you cannot resolve a file: {SELF} unresolved {common} --file <path> --why "<one line>", then end the session.\n'
+        'Do not open a PR, do not merge any other way, do not force-push.'
+    )
+
+
+def resolve_conflict(repo, pr, sha, pull, checkout):
+    """Hands the conflict of reviewed head `sha` to ONE quick agent (one per conflict, through the ledger). Returns what happened."""
+    known = ledger.resolution(repo, pr, sha)
+    if known:
+        return {'conflict': sha, **known, 'handled': 'already handed to a quick agent'}
+    files = conflict_files(checkout, pull, sha)
+    if not ledger.start_resolution(repo, pr, sha, state='spawning', base=pull['baseRefName'], branch=pull['headRefName'], files=files):
+        return {'conflict': sha, **(ledger.resolution(repo, pr, sha) or {}), 'handled': 'already handed to a quick agent'}
+    spawned = run(
+        AO,
+        'spawn',
+        '--project',
+        project_of(repo),
+        '--name',
+        f'resolve #{pr} {sha[:9]}',
+        '--prompt',
+        resolver_prompt(repo, pr, sha, pull, checkout),
+        timeout=120,
+    )
+    said = (spawned.stdout or spawned.stderr or '').strip()
+    if spawned.returncode:
+        ledger.update_resolution(repo, pr, sha, state='spawn failed', why=said[-300:])
+        raise NotMerged(
+            f'{pull["headRefName"]} conflicts with {pull["baseRefName"]} in {", ".join(files) or "files git names"}, '
+            f'and the quick agent could not start: {said[-200:]}'
+        )
+    session = next(iter(re.findall(r'\b[a-z][\w.-]*-\d+\b', said)), None)
+    ledger.update_resolution(repo, pr, sha, state='resolving', session=session)
+    note(
+        repo,
+        pr,
+        f'`{pull["headRefName"]}` conflicts with `{pull["baseRefName"]}` at `{sha}`'
+        + (f' ({", ".join(f"`{f}`" for f in files)})' if files else '')
+        + f'. A quick agent{" (" + session + ")" if session else ""} resolves it, keeping both sides, and the Merge button '
+        'merges the resolved head by its sha.',
+    )
+    return {'conflict': sha, 'resolving': session, 'files': files}
+
+
+def conflict_files(checkout, pull, sha):
+    """The files `sha` conflicts in with its base, from `git merge-tree` in the checkout (no worktree change); [] when unknown."""
+    run('git', '-C', checkout, 'fetch', '-q', 'origin', pull['baseRefName'], pull['headRefName'], timeout=120)
+    done = run('git', '-C', checkout, 'merge-tree', '--write-tree', '--name-only', '--no-messages', f'origin/{pull["baseRefName"]}', sha)
+    return [line for line in done.stdout.splitlines()[1:] if line.strip()] if done.returncode == 1 else []
+
+
+def note(repo, pr, body):
+    gh('POST', f'repos/{repo}/issues/{pr}/comments', f'body={body}', repo=repo)
+
+
+def resolved(repo, pr, old, new, checkout):
+    """The quick agent's resolution `new` of reviewed head `old`: the local gate once, a push pinned to `old`, the merge of `new`."""
+    if not (ledger.HEX40.fullmatch(old or '') and ledger.HEX40.fullmatch(new or '')):
+        raise Refused('give both heads as full 40-character shas')
+    record = ledger.resolution(repo, pr, old)
+    if not record:
+        raise Refused(f'no conflict of {old[:9]} was handed to a quick agent')
+    if record.get('state') == 'merged':
+        return {'merged': record.get('to'), 'handled': 'already'}
+    checkout = str(Path(checkout).resolve())
+    at = run('git', '-C', checkout, 'rev-parse', 'HEAD').stdout.strip()
+    if at and at != new:
+        raise Refused(f'{checkout} is at {at[:9]}, not the resolution {new[:9]}: the gate runs on the commit it pushes')
+    if run('git', '-C', checkout, 'merge-base', '--is-ancestor', old, new).returncode:
+        raise Refused(f'{new[:9]} does not contain the reviewed head {old[:9]}: the resolution must build on it')
+    with ledger.merging(repo, pr):
+        receipt, why = ledger.receipt(repo, pr, old)
+        if why:
+            raise Refused(why)
+        pull = pull_state(repo, pr)
+        if pull['state'] != 'OPEN':
+            raise Refused(f'the PR is {pull["state"].lower()}')
+        if pull['headRefOid'] not in (old, new):
+            raise Refused(f'the branch moved to {pull["headRefOid"][:9]}, neither the reviewed head nor the resolution')
+        ledger.update_resolution(repo, pr, old, state='gating', to=new)
+        # `ship gate` takes the machine queue itself (bin/shipgate.py, the queue bin/gate-run uses); wrapping it in gate-run would
+        # take this worktree's gate guard twice and refuse itself.
+        gate = run(
+            SHIP, 'gate', '--report', str(Path(checkout) / 'plans/reports/ship-resolve'), '--pr', str(pr), cwd=checkout, timeout=7200
+        )
+        if gate.returncode:
+            ledger.update_resolution(repo, pr, old, state='gate failed')
+            raise NotMerged(f'the local gate failed on the resolution {new[:9]}: {(gate.stdout + gate.stderr).strip()[-300:]}')
+        if pull['headRefOid'] == old:
+            pushed = run(
+                'git',
+                '-C',
+                checkout,
+                'push',
+                '-q',
+                f'--force-with-lease={pull["headRefName"]}:{old}',
+                'origin',
+                f'{new}:refs/heads/{pull["headRefName"]}',
+                timeout=300,
+            )
+            if pushed.returncode:
+                ledger.update_resolution(repo, pr, old, state='push refused')
+                raise NotMerged(
+                    f'the push of {new[:9]} was refused (someone pushed to {pull["headRefName"]}): {pushed.stderr.strip()[-200:]}'
+                )
+        ledger.record_reviewed(repo, pr, new, page=receipt.get('page'), via=f'quick agent resolution of {old}')
+        merged = merge_head(repo, pr, old, new, pull, receipt, resolved={'from': old, 'to': new, 'files': record.get('files', [])})
+        ledger.update_resolution(repo, pr, old, state='merged')
+        return merged
+
+
+def unresolved(repo, pr, old, file, why):
+    """The quick agent could not resolve `file`: one line on the PR and in the ledger, which the confirm page shows."""
+    line = f'Not merged: the quick agent could not resolve `{file}` ({why}).'
+    ledger.update_resolution(repo, pr, old, state='unresolved', file=file, why=why)
+    note(repo, pr, line + f' The reviewed head `{old}` is unchanged.')
+    return line
 
 
 def rest_merge(repo, pr, head):
     """GitHub's REST squash merge of `head` only (PUT pulls/N/merge with sha=head; GitHub refuses it when the head moved). Returns the
-    merge commit. Raises Stopped, saying why, when nothing merged."""
+    merge commit. Raises NotMerged, saying why, when nothing merged."""
     status, answer = gh('PUT', f'repos/{repo}/pulls/{pr}/merge', f'sha={head}', 'merge_method=squash', repo=repo)
     if status == 200 and answer.get('merged'):
         return answer.get('sha')
     meaning = {409: 'the branch moved', 405: 'GitHub says it cannot be merged as it is', 422: 'GitHub refused the request'}.get(status, '')
     detail = answer.get('message') or f'HTTP {status}'
-    raise Stopped(f"GitHub's merge of {head[:9]} was refused: {meaning + ': ' if meaning else ''}{detail}. Nothing merged.")
+    raise NotMerged(f"GitHub's merge of {head[:9]} was refused: {meaning + ': ' if meaning else ''}{detail}. Nothing merged.")
 
 
 CLOSES = re.compile(r'\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+([\w.-]+/[\w.-]+)?#(\d+)', re.IGNORECASE)
@@ -200,7 +382,7 @@ def linked_issues(repo, body):
     return found
 
 
-def receipt_summary(repo, pr, sha, merge_commit, receipt, review):
+def receipt_summary(repo, pr, sha, merge_commit, receipt, review, resolved=None):
     gate = receipt.get('gate') or {}
     steps = ', '.join(
         f'{s.get("step")} {"ok" if s.get("exitCode") == 0 else "exit " + str(s.get("exitCode"))}' for s in gate.get('steps') or []
@@ -213,6 +395,15 @@ def receipt_summary(repo, pr, sha, merge_commit, receipt, review):
         f'- Receipt: written {receipt.get("at")}' + (f' by {receipt["session"]}' if receipt.get('session') else ''),
         f'- Code review of this head: {review}',
     ]
+    if resolved:
+        files = ', '.join(f'`{f}`' for f in resolved.get('files') or []) or 'the conflicted files'
+        lines[1:1] = [
+            '',
+            (
+                f'The review page showed `{resolved["from"]}`. It conflicted with the base in {files}; a quick agent resolved it keeping '
+                f'both sides as `{resolved["to"]}`, the local gate passed on it, and that head merged.'
+            ),
+        ]
     line = review_line(review)
     if line:
         lines += ['', f'**{line}**']
@@ -225,15 +416,18 @@ def review_line(review):
     return said(review)
 
 
-def bookkeep(repo, pr, sha, merge_commit, pull, receipt, review):
+def bookkeep(repo, pr, sha, merge_commit, pull, receipt, review, reviewed=None, resolved=None):
     """The one step after the merge, run only by the path that claimed it, all by REST: a comment on the PR with the receipt summary,
     the issues the PR body names closed, and a note to the session that posted the receipt. Deletes nothing."""
-    outcome = {'verdict': 'seen', 'reviewed': sha, 'merged_head': sha, 'review': review, 'closed': [], 'skipped': []}
+    outcome = {'verdict': 'seen', 'reviewed': reviewed or sha, 'merged_head': sha, 'review': review, 'closed': [], 'skipped': []}
     line = review_line(review)
     if line:
         outcome['review_warning'] = line
     status, _ = gh(
-        'POST', f'repos/{repo}/issues/{pr}/comments', f'body={receipt_summary(repo, pr, sha, merge_commit, receipt, review)}', repo=repo
+        'POST',
+        f'repos/{repo}/issues/{pr}/comments',
+        f'body={receipt_summary(repo, pr, sha, merge_commit, receipt, review, resolved)}',
+        repo=repo,
     )
     outcome['commented'] = status == 201
     for number in linked_issues(repo, pull.get('body')):
@@ -251,8 +445,13 @@ def bookkeep(repo, pr, sha, merge_commit, pull, receipt, review):
             '--session',
             session,
             '--message',
-            f"PR #{pr} merged at {sha[:9]} (the commit your review page showed) with the owner's Merge button. "
-            'Report done (ao report --done) and stop; do not push to this branch again.',
+            f"PR #{pr} merged at {sha[:9]} with the owner's Merge button"
+            + (
+                f", the quick agent's resolution of {reviewed[:9]} (the commit your page showed). "
+                if reviewed and reviewed != sha
+                else '. '
+            )
+            + 'Report done (ao report --done); this branch takes no more pushes.',
             timeout=60,
         )
         outcome['told'] = {'session': session, 'ok': told.returncode == 0}
@@ -295,6 +494,25 @@ def confirm_page(repo, pr, sha, checkout):
             f'<p>Review page: <a href="{html.escape(page_url)}">{html.escape(receipt["page"])}</a></p>',
         ]
     rows.append(f'<p class="{"" if review in (REVIEW_DONE, "waived") else "warn"}">Code review for this commit: {html.escape(review)}</p>')
+    hosted = hosted_checks(repo, sha) if not reasons else []
+    if hosted:
+        rows.append(f'<p>Hosted CI: {html.escape(ci_state.page_label([state for _, state, _ in hosted]))}</p>')
+    known = ledger.resolution(repo, pr, sha)
+    if known and known.get('state') == 'unresolved':
+        reasons = [*reasons, f'the quick agent could not resolve {known.get("file")} ({known.get("why")})']
+    elif known:
+        reasons = [
+            *reasons,
+            (
+                f'a quick agent{" (" + known["session"] + ")" if known.get("session") else ""} is resolving the conflict '
+                f'with {pull["baseRefName"]} ({known.get("state")}); the resolved head merges by its sha when its gate passes'
+            ),
+        ]
+    elif conflicted(pull) and not reasons:
+        rows.append(
+            f'<p class="warn">{html.escape(pull["headRefName"])} conflicts with {html.escape(pull["baseRefName"])}: Merge hands '
+            'it to a quick agent that resolves it keeping both sides, gates it once and merges the resolved head by its sha.</p>'
+        )
     if reasons:
         return page(
             'Cannot merge',
@@ -345,8 +563,8 @@ class Handler(BaseHTTPRequestHandler):
             done = merge(task['repo'], task['pr'], task['sha'], task['checkout'])
         except ledger.Busy as busy:
             return self._send(409, page('Busy', f'<p class="warn">{html.escape(str(busy))}</p>'))
-        except (Refused, Stopped) as stop:
-            return self._send(409, page('Not merged', f'<h1>Not merged</h1><p class="bad">{html.escape(str(stop))}</p>'))
+        except (Refused, NotMerged) as said:
+            return self._send(409, page('Not merged', f'<h1>Not merged</h1><p class="bad">{html.escape(str(said))}</p>'))
         return self._send(200, page('Merged', f'<h1>Merged</h1><pre>{html.escape(json.dumps(done, indent=2))}</pre>'))
 
     def log_message(self, *args):
@@ -387,6 +605,18 @@ def main(argv=None):
     merged.add_argument('--pr', required=True)
     merged.add_argument('--sha', required=True)
     merged.add_argument('--checkout', required=True)
+    fixed = commands.add_parser('resolved')
+    fixed.add_argument('--repo', required=True)
+    fixed.add_argument('--pr', required=True)
+    fixed.add_argument('--from', dest='old', required=True)
+    fixed.add_argument('--to', dest='new', required=True)
+    fixed.add_argument('--checkout', required=True)
+    stuck = commands.add_parser('unresolved')
+    stuck.add_argument('--repo', required=True)
+    stuck.add_argument('--pr', required=True)
+    stuck.add_argument('--from', dest='old', required=True)
+    stuck.add_argument('--file', required=True)
+    stuck.add_argument('--why', required=True)
     args = parser.parse_args(argv)
     if args.command == 'link':
         print(link(args.repo, args.pr, args.sha, args.checkout, args.page))
@@ -394,13 +624,20 @@ def main(argv=None):
     if args.command == 'serve':
         serve(args.port)
         return 0
+    if args.command == 'unresolved':
+        print(unresolved(args.repo, args.pr, args.old, args.file, args.why))
+        return 2
     try:
-        print(json.dumps(merge(args.repo, args.pr, args.sha, args.checkout), indent=2))
+        if args.command == 'resolved':
+            done = resolved(args.repo, args.pr, args.old, args.new, args.checkout)
+        else:
+            done = merge(args.repo, args.pr, args.sha, args.checkout)
+        print(json.dumps(done, indent=2))
     except (Refused, ledger.Busy) as refused:
         print(f'merge-button: refused: {refused}', file=sys.stderr)
         return 1
-    except Stopped as stopped:
-        print(f'merge-button: stopped, nothing merged: {stopped}', file=sys.stderr)
+    except NotMerged as said:
+        print(f'merge-button: not merged: {said}', file=sys.stderr)
         return 2
     return 0
 
