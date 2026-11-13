@@ -5,6 +5,7 @@ offline when the merge happened (the sweep finds it later). Each merge is handle
 The click merges on the local review receipt (ship-local-receipt/1) with one pinned REST merge. GitHub (`gh api`) and AO are fakes that
 fail on GraphQL or `ao pr merge`, and any socket beyond 127.0.0.1 fails the test."""
 
+import ast
 import hashlib
 import hmac
 import importlib.machinery
@@ -230,6 +231,7 @@ class FakeGitHub:
         }
         self.issues = {9: {'number': 9, 'state': 'open'}}
         self.refuse_merge = None
+        self.check_runs, self.annotations, self.comments = [], {}, []
 
     def answer(self, status, body):
         raw = f'HTTP/2.0 {status} X\nX-Ratelimit-Remaining: 4000\nX-Ratelimit-Reset: 9999999999\n\n{json.dumps(body)}'
@@ -257,7 +259,14 @@ class FakeGitHub:
             self.pull.update(merged=True, state='closed', merge_commit_sha=M)
             return self.answer(200, {'merged': True, 'sha': M})
         if (method, path) == ('POST', 'repos/o/r/issues/7/comments'):
+            self.comments.append(fields['body'])
             return self.answer(201, {'id': 1})
+        if method == 'GET' and '/check-runs?' in path:
+            return self.answer(200, {'check_runs': self.check_runs})
+        if method == 'GET' and path.startswith('repos/o/r/check-runs/') and path.endswith('/annotations'):
+            return self.answer(200, self.annotations.get(int(path.split('/')[4]), []))
+        if method == 'GET' and path.startswith('repos/o/r/commits/') and path.endswith('/status'):
+            return self.answer(200, {'state': 'pending', 'statuses': []})
         if path.startswith('repos/o/r/issues/'):
             issue = self.issues.get(int(path.rsplit('/', 1)[1]))
             if issue is None:
@@ -374,7 +383,7 @@ class Button(WithReceipt):
         self.assertEqual(done['merged'], A)
         self.assertEqual(done['mergeCommit'], M)
         self.assertEqual(gh.merges(), [('PUT', 'repos/o/r/pulls/7/merge', {'sha': A, 'merge_method': 'squash'})])
-        self.assertEqual([c for c in gh.calls if c[1] == 'repos/o/r/pulls/7'], [('GET', 'repos/o/r/pulls/7', {})])  # one read
+        self.assertEqual([c for c in gh.calls if c[1] == 'repos/o/r/pulls/7'], [('GET', 'repos/o/r/pulls/7', {})])  # one PR read
         comment = next(c for c in gh.calls if c[0] == 'POST')[2]['body']
         self.assertIn(f'Merged `{A}`', comment)
         self.assertIn(f'Gate: passed on `{A}` (tests ok)', comment)
@@ -424,10 +433,6 @@ class Button(WithReceipt):
         self.write_receipt()
         self.assertIn('the PR is a draft', self.refused(FakeGitHub(self, draft=True)))
 
-    def test_a_conflict_is_refused(self):
-        self.write_receipt()
-        self.assertIn('feature conflicts with main', self.refused(FakeGitHub(self, mergeable=False, mergeable_state='dirty')))
-
     def test_a_gate_that_has_not_passed_is_refused(self):
         self.write_receipt(gate='failed')
         self.assertIn('the gate has not passed: it is failed (gate.state)', self.refused(FakeGitHub(self)))
@@ -446,7 +451,7 @@ class Button(WithReceipt):
         self.write_receipt()
         gh = FakeGitHub(self)
         gh.refuse_merge = 405
-        with mock.patch.object(button, 'run', gh), self.assertRaises(button.Stopped) as stopped:
+        with mock.patch.object(button, 'run', gh), self.assertRaises(button.NotMerged) as stopped:
             button.merge('o/r', 7, A, self.checkout)
         self.assertIn('GitHub says it cannot be merged as it is: Pull Request is not mergeable. Nothing merged.', str(stopped.exception))
         self.assertIsNone(ledger.claimed('o/r', 7, A))
@@ -482,6 +487,190 @@ class Button(WithReceipt):
         self.assertNotIn("'pr', 'merge'", code)
         self.assertNotIn('ghcache.pull_state_or_raise', code)
         self.assertNotIn('claim-pr', code)
+
+
+BILLING = 'The job was not started because recent account payments have failed or your spending limit needs to be increased.'
+
+
+def actions_run(run_id, conclusion='failure', annotations=1, name='static / static'):
+    return {
+        'id': run_id,
+        'name': name,
+        'status': 'completed',
+        'conclusion': conclusion,
+        'app': {'slug': 'github-actions'},
+        'output': {'title': None, 'summary': None, 'text': None, 'annotations_count': annotations},
+    }
+
+
+class HostedChecks(WithReceipt):
+    """Owner, 2026-11-13: hosted checks never hold a merge back unless one really ran and failed; the local receipt is the check."""
+
+    def test_a_check_github_refused_for_billing_does_not_stop_the_merge(self):
+        self.write_receipt()
+        gh = FakeGitHub(self)
+        gh.check_runs = [actions_run(1), actions_run(2, name='reviewed / reviewed')]
+        gh.annotations = {1: [{'message': BILLING}], 2: [{'message': BILLING}]}
+        done = self.click(gh)
+        self.assertEqual(done['merged'], A)
+        self.assertEqual(gh.merges(), [('PUT', 'repos/o/r/pulls/7/merge', {'sha': A, 'merge_method': 'squash'})])
+
+    def test_a_check_that_really_ran_and_failed_stops_the_merge(self):
+        self.write_receipt()
+        gh = FakeGitHub(self)
+        failed = actions_run(3, name='tests')
+        failed['output'] = {'title': '2 tests failed', 'summary': 'FAILED tests/test_x.py', 'annotations_count': 0}
+        gh.check_runs = [failed, actions_run(1)]
+        gh.annotations = {1: [{'message': BILLING}]}
+        with mock.patch.object(button, 'run', gh), self.assertRaises(button.Refused) as refused:
+            button.merge('o/r', 7, A, self.checkout)
+        self.assertEqual(str(refused.exception), 'tests ran and failed (failure)')
+        self.assertEqual(gh.merges(), [])
+
+    def test_the_confirm_page_says_ci_not_run_and_offers_the_merge(self):
+        self.write_receipt()
+        gh = FakeGitHub(self)
+        gh.check_runs = [actions_run(1)]
+        gh.annotations = {1: [{'message': BILLING}]}
+        with mock.patch.object(button, 'run', gh):
+            body = button.confirm_page('o/r', 7, A, '/c').decode()
+        self.assertIn('Hosted CI: CI not run', body)
+        self.assertIn('<form method="post"', body)
+
+
+class Conflict(WithReceipt):
+    """A conflict with the base goes to ONE quick agent; its resolution is gated once, pushed pinned and merged by its new sha."""
+
+    def setUp(self):
+        super().setUp()
+        self.gh = FakeGitHub(self, mergeable=False, mergeable_state='dirty')
+        self.spawned, self.git, self.gates = [], [], []
+        self.gate_code = 0
+        self.spawn_answer = (0, 'Spawned session software-fac-91 in software-factory\n', '')
+        self.write_receipt()
+
+    def fake_run(self, *command, cwd=None, timeout=900):
+        if command[:2] == (button.AO, 'spawn'):
+            self.spawned.append(command)
+            code, out, err = self.spawn_answer
+            return subprocess.CompletedProcess(command, code, out, err)
+        if command[0] == 'git':
+            self.git.append(command)
+            if 'push' in command and self.gate_code == 0:
+                self.gh.pull['head']['sha'] = command[-1].split(':')[0]  # the branch now points at the pushed resolution
+            if 'rev-parse' in command:
+                return subprocess.CompletedProcess(command, 0, B + '\n', '')
+            if 'merge-tree' in command:
+                return subprocess.CompletedProcess(command, 1, 'f' * 40 + '\nbin/ship\nREADME.md\n', '')
+            return subprocess.CompletedProcess(command, 0, '', '')
+        if command[:2] == (button.SHIP, 'gate'):
+            self.gates.append(command)
+            return subprocess.CompletedProcess(command, self.gate_code, 'gate output', '')
+        return self.gh(*command, cwd=cwd, timeout=timeout)
+
+    def click(self):
+        with mock.patch.object(button, 'run', self.fake_run):
+            return button.merge('o/r', 7, A, self.checkout)
+
+    def resolved(self, new=B):
+        with mock.patch.object(button, 'run', self.fake_run):
+            return button.resolved('o/r', 7, A, new, self.checkout)
+
+    def test_a_conflict_calls_the_resolver_once(self):
+        done = self.click()
+        self.assertEqual(done, {'conflict': A, 'resolving': 'software-fac-91', 'files': ['bin/ship', 'README.md']})
+        self.assertEqual(len(self.spawned), 1)
+        spawn = self.spawned[0]
+        self.assertEqual(spawn[2:6], ('--project', 'r', '--name', f'resolve #7 {A[:9]}'))
+        prompt = spawn[spawn.index('--prompt') + 1]
+        self.assertIn("keeping BOTH sides' intent", prompt)
+        self.assertIn(f'resolved --repo o/r --pr 7 --from {A} --to $(git rev-parse HEAD)', prompt)
+        self.assertEqual(self.gh.merges(), [])
+        self.assertIn('A quick agent (software-fac-91) resolves it', self.gh.comments[0])
+        again = self.click()
+        self.assertEqual(again['handled'], 'already handed to a quick agent')
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_the_resolved_head_is_gated_once_pushed_pinned_and_merged_by_its_sha(self):
+        self.click()
+        done = self.resolved()
+        self.assertEqual(done['merged'], B)
+        self.assertEqual(done['reviewed'], A)
+        self.assertEqual(len(self.gates), 1)
+        self.assertEqual(self.gates[0][:2], (button.SHIP, 'gate'))
+        push = next(c for c in self.git if 'push' in c)
+        self.assertIn(f'--force-with-lease=feature:{A}', push)
+        self.assertIn(f'{B}:refs/heads/feature', push)
+        self.assertEqual(self.gh.merges(), [('PUT', 'repos/o/r/pulls/7/merge', {'sha': B, 'merge_method': 'squash'})])
+        comment = self.gh.comments[-1]
+        self.assertIn(f'The review page showed `{A}`', comment)
+        self.assertIn(f'resolved it keeping both sides as `{B}`', comment)
+        self.assertIn('`bin/ship`, `README.md`', comment)
+        self.assertEqual(ledger.claimed('o/r', 7, B)['reviewed'], A)
+        self.assertEqual(ledger.resolution('o/r', 7, A)['state'], 'merged')
+        self.assertEqual(self.resolved()['handled'], 'already')
+        self.assertEqual(len(self.gh.merges()), 1)
+
+    def test_a_resolution_whose_gate_fails_is_not_pushed_or_merged(self):
+        self.click()
+        self.gate_code = 1
+        with self.assertRaises(button.NotMerged) as said:
+            self.resolved()
+        self.assertIn(f'the local gate failed on the resolution {B[:9]}', str(said.exception))
+        self.assertFalse([c for c in self.git if 'push' in c])
+        self.assertEqual(self.gh.merges(), [])
+
+    def test_a_file_the_agent_cannot_resolve_is_named_in_one_line(self):
+        self.click()
+        with mock.patch.object(button, 'run', self.fake_run):
+            line = button.unresolved('o/r', 7, A, 'bin/ship', 'both sides rewrote gate() differently')
+            body = button.confirm_page('o/r', 7, A, '/c').decode()
+        self.assertEqual(line, 'Not merged: the quick agent could not resolve `bin/ship` (both sides rewrote gate() differently).')
+        self.assertIn(line, self.gh.comments[-1])
+        self.assertIn('the quick agent could not resolve bin/ship (both sides rewrote gate() differently)', body)
+        self.assertNotIn('<form', body)
+
+    def test_a_resolver_that_cannot_start_says_which_files(self):
+        self.spawn_answer = (1, '', 'project not found')
+        with self.assertRaises(button.NotMerged) as said:
+            self.click()
+        self.assertEqual(
+            str(said.exception),
+            'feature conflicts with main in bin/ship, README.md, and the quick agent could not start: project not found',
+        )
+
+    def test_a_resolution_must_build_on_the_reviewed_head(self):
+        self.click()
+
+        def not_ancestor(*command, cwd=None, timeout=900):
+            if command[0] == 'git' and 'merge-base' in command:
+                return subprocess.CompletedProcess(command, 1, '', '')
+            return self.fake_run(*command, cwd=cwd, timeout=timeout)
+
+        with mock.patch.object(button, 'run', not_ancestor), self.assertRaises(button.Refused) as refused:
+            button.resolved('o/r', 7, A, B, self.checkout)
+        self.assertIn('does not contain the reviewed head', str(refused.exception))
+        self.assertEqual(self.gates, [])
+
+    def test_the_gate_runs_on_the_commit_that_is_pushed(self):
+        self.click()
+        with self.assertRaises(button.Refused) as refused:
+            self.resolved(new='e' * 40)
+        self.assertIn(f'not the resolution {"e" * 9}', str(refused.exception))
+        self.assertEqual(self.gates, [])
+
+    def test_nothing_the_button_says_is_stop_ship_or_changes(self):
+        # Owner, 2026-11-13: the button never says stop, ship or changes:, and never reverts. Every sentence it can say is checked.
+        tree = ast.parse((ROOT / 'bin' / 'merge-button').read_text())
+        docstrings = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+        said = [
+            n.value
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and ' ' in n.value and id(n) not in docstrings
+        ]
+        self.assertTrue(said)
+        for text in said:
+            self.assertNotRegex(text.lower(), r'\bstop(ped)?\b|\bship\b|changes:|revert', text)
 
 
 class Server(WithReceipt):

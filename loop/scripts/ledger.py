@@ -13,6 +13,7 @@ Layout under SHIP_LEDGER_DIR (default ~/.dsh/state/ship-ledger):
   merges/<owner>__<name>#<pr>@<sha>.acks.jsonl   one line per later path that found the claim
   locks/<owner>__<name>#<pr>.lock         held while the merge button works on a PR, so two clicks never merge twice
   receipts/<owner>__<name>#<pr>@<sha>.json  the local review receipt bin/ship-local writes for that exact head (below)
+  resolving/<owner>__<name>#<pr>@<sha>.json one quick agent per conflict of that reviewed head with its base: who, which files, the outcome
 
 The local review receipt (schema ship-local-receipt/1, agreed with software-factory-35 on 2026-11-12) is what the Merge button merges on,
 instead of GitHub CI: {schema, repo, pr, head, base, page, pageSha256, merge, gate: {state, position, commit, steps}, session, reported,
@@ -171,6 +172,33 @@ def receipt(repo, pr, sha):
     if hashlib.sha256(page).hexdigest() != found.get('pageSha256'):
         return None, f'the review page {found.get("page")} changed after the receipt was written (pageSha256)'
     return found, None
+
+
+def resolution_path(repo, pr, sha):
+    return root() / 'resolving' / f'{slug(repo, pr)}@{sha}.json'
+
+
+def start_resolution(repo, pr, sha, **facts):
+    """True when this call is the first for the conflict of reviewed head `sha`, so it alone starts the quick agent."""
+    path = resolution_path(repo, pr, sha)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, 'w') as out:
+        out.write(json.dumps({'at': now(), **facts}, indent=2) + '\n')
+    return True
+
+
+def resolution(repo, pr, sha):
+    """The record of the conflict of reviewed head `sha`, or None."""
+    return _read(resolution_path(repo, pr, sha))
+
+
+def update_resolution(repo, pr, sha, **facts):
+    path = resolution_path(repo, pr, sha)
+    _write_atomic(path, {**(_read(path) or {}), **facts})
 
 
 def _alive(pid):
