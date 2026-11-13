@@ -31,10 +31,10 @@ Drop-when: upstream splits messageId-less ACP thought chunks into blocks itself,
  create mode 100644 backend/internal/adapters/chatdriver/acp/thought_blocks_test.go
 
 diff --git a/backend/internal/adapters/chatdriver/acp/client.go b/backend/internal/adapters/chatdriver/acp/client.go
-index 9f27a7b..eb22100 100644
+index a7b9afd..68b695a 100644
 --- a/backend/internal/adapters/chatdriver/acp/client.go
 +++ b/backend/internal/adapters/chatdriver/acp/client.go
-@@ -709,6 +709,9 @@ func (c *conversation) processUpdate(params acpsdk.SessionNotification) error {
+@@ -712,6 +712,9 @@ func (c *conversation) processUpdate(params acpsdk.SessionNotification) error {
  	if providerOutputResumed {
  		c.completeProviderFailure(turnID, emit)
  	}
@@ -44,7 +44,7 @@ index 9f27a7b..eb22100 100644
  	switch {
  	case update.AgentMessageChunk != nil:
  		c.mu.Lock()
-@@ -753,8 +756,8 @@ func (c *conversation) processUpdate(params acpsdk.SessionNotification) error {
+@@ -756,8 +759,8 @@ func (c *conversation) processUpdate(params acpsdk.SessionNotification) error {
  		if isCompacting {
  			break
  		}

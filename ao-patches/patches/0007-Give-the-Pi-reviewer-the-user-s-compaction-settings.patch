@@ -211,6 +211,3 @@ index 9427337..2700485 100644
  // claudeCodeProvider is the Pi provider id the pi-claude-code package
  // registers; claudeCodePackage is where `pi install` clones it.
  const claudeCodeProvider = "claude-code"
--- 
-2.44.0
-

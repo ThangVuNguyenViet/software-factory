@@ -37,10 +37,10 @@ Drop-when: upstream splits messageId-less ACP message chunks into blocks itself,
  create mode 100644 backend/internal/adapters/chatdriver/acp/testdata/pi_message_blocks_owner_sample.json
 
 diff --git a/backend/internal/adapters/chatdriver/acp/client.go b/backend/internal/adapters/chatdriver/acp/client.go
-index eb22100..3d0a3e6 100644
+index 68b695a..9fc983e 100644
 --- a/backend/internal/adapters/chatdriver/acp/client.go
 +++ b/backend/internal/adapters/chatdriver/acp/client.go
-@@ -712,6 +712,9 @@ func (c *conversation) processUpdate(params acpsdk.SessionNotification) error {
+@@ -715,6 +715,9 @@ func (c *conversation) processUpdate(params acpsdk.SessionNotification) error {
  	if endsThoughtBlock(update) {
  		c.closeThoughtBlock(turnID, emit)
  	}
@@ -50,7 +50,7 @@ index eb22100..3d0a3e6 100644
  	switch {
  	case update.AgentMessageChunk != nil:
  		c.mu.Lock()
-@@ -725,9 +728,9 @@ func (c *conversation) processUpdate(params acpsdk.SessionNotification) error {
+@@ -728,9 +731,9 @@ func (c *conversation) processUpdate(params acpsdk.SessionNotification) error {
  			}
  			break
  		}
@@ -61,7 +61,7 @@ index eb22100..3d0a3e6 100644
  				c.mu.Lock()
  				item, existed := c.nestedMessages[id]
  				item.text += delta
-@@ -744,6 +747,7 @@ func (c *conversation) processUpdate(params acpsdk.SessionNotification) error {
+@@ -747,6 +750,7 @@ func (c *conversation) processUpdate(params acpsdk.SessionNotification) error {
  					ProviderItemID: id, Delta: delta})
  				break
  			}

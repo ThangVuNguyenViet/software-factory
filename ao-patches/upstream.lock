@@ -1,11 +1,17 @@
 {
-  "tag": "v0.14.11-nightly.202611111028",
-  "commit": "4511197a110ac822ac0d127f2e052cbb82be99b8",
+  "tag": "v0.14.11-nightly.202611122237",
+  "commit": "bd4d0d45407bbe607898c176889327fb8588a6f4",
   "patches": [
-    "0002-Let-Pi-Chat-take-steering-into-a-running-turn.patch",
-    "0003-Let-Pi-sessions-take-a-reasoning-effort.patch",
-    "0004-Split-messageId-less-ACP-thinking-into-one-reasoning.patch",
-    "0005-Show-thinking-blocks-in-the-Chat-view-collapsed-and-.patch"
+    "0001-Let-Pi-Chat-take-steering-into-a-running-turn.patch",
+    "0002-Let-Pi-sessions-take-a-reasoning-effort.patch",
+    "0003-Split-messageId-less-ACP-thinking-into-one-reasoning.patch",
+    "0004-Show-thinking-blocks-in-the-Chat-view-collapsed-and-.patch",
+    "0005-Let-the-Pi-reviewer-run-its-configured-model-includi.patch",
+    "0006-Split-messageId-less-ACP-assistant-text-into-one-mes.patch",
+    "0007-Give-the-Pi-reviewer-the-user-s-compaction-settings.patch",
+    "0008-Hold-deliveries-while-a-pi-TUI-composer-holds-a-draf.patch",
+    "0009-Merge-a-pinned-head-without-waiting-on-hosted-CI.patch",
+    "0010-Reprice-never-priced-zero-cost-usage-rows-when-a-mod.patch"
   ],
-  "updated": "2026-11-11T18:26:12Z"
+  "updated": "2026-11-13T09:17:01Z"
 }
