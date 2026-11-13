@@ -47,6 +47,8 @@ FAKE_AO = textwrap.dedent(
                 config[key] = flag(name)[-1]
         if flag('--post-create'):
             config['postCreate'] = flag('--post-create')
+        if flag('--pre-remove'):
+            config['preRemove'] = flag('--pre-remove')
         if os.environ.get('DROP_FIELD'):
             config.pop(os.environ['DROP_FIELD'], None)
         save()
@@ -481,7 +483,8 @@ class FactorySetupCheck(Fixture):
     def test_a_bare_project_fails_naming_each_gap(self):
         result = self.check()
         self.assertEqual(result.returncode, 1)
-        self.assertIn('app: lacks 5', result.stdout)
+        self.assertIn('app: lacks 6', result.stdout)
+        self.assertIn('preRemove lacks the rescue hook', result.stdout)
         self.assertIn('orchestratorRulesFile is not set', result.stdout)
         self.assertIn('agentRulesFile is not set', result.stdout)
         self.assertIn('no workflow on origin/main runs the ready gate', result.stdout)
@@ -495,7 +498,12 @@ class FactorySetupCheck(Fixture):
         self.assertIn('names ao/worker-rules.md, which is not on origin/main', result.stdout)
 
     def configured(self):
-        return {'orchestratorRulesFile': 'ao/orchestrator-rules.md', 'agentRulesFile': 'ao/worker-rules.md', **self.shared()}
+        return {
+            'orchestratorRulesFile': 'ao/orchestrator-rules.md',
+            'agentRulesFile': 'ao/worker-rules.md',
+            'preRemove': ['/factory/bin/session-archive --pre-remove'],
+            **self.shared(),
+        }
 
     def test_a_project_with_rules_and_gate_passes(self):
         self.install_rules()
@@ -605,6 +613,14 @@ class FactorySetupCheck(Fixture):
         fs = load_factory_setup()
         for grant in fs.CALLER_PERMISSIONS:
             self.assertIn(grant, fs.READY_GATE_CALLER)
+
+    def test_setup_adds_the_rescue_hook_keeping_other_pre_remove_steps_and_check_then_passes_it(self):
+        self.state_config({'preRemove': ['make clean']})
+        self.setup()
+        self.assertEqual(
+            self.state()['projects']['app']['config']['preRemove'], ['make clean', '/factory/bin/session-archive --pre-remove']
+        )
+        self.assertNotIn('rescue hook', self.check('app').stdout)
 
     def state_config(self, fields):
         state = self.state()

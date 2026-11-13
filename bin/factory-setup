@@ -23,6 +23,8 @@ What a factory project gets:
      rules file that is missing at session start breaks the session.
   3. postCreate gets `<software-factory>/bin/worktree-bootstrap .` when the default branch tracks a .worktreeinclude or a pnpm-lock.yaml.
      Other postCreate entries are kept.
+  3b. preRemove gets `<software-factory>/bin/session-archive --pre-remove`: before AO deletes a worktree it pushes any uncommitted or
+     unpushed work to rescue/<session>-<topic>, and AO keeps the worktree when that push fails. Other preRemove entries are kept.
   4. workersRequestReview: true. `ao project set-config` has no field flag for it, and --config-json replaces the whole config, so this
      is reported and never written.
   5. A worker automation named "Weekly research scan", created only when the project has no automation with that name.
@@ -35,6 +37,7 @@ What a factory project gets:
     project's own ready-gate script run by a workflow. software-factory's ship/ready-gate.mjs is the gate; this only checks it is wired.
     Where it is missing, the rules PR also adds a caller of it, once ship-reviewed.yml is on software-factory's default branch;
   - an AO repo that is a GitHub remote, so bin/factory-status (the one fresh read of PR state) can list the project's PRs;
+  - the rescue hook (session-archive --pre-remove) in preRemove, so AO's own workspace removal cannot lose unsaved work;
   - and, as a warning, ship.json ui.globs, without which the worker gate and bin/ui-references know no UI file but artifact pages.
 
 Config is written only with field flags of `ao project set-config`. --config-json and --clear are refused. After writing, the config is
@@ -70,7 +73,8 @@ PROJECT_HEADER = (
     "<!-- Rules for this project only. software-factory's shared rules reach its sessions through the project's inline AO rules "
     '(bin/factory-setup); do not copy them here. -->\n'
 )
-OWNED = {'orchestratorRulesFile', 'agentRulesFile', 'postCreate', *INLINE}
+OWNED = {'orchestratorRulesFile', 'agentRulesFile', 'postCreate', 'preRemove', *INLINE}
+RESCUE_HOOK = 'bin/session-archive --pre-remove'
 FORBIDDEN_FLAGS = {'--config-json', '--clear'}
 AUTOMATION_NAME = 'Weekly research scan'
 AUTOMATION_CRON = '0 9 * * 1'
@@ -426,6 +430,9 @@ def wanted_config(project, rules_ready, factory):
         command = f'{factory}/bin/worktree-bootstrap .'
         existing = list(config.get('postCreate') or [])
         wanted['postCreate'] = existing if command in existing else [*existing, command]
+    hook = f'{factory}/{RESCUE_HOOK}'
+    existing = list(config.get('preRemove') or [])
+    wanted['preRemove'] = existing if any(step.endswith(RESCUE_HOOK) for step in existing) else [*existing, hook]
     return {key: value for key, value in wanted.items() if config.get(key) != value}
 
 
@@ -439,6 +446,9 @@ def flags_for(changes):
         elif key == 'postCreate':
             for command in value:
                 flags += ['--post-create', command]
+        elif key == 'preRemove':
+            for command in value:
+                flags += ['--pre-remove', command]
         else:
             raise Failure(f'no field flag for {key}')
     return flags
@@ -579,6 +589,10 @@ def check_project(project):
     failures += rules_problems(project, repo, ref)
     if not github_slug(project.get('repo') or ''):
         failures.append(f'its AO repo {project.get("repo")!r} is not a GitHub remote, so bin/factory-status cannot read its PRs')
+    if not any(str(step).endswith(RESCUE_HOOK) for step in config.get('preRemove') or []):
+        failures.append(
+            f'preRemove lacks the rescue hook <software-factory>/{RESCUE_HOOK}, so AO can delete unsaved work (bin/factory-setup {project["id"]} adds it)'
+        )
     if not ready_gate_wired(repo, ref):
         failures.append(f'no workflow on {ref} runs the ready gate (a caller of software-factory {READY_GATE_WORKFLOW})')
     failures += caller_problems(repo, ref)
