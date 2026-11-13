@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ao-patch <ao-patch@localhost>
+Date: Fri, 13 Nov 2026 02:34:36 +0700
+Subject: [PATCH] Give the Pi reviewer the user's compaction settings
+
+The Pi reviewer runs with a private HOME under reviewer-runtime/, so Pi
+reads <reviewer config>/.pi/agent/settings.json, which only holds
+lastChangelogVersion. The owner's compaction settings in
+~/.pi/agent/settings.json (claude-code models compact at 400k tokens)
+never reached reviews, which compacted at Pi's default of the context
+window minus 16384 tokens.
+
+Each reviewer launch now copies the "compaction" key, and only that key,
+from the user's Pi settings into the reviewer's settings, and removes it
+there when the user no longer sets it. Auth, packages and every other key
+stay out; the reviewer's isolation flags are unchanged.
+
+Why: the owner sets one compaction threshold for every Pi session on the claude-code provider; the reviewer's private HOME hides it.
+Drop-when: upstream's Pi reviewer reads compaction settings from the user's Pi agent dir or takes them from the reviewer config; `bin/ao-patch status` then reports this patch as already upstream.
+---
+ .../adapters/reviewer/pi/compaction_test.go   | 86 +++++++++++++++++++
+ backend/internal/adapters/reviewer/pi/pi.go   | 71 +++++++++++++++
+ 2 files changed, 157 insertions(+)
+ create mode 100644 backend/internal/adapters/reviewer/pi/compaction_test.go
+
+diff --git a/backend/internal/adapters/reviewer/pi/compaction_test.go b/backend/internal/adapters/reviewer/pi/compaction_test.go
+new file mode 100644
+index 0000000..46fc59a
+--- /dev/null
++++ b/backend/internal/adapters/reviewer/pi/compaction_test.go
+@@ -0,0 +1,86 @@
++package pi
++
++import (
++	"context"
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"testing"
++
++	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
++)
++
++func writeSettings(t *testing.T, path, body string) {
++	t.Helper()
++	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func readJSON(t *testing.T, path string) map[string]any {
++	t.Helper()
++	data, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	out := map[string]any{}
++	if err := json.Unmarshal(data, &out); err != nil {
++		t.Fatal(err)
++	}
++	return out
++}
++
++// The owner sets compaction.modelOverrides in ~/.pi/agent/settings.json so
++// claude-code sessions compact at 400k tokens. The reviewer's private HOME
++// hid that file, so reviews compacted at Pi's default (1M - 16384).
++func TestReviewCommandMirrorsUserCompactionIntoReviewerSettings(t *testing.T) {
++	r, home := providerReviewer(t, true)
++	writeSettings(t, filepath.Join(home, ".pi", "agent", "settings.json"), `{
++  "defaultProvider": "claude-code",
++  "packages": ["secret-ish"],
++  "compaction": {"modelOverrides": {"claude-code/claude-opus-5-5": {"reserveTokens": 600001}}}
++}`)
++	inv := testInvocation(t, "run-1", "https://github.com/acme/widgets/pull/42", "0123456789abcdef")
++	inv.Config = domain.AgentConfig{Model: "claude-code/claude-opus-5-5"}
++	target := filepath.Join(inv.DataDir, "reviewer-runtime", inv.ReviewerID, "config", ".pi", "agent", "settings.json")
++	writeSettings(t, target, `{"lastChangelogVersion": "1.5.2"}`)
++
++	if _, err := r.ReviewCommand(context.Background(), inv); err != nil {
++		t.Fatalf("ReviewCommand: %v", err)
++	}
++	got := readJSON(t, target)
++	if got["lastChangelogVersion"] != "1.5.2" {
++		t.Fatalf("reviewer key lost: %#v", got)
++	}
++	if _, leaked := got["packages"]; leaked {
++		t.Fatalf("non-compaction user key copied: %#v", got)
++	}
++	reserve := got["compaction"].(map[string]any)["modelOverrides"].(map[string]any)["claude-code/claude-opus-5-5"].(map[string]any)["reserveTokens"]
++	if reserve != float64(600001) {
++		t.Fatalf("reserveTokens = %#v", reserve)
++	}
++
++	// Removing the user's compaction removes the reviewer copy on the next launch.
++	writeSettings(t, filepath.Join(home, ".pi", "agent", "settings.json"), `{"defaultProvider": "claude-code"}`)
++	if _, err := r.ReviewCommand(context.Background(), inv); err != nil {
++		t.Fatalf("ReviewCommand: %v", err)
++	}
++	if _, still := readJSON(t, target)["compaction"]; still {
++		t.Fatalf("stale compaction kept: %#v", readJSON(t, target))
++	}
++}
++
++func TestReviewCommandWithoutUserSettingsLeavesReviewerSettingsAlone(t *testing.T) {
++	r, _ := providerReviewer(t, true)
++	inv := testInvocation(t, "run-1", "https://github.com/acme/widgets/pull/42", "0123456789abcdef")
++	target := filepath.Join(inv.DataDir, "reviewer-runtime", inv.ReviewerID, "config", ".pi", "agent", "settings.json")
++	if _, err := r.ReviewCommand(context.Background(), inv); err != nil {
++		t.Fatalf("ReviewCommand: %v", err)
++	}
++	if _, err := os.Stat(target); !os.IsNotExist(err) {
++		t.Fatalf("reviewer settings written without a user compaction: %v", err)
++	}
++}
+diff --git a/backend/internal/adapters/reviewer/pi/pi.go b/backend/internal/adapters/reviewer/pi/pi.go
+index 9427337..2700485 100644
+--- a/backend/internal/adapters/reviewer/pi/pi.go
++++ b/backend/internal/adapters/reviewer/pi/pi.go
+@@ -4,6 +4,8 @@ package pi
+ import (
+ 	"context"
+ 	_ "embed"
++	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"os"
+ 	"os/user"
+@@ -138,6 +140,9 @@ func (r *Reviewer) ReviewCommand(ctx context.Context, inv ports.ReviewInvocation
+ 		"--tools", "ao_read,ao_search,git_inspect,github_post_review,ao_review_submit",
+ 		"--session-dir", sessionDir,
+ 	}
++	if err := r.mirrorCompaction(reviewEnv.ConfigRoot); err != nil {
++		return ports.ReviewCommandSpec{}, err
++	}
+ 	providerArgs, providerEnv, err := r.providerLaunch(ctx, inv)
+ 	if err != nil {
+ 		return ports.ReviewCommandSpec{}, err
+@@ -161,6 +166,72 @@ func (r *Reviewer) ReviewCommand(ctx context.Context, inv ports.ReviewInvocation
+ 	return ports.ReviewCommandSpec{Argv: argv, Env: envVars}, nil
+ }
+ 
++// piSettingsPath is where Pi keeps its user settings below a home directory.
++var piSettingsPath = []string{".pi", "agent", "settings.json"}
++
++// mirrorCompaction copies the user's Pi "compaction" settings into the
++// reviewer's private Pi settings. The reviewer runs with a private HOME, so Pi
++// reads <reviewer config>/.pi/agent/settings.json and would otherwise compact
++// at its built-in default (context window minus 16384 tokens) instead of the
++// threshold the owner set. Only the compaction key is copied; every other key in
++// either file is left alone, and nothing else (auth, packages) crosses over.
++func (r *Reviewer) mirrorCompaction(configRoot string) error {
++	if r.userHome == nil || strings.TrimSpace(configRoot) == "" {
++		return nil
++	}
++	home, err := r.userHome()
++	if err != nil || strings.TrimSpace(home) == "" {
++		return nil
++	}
++	userSettings, err := readSettings(filepath.Join(append([]string{home}, piSettingsPath...)...))
++	if err != nil {
++		return fmt.Errorf("read user Pi settings for reviewer compaction: %w", err)
++	}
++	target := filepath.Join(append([]string{configRoot}, piSettingsPath...)...)
++	reviewerSettings, err := readSettings(target)
++	if err != nil {
++		return fmt.Errorf("read Pi reviewer settings: %w", err)
++	}
++	compaction, ok := userSettings["compaction"]
++	current, had := reviewerSettings["compaction"]
++	if ok == had && string(compaction) == string(current) {
++		return nil
++	}
++	if ok {
++		reviewerSettings["compaction"] = compaction
++	} else {
++		delete(reviewerSettings, "compaction")
++	}
++	data, err := json.MarshalIndent(reviewerSettings, "", "  ")
++	if err != nil {
++		return fmt.Errorf("encode Pi reviewer settings: %w", err)
++	}
++	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
++		return fmt.Errorf("create Pi reviewer agent directory: %w", err)
++	}
++	if err := hookutil.AtomicWriteFile(target, append(data, '\n'), 0o600); err != nil {
++		return fmt.Errorf("write Pi reviewer settings: %w", err)
++	}
++	return nil
++}
++
++// readSettings reads a Pi settings.json as raw top-level keys; a missing file
++// is empty settings.
++func readSettings(path string) (map[string]json.RawMessage, error) {
++	data, err := os.ReadFile(path)
++	if errors.Is(err, os.ErrNotExist) {
++		return map[string]json.RawMessage{}, nil
++	}
++	if err != nil {
++		return nil, err
++	}
++	settings := map[string]json.RawMessage{}
++	if err := json.Unmarshal(data, &settings); err != nil {
++		return nil, fmt.Errorf("%s: %w", path, err)
++	}
++	return settings, nil
++}
++
+ // claudeCodeProvider is the Pi provider id the pi-claude-code package
+ // registers; claudeCodePackage is where `pi install` clones it.
+ const claudeCodeProvider = "claude-code"
+-- 
+2.44.0
+
