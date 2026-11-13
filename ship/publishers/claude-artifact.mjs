@@ -1,17 +1,18 @@
-// Claude Code: its Artifact tool can only be called by the agent, so this publisher hands the call back as
-// {done:false, tool:'Artifact', files, capabilities}: the page is the file_path, `files` maps each relative path the page links to its
-// file, and the agent makes the call (ship/publish.mjs prints the instruction). It is never chosen by default: only when the project's
-// ship.json review.publisher or SHIP_PUBLISHER names it, and ao still wins inside an Orchestrator session. Outside Claude Code
-// (CLAUDECODE is not 1) the tool is not there, so it fails with a plain message and the next publisher takes the page.
+// Claude Code (a Claude Code Project thread or any Claude Code session): its Artifact tool can only be called by the agent, so this
+// publisher hands the call back as {done:false, tool:'Artifact', file_path, files, capabilities}: the page is the file_path, `files`
+// maps each relative path the page links to its file. The agent makes exactly that call and passes the link it gets to
+// `bin/ship-publish --record`, which writes it into the PR (owner, 2026-11-13: every PR for review links its published page).
+// Chosen whenever CLAUDECODE is 1 (owner, 2026-11-13; it was opt-in while AO was the board, which left Claude Code workers publishing
+// by hand), unless a project or SHIP_PUBLISHER asks for another publisher. Inside an AO session ao still wins: it publishes itself.
 export const name = 'claude-artifact';
-export const applies = (env, requested) => requested === name;
+export const applies = (env, requested = '') => requested === name || (env.CLAUDECODE === '1' && !requested);
 
 /** The review page has no buttons: the owner merges on the PR. */
 export const CAPABILITIES = {};
 
-export function publish({ files, env }) {
+export function publish({ page, files, env }) {
   if (env.CLAUDECODE !== '1') throw new Error("Claude Code's Artifact tool is not available here (CLAUDECODE is not 1)");
-  return { done: false, tool: 'Artifact', files, capabilities: CAPABILITIES };
+  return { done: false, tool: 'Artifact', file_path: page, files, capabilities: CAPABILITIES };
 }
 
 /** What the agent must do with a done:false result. */

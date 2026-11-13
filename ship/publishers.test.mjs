@@ -10,7 +10,7 @@ import { factsBlock, stamped } from './stamp.mjs';
 
 const script = fileURLToPath(new URL('./publish.mjs', import.meta.url));
 // This test's own harness must not choose for it.
-const { AO_SESSION_ID, CLAUDECODE, SHIP_PUBLISHER, AO_ARTIFACT_DIR, SHIP_AO, ...cleanEnv } = process.env;
+const { AO_SESSION_ID, CLAUDECODE, SHIP_PUBLISHER, AO_ARTIFACT_DIR, SHIP_AO, PI_SESSION_ID, ...cleanEnv } = process.env;
 let work;
 let page;
 
@@ -37,11 +37,13 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(work, { recursive: true, force: true }));
 
-test('the chooser picks ao inside a session, local otherwise, and claude-artifact only when asked for, where ao still wins', () => {
+test('the chooser recognises each harness by its own environment: ao, Claude Code, Pi, else local; ao still wins inside its session', () => {
   const name = (env, requested) => choose(env, requested).name;
   assert.equal(name({ AO_SESSION_ID: 'acme-4' }), 'ao');
   assert.equal(name({}), 'local');
-  assert.equal(name({ CLAUDECODE: '1' }), 'local', 'never claude-artifact by default');
+  assert.equal(name({ CLAUDECODE: '1' }), 'claude-artifact', 'a Claude Code session publishes through its own tool, not by hand');
+  assert.equal(name({ PI_SESSION_ID: 'p-1' }), 'pi');
+  assert.equal(name({ CLAUDECODE: '1' }, 'local'), 'local', 'a project may ask for local');
   assert.equal(name({ CLAUDECODE: '1' }, 'claude-artifact'), 'claude-artifact');
   assert.equal(name({ SHIP_PUBLISHER: 'claude-artifact', CLAUDECODE: '1' }), 'claude-artifact', 'SHIP_PUBLISHER asks too');
   assert.equal(name({ AO_SESSION_ID: 'acme-4', CLAUDECODE: '1' }, 'claude-artifact'), 'ao', 'ao beats claude-artifact');
@@ -79,7 +81,10 @@ test('the return shapes are exact for each publisher, with the Claude tool mocke
   assert.deepEqual(publishWith({ page: join(work, 'gone.html'), env: cleanEnv, ...quiet }).result, { done: false, tool: null, files: {}, capabilities: {} });
   const claude = publishWith({ page, env: { ...cleanEnv, CLAUDECODE: '1' }, requested: 'claude-artifact', ...quiet });
   assert.equal(claude.publisher, 'claude-artifact');
-  assert.deepEqual(claude.result, { done: false, tool: 'Artifact', files, capabilities: {} });
+  assert.deepEqual(claude.result, { done: false, tool: 'Artifact', file_path: page, files, capabilities: {} });
+  const pi = publishWith({ page, env: { ...cleanEnv, PI_SESSION_ID: 'p-1' }, ...quiet });
+  assert.equal(pi.publisher, 'pi');
+  assert.deepEqual(pi.result, { done: true, where: page, link: `file://${page}` });
   assert.match(claude.reported, /call the Artifact tool with file_path .*page\.html/);
   const ran = [];
   const ao = publishWith({ page, env: { ...cleanEnv, AO_SESSION_ID: 'acme-4', AO_ARTIFACT_DIR: join(work, 'artifacts') }, run: (...args) => ran.push(args), ...quiet });
