@@ -42,10 +42,10 @@ stateDiagram-v2
 | # | Stage | Who | When | The artifact that proves it |
 | --- | --- | --- | --- | --- |
 | 1 | Ticket (`ticket`) | agent | every PR | A GitHub issue the PR closes or names (`Closes #n`, `Ticket: n`, `owner/repo#n`). |
-| 2 | Use-case explainer (`explainer`) | agent | a new idea (labels: `wayfinder:map`, `needs-explainer`, `use-case`, `idea`, or its map) | A link to the use-case explainer page (domain-explainer skill) on the ticket, its map or the PR. |
+| 2 | Use-case explainer (`explainer`) | agent | a new idea (labels: `needs-explainer`, `use-case`, `idea`, or its map) | A link to the use-case explainer page (domain-explainer skill) on the ticket, its map or the PR. |
 | 3 | Research checked and saved (`research`) | agent | every PR | A link to saved research (`research/…`, `docs/research/…`, a research page) on the ticket, its map or the PR, or a `Research: none needed, <why>` line. |
 | 4 | Placed on the map (wayfinder) (`wayfinder`) | agent | every PR | The ticket is a sub-issue of a `wayfinder:map` issue, or names its map (`Map: #n`). |
-| 5 | Ask pinned down (grill) (`grill`) | owner+agent | a new idea (labels: `wayfinder:map`, `needs-explainer`, `use-case`, `idea`, or its map) | The grill's answers: a `grill-log.jsonl` link or a Decisions section on the ticket or its map. |
+| 5 | Ask pinned down (grill) (`grill`) | owner+agent | a new idea (labels: `needs-explainer`, `use-case`, `idea`, or its map) | The grill's answers: a `grill-log.jsonl` link or a Decisions section on the ticket or its map. |
 | 6 | Built as stacked PRs (`build`) | agent | every PR | The PR's base is the default branch or the head branch of another open PR (a stack). |
 | 7 | Local gate passed on the head (`gate`) | script | every PR | Commit status `local/gate` success on the PR's head (bin/local-ci), or `ship/reviewed` success, which the ship script posts only after the gate passed. |
 | 8 | Linked ship review page for the head (`review`) | script | every PR | The PR description links the published review page and names the head commit (7+ characters). |

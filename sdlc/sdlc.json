@@ -8,7 +8,7 @@
     { "slug": "Braise-Lab/nestle-vn", "path": "~/Workspace/nestle-vn", "default": "master" },
     { "slug": "ThangVuNguyenViet/software-factory", "path": "~/Workspace/software-factory", "default": "main" }
   ],
-  "idea_labels": ["wayfinder:map", "needs-explainer", "use-case", "idea"],
+  "idea_labels": ["needs-explainer", "use-case", "idea"],
   "not_in_cycle": { "head_ref": "^wip/", "why": "preserved local work from 2026-11-11, not a change in the cycle; close it or give it a ticket" },
   "merged_window_days": 7,
   "stages": [
