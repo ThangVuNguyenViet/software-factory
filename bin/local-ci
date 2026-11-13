@@ -30,7 +30,7 @@ ship.json, all keys optional:
     "onPushPaths": ["ship.json", "scripts"]        what of the default branch onPush needs (default: ship.json and scripts)
   }
 
-LOCAL_CI_CHECKOUTS (JSON {"owner/name": "/path"}) names the checkouts; otherwise ~/Workspace/<name>. LOCAL_CI_GH replaces gh.
+LOCAL_CI_PREPARE is the install for a head whose ship.json names none. LOCAL_CI_CHECKOUTS (JSON {"owner/name": "/path"}) names the checkouts; otherwise ~/Workspace/<name>. LOCAL_CI_GH replaces gh.
 Runs on macOS's /usr/bin/python3 (3.9).
 """
 
@@ -259,7 +259,8 @@ def run(repo, pr, full=False, force=False, pull=None):
                 post_status(repo, pull['head'], 'error', context, 'Could not check out this commit on the Mac')
                 return {**result, 'result': 'error', 'why': f'could not check out the head: {added.stderr.strip()[-200:]}'}
             env = {**os.environ, 'SOFTWARE_FACTORY': os.environ.get('SOFTWARE_FACTORY') or str(ROOT)}
-            prepare = (ship_config(where).get('localCi') or {}).get('prepare')
+            # The PR's own install, else LOCAL_CI_PREPARE: a head from before its project named one still gets its dependencies.
+            prepare = (ship_config(where).get('localCi') or {}).get('prepare') or os.environ.get('LOCAL_CI_PREPARE')
             if prepare:
                 done = subprocess.run(prepare, shell=True, cwd=where, env=env, check=False)
                 if done.returncode:
