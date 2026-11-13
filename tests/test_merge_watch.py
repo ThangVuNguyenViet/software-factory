@@ -4,6 +4,7 @@ GitHub is a fake that replays a recorded REST payload (tests/fixtures/merge-watc
 AO is a fake that records each `ao send`. The ledger and the merge reaction are the real code; only the reaction's GitHub and AO calls
 are replaced."""
 
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -98,6 +99,8 @@ class WithWatch(unittest.TestCase):
         for target, name, value in (
             (after_merge, 'settle_seen', seen),
             (after_merge, 'reviewed_on_github', lambda repo, pr: None),
+            # REPO is software-factory itself, so the reaction would run the real `bin/factory-setup --sync-rules` against AO (#136).
+            (after_merge, 'sync_shared_rules', lambda repo: None),
             (watch, 'send', self.record_send),
         ):
             patch = mock.patch.object(target, name, value)
@@ -117,44 +120,88 @@ class WithWatch(unittest.TestCase):
 
 
 class ButtonThenPoller(WithWatch):
-    """C) The owner merges with the local button; the poller then sees the same merge on GitHub."""
+    """C) The owner merges with the local button; the poller then sees the same merge on GitHub.
+
+    The button merges as PR #121 made it: on a signed local receipt for the head, with one pinned REST PUT (no rebase, no
+    `ao pr merge`), and does its own bookkeeping (a PR comment, the linked issues, a line to the receipt's session) instead of
+    after_merge's reaction. So the poller's patched reaction never runs: the button handled the merge, the poller only acknowledges."""
 
     def button_merge(self):
-        ledger.record_reviewed(REPO, PULL['number'], HEAD)
-        state = {
-            'url': PULL['html_url'],
-            'state': 'OPEN',
-            'isDraft': False,
-            'headRefName': PULL['head']['ref'],
-            'headRefOid': HEAD,
-            'baseRefName': 'main',
-            'mergeStateStatus': 'CLEAN',
-            'mergeable': True,
-            'mergeCommit': None,
-            'ci': 'SUCCESS',
+        root = Path(self.tmp.name)
+        key, page = root / 'ship-page.key', root / 'review.html'
+        key.write_text('k' * 64 + '\n')
+        page.write_text('<h1>PR 116</h1>')
+        env = mock.patch.dict(os.environ, {'SHIP_PAGE_KEY': str(key)})
+        env.start()
+        self.addCleanup(env.stop)
+        ledger.record_reviewed(REPO, PULL['number'], HEAD, page=str(page))
+        receipt = {
+            'schema': ledger.RECEIPT_SCHEMA,
+            'repo': REPO,
+            'pr': PULL['number'],
+            'head': HEAD,
+            'base': 'c' * 40,
+            'page': str(page),
+            'pageSha256': hashlib.sha256(page.read_bytes()).hexdigest(),
+            'gate': {'state': 'passed', 'position': None, 'commit': HEAD, 'steps': [{'step': 'tests', 'exitCode': 0, 'seconds': 3}]},
+            'session': 'software-factory-35',
+            'at': '2026-11-12T09:05:00Z',
         }
+        receipt['sig'] = ledger.receipt_sig(ledger.page_key(), receipt)
+        path = ledger.receipt_path(REPO, PULL['number'], HEAD)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(receipt))
+        pull = {
+            'html_url': PULL['html_url'],
+            'state': 'open',
+            'merged': False,
+            'draft': False,
+            'head': {'ref': PULL['head']['ref'], 'sha': HEAD},
+            'base': {'ref': 'main'},
+            'mergeable': True,
+            'mergeable_state': 'clean',
+            'merge_commit_sha': None,
+            'body': '',
+        }
+        pulls = f'repos/{REPO}/pulls/{PULL["number"]}'
 
-        def ao_run(*command, cwd=None, timeout=900):
-            if command[1:3] == ('pr', 'merge'):
-                state.update(state='MERGED', mergeCommit={'oid': MERGE})
-            if command[1:3] == ('review', 'ls'):
-                return subprocess.CompletedProcess(command, 0, json.dumps({'reviews': []}), '')
-            return subprocess.CompletedProcess(command, 0, '{}', '')
+        def answer(status, body):
+            raw = f'HTTP/2.0 {status} X\nX-Ratelimit-Remaining: 4000\nX-Ratelimit-Reset: 9999999999\n\n{json.dumps(body)}'
+            return subprocess.CompletedProcess((), 0, raw, '')
 
-        with (
-            mock.patch.object(button, 'pull_state', lambda *a, **k: dict(state)),
-            mock.patch.object(button, 'run', ao_run),
-            mock.patch.object(button, 'rebase_onto_base', return_value=(HEAD, None)),
-        ):
+        def run(*command, cwd=None, timeout=900):
+            # AO: no review on record and every `ao send` accepted. GitHub: the owner's `gh api -i`, REST only.
+            self.assertNotIn('graphql', ' '.join(map(str, command)).lower())
+            if command[0] == button.AO:
+                self.assertNotEqual(command[1:3], ('pr', 'merge'))
+                listed = json.dumps({'reviews': []}) if command[1:3] == ('review', 'ls') else ''
+                return subprocess.CompletedProcess(command, 0, listed, '')
+            method, where = command[4], command[5]
+            if (method, where) == ('GET', pulls):
+                return answer(200, pull)
+            if (method, where) == ('PUT', f'{pulls}/merge'):
+                self.assertIn(f'sha={HEAD}', command)
+                pull.update(merged=True, state='closed', merge_commit_sha=MERGE)
+                return answer(200, {'merged': True, 'sha': MERGE})
+            if method == 'POST' and where.endswith('/comments'):
+                return answer(201, {'id': 1})
+            if method == 'GET' and '/check-runs?' in where:
+                return answer(200, {'check_runs': []})
+            if method == 'GET' and where.endswith('/status'):
+                return answer(200, {'state': 'pending', 'statuses': []})
+            self.fail(f'unexpected call {command}')
+
+        with mock.patch.object(button, 'run', run):
             return button.merge(REPO, PULL['number'], HEAD, tempfile.mkdtemp(dir=self.tmp.name))
 
     def test_a_button_merge_then_the_poller_gives_one_handling_and_one_receipt(self):
         clicked = self.button_merge()
         self.assertEqual(clicked['outcome']['verdict'], 'seen')
+        self.assertEqual(clicked['mergeCommit'], MERGE)
         gh = FakeGitHub(closed=RECORDED, opened=OPEN)
         first, _, _ = self.tick(gh)
         again, _, _ = self.tick(gh, at=MERGED_AT + 19)
-        self.assertEqual(self.reactions, [116])  # handled once, by the button
+        self.assertEqual(self.reactions, [])  # handled once, by the button's own bookkeeping (#121); the poller only acknowledged
         self.assertEqual(len(first), 1)
         self.assertEqual(again, [])
         receipts = self.receipts()
