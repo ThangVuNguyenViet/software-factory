@@ -8,6 +8,8 @@
 //     "publisher": "<name>",          the ship/publishers/ adapter to ask for; SHIP_PUBLISHER wins. Empty: the session's, else local
 //     "skip": ["*.md", ...],          files whose change needs no code review (bin/ship_review.py DEFAULT_SKIP when absent)
 //     "effort": "medium",             the AO reviewer's effort for this project's one review per head
+//     "merge": "<command>",           the terminal command that merges only the reviewed commit, with {pr}, {commit}, {repo} and {root}
+//                                     (the main checkout), so it runs from any folder; shown on the PR
 //   }
 //
 // Every key is optional; the defaults are below. A misspelt key fails, so a setting is never silently ignored.
@@ -22,6 +24,8 @@ export const DEFAULTS = Object.freeze({
   // Read by bin/ship_review.py, which owns their defaults; here so a project may set them without failing this check.
   skip: null,
   effort: 'medium',
+  // Pinned to the reviewed head, so a later push cannot slip in. A project with its own merge script names it (hackathon: scripts/ship/merge.mjs).
+  merge: 'gh pr merge {pr} --repo {repo} --merge --match-head-commit {commit}',
 });
 
 /** The `review` block of `root`/ship.json with the defaults filled in. A missing ship.json gives the defaults. */

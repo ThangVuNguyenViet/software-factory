@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { findings } from './check-ship-provider-neutral.mjs';
+import { coreFindings, findings } from './check-ship-provider-neutral.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const script = fileURLToPath(new URL('./check-ship-provider-neutral.mjs', import.meta.url));
@@ -68,6 +68,24 @@ test('the loop, the skills and the shared rules may not name a provider either',
     assert.ok(found.some((line) => line.startsWith('skills/propose/SKILL.md:1:')), found.join('\n'));
     assert.ok(found.some((line) => line.startsWith('ao/worker-rules.md:1:')), found.join('\n'));
     assert.ok(!found.some((line) => line.includes('/source/')), 'a skill\'s provenance copy is kept as it was');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the publish core names no harness, AO and Pi included; a publisher may', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ship-core-'));
+  try {
+    mkdirSync(join(root, 'ship', 'publishers'), { recursive: true });
+    mkdirSync(join(root, 'bin'));
+    writeFileSync(join(root, 'ship', 'publish-review.mjs'), "if (env.AO_SESSION_ID) run('ao', ['report']);\n");
+    writeFileSync(join(root, 'ship', 'review-link.mjs'), '// the link block\n');
+    writeFileSync(join(root, 'bin', 'ship-publish'), 'exec node ship/publish-review.mjs\n');
+    writeFileSync(join(root, 'ship', 'publishers', 'ao.mjs'), "export const applies = (env) => Boolean(env.AO_SESSION_ID);\n");
+    const found = coreFindings(root);
+    assert.equal(found.length, 1);
+    assert.match(found[0], /^ship\/publish-review\.mjs:1: one harness \(AO\) named in the publish core/);
+    assert.deepEqual(coreFindings(process.cwd()), [], 'this checkout\'s core is clean');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
