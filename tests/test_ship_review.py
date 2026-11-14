@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SHIP = Path(__file__).resolve().parent.parent / 'bin' / 'ship'
 URL = 'https://github.com/o/r/pull/7'
@@ -159,3 +160,19 @@ class ShipThroughAO(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class NoAO(unittest.TestCase):
+    """AO was dropped on 2026-11-13: a Mac without `ao` ships with the review skipped, never a crash after a passed gate."""
+
+    def test_a_machine_without_ao_skips_the_review(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location('ship_review_noao', Path(__file__).resolve().parent.parent / 'bin' / 'ship_review.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with mock.patch.dict(os.environ, {'SHIP_AO': '/nowhere/ao'}):
+            block = module.start('o/r', 7, 'a' * 40)
+            self.assertEqual(block['state'], 'skipped')
+            self.assertIn('no `/nowhere/ao` on this machine', block['reason'])
+            self.assertEqual(module.sh(['/nowhere/ao', 'review', 'ls']).returncode, 127)
