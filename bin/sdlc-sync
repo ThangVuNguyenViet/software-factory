@@ -3,8 +3,11 @@
 
   sdlc-sync workflow [--check]     write sdlc/WORKFLOW.md (the worker-facing cycle and its statechart) from sdlc/sdlc.json;
                                    --check fails when the committed page differs from what sdlc.json gives
-  sdlc-sync check [REPO_DIR]       fail when REPO_DIR's AGENTS.md lacks the managed block, or the block was edited (default: .)
-  sdlc-sync write REPO_DIR         put the managed block in REPO_DIR's AGENTS.md (after its first heading), replacing an old one
+  sdlc-sync check [REPO_DIR]       fail when REPO_DIR's AGENTS.md lacks the managed block, the block was edited, or the PR template
+                                   differs from sdlc.json (default: .)
+  sdlc-sync write REPO_DIR         put the managed block in REPO_DIR's AGENTS.md (after its first heading), replacing an old one,
+                                   and the PR template whose lines are the artifacts bin/sdlc-check reads (.github/pull_request_template.md)
+  sdlc-sync template OWNER/NAME    print the PR template for that repository
   sdlc-sync pull                   after a software-factory merge: fast-forward the main checkout every repository's block points
                                    at, then check each repository listed in sdlc.json that is checked out on this machine
 
@@ -115,7 +118,59 @@ def with_block(text):
     return ''.join(lines[:at]) + ('\n' if at else '') + BLOCK + '\n\n' + ''.join(lines[at:]).lstrip('\n')
 
 
+TEMPLATE_HEAD = '<!-- managed by software-factory bin/sdlc-sync from sdlc/sdlc.json; edit it there, never here -->'
+
+
+def repo_entry(repo_dir):
+    """The sdlc.json entry for the repository checked out at repo_dir, by its origin remote, or None."""
+    done = subprocess.run(['git', '-C', str(repo_dir), 'remote', 'get-url', 'origin'], capture_output=True, text=True, check=False)
+    url = done.stdout.strip().lower().removesuffix('.git')
+    return next((r for r in spec()['repos'] if url.endswith(('/' + r['slug'].lower(), ':' + r['slug'].lower()))), None)
+
+
+def pr_template(entry):
+    """The PR description every repository starts from: one line per artifact bin/sdlc-check reads on a PR (sf#167)."""
+    slug = (entry or {}).get('slug', 'OWNER/NAME')
+    ship = (
+        (entry or {})
+        .get('ship', '$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr')
+        .replace('{repo}', slug)
+    )
+    return '\n'.join(
+        [
+            TEMPLATE_HEAD,
+            'Closes #',
+            '',
+            'Map: <#n, the wayfinder map this ticket sits on>',
+            'Research: <link to saved research, or "none needed: why">',
+            'Explainer: <link; only for a ticket or map labelled use-case, needs-explainer or idea>',
+            '',
+            '## What changes',
+            '',
+            '## Tests',
+            '',
+            'Review page: <link to the published review page for the head commit, named by its sha>',
+            f'Ship: `{ship} <this PR number>`',
+            '',
+        ]
+    )
+
+
+def template_path(repo_dir):
+    return Path(repo_dir) / '.github' / 'pull_request_template.md'
+
+
 def check(repo_dir):
+    problem = check_block(repo_dir)
+    if problem:
+        return problem
+    path = template_path(repo_dir)
+    if not path.exists() or path.read_text() != pr_template(repo_entry(repo_dir)):
+        return f'{path} is missing or differs from sdlc/sdlc.json: run `$SOFTWARE_FACTORY/bin/sdlc-sync write .`'
+    return None
+
+
+def check_block(repo_dir):
     path = agents_md(repo_dir)
     if not path.exists():
         return f'{path} is missing: run `bin/sdlc-sync write {repo_dir}`'
@@ -142,6 +197,10 @@ def main(argv):
             return 0
         page.write_text(text)
         return 0
+    if command == 'template':
+        entry = next((r for r in spec()['repos'] if rest and r['slug'].lower() == rest[0].lower()), None)
+        print(pr_template(entry), end='')
+        return 0
     if command == 'check':
         problem = check(rest[0] if rest else '.')
         if problem:
@@ -158,6 +217,12 @@ def main(argv):
         if after != before:
             path.write_text(after)
             print(f'wrote the SDLC block into {path}')
+        template = template_path(rest[0])
+        wanted = pr_template(repo_entry(rest[0]))
+        if not template.exists() or template.read_text() != wanted:
+            template.parent.mkdir(parents=True, exist_ok=True)
+            template.write_text(wanted)
+            print(f'wrote {template}')
         return 0
     if command == 'pull':
         main_checkout = Path(os.environ.get('SOFTWARE_FACTORY') or '~/Workspace/software-factory').expanduser()

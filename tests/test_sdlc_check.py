@@ -123,6 +123,26 @@ class SdlcCheck(unittest.TestCase):
         done, _ = self.run_check(self.base_answers(pull(5, body)), '--gate', 'ready', '--repo', REPO, '--pr', '5')
         self.assertEqual(done.returncode, 0, done.stdout)
 
+    def test_the_unfilled_pr_template_proves_nothing(self):
+        template = subprocess.run([str(ROOT / 'bin' / 'sdlc-sync'), 'template', REPO], capture_output=True, text=True, check=True).stdout
+        done, _ = self.run_check(
+            self.base_answers(pull(5, template.replace('Closes #', 'Closes #10'))), '--gate', 'ready', '--repo', REPO, '--pr', '5'
+        )
+        self.assertEqual(done.returncode, 1)
+        for stage in ('Research checked', 'Linked ship review page', 'Terminal ship command'):
+            self.assertIn(stage, done.stdout)
+        filled = (
+            template.replace('Closes #', 'Closes #10')
+            .replace('<link to saved research, or "none needed: why">', 'research/x.md')
+            .replace(
+                '<link to the published review page for the head commit, named by its sha>',
+                f'https://claude.ai/artifact/r for `{HEAD[:9]}`',
+            )
+            .replace('<this PR number>', '5')
+        )
+        done, _ = self.run_check(self.base_answers(pull(5, filled)), '--gate', 'ready', '--repo', REPO, '--pr', '5')
+        self.assertEqual(done.returncode, 0, done.stdout)
+
     def test_no_ticket_no_ready(self):
         done, _ = self.run_check(
             self.base_answers(pull(5, GOOD_BODY.replace('Closes #10', 'Follow-up of PR 4'))), '--gate', 'ready', '--repo', REPO, '--pr', '5'

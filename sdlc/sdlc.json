@@ -2,11 +2,11 @@
   "about": "The one SDLC every project follows (owner, 2026-11-13: 'MAKE SURE ALL PROJECTS FOLLOW THE FULL CYCLE OF OUR SDLC'). States in order, each with the artifact that proves it and the check bin/sdlc-check runs. bin/sdlc-sync writes sdlc/WORKFLOW.md from this file; every repository's AGENTS.md points at that page, so no repository keeps a copy. Harness-agnostic: nothing here names AO, a Claude Project or Pi.",
   "version": 1,
   "repos": [
-    { "slug": "ThangVuNguyenViet/hackathon", "path": "~/Workspace/hackathon", "default": "main" },
-    { "slug": "Braise-Lab/paino", "path": "~/Workspace/paino", "default": "main" },
-    { "slug": "ThangVuNguyenViet/braise", "path": "~/Workspace/braise", "default": "main" },
-    { "slug": "Braise-Lab/nestle-vn", "path": "~/Workspace/nestle-vn", "default": "master" },
-    { "slug": "ThangVuNguyenViet/software-factory", "path": "~/Workspace/software-factory", "default": "main" }
+    { "slug": "ThangVuNguyenViet/hackathon", "path": "~/Workspace/hackathon", "default": "main", "ship": "node scripts/ship/merge.mjs" },
+    { "slug": "Braise-Lab/paino", "path": "~/Workspace/paino", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr" },
+    { "slug": "ThangVuNguyenViet/braise", "path": "~/Workspace/braise", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr" },
+    { "slug": "Braise-Lab/nestle-vn", "path": "~/Workspace/nestle-vn", "default": "master", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr" },
+    { "slug": "ThangVuNguyenViet/software-factory", "path": "~/Workspace/software-factory", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr" }
   ],
   "idea_labels": ["needs-explainer", "use-case", "idea"],
   "not_in_cycle": { "head_ref": "^wip/", "why": "preserved local work from 2026-11-11, not a change in the cycle; close it or give it a ticket" },

@@ -47,6 +47,12 @@ class SdlcSync(unittest.TestCase):
             self.assertTrue(text.startswith('# AGENTS.md\n\n<!-- sdlc:begin'))
             self.assertIn('Read CONTEXT.md first.', text)
             self.assertEqual(sync('check', tmp).returncode, 0)
+            template = Path(tmp) / '.github' / 'pull_request_template.md'
+            self.assertIn('Research:', template.read_text())
+            template.write_text('Anything goes\n')
+            self.assertIn('pull_request_template', sync('check', tmp).stderr)
+            sync('write', tmp)
+            self.assertEqual(sync('check', tmp).returncode, 0)
             sync('write', tmp)
             self.assertEqual(agents.read_text(), text, 'a second write changes nothing')
             agents.write_text(text.replace('never skip a stage', 'may skip the review page'))
