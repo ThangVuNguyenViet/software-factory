@@ -122,13 +122,13 @@ def loop_ran_path(repo, pr):
 
 
 def loop_ran(repo, pr):
-    """The record that the ticket loop already ran and commented for the merge of `repo#pr` (on_github.py), or None (sf#165)."""
+    """The record that the ticket loop already ran for the merge of `repo#pr` (on_github.py), or None (sf#165)."""
     return _read(loop_ran_path(repo, pr))
 
 
 def record_loop_ran(repo, pr, **facts):
     """Notes that the loop ran for this merge, so a second merge event (the reactor's sweep after the ship command fired it) only
-    acknowledges it instead of commenting twice."""
+    acknowledges it instead of running the loop twice."""
     _write_atomic(loop_ran_path(repo, pr), {'at': now(), **facts})
 
 

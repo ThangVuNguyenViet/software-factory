@@ -98,6 +98,14 @@ def latest_status(statuses, context):
     return next((s.get('state') for s in statuses if s.get('context') == context), None)
 
 
+def loop_ran(repo, number):
+    """The ticket loop's ledger record of the merge of repo#number (loop/scripts/on_github.py), or None."""
+    sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
+    import ledger
+
+    return ledger.loop_ran(repo, number)
+
+
 def check_pr(gh, cycle, repo, pull, open_heads, default):
     """{stage id: ok|missing|bad|n/a} for one PR, with the texts each check read."""
     merged = bool(pull.get('merged_at'))
@@ -148,10 +156,16 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
             ok = bool(linked) and named
         elif kind == 'ship_command':
             ok = bool(re.search(stage['pattern'].replace('{pr}', str(pull['number'])), pr_text))
-        elif kind == 'merge_comment':
-            loop = [c.get('body') or '' for c in pr_comments if re.search(stage['pattern'], c.get('body') or '')]
-            ok = bool(loop)
-            bad = any(re.search(stage['bad'], body) for body in loop)
+        elif kind == 'loop_record':
+            # The loop posts nothing on GitHub (owner, 2026-11-14): its ledger record on the Mac is the artifact. A merge from before
+            # that still counts by its old comment (`pattern`).
+            record = loop_ran(repo, pull['number']) if merged else None
+            if record and stage['field'] in record:
+                texts = ['\n'.join(record.get('notes') or [])]
+            else:
+                texts = [c.get('body') or '' for c in pr_comments if re.search(stage['pattern'], c.get('body') or '')]
+            ok = bool(texts)
+            bad = bool(stage.get('bad')) and any(re.search(stage['bad'], t) for t in texts)
         result[stage['id']] = 'bad' if bad else ('ok' if ok else 'missing')
     return result, ticket, is_idea
 

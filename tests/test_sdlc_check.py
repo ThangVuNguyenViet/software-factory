@@ -51,8 +51,11 @@ MAP = {
 
 
 class SdlcCheck(unittest.TestCase):
-    def run_check(self, answers, *args):
+    def run_check(self, answers, *args, loop_ran=None):
         with tempfile.TemporaryDirectory() as tmp:
+            for slug, record in (loop_ran or {}).items():  # the ticket loop's ledger records on the Mac (on_github.py)
+                (Path(tmp) / 'ledger' / 'loop-ran').mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / 'ledger' / 'loop-ran' / f'{slug}.json').write_text(json.dumps(record))
             fake = Path(tmp) / 'answers.json'
             fake.write_text(json.dumps(answers))
             spec = json.loads((ROOT / 'sdlc' / 'sdlc.json').read_text())
@@ -60,7 +63,7 @@ class SdlcCheck(unittest.TestCase):
             spec_path = Path(tmp) / 'sdlc.json'
             spec_path.write_text(json.dumps(spec))
             log = Path(tmp) / 'log'
-            env = {**os.environ, 'SDLC_GH': str(FAKE), 'SDLC_FAKE': str(fake), 'SDLC_FAKE_LOG': str(log), 'SDLC_SPEC': str(spec_path)}
+            env = {**os.environ, 'SDLC_GH': str(FAKE), 'SDLC_FAKE': str(fake), 'SDLC_FAKE_LOG': str(log), 'SDLC_SPEC': str(spec_path), 'SHIP_LEDGER_DIR': str(Path(tmp) / 'ledger')}
             done = subprocess.run([str(CHECK), *args], capture_output=True, text=True, env=env, cwd=tmp, check=False)
             out_json = Path(tmp) / 'report.json'
             report = json.loads(out_json.read_text()) if out_json.exists() else None
@@ -144,6 +147,23 @@ class SdlcCheck(unittest.TestCase):
         self.assertEqual(rows[6]['stages']['startable'], 'ok')
         self.assertEqual(rows[5]['stages']['merge'], 'n/a')
         self.assertIn('| hackathon | [#6]', done.stdout)
+
+    def test_the_loops_ledger_record_is_the_merge_artifact_with_no_comment_on_github(self):
+        # Owner, 2026-11-14: the loop posts nothing on the merged PR; on_github.py's ledger record proves the merge and startable stages.
+        merged = pull(6, GOOD_BODY, merged_at='2999-01-01T00:00:00Z', comments=0)
+        slug = REPO.replace('/', '__') + '#6'
+        good = {slug: {'notes': ['It merged the commit you reviewed (`aaaaaaaaa`).'], 'proposal': 2, 'to_close': 0}}
+        done, report = self.run_check(self.base_answers(pull(5, GOOD_BODY), merged), '--json', 'report.json', loop_ran=good)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        stages = {r['pr']: r for r in report['rows']}[6]['stages']
+        self.assertEqual((stages['merge'], stages['startable']), ('ok', 'ok'))
+        moved = {slug: {'notes': ['It merged `bbbbbbbbb`, not the reviewed `aaaaaaaaa`: the commits after the review merged unreviewed.'], 'proposal': 0}}
+        done, report = self.run_check(self.base_answers(pull(5, GOOD_BODY), merged), '--json', 'report.json', loop_ran=moved)
+        stages = {r['pr']: r for r in report['rows']}[6]['stages']
+        self.assertEqual((stages['merge'], stages['startable']), ('bad', 'ok'))
+        done, report = self.run_check(self.base_answers(pull(5, GOOD_BODY), merged), '--json', 'report.json')
+        stages = {r['pr']: r for r in report['rows']}[6]['stages']
+        self.assertEqual((stages['merge'], stages['startable']), ('missing', 'missing'))
 
     def test_preserved_wip_is_listed_apart_and_never_gated_through(self):
         answers = self.base_answers(pull(7, '', ref='wip/hackathon-main-2026-11-11'))

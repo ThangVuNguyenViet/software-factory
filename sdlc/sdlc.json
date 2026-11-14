@@ -64,13 +64,13 @@
     },
     {
       "id": "merge", "title": "Owner merges the reviewed head", "who": "owner", "applies": "merged",
-      "artifact": "The ticket loop's merge comment says it merged the commit the owner reviewed.",
-      "check": "merge_comment", "pattern": "(?i)ticket loop ran", "bad": "(?i)no review page is on record|merged without|not the reviewed"
+      "artifact": "The ticket loop's record of the merge (ledger `loop-ran`, written by on_github.py; nothing is posted on GitHub) says it merged the commit the owner reviewed.",
+      "check": "loop_record", "field": "notes", "pattern": "(?i)ticket loop ran", "bad": "(?i)no review page is on record|merged without|not the reviewed"
     },
     {
       "id": "startable", "title": "Unblocked tickets listed as startable", "who": "script", "applies": "merged",
-      "artifact": "The same merge comment lists what can start (`Ready to start` or `Nothing can start`), and nothing starts without `start <n>`.",
-      "check": "text_comments", "pattern": "(?i)ready to start|nothing can start|reply `start"
+      "artifact": "The loop wrote what can start to plans/reports/loop/needs-review.md (its ledger `loop-ran` record counts it), which the agent chat proposes; nothing starts without `start <n>`.",
+      "check": "loop_record", "field": "proposal", "pattern": "(?i)ready to start|nothing can start|reply `start"
     }
   ],
   "transitions": [

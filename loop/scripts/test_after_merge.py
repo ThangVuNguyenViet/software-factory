@@ -8,7 +8,12 @@ from typing import ClassVar
 from unittest import mock
 
 import after_merge
-from on_github import merge_comment
+from after_merge import merge_lines
+
+
+def notes(outcome):
+    """The after-merge notes as the merge event prints them and records them in the ledger (nothing goes to GitHub)."""
+    return '\n'.join(merge_lines(outcome))
 
 
 def git(cwd, *args):
@@ -50,9 +55,9 @@ class AfterMerge(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(after_merge.record(Path(tmp), {}, Path(tmp)), {'reviewed': None})
 
-    def test_the_comment_says_whether_the_reviewed_commit_merged_and_what_happened_to_the_worktree(self):
+    def test_the_notes_say_whether_the_reviewed_commit_merged_and_what_happened_to_the_worktree(self):
         same = {'record': {'reviewed': 'a' * 40, 'merged_head': 'a' * 40, 'matches': True}, 'worktree': '/w', 'removed': True}
-        body = merge_comment(7, [], same)
+        body = notes(same)
         self.assertIn('the commit you reviewed (`aaaaaaaaa`)', body)
         self.assertIn('worktree is removed: `/w`', body)
         moved = {
@@ -60,10 +65,10 @@ class AfterMerge(unittest.TestCase):
             'worktree': '/w',
             'kept': ['it has uncommitted changes'],
         }
-        body = merge_comment(7, [], moved)
+        body = notes(moved)
         self.assertIn('merged unreviewed', body)
         self.assertIn('stays because it has uncommitted changes', body)
-        self.assertNotIn('worktree', merge_comment(7, [], None))
+        self.assertNotIn('worktree', notes(None))
 
     def test_the_checkout_of_a_repository_is_this_one_or_a_sibling_named_after_it(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -138,7 +143,7 @@ class Settle(unittest.TestCase):
     def test_without_a_review_on_record_nothing_is_closed_or_reverted(self):
         done = after_merge.settle('o/r', 7, self.PULL, None, Path('/c'))
         self.assertEqual((done['verdict'], self.calls), ('unknown', []))
-        self.assertIn('No review page is on record', merge_comment(7, [], {'settled': done}))
+        self.assertIn('No review page is on record', notes({'settled': done}))
 
     def test_a_dry_run_acts_on_nothing(self):
         self.assertTrue(after_merge.settle('o/r', 7, self.PULL, 'b' * 40, Path('/c'), dry=True)['dry'])
@@ -161,7 +166,7 @@ class CloseOut(unittest.TestCase):
         self.assertEqual(after_merge.close_out({'activity': 'waiting_input', 'prs': []}, 7), 'tell')
         self.assertEqual(after_merge.close_out({'activity': 'idle', 'prs': [{'number': 7}, {'number': 8}]}, 7), 'tell')
 
-    def test_the_comment_says_what_happened_to_the_ticket_and_the_session(self):
+    def test_the_notes_say_what_happened_to_the_ticket_and_the_session(self):
         done = {
             'verdict': 'seen',
             'reviewed': 'a' * 40,
@@ -169,7 +174,7 @@ class CloseOut(unittest.TestCase):
             'closed': [9],
             'sessions': [{'id': 'software-factory-3', 'how': 'kill', 'ok': True}],
         }
-        body = merge_comment(7, [], {'settled': done})
+        body = notes({'settled': done})
         self.assertIn('the commit you reviewed (`aaaaaaaaa`)', body)
         self.assertIn('Closed #9.', body)
         self.assertIn('AO session `software-factory-3` ended.', body)
