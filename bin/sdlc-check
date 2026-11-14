@@ -27,6 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 REF = re.compile(r'(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#|(?:\bTicket:\s*#?|#))(?P<n>\d+)\b')
+URL = re.compile(r'github\.com/(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<n>\d+)\b')
 CLOSES = re.compile(r'(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#|#)(?P<n>\d+)\b')
 SHA = re.compile(r'\b[0-9a-f]{7,40}\b')
 
@@ -64,7 +65,7 @@ class GitHub:
 def refs(text, repo):
     """Issue references in a PR's title and body, `Closes` ones first, as (repo, number)."""
     found = []
-    for pattern in (CLOSES, REF):
+    for pattern in (CLOSES, URL, REF):
         for m in pattern.finditer(text or ''):
             ref = ((m.group('repo') or repo), int(m.group('n')))
             if ref not in found:

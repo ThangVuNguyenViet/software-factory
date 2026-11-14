@@ -118,6 +118,11 @@ class SdlcCheck(unittest.TestCase):
         self.assertIn('Use-case explainer', done.stdout)
         self.assertIn('Ask pinned down', done.stdout)
 
+    def test_a_ticket_named_by_its_url_counts(self):
+        body = GOOD_BODY.replace('Closes #10', f'Closes https://github.com/{REPO}/issues/10')
+        done, _ = self.run_check(self.base_answers(pull(5, body)), '--gate', 'ready', '--repo', REPO, '--pr', '5')
+        self.assertEqual(done.returncode, 0, done.stdout)
+
     def test_no_ticket_no_ready(self):
         done, _ = self.run_check(
             self.base_answers(pull(5, GOOD_BODY.replace('Closes #10', 'Follow-up of PR 4'))), '--gate', 'ready', '--repo', REPO, '--pr', '5'
