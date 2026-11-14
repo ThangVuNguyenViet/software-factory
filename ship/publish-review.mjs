@@ -69,7 +69,9 @@ export function main(argv, { env = process.env, run, call = gh, root } = {}) {
   const page = value('--page') ? resolve(value('--page')) : null;
   const report = value('--report') ?? (page ? dirname(page) : undefined);
   const gate = gateLine(readGate(report), commit);
-  const merge = fill(config.merge, { pr, commit });
+  // The main checkout, not a worktree that is removed after the merge, so {root} still exists when the owner runs the command.
+  const common = git(['-C', top, 'rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const merge = fill(config.merge, { pr, commit, repo, root: common ? dirname(common) : top });
   const out = { pr: String(pr), commit, publisher: null, link: null, call: null, record: null, merge_command: merge, gate, recorded: false };
   const dry = argv.includes('--dry-run');
   if (argv.includes('--record')) {

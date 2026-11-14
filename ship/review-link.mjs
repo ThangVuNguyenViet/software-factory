@@ -10,8 +10,9 @@
 export const OPEN = /<!-- ship-page commit=([0-9a-f]{40}) -->/;
 export const CLOSE = '<!-- /ship-page -->';
 
-/** `template` with {pr} and {commit} filled in. */
-export const fill = (template, { pr, commit }) => String(template).replaceAll('{pr}', String(pr)).replaceAll('{commit}', String(commit));
+/** `template` with {pr}, {commit}, {repo} (owner/name) and {root} (the project's main checkout) filled in, so the command runs from any folder. */
+export const fill = (template, { pr, commit, repo = '', root = '' }) => String(template).replaceAll('{pr}', String(pr)).replaceAll('{commit}', String(commit))
+  .replaceAll('{repo}', String(repo)).replaceAll('{root}', /\s/.test(root) ? `'${root}'` : String(root));
 
 /** One line on the local gate for `commit`, from the gate.json `ship gate` wrote, or null when there is none. */
 export function gateLine(gate, commit) {

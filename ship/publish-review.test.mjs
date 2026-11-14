@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -24,7 +25,8 @@ beforeEach(() => {
   page = join(root, 'report', 'review.html');
   writeFileSync(page, `<html><meta name="ship-review" content="commit=${commit} inputs=ab"><body>Review</body></html>`);
   writeFileSync(join(root, 'report', 'gate.json'), JSON.stringify({ ok: true, commit }));
-  writeFileSync(join(root, 'ship.json'), JSON.stringify({ review: { merge: 'node scripts/ship/merge.mjs {pr}' } }));
+  writeFileSync(join(root, 'ship.json'), JSON.stringify({ review: { merge: 'node {root}/scripts/ship/merge.mjs {pr} --repo {repo}' } }));
+  execFileSync('git', ['init', '-q'], { cwd: root });
   edits = [];
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -36,7 +38,7 @@ test('inside Claude Code the step prints the one tool call and the record comman
   assert.equal(out.publisher, 'claude-artifact');
   assert.deepEqual(out.call, { tool: 'Artifact', file_path: page, files: {}, capabilities: {} });
   assert.match(out.record, /bin\/ship-publish --record --pr 7 --commit c9680064c\S* --link <link> --report \S+\/report --repo acme\/widgets$/);
-  assert.equal(out.merge_command, 'node scripts/ship/merge.mjs 7');
+  assert.equal(out.merge_command, `node ${realpathSync(root)}/scripts/ship/merge.mjs 7 --repo acme/widgets`, 'runs from any folder');
   assert.equal(out.gate, 'passed on `c9680064c`');
   assert.equal(edits.length, 0);
 });
@@ -48,7 +50,7 @@ test('a harness that publishes by itself is recorded at once: Pi links the file,
   assert.equal(out.recorded, true);
   assert.equal(edits.length, 1);
   assert.match(edits[0], /^<!-- ship-page commit=c9680064c/);
-  assert.match(edits[0], /run `node scripts\/ship\/merge\.mjs 7` in a terminal: it merges only this commit/);
+  assert.match(edits[0], /run `node \/\S+\/scripts\/ship\/merge\.mjs 7 --repo acme\/widgets` in a terminal: it merges only this commit/);
   assert.match(edits[0], /\*\*Gate:\*\* passed on `c9680064c`/);
   assert.match(edits[0], /What this changes\.$/);
 });
@@ -84,4 +86,10 @@ test('a gate that ran on another commit, or none, is said plainly', () => {
   assert.equal(main(args('--record', '--link', 'https://x', '--report', join(root, 'nothing')), { env: bare, call: fakeGh(), root }).gate, 'not run for this commit');
   writeFileSync(join(root, 'report', 'gate.json'), JSON.stringify({ commit, unrunnable: 'no Mac here' }));
   assert.equal(main(args('--record', '--link', 'https://x', '--report', join(root, 'report')), { env: bare, call: fakeGh(), root }).gate, 'could not run here (no Mac here)');
+});
+
+test('the default terminal command names the repository, so it runs from any folder', () => {
+  writeFileSync(join(root, 'ship.json'), '{}');
+  const out = main(args('--record', '--link', 'https://x'), { env: bare, call: fakeGh(), root });
+  assert.equal(out.merge_command, `gh pr merge 7 --repo acme/widgets --merge --match-head-commit ${commit}`);
 });
