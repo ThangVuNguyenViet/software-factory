@@ -18,6 +18,7 @@ The receipt's `review` block (ship-local-receipt/1, an added key the Merge butto
 import fnmatch
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -53,7 +54,10 @@ FINISHED = ('approved', 'changes_requested')
 
 
 def sh(args, **kw):
-    return subprocess.run(args, text=True, capture_output=True, check=False, **kw)
+    try:
+        return subprocess.run(args, text=True, capture_output=True, check=False, **kw)
+    except OSError as missing:  # no `ao` on this machine: an answer, never a crash of bin/ship
+        return subprocess.CompletedProcess(args, 127, '', str(missing))
 
 
 def settings(root='.'):
@@ -133,6 +137,9 @@ def decide(previous, head, base, root='.'):
 def start(repo, pr, head, root='.'):
     """Starts AO's review of this head, once: a run AO already has for it is taken instead. Returns the review block."""
     _, effort = settings(root)
+    if not shutil.which(ao_binary()):
+        # AO was dropped on 2026-11-13; a Mac without it ships with no code review rather than crashing after a passed gate.
+        return {'state': 'skipped', 'head': head, 'run': None, 'effort': None, 'reason': f'no `{ao_binary()}` on this machine'}
     url = f'https://github.com/{repo}/pull/{pr}'
     run = existing_run(url, head)
     if run:
