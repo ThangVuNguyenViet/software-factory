@@ -113,7 +113,7 @@ class ShipMerge(unittest.TestCase):
         self.assertEqual(asked, [('o/r', 7, 'feature', 'main', HEAD)])
         self.assertEqual((done['merged'], done['reviewed']), (new, HEAD))
         self.assertEqual([c[2] for c in gh.calls if c[1].endswith('/merge')], [{'sha': new, 'merge_method': 'merge'}])
-        comment = [c[2]['body'] for c in gh.calls if c[1].endswith('/comments')][0]
+        comment = next(c[2]['body'] for c in gh.calls if c[1].endswith('/comments'))
         self.assertIn(f'https://github.com/o/r/compare/{HEAD}...{new}', comment)
         self.assertIn('`a.py` resolved by the agent', comment)
         self.assertEqual(len(self.fired), 1)
@@ -124,7 +124,7 @@ class ShipMerge(unittest.TestCase):
         done = self.ship(gh, update=lambda *a: {'head': new, 'files': [], 'log': None, 'rounds': 0, 'clean': True})
         self.assertEqual(done['merged'], new)
         self.assertEqual([c[2]['sha'] for c in gh.calls if c[1].endswith('/merge')], [HEAD, HEAD, HEAD, new])
-        self.assertIn('cleanly', [c[2]['body'] for c in gh.calls if c[1].endswith('/comments')][0])
+        self.assertIn('cleanly', next(c[2]['body'] for c in gh.calls if c[1].endswith('/comments')))
 
     def test_the_gate_result_reads_as_notes(self):
         def fake(code, out):
