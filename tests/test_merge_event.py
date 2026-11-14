@@ -61,10 +61,19 @@ class MergeEvent(unittest.TestCase):
 
     def test_on_merge_runs_the_repositorys_release_step_detached_in_its_checkout(self):
         sources = Path(self.tmp.name) / 'sources.json'
-        sources.write_text(json.dumps({
-            'hackathon': {'remote': 'https://github.com/ThangVuNguyenViet/hackathon', 'checkout': self.tmp.name, 'on_merge': 'release/send.sh', 'trackers': []},
-            'braise': {'remote': 'https://github.com/ThangVuNguyenViet/braise', 'checkout': self.tmp.name, 'trackers': []},
-        }))
+        sources.write_text(
+            json.dumps(
+                {
+                    'hackathon': {
+                        'remote': 'https://github.com/ThangVuNguyenViet/hackathon',
+                        'checkout': self.tmp.name,
+                        'on_merge': 'release/send.sh',
+                        'trackers': [],
+                    },
+                    'braise': {'remote': 'https://github.com/ThangVuNguyenViet/braise', 'checkout': self.tmp.name, 'trackers': []},
+                }
+            )
+        )
         started = []
         done = merge_event.on_merge('thangvunguyenviet/hackathon', sources_path=sources, popen=lambda cmd, **kw: started.append((cmd, kw)))
         self.assertEqual(started[0][0], ['bash', str(Path(self.tmp.name) / 'release/send.sh')])
