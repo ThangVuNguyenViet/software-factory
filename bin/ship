@@ -350,6 +350,8 @@ def gate(args):
     with stack:
         # A step that calls bin/gate-run (a project's own gate script) runs inside this slot instead of queueing behind it.
         os.environ['SHIP_GATE_HELD'] = str(os.getpid())
+        # The ref this change is measured against, for steps that diff (ticket trailers, new clones): the PR's own base on a stack.
+        os.environ['SHIP_BASE'] = base
         deadline = Deadline(gate_timeout(config))
         for step in planned:
             if code:

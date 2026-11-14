@@ -279,9 +279,18 @@ def main(argv=None, prog=None):
     )
     ran = subprocess.run([sys.executable, str(HERE / 'ship'), 'gate', '--report', str(report), '--base', base_branch], check=False)
     gate = gate_from(report, head) or {'state': 'failed', 'position': None, 'commit': head, 'steps': []}
+    post_local_result(report)
     reviewed(gate)
     done = publish(gate, note(gate))
     return result(done, gate['state'] == 'passed' and ran.returncode == 0)
+
+
+def post_local_result(report):
+    """The gate's result recorded on this Mac and shown on the PR as the `local/gate` status (bin/local-ci post): the check GitHub
+    Actions used to show, now from the machine that ran it. Best effort: without GitHub the record stays local. LOCAL_CI_POST=0 skips."""
+    if os.environ.get('LOCAL_CI_POST') == '0' or not (Path(report) / 'gate.json').exists():
+        return
+    subprocess.run([sys.executable, str(HERE / 'local-ci'), 'post', '--report', str(report)], stdout=sys.stderr, check=False)
 
 
 if __name__ == '__main__':

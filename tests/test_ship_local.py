@@ -49,6 +49,7 @@ class ShipLocal(unittest.TestCase):
         self.env = {
             **os.environ,
             'PATH': f'{gh.parent}:{os.environ["PATH"]}',
+            'LOCAL_CI_POST': '0',
             'SHIP_AO': str(ao),
             'SHIP_GH': str(gh),
             'AO_SESSION_ID': 'acme-4',
