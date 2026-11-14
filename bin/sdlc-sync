@@ -125,7 +125,8 @@ def repo_entry(repo_dir):
     """The sdlc.json entry for the repository checked out at repo_dir, by its origin remote, or None."""
     done = subprocess.run(['git', '-C', str(repo_dir), 'remote', 'get-url', 'origin'], capture_output=True, text=True, check=False)
     url = done.stdout.strip().lower().removesuffix('.git')
-    return next((r for r in spec()['repos'] if url.endswith(('/' + r['slug'].lower(), ':' + r['slug'].lower()))), None)
+    names = lambda r: [r['slug'].lower()] + [a.lower() for a in r.get('aliases', [])]
+    return next((r for r in spec()['repos'] if any(url.endswith(('/' + n, ':' + n)) for n in names(r))), None)
 
 
 def pr_template(entry):
