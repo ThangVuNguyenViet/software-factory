@@ -8,6 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import node_deps
+
 SHIP = Path(__file__).resolve().parent.parent / 'bin' / 'ship'
 LAYERS = [{'name': 'Procedures', 'kind': 'procedure', 'files': ['*.procedure.yaml']}]
 
@@ -19,6 +23,10 @@ def steps(extra=''):
 
 
 class ShipDesignDiff(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        node_deps.ensure('design')  # design/design-diff.mjs imports typescript, yaml and dependency-cruiser
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)

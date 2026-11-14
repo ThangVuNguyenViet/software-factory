@@ -9,12 +9,20 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import node_deps
+
 ROOT = Path(__file__).resolve().parent.parent
 PROCEDURE = ROOT / 'procedures' / 'ui-research'
 GATE = ROOT / 'pi' / 'ao-role-tools' / 'worker-gate.mjs'
 
 
 class UiResearch(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        node_deps.ensure('pi/ao-role-tools')  # worker-gate.mjs imports shell-quote
+
     def setUp(self):
         self.base = Path(tempfile.mkdtemp())
         fake = self.base / 'ao'
