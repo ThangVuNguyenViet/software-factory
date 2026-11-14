@@ -64,6 +64,29 @@ def repos(env=os.environ, sources_path=SOURCES, root=ROOT):
     return found
 
 
+def on_merge(repo, sources_path=SOURCES, popen=subprocess.Popen):
+    """A repository's own release step after a merge to main (sf#174): the `on_merge` command its ticket source names (hackathon:
+    tenants/carehub/deploy/release/send.sh), run with bash in its checkout, detached, its output appended to the ledger folder's
+    on-merge.log. Returns what was started, or None when the repository names none."""
+    try:
+        sources = json.loads(Path(sources_path).read_text())
+    except (OSError, ValueError):
+        return None
+    for source in sources.values():
+        slug = slug_of(source.get('remote'))
+        if not (slug and repo and slug.lower() == repo.lower() and source.get('on_merge') and source.get('checkout')):
+            continue
+        checkout = Path(os.path.expanduser(source['checkout']))
+        log = ledger.root() / 'on-merge.log'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, 'a') as out:
+            out.write(json.dumps({'on_merge': source['on_merge'], 'repo': repo, 'at': ledger.now()}) + '\n')
+            out.flush()
+            popen(['bash', str(checkout / source['on_merge'])], stdout=out, stderr=subprocess.STDOUT, cwd=checkout, start_new_session=True)
+        return {'on_merge': source['on_merge'], 'repo': repo, 'log': str(log)}
+    return None
+
+
 def command(repo, pr, env=os.environ):
     """on_github.py's merge event; MERGE_EVENT_COMMAND names another program to run with the same arguments (tests: `true`)."""
     program = env.get('MERGE_EVENT_COMMAND')
