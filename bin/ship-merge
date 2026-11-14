@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""The terminal ship command: merges a PR at the head its review page shows, through the SDLC merge gate, then fires the ticket loop.
+
+  bin/ship-merge <pr> [--repo OWNER/NAME] [--commit SHA] [--wait]
+
+Every merge goes through this command or the Merge button (bin/merge-button), never a bare `gh pr merge` or `PUT pulls/N/merge`
+(sf#165; bin/merge-guard refuses those for agents). Running it is the owner's approval (owner, 2026-11-14: "I use command merge means
+I merge"), so it refuses only what would merge something the owner did not see:
+  - a PR that is closed (a merged one only gets its loop event, so a merge made another way still reaches the loop);
+  - a head that moved past --commit, the commit the review page shows.
+It runs `bin/sdlc-check --gate merge` and says each stage the PR lacks; a missing stage is a note on the PR, not a refusal, as a draft,
+a missing `ship/reviewed` or a failed `local/gate` are (owner, 2026-11-14). A draft is marked ready first. The merge is one REST call
+pinned to the head (sha=<head>, so a push after the read fails it), as a merge commit. Then the loop's merge event runs
+(loop/scripts/merge_event.py, detached unless --wait): the loop comments on the PR what can start, once per merge.
+GitHub is read and written over REST as the owner's gh login, except `gh pr ready` (REST cannot leave draft). Never reverts.
+Exit: 0 merged (or already merged), 1 refused or not merged (says why).
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
+
+import merge_event
+
+GH = os.environ.get('SHIP_MERGE_GH') or 'gh'
+SDLC_CHECK = os.environ.get('SDLC_CHECK') or str(ROOT / 'bin' / 'sdlc-check')
+SIGNED = '\n\n---\n_Posted by the terminal ship command (software-factory bin/ship-merge)_'
+
+
+class Refused(Exception):
+    """Nothing merged; say why."""
+
+
+def run(*command, stdin=None):
+    try:
+        return subprocess.run(command, text=True, capture_output=True, input=stdin, check=False, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as failed:
+        return subprocess.CompletedProcess(command, 1, '', str(failed))
+
+
+def gh_json(*args, stdin=None):
+    """(ok, JSON answer or the error text) of one `gh api` call."""
+    done = run(GH, 'api', *args, stdin=stdin)
+    if done.returncode:
+        return False, (done.stderr or done.stdout).strip()[-300:]
+    try:
+        return True, json.loads(done.stdout) if done.stdout.strip() else {}
+    except ValueError:
+        return False, done.stdout.strip()[-300:]
+
+
+def repo_here():
+    done = run('git', 'remote', 'get-url', 'origin')
+    return merge_event.slug_of(done.stdout)
+
+
+def sdlc_notes(repo, pr, check=None):
+    """The stages of sdlc/sdlc.json the PR lacks, one line each; [] when the merge gate passes. A gate that cannot run is a note too."""
+    done = run(check or SDLC_CHECK, '--gate', 'merge', '--repo', repo, '--pr', str(pr))
+    if done.returncode == 0:
+        return []
+    said = [line.strip() for line in (done.stdout + done.stderr).splitlines() if line.strip()]
+    if done.returncode == 1 and said:
+        return said
+    return [f'the SDLC merge gate could not run ({(said or ["no output"])[-1]})']
+
+
+def ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fire=merge_event.fire, ready=None, out=print):
+    """Merges `repo#pr` at its head when the PR is open and the head is `commit` (when given). Returns what happened; raises Refused."""
+    ok, pull = gh('-X', 'GET', f'repos/{repo}/pulls/{pr}')
+    if not ok:
+        raise Refused(f'GitHub could not be read: {pull}')
+    head = pull['head']['sha']
+    if pull.get('merged'):
+        out(f"Already merged at {pull.get('merge_commit_sha', '')[:9]}; firing the loop's merge event only.")
+        return {'merged': head, 'already': True, 'loop': fire(repo, pr, wait=wait)}
+    if pull.get('state') != 'open':
+        raise Refused(f'the PR is {pull.get("state")}')
+    if commit and not head.startswith(commit):
+        raise Refused(f'the PR moved on to {head[:9]} after the page you saw ({commit[:9]}); look at the new page first')
+    notes = notes_of(repo, pr)
+    for note in notes:
+        out(f'Note: {note}')
+    if pull.get('draft'):
+        out('Note: the PR was a draft; it is marked ready to merge.')
+        done = (ready or (lambda: run(GH, 'pr', 'ready', str(pr), '--repo', repo)))()
+        if done.returncode:
+            raise Refused(f'the draft could not be marked ready: {(done.stderr or done.stdout).strip()[-300:]}')
+    body = json.dumps({'sha': head, 'merge_method': 'merge'})
+    ok, merged = gh('-X', 'PUT', f'repos/{repo}/pulls/{pr}/merge', '--input', '-', stdin=body)
+    if not ok or not merged.get('merged'):
+        raise Refused(f"GitHub's merge of {head[:9]} was refused: {merged if not ok else merged.get('message')}. Nothing merged.")
+    if notes:
+        text = f"Merged at `{head}` with the terminal ship command, on the owner's run of it. The SDLC merge gate said:\n\n"
+        text += '\n'.join(f'- {note}' for note in notes) + SIGNED
+        gh('-X', 'POST', f'repos/{repo}/issues/{pr}/comments', '--input', '-', stdin=json.dumps({'body': text}))
+    loop = fire(repo, pr, wait=wait)
+    out(f"Merged https://github.com/{repo}/pull/{pr} at {head}. The loop's merge event is running ({loop.get('log') or loop.get('exit')}).")
+    return {'merged': head, 'merge_commit': merged.get('sha'), 'notes': notes, 'loop': loop}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('pr', type=int)
+    parser.add_argument('--repo', help='OWNER/NAME; default: the origin of the folder it runs in')
+    parser.add_argument('--commit', help='merge only if the head is still this commit (the one the review page shows)')
+    parser.add_argument('--wait', action='store_true', help="wait for the loop's merge event instead of running it detached")
+    args = parser.parse_args(argv)
+    repo = args.repo or repo_here()
+    if not repo:
+        print('ship-merge: name the repository with --repo OWNER/NAME; this folder has no GitHub origin.', file=sys.stderr)
+        return 1
+    try:
+        ship(repo, args.pr, args.commit, args.wait)
+    except Refused as why:
+        print(f'Not merged: {why}. https://github.com/{repo}/pull/{args.pr}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

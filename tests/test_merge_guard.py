@@ -1,0 +1,114 @@
+"""bin/merge-guard: agents never merge around the ship gate (sf#165). The hook is fed Claude Code's PreToolUse JSON."""
+
+import importlib.machinery
+import importlib.util
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load():
+    loader = importlib.machinery.SourceFileLoader('merge_guard', str(ROOT / 'bin' / 'merge-guard'))
+    spec = importlib.util.spec_from_loader('merge_guard', loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+guard = load()
+
+
+def hook(event):
+    said = io.StringIO()
+    with redirect_stderr(said):
+        code = guard.claude_hook(io.StringIO(json.dumps(event)))
+    return code, said.getvalue()
+
+
+def bash(command):
+    return hook({'tool_name': 'Bash', 'tool_input': {'command': command}})
+
+
+class MergeGuard(unittest.TestCase):
+    def test_the_direct_merges_of_sf_165_are_refused_and_the_ship_command_is_named(self):
+        for command in (
+            'gh pr merge 156 --squash',
+            'gh pr merge 156 --repo ThangVuNguyenViet/software-factory --merge --match-head-commit abc',
+            '/opt/homebrew/bin/gh pr merge 3',
+            'bin/gh-agent pr merge 3 --auto',
+            'ao pr merge 12',
+            'cd sf && gh api -X PUT repos/ThangVuNguyenViet/software-factory/pulls/156/merge -f sha=abc',
+            'gh api --method PUT repos/o/r/pulls/5/merge',
+            'gh api repos/o/r/pulls/5/merge -f merge_method=squash',
+            'curl -s -X PUT -H "Authorization: token x" https://api.github.com/repos/o/r/pulls/3/merge',
+            'git push origin main',
+            'git push origin HEAD:main',
+            'GH_TOKEN=x git push -f origin master',
+        ):
+            with self.subTest(command=command):
+                code, said = bash(command)
+                self.assertEqual(code, 2)
+                self.assertIn('bin/ship-merge <pr>', said)
+                self.assertIn('ship <n>', said)
+
+    def test_reading_and_the_gated_paths_pass(self):
+        for command in (
+            'gh pr view 3 --json state',
+            'gh api repos/o/r/pulls/5/merge',
+            'gh api -X GET repos/o/r/pulls/5/merge',
+            'bin/ship-merge 5 --repo o/r --commit abc',
+            'node scripts/ship/merge.mjs 5 --repo o/r --commit abc',
+            'bin/merge-button merge --repo o/r --pr 5 --sha abc --checkout .',
+            'git push -u origin claude/project-thread-ee3bez',
+            'git push --force-with-lease=claude/x:abc origin claude/x',
+            'echo "never run gh pr merge"',
+            'git merge --ff-only origin/main',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(bash(command), (0, ''))
+
+    def test_the_github_mcp_merge_tools_are_refused(self):
+        for tool in ('mcp__github__merge_pull_request', 'mcp__plugin_engineering_github__enable_pr_auto_merge'):
+            code, said = hook({'tool_name': tool, 'tool_input': {'owner': 'o', 'repo': 'r', 'pullNumber': 1}})
+            self.assertEqual(code, 2)
+            self.assertIn('SDLC merge gate', said)
+        self.assertEqual(hook({'tool_name': 'mcp__github__pull_request_read', 'tool_input': {}}), (0, ''))
+
+    def test_install_adds_the_hook_once_beside_the_owners_other_hooks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'settings.json'
+            path.write_text(
+                json.dumps(
+                    {
+                        'permissions': {'defaultMode': 'bypassPermissions'},
+                        'hooks': {
+                            'PreToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/f/bin/capacity claude-hook'}]}]
+                        },
+                    }
+                )
+            )
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(guard.install(path), 0)
+                self.assertEqual(guard.install(path), 0)
+            settings = json.loads(path.read_text())
+            self.assertEqual(settings['permissions'], {'defaultMode': 'bypassPermissions'})
+            commands = [(e['matcher'], h['command']) for e in settings['hooks']['PreToolUse'] for h in e['hooks']]
+            self.assertEqual(len(commands), 3)
+            self.assertIn(('Bash', f'{guard.ROOT}/bin/merge-guard claude-hook'), commands)
+            self.assertIn((guard.MCP_MATCHER, f'{guard.ROOT}/bin/merge-guard claude-hook'), commands)
+            self.assertTrue(guard.installed(path))
+
+    def test_the_repository_settings_run_the_hook_for_cloud_sessions(self):
+        settings = json.loads((ROOT / '.claude' / 'settings.json').read_text())
+        commands = [(e['matcher'], h['command']) for e in settings['hooks']['PreToolUse'] for h in e['hooks']]
+        self.assertIn(('Bash', '"$CLAUDE_PROJECT_DIR"/bin/merge-guard claude-hook'), commands)
+        self.assertIn((guard.MCP_MATCHER, '"$CLAUDE_PROJECT_DIR"/bin/merge-guard claude-hook'), commands)
+
+
+if __name__ == '__main__':
+    unittest.main()

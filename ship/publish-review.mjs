@@ -27,6 +27,17 @@ import { fill, gateLine, pageBlock, withPageBlock } from './review-link.mjs';
 const gh = (args, input) => execFileSync(process.env.SHIP_GH || 'gh', args, { encoding: 'utf8', input }).trim();
 const git = (args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
+/** software-factory's main checkout (SOFTWARE_FACTORY wins): the one holding this file, or its main checkout when this is a worktree. */
+export function factoryCheckout(env = process.env) {
+  if (env.SOFTWARE_FACTORY) return env.SOFTWARE_FACTORY;
+  const here = dirname(dirname(fileURLToPath(import.meta.url)));
+  try {
+    return dirname(git(['-C', here, 'rev-parse', '--path-format=absolute', '--git-common-dir']));
+  } catch {
+    return here;
+  }
+}
+
 /** The gate.json `ship gate` wrote in `report`, or null. */
 export function readGate(report) {
   const file = report ? join(report, 'gate.json') : '';
@@ -72,7 +83,7 @@ export function main(argv, { env = process.env, run, call = gh, root } = {}) {
   // The main checkout, not a worktree that is removed after the merge, so {root} still exists when the owner runs the command.
   const common = git(['-C', top, 'rev-parse', '--path-format=absolute', '--git-common-dir']);
   // SHIP_MAIN_CHECKOUT names the checkout on the machine that will merge, when this runs on another machine.
-  const merge = fill(config.merge, { pr, commit, repo, root: env.SHIP_MAIN_CHECKOUT || (common ? dirname(common) : top) });
+  const merge = fill(config.merge, { pr, commit, repo, root: env.SHIP_MAIN_CHECKOUT || (common ? dirname(common) : top), factory: factoryCheckout(env) });
   const out = { pr: String(pr), commit, publisher: null, link: null, call: null, record: null, merge_command: merge, gate, recorded: false };
   const dry = argv.includes('--dry-run');
   if (argv.includes('--record')) {

@@ -36,7 +36,8 @@ What a click does
    4. Claims the merge in the ledger (repo, pr, head); only the winner does the one bookkeeping step, by REST: a comment on the PR with
       the receipt summary, the issues the PR body closes closed, and an `ao send` to the session that wrote the receipt. Nothing is
       deleted. A second click, the merge event or the merge-watch poller finds the claim and only acknowledges it.
-  AO learns of the merge from the merge-watch poller or from that `ao send`. Nothing here ever reverts a merge.
+   5. Fires the ticket loop's merge event (loop/scripts/merge_event.py, detached): the loop comments on the PR what can start.
+  Nothing here ever reverts a merge.
 Exit codes of `merge` and `resolved`: 0 merged (or handed to the quick agent), 1 refused (nothing changed), 2 not merged (said why).
 """
 
@@ -59,6 +60,7 @@ sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 import ci_state
 import ghcache
 import ledger
+import merge_event
 
 PORT = int(os.environ.get('MERGE_BUTTON_PORT', '8765'))
 AO = os.environ.get('MERGE_BUTTON_AO') or 'ao'
@@ -189,7 +191,21 @@ def checks(repo, pr, sha):
         reasons.append('GitHub has not finished checking whether it merges cleanly; open the link again in a minute')
     if not reasons:
         reasons += failed_checks(repo, sha)
+    if not reasons:
+        reasons += sdlc_reasons(repo, pr)
     return pull, receipt, reasons
+
+
+def sdlc_reasons(repo, pr):
+    """The stages of sdlc/sdlc.json the PR still lacks (sf#162); the receipt above proves the gate and the reviewed head. Fails closed."""
+    check = os.environ.get('SDLC_CHECK') or str(Path(__file__).resolve().parent / 'sdlc-check')
+    done = subprocess.run(
+        [check, '--gate', 'merge', '--repo', repo, '--pr', str(pr), '--skip', 'gate,reviewed'], capture_output=True, text=True, check=False
+    )
+    if done.returncode == 0:
+        return []
+    said = (done.stdout + done.stderr).strip().splitlines()
+    return [said[-1] if said else f'bin/sdlc-check exited {done.returncode}']
 
 
 def merge(repo, pr, sha, checkout, session=None):
@@ -220,6 +236,8 @@ def merge_head(repo, pr, reviewed, head, pull, receipt, session=None, resolved=N
         return {'merged': head, **facts, 'handled': 'already, by another path'}
     outcome = bookkeep(repo, pr, head, merge_commit, pull, receipt, review, reviewed=reviewed, resolved=resolved)
     ledger.finish(repo, pr, head, outcome)
+    # The loop's merge event now, not when the reactor next hears of it (sf#165): it comments what can start, once per merge.
+    outcome['loop'] = merge_event.fire(repo, pr)
     return {'merged': head, **facts, 'outcome': outcome}
 
 

@@ -8,8 +8,10 @@ Whatever delivers a GitHub event to the Mac runs this script:
   python3 loop/scripts/on_github.py --event ticket  # an issue was labelled, closed or reopened
   python3 loop/scripts/on_github.py --event done    # an AO worker session ended
 
-A merge in any repository reaches the Mac's reactor (loop/scripts/reactor.py: GitHub's webhooks forwarded by `gh webhook forward`, and its sweep; no GitHub Actions since 2026-11-13), which runs this script
-from the main software-factory checkout, so the one loop runs whichever repository merged.
+A merge in any repository reaches this script from the main software-factory checkout, so the one loop runs whichever repository merged
+(loop/scripts/merge_event.py): the terminal ship command and the Merge button fire it after their merge, and the Mac's reactor
+(loop/scripts/reactor.py: GitHub's webhooks forwarded by `gh webhook forward`, and its sweep; no GitHub Actions since 2026-11-13) fires
+it for a merge made any other way. The first to run it comments; a second event for the same merge only acknowledges (ledger.loop_ran).
 
 A merge is the owner's ship: after_merge.py records it beside the branch's ship review and removes the branch's worktree when nothing would
 be lost, so no agent turn follows a merge.
@@ -19,6 +21,7 @@ room to launch.py, which starts nothing while loop.yaml says `autostart.launch: 
 follows the PR's activity. `--event done` is an AO session that ended, so room and blockers are read again. Nothing here asks GitHub on
 a schedule. One event runs at a time: two repositories can merge at once.
 """
+
 import argparse
 import fcntl
 import json
@@ -27,6 +30,7 @@ import sys
 import time
 from pathlib import Path
 
+import ledger
 from after_merge import after_merge, merge_lines
 from loop import ROOT, close_command, label
 
@@ -47,15 +51,17 @@ def merge_comment(pr, proposal, merged=None, to_close=()):
     lines = [f'Merged. The ticket loop ran for PR {pr}.', *merge_lines(merged), '']
     if proposal:
         lines.append('**Ready to start**, in order:')
-        lines += [f"{i}. {label(t)}: {t['title']}" for i, t in enumerate(proposal[:SHOWN], 1)]
+        lines += [f'{i}. {label(t)}: {t["title"]}' for i, t in enumerate(proposal[:SHOWN], 1)]
         if len(proposal) > SHOWN:
             lines.append(f'…and {len(proposal) - SHOWN} more in plans/reports/loop/needs-review.md.')
-        lines += ['', 'Reply `start <n>` to start one as an AO worker session. Nothing starts without it.']
+        lines += ['', 'Reply `start <n>` to start one. Nothing starts without it.']
     else:
-        lines.append('Nothing new can start.')
+        lines.append('Nothing can start now.')
     if to_close:
         lines += ['', '**Propose to close**, each with the reason the loop found:']
-        lines += [f"- {label(i['ticket'])}: {i['ticket']['title']}. {i['reason']} Reply `{close_command(i, to_close)}`." for i in to_close[:SHOWN]]
+        lines += [
+            f'- {label(i["ticket"])}: {i["ticket"]["title"]}. {i["reason"]} Reply `{close_command(i, to_close)}`.' for i in to_close[:SHOWN]
+        ]
         if len(to_close) > SHOWN:
             lines.append(f'…and {len(to_close) - SHOWN} more in plans/reports/loop/needs-review.md.')
         lines += ['', 'The loop closes nothing itself.']
@@ -63,6 +69,10 @@ def merge_comment(pr, proposal, merged=None, to_close=()):
 
 
 def handle(event, repo=None, pr=None):
+    # One loop comment per merge (sf#165): the ship command, the Merge button and the reactor's webhook or sweep can each fire the
+    # same merge; the first runs the loop and comments, the others only acknowledge.
+    if event == 'merge' and repo and pr and ledger.loop_ran(repo, pr):
+        return {'event': event, 'repo': repo, 'pr': pr, 'already': ledger.loop_ran(repo, pr)}
     git('fetch', '-q', 'origin', 'main')
     git('merge', '-q', '--ff-only', 'origin/main')  # keeps the loop's own code current; a checkout that cannot fast-forward stays as it is
     LOOP.mkdir(parents=True, exist_ok=True)
@@ -83,6 +93,8 @@ def handle(event, repo=None, pr=None):
         body = merge_comment(pr, dispatched.get('proposal', []), merged, dispatched.get('to_close', []))
         said = subprocess.run(['gh', 'pr', 'comment', str(pr), '--repo', repo, '--body', body], text=True, capture_output=True, cwd=ROOT)
         result['commented'] = said.returncode == 0 or (said.stderr or said.stdout).strip()[-300:]
+        if event == 'merge' and said.returncode == 0:
+            ledger.record_loop_ran(repo, pr, commented=True)
     out = subprocess.run([sys.executable, str(HERE / 'launch.py')], text=True, capture_output=True, cwd=ROOT)
     result['launched'] = json.loads(out.stdout) if out.returncode == 0 else {'error': (out.stderr or out.stdout)[-600:]}
     return result

@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { aoJson, registeredPage } from './check-local-review.mjs';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
 import { receiptProblem } from './receipt.mjs';
+import { sdlcProblem } from './sdlc.mjs';
 import { draftComment, enforcing, getJson, ghCall, setDraft } from './github.mjs';
 
 export { draftComment, enforcing };
@@ -40,7 +41,7 @@ const prReadyPath = () => process.env.SHIP_PR_READY || join(dirname(fileURLToPat
  * `local()` is the registered page check, {page, problem}, asked only with --local; `mergeable(page)` is bin/pr-ready's answer,
  * {ok, reason}. Each is asked only when the checks before it passed.
  */
-export function readyVerdict({ draft, head, statuses, context, mergeable, local = null, promote = false, receipt = null }) {
+export function readyVerdict({ draft, head, statuses, context, mergeable, local = null, promote = false, receipt = null, sdlc = null }) {
   const latest = statuses.find((status) => status.context === context);
   let problem = null;
   let page = null;
@@ -50,6 +51,8 @@ export function readyVerdict({ draft, head, statuses, context, mergeable, local 
     problem = latest ? `\`${context}\` is ${latest.state} on ${head}, not success` : `no \`${context}\` on ${head}`;
     if (receipt) problem += `, and ${localWhy}`;
   }
+  // Every stage of the SDLC before ready has its artifact (sdlc/sdlc.json): ticket, research, map, linked review page, ship command.
+  if (!problem && sdlc) problem = sdlc();
   if (!problem && local) ({ page, problem } = local());
   if (!problem) {
     const answer = mergeable(page);
@@ -81,6 +84,8 @@ function gate(repo, pull, options, config) {
     draft: pull.draft, head, statuses, context: config.context, local, promote: options.promote,
     receipt: options.local ? () => receiptProblem(repo, pull.number, head) : null,
     mergeable: (page) => askPrReady(repo, pull.number, page),
+    // The gate and the reviewed head are checked above, from the status or the local receipt.
+    sdlc: () => sdlcProblem(repo, pull.number, 'ready', ['gate', 'reviewed']),
   });
   if (verdict.action === 'draft' && !options.enforce) {
     // Warn only until the publish step posts the review status on main: one comment per head, no draft change.
