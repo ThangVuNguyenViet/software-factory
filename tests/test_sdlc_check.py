@@ -1,0 +1,163 @@
+"""bin/sdlc-check: the per-PR stage table and the ready/merge gate read the artifacts each stage of sdlc/sdlc.json names."""
+
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CHECK = ROOT / 'bin' / 'sdlc-check'
+FAKE = ROOT / 'tests' / 'fixtures' / 'sdlc' / 'fake_gh.py'
+REPO = 'ThangVuNguyenViet/hackathon'
+HEAD = 'a' * 40
+
+
+def pull(n, body, draft=False, base='main', ref='feature', head=HEAD, merged_at=None, comments=0):
+    return {
+        'number': n,
+        'title': f'PR {n}',
+        'body': body,
+        'draft': draft,
+        'html_url': f'https://github.com/{REPO}/pull/{n}',
+        'head': {'sha': head, 'ref': ref},
+        'base': {'ref': base},
+        'merged_at': merged_at,
+        'comments': comments,
+    }
+
+
+GOOD_BODY = (
+    'Closes #10\n\nResearch: research/connectors-2026-11-12.md\n'
+    f'Review page: https://claude.ai/artifact/abc123 for `{HEAD[:9]}`\n'
+    'Ship from a terminal: `node scripts/ship/merge.mjs 5`\n'
+)
+TICKET = {
+    'number': 10,
+    'title': 'ticket',
+    'body': 'Do it.',
+    'labels': [],
+    'comments': 0,
+    'parent_issue_url': f'https://api.github.com/repos/{REPO}/issues/1',
+}
+MAP = {
+    'number': 1,
+    'title': 'map',
+    'body': 'Explainer: https://claude.ai/artifact/e1\nDecisions-so-far',
+    'labels': [{'name': 'wayfinder:map'}],
+    'comments': 0,
+}
+
+
+class SdlcCheck(unittest.TestCase):
+    def run_check(self, answers, *args):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / 'answers.json'
+            fake.write_text(json.dumps(answers))
+            spec = json.loads((ROOT / 'sdlc' / 'sdlc.json').read_text())
+            spec['repos'] = [r for r in spec['repos'] if r['slug'] == REPO]
+            spec_path = Path(tmp) / 'sdlc.json'
+            spec_path.write_text(json.dumps(spec))
+            log = Path(tmp) / 'log'
+            env = {**os.environ, 'SDLC_GH': str(FAKE), 'SDLC_FAKE': str(fake), 'SDLC_FAKE_LOG': str(log), 'SDLC_SPEC': str(spec_path)}
+            done = subprocess.run([str(CHECK), *args], capture_output=True, text=True, env=env, cwd=tmp, check=False)
+            out_json = Path(tmp) / 'report.json'
+            report = json.loads(out_json.read_text()) if out_json.exists() else None
+            return done, report
+
+    def base_answers(self, *pulls, statuses=None, ticket=TICKET):
+        answers = {
+            f'repos/{REPO}/pulls?state=open&per_page=100': [p for p in pulls if not p['merged_at']],
+            f'repos/{REPO}/pulls?state=closed&sort=updated&direction=desc&per_page=50': [p for p in pulls if p['merged_at']],
+            f'repos/{REPO}/issues/10': ticket,
+            f'repos/{REPO}/issues/1': MAP,
+            f'repos/{REPO}/commits/{HEAD}/statuses?per_page=100': statuses
+            if statuses is not None
+            else [{'context': 'local/gate', 'state': 'success'}],
+        }
+        for p in pulls:
+            answers[f'repos/{REPO}/pulls/{p["number"]}'] = p
+        return answers
+
+    def test_a_pr_with_every_artifact_passes_the_ready_gate(self):
+        answers = self.base_answers(pull(5, GOOD_BODY, draft=True))
+        done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '5')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_the_gate_names_the_missing_review_page_and_ship_command(self):
+        # The 2026-11-13 mistake: a PR with only a description and a graph, no linked review page and no terminal command.
+        answers = self.base_answers(
+            pull(5, 'Closes #10\n\nResearch: research/x.md\n## Visual review\n```mermaid\ngraph LR\n```', draft=True)
+        )
+        done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '5')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('Linked ship review page', done.stdout)
+        self.assertIn('Terminal ship command', done.stdout)
+
+    def test_a_page_for_an_older_commit_does_not_count(self):
+        body = GOOD_BODY.replace(HEAD[:9], 'b' * 9)
+        done, _ = self.run_check(self.base_answers(pull(5, body)), '--gate', 'ready', '--repo', REPO, '--pr', '5')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('Linked ship review page', done.stdout)
+
+    def test_merge_needs_the_reviewed_status_unless_the_caller_proves_it(self):
+        answers = self.base_answers(pull(5, GOOD_BODY), statuses=[{'context': 'local/gate', 'state': 'success'}])
+        done, _ = self.run_check(answers, '--gate', 'merge', '--repo', REPO, '--pr', '5')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('Reviewed head', done.stdout)
+        done, _ = self.run_check(answers, '--gate', 'merge', '--repo', REPO, '--pr', '5', '--skip', 'gate,reviewed')
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def test_an_idea_needs_its_explainer_and_grill(self):
+        idea = {**TICKET, 'labels': [{'name': 'needs-explainer'}]}
+        answers = self.base_answers(pull(5, GOOD_BODY), ticket=idea)
+        answers[f'repos/{REPO}/issues/1'] = {**MAP, 'body': 'no notes yet'}
+        done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '5')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('Use-case explainer', done.stdout)
+        self.assertIn('Ask pinned down', done.stdout)
+
+    def test_a_ticket_named_by_its_url_counts(self):
+        body = GOOD_BODY.replace('Closes #10', f'Closes https://github.com/{REPO}/issues/10')
+        done, _ = self.run_check(self.base_answers(pull(5, body)), '--gate', 'ready', '--repo', REPO, '--pr', '5')
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def test_no_ticket_no_ready(self):
+        done, _ = self.run_check(
+            self.base_answers(pull(5, GOOD_BODY.replace('Closes #10', 'Follow-up of PR 4'))), '--gate', 'ready', '--repo', REPO, '--pr', '5'
+        )
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('Ticket', done.stdout)
+
+    def test_the_table_marks_a_merge_with_no_review_on_record(self):
+        merged = pull(6, GOOD_BODY, merged_at='2999-01-01T00:00:00Z', comments=1)
+        answers = self.base_answers(pull(5, GOOD_BODY), merged)
+        answers[f'repos/{REPO}/issues/5/comments?per_page=100'] = []
+        answers[f'repos/{REPO}/issues/6/comments?per_page=100'] = [
+            {'body': 'Merged. The ticket loop ran for PR 6.\n**No review page is on record for this PR.**\n\n**Ready to start**, in order:'}
+        ]
+        done, report = self.run_check(answers, '--json', 'report.json')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        rows = {r['pr']: r for r in report['rows']}
+        self.assertEqual(rows[6]['stages']['merge'], 'bad')
+        self.assertEqual(rows[6]['stages']['startable'], 'ok')
+        self.assertEqual(rows[5]['stages']['merge'], 'n/a')
+        self.assertIn('| hackathon | [#6]', done.stdout)
+
+    def test_preserved_wip_is_listed_apart_and_never_gated_through(self):
+        answers = self.base_answers(pull(7, '', ref='wip/hackathon-main-2026-11-11'))
+        done, _ = self.run_check(answers, '--json', 'report.json')
+        self.assertIn('not in cycle', done.stdout)
+        done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '7')
+        self.assertEqual(done.returncode, 1)
+
+    def test_an_unreadable_repo_is_a_row_not_a_crash(self):
+        done, report = self.run_check({}, '--json', 'report.json')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(REPO, report['unreadable'])
+        self.assertIn('could not be read', done.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()
