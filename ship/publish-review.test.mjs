@@ -91,5 +91,9 @@ test('a gate that ran on another commit, or none, is said plainly', () => {
 test('the default terminal command names the repository, so it runs from any folder', () => {
   writeFileSync(join(root, 'ship.json'), '{}');
   const out = main(args('--record', '--link', 'https://x'), { env: bare, call: fakeGh(), root });
-  assert.equal(out.merge_command, `gh pr merge 7 --repo acme/widgets --merge --match-head-commit ${commit}`);
+  const out2 = main(args('--record', '--link', 'https://x'), { env: { ...bare, SOFTWARE_FACTORY: '/sf' }, call: fakeGh(), root });
+  // Through the SDLC merge gate and the loop's merge event (sf#165), never a bare `gh pr merge`.
+  assert.equal(out2.merge_command, `/sf/bin/ship-merge 7 --repo acme/widgets --commit ${commit}`);
+  assert.match(out.merge_command, /\/bin\/ship-merge 7 --repo acme\/widgets --commit /);
+  assert.doesNotMatch(out.merge_command, /gh pr merge/);
 });

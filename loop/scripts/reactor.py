@@ -12,7 +12,8 @@ ledger, so whichever path is first handles a merge and the others only acknowled
 
 Each fact becomes an inbox line with an idempotency key; a key already done is skipped. What each fact does:
 
-  merged          after_merge.settle (claim in the ledger; close issues, end the session, the loop starts the next ticket; notes only);
+  merged          the loop's merge event (merge_event.fire: on_github.py --event merge): after_merge.settle (claim in the ledger; close
+                  issues; notes only), the loop, and the merged PR's comment listing what can start, once per merge;
                   the base moved, so the repository's open PRs that are now BEHIND or DIRTY get bin/pr-rebase (`after-merge`)
   head moved      bin/review-gate post (ao-review pending on the new head)
   review changed  bin/review-gate post
@@ -56,6 +57,7 @@ sys.path.insert(0, str(HERE))
 
 import ghcache
 import ledger
+import merge_event
 
 SWEEP_SECONDS = int(os.environ.get('REACTOR_SWEEP_SECONDS', '300'))
 FALLBACK_SWEEP_SECONDS = int(os.environ.get('REACTOR_FALLBACK_SWEEP_SECONDS', '1800'))
@@ -66,7 +68,8 @@ INBOX_LOCK = threading.RLock()
 WAKE = threading.Event()
 DAEMON = os.environ.get('REACTOR_DAEMON') or 'http://127.0.0.1:{port}'
 RUNNING_JSON = Path(os.environ.get('AO_RUNNING_JSON') or Path.home() / '.ao/running.json')
-REPOS = [r for r in os.environ.get('REACTOR_REPOS', 'ThangVuNguyenViet/software-factory,ThangVuNguyenViet/hackathon').split(',') if r]
+# Every repository the loop reads (loop/ticket-sources.json) and software-factory itself; REACTOR_REPOS overrides (merge_event.repos).
+REPOS = merge_event.repos()
 GH = os.environ.get('MERGE_BUTTON_GH', 'gh')
 # Only these projects' sessions take the loop's room, so only their end can let another ticket start.
 LOOP_PROJECTS = set(os.environ.get('REACTOR_PROJECTS', 'software-factory,hackathon,nestle-vn').split(','))
@@ -415,9 +418,13 @@ def default_actions():
     """What each fact does on this Mac."""
 
     def merged(item):
-        from after_merge import after_merge
-
-        return {'after_merge': after_merge(item['repo'], item['pr']), 'pr_rebase': pr_rebase('after-merge', '--repo', item['repo'])}
+        # The loop's merge event (sf#165): after_merge, the loop, and the "ticket loop ran" comment with what can start. Once per merge:
+        # when the ship command or the Merge button already fired it, on_github.py only acknowledges.
+        # A loop that failed keeps the fact in the inbox, so the next drain runs it again.
+        fired = merge_event.fire(item['repo'], item['pr'], wait=True)
+        if fired['exit']:
+            return {'error': f"the loop's merge event failed: {fired['out'][-300:]}"}
+        return {'loop': 'ran', 'pr_rebase': pr_rebase('after-merge', '--repo', item['repo'])}
 
     def review(item):
         done = subprocess.run(

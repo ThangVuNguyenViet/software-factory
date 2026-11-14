@@ -504,8 +504,8 @@ class Launch(unittest.TestCase):
         self.assertNotIn('software-factory#9:', said)
         self.assertIn('and 2 more', said)
         self.assertIn('Nothing starts without it.', said)
-        self.assertIn('AO worker session', said)
-        self.assertIn('Nothing new can start.', on_github.merge_comment('38', []))
+        self.assertIn('Reply `start <n>` to start one.', said)
+        self.assertIn('Nothing can start now.', on_github.merge_comment('38', []))
 
     def test_an_issue_and_a_ticket_file_with_one_number_read_apart(self):
         import on_github

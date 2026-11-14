@@ -117,6 +117,21 @@ def finish(repo, pr, sha, outcome):
     _write_atomic(path, {**(_read(path) or {}), 'outcome': outcome, 'finished': now()})
 
 
+def loop_ran_path(repo, pr):
+    return root() / 'loop-ran' / f'{slug(repo, pr)}.json'
+
+
+def loop_ran(repo, pr):
+    """The record that the ticket loop already ran and commented for the merge of `repo#pr` (on_github.py), or None (sf#165)."""
+    return _read(loop_ran_path(repo, pr))
+
+
+def record_loop_ran(repo, pr, **facts):
+    """Notes that the loop ran for this merge, so a second merge event (the reactor's sweep after the ship command fired it) only
+    acknowledges it instead of commenting twice."""
+    _write_atomic(loop_ran_path(repo, pr), {'at': now(), **facts})
+
+
 RECEIPT_SCHEMA = 'ship-local-receipt/1'
 HEX40 = re.compile(r'[0-9a-f]{40}')
 

@@ -31,6 +31,9 @@ sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 import after_merge
 import ledger
 
+# A merge fires the loop's merge event (sf#165); here it runs `true` instead of the real loop.
+os.environ.setdefault('MERGE_EVENT_COMMAND', 'true')
+
 
 def load_button():
     loader = importlib.machinery.SourceFileLoader('merge_button', str(ROOT / 'bin' / 'merge-button'))
@@ -48,7 +51,9 @@ class WithLedger(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': str(Path(self.tmp.name) / 'ledger'), 'SDLC_CHECK': 'true'})
+        env = mock.patch.dict(
+            os.environ, {'SHIP_LEDGER_DIR': str(Path(self.tmp.name) / 'ledger'), 'SDLC_CHECK': 'true', 'MERGE_EVENT_COMMAND': 'true'}
+        )
         env.start()
         self.addCleanup(env.stop)
         self.handled = []

@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Every merge fires the ticket loop's merge event, for every repository, with no AO (sf#165).
+
+The loop's merge reaction is `loop/scripts/on_github.py --event merge --repo OWNER/NAME --pr N`: it records the merge (after_merge.py),
+runs the loop and comments on the merged PR what can start. Three paths reach it, all on the Mac, and on_github.py comments once per
+merge whichever comes first (ledger.loop_ran):
+  1. the terminal ship command (bin/ship-merge) and the Merge button (bin/merge-button) fire it right after their merge;
+  2. the reactor (loop/scripts/reactor.py) hears GitHub's merge webhook, or finds the merge in its sweep, for a merge made any other way.
+
+The repositories are the ones the loop reads (loop/ticket-sources.json, each `remote`) and software-factory itself, so a repository
+added there gets its merges watched with no other change. REACTOR_REPOS (OWNER/NAME,...) overrides.
+
+  merge_event.py repos                         the watched repositories, one per line
+  merge_event.py fire --repo OWNER/NAME --pr N [--wait]
+                                               run the merge event for that PR, detached unless --wait (its output goes to the
+                                               ledger folder's merge-events.log)
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+SOURCES = ROOT / 'loop' / 'ticket-sources.json'
+sys.path.insert(0, str(HERE))
+
+import ledger
+
+FACTORY = 'ThangVuNguyenViet/software-factory'
+
+
+def slug_of(remote):
+    """OWNER/NAME of a GitHub remote URL, or None."""
+    text = str(remote or '').strip().removesuffix('.git').rstrip('/')
+    for prefix in ('https://github.com/', 'git@github.com:', 'ssh://git@github.com/'):
+        if text.startswith(prefix):
+            rest = text[len(prefix) :]
+            return rest if rest.count('/') == 1 else None
+    return None
+
+
+def factory_slug(root=ROOT):
+    done = subprocess.run(['git', '-C', str(root), 'remote', 'get-url', 'origin'], text=True, capture_output=True, check=False)
+    return slug_of(done.stdout) or FACTORY
+
+
+def repos(env=os.environ, sources_path=SOURCES, root=ROOT):
+    """OWNER/NAME of every repository whose merges fire the loop: software-factory and each ticket source on GitHub, once each."""
+    if env.get('REACTOR_REPOS'):
+        return [r for r in env['REACTOR_REPOS'].split(',') if r]
+    try:
+        sources = json.loads(Path(sources_path).read_text())
+    except (OSError, ValueError):
+        sources = {}
+    found = [factory_slug(root)]
+    for source in sources.values():
+        slug = slug_of(source.get('remote'))
+        if slug and slug.lower() not in {f.lower() for f in found}:
+            found.append(slug)
+    return found
+
+
+def command(repo, pr, env=os.environ):
+    """on_github.py's merge event; MERGE_EVENT_COMMAND names another program to run with the same arguments (tests: `true`)."""
+    program = env.get('MERGE_EVENT_COMMAND')
+    head = [program] if program else [sys.executable, str(HERE / 'on_github.py')]
+    return [*head, '--event', 'merge', '--repo', repo, '--pr', str(pr)]
+
+
+def fire(repo, pr, wait=False, popen=subprocess.Popen, run=subprocess.run):
+    """Runs the loop's merge event for `repo#pr`. Detached by default, so the merge command returns at once; on_github.py takes the
+    loop's lock, so two merges at once queue. Returns what was started."""
+    if wait:
+        done = run(command(repo, pr), text=True, capture_output=True, cwd=ROOT, check=False)
+        return {'fired': 'merge', 'repo': repo, 'pr': int(pr), 'exit': done.returncode, 'out': (done.stdout or done.stderr)[-600:]}
+    log = ledger.root() / 'merge-events.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, 'a') as out:
+        out.write(json.dumps({'fire': 'merge', 'repo': repo, 'pr': int(pr), 'at': ledger.now()}) + '\n')
+        out.flush()
+        popen(command(repo, pr), stdout=out, stderr=subprocess.STDOUT, cwd=ROOT, start_new_session=True)
+    return {'fired': 'merge', 'repo': repo, 'pr': int(pr), 'log': str(log)}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest='command', required=True)
+    sub.add_parser('repos')
+    fired = sub.add_parser('fire')
+    fired.add_argument('--repo', required=True)
+    fired.add_argument('--pr', required=True, type=int)
+    fired.add_argument('--wait', action='store_true')
+    args = parser.parse_args(argv)
+    if args.command == 'repos':
+        print('\n'.join(repos()))
+        return 0
+    print(json.dumps(fire(args.repo, args.pr, wait=args.wait)))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

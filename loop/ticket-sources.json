@@ -21,5 +21,19 @@
     "trackers": [
       "docs/wayfinder"
     ]
+  },
+  "braise": {
+    "project": "braise",
+    "checkout": "~/Workspace/braise",
+    "remote": "https://github.com/ThangVuNguyenViet/braise",
+    "trackers": [
+      "docs/wayfinder"
+    ]
+  },
+  "paino": {
+    "project": "paino",
+    "checkout": "~/Workspace/paino",
+    "remote": "https://github.com/ThangVuNguyenViet/paino",
+    "trackers": []
   }
 }
