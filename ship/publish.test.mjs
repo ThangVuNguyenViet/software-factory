@@ -113,7 +113,8 @@ function checkout({ page, pairs = true }) {
   const ao = join(root, 'ao');
   writeFileSync(ao, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${join(root, 'ao.log')}"\n`);
   chmodSync(ao, 0o755);
-  const env = { ...process.env, SHIP_GH: gh, SHIP_AO: ao, SHIP_PAGE_KEY: join(keyDir, 'key'), AO_SESSION_ID: 'acme-4', AO_ARTIFACT_DIR: root };
+  const { CLAUDECODE, PI_SESSION_ID, SHIP_PUBLISHER, ...outside } = process.env;
+  const env = { ...outside, SHIP_GH: gh, SHIP_AO: ao, SHIP_PAGE_KEY: join(keyDir, 'key'), AO_SESSION_ID: 'acme-4', AO_ARTIFACT_DIR: root };
   const publish = (...extra) => spawnSync(process.execPath, [script, '--report', report, '--page', join(root, 'page.html'), ...extra], { cwd: root, encoding: 'utf8', env });
   return { root, report, publish, env };
 }

@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, test } from 'node:test';
+import { main } from './publish-review.mjs';
+import { linkedPage, linkProblem, pageBlock, withPageBlock } from './review-link.mjs';
+
+const commit = 'c9680064cd8f84f56f6db1860331d127ce10891a';
+const bare = { HOME: '/nowhere', PATH: process.env.PATH };
+let root;
+let page;
+let edits;
+
+/** A fake gh: a PR at `head` with `body`; PATCH calls are kept in `edits`. */
+const fakeGh = (head = commit, body = 'What this changes.') => (args, input) => {
+  if (args.includes('PATCH')) { edits.push(JSON.parse(input).body); return '{}'; }
+  return JSON.stringify({ head: { sha: head }, body });
+};
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'ship-publish-review-'));
+  mkdirSync(join(root, 'report'));
+  page = join(root, 'report', 'review.html');
+  writeFileSync(page, `<html><meta name="ship-review" content="commit=${commit} inputs=ab"><body>Review</body></html>`);
+  writeFileSync(join(root, 'report', 'gate.json'), JSON.stringify({ ok: true, commit }));
+  writeFileSync(join(root, 'ship.json'), JSON.stringify({ review: { merge: 'node {root}/scripts/ship/merge.mjs {pr} --repo {repo}' } }));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  edits = [];
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+const args = (...extra) => ['--pr', '7', '--commit', commit, '--repo', 'acme/widgets', ...extra];
+
+test('inside Claude Code the step prints the one tool call and the record command, and changes nothing yet', () => {
+  const out = main(args('--page', page), { env: { ...bare, CLAUDECODE: '1' }, call: fakeGh(), root });
+  assert.equal(out.publisher, 'claude-artifact');
+  assert.deepEqual(out.call, { tool: 'Artifact', file_path: page, files: {}, capabilities: {} });
+  assert.match(out.record, /bin\/ship-publish --record --pr 7 --commit c9680064c\S* --link <link> --report \S+\/report --repo acme\/widgets$/);
+  assert.equal(out.merge_command, `node ${realpathSync(root)}/scripts/ship/merge.mjs 7 --repo acme/widgets`, 'runs from any folder');
+  assert.equal(out.gate, 'passed on `c9680064c`');
+  assert.equal(edits.length, 0);
+});
+
+test('a harness that publishes by itself is recorded at once: Pi links the file, the block goes on top of the PR', () => {
+  const out = main(args('--page', page), { env: { ...bare, PI_SESSION_ID: 'p-1' }, call: fakeGh(), root });
+  assert.equal(out.publisher, 'pi');
+  assert.equal(out.link, `file://${page}`);
+  assert.equal(out.recorded, true);
+  assert.equal(edits.length, 1);
+  assert.match(edits[0], /^<!-- ship-page commit=c9680064c/);
+  assert.match(edits[0], /run `node \/\S+\/scripts\/ship\/merge\.mjs 7 --repo acme\/widgets` in a terminal: it merges only this commit/);
+  assert.match(edits[0], /\*\*Gate:\*\* passed on `c9680064c`/);
+  assert.match(edits[0], /What this changes\.$/);
+});
+
+test('with no harness to show the page nothing is linked, so the PR stays not ready', () => {
+  const out = main(args('--page', page), { env: bare, call: fakeGh(), root });
+  assert.equal(out.publisher, 'local');
+  assert.equal(out.link, null);
+  assert.equal(edits.length, 0);
+});
+
+test('--record writes the link the agent got back, replacing an older block and keeping the rest', () => {
+  const older = withPageBlock('Body text.', pageBlock({ link: 'https://old', commit: 'a'.repeat(40), merge: 'm', gate: 'g' }));
+  const out = main(args('--record', '--link', 'https://pages.example/r7', '--report', join(root, 'report')), { env: bare, call: fakeGh(commit, older), root });
+  assert.equal(out.recorded, true);
+  assert.equal(edits[0].match(/ship-page commit=/g).length, 1);
+  assert.deepEqual(linkedPage(edits[0]), { link: 'https://pages.example/r7', commit });
+  assert.equal(linkProblem(edits[0], commit), null);
+  assert.match(edits[0], /Body text\.$/);
+});
+
+test('refuses a page for another commit, a short sha, a PR that moved on, and a record without a link', () => {
+  writeFileSync(page, '<html>another commit</html>');
+  assert.throws(() => main(args('--page', page), { env: bare, call: fakeGh(), root }), /does not name c9680064c/);
+  assert.throws(() => main(['--pr', '7', '--commit', 'c968006', '--repo', 'a/b', '--page', page], { env: bare, call: fakeGh(), root }), /full 40-character sha/);
+  assert.throws(() => main(args('--record', '--link', 'https://x'), { env: bare, call: fakeGh('b'.repeat(40)), root }), /head is bbbbbbbbb, not c9680064c/);
+  assert.throws(() => main(args('--record', '--link', '<link>'), { env: bare, call: fakeGh(), root }), /needs --link URL/);
+});
+
+test('a gate that ran on another commit, or none, is said plainly', () => {
+  writeFileSync(join(root, 'report', 'gate.json'), JSON.stringify({ ok: true, commit: 'd'.repeat(40) }));
+  assert.match(main(args('--record', '--link', 'https://x', '--report', join(root, 'report')), { env: bare, call: fakeGh(), root }).gate, /ran on `ddddddddd`, not on this commit/);
+  assert.equal(main(args('--record', '--link', 'https://x', '--report', join(root, 'nothing')), { env: bare, call: fakeGh(), root }).gate, 'not run for this commit');
+  writeFileSync(join(root, 'report', 'gate.json'), JSON.stringify({ commit, unrunnable: 'no Mac here' }));
+  assert.equal(main(args('--record', '--link', 'https://x', '--report', join(root, 'report')), { env: bare, call: fakeGh(), root }).gate, 'could not run here (no Mac here)');
+});
+
+test('the default terminal command names the repository, so it runs from any folder', () => {
+  writeFileSync(join(root, 'ship.json'), '{}');
+  const out = main(args('--record', '--link', 'https://x'), { env: bare, call: fakeGh(), root });
+  assert.equal(out.merge_command, `gh pr merge 7 --repo acme/widgets --merge --match-head-commit ${commit}`);
+});

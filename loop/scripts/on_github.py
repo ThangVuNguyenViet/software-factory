@@ -8,7 +8,7 @@ Whatever delivers a GitHub event to the Mac runs this script:
   python3 loop/scripts/on_github.py --event ticket  # an issue was labelled, closed or reopened
   python3 loop/scripts/on_github.py --event done    # an AO worker session ended
 
-A merge in any repository is delivered by the Mac's self-hosted Actions runner (.github/workflows/ticket-loop.yml), which runs this script
+A merge in any repository reaches the Mac's reactor (loop/scripts/reactor.py: GitHub's webhooks forwarded by `gh webhook forward`, and its sweep; no GitHub Actions since 2026-11-13), which runs this script
 from the main software-factory checkout, so the one loop runs whichever repository merged.
 
 A merge is the owner's ship: after_merge.py records it beside the branch's ship review and removes the branch's worktree when nothing would

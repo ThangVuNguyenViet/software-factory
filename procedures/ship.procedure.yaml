@@ -9,10 +9,16 @@ nodes:
     title: Gate, stamped page posted before and after it, signed receipt
     run: ship --pr <number> --page <page.html>
     on_fail: back to the worker to fix
+  - id: publish
+    kind: command
+    title: "Publish the page from any harness and link it at the top of the PR, with the terminal merge command and the gate. When it prints a call, the worker makes exactly that call and runs the --record command it printed"
+    run: ship-publish --pr <number> --commit <head sha> --page <page.html>
+    depends_on: [ship]
+    on_fail: back to the worker; a ready PR without the link fails ship/check-local-review.mjs
   - id: review
     kind: agents
     title: AO's native review of this head, once; skipped for docs, lock and generated files
-    depends_on: [ship]
+    depends_on: [publish]
   - id: owner
     kind: human
     title: Owner reads the page, with the review verdict on it

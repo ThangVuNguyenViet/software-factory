@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -150,6 +151,62 @@ class Reactor(unittest.TestCase):
         with mock.patch.object(reactor.subprocess, 'run') as gh:
             self.assertEqual(reactor.sweep(repos=['o/r']), [])
         gh.assert_not_called()
+
+    def test_a_webhook_delivery_becomes_the_same_fact_the_sweep_would_find(self):
+        repo = {'full_name': 'o/r'}
+        merged = {'action': 'closed', 'repository': repo, 'pull_request': {'number': 7, 'merged': True, 'state': 'closed'}}
+        pushed = {'action': 'synchronize', 'repository': repo, 'pull_request': {'number': 8, 'state': 'open', 'head': {'sha': 'b' * 40}}}
+        closed = {'action': 'closed', 'repository': repo, 'pull_request': {'number': 9, 'merged': False, 'state': 'closed'}}
+        ticket = {'action': 'closed', 'repository': repo, 'issue': {'number': 5, 'state': 'closed', 'updated_at': 't1'}}
+        on_pr = {'action': 'closed', 'repository': repo, 'issue': {'number': 6, 'pull_request': {}, 'updated_at': 't1'}}
+        facts = [
+            f
+            for event, payload in (
+                ('pull_request', merged),
+                ('pull_request', pushed),
+                ('pull_request', closed),
+                ('issues', ticket),
+                ('issues', on_pr),
+            )
+            for f in reactor.facts_from_webhook(event, payload)
+        ]
+        self.assertEqual(
+            [(kind, key) for kind, key, _ in facts],
+            [('merged', 'merged:o/r#7'), ('head', f'head:o/r#8@{"b" * 40}'), ('ticket', 'ticket:o/r#5@t1')],
+        )
+
+    def test_a_forwarded_delivery_is_handled_once_even_when_the_sweep_sees_it_too(self):
+        server = reactor.serve_webhooks(port=0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        body = json.dumps(
+            {'action': 'closed', 'repository': {'full_name': 'o/r'}, 'pull_request': {'number': 7, 'merged': True, 'state': 'closed'}}
+        ).encode()
+        request = urllib.request.Request(
+            f'http://127.0.0.1:{server.server_address[1]}/',
+            data=body,
+            headers={'X-GitHub-Event': 'pull_request', 'Content-Type': 'application/json'},
+        )
+        self.assertEqual(urllib.request.urlopen(request, timeout=5).status, 204)
+        self.assertTrue(reactor.WAKE.is_set())
+        self.assertFalse(reactor.enqueue('merged', 'merged:o/r#7', repo='o/r', pr=7))
+        reactor.drain(self.actions())
+        self.assertEqual(self.calls, [('merged', 7, None)])
+
+    def test_a_new_head_runs_the_local_push_checks(self):
+        reactor.enqueue('head', 'head:o/r#8@' + 'c' * 40, repo='o/r', pr=8, sha='c' * 40)
+        ran = []
+
+        def fake_run(args, **kwargs):
+            ran.append(args)
+            out = json.dumps({'gate': 'started'}) if 'local-ci' in str(args[1]) else ''
+            return subprocess.CompletedProcess(args, 0, out, '')
+
+        with mock.patch.object(reactor.subprocess, 'run', side_effect=fake_run):
+            handled = reactor.drain(reactor.default_actions())
+        self.assertEqual(handled[0][1]['local_ci'], 'started')
+        local = next(args for args in ran if str(args[1]).endswith('local-ci'))
+        self.assertEqual(local[2:], ['on-push', '--repo', 'o/r', '--pr', '8', '--sha', 'c' * 40])
 
     def test_the_reactor_has_no_merge_push_or_revert(self):
         source = (ROOT / 'loop' / 'scripts' / 'reactor.py').read_text()

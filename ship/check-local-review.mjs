@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// Lists every open, ready PR that has no local review page for its head commit (owner, 2026-11-12: every PR has a local review
-// page, a file on this machine built from the PR's head sha and registered as a session artifact; nothing is hosted). Drafts are exempt.
+// Lists every open, ready PR that links no published review page for its head commit, and fails on one (owner, 2026-11-13: every PR
+// for review links its published review page; this overrides 2026-11-12's "nothing is hosted"). Drafts are exempt.
 //
 //   node ship/check-local-review.mjs [--repo OWNER/NAME] [--project ID] [--warn] [--to-draft]
 //
+// The review-link block bin/ship-publish writes at the top of the description (ship/review-link.mjs), naming the head sha, is the
+// review from any harness. Without it the PR fails; the lines below say what else is checked, to name what is missing.
 // A valid local receipt from bin/ship-local for the head (ship/receipt.mjs) counts first, with no Orchestrator or GitHub call beyond the
 // PR list. Otherwise a page counts only when it is a registered artifact of the Orchestrator session that owns the PR (`ao session ls --json` names the
 // session by PR number in the project; `ao session get <id> --json` lists its artifactFiles) and it carries, for the PR's head sha,
@@ -21,6 +23,7 @@ import { join } from 'node:path';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
 import { draftComment, enforcing, ghCall, setDraft } from './github.mjs';
 import { receiptFile, receiptProblem } from './receipt.mjs';
+import { linkedPage, linkProblem } from './review-link.mjs';
 import { pageProblem, reportProblem } from './stamp.mjs';
 
 /** Why the page cannot stand for the PR at `head`: its stamp (stamp.mjs), then whether ship/publish.mjs reported it to the session. */
@@ -29,7 +32,7 @@ export const pageAndReportProblem = (file, head, where) => pageProblem(file, hea
 const artifactsDir = () => join(process.env.AO_DATA_DIR || join(homedir(), '.ao', 'data'), 'artifacts');
 
 /** The open PRs as {number, branch, head, draft, nodeId}, from GitHub's REST list of pulls. */
-export const fromRest = (pulls) => pulls.map((pull) => ({ number: pull.number, branch: pull.head.ref, head: pull.head.sha, draft: Boolean(pull.draft), nodeId: pull.node_id }));
+export const fromRest = (pulls) => pulls.map((pull) => ({ number: pull.number, branch: pull.head.ref, head: pull.head.sha, draft: Boolean(pull.draft), nodeId: pull.node_id, body: pull.body ?? '' }));
 
 /** The ids of the sessions of `project` that own PR `number`, from `ao session ls --json`. */
 export function owners(listing, project, number) {
@@ -89,6 +92,19 @@ export function toDraft(results, repo, context, call = ghCall) {
   return moved;
 }
 
+/**
+ * A ready PR's verdict from its description first: the published review page it links for its head is the review, from any harness.
+ * Without one, `fallback()` (receipt or registered page) decides, and a pass there still reports the missing link as the problem
+ * unless `strictLink` is false.
+ */
+export function linkedVerdict(pr, fallback, strictLink = true) {
+  const missing = linkProblem(pr.body, pr.head);
+  if (!missing) return { page: linkedPage(pr.body).link, problem: null };
+  const other = fallback();
+  if (other.problem) return { page: null, problem: `${missing}; ${other.problem}` };
+  return strictLink ? { page: null, problem: `${missing} (run bin/ship-publish --pr ${pr.number} --commit ${pr.head} --page <page>)` } : other;
+}
+
 /** One ao call, parsed. */
 export function aoJson(args) {
   return JSON.parse(execFileSync(process.env.SHIP_AO || 'ao', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
@@ -104,10 +120,12 @@ function main(argv) {
   const prs = fromRest(JSON.parse(ghCall(['api', '-X', 'GET', `repos/${repo}/pulls?state=open&per_page=100`, '--paginate'])));
   let listing;
   const ao = (args) => (args[1] === 'ls' ? (listing ??= aoJson(args)) : aoJson(args));
-  // A valid local receipt (bin/ship-local) is the review: it names the page, the gate passed on the head, and the page bytes.
-  const results = verdicts(prs, (pr) => (receiptProblem(repo, pr.number, pr.head) === null
+  // The owner reviews from the published page (owner, 2026-11-13), so a ready PR needs the review-link block bin/ship-publish writes,
+  // naming its head, whatever harness published it. A PR without one is judged as before: a valid local receipt (bin/ship-local), else
+  // a page registered in an Orchestrator session; a PR that passes only those is listed with what is missing.
+  const results = verdicts(prs, (pr) => linkedVerdict(pr, () => (receiptProblem(repo, pr.number, pr.head) === null
     ? { page: receiptFile(repo, pr.number, pr.head), problem: null }
-    : registeredPage({ repo, project, number: pr.number, head: pr.head, ao })));
+    : registeredPage({ repo, project, number: pr.number, head: pr.head, ao }))));
   for (const result of results) {
     const state = result.draft ? 'draft, exempt' : result.page ? `ok: ${result.page}` : `MISSING: ${result.problem}`;
     console.log(`#${result.number} ${String(result.head).slice(0, 9)} ${state}`);
@@ -124,8 +142,8 @@ function main(argv) {
     console.error(`Back to draft, with a comment on each: ${moved.map((number) => `#${number}`).join(' ')}.`);
     return;
   }
-  console.error(`${missing.length} ready PR(s) have no registered review page for their head commit: ${missing.map((result) => `#${result.number}`).join(' ')}. `
-    + `Build one with ${config.build}, stamp it with node ship/stamp.mjs --report <report> --page <page>, and publish it with node ship/publish.mjs --report <report> --page <page>.`);
+  console.error(`${missing.length} ready PR(s) link no published review page for their head commit: ${missing.map((result) => `#${result.number}`).join(' ')}. `
+    + `Build one with ${config.build}, stamp it with node ship/stamp.mjs --report <report> --page <page>, and publish it with bin/ship-publish --pr <n> --commit <head> --page <page>, which links it on the PR from any harness.`);
   if (!argv.includes('--warn')) process.exit(1);
 }
 
