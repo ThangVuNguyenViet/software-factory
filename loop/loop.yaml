@@ -1,12 +1,12 @@
 # The ticket loop, event-driven and deterministic. Run it with: python3 loop/scripts/run_loop.py --event <event> (from software-factory).
-# AO is the board (owner, 2026-11-11): AO owns the sessions, the review and the merge. The loop reads tickets and proposes; it starts work
-# only as AO worker sessions, `ao spawn --project <p> --issue <n> --name ...` (scripts/launch.py), never as a headless command.
+# The loop runs under any agent harness (owner, 2026-11-15): it reads tickets and proposes, and starts work only through the harness
+# in use (`harness` below, scripts/harness.py, started by scripts/launch.py), never as a headless command.
 # Each event writes a ranked proposal and `start` tasks for clearly unblocked, in-scope tickets to plans/reports/loop/, with no model.
 # scripts/on_github.py runs the loop for one GitHub event (merge, ci, ticket); no timer polls GitHub.
 # The loop starts the next unblocked tickets by itself within `autostart.max_running` (autostart.launch: true); the owner's `start <n>`
-# (run_loop.py --start <n>) starts one at once. Either way it spawns in AO, skipping any ticket with a live AO session.
+# (run_loop.py --start <n>) starts one at once. Either way the harness starts it, skipping any ticket it already runs.
 # Every start is logged in plans/reports/loop/events.jsonl.
-# Housekeeping is code too (scripts/housekeep.py): an issue whose closing PR merged is closed. Worktrees are AO's and go with their session.
+# Housekeeping is code too (scripts/housekeep.py): an issue whose closing PR merged is closed. Worktrees are the harness's and go with their session.
 # Workers take every routine GitHub and cleanup step themselves (assets/routine.md); only live proofs, prod deploys, canaries and .env wait for the owner.
 # Concise, never lossy: no step caps a message by words or lines.
 
@@ -15,26 +15,34 @@ events:
   ship:        [housekeep, sweep, list, dispatch]   # the owner pressed Merge on a review page's local Merge link (bin/ship merge-button)
   merge:       [housekeep, sweep, list, dispatch]   # a merge seen on GitHub
   ci:          [housekeep, sweep, list, dispatch]   # a subscribed PR's CI finished
-  thread-done: [housekeep, sweep, list, dispatch]   # an AO session ended, so room and blockers changed
+  thread-done: [housekeep, sweep, list, dispatch]   # a worker session ended, so room and blockers changed
   accept:      [housekeep, sweep, list, dispatch]   # the owner pressed Accept on a research, plan or explainer page; with tickets named it runs --start instead
 
 # What the loop may start by itself (owner, 2026-11-12: yes to autostart, at most 4 running). With `launch: false`, everything waits for the owner's `start <n>`.
 autostart:
-  max_running: 4            # the loop's live AO sessions at once (a ticket's issue session, or `propose <lane>`); LOOP_MAX_ACTIVE overrides. The Mac's room, not a goal.
+  max_running: 4            # the loop's running work at once (a ticket's issue session, or `propose <lane>`); LOOP_MAX_ACTIVE overrides. The Mac's room, not a goal.
   park:                     # out of POC scope (owner, 2026-11-07): never started; eligibility.py proposes to close a ticket that matches. Matched on the title.
     - '(?i)rate.?limit|per-key|key usage|api.?key|usage count|per-visitor model-cost'
-  lanes:                    # a workstream, matched on repo, effort and title, and the AO project its `propose` session runs in. A lane with nothing startable and nothing running gets one `propose` task.
+  lanes:                    # a workstream, matched on repo, effort and title, and the harness project its `propose` session runs in. A lane with nothing startable and nothing running gets one `propose` task.
     kfc: {match: '(?i)\bkfc\b|domain-agnostic-recommendation', project: hackathon}
     carehub: {match: '(?i)carehub|chatbot', project: hackathon}
     nestle: {match: '(?i)nestl', project: nestle-vn}
     factory: {match: '(?i)^software-factory\b', project: software-factory}
-  harness:                  # the AO harness of a started session; empty uses the AO project's worker agent
-  launch: true              # owner, 2026-11-12: start the next unblocked ticket without `start <n>`, within max_running (never above 4, loop.py HARD_CAP). The owner's start always spawns.
+  launch: false             # owner, 2026-11-15: two owner gates; the loop proposes newly unlocked tickets and the owner's `start <n>` starts one (was true from 2026-11-12). The owner's start always launches.
+
+# Who starts the work (scripts/harness.py): `ao` spawns a worker session per task; `claude-project` writes the startable list and a start
+# request per task to the start queue in <ledger>/loop/ (startable.json, start-requests.jsonl) for the project's coordinator; `none`
+# only proposes. SF_HARNESS overrides `use`, then the one word in <ledger>/loop/harness (<ledger>: SHIP_LEDGER_DIR, ~/.dsh/state/ship-ledger).
+# A harness that cannot be reached never stops an event: the run proposes only and says so in one line.
+harness:
+  use: claude-project       # owner, 2026-11-15: claude-project is what runs today; ao and none also work
+  ao:
+    agent:                  # the agent each worker runs under the ao harness; empty uses the project's worker agent
 
 # Deterministic steps: a script reads {"state": {...}} on stdin and prints the keys it adds as JSON.
 run:
   housekeep:
-    script: scripts/housekeep.py      # closes open issues whose closing PR merged and settles legacy files a merged PR names; AO removes worktrees
+    script: scripts/housekeep.py      # closes open issues whose closing PR merged and settles legacy files a merged PR names; the harness removes worktrees
     adds: [housekept]
   sweep:
     script: scripts/sweep.py          # open, unassigned ready-for-agent issues, then legacy ticket files no issue carries, whose blockers are resolved or built (stack on that branch), checked by scripts/eligibility.py, split into the proposal, the stale list, the parked list and the tickets proposed to close
@@ -46,12 +54,12 @@ run:
     script: scripts/dispatch.py       # writes the proposal and the `start`/`propose` tasks that fit the room to dispatch.json
     adds: [dispatch]
 
-# Judgment steps: an AO worker session runs these, started by the loop's autostart or by the owner. Nothing else here needs one.
+# Judgment steps: a worker session the harness starts runs these, started by the loop's autostart or by the owner. Nothing else here needs one.
 agent:
   start:
-    when: autostart has room for the ticket, or the owner answers start <n>   # one AO session per ticket (ao spawn --issue), stacked on `stack_on` when set
+    when: autostart has room for the ticket, or the owner answers start <n>   # one worker per ticket, stacked on `stack_on` when set
     template: assets/start.md
-    then: the owner's review and merge   # the worker's PR, bin/ship-local's page and Merge link in its thread, `ao review trigger`; the owner merges from the page's local Merge link
+    then: the owner's review and merge   # the worker's PR, its review page and the terminal ship command; the owner merges
   propose:
     when: a lane has nothing startable and nothing running, or the owner asks for new features
     template: assets/propose.md       # saved research, Wayfinder, /batch-grill-me, research what is missing, idea explainer (owner accepts), spec, tickets

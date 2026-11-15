@@ -1,30 +1,31 @@
 #!/usr/bin/env python3
-"""Starts the tasks of plans/reports/loop/dispatch.json as AO worker sessions, once per loop event, with no timer and no retry loop.
+"""Starts the tasks of plans/reports/loop/dispatch.json through the harness in use (harness.py: ao, claude-project or none), once per
+loop event, with no timer and no retry loop.
 
   python3 loop/scripts/launch.py            # start what the loop may start by itself (only when loop.yaml autostart.launch is true)
-  python3 loop/scripts/launch.py --dry-run  # say which tasks it would start and the `ao spawn` of each
+  python3 loop/scripts/launch.py --dry-run  # say which tasks it would start and what the harness would be asked for each
   python3 loop/scripts/launch.py --owner    # the owner's `start <n>` (run_loop.py --start): start its tasks now
 
-A task is one `ao spawn --project <p> --issue <n> --name ... --prompt ...`: AO makes the worktree, runs the worker, reviews and merges.
-Nothing starts twice: AO's live sessions are read first (`ao session ls --json`), and a task whose ticket or lane already has a live
-session is skipped. An AO that cannot be read starts nothing.
-Every start goes through the Mac's start queue (`bin/capacity wait`): it waits for room instead of being refused.
+Nothing starts twice: the harness says what runs first, and a task whose ticket or lane already runs is skipped. A harness that cannot
+be read or cannot start anything starts nothing: the run degrades to propose-only, says so in one line (`note`, also on stderr) and
+exits 0, so the merge event and the proposal go on. With the harness `none` the loop only proposes.
+With AO, every start goes through the Mac's start queue (`bin/capacity wait`, harness.through_queue): it waits for room instead of
+being refused.
 Nothing starts without the owner's `start <n>` while loop.yaml says `autostart.launch: false`; when it is true, the loop starts tickets by
-itself within `autostart.max_running`, counting the loop's live sessions.
+itself within `autostart.max_running`, counting the loop's running work.
 """
 
 import argparse
 import json
-import os
 import re
-import subprocess
 import sys
 import time
 
-from loop import ROOT, SKILL, SOURCES, ao_command, ao_sessions, label, load_spec, max_running, project_of, running_sessions
+import harness as harnesses
+from loop import ROOT, SKILL, SOURCES, label, load_spec, max_running
 
 LOOP = ROOT / 'plans/reports/loop'
-NAME_LIMIT = 100  # AO's display names hold at most 100 characters
+NAME_LIMIT = 100  # a session's display name holds at most 100 characters
 
 
 UI_WORDS = re.compile(r'\b(ui|ux|screens?|pages?|landing|layout|design|mockups?|dashboard|frontend|css|styling|redesign)\b', re.IGNORECASE)
@@ -75,27 +76,12 @@ def prompt(task):
 
 
 def session_name(task):
-    """The AO display name. A lane's is `propose <lane>` and a legacy file's starts with its label: loop.running_sessions reads both back."""
+    """The session's display name. A lane's is `propose <lane>` and a legacy file's starts with its label: the harness reads both back."""
     if task['step'] == 'eligibility':
         return 'ticket loop eligibility answers'
     if task['step'] == 'propose':
         return f'propose {task["lane"]}'
     return f'{label(task["ticket"])}: {task["ticket"]["title"]}'[:NAME_LIMIT]
-
-
-def spawn_command(task, sources, harness=None):
-    """The `ao spawn` for one task. A ticket runs in its repository's AO project with its issue; a lane in the lane's project."""
-    if task['step'] == 'start':
-        ticket = task['ticket']
-        command = [ao_command(), 'spawn', '--project', project_of(ticket['repo'], sources)]
-        if ticket.get('source') == 'github':
-            command += ['--issue', str(ticket['number'])]
-    else:
-        command = [ao_command(), 'spawn', '--project', task.get('project') or 'software-factory']
-    command += ['--name', session_name(task)]
-    if harness:
-        command += ['--agent', harness]
-    return command + ['--prompt', prompt(task)]
 
 
 def todo(dispatch, running, autostart, owner):
@@ -112,34 +98,42 @@ def todo(dispatch, running, autostart, owner):
     return picked
 
 
-# How long one start waits in the Mac's start queue before the loop reports it as not started (bin/capacity wait exits 3).
-QUEUE_MAX_WAIT = 600
+def propose_only(name, why, waiting, note=None):
+    """The outcome when the harness cannot be reached: nothing started, one line saying so."""
+    note = note or f'loop: the {name} harness could not be reached ({why}); proposing only, nothing started'
+    print(note, file=sys.stderr)
+    return {'launched': [], 'would_launch': waiting, 'harness': name, 'propose_only': True, 'note': note}
 
 
-def through_queue(command):
-    """The start, sent through the Mac's start queue (bin/capacity wait, sf#197): it runs once the Mac has room, at least the launch
-    gap after the start before it, and a launch that fails at once is queued again once. No fixed one-at-a-time."""
-    project = spawn_project(command)
-    return [sys.executable, str(ROOT / 'bin/capacity'), 'wait', '--project', project, '--max-wait', str(QUEUE_MAX_WAIT), '--', *command]
+# The Mac's start queue lives with the AO harness, which runs the starts; kept here under the names callers know.
+QUEUE_MAX_WAIT = harnesses.QUEUE_MAX_WAIT
+through_queue = harnesses.through_queue
 
 
-def spawn_project(command):
-    return command[command.index('--project') + 1]
-
-
-def launch(dry_run=False, owner=False, spawn=None, sessions=None, sources=None, capacity=None):
-    """Starts each task that may start now as an AO session. The owner's `start <n>` (owner=True) starts its tickets at once; the loop
+def launch(dry_run=False, owner=False, harness=None, sources=None, spec=None):
+    """Starts each task that may start now through the harness. The owner's `start <n>` (owner=True) starts its tickets at once; the loop
     starts tasks by itself only when loop.yaml `autostart.launch` is true. Every start is logged to events.jsonl."""
     dispatch = json.loads((LOOP / 'dispatch.json').read_text()) if (LOOP / 'dispatch.json').exists() else {}
-    spec = load_spec()
+    spec = spec or load_spec()
     autostart = spec.get('autostart', {})
+    every = [key(t) for t in dispatch.get('tasks', [])]
+    harness = harness or harnesses.chosen(spec)
+    if getattr(harness, 'unreachable', None):
+        return propose_only(harness.name, harness.unreachable, every, note=f'loop: {harness.unreachable}; proposing only, nothing started')
+    if harness.name == 'claude-project' and 'proposal' in dispatch and not dry_run:
+        try:
+            harness.publish_startable(dispatch['proposal'])
+        except harnesses.Unreachable as failed:
+            return propose_only(harness.name, failed, every)
     if not owner and not autostart.get('launch'):
-        return {'launched': [], 'would_launch': [key(t) for t in dispatch.get('tasks', [])], 'off': True}
+        return {'launched': [], 'would_launch': every, 'off': True, 'harness': harness.name}
+    if harness.name == 'none':
+        return {'launched': [], 'would_launch': every, 'harness': 'none', 'propose_only': True}
     sources = json.loads(SOURCES.read_text()) if sources is None else sources
-    sessions = ao_sessions(strict=True) if sessions is None else sessions
-    running = running_sessions(sessions, sources) + [
-        'eligibility' for s in sessions if s.get('displayName') == 'ticket loop eligibility answers'
-    ]
+    try:
+        running = harness.taken(sources, strict=True)
+    except harnesses.Unreachable as failed:
+        return propose_only(harness.name, failed, every)
     tasks = todo(dispatch, running, autostart, owner)
     skipped = [key(t) for t in dispatch.get('tasks', []) if key(t) in running]
     if dry_run:
@@ -147,25 +141,19 @@ def launch(dry_run=False, owner=False, spawn=None, sessions=None, sources=None, 
             'launched': [],
             'would_launch': [key(t) for t in tasks],
             'already_running': skipped,
-            'commands': [spawn_command(t, sources, autostart.get('harness'))[:-1] for t in tasks],
+            'harness': harness.name,
+            'commands': [harness.preview(t, session_name(t), sources) for t in tasks],
         }
-    spawn = spawn or (lambda command: subprocess.run(through_queue(command), text=True, capture_output=True, cwd=ROOT))
-    # The queue waits for room; `capacity` is an extra refusal before queueing (tests, or a caller that must not wait).
-    capacity = capacity or (lambda project: None)
     LOOP.mkdir(parents=True, exist_ok=True)
     started, failed = [], {}
     for task in tasks:
-        command = spawn_command(task, sources, autostart.get('harness'))
-        refused = capacity(spawn_project(command))
-        if refused:
-            failed[key(task)] = refused
-            continue
-        done = spawn(command)
-        if done.returncode == 3 and 'start queue' in (done.stderr or ''):
-            failed[key(task)] = f'no room on the Mac within {QUEUE_MAX_WAIT} s: ' + done.stderr.strip()[-300:]
-            continue
-        if done.returncode:
-            failed[key(task)] = (done.stderr or done.stdout).strip()[-300:]
+        try:
+            ok, detail = harness.start(task, session_name(task), prompt(task), sources, owner)
+        except harnesses.Unreachable as why:
+            outcome = propose_only(harness.name, why, [key(t) for t in tasks if key(t) not in started])
+            return {**outcome, 'launched': started}
+        if not ok:
+            failed[key(task)] = detail
             continue
         started.append(key(task))
         with open(LOOP / 'events.jsonl', 'a') as events:
@@ -174,13 +162,14 @@ def launch(dry_run=False, owner=False, spawn=None, sessions=None, sources=None, 
                     {
                         'launched': key(task),
                         'by': 'owner' if owner else 'loop',
-                        'session': done.stdout.strip()[-200:],
+                        'harness': harness.name,
+                        'session': detail,
                         'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                     }
                 )
                 + '\n'
             )
-    return {'launched': started, 'already_running': skipped, **({'failed': failed} if failed else {})}
+    return {'launched': started, 'already_running': skipped, 'harness': harness.name, **({'failed': failed} if failed else {})}
 
 
 if __name__ == '__main__':

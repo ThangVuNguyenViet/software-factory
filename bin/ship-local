@@ -182,7 +182,9 @@ def post(page, receipt, note):
 
 def gate_from(report, head):
     gate = json.loads((Path(report) / 'gate.json').read_text()) if (Path(report) / 'gate.json').exists() else {}
-    if gate.get('commit') != head or gate.get('staticOnly'):
+    # Only a passed gate is final for a head: a failed one may have failed outside the code (a fresh worktree without its packages),
+    # so the next run tries it again (sf#149).
+    if gate.get('commit') != head or gate.get('staticOnly') or not gate.get('ok'):
         return None
     return {'state': 'passed' if gate.get('ok') else 'failed', 'position': None, 'commit': head, 'steps': gate.get('steps', [])}
 

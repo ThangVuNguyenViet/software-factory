@@ -202,7 +202,7 @@ def close_out(session, pr):
 
 
 def ao(*args):
-    from loop import ao_command
+    from harness import ao_command
 
     try:
         return subprocess.run([ao_command(), *args], text=True, capture_output=True, timeout=60, check=False)

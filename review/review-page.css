@@ -112,3 +112,10 @@ blockquote{margin:6px 0;padding:2px 12px;border-left:3px solid var(--rp-rule-str
 hr{border:0;border-top:1px solid var(--rp-rule-strong);margin:16px 0}
 figure{margin:0}
 figcaption{font-size:13px;color:var(--rp-muted-fg);margin:4px 0}
+.shipcmd{background:var(--rp-card);color:var(--rp-card-fg);border:1px solid var(--rp-rule-strong);border-left:4px solid var(--rp-good);
+  border-radius:var(--rp-radius);padding:10px 12px;margin:10px 0}
+.shipcmd p{margin:4px 0 0}
+code.command{display:inline-block;max-width:100%;padding:3px 6px;font:13px/1.45 var(--rp-mono);overflow-wrap:anywhere;user-select:all}
+.shipcmd button{font:600 13px var(--rp-sans);color:var(--rp-fg);background:var(--rp-muted);border:1px solid var(--rp-rule-strong);
+  border-radius:calc(var(--rp-radius) - 2px);padding:3px 10px;cursor:pointer;vertical-align:middle}
+.shipcmd.end{margin-top:24px}

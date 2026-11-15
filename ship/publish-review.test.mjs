@@ -23,7 +23,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'ship-publish-review-'));
   mkdirSync(join(root, 'report'));
   page = join(root, 'report', 'review.html');
-  writeFileSync(page, `<html><meta name="ship-review" content="commit=${commit} inputs=ab"><body><pre class="mermaid">flowchart LR\n  A --> B</pre><p>Review</p></body></html>`);
+  writeFileSync(page, `<html><meta name="ship-review" content="commit=${commit} inputs=ab"><body><pre class="mermaid">flowchart LR\n  A --> B</pre><p>Review</p> <code class="command">node ${root}/scripts/ship/merge.mjs 7 --repo acme/widgets</code> ${commit}</body></html>`);
   writeFileSync(join(root, 'report', 'gate.json'), JSON.stringify({ ok: true, commit }));
   writeFileSync(join(root, 'ship.json'), JSON.stringify({ review: { merge: 'node {root}/scripts/ship/merge.mjs {pr} --repo {repo}' } }));
   execFileSync('git', ['init', '-q'], { cwd: root });
@@ -41,6 +41,13 @@ test('inside Claude Code the step prints the one tool call and the record comman
   assert.equal(out.merge_command, `node ${realpathSync(root)}/scripts/ship/merge.mjs 7 --repo acme/widgets`, 'runs from any folder');
   assert.equal(out.gate, 'passed on `c9680064c`');
   assert.equal(edits.length, 0);
+});
+
+test('a page that shows no terminal command for its PR is refused, so the owner is never left without one', () => {
+  writeFileSync(page, `<html><meta name="ship-review" content="commit=${commit} inputs=ab"><body><pre class="mermaid">flowchart LR\n  A --> B</pre><p>Review</p> ${commit}</body></html>`);
+  assert.throws(() => main(args('--page', page), { env: bare, call: fakeGh(), root }), /shows no terminal merge command/);
+  writeFileSync(page, `<html><body><pre class="mermaid">flowchart LR\n  A --> B</pre><code class="command">node merge.mjs 8 --repo acme/widgets</code> ${commit}</body></html>`);
+  assert.throws(() => main(args('--page', page), { env: bare, call: fakeGh(), root }), /does not name PR 7/);
 });
 
 test('a harness that publishes by itself is recorded at once: Pi links the file, the block goes on top of the PR', () => {

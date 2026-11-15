@@ -1,13 +1,12 @@
 """What the ticket loop's scripts share: the tickets, the proposal and the owner's review list. No model; GitHub is read through REST
 only (loop/scripts/ghcache.py: ETags, the shared quota floor, backoff; GraphQL's quota ran out on 2026-11-12 and stopped every run),
-the work in progress through AO (`ao session ls --json`).
+the work in progress through the harness in use (harness.py: ao, claude-project or none).
 The loop never edits a ticket. With loop.yaml `autostart.launch: true` it starts the next unblocked tickets itself, within `autostart`'s room;
-with `launch: false` nothing starts without the owner's `start <n>`. A started ticket is an AO worker session (`ao spawn --project <p> --issue <n>`).
+with `launch: false` nothing starts without the owner's `start <n>`. A started ticket is whatever the harness starts (launch.py).
 A ticket's status comes from its GitHub issue. A legacy ticket file counts only while no issue carries it."""
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -58,54 +57,6 @@ def on_github(source):
         return ('{owner}', '{repo}')
     match = GITHUB_REPOSITORY.search(source['remote'])
     return match.groups() if match else None
-
-
-# The AO CLI: LOOP_AO, then `ao` on PATH, then the app's copy, which a GitHub Actions runner's PATH lacks.
-AO_APP = '/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao'
-# How a loop-started session is named: `propose <lane>` for a lane, the ticket's label for a ticket (label()).
-PROPOSE_NAME = re.compile(r'^propose ([\w-]+)$')
-
-
-def ao_command():
-    return os.environ.get('LOOP_AO') or shutil.which('ao') or AO_APP
-
-
-def ao_sessions(root=ROOT, strict=False):
-    """Every live AO session (`ao session ls --json`). None when AO cannot be read; `strict` stops the run instead, so nothing is
-    started twice because the sessions looked empty."""
-    try:
-        run = subprocess.run([ao_command(), 'session', 'ls', '--json'], text=True, capture_output=True, cwd=root, timeout=60)
-        data = json.loads(run.stdout) if run.returncode == 0 else None
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        data = None
-    if data is None:
-        if strict:
-            raise SystemExit('loop: could not read the AO sessions (`ao session ls --json`); nothing starts')
-        return None
-    return [s for s in data.get('data', []) if not s.get('isTerminated')]
-
-
-def project_of(repo, sources):
-    """The AO project a ticket's repository works in: the source's `project`, or its name."""
-    return (sources.get(repo) or {}).get('project', repo)
-
-
-def running_sessions(sessions, sources, every=()):
-    """The loop's work AO runs now, as `repo#number` for a ticket and `propose:<lane>` for a lane: a live session with the ticket's
-    issue in the repository's project, or named after a legacy ticket file or a lane. Other sessions take no room."""
-    repos = {project_of(repo, sources): repo for repo in sources}
-    files = {label(t): f"{t['repo']}#{t['number']}" for t in every if t.get('source', 'file') == 'file'}
-    running = []
-    for session in sessions or []:
-        name = session.get('displayName') or ''
-        lane = PROPOSE_NAME.match(name)
-        if session.get('issueId') and session.get('projectId') in repos:
-            running.append(f"{repos[session['projectId']]}#{session['issueId']}")
-        elif lane:
-            running.append(f'propose:{lane.group(1)}')
-        else:
-            running += [key for named, key in files.items() if name.startswith(named + ':')]
-    return list(dict.fromkeys(running))
 
 
 class Repo(str):
@@ -278,12 +229,12 @@ def worktree_listing(root=ROOT):
 
 
 def lane_pattern(lane):
-    """A lane in loop.yaml is a pattern, or `{match: <pattern>, project: <AO project>}`."""
+    """A lane in loop.yaml is a pattern, or `{match: <pattern>, project: <harness project>}`."""
     return lane['match'] if isinstance(lane, dict) else lane
 
 
 def lane_project(lanes, name, default='software-factory'):
-    """The AO project a lane's `propose` session runs in."""
+    """The harness project a lane's `propose` session runs in."""
     lane = (lanes or {}).get(name)
     return lane.get('project', default) if isinstance(lane, dict) else default
 
@@ -303,7 +254,7 @@ def parked(tickets, patterns):
 
 
 def not_running(tickets, running):
-    """The tickets no live AO session works on: one with a session is taken, so the owner's list does not offer it again."""
+    """The tickets nothing running works on: one with a session is taken, so the owner's list does not offer it again."""
     return [t for t in tickets if f"{t['repo']}#{t['number']}" not in running]
 
 
@@ -331,7 +282,7 @@ def autostart_tasks(proposed, running, autostart, agent):
 
 
 def sweep(every, active=None):
-    """Which tickets can start now, with room for what `active` (the loop's running AO sessions) leaves. A blocker that is done clears a ticket; one that is built (in review) lets it stack on its branch.
+    """Which tickets can start now, with room for what `active` (the loop's running work) leaves. A blocker that is done clears a ticket; one that is built (in review) lets it stack on its branch.
     Issue and file numbers overlap, so a file's blockers are looked up among files only; an issue's come from GitHub."""
     files = [t for t in every if t.get('source', 'file') == 'file']
     startable, waiting = [], []
@@ -502,7 +453,7 @@ def pending_pages(root=ROOT, everywhere=True, pulls=None, ready=None):
     and its PR is not merged or closed on GitHub (a merge there writes no merged.json). With `ready(folder, pr, page)` (pr_ready through
     page_repo in the loop) a page whose PR GitHub cannot merge as it is gets `blocked`, its reason, so it is never offered to ship."""
     copies = {}
-    # Every source repository on this machine: its review pages are in its own checkout and AO's worktrees of it.
+    # Every source repository on this machine: its review pages are in its own checkout and the worktrees of it.
     roots = [Path(root)] + [Path(s['checkout']).expanduser() for s in (json.loads(SOURCES.read_text()).values() if everywhere else []) if 'checkout' in s]
     folders = [folder for base in roots if base.is_dir() for folder in checkouts(base)] if everywhere else [Path(root)]
     for folder in dict.fromkeys(folders):
@@ -529,7 +480,32 @@ def pending_pages(root=ROOT, everywhere=True, pulls=None, ready=None):
     return pages
 
 
-def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=None, to_close=(), not_checked=(), with_agent=0):
+ISSUE_URL = re.compile(r'github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)')
+
+
+def linked(ticket):
+    """The ticket as the owner reads it: its GitHub link when it is an issue (sdlc.json: every ticket mentioned is a link), else its label."""
+    path = ticket.get('path') or ''
+    return f'[{label(ticket)}]({path})' if ticket.get('source') == 'github' and ISSUE_URL.search(path) else label(ticket)
+
+
+def start_gaps(tickets, run=subprocess.run):
+    """{label: [what the ticket lacks before `start <n>`]} from `bin/sdlc-check --gate start`, read on the ticket on GitHub. A ticket
+    with nothing missing, a legacy file, or an answer GitHub could not give (exit 2) gets no entry."""
+    gaps = {}
+    for ticket in tickets:
+        found = ISSUE_URL.search(ticket.get('path') or '') if ticket.get('source') == 'github' else None
+        if not found:
+            continue
+        done = run([sys.executable, str(ROOT / 'bin/sdlc-check'), '--gate', 'start', '--repo', found.group(1), '--ticket', found.group(2)],
+                   capture_output=True, text=True, check=False)
+        missing = [line[2:].strip() for line in done.stdout.splitlines() if line.startswith('- ')] if done.returncode == 1 else []
+        if missing:
+            gaps[label(ticket)] = missing
+    return gaps
+
+
+def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=None, to_close=(), not_checked=(), with_agent=0, gaps=None):
     """The one list the owner reads, as a status: a BLUF line and the owner's request first, then the State (pages to approve,
     tickets that wait on the owner, what is running) and Next (what could start or close). scripts/check-update.mjs --kind status passes it."""
     waiting = [t for t in every if t['status'] in OWNER]
@@ -556,7 +532,10 @@ def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=N
     lines += ['', '## Next', '', '### Ready to start', '']
     lines += ['The loop starts these by itself, in order, one lane at a time, as room frees up'
               + (f' ({room} running at most)' if room else '') + '. Answer `start <n>` to start one sooner.', '']
-    lines += [f"{rank}. **{label(t)}**, {t['effort']}: {t['title']}. {t['why']}. {signal_text(t)}" for rank, t in enumerate(proposed, 1)] or ['Nothing can start now.']
+    gaps = gaps or {}
+    lines += [f"{rank}. **{linked(t)}**, {t['effort']}: {t['title']}. {t['why']}. {signal_text(t)}"
+              + (f" Before `start`: {'; '.join(gaps[label(t)])}." if gaps.get(label(t)) else '')
+              for rank, t in enumerate(proposed, 1)] or ['Nothing can start now.']
     if not_checked:
         later = len(not_checked) - with_agent
         lines += ['', f"Not checked yet, so they stay in Ready to start: {with_agent} wait for the agent's answer (the decision model was unsure or failed)"
