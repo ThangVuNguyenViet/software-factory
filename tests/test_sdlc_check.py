@@ -171,6 +171,7 @@ class SdlcCheck(unittest.TestCase):
         self.assertEqual(report['rows'][0]['stages']['start'], 'missing')
         answers[f'repos/{REPO}/issues/10'] = {**TICKET, 'assignees': [{'login': 'worker'}]}
         done, report = self.run_check(answers, '--json', 'report.json')
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(report['rows'][0]['stages']['start'], 'ok')
 
     def test_a_ticket_named_by_its_url_counts(self):
