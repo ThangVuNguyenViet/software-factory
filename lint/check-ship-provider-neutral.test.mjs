@@ -84,8 +84,33 @@ test('the publish core names no harness, AO and Pi included; a publisher may', (
     writeFileSync(join(root, 'ship', 'publishers', 'ao.mjs'), "export const applies = (env) => Boolean(env.AO_SESSION_ID);\n");
     const found = coreFindings(root);
     assert.equal(found.length, 1);
-    assert.match(found[0], /^ship\/publish-review\.mjs:1: one harness \(AO\) named in the publish core/);
+    assert.match(found[0], /^ship\/publish-review\.mjs:1: one harness \(AO\) named in the core/);
     assert.deepEqual(coreFindings(process.cwd()), [], 'this checkout\'s core is clean');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the loop calls no harness directly: only its adapter, loop/scripts/harness.py, may', () => {
+  const root = tree({
+    'loop/scripts/launch.py': "command = [ao_command(), 'spawn', '--project', p]\n",
+    'loop/scripts/sweep.py': "run(['ao', 'session', 'ls', '--json'])\n",
+    'loop/scripts/loop.py': "AO = os.environ.get('LOOP_AO')\n",
+    'loop/scripts/dispatch.py': '# the harness in use starts it (harness.py)\n',
+    'loop/loop.yaml': 'harness:\n  use: claude-project\n  ao:\n    agent:\n',
+    'loop/scripts/harness.py': "# Agent Orchestrator and a Claude Code Project\nrun([ao_command(), 'session', 'ls', '--json'])\n",
+    'loop/scripts/test_harness.py': "os.environ['LOOP_AO'] = '/nonexistent/ao'\n",
+    'loop/scripts/after_merge.py': "ao('send', '--session', s)  # AO session close-out\n",
+  });
+  try {
+    const found = coreFindings(root);
+    for (const file of ['loop/scripts/launch.py:1: a direct AO call', 'loop/scripts/sweep.py:1: a direct AO call', 'loop/scripts/loop.py:1:']) {
+      assert.ok(found.some((line) => line.startsWith(file)), `${file} should fail:\n${found.join('\n')}`);
+    }
+    for (const file of ['loop/scripts/dispatch.py', 'loop/loop.yaml', 'loop/scripts/harness.py', 'loop/scripts/test_harness.py', 'loop/scripts/after_merge.py']) {
+      assert.ok(!found.some((line) => line.startsWith(file)), `${file} should pass:\n${found.join('\n')}`);
+    }
+    assert.ok(!findings(root).some((line) => line.startsWith('loop/scripts/harness.py')), 'the adapter may name a provider');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
