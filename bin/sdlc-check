@@ -30,6 +30,12 @@ REF = re.compile(r'(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#|(?:\bTicket:\s*
 URL = re.compile(r'github\.com/(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<n>\d+)\b')
 CLOSES = re.compile(r'(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#|#)(?P<n>\d+)\b')
 SHA = re.compile(r'\b[0-9a-f]{7,40}\b')
+# A line of the PR template (bin/sdlc-sync) still holding its placeholder proves nothing: `Research: <link ...>` is not research.
+PLACEHOLDER = re.compile(r'^.*<(?:link|#n|this PR number|head)\b[^>\n]*>.*$', re.MULTILINE)
+
+
+def filled(text):
+    return PLACEHOLDER.sub('', text or '')
 
 
 class Unreadable(Exception):
@@ -105,7 +111,7 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
     ticket = ticket_of(gh, pull, repo)
     is_idea = bool(ticket) and bool((labels(ticket['issue']) | labels(ticket['map'])) & {x.lower() for x in cycle['idea_labels']})
     pr_comments = (gh.maybe(f'repos/{repo}/issues/{pull["number"]}/comments?per_page=100') or []) if pull.get('comments', 1) else []
-    pr_text = '\n'.join([pull.get('title') or '', pull.get('body') or ''] + [c.get('body') or '' for c in pr_comments])
+    pr_text = filled('\n'.join([pull.get('title') or '', pull.get('body') or ''] + [c.get('body') or '' for c in pr_comments]))
     ticket_text = ''
     if ticket:
         ticket_text = '\n'.join(
