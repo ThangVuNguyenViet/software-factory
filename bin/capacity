@@ -275,7 +275,7 @@ def session_agent(procs, pid=None):
     chain, here, seen = [], by_pid.get(pid or os.getpid(), {}).get('ppid'), set()
     while here in by_pid and here not in seen:
         seen.add(here)
-        if pattern.search(by_pid[here]['command']):
+        if machine.is_agent(by_pid[here]['command'], pattern):
             chain.append(here)
         here = by_pid[here]['ppid']
     return (chain[0] if chain else None), len(chain) > 1

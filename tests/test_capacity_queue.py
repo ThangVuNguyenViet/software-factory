@@ -211,14 +211,22 @@ class SessionStartHook(Queue):
 
     def test_a_nested_agent_belongs_to_its_parents_session(self):
         capacity = load_capacity()
-        top = self.proc('/opt/homebrew/bin/claude', cwd=self.hack)
+        wrapper = self.proc(
+            '/Applications/Claude.app/Contents/Helpers/disclaimer --pgroup -- /Users/u/Library/Application Support/Claude/'
+            'claude-code/2.1.325/claude.app/Contents/MacOS/claude'
+        )
+        top = self.proc(
+            '/Users/u/Library/Application Support/Claude/claude-code/2.1.325/claude.app/Contents/MacOS/claude',
+            cwd=self.hack,
+            ppid=wrapper['pid'],
+        )
         shell = self.proc('/bin/zsh -c hook', ppid=top['pid'])
         nested = self.proc('claude -p "summarise"', ppid=shell['pid'])
         hook = self.proc('bin/capacity session-start', ppid=nested['pid'])
         first = self.proc('bin/capacity session-start', ppid=shell['pid'])
-        procs = [top, shell, nested, hook, first]
+        procs = [wrapper, top, shell, nested, hook, first]
         self.assertEqual(capacity.session_agent(procs, hook['pid']), (nested['pid'], True))
-        self.assertEqual(capacity.session_agent(procs, first['pid']), (top['pid'], False))
+        self.assertEqual(capacity.session_agent(procs, first['pid']), (top['pid'], False), "the Claude app's wrapper is not a parent agent")
         self.assertEqual(capacity.session_agent(procs, 99999), (None, False))
 
     def test_install_adds_the_hook_once_with_a_timeout_long_enough_to_queue(self):
