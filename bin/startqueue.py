@@ -179,7 +179,13 @@ class Waiter:
                     continue
                 now = time.time()
                 shipgate.write_atomic(last_launch_path(self.where), {'at': now, 'pid': os.getpid(), 'project': self.ticket['project']})
-                log('launched', project=self.ticket['project'], label=self.ticket['label'], waitedSeconds=round(now - self.ticket['at'], 1))
+                log(
+                    'launched',
+                    project=self.ticket['project'],
+                    label=self.ticket['label'],
+                    waitedSeconds=round(now - self.ticket['at'], 1),
+                    epoch=round(now, 3),
+                )
                 return True
         finally:
             self.leave()
