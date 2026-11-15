@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Whether this Mac has room for one more agent session, and what to retire when it does not. The spawn guard asks this before
-every `ao spawn`: pi/ao-role-tools/capacity-guard.mjs for orchestrators and workers in every project, and loop/scripts/launch.py for
-the ticket loop.
+"""Whether this Mac has room for one more agent session, and what to retire when it does not. Sessions are counted from the Mac's
+processes (bin/machine.py: every Claude Code and Pi process tree, whichever harness started it; sf#195), never through AO. The AO
+adapters still ask it before every `ao spawn`: pi/ao-role-tools/capacity-guard.mjs and `capacity claude-hook`.
 
   capacity check [--project ID] [--json]     exit 0 room, 1 refused (with the reasons and the cheapest things to retire), 2 unmeasured
   capacity override --minutes N --reason TEXT    the owner lets spawns through for N minutes (at most 240)
@@ -9,15 +9,15 @@ the ticket loop.
   capacity claude-hook                        Claude Code PreToolUse hook (JSON on stdin): exit 2 refuses an `ao spawn` without room
 
 A spawn is refused when any of these holds (limits from the project's ship.json `capacity`, see bin/machine.py):
-  - live workers in the project >= maxWorkers (6)
-  - live agent sessions on this Mac, all projects and standalone, orchestrators included >= maxSessionsMachine (12)
-  - AO worktrees of the project >= maxWorktrees (15)
+  - live agent sessions in the project (the checkout their working folder sits in) >= maxWorkers (6)
+  - live agent sessions on this Mac, all projects and standalone >= maxSessionsMachine (12)
+  - AO worktrees of the project >= maxWorktrees (15), when AO keeps any
   - macOS memory pressure level >= memoryPressureLevel (3; macOS reports 1 normal, 2 warning, 4 critical)
   - swap used > swapPercent (80) percent
   - free disk < diskFloorGiB (10) GiB
 
-The override is the owner's: it refuses to run inside an AO session (AO_SESSION_ID set) or without a terminal on stdin, the
-orchestrator's bash policy cannot run it, and the worker gate refuses it. It lives in $AO_DATA_DIR/capacity-override.json.
+The override is the owner's: it refuses to run inside an agent session (CLAUDECODE or AO_SESSION_ID set) or without a terminal on
+stdin, and the Claude Code hook and the Pi worker gate refuse it. It lives in ~/.dsh/state/capacity-override.json (CAPACITY_STATE_DIR).
 """
 
 import argparse
@@ -43,13 +43,10 @@ def decide(project_id, measured, sessions, limit, at=None):
     workers = machine.live_workers([s for s in sessions if not project_id or s.get('projectId') == project_id])
     machine_wide = [s for s in sessions if not machine.is_dead(s)]
     if len(machine_wide) >= limit['maxSessionsMachine']:
-        projects = {}
-        for s in machine_wide:
-            projects[s.get('projectId') or 'standalone'] = projects.get(s.get('projectId') or 'standalone', 0) + 1
-        split = ', '.join(f'{name} {count}' for name, count in sorted(projects.items(), key=lambda kv: (-kv[1], kv[0])))
+        split = ', '.join(f'{name} {count}' for name, count in by_project(machine_wide).items())
         reasons.append(f'{len(machine_wide)} live agent sessions on this Mac ({split}), the machine cap is {limit["maxSessionsMachine"]}')
     if project_id and len(workers) >= limit['maxWorkers']:
-        reasons.append(f'{len(workers)} live workers in {project_id}, the cap is {limit["maxWorkers"]} (ship.json capacity.maxWorkers)')
+        reasons.append(f'{len(workers)} live sessions in {project_id}, the cap is {limit["maxWorkers"]} (ship.json capacity.maxWorkers)')
     trees = measured.get('worktrees')
     if project_id and trees is not None and len(trees) >= limit['maxWorktrees']:
         reasons.append(
@@ -93,10 +90,11 @@ def check(project_id, as_json):
     if as_json:
         print(json.dumps({
             'allowed': not reasons or bool(override), 'reasons': reasons, 'limits': limit, 'measured': measured,
+            'sessions': {'live': len(sessions), 'byProject': by_project(sessions), 'list': sessions},
             'override': override, 'retire': [{'id': s['id'], 'rssBytes': s.get('rssBytes'), 'why': why} for s, why in candidates],
         }, indent=1))  # fmt: skip
     elif not reasons:
-        print(f'capacity: room for a session ({summary(measured)})')
+        print(f'capacity: room for a session ({len(sessions)} live, {summary(measured)})')
     else:
         verb = 'allowed by the owner override' if override else 'refused'
         print(f'capacity: spawn {verb}: ' + '; '.join(reasons) + '.')
@@ -106,8 +104,24 @@ def check(project_id, as_json):
             print('Cheapest to retire first:')
             print('\n'.join(describe(candidates)))
         else:
-            print('Nothing is idle or orphaned: wait for a worker to finish, or free disk with bin/disk-report and bin/worktree-sweep.')
+            print('Nothing is idle or orphaned: wait for a session to finish, or free disk with bin/disk-report and bin/worktree-sweep.')
+        if reasons and not override:
+            print('Largest sessions now:')
+            print('\n'.join(largest(sessions)))
     return 0 if not reasons or override else 1
+
+
+def by_project(sessions):
+    counts = {}
+    for s in sessions:
+        counts[s.get('projectId') or 'standalone'] = counts.get(s.get('projectId') or 'standalone', 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def largest(sessions, shown=RETIRE_SHOWN):
+    ordered = sorted(sessions, key=lambda s: -(s.get('rssBytes') or 0))
+    return [f'  - {s["id"]} ({s.get("projectId") or "standalone"}, {machine.human(s.get("rssBytes") or 0)}): {s.get("cwd") or ""}'
+            for s in ordered[:shown]]  # fmt: skip
 
 
 def summary(measured):
@@ -117,8 +131,8 @@ def summary(measured):
 
 
 def override(minutes, reason, clear):
-    if os.environ.get('AO_SESSION_ID'):
-        print("capacity: the override is the owner's; it does not run inside an AO session.", file=sys.stderr)
+    if os.environ.get('AO_SESSION_ID') or os.environ.get('CLAUDECODE'):
+        print("capacity: the override is the owner's; it does not run inside an agent session.", file=sys.stderr)
         return 1
     if not sys.stdin.isatty():
         print("capacity: the override is the owner's; run it from a terminal.", file=sys.stderr)
