@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Starts the tasks of plans/reports/loop/dispatch.json as AO worker sessions, once per loop event, with no timer and no retry loop.
+"""Hands the tasks of plans/reports/loop/dispatch.json to the harness, once per loop event, with no timer and no retry loop.
 
-  python3 loop/scripts/launch.py            # start what the loop may start by itself (only when loop.yaml autostart.launch is true)
-  python3 loop/scripts/launch.py --dry-run  # say which tasks it would start and the `ao spawn` of each
-  python3 loop/scripts/launch.py --owner    # the owner's `start <n>` (run_loop.py --start): start its tasks now
+  python3 loop/scripts/launch.py            # hand over what the loop may start by itself (only when loop.yaml autostart.launch is true)
+  python3 loop/scripts/launch.py --dry-run  # say which tasks it would hand over, and the command of each
+  python3 loop/scripts/launch.py --owner    # the owner's `start <n>` (run_loop.py --start): hand its tasks over now
 
-A task is one `ao spawn --project <p> --issue <n> --name ... --prompt ...`: AO makes the worktree, runs the worker, reviews and merges.
-Nothing starts twice: AO's live sessions are read first (`ao session ls --json`), and a task whose ticket or lane already has a live
-session is skipped. An AO that cannot be read starts nothing.
-Nothing starts without the owner's `start <n>` while loop.yaml says `autostart.launch: false`; when it is true, the loop starts tickets by
-itself within `autostart.max_running`, counting the loop's live sessions.
+Every task's prompt is written to plans/reports/loop/starts/<task>.md. How a task starts belongs to the harness, never to the loop: loop.yaml's
+`autostart.start_command` is run once per task with that file as its last argument and the task in LOOP_TASK, LOOP_TASK_NAME, LOOP_REPO,
+LOOP_ISSUE (an issue only), LOOP_PROJECT and LOOP_PROMPT_FILE. With no command set, nothing starts: the prompts wait in starts/ for the
+harness that runs the workers, and the owner's list proposes them.
+Nothing starts twice: a task the loop's own record (started.json, loop.running_work) shows running is skipped, and a start is recorded only
+when its command succeeds. The loop starts by itself only while loop.yaml says `autostart.launch: true`, within `autostart.max_running`.
 """
 
 import argparse
@@ -20,10 +21,10 @@ import subprocess
 import sys
 import time
 
-from loop import ROOT, SKILL, SOURCES, ao_command, ao_sessions, label, load_spec, max_running, project_of, running_sessions
+from loop import ROOT, SKILL, SOURCES, STARTED, every_ticket, label, load_spec, load_started, max_running, project_of, running_work
 
 LOOP = ROOT / 'plans/reports/loop'
-NAME_LIMIT = 100  # AO's display names hold at most 100 characters
+NAME_LIMIT = 100  # a short display name for the harness's list of sessions
 
 
 UI_WORDS = re.compile(r'\b(ui|ux|screens?|pages?|landing|layout|design|mockups?|dashboard|frontend|css|styling|redesign)\b', re.IGNORECASE)
@@ -75,7 +76,7 @@ def prompt(task):
 
 
 def session_name(task):
-    """The AO display name. A lane's is `propose <lane>` and a legacy file's starts with its label: loop.running_sessions reads both back."""
+    """The display name a harness may give the task: `propose <lane>` for a lane, the ticket's label and title for a ticket."""
     if task['step'] == 'eligibility':
         return 'ticket loop eligibility answers'
     if task['step'] == 'propose':
@@ -83,23 +84,29 @@ def session_name(task):
     return f'{label(task["ticket"])}: {task["ticket"]["title"]}'[:NAME_LIMIT]
 
 
-def spawn_command(task, sources, harness=None):
-    """The `ao spawn` for one task. A ticket runs in its repository's AO project with its issue; a lane in the lane's project."""
+def task_env(task, sources, prompt_file):
+    """What the start command is told about its one task, in the environment."""
+    env = {'LOOP_TASK': key(task), 'LOOP_TASK_NAME': session_name(task), 'LOOP_PROMPT_FILE': str(prompt_file)}
     if task['step'] == 'start':
         ticket = task['ticket']
-        command = [ao_command(), 'spawn', '--project', project_of(ticket['repo'], sources)]
+        env |= {'LOOP_REPO': ticket['repo'], 'LOOP_PROJECT': project_of(ticket['repo'], sources)}
         if ticket.get('source') == 'github':
-            command += ['--issue', str(ticket['number'])]
+            env['LOOP_ISSUE'] = str(ticket['number'])
     else:
-        command = [ao_command(), 'spawn', '--project', task.get('project') or 'software-factory']
-    command += ['--name', session_name(task)]
-    if harness:
-        command += ['--agent', harness]
-    return command + ['--prompt', prompt(task)]
+        env['LOOP_PROJECT'] = task.get('project') or 'software-factory'
+    return env
+
+
+def start_command(autostart):
+    """loop.yaml's `autostart.start_command` as a list of words, or None when the harness starts tasks itself."""
+    command = (autostart or {}).get('start_command')
+    if isinstance(command, str):
+        command = command.split()
+    return list(command) if command else None
 
 
 def todo(dispatch, running, autostart, owner):
-    """The tasks to start now: none a live session already runs; for the loop's own start, only what the room leaves (eligibility takes none)."""
+    """The tasks to start now: none already running; for the loop's own start, only what the room leaves (eligibility takes none)."""
     waiting = [task for task in dispatch.get('tasks', []) if key(task) not in running]
     if owner:
         return waiting
@@ -112,54 +119,61 @@ def todo(dispatch, running, autostart, owner):
     return picked
 
 
-def capacity_check(project):
-    """bin/capacity's answer for one more session in `project`: None when there is room, else its message (reasons and what to retire)."""
-    done = subprocess.run([sys.executable, str(ROOT / 'bin/capacity'), 'check', '--project', project], text=True, capture_output=True, cwd=ROOT)
-    return None if done.returncode == 0 else (done.stdout + done.stderr).strip()[-600:]
+def prompt_path(task):
+    return LOOP / 'starts' / (re.sub(r'[^\w.-]+', '-', key(task)).strip('-') + '.md')
 
 
-def spawn_project(command):
-    return command[command.index('--project') + 1]
+def now():
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
 
-def launch(dry_run=False, owner=False, spawn=None, sessions=None, sources=None, capacity=None):
-    """Starts each task that may start now as an AO session. The owner's `start <n>` (owner=True) starts its tickets at once; the loop
-    starts tasks by itself only when loop.yaml `autostart.launch` is true. Every start is logged to events.jsonl."""
+def launch(dry_run=False, owner=False, run=None, sources=None, every=None, started=None):
+    """Hands each task that may start now to the harness. The owner's `start <n>` (owner=True) hands its tickets over at once; the loop
+    does so by itself only when loop.yaml `autostart.launch` is true. Every hand-over is logged to events.jsonl."""
     dispatch = json.loads((LOOP / 'dispatch.json').read_text()) if (LOOP / 'dispatch.json').exists() else {}
-    spec = load_spec()
-    autostart = spec.get('autostart', {})
+    autostart = load_spec().get('autostart', {})
     if not owner and not autostart.get('launch'):
         return {'launched': [], 'would_launch': [key(t) for t in dispatch.get('tasks', [])], 'off': True}
     sources = json.loads(SOURCES.read_text()) if sources is None else sources
-    sessions = ao_sessions(strict=True) if sessions is None else sessions
-    running = running_sessions(sessions, sources) + [
-        'eligibility' for s in sessions if s.get('displayName') == 'ticket loop eligibility answers'
-    ]
+    started = load_started() if started is None else started
+    running = running_work(started, every_ticket() if every is None else every)
     tasks = todo(dispatch, running, autostart, owner)
     skipped = [key(t) for t in dispatch.get('tasks', []) if key(t) in running]
+    command = start_command(autostart)
     if dry_run:
         return {'launched': [], 'would_launch': [key(t) for t in tasks], 'already_running': skipped,
-                'commands': [spawn_command(t, sources, autostart.get('harness'))[:-1] for t in tasks]}
-    spawn = spawn or (lambda command: subprocess.run(command, text=True, capture_output=True, cwd=ROOT))
-    capacity = capacity or capacity_check
-    LOOP.mkdir(parents=True, exist_ok=True)
-    started, failed = [], {}
+                'commands': [command + [str(prompt_path(t))] for t in tasks] if command else None}
+    run = run or (lambda words, env: subprocess.run(words, text=True, capture_output=True, cwd=ROOT, env={**os.environ, **env}))
+    (LOOP / 'starts').mkdir(parents=True, exist_ok=True)
+    launched, waiting, failed = [], [], {}
     for task in tasks:
-        command = spawn_command(task, sources, autostart.get('harness'))
-        # The same spawn guard the Pi sessions get (pi/ao-role-tools/capacity-guard.mjs), measured again before each start.
-        refused = capacity(spawn_project(command))
-        if refused:
-            failed[key(task)] = refused
+        path = prompt_path(task)
+        path.write_text(prompt(task))
+        if not command:
+            waiting.append(key(task))
+            log({'handed_off': key(task), 'prompt': str(path), 'by': 'owner' if owner else 'loop', 'at': now()})
             continue
-        done = spawn(command)
+        done = run(command + [str(path)], task_env(task, sources, path))
         if done.returncode:
             failed[key(task)] = (done.stderr or done.stdout).strip()[-300:]
             continue
-        started.append(key(task))
-        with open(LOOP / 'events.jsonl', 'a') as events:
-            events.write(json.dumps({'launched': key(task), 'by': 'owner' if owner else 'loop', 'session': done.stdout.strip()[-200:],
-                                     'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}) + '\n')
-    return {'launched': started, 'already_running': skipped, **({'failed': failed} if failed else {})}
+        launched.append(key(task))
+        if task['step'] != 'eligibility':
+            started[key(task)] = {'at': now()}
+        log({'launched': key(task), 'by': 'owner' if owner else 'loop', 'output': done.stdout.strip()[-200:], 'at': now()})
+    if launched:
+        # Only what still runs is kept: a start that closed, went to review or aged out has freed its room for good.
+        kept = {name: record for name, record in started.items() if name in running or name in launched}
+        STARTED.write_text(json.dumps(kept, indent=2) + '\n')
+    outcome = {'launched': launched, 'already_running': skipped}
+    if waiting:
+        outcome |= {'waiting_for_harness': waiting, 'prompts': str(LOOP / 'starts')}
+    return outcome | ({'failed': failed} if failed else {})
+
+
+def log(event):
+    with open(LOOP / 'events.jsonl', 'a') as events:
+        events.write(json.dumps(event) + '\n')
 
 
 if __name__ == '__main__':
@@ -168,7 +182,7 @@ if __name__ == '__main__':
     with_yaml(__file__)
     parser = argparse.ArgumentParser()
     parser.add_argument('--dry-run', action='store_true')
-    parser.add_argument('--owner', action='store_true', help="the owner's start <n>: start the dispatched tasks now")
+    parser.add_argument('--owner', action='store_true', help="the owner's start <n>: hand the dispatched tasks over now")
     args = parser.parse_args()
     outcome = launch(args.dry_run, args.owner)
     print(json.dumps(outcome, indent=2))

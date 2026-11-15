@@ -201,9 +201,15 @@ def close_out(session, pr):
     return 'kill' if session.get('activity') in ('idle', 'exited') and not others else 'tell'
 
 
-def ao(*args):
-    from loop import ao_command
+# The AO CLI, only to close out a session AO still runs after its PR merged (the start path never reads AO, sf#160).
+AO_APP = '/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao'
 
+
+def ao_command():
+    return os.environ.get('LOOP_AO') or shutil.which('ao') or AO_APP
+
+
+def ao(*args):
     try:
         return subprocess.run([ao_command(), *args], text=True, capture_output=True, timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired) as failed:

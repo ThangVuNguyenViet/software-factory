@@ -7,8 +7,9 @@
   python3 loop/scripts/run_loop.py --close 412 software-factory#40
 
 An event starts nothing: it writes the ranked proposal to plans/reports/loop/needs-review.md and dispatch.json and prints the final state as JSON.
-`--start` is the owner's `start <n>` answer: it writes a `start` task to dispatch.json for just those tickets and starts each as an AO
-worker session (launch.py: `ao spawn --project <p> --issue <n>`), skipping a ticket that already has a live AO session.
+`--start` is the owner's `start <n>` answer: it writes a `start` task to dispatch.json for just those tickets and hands each to the harness
+(launch.py: loop.yaml's `autostart.start_command`, or the prompt left in plans/reports/loop/starts/ when none is set), skipping a ticket the
+loop already runs.
 `--close` is the owner's `close <n>` answer: it closes those issues, only among the ones the last event proposed to close, with its reason.
 """
 import argparse
@@ -40,14 +41,14 @@ def run_event(event, spec=None, start=None):
 
 
 def start(wanted, dry_run=False, launch=None):
-    """The owner's `start <n>`: the start tasks for just those tickets, spawned in AO now."""
+    """The owner's `start <n>`: the start tasks for just those tickets, handed to the harness now."""
     tasks = start_tasks(wanted, every_ticket(), load_spec()['agent'])
     target = ROOT / 'plans/reports/loop/dispatch.json'
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps({'tasks': tasks}, indent=2) + '\n')
     if launch is None:
         from launch import launch
-    return {'dispatch': str(target), 'started': [t['ticket']['number'] for t in tasks], 'ao': launch(dry_run=dry_run, owner=True)}
+    return {'dispatch': str(target), 'started': [t['ticket']['number'] for t in tasks], 'launch': launch(dry_run=dry_run, owner=True)}
 
 
 def close(wanted, dispatch=None, sources=None, gh=None):
@@ -96,6 +97,6 @@ if __name__ == '__main__':
     action.add_argument('--event')
     action.add_argument('--start', nargs='+', metavar='TICKET')
     action.add_argument('--close', nargs='+', metavar='TICKET')
-    parser.add_argument('--dry-run', action='store_true', help='with --start: say what `ao spawn` would run, start nothing')
+    parser.add_argument('--dry-run', action='store_true', help='with --start: say what the start command would run, start nothing')
     args = parser.parse_args()
     print(json.dumps(run_event(args.event) if args.event else start(args.start, args.dry_run) if args.start else close(args.close), indent=2))

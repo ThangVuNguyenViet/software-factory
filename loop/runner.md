@@ -1,10 +1,10 @@
 # The loop's runner on the Mac
 
-**Retired 2026-11-13: no GitHub Actions, so no runner.** Merges and ticket changes reach the reactor on the Mac (`loop/scripts/reactor.py`, launchd `bin/dev.dartdesk.reactor.plist`): GitHub's webhooks forwarded by `gh webhook forward` (install once: `gh extension install cli/gh-webhook`), with its sweep as the fallback. The reactor runs `loop/scripts/on_github.py`, which runs the loop. The runner setup below is kept for history only; unregister the runner. The loop starts the next unblocked tickets by itself within loop.yaml's `autostart` room, and the owner's `start <n>` starts one at once, each as an AO worker session (`ao spawn --project <p> --issue <n>`). AO owns the session and its worktree; the owner merges from the review page's local Merge link.
+**Retired 2026-11-13: no GitHub Actions, so no runner.** Merges and ticket changes reach the reactor on the Mac (`loop/scripts/reactor.py`, launchd `bin/dev.dartdesk.reactor.plist`): GitHub's webhooks forwarded by `gh webhook forward` (install once: `gh extension install cli/gh-webhook`), with its sweep as the fallback. The reactor runs `loop/scripts/on_github.py`, which runs the loop. The runner setup below is kept for history only; unregister the runner. The loop hands the next unblocked tickets to the harness by itself within loop.yaml's `autostart` room, and the owner's `start <n>` hands one over at once (launch.py: `autostart.start_command`, or the prompt left in plans/reports/loop/starts/). The owner merges with the terminal ship command on the review page.
 
 ```mermaid
 flowchart LR
-  A[PR merged through AO] --> G[GitHub]
+  A[PR merged by the ship command] --> G[GitHub]
   B[CI finished] --> G
   C[issue labelled or closed] --> G
   G -- pushes the job --> R[runner on the Mac, label ticket-loop]
@@ -12,9 +12,9 @@ flowchart LR
   O --> L[run_loop.py: housekeep, sweep, list, dispatch]
   L --> N[needs-review.md and a PR comment: what can start]
   N -- owner: start n --> S[run_loop.py --start n]
-  S --> AO[launch.py: ao session ls, then ao spawn --project p --issue n]
-  AO --> W[AO worker: build, review page, ao review trigger]
-  W -- owner: ship --> M[ao pr merge --expected-head-sha] --> A
+  S --> H[launch.py: started.json, then autostart.start_command]
+  H --> W[worker: build, local gate, review page]
+  W -- owner: ship --> M[bin/ship-merge --commit sha] --> A
 ```
 
 A runner serves one repository, so each repository whose merges reach the loop has its own, in `~/actions-runner/<repo>`: hackathon, software-factory, nestle-vn and paino (installed 2026-11-09). Each of those repositories carries a `ticket-loop.yml` that runs the loop from the Mac's main software-factory checkout (`LOOP_CHECKOUT`, default `~/Workspace/software-factory`). Set one up under the owner's own `gh` login:
@@ -34,6 +34,6 @@ plutil -remove SessionCreate ~/Library/LaunchAgents/actions.runner.${REPO/\//-}.
 ./svc.sh start
 ```
 
-The runner's PATH may lack `ao`; the loop then uses the app's copy (`/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao`), or `LOOP_AO`. Stop one with `./svc.sh stop` in its folder. Remove it with `./svc.sh uninstall && ./config.sh remove --token "$(gh api -X POST "repos/$REPO/actions/runners/remove-token" --jq .token)"`. `autostart.launch: false` in loop.yaml keeps the loop from starting anything by itself.
+Stop one with `./svc.sh stop` in its folder. Remove it with `./svc.sh uninstall && ./config.sh remove --token "$(gh api -X POST "repos/$REPO/actions/runners/remove-token" --jq .token)"`. `autostart.launch: false` in loop.yaml keeps the loop from starting anything by itself.
 
 The repositories are private, so only their members' merges and changes reach these runners, and the job checks out no PR code.

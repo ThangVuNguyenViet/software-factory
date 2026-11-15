@@ -28,7 +28,8 @@ export const FORBIDDEN = [
 // The publish core every harness calls (owner, 2026-11-13). It names no harness either, Orchestrator (AO) and Pi included: while AO was
 // the board, AO-only steps crept into ship/ unchecked because only model providers were forbidden. The rest of ship/ still names AO
 // (software-factory ticket: remove AO coupling from the ship and merge path); add a file here once it is clean.
-export const CORE = ['ship/publish-review.mjs', 'ship/review-link.mjs', 'bin/ship-publish'];
+// The loop's start path too (sf#160): the room and the start never ask one harness.
+export const CORE = ['ship/publish-review.mjs', 'ship/review-link.mjs', 'bin/ship-publish', 'loop/scripts/launch.py', 'loop/scripts/loop.py', 'loop/scripts/sweep.py', 'loop/scripts/run_loop.py', 'loop/loop.yaml', 'loop/assets/start.md', 'loop/assets/propose.md', 'loop/assets/routine.md'];
 export const HARNESSES = [
   { pattern: /\bAO\b|\bAO_[A-Z_]+|\bOrchestrator\b|\bao (artifact|report|spawn|send|session|review|pr)\b/, why: 'one harness (AO) named in the publish core' },
   { pattern: /\bPI_[A-Z_]+|\bPi session\b/, why: 'one harness (Pi) named in the publish core' },
