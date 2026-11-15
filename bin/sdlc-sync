@@ -34,7 +34,7 @@ This repository follows software-factory's one cycle, `sdlc/WORKFLOW.md` in soft
 else <https://github.com/ThangVuNguyenViet/software-factory/blob/main/sdlc/WORKFLOW.md>. Read it before you start a ticket. Every stage
 leaves an artifact that `bin/sdlc-check` reads: ticket, explainer (for an idea), saved research, its map, the grill (for an idea),
 stacked PRs, the local gate, the linked ship review page for the head, the terminal ship command, the reviewed head, then the merge and
-the loop's startable list. `bin/sdlc-check --gate ready --repo <owner/name> --pr <n>` must pass before a PR leaves draft; the ready gate
+the loop's startable list. `bin/sdlc-check --gate ready --repo <owner/name> --pr <n>` must pass before a PR is up for review (no PR is ever a draft); the ready gate
 and the merge scripts refuse a PR that fails it. This repository's own rules below add to the cycle and never skip a stage.
 {END}"""
 BLOCK_RE = re.compile(re.escape('<!-- sdlc:begin') + r'.*?' + re.escape(END), re.DOTALL)
@@ -83,7 +83,7 @@ def workflow(cycle):
         '',
         '## Gates',
         '',
-        '- Ready: a PR leaves draft only when ' + ', '.join(titles[s] for s in cycle['gate_ready']) + ' have their artifacts '
+        '- Ready for review (no PR is ever a draft): a PR is up for review only when ' + ', '.join(titles[s] for s in cycle['gate_ready']) + ' have their artifacts '
         '(`bin/sdlc-check --gate ready`, run by `ship/ready-gate.mjs`).',
         '- Merge: the Merge button and the terminal ship command merge only when '
         + ', '.join(titles[s] for s in cycle['gate_merge'])

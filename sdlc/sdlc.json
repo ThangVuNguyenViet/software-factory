@@ -59,8 +59,8 @@
     },
     {
       "id": "reviewed", "title": "Reviewed head marked (ready)", "who": "script", "applies": "pr",
-      "artifact": "Commit status `ship/reviewed` success on the head, and the PR is out of draft.",
-      "check": "status", "contexts": ["ship/reviewed"], "ready": true
+      "artifact": "Commit status `ship/reviewed` success on the head. No PR is ever a draft (owner, 2026-11-15); the ready gate marks any draft ready.",
+      "check": "status", "contexts": ["ship/reviewed"]
     },
     {
       "id": "merge", "title": "Owner merges the reviewed head", "who": "owner", "applies": "merged",
