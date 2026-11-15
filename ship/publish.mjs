@@ -64,7 +64,7 @@ function gateLine(gate) {
   if (!gate) return 'Ship gate: did not run.';
   if (gate.unrunnable) return `Ship gate: could not run here (${gate.unrunnable}).`;
   if (gate.markdownOnly) return 'Ship gate: only Markdown changed, so no test ran.';
-  const steps = (gate.steps ?? []).filter((step) => !step.skipped).map((step) => step.step);
+  const steps = (gate.steps ?? []).filter((step) => !step.skipped && !step.notAffected).map((step) => step.step);
   return `Ship gate: ${gate.ok ? 'passed' : 'failed'} on \`${String(gate.commit).slice(0, 9)}\`${steps.length ? ` (${steps.join(', ')})` : ''}.`;
 }
 
