@@ -129,7 +129,7 @@ export const REVIEW_STATES = ['skipped', 'started', 'running', 'approved', 'chan
 
 /** The facts block the page carries. */
 export function factsBlock({ commit, prUrl, merge, gate, serverUp = true, gateState = 'passed', gatePosition = null, reviewState = null, reviewText = null }) {
-  const steps = (gate?.steps ?? []).filter((step) => !step.skipped).map((step) => step.step);
+  const steps = (gate?.steps ?? []).filter((step) => !step.skipped && !step.notAffected).map((step) => step.step);
   const gateText = {
     passed: gate?.markdownOnly ? 'passed: only Markdown changed, so no test ran' : `passed${steps.length ? ` (${steps.join(', ')})` : ''}`,
     failed: `failed${steps.length ? ` (${steps.join(', ')})` : ''}; this commit must not merge`,

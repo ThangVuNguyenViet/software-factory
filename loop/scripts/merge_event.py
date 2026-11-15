@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every merge fires the ticket loop's merge event, for every repository, with no AO (sf#165).
+"""Every merge fires the ticket loop's merge event, for every repository, whatever harness runs the workers (sf#165).
 
 The loop's merge reaction is `loop/scripts/on_github.py --event merge --repo OWNER/NAME --pr N`: it records the merge (after_merge.py),
 runs the loop, which proposes what can start in plans/reports/loop/needs-review.md (nothing is posted on GitHub). Three paths reach it,
@@ -62,6 +62,29 @@ def repos(env=os.environ, sources_path=SOURCES, root=ROOT):
         if slug and slug.lower() not in {f.lower() for f in found}:
             found.append(slug)
     return found
+
+
+def on_merge(repo, sources_path=SOURCES, popen=subprocess.Popen):
+    """A repository's own release step after a merge to main (sf#174): the `on_merge` command its ticket source names (hackathon:
+    tenants/carehub/deploy/release/send.sh), run with bash in its checkout, detached, its output appended to the ledger folder's
+    on-merge.log. Returns what was started, or None when the repository names none."""
+    try:
+        sources = json.loads(Path(sources_path).read_text())
+    except (OSError, ValueError):
+        return None
+    for source in sources.values():
+        slug = slug_of(source.get('remote'))
+        if not (slug and repo and slug.lower() == repo.lower() and source.get('on_merge') and source.get('checkout')):
+            continue
+        checkout = Path(os.path.expanduser(source['checkout']))
+        log = ledger.root() / 'on-merge.log'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, 'a') as out:
+            out.write(json.dumps({'on_merge': source['on_merge'], 'repo': repo, 'at': ledger.now()}) + '\n')
+            out.flush()
+            popen(['bash', str(checkout / source['on_merge'])], stdout=out, stderr=subprocess.STDOUT, cwd=checkout, start_new_session=True)
+        return {'on_merge': source['on_merge'], 'repo': repo, 'log': str(log)}
+    return None
 
 
 def command(repo, pr, env=os.environ):

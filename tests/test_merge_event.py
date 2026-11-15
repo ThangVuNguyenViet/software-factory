@@ -59,6 +59,34 @@ class MergeEvent(unittest.TestCase):
         waited = merge_event.fire('o/r', 7, wait=True, run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, 'ok', ''))
         self.assertEqual(waited['exit'], 0)
 
+    def test_on_merge_runs_the_repositorys_release_step_detached_in_its_checkout(self):
+        sources = Path(self.tmp.name) / 'sources.json'
+        sources.write_text(
+            json.dumps(
+                {
+                    'hackathon': {
+                        'remote': 'https://github.com/ThangVuNguyenViet/hackathon',
+                        'checkout': self.tmp.name,
+                        'on_merge': 'release/send.sh',
+                        'trackers': [],
+                    },
+                    'braise': {'remote': 'https://github.com/ThangVuNguyenViet/braise', 'checkout': self.tmp.name, 'trackers': []},
+                }
+            )
+        )
+        started = []
+        done = merge_event.on_merge('thangvunguyenviet/hackathon', sources_path=sources, popen=lambda cmd, **kw: started.append((cmd, kw)))
+        self.assertEqual(started[0][0], ['bash', str(Path(self.tmp.name) / 'release/send.sh')])
+        self.assertEqual(started[0][1]['cwd'], Path(self.tmp.name))
+        self.assertTrue(started[0][1]['start_new_session'])
+        self.assertIn('release/send.sh', Path(done['log']).read_text())
+        self.assertIsNone(merge_event.on_merge('ThangVuNguyenViet/braise', sources_path=sources, popen=lambda *a, **k: started.append(a)))
+        self.assertEqual(len(started), 1, 'a repository that names no release step starts nothing')
+
+    def test_the_real_sources_send_hackathons_merges_to_the_carehub_release(self):
+        sources = json.loads((ROOT / 'loop' / 'ticket-sources.json').read_text())
+        self.assertEqual(sources['hackathon']['on_merge'], 'tenants/carehub/deploy/release/send.sh')
+
     def test_a_second_merge_event_for_one_merge_only_acknowledges(self):
         import on_github
 
