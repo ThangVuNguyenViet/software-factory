@@ -155,7 +155,7 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
             ok = base == default or base in open_heads or merged
         elif kind == 'status':
             states = [latest_status(statuses, c) for c in stage['contexts']]
-            ok = 'success' in states and (not stage.get('ready') or merged or not pull.get('draft'))
+            ok = 'success' in states
         elif kind == 'review_link':
             linked = re.search(stage['pattern'], pr_text)
             named = any(head.startswith(s) for s in SHA.findall(pr_text))

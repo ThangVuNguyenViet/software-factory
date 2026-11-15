@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ghCall } from './github.mjs';
 import { receiptFile, receiptProblem, signature } from './receipt.mjs';
-import { askPrReady, draftComment, enforcing, readyVerdict, warnComment } from './ready-gate.mjs';
+import { askPrReady, readyVerdict, warnComment } from './ready-gate.mjs';
 
 const script = fileURLToPath(new URL('./ready-gate.mjs', import.meta.url));
 const head = `2dea83aa1${'0'.repeat(31)}`;
@@ -18,48 +18,49 @@ const status = (state, name = context) => ({ context: name, state });
 const clean = () => ({ ok: true, reason: 'CLEAN' });
 const verdict = (overrides) => readyVerdict({ draft: false, head, statuses: [], context, mergeable: clean, ...overrides });
 
-test('enforcement is off unless SHIP_REVIEWED_ENFORCE is 1, and the warning names the head and what is missing', () => {
-  assert.equal(enforcing({}), false);
-  assert.equal(enforcing({ SHIP_REVIEWED_ENFORCE: '0' }), false);
-  assert.equal(enforcing({ SHIP_REVIEWED_ENFORCE: '1' }), true);
+test('the warning names the head and what is missing, and never mentions going back to draft', () => {
   const text = warnComment(head, 'no `ship/reviewed` on it', context);
   assert.ok(text.includes(head));
-  assert.match(text, /stays as it is for now/);
+  assert.match(text, /no PR is ever a draft/);
+  assert.doesNotMatch(text, /back to draft|stays a draft/i);
 });
 
-test('a draft stays a draft unless --promote and it is reviewed and clean', () => {
-  assert.equal(verdict({ draft: true, statuses: [status('success')] }).action, 'keep');
-  assert.equal(verdict({ draft: true, statuses: [status('success')], promote: true }).action, 'ready');
-  assert.equal(verdict({ draft: true, promote: true }).action, 'keep');
+test('a draft is always marked ready, reviewed or not (owner, 2026-11-15)', () => {
+  assert.deepEqual(verdict({ draft: true, statuses: [status('success')] }), { action: 'ready', reason: `reviewed at ${head}` });
+  const unreviewed = verdict({ draft: true });
+  assert.equal(unreviewed.action, 'ready');
+  assert.match(unreviewed.missing, /no `ship\/reviewed` on 2dea83aa1/);
+  let asked = false;
+  verdict({ draft: true, statuses: [status('success')], mergeable: () => { asked = true; return clean(); } });
+  assert.equal(asked, false, 'bin/pr-ready refuses any draft, so it is not asked for one');
 });
 
 test('a ready PR whose head is reviewed and merges cleanly stays ready', () => {
   assert.deepEqual(verdict({ statuses: [status('success'), status('pending')] }), { action: 'keep', reason: `reviewed at ${head}` });
 });
 
-test('a ready PR with no review of its head goes back to draft, and bin/pr-ready is not asked', () => {
+test('a ready PR with no review of its head is warned, stays ready, and bin/pr-ready is not asked', () => {
   let asked = false;
   const result = verdict({ statuses: [status('success', 'other/check')], local: () => { asked = true; return {}; }, mergeable: () => { asked = true; return clean(); } });
-  assert.equal(result.action, 'draft');
+  assert.equal(result.action, 'warn');
   assert.match(result.reason, /no `ship\/reviewed` on 2dea83aa1/);
   assert.equal(asked, false);
 });
 
-test('a push after the review (newest status pending) sends it back to draft', () => {
+test('a push after the review (newest status pending) is warned', () => {
   assert.match(verdict({ statuses: [status('pending'), status('success')] }).reason, /is pending on/);
 });
 
-test('a reviewed PR that bin/pr-ready says cannot merge goes back to draft with its reason', () => {
+test('a reviewed PR that bin/pr-ready says cannot merge is warned with its reason', () => {
   const result = verdict({ statuses: [status('success')], mergeable: () => ({ ok: false, reason: 'PR 9 is DIRTY: it conflicts with its base' }) });
-  assert.deepEqual(result, { action: 'draft', reason: 'PR 9 is DIRTY: it conflicts with its base' });
+  assert.deepEqual(result, { action: 'warn', reason: 'PR 9 is DIRTY: it conflicts with its base' });
 });
 
-test('with --local, a page not registered for the head keeps the PR a draft, fails closed, and bin/pr-ready gets the page', () => {
+test('with --local, a page not registered for the head is warned, fails closed, and bin/pr-ready gets the page', () => {
   const pages = [];
   const mergeable = (page) => { pages.push(page); return clean(); };
   const missing = verdict({ statuses: [status('success')], local: () => ({ page: null, problem: 'session acme-5 registered no review page as an artifact' }), mergeable });
-  assert.deepEqual(missing, { action: 'draft', reason: 'session acme-5 registered no review page as an artifact' });
-  assert.equal(verdict({ draft: true, promote: true, statuses: [status('success')], local: () => ({ page: null, problem: 'no session' }), mergeable }).action, 'keep');
+  assert.deepEqual(missing, { action: 'warn', reason: 'session acme-5 registered no review page as an artifact' });
   assert.deepEqual(pages, [], 'bin/pr-ready is not asked once the page check failed');
   assert.equal(verdict({ statuses: [status('success')], local: () => ({ page: '/a/p.html', problem: null }), mergeable }).action, 'keep');
   assert.deepEqual(pages, ['/a/p.html']);
@@ -67,15 +68,6 @@ test('with --local, a page not registered for the head keeps the PR a draft, fai
 
 test('the status context comes from ship.json, not a fixed name', () => {
   assert.equal(verdict({ context: 'acme/reviewed', statuses: [status('success', 'acme/reviewed')] }).action, 'keep');
-});
-
-test('the comment names the head sha, the status and how the PR leaves draft', () => {
-  const text = draftComment(head, 'no review', context);
-  assert.ok(text.includes(head));
-  assert.match(text, /`ship\/reviewed`/);
-  assert.match(text, /registered on the reviewing machine/);
-  assert.match(text, /publishing its review marks it ready again/);
-  assert.doesNotMatch(text, /revert|scripts\/ship\/run\.sh/i);
 });
 
 test('bin/pr-ready is called with the repo, the PR and the local page, and its last line is the reason', () => {
@@ -100,7 +92,7 @@ test('a rate-limited gh call backs off and tries again; another failure is not r
   assert.throws(() => ghCall(['api', 'x'], { run: () => { throw Object.assign(new Error('404'), { stderr: 'Not Found' }); }, sleep: () => {} }), /404/);
 });
 
-test('end to end with --all: reads through REST, drafts the unreviewed PR, comments, and leaves the rest', () => {
+test('end to end with --all: reads through REST, warns the unreviewed PR once, marks the draft ready, and never makes a draft', () => {
   const root = mkdtempSync(join(tmpdir(), 'ship-ready-gate-'));
   try {
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
@@ -128,34 +120,25 @@ esac
     writeFileSync(prReady, `#!/bin/sh\necho "$*" >> "${join(root, 'pr-ready.log')}"\necho "PR $2 is ready: CLEAN"\n`);
     chmodSync(gh, 0o755);
     chmodSync(prReady, 0o755);
-    const run = spawnSync(process.execPath, [script, '--all'], { cwd: root, encoding: 'utf8', env: { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady, SDLC_CHECK: 'true', SHIP_REVIEWED_ENFORCE: '1' } });
+    const run = spawnSync(process.execPath, [script, '--all'], { cwd: root, encoding: 'utf8', env: { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady, SDLC_CHECK: 'true' } });
     assert.equal(run.status, 0, run.stderr);
     const lines = run.stdout.trim().split('\n').map((line) => JSON.parse(line));
-    assert.deepEqual(lines.map((line) => [line.pr, line.action]), [[1, 'keep'], [2, 'draft'], [3, 'keep']]);
+    assert.deepEqual(lines.map((line) => [line.pr, line.action]), [[1, 'keep'], [2, 'warn'], [3, 'ready']]);
     const calls = readFileSync(log, 'utf8');
     assert.match(calls, /api -X GET repos\/acme\/widgets\/pulls\?state=open/);
-    assert.match(calls, /convertPullRequestToDraft.*id=PR_2/);
-    assert.doesNotMatch(calls, /id=PR_1|id=PR_3|markPullRequestReady/);
-    assert.match(calls, /repos\/acme\/widgets\/issues\/2\/comments -f body=Back to draft: no `acme\/reviewed` on b{40}/);
+    assert.doesNotMatch(calls, /convertPullRequestToDraft/);
+    assert.match(calls, /markPullRequestReadyForReview.*id=PR_3/);
+    assert.doesNotMatch(calls, /id=PR_1|id=PR_2/);
+    assert.match(calls, /repos\/acme\/widgets\/issues\/2\/comments -f body=<!-- ship-ready-gate:warn b{40} -->\nNot ready to merge yet: no `acme\/reviewed`/);
     assert.equal(readFileSync(join(root, 'pr-ready.log'), 'utf8').trim(), 'acme/widgets 1 --timeout 30');
     const dry = spawnSync(process.execPath, [script, '--pr', '2', '--dry-run'], { cwd: root, encoding: 'utf8', env: { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady, SDLC_CHECK: 'true' } });
     assert.equal(dry.status, 0, dry.stderr);
-    // Enforcement off (the default): the same PR gets one comment per head and stays ready.
-    writeFileSync(log, '');
-    const env = { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady, SDLC_CHECK: 'true' };
-    delete env.SHIP_REVIEWED_ENFORCE;
-    const warned = spawnSync(process.execPath, [script, '--pr', '2'], { cwd: root, encoding: 'utf8', env });
-    assert.equal(warned.status, 0, warned.stderr);
-    assert.equal(JSON.parse(warned.stdout).action, 'warn');
-    const calls2 = readFileSync(log, 'utf8');
-    assert.doesNotMatch(calls2, /convertPullRequestToDraft|markPullRequestReady/);
-    assert.match(calls2, /issues\/2\/comments -f body=<!-- ship-ready-gate:warn b{40} -->\nNot ready to merge yet: no `acme\/reviewed`/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('with no GitHub status, readyVerdict keeps a draft for a failed or other-head receipt and allows a passed receipt for the head', () => {
+test('with no GitHub status, readyVerdict warns for a failed or other-head receipt and passes a receipt for the head', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ship-ready-receipt-'));
   const saved = { SHIP_LEDGER_DIR: process.env.SHIP_LEDGER_DIR, SHIP_PAGE_KEY: process.env.SHIP_PAGE_KEY };
   process.env.SHIP_LEDGER_DIR = join(dir, 'ledger');
@@ -174,15 +157,15 @@ test('with no GitHub status, readyVerdict keeps a draft for a failed or other-he
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, JSON.stringify({ ...body, sig: signature(key, body) }));
     };
-    const judge = (draft = false) => readyVerdict({ draft, head, statuses: [], context, mergeable: clean, promote: true, receipt: () => receiptProblem('o/r', 9, head) });
+    const judge = (draft = false) => readyVerdict({ draft, head, statuses: [], context, mergeable: clean, receipt: () => receiptProblem('o/r', 9, head) });
 
     write({ state: 'failed', position: null, commit: head, steps: [] });
-    assert.equal(judge().action, 'draft');
+    assert.equal(judge().action, 'warn');
     assert.match(judge().reason, /the gate is failed on 2dea83aa1/);
-    assert.equal(judge(true).action, 'keep', 'a draft with a failed gate stays a draft');
+    assert.equal(judge(true).action, 'ready', 'even a draft with a failed gate is marked ready');
 
     write({ state: 'passed', position: null, commit: other, steps: [] }, other, head);
-    assert.equal(judge().action, 'draft');
+    assert.equal(judge().action, 'warn');
     assert.match(judge().reason, /is for o\/r#9@bbbbbbbbb/);
 
     write({ state: 'queued', position: 3, commit: null, steps: [] });
@@ -190,7 +173,7 @@ test('with no GitHub status, readyVerdict keeps a draft for a failed or other-he
 
     write({ state: 'passed', position: null, commit: head, steps: [] });
     assert.deepEqual(judge(), { action: 'keep', reason: `reviewed at ${head}` });
-    assert.equal(judge(true).action, 'ready', 'a draft with a passed receipt for its head may be marked ready');
+    assert.equal(judge(true).action, 'ready');
   } finally {
     for (const [name, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[name];
@@ -200,13 +183,12 @@ test('with no GitHub status, readyVerdict keeps a draft for a failed or other-he
   }
 });
 
-test('a reviewed PR that skipped an SDLC stage is not promoted, and a ready one goes back to draft naming the stage (sf#162)', () => {
+test('a reviewed PR that skipped an SDLC stage is warned naming the stage, and a draft is still marked ready (sf#162)', () => {
   const missing = () => 'PR 9 may not go ready: missing Linked ship review page for the head';
-  const promoted = verdict({ draft: true, statuses: [status('success')], promote: true, sdlc: missing });
-  assert.equal(promoted.action, 'keep');
-  assert.match(promoted.reason, /Linked ship review page/);
-  assert.equal(verdict({ statuses: [status('success')], sdlc: missing }).action, 'draft');
-  assert.equal(verdict({ draft: true, statuses: [status('success')], promote: true, sdlc: () => null }).action, 'ready');
+  const drafted = verdict({ draft: true, statuses: [status('success')], sdlc: missing });
+  assert.equal(drafted.action, 'ready');
+  assert.match(drafted.missing, /Linked ship review page/);
+  assert.equal(verdict({ statuses: [status('success')], sdlc: missing }).action, 'warn');
 });
 
 test('sdlcProblem fails closed when bin/sdlc-check cannot run', async () => {

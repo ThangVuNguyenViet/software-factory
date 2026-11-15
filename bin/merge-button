@@ -21,7 +21,7 @@ What a click does
   GET /merge shows a confirm page: the PR, the commit (a full 40-hex sha), the receipt (gate result, page link, head) and AO's review
   of it. The page's form carries a one-time token; only POST /merge with that token acts. Then, holding a per-PR lock:
    1. Logs the click (plans/reports/loop/events.jsonl in the checkout) before anything else.
-   2. Refuses, in plain words, a missing or invalid receipt, a receipt for another head, a PR that is not open, a draft, a branch that
+   2. Refuses, in plain words, a missing or invalid receipt, a receipt for another head, a PR that is not open, a branch that
       moved, or a sha the latest page does not show. GitHub is read by REST only, as the owner's gh login: the PR, and the hosted checks
       on the head through loop/scripts/ci_state.py. Hosted checks never hold a merge back unless one really ran and failed: a job
       GitHub never started (billing, no runner, zero steps) is NOT RUN and ignored. The local gate receipt for the exact head is the
@@ -185,8 +185,6 @@ def checks(repo, pr, sha):
         reasons.append(f'the PR is {pull["state"].lower()}')
     elif pull['headRefOid'] != sha:
         reasons.append(f'the branch moved to {pull["headRefOid"][:9]} after the receipt was written: commits nobody reviewed')
-    if pull['isDraft']:
-        reasons.append('the PR is a draft')
     if pull['mergeable'] is None and pull['state'] == 'OPEN':
         reasons.append('GitHub has not finished checking whether it merges cleanly; open the link again in a minute')
     if not reasons:
@@ -228,6 +226,11 @@ def merge_head(repo, pr, reviewed, head, pull, receipt, session=None, resolved=N
     """Merges `head` by its sha (one REST PUT) and does the bookkeeping once. `reviewed` is the head the page showed; a different
     `head` is the quick agent's resolution of it, named in the PR comment."""
     review = review_with_waiver(repo, pr, pull['url'], reviewed, session)
+    if pull['isDraft']:
+        # No PR is ever a draft (owner, 2026-11-15): one left over is marked ready, then merged. REST cannot leave draft.
+        done = run(ghcache.GH, 'pr', 'ready', str(pr), '--repo', repo, timeout=120)
+        if done.returncode:
+            raise Refused(f'the draft could not be marked ready: {(done.stderr or done.stdout).strip()[-300:]}')
     merge_commit = rest_merge(repo, pr, head)
     facts = {'reviewed': reviewed, 'head': head, 'mergeCommit': merge_commit, 'review': review, 'via': 'github rest'}
     if resolved:
