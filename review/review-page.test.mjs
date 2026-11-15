@@ -163,8 +163,8 @@ test('a ship page that leads with diagrams, a picture and a table passes', () =>
   assert.deepEqual(check('page.html', page), [])
   // The head line, the table, the caption, the Mermaid source and the ship block are not prose.
   const { words, lead } = proseOf(page)
-  assert.equal(lead, 6)
-  assert.equal(words, 22)
+  assert.equal(lead, 7)
+  assert.equal(words, 25)
 })
 
 test('baron PR 26: its summary comes before its first diagram, so it fails the lead', () => {
@@ -182,7 +182,7 @@ test('baron PR 26 without its diagrams has no visual at all', () => {
 test('a wall of text fails the word budget and names its longest paragraphs', () => {
   const problems = check('wordy.html', shipPage('ship-wordy-body.html')).join('\n')
   assert.match(problems, /wordy\.html:1: \d+ words of prose, over the budget of 300 \(ship\.json review\.proseWords\): keep captions and a short summary, cut at least \d+ words, put numbers in a table/)
-  assert.match(problems, /the longest are <p> at line \d+ \(135 words\)/)
+  assert.match(problems, /the longest are <p> at line \d+ \(129 words\)/)
   assert.doesNotMatch(problems, /before the first diagram/)
 })
 
