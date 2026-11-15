@@ -44,9 +44,17 @@ def spec():
     return json.loads((ROOT / 'sdlc' / 'sdlc.json').read_text())
 
 
+def owner_gates(cycle):
+    """The stages that stop for the owner (`"gate": "owner"`), in order: the only stops in the cycle."""
+    return [s for s in cycle['stages'] if s.get('gate') == 'owner']
+
+
 def mermaid(cycle):
-    titles = {s['id']: s['title'] for s in cycle['stages']}
+    titles = {s['id']: s['title'].replace('`', '') for s in cycle['stages']}
     titles['idea'] = 'Idea or owner request'
+    gates = owner_gates(cycle)
+    for number, stage in enumerate(gates, 1):
+        titles[stage['id']] = f'Owner gate {number}, {titles[stage["id"]]}'
     lines = ['stateDiagram-v2', '  direction LR', '  [*] --> idea']
     for key, title in titles.items():
         lines.append(f'  {key}: {title}')
@@ -55,6 +63,8 @@ def mermaid(cycle):
         label = f': {edge[2]}' if len(edge) > 2 else ''
         lines.append(f'  {source} --> {target}{label}')
     lines.append('  startable --> [*]')
+    lines.append('  classDef owner stroke-width:4px,font-weight:bold')
+    lines.append('  class ' + ','.join(s['id'] for s in gates) + ' owner')
     return '\n'.join(lines)
 
 
@@ -79,25 +89,41 @@ def workflow(cycle):
     for i, stage in enumerate(cycle['stages'], 1):
         out.append(f'| {i} | {stage["title"]} (`{stage["id"]}`) | {stage["who"]} | {when[stage["applies"]]} | {stage["artifact"]} |')
     titles = {s['id']: s['title'] for s in cycle['stages']}
+    out += ['', '## Paths', '']
+    for path in cycle['paths'].values():
+        out.append(f'- {path["title"]}: ' + ' → '.join(f'`{s}`' for s in path['stages']) + '.')
+    gates = owner_gates(cycle)
     out += [
         '',
-        '## Gates',
+        "## The owner's two gates",
         '',
+        f'The cycle stops for the owner at {len(gates)} stages and nowhere else (bold in the chart); agents and scripts run the rest.',
+        '',
+    ]
+    for number, stage in enumerate(gates, 1):
+        out.append(f'{number}. {stage["title"]} (`{stage["id"]}`): {stage["artifact"]}')
+    out += [
+        '',
+        '## Checks',
+        '',
+        "- Start (owner gate 1), checked on the ticket (its body, comments and its map), never on the PR: `start <n>` goes ahead only when "
+        + ', '.join(titles[s] for s in cycle['gate_start'])
+        + ' have their artifacts (`bin/sdlc-check --gate start --repo <owner/name> --ticket <n>`, which names each missing item; the explainer '
+        'and grill only for an idea).',
         '- Ready for review (no PR is ever a draft): a PR is up for review only when '
         + ', '.join(titles[s] for s in cycle['gate_ready'])
         + ' have their artifacts '
         '(`bin/sdlc-check --gate ready`, run by `ship/ready-gate.mjs`).',
-        '- Merge: the Merge button and the terminal ship command merge only when '
+        '- Ship (owner gate 2): the Merge button and the terminal ship command merge only when '
         + ', '.join(titles[s] for s in cycle['gate_merge'])
-        + ' have theirs (`bin/sdlc-check --gate merge`).',
+        + ' have theirs (`bin/sdlc-check --gate merge`). The start items show in the PR table but never block ready or merge.',
         f'- A PR whose head branch matches `{cycle["not_in_cycle"]["head_ref"]}` is not in the cycle: {cycle["not_in_cycle"]["why"]}.',
         '',
         '## Rules every stage keeps',
         '',
-        '- Scripts over agents: when a script does a step, run it; a model only judges. Events wake work, nothing polls.',
-        '- Ask the owner only for a decision the ticket needs. Live proofs, production deploys, canaries and `.env` stay with the owner.',
-        "- Nothing starts without the owner's `start <n>`; the loop only lists what can start.",
-        '- Clean up after each step: stop servers, containers and browsers, remove temporary worktrees and files.',
+    ]
+    out += [f'- {rule}' for rule in cycle['rules']]
+    out += [
         '',
         '## Where the cycle is checked',
         '',

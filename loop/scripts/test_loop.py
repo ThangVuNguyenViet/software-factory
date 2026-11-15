@@ -244,6 +244,23 @@ class Proposal(unittest.TestCase):
         self.assertIn('**9** here, e: Per-key counts', text.split('## Parked')[1])
 
 
+    def test_ready_to_start_names_each_ticket_by_its_link_with_what_it_lacks_before_start(self):
+        # Owner, 2026-11-15: every ticket mentioned is its GitHub link, and the start items are checked on the ticket (sdlc.json gate_start).
+        issue = {**startable(5), 'source': 'github', 'repo': 'here', 'path': 'https://github.com/o/r/issues/5'}
+        calls = []
+
+        def run(command, **_):
+            calls.append(command[-4:])
+            return subprocess.CompletedProcess(command, 1, 'o/r#5 may not start yet:\n- research not saved: add a `Research:` line\n', '')
+
+        gaps = loop.start_gaps([issue, startable(6)], run=run)
+        self.assertEqual(calls, [['--repo', 'o/r', '--ticket', '5']], 'a legacy file is not asked')
+        text = loop.review_list([], [], [{**issue, 'open_pulls': [], 'pulls_known': True, 'ticket_days': 1}], gaps=gaps)
+        self.assertIn('**[here#5](https://github.com/o/r/issues/5)**', text)
+        self.assertIn('Before `start`: research not saved: add a `Research:` line.', text)
+        unreadable = loop.start_gaps([issue], run=lambda command, **_: subprocess.CompletedProcess(command, 2, '', 'no network'))
+        self.assertEqual(unreadable, {})
+
 class Autostart(unittest.TestCase):
     AGENT = {'start': {'template': 'assets/start.md'}, 'propose': {'template': 'assets/propose.md'}}
     LANES = {'kfc': r'(?i)\bkfc\b', 'carehub': '(?i)carehub', 'factory': '^software-factory'}
