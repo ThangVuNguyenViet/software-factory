@@ -38,6 +38,7 @@ def setUpModule():
     folder = tempfile.TemporaryDirectory()
     os.environ['SHIP_LEDGER_DIR'] = str(Path(folder.name, 'ledger'))
     os.environ['LOOP_AO'] = '/nonexistent/ao'
+    os.environ['SDLC_CHECK'] = 'true'  # every ticket here passes `bin/sdlc check --gate start`; the gate's own tests say otherwise
     os.environ['PATH'] = os.pathsep.join(d for d in os.environ['PATH'].split(os.pathsep) if not Path(d, 'ao').exists())
     os.environ.pop('SF_HARNESS', None)
 

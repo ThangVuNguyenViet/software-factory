@@ -116,6 +116,24 @@ class ShipLocal(unittest.TestCase):
         report = Path(self.git('rev-parse', '--absolute-git-dir')) / 'ship-report-files'
         self.assertEqual((report / 'review-receipt.json').read_bytes(), same)
 
+    def test_under_a_harness_that_is_not_ao_nothing_calls_ao_and_the_receipt_says_so(self):
+        # A Claude Code Project worker (or none): no session to post to and no reviewer, so the page stays where it was built, the
+        # receipt names no session, the review is skipped with its reason, and the stand-in `ao` is never called.
+        self.env.pop('AO_SESSION_ID')
+        self.env['SF_HARNESS'] = 'claude-project'
+        (self.repo / 'b.py').write_text('b = 1\n')  # code, so the review is not skipped for docs only
+        self.git('add', '.')
+        self.git('commit', '-qm', 'code')
+        self.head = self.git('rev-parse', 'HEAD')
+        done = self.run_local(sandbox=False)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertFalse(self.ao_log.exists(), 'ship-local called ao under claude-project')
+        receipt = self.receipt()
+        self.assertEqual((receipt['session'], receipt['reported'], receipt['gate']['state']), (None, None, 'passed'))
+        self.assertEqual(receipt['review']['state'], 'skipped')
+        self.assertIn('the claude-project harness has no code reviewer', receipt['review']['reason'])
+        self.assertIn('has no worker thread to post the page to', done.stderr)
+
     def test_the_page_is_posted_while_the_gate_is_queued_and_again_when_it_ends(self):
         self.assertEqual(self.run_local(sandbox=False).returncode, 0)
         reports = [line for line in self.ao_log.read_text().splitlines() if line.startswith('report ')]

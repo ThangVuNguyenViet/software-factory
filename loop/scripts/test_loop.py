@@ -54,6 +54,7 @@ def setUpModule():
     os.environ['LOOP_DRY'] = '1'  # an event in a test never closes an issue or removes a worktree
     os.environ['SKILL_RUN'] = '/nonexistent/skill-run'  # an event in a test never asks the decision model
     os.environ['LOOP_AO'] = '/nonexistent/ao'  # an event in a test never reads or starts an AO session
+    os.environ['SDLC_CHECK'] = 'true'  # every ticket here passes `bin/sdlc check --gate start`
     stub = tempfile.TemporaryDirectory()
     gh = Path(stub.name, 'gh')
     gh.write_text(STUB_GH)

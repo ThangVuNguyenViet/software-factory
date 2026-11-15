@@ -505,6 +505,25 @@ def start_gaps(tickets, run=subprocess.run):
     return gaps
 
 
+def start_refusal(ticket, run=subprocess.run):
+    """What an issue lacks before it may start, from `bin/sdlc check --gate start` (SDLC_CHECK replaces the check); [] when it may, or for
+    a legacy file, which has no such gate. A check that cannot answer refuses too: nothing starts on an unchecked ticket."""
+    if ticket.get('source') != 'github':
+        return []
+    found = ISSUE_URL.search(ticket.get('path') or '')
+    repo, number = (found.group(1), found.group(2)) if found else (ticket['repo'], str(ticket['number']))
+    check = os.environ.get('SDLC_CHECK') or str(ROOT / 'libexec' / 'sdlc-check')
+    try:
+        done = run([check, '--gate', 'start', '--repo', repo, '--ticket', number], capture_output=True, text=True, check=False)
+    except OSError as failed:
+        return [f'bin/sdlc check could not run ({failed})']
+    if done.returncode == 0:
+        return []
+    missing = [line[2:].strip() for line in done.stdout.splitlines() if line.startswith('- ')]
+    said = (done.stderr or done.stdout).strip().splitlines()
+    return missing or [said[-1] if said else f'bin/sdlc check --gate start exited {done.returncode}']
+
+
 def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=None, to_close=(), not_checked=(), with_agent=0, gaps=None):
     """The one list the owner reads, as a status: a BLUF line and the owner's request first, then the State (pages to approve,
     tickets that wait on the owner, what is running) and Next (what could start or close). scripts/check-update.mjs --kind status passes it."""

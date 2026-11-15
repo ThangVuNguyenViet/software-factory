@@ -38,6 +38,7 @@ import shutil
 import signal
 import statistics
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -419,6 +420,16 @@ def status_text(state):
     return '\n'.join(lines)
 
 
+def worker_session():
+    """The worker session this gate runs for, from its harness (loop/scripts/harness.py), or None outside one."""
+    scripts = str(Path(__file__).resolve().parent.parent / 'loop' / 'scripts')
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    import harness
+
+    return harness.here().session
+
+
 def checkout_info():
     """What a gate says about itself from its checkout and environment; no network."""
     origin = sh(['git', 'config', '--get', 'remote.origin.url'])
@@ -428,7 +439,7 @@ def checkout_info():
         'branch': sh(['git', 'branch', '--show-current']),
         'repo': match.group(1) if match else Path(sh(['git', 'rev-parse', '--show-toplevel']) or os.getcwd()).name,
         'head': sh(['git', 'rev-parse', 'HEAD']),
-        'session': os.environ.get('AO_SESSION_ID') or None,
+        'session': worker_session(),
         'pr': os.environ.get('SHIP_PR') or None,
     }
 

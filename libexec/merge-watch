@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""One poller for every AO project: a merge reaches AO within seconds, and every merge gets a receipt (owner, 2026-11-12).
+"""One poller for every project: a merge reaches the harness within seconds, and every merge gets a receipt (owner, 2026-11-12).
 
 The owner merges with the local Merge link or GitHub's button; nobody could tell whether the event was sent or received. The ticket
 loop's path (GitHub Actions on the Mac's self-hosted runner) was cancelled, queued or failed many times, so this watcher needs neither
 the runner nor Actions: it reads GitHub's REST API itself, with the owner's gh login.
 
-Every tick, for each project's repository (from `ao project ls`), three conditional GETs, each with the ETag of its last answer:
+Every tick, for each project's repository (the harness's project list, harness.py projects(): its registered projects, or
+sdlc/sdlc.json's repositories for a harness without one), three conditional GETs, each with the ETag of its last answer:
   pulls?state=closed   newly merged PRs
   pulls?state=open     the PRs to watch, and whether any is open
   actions/runs         check suites that finished on a watched PR's head
@@ -15,10 +16,11 @@ Below the quota floor (GH_RATE_FLOOR, default 500) nothing is asked until GitHub
 
 A newly merged PR is handled once:
   1. after_merge.settle claims it in the ledger (repo, PR, merged head): the merge button and GitHub's event claim the same key, so
-     whichever path is first handles the merge and the others only acknowledge it. The claimer closes out the PR's AO session.
-  2. ONE `ao send` line to the PR's live worker (unless the settle code already told or ended it) and ONE to the project's orchestrator.
+     whichever path is first handles the merge and the others only acknowledge it. The claimer closes out the PR's worker.
+  2. ONE line to the PR's live worker (unless the settle code already told or ended it) and ONE to the project's coordinator, through
+     the harness in use (harness.py tell): a session message, or a line its coordinator reads; with no harness the line is recorded.
   3. A receipt line in receipts.jsonl: merged_at, detected_at, latency, handled_by, delivered_to, settled. `bin/loop merge-events` reads it.
-A check suite that finishes on a watched PR's head sends one `ci` line to the PR's live worker, or to the orchestrator when the PR
+A check suite that finishes on a watched PR's head sends one `ci` line to the PR's live worker, or to the coordinator when the PR
 has none.
 
   merge-watch run              poll forever (launchd: launchd/dev.dartdesk.merge-watch.plist, not loaded by anything here)
@@ -33,8 +35,6 @@ import argparse
 import fcntl
 import json
 import os
-import shutil
-import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -44,6 +44,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
 import ghcache
+import harness
 import ledger
 
 UTC = timezone.utc  # noqa: UP017 (3.9 has no datetime.UTC)
@@ -51,9 +52,7 @@ BUSY_SECONDS = int(os.environ.get('MERGE_WATCH_BUSY', '15'))
 IDLE_SECONDS = int(os.environ.get('MERGE_WATCH_IDLE', '60'))
 MAX_BACKOFF = 300
 SLOW = 60  # a receipt whose latency is above this many seconds is marked slow
-LIVE = {'working', 'idle', 'needs_input', 'stuck', 'waiting', 'blocked'}  # AO session states that can take a message
 CLOSED_PAGE = 50  # bin/loop merge-events shows the last 20 merges; closed-unmerged PRs share the page
-AO_APP = '/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao'
 
 
 def state_dir():
@@ -108,93 +107,36 @@ def receipt_key(repo, pr, sha):
     return f'{repo}#{pr}@{sha}'
 
 
-# AO -----------------------------------------------------------------------------------------------------------------------------
+# The harness ---------------------------------------------------------------------------------------------------------------
 
 
-def ao_command():
-    return os.environ.get('LOOP_AO') or shutil.which('ao') or AO_APP
+def adapter():
+    """The harness in use (loop/scripts/harness.py), read each time: the owner may switch it while the poller runs."""
+    return harness.current()
 
 
-def ao(*args, timeout=60):
-    try:
-        return subprocess.run([ao_command(), *args], text=True, capture_output=True, timeout=timeout, check=False)
-    except (OSError, subprocess.TimeoutExpired) as failed:
-        return subprocess.CompletedProcess(args, 1, '', str(failed))
-
-
-def slug_of(url):
-    """owner/name of a GitHub remote, SSH or HTTPS; None for anything else."""
-    url = (url or '').strip()
-    for prefix in ('git@github.com:', 'https://github.com/', 'ssh://git@github.com/'):
-        if url.startswith(prefix):
-            path = url[len(prefix) :].rstrip('/')
-            return path.removesuffix('.git')
-    return None
+slug_of = harness.github_slug
 
 
 def projects():
-    """{owner/name: AO project id} for every registered project on GitHub. MERGE_WATCH_REPOS (owner/name=project,...) overrides."""
+    """{owner/name: project} for every project the harness lists. MERGE_WATCH_REPOS (owner/name=project,...) overrides."""
     pinned = os.environ.get('MERGE_WATCH_REPOS')
     if pinned:
         return dict(pair.split('=', 1) for pair in pinned.split(',') if '=' in pair)
-    listed = ao('project', 'ls', '--json')
-    try:
-        ids = [p['id'] for p in json.loads(listed.stdout).get('projects', [])]
-    except ValueError:
-        return {}
-    found = {}
-    for project in ids:
-        shown = ao('project', 'get', project, '--json')
-        try:
-            body = json.loads(shown.stdout).get('project') or {}
-        except ValueError:
-            continue
-        repo = slug_of((body.get('config') or {}).get('canonicalRepoURL')) or slug_of(body.get('repo'))
-        if repo:
-            found[repo] = project
-    return found
+    return adapter().projects()
 
 
 def sessions():
-    """Every AO session, workers and orchestrators (`ao session ls --all --json`), or None when AO cannot be read."""
-    listed = ao('session', 'ls', '--all', '--json')
+    """Every session the harness lists, workers and coordinators; None when it cannot be read, [] for one that runs none here."""
+    return adapter().listing(every=True)
+
+
+def tell(line, to, who, every, skip=()):
+    """One line through the harness; a record it cannot write is a failed delivery, never a crash of the poller."""
     try:
-        return json.loads(listed.stdout).get('data', []) if listed.returncode == 0 else None
-    except ValueError:
-        return None
-
-
-def live(session):
-    return not session.get('isTerminated') and session.get('status') in LIVE
-
-
-def owner_of(every, project, pr, branch):
-    """The live worker of `project` that owns PR `pr` (AO's PR list), else the one on its branch; None when there is none."""
-    workers = [s for s in every or [] if s.get('role') != 'orchestrator' and s.get('projectId') == project and live(s)]
-    for session in workers:
-        if any(p.get('number') == int(pr) for p in session.get('prs') or []):
-            return session['id']
-    for session in workers:
-        own = session.get('branch') or ''
-        if own and (branch == own or branch.startswith((own.removesuffix('/root') + '/', own + '-'))):
-            return session['id']
-    return None
-
-
-def orchestrator_of(every, project):
-    for session in every or []:
-        if session.get('role') == 'orchestrator' and session.get('projectId') == project and not session.get('isTerminated'):
-            return session['id']
-    return None
-
-
-def send(session, message):
-    said = ao('send', '--session', session, '--message', message)
-    return {
-        'session': session,
-        'ok': said.returncode == 0,
-        **({'error': (said.stderr or said.stdout).strip()[-200:]} if said.returncode else {}),
-    }
+        return adapter().tell(line, to, who=who, by='merge-watch', every=every, skip=skip)
+    except harness.Unreachable as failed:
+        return [{'session': None, 'ok': False, 'error': str(failed)}]
 
 
 # GitHub -------------------------------------------------------------------------------------------------------------------------
@@ -306,15 +248,14 @@ def handle_merge(repo, project, raw, detected, every):
         settled = {'error': str(failed)[-300:]}
     if settled.get('already'):
         earlier = ledger.claimed(repo, pr, head) or {}
-        settled = {**settled, 'sessions': (earlier.get('outcome') or {}).get('sessions', [])}
+        settled = {**settled, **{k: (earlier.get('outcome') or {}).get(k, []) for k in ('sessions', 'recorded')}}
     line = merge_line(repo, pr, head, latency, settled)
     delivered = [{'session': s, 'ok': True, 'how': 'merge reaction'} for s in sorted(told_by_settle(settled))]
-    worker = owner_of(every, project, pr, pull['headRefName'])
-    if worker and worker not in told_by_settle(settled):
-        delivered.append({**send(worker, line), 'how': 'worker'})
-    orchestrator = orchestrator_of(every, project)
-    if orchestrator:
-        delivered.append({**send(orchestrator, line), 'how': 'orchestrator'})
+    recorded = settled.get('recorded') or []
+    delivered += [{**t, 'how': f'merge reaction, {t.get("how")}'} for t in recorded]
+    if not recorded:
+        to = {'repo': repo, 'project': project, 'pr': pr, 'branch': pull['headRefName']}
+        delivered += tell(line, to, 'worker+coordinator', every, skip=told_by_settle(settled))
     claim = ledger.claimed(repo, pr, head) or {}
     receipt = {
         'key': receipt_key(repo, pr, head),
@@ -409,9 +350,9 @@ def tick(reader, repos, since, clock=time.time, every=None):
             receipts.append(handle_merge(repo, project, raw, clock(), every))
         for (pr, sha), (conclusion, ids) in new_ci.items():
             branch = next((p['head']['ref'] for p in opened if p['number'] == pr), '')
-            target = owner_of(every, project, pr, branch) or orchestrator_of(every, project)
             line = f'[merge-watch] ci: {repo}#{pr} head {sha[:9]} finished, {conclusion}.'
-            sent = send(target, line) if target else {'session': None, 'ok': False, 'error': 'no live session'}
+            told = tell(line, {'repo': repo, 'project': project, 'pr': pr, 'branch': branch}, 'worker|coordinator', every)
+            sent = told[0] if told else {'session': None, 'ok': False, 'error': 'no live session'}
             item = {
                 'key': ci_key(repo, pr, sha, ids),
                 'repo': repo,

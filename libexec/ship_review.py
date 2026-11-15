@@ -1,26 +1,30 @@
-"""The one code review a PR head gets: AO's native reviewer, at most once per head (owner, 2026-11-12: tokens were spent too fast,
-and the same review must not run twice). bin/ship's default path (libexec/ship-local) calls `decide` and then `start` for the receipt.
+"""The one code review a PR head gets: the harness's own reviewer (loop/scripts/harness.py review_*), at most once per head (owner,
+2026-11-12: tokens were spent too fast, and the same review must not run twice). bin/ship's default path (libexec/ship-local) calls
+`decide` and then `start` for the receipt. A harness without a reviewer, or one whose tool is missing on this machine, skips the
+review and the receipt says why.
 
 The rules, each with a test in tests/test_ship_one_review.py:
-  1. once per head: a receipt for this head that already carries a review (started or with a verdict) makes no `ao review` call;
-     AO's own list is read once and a run it already has for this head is taken as is, also with no new run;
+  1. once per head: a receipt for this head that already carries a review (started or with a verdict) asks the reviewer nothing;
+     the reviewer's own list is read once and a run it already has for this head is taken as is, also with no new run;
   2. skip by allowlist: a change whose every file matches ship.json `review.skip` (default below: Markdown and other docs, lock
      files, generated files) gets no review, and the receipt says why;
   3. a new head is a new review: nothing is carried over from another head's receipt.
-Effort is ship.json `review.effort`, `medium` unless the project says otherwise, passed as `ao review trigger --effort`.
+Effort is ship.json `review.effort`, `medium` unless the project says otherwise, passed to the reviewer.
 No `--rerun`, ever: a second pass on the same head is the duplicate this module exists to prevent.
 
 The receipt's `review` block (ship-local-receipt/1, an added key the Merge button ignores when it does not read it):
   {"state": "skipped" | "started" | "approved" | "changes_requested" | "running" | "failed",
-   "head": <sha>, "run": <AO run id or null>, "effort": <level or null>, "reason": <why skipped or failed, or null>}
+   "head": <sha>, "run": <the reviewer's run id or null>, "effort": <level or null>, "reason": <why skipped or failed, or null>}
 """
 
 import fnmatch
 import json
-import os
-import shutil
 import subprocess
+import sys
 from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parent.parent / 'loop' / 'scripts'))
+import harness  # noqa: E402
 
 # What a change may consist of and still need no code review: nothing in it runs. A project replaces the list in ship.json.
 DEFAULT_SKIP = (
@@ -56,7 +60,7 @@ FINISHED = ('approved', 'changes_requested')
 def sh(args, **kw):
     try:
         return subprocess.run(args, text=True, capture_output=True, check=False, **kw)
-    except OSError as missing:  # no `ao` on this machine: an answer, never a crash of bin/ship
+    except OSError as missing:  # a missing tool is an answer, never a crash of bin/ship
         return subprocess.CompletedProcess(args, 127, '', str(missing))
 
 
@@ -98,22 +102,15 @@ def skip_reason(files, patterns):
     return None
 
 
-def ao_binary():
-    return os.environ.get('SHIP_AO') or 'ao'
+def reviewer():
+    """The harness that reviews: the worker session's own, else the one in use."""
+    return harness.here()
 
 
-def existing_run(pr_url, head):
-    """AO's latest run on exactly this head of this PR, from `ao review ls --json`, or None."""
-    listed = sh([ao_binary(), 'review', 'ls', '--json'])
-    try:
-        reviews = json.loads(listed.stdout).get('reviews', []) if listed.returncode == 0 else []
-    except ValueError:
-        return None
-    for entry in reviews:
-        run = entry.get('latestRun') or {}
-        if entry.get('prUrl') == pr_url and run.get('targetSha') == head and run.get('status') != 'cancelled':
-            return run
-    return None
+def existing_run(pr_url, head, where=None):
+    """The reviewer's latest run on exactly this head of this PR, or None (also for a harness without a reviewer)."""
+    where = where or reviewer()
+    return where.review_run(pr_url, head) if where.reviewer else None
 
 
 def from_run(run, head, effort):
@@ -135,33 +132,34 @@ def decide(previous, head, base, root='.'):
 
 
 def start(repo, pr, head, root='.'):
-    """Starts AO's review of this head, once: a run AO already has for it is taken instead. Returns the review block."""
+    """Starts the reviewer's review of this head, once: a run it already has for it is taken instead. Returns the review block."""
     _, effort = settings(root)
-    if not shutil.which(ao_binary()):
-        # AO was dropped on 2026-11-13; a Mac without it ships with no code review rather than crashing after a passed gate.
-        return {'state': 'skipped', 'head': head, 'run': None, 'effort': None, 'reason': f'no `{ao_binary()}` on this machine'}
+    where = reviewer()
+    # A harness without a reviewer, or a machine without its tool, ships with no code review rather than crashing after a passed gate.
+    missing = where.review_missing() if where.reviewer else f'the {where.name} harness has no code reviewer'
+    if missing:
+        return {'state': 'skipped', 'head': head, 'run': None, 'effort': None, 'reason': missing}
     url = f'https://github.com/{repo}/pull/{pr}'
-    run = existing_run(url, head)
+    run = existing_run(url, head, where)
     if run:
         return from_run(run, head, effort)
-    started = sh([ao_binary(), 'review', 'trigger', '--pr', url, '--effort', effort])
-    said = (started.stdout + started.stderr).strip()
-    if started.returncode:
-        # AO refuses a head it already reviewed or is reviewing: that review is the one, and nothing new ran.
-        if 'already' in said:
-            run = existing_run(url, head)
+    code, said, already = where.review_trigger(url, effort)
+    if code:
+        # A reviewer refuses a head it already reviewed or is reviewing: that review is the one, and nothing new ran.
+        if already:
+            run = existing_run(url, head, where)
             return (
                 from_run(run, head, effort)
                 if run
                 else {'state': 'running', 'head': head, 'run': None, 'effort': effort, 'reason': said[-200:]}
             )
-        return {'state': 'failed', 'head': head, 'run': None, 'effort': effort, 'reason': said[-300:] or f'exit {started.returncode}'}
-    run = existing_run(url, head)
+        return {'state': 'failed', 'head': head, 'run': None, 'effort': effort, 'reason': said[-300:] or f'exit {code}'}
+    run = existing_run(url, head, where)
     return {'state': 'started', 'head': head, 'run': (run or {}).get('id'), 'effort': effort, 'reason': None}
 
 
 def refresh(block, repo, pr):
-    """A started review's verdict, read from AO with no new run; a finished or skipped block as it is."""
+    """A started review's verdict, read from the reviewer with no new run; a finished or skipped block as it is."""
     if not block or block.get('state') not in ('started', 'running'):
         return block
     run = existing_run(f'https://github.com/{repo}/pull/{pr}', block['head'])
@@ -178,4 +176,4 @@ def text(block):
     if state == 'failed':
         return f'could not start: {block.get("reason")}'
     words = {'approved': 'approved', 'changes_requested': 'changes requested', 'started': 'started', 'running': 'running'}[state]
-    return f'AO review {words} on {block["head"][:9]}' + (f' (effort {block["effort"]})' if block.get('effort') else '')
+    return f'code review {words} on {block["head"][:9]}' + (f' (effort {block["effort"]})' if block.get('effort') else '')

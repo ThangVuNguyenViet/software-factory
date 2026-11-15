@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
 import after_merge
+import harness
 import ledger
 
 # A merge fires the loop's merge event (sf#165); here it runs `true` instead of the real loop.
@@ -45,6 +46,12 @@ def load_button():
 
 button = load_button()
 A, B, M = 'a' * 40, 'b' * 40, 'm' * 40
+# The AO harness's binary in these tests: every call the adapter makes goes through button.run, which each test fakes.
+AO = 'fake-ao'
+
+
+def through_run(adapter, *args, timeout=60, stdin=None):
+    return button.run(AO, *args, timeout=timeout)
 
 
 class WithLedger(unittest.TestCase):
@@ -52,10 +59,19 @@ class WithLedger(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         env = mock.patch.dict(
-            os.environ, {'SHIP_LEDGER_DIR': str(Path(self.tmp.name) / 'ledger'), 'SDLC_CHECK': 'true', 'MERGE_EVENT_COMMAND': 'true'}
+            os.environ,
+            {
+                'SHIP_LEDGER_DIR': str(Path(self.tmp.name) / 'ledger'),
+                'SDLC_CHECK': 'true',
+                'MERGE_EVENT_COMMAND': 'true',
+                'SF_HARNESS': 'ao',
+            },
         )
         env.start()
         self.addCleanup(env.stop)
+        calls = mock.patch.object(harness.Ao, 'call', through_run)
+        calls.start()
+        self.addCleanup(calls.stop)
         self.handled = []
         reaction = mock.patch.object(
             after_merge, 'settle_seen', side_effect=lambda repo, pr, pull: self.handled.append(('seen', pr)) or {'closed': [9]}
@@ -245,7 +261,7 @@ class FakeGitHub:
     def __call__(self, *command, cwd=None, timeout=900):
         joined = ' '.join(map(str, command))
         self.test.assertNotIn('graphql', joined.lower())
-        if command[0] == button.AO:
+        if command[0] == AO:
             self.test.assertNotEqual(command[1:3], ('pr', 'merge'), 'ao pr merge on the local-first path')
             self.ao.append(command[1:])
             if command[1:3] == ('review', 'ls'):
@@ -563,7 +579,7 @@ class Conflict(WithReceipt):
         self.write_receipt()
 
     def fake_run(self, *command, cwd=None, timeout=900):
-        if command[:2] == (button.AO, 'spawn'):
+        if command[:2] == (AO, 'spawn'):
             self.spawned.append(command)
             code, out, err = self.spawn_answer
             return subprocess.CompletedProcess(command, code, out, err)
@@ -684,6 +700,69 @@ class Conflict(WithReceipt):
         self.assertTrue(said)
         for text in said:
             self.assertNotRegex(text.lower(), r'\bstop(ped)?\b|\bship\b|changes:|revert', text)
+
+
+class OtherHarness(WithReceipt):
+    """The same click under a harness that is not AO: the conflict agent and the line to the worker go through the adapter, which records
+    them; no AO call is ever made (the AO adapter's calls fail the test)."""
+
+    fake_run = Conflict.fake_run
+    click = Conflict.click
+
+    def setUp(self):
+        super().setUp()
+        self.gh = FakeGitHub(self, mergeable=False, mergeable_state='dirty')
+        self.spawned, self.git, self.gates = [], [], []
+        self.gate_code = 0
+        self.write_receipt()
+        refuse = mock.patch.object(harness.Ao, 'call', lambda *a, **k: self.fail(f'an AO call under another harness: {a[1:]}'))
+        refuse.start()
+        self.addCleanup(refuse.stop)
+        self.loop = Path(os.environ['SHIP_LEDGER_DIR']) / 'loop'
+
+    def use(self, name):
+        env = mock.patch.dict(os.environ, {'SF_HARNESS': name})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def lines(self, name):
+        return [json.loads(line) for line in (self.loop / name).read_text().splitlines()]
+
+    def test_a_claude_project_coordinator_gets_one_start_request_for_the_conflict(self):
+        self.use('claude-project')
+        done = self.click()
+        request = self.lines('start-requests.jsonl')
+        self.assertEqual([(r['key'], r['step'], r['project']) for r in request], [(f'agent:resolve #7 {A[:9]}', 'agent', 'r')])
+        self.assertIn(f'resolved --repo o/r --pr 7 --from {A}', request[0]['prompt'])
+        self.assertIn('requested in', done['resolving'])
+        self.assertEqual(ledger.resolution('o/r', 7, A)['state'], 'resolving')
+        self.assertEqual(self.click()['handled'], 'already handed to a quick agent')
+        self.assertEqual(len(self.lines('start-requests.jsonl')), 1)
+
+    def test_no_harness_records_the_conflict_and_says_so_on_the_pr(self):
+        self.use('none')
+        with self.assertRaises(button.NotMerged) as said:
+            self.click()
+        self.assertIn('the quick agent could not start: no harness starts agents here', str(said.exception))
+        held = self.lines('held.jsonl')
+        self.assertEqual((held[0]['kind'], held[0]['name']), ('agent', f'resolve #7 {A[:9]}'))
+        self.assertEqual(ledger.resolution('o/r', 7, A)['state'], 'no harness')
+        self.assertIn('no quick agent started', self.gh.comments[-1])
+        with mock.patch.object(button, 'run', self.fake_run):
+            body = button.confirm_page('o/r', 7, A, '/c').decode()
+        self.assertIn('no quick agent started', body)
+
+    def test_after_a_merge_the_worker_is_told_through_the_record(self):
+        self.use('claude-project')
+        self.gh.pull.update(mergeable=True, mergeable_state='clean')
+        done = self.click()
+        self.assertEqual(done['merged'], A)
+        told = done['outcome']['told']
+        self.assertEqual((told['ok'], told['how']), (True, 'queued for the coordinator'))
+        line = self.lines('messages.jsonl')[0]
+        self.assertEqual((line['to']['session'], line['to']['who'], line['by']), ('software-factory-35', 'session', 'merge-button'))
+        self.assertIn(f'PR #7 merged at {A[:9]}', line['message'])
+        self.assertEqual(done['review'], 'none')
 
 
 class Server(WithReceipt):
