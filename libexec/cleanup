@@ -122,13 +122,19 @@ def main(argv=None):
     parser.add_argument('--apply', action='store_true', help='act at a line (default: say what it would do)')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
-    try:
-        # `top` carries each session's PR states and push state; `ls --include-terminated` the terminated ones for the report.
-        live = machine.ao_json('session', 'top', '--all').get('data', [])
-        sessions = machine.ao_json('session', 'ls', '--all', '--include-terminated').get('data', [])
-    except machine.Unavailable as error:
-        print(f'cleanup: AO cannot be read, so nothing is touched: {error}', file=sys.stderr)
-        return 2
+    # The sessions are the harness's: one that keeps none on this Mac (loop/scripts/harness.py) ends none, and the rest still runs.
+    elsewhere = machine.no_sessions_here('cleanup', 'end or reclaim')
+    if elsewhere:
+        print(elsewhere, file=sys.stderr)
+        live, sessions = [], []
+    else:
+        try:
+            # `top` carries each session's PR states and push state; `ls --include-terminated` the terminated ones for the report.
+            live = machine.ao_json('session', 'top', '--all').get('data', [])
+            sessions = machine.ao_json('session', 'ls', '--all', '--include-terminated').get('data', [])
+        except machine.Unavailable as error:
+            print(f'cleanup: AO cannot be read, so nothing is touched: {error}', file=sys.stderr)
+            return 2
     measured = machine.measure()
     level, reasons = line(measured, machine.DEFAULTS)
     hold = machine.hold_lookup()
@@ -145,7 +151,9 @@ def main(argv=None):
         reaper = subprocess.run([os.environ.get('REAP_ORPHANS') or str(HERE / 'reap-orphans'), '--apply'],
                                 text=True, capture_output=True, timeout=300, check=False)  # fmt: skip
         done['reaper'] = (reaper.stdout + reaper.stderr).strip()[-400:]
-        if held_terminated:
+        if elsewhere:
+            done['cleanup'] = 'not run: ' + elsewhere.split(': ', 1)[1]
+        elif held_terminated:
             done['cleanup'] = f'not run: it would reach held terminated worktrees ({", ".join(held_terminated)})'
         else:
             code, text = ao('session', 'cleanup', stdin='yes\n')
@@ -153,7 +161,7 @@ def main(argv=None):
             if code:
                 done['failed']['ao session cleanup'] = text[-200:]
         try:
-            sessions = machine.ao_json('session', 'ls', '--all', '--include-terminated').get('data', [])
+            sessions = sessions if elsewhere else machine.ao_json('session', 'ls', '--all', '--include-terminated').get('data', [])
         except machine.Unavailable:
             pass
     dirty = dirty_workspaces(sessions)

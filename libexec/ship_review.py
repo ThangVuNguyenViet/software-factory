@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent.parent / 'loop' / 'scripts'))
-import harness  # noqa: E402
+import harness
 
 # What a change may consist of and still need no code review: nothing in it runs. A project replaces the list in ship.json.
 DEFAULT_SKIP = (

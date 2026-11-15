@@ -189,7 +189,6 @@ class NoAO(unittest.TestCase):
         self.assertEqual((block['state'], block['reason']), ('skipped', 'the none harness has no code reviewer'))
         self.assertIsNone(module.existing_run('https://github.com/o/r/pull/7', 'a' * 40))
 
-
     def test_a_machine_without_ao_skips_the_review(self):
         import importlib.util
 

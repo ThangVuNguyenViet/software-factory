@@ -552,16 +552,6 @@ def managed_by(path, env=None):
     return None
 
 
-def harness_worktrees(project_id, env=None):
-    """The session worktree folders a harness keeps for `project_id` (the orchestrator's not counted), or None when none keeps any."""
-    found = None
-    for root in worktree_roots(env):
-        folder = root / project_id
-        if folder.is_dir():
-            found = (found or []) + sorted(str(p) for p in folder.iterdir() if p.is_dir() and not p.name.endswith('-orchestrator'))
-    return found
-
-
 # --- claude-project -------------------------------------------------------------------------------------------------------------
 
 

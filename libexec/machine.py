@@ -34,6 +34,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 DEFAULTS = {
@@ -191,11 +192,33 @@ def leftover_previews(procs, patterns):
 
 
 def worktrees(project_id):
-    """The session worktree folders AO keeps for a project (its orchestrator's folder not counted)."""
-    root = ao_data() / 'worktrees' / project_id
-    if not root.is_dir():
-        return []
-    return sorted(p.name for p in root.iterdir() if p.is_dir() and p.name != 'orchestrator')
+    """The session worktree folders a harness keeps for a project (its orchestrator's folder not counted), whichever harness is in
+    use now: a worktree on disk takes room whoever made it (loop/scripts/harness.py worktree_roots)."""
+    found = []
+    for root in harness().worktree_roots():
+        folder = root / project_id
+        if folder.is_dir():
+            found += [p.name for p in folder.iterdir() if p.is_dir() and p.name != 'orchestrator']
+    return sorted(found)
+
+
+def harness():
+    """loop/scripts/harness.py, the adapter for each agent harness."""
+    scripts = str(Path(__file__).resolve().parent.parent / 'loop' / 'scripts')
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    import harness as adapters
+
+    return adapters
+
+
+def no_sessions_here(script, verb):
+    """None when the harness in use keeps sessions on this Mac for `script` to list and end (loop/scripts/harness.py keeps_sessions);
+    else the one line the script prints instead of touching anything."""
+    where = harness().current()
+    if where.keeps_sessions:
+        return None
+    return f'{script}: the {where.name} harness keeps no sessions on this Mac to {verb}; nothing is touched'
 
 
 def capacity_config(ship_json_text):
