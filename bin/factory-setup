@@ -29,6 +29,10 @@ What a factory project gets:
      is reported and never written.
   5. A worker automation named "Weekly research scan", created only when the project has no automation with that name.
 
+--mac installs what every Claude Code session on this Mac runs, whatever project or harness started it: the SessionStart hook
+`bin/capacity session-start`, so each new session waits in the Mac's start queue until there is room (sf#197). `--mac --check` exits 1
+when ~/.claude/settings.json lacks it.
+
 --check is what every project must have before an agent works there, read from AO and origin's default branch:
   - orchestratorRulesFile and agentRulesFile set, and both files on the default branch;
   - orchestratorRules and agentRules equal to software-factory's rules on its origin/main, and no line of those rules in the
@@ -715,7 +719,12 @@ def main(argv=None):
         '--check', action='store_true', help='change nothing; fail for each project that lacks the rules, the ready gate or the spawn guard'
     )
     parser.add_argument('--sync-rules', action='store_true', help='only the shared rules, for the named or every set-up project')
+    parser.add_argument('--mac', action='store_true', help="this Mac's hooks for every Claude Code session: the start queue (sf#197)")
     args = parser.parse_args(argv)
+    if args.mac:
+        # Every new session on this Mac, whoever starts it, waits in bin/capacity's start queue; with --check, only says if it is missing.
+        step = 'installed' if args.check else 'install'
+        return subprocess.run([sys.executable, str(Path(__file__).resolve().parent / 'capacity'), step], check=False).returncode
     if args.check:
         return check(args.project_id)
     if args.sync_rules:
