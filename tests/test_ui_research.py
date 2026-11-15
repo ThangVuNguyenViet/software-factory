@@ -1,5 +1,6 @@
-"""procedures/ui-research: its script steps capture each page through `ao browser`, write a references.json the worker gate accepts,
-refuse one the gate would refuse, and draw the owner's page. A fake `ao` writes the screenshot the real one would."""
+"""procedures/ui-research: its script steps capture each page with headless Chrome into the project's ui.research folder under any
+harness, write a references.json the gates accept, refuse one they would refuse, and draw the owner's page. In an AO session the
+session browser is a fallback adapter. Fake `chrome` and `ao` binaries write the screenshot the real ones would."""
 
 import json
 import os
@@ -88,12 +89,49 @@ class UiResearch(unittest.TestCase):
         self.assertIn('the worker gate would refuse', error)
         self.assertIn('0 complete reference(s); at least 3', error)
 
-    def test_the_procedure_is_valid_aip(self):
+    def test_without_a_harness_chrome_captures_into_the_project(self):
+        """No AO, no session: the folder is the project's ship.json ui.research, Chrome captures, and `ao` is never called."""
+        project = self.base / 'project'
+        project.mkdir()
+        subprocess.run(['git', 'init', '-q', str(project)], check=True)
+        (project / 'ship.json').write_text(json.dumps({'ui': {'research': 'design/refs'}}))
+        chrome = self.base / 'chrome'
+        chrome.write_text(
+            f'#!{sys.executable}\nimport sys, pathlib\n'
+            "if 'fails.example' in sys.argv[-1]: sys.exit(1)\n"
+            "out = next(a for a in sys.argv if a.startswith('--screenshot='))\n"
+            "pathlib.Path(out.split('=', 1)[1]).write_bytes(b'png')\n"
+        )
+        chrome.chmod(0o755)
+        calls = self.base / 'ao-calls'
+        tripwire = self.base / 'ao-tripwire'
+        tripwire.write_text(f'#!{sys.executable}\nimport pathlib; pathlib.Path({str(calls)!r}).write_text("called")\n')
+        tripwire.chmod(0o755)
+        self.env = {k: v for k, v in self.env.items() if not k.startswith('AO_')}
+        self.env.update(AO=str(tripwire), UI_RESEARCH_CHROME=str(chrome), AIP_WORKDIR=str(project / 'sub'))
+        (project / 'sub').mkdir()
+        prepared = self.step('prepare.py', {'topic': 'Order panel', 'screen': 'Staff see an order.', 'minimum': 3})
+        self.assertEqual(Path(prepared['folder']).resolve(), (project / 'design/refs/order-panel').resolve())
+        candidates = [{'name': f'Product {i}', 'url': f'https://p{i}.example/'} for i in range(3)]
+        candidates.append({'name': 'Broken', 'url': 'https://fails.example/'})
+        captured = self.step('capture.py', {'folder': prepared['folder'], 'candidates': candidates})['captured']
+        self.assertEqual([c.get('error') for c in captured[:3]], [None, None, None])
+        self.assertIn('error', captured[3])
+        self.assertFalse(calls.exists(), 'outside an AO session the AO adapter is never called')
+        studied = [{**c, 'takeaway': 'Totals above the line items', 'avoid': 'A modal over the list'} for c in captured[:3]]
+        state = {'folder': prepared['folder'], 'topic': 'Order panel', 'studied': studied, 'minimum': 3}
+        written = self.step('write_references.py', state)
+        self.assertEqual(written['complete'], 3)
+        drawn = self.step('page.py', {**state, 'references_file': written['written'], 'direction': 'Follow Product 0.'})
+        self.assertIn('src="shots/product-0.png"', Path(drawn['page']).read_text(), 'screenshots stay relative, so the committed page shows them')
+
+    def test_the_procedure_is_valid_aip_and_needs_no_harness(self):
         text = (PROCEDURE / 'SKILL.md').read_text()
         for script in ('prepare.py', 'capture.py', 'write_references.py', 'page.py'):
             self.assertIn(f'scripts/{script}', text)
-        self.assertIn('ao browser screenshot', (PROCEDURE / 'scripts' / 'capture.py').read_text())
-
+        tools = text.split('  tools:\n', 1)[1].split('\n\n', 1)[0]
+        self.assertNotIn('- ao', tools, 'the procedure must not require AO')
+        self.assertTrue((ROOT / '.claude' / 'skills' / 'ui-research' / 'SKILL.md').exists(), 'Claude Code sees the skill')
 
 if __name__ == '__main__':
     unittest.main()

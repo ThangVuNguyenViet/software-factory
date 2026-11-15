@@ -5,6 +5,8 @@
     { "name": "SDLC page and AGENTS.md block", "run": "bin/sdlc-sync workflow --check && bin/sdlc-sync check . && python3 bin/rule-table --check AGENTS.md", "static": true },
     { "name": "owner rules", "run": "python3 bin/rule-table --strict ao/owner-rules.md", "static": true },
     { "name": "UI references", "run": "bin/ui-references --base origin/main", "static": true },
+    { "name": "UI audit", "run": "bin/ui-audit --base origin/main", "static": true },
+    { "name": "UI audit tests", "run": "cd ui && pnpm install --frozen-lockfile --silent && node --test", "static": true },
     { "name": "ruff format", "run": "uvx ruff@0.17.4 format --check .", "static": true },
     { "name": "procedures", "run": "cd procedures && pnpm install --frozen-lockfile --silent && node --test", "static": true },
     { "name": "design diff", "run": "cd design && pnpm install --frozen-lockfile --silent && node --test", "static": true },

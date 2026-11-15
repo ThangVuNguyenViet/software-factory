@@ -53,6 +53,8 @@ function sources() {
       if (!existsSync(join(path, 'SKILL.md'))) continue;
       const shared = join(root, TARGET);
       if (isLink(path) && existsSync(shared) && inside(realpathSync(path), realpathSync(shared))) continue;
+      // .claude/skills/<name> may link to the skills/<name> folder (Claude Code sees it there): one skill, read from the first source.
+      if (found.has(name) && realpathSync(found.get(name)) === realpathSync(path)) continue;
       if (found.has(name)) {
         console.error(`refused: skill "${name}" is in both ${relative(root, found.get(name))} and ${source}`);
         process.exit(1);
