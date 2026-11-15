@@ -21,7 +21,12 @@ native review once per head, skips it for docs, lock and generated files (ship.j
                                                 first failure; write each step to DIR/gate.json, and the diff files. --static runs only the
                                                 static steps (what CI calls) and never counts as a passed gate. Gates on this machine run
                                                 in the order they asked (bin/shipgate.py); one running longer than ship.json's
-                                                "timeoutMinutes" (SHIP_GATE_TIMEOUT_SECONDS, default 60 min) is ended and frees the gate
+                                                "timeoutMinutes" (SHIP_GATE_TIMEOUT_SECONDS, default 60 min) is ended and frees the gate.
+                                                A step with "paths" (folders ending in /, or globs) runs only when the change
+                                                touches one of them, or ship.json itself. ship.json "gateEnv" is set for the steps
+                                                (a variable the caller set wins). A passed gate is kept in SHIP_GATE_CACHE (default
+                                                ~/.dsh/state/gate-cache, "off" to turn off) under HEAD's tree and the merge base's
+                                                tree, and reused by any worktree with the same two trees
   ship status [--json]                          who holds the machine's gate and for how long, and each waiting gate's place, the gates
                                                 ahead of it and a guess at its wait
   ship request-approval --report DIR --summary TEXT [--pr N]
@@ -42,6 +47,8 @@ SHIP_PR_READY the pr-ready script and SHIP_REPO the owner/name of the repository
 
 import argparse
 import contextlib
+import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -312,6 +319,12 @@ def gate(args):
     ):
         print(f'gate already passed for {head()[:9]}; report {report}')
         return
+    cached = None if (args.unrunnable or args.static) else gate_cache_read(base)
+    if cached:
+        (report / 'gate.json').write_text(json.dumps({**cached, 'commit': head(), 'base': base, 'cachedFrom': cached['commit']}, indent=1))
+        write_diff(report, base)
+        print(f'gate already passed on the same files ({cached["commit"][:9]}, same base files); report {report}')
+        return
     write_diff(report, base)
     if args.unrunnable:
         # The gate cannot run on this machine (for example it needs credentials only the owner has); the approval page says so.
@@ -352,10 +365,20 @@ def gate(args):
         os.environ['SHIP_GATE_HELD'] = str(os.getpid())
         # The ref this change is measured against, for steps that diff (ticket trailers, new clones): the PR's own base on a stack.
         os.environ['SHIP_BASE'] = base
+        # The project's own environment for its checks (ship.json gateEnv, sf#150); a variable already set by the caller wins.
+        for name, value in gate_env(config).items():
+            os.environ.setdefault(name, value)
+        changed = changed_files(base)
+        whole = 'ship.json' in changed
         deadline = Deadline(gate_timeout(config))
         for step in planned:
             if code:
                 steps.append({'step': step['name'], 'static': step['static'], 'skipped': True})
+                continue
+            if step['paths'] and not whole and not touches(changed, step['paths']):
+                # The step checks only files this change leaves alone, so it would repeat the answer main already has.
+                print(f'ship: {step["name"]}: not run, nothing under its paths changed', flush=True)
+                steps.append({'step': step['name'], 'static': step['static'], 'notAffected': True})
                 continue
             print(f'ship: {step["name"]}', flush=True)
             started = time.time()
@@ -382,6 +405,8 @@ def gate(args):
         **({'ranUnderMemoryPressure': slot.ran_under_pressure} if slot.ran_under_pressure else {}),
     }
     (report / 'gate.json').write_text(json.dumps(result, indent=1))
+    if result['ok'] and not args.static:
+        gate_cache_write(base, result)
     failed = next((step['step'] for step in steps if step.get('exitCode')), None)
     print(f'gate {"passed" if code == 0 else f"FAILED at {failed}"}; report {report}')
     sys.exit(code)
@@ -391,15 +416,86 @@ def gate_steps(config):
     """The checks in the order they run: static ones (lint, types, rules) first, since they are fast and a failure there makes the tests moot.
     A plain "gate" string is one step."""
     if config and isinstance(config.get('steps'), list) and config['steps']:
-        steps = [{'name': str(step['name']), 'run': step['run'], 'static': bool(step.get('static'))} for step in config['steps']]
+        steps = [
+            {'name': str(step['name']), 'run': step['run'], 'static': bool(step.get('static')), 'paths': list(step.get('paths') or [])}
+            for step in config['steps']
+        ]
     elif config and config.get('gate'):
-        steps = [{'name': 'gate', 'run': config['gate'], 'static': False}]
+        steps = [{'name': 'gate', 'run': config['gate'], 'static': False, 'paths': []}]
     else:
         sys.exit(
             'ship: this project has no ship.json with {"steps": [{"name": "<check>", "run": "<command>", "static": true|false}, ...]} '
             'or {"gate": "<command that runs its checks>"}; add it before the first release.'
         )
     return sorted(steps, key=lambda step: not step['static'])
+
+
+def gate_env(config):
+    """ship.json gateEnv as strings, plus a UTF-8 locale, which some test runners need to read their own fixtures."""
+    env = {'LANG': 'en_US.UTF-8'}
+    for name, value in ((config or {}).get('gateEnv') or {}).items():
+        env[str(name)] = str(value)
+    return env
+
+
+def changed_files(base):
+    """Every path this change adds, edits, renames or removes against the base, as git names them."""
+    out = sh(['git', 'diff', '--name-only', '--no-renames', f'{base}...HEAD']).stdout
+    return [name for name in out.split('\n') if name]
+
+
+def touches(changed, patterns):
+    """Whether a changed path falls under a step's `paths`: a pattern ending in / is a folder, any other is a glob (* crosses /)."""
+    for name in changed:
+        for pattern in patterns:
+            if pattern.endswith('/') and name.startswith(pattern):
+                return True
+            if fnmatch.fnmatchcase(name, pattern):
+                return True
+    return False
+
+
+def gate_cache_dir():
+    """Where this machine keeps passed gates, shared by every worktree of every project."""
+    return Path(os.environ.get('SHIP_GATE_CACHE') or Path.home() / '.dsh' / 'state' / 'gate-cache')
+
+
+def gate_cache_key(base):
+    """The files a gate checks and the files it compares them with: HEAD's tree and the merge base's tree, under the origin's name.
+    A rebase that changes nothing, a commit message edit, a fresh worktree, or a stacked PR retargeted after the PR below it merged
+    keep both trees, so the answer is the same and the suite is not run again."""
+    head_tree = sh(['git', 'rev-parse', 'HEAD^{tree}']).stdout.strip()
+    merge_base = sh(['git', 'merge-base', 'HEAD', base]).stdout.strip()
+    base_tree = sh(['git', 'rev-parse', f'{merge_base}^{{tree}}']).stdout.strip() if merge_base else ''
+    # Without an origin, the repository's shared git directory, which every worktree of it names.
+    origin = (
+        sh(['git', 'remote', 'get-url', 'origin']).stdout.strip()
+        or sh(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.strip()
+    )
+    if not head_tree or not base_tree:
+        return None
+    project = hashlib.sha256(origin.encode()).hexdigest()[:16]
+    return gate_cache_dir() / project / f'{head_tree}-{base_tree}.json'
+
+
+def gate_cache_read(base):
+    if os.environ.get('SHIP_GATE_CACHE') == 'off':
+        return None
+    path = gate_cache_key(base)
+    found = read_json(path) if path else None
+    return found if isinstance(found, dict) and found.get('ok') and found.get('commit') else None
+
+
+def gate_cache_write(base, result):
+    if os.environ.get('SHIP_GATE_CACHE') == 'off':
+        return
+    path = gate_cache_key(base)
+    if not path:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f'.{os.getpid()}.tmp')
+    tmp.write_text(json.dumps(result, indent=1))
+    tmp.replace(path)
 
 
 def markdown_only_changes(base):
