@@ -290,7 +290,7 @@ class Autostart(unittest.TestCase):
         self.assertEqual(loop.lane_of(self.ticket(433, effort='kfc-headless-recommendation'), spec['lanes']), 'kfc')
         self.assertEqual(loop.lane_of(self.ticket(32, 'nestle-vn'), spec['lanes']), 'nestle')
         self.assertEqual(loop.lane_project(spec['lanes'], 'nestle'), 'nestle-vn')
-        self.assertIs(spec['launch'], True, 'owner, 2026-11-12: the loop starts the next unblocked ticket by itself')
+        self.assertIs(spec['launch'], False, 'owner, 2026-11-15: two owner gates; the loop proposes and the owner starts')
         self.assertLessEqual(loop.max_running(spec), 4)
         self.assertNotIn('worker', spec, 'workers are AO sessions, not a headless command')
 
