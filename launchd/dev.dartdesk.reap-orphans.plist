@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- bin/reap-orphans as a DRY RUN every 10 minutes: it lists orphaned agent processes and stops nothing. Nothing in this repo loads it.
-     Load:   cp bin/dev.dartdesk.reap-orphans.plist ~/Library/LaunchAgents/ && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.dartdesk.reap-orphans.plist
+<!-- bin/machine reap-orphans as a DRY RUN every 10 minutes: it lists orphaned agent processes and stops nothing. Nothing in this repo loads it.
+     Load:   cp launchd/dev.dartdesk.reap-orphans.plist ~/Library/LaunchAgents/ && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.dartdesk.reap-orphans.plist
      Unload: launchctl bootout gui/$(id -u)/dev.dartdesk.reap-orphans -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>dev.dartdesk.reap-orphans</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/vietthangvunguyen/Workspace/software-factory/bin/reap-orphans</string>
+    <string>/Users/vietthangvunguyen/Workspace/software-factory/bin/machine</string>
+    <string>reap-orphans</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>

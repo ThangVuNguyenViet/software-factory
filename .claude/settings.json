@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/bin/merge-guard claude-hook"
+            "command": "\"$CLAUDE_PROJECT_DIR\"/bin/harness merge-guard claude-hook"
           }
         ]
       },
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/bin/merge-guard claude-hook"
+            "command": "\"$CLAUDE_PROJECT_DIR\"/bin/harness merge-guard claude-hook"
           }
         ]
       }

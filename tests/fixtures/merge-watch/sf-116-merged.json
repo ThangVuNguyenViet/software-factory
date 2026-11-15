@@ -1,5 +1,5 @@
 {
- "source": "GET repos/ThangVuNguyenViet/software-factory/pulls?state=closed (REST), PR 116 as GitHub returned it on 2026-11-12, trimmed to the fields bin/merge-watch reads",
+ "source": "GET repos/ThangVuNguyenViet/software-factory/pulls?state=closed (REST), PR 116 as GitHub returned it on 2026-11-12, trimmed to the fields bin/loop merge-watch reads",
  "closed": [
   {
    "number": 116,

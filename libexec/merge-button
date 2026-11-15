@@ -5,7 +5,7 @@
         record that the review page of PR N shows SHA (the ledger) and print the link the page carries:
         http://127.0.0.1:<port>/merge?repo=..&pr=..&sha=..  (a plain link; the page needs no script)
   merge-button serve [--port 8765]
-        the confirm page and the merge, bound to 127.0.0.1 only; launchd keeps it running (bin/dev.dartdesk.merge-button.plist)
+        the confirm page and the merge, bound to 127.0.0.1 only; launchd keeps it running (launchd/dev.dartdesk.merge-button.plist)
   merge-button merge --repo OWNER/NAME --pr N --sha SHA --checkout DIR
         the same merge from a terminal
   merge-button resolved --repo OWNER/NAME --pr N --from OLD --to NEW --checkout DIR
@@ -14,7 +14,7 @@
         run by the quick agent when it cannot resolve a file: the PR and the confirm page say which file and why
 
 Local first (owner, 2026-11-12): GitHub is the history, not the engine. GitHub Actions may never report, so the merge rests on the LOCAL
-review receipt bin/ship-local writes for the exact head (ledger.receipt: schema ship-local-receipt/1, signed with this Mac's page key,
+review receipt libexec/ship-local writes for the exact head (ledger.receipt: schema ship-local-receipt/1, signed with this Mac's page key,
 gate passed on that commit, page unchanged), not on CI.
 
 What a click does
@@ -196,14 +196,14 @@ def checks(repo, pr, sha):
 
 def sdlc_reasons(repo, pr):
     """The stages of sdlc/sdlc.json the PR still lacks (sf#162); the receipt above proves the gate and the reviewed head. Fails closed."""
-    check = os.environ.get('SDLC_CHECK') or str(ROOT / 'bin' / 'sdlc-check')
+    check = os.environ.get('SDLC_CHECK') or str(ROOT / 'libexec' / 'sdlc-check')
     done = subprocess.run(
         [check, '--gate', 'merge', '--repo', repo, '--pr', str(pr), '--skip', 'gate,reviewed'], capture_output=True, text=True, check=False
     )
     if done.returncode == 0:
         return []
     said = (done.stdout + done.stderr).strip().splitlines()
-    return [said[-1] if said else f'bin/sdlc-check exited {done.returncode}']
+    return [said[-1] if said else f'bin/sdlc check exited {done.returncode}']
 
 
 def merge(repo, pr, sha, checkout, session=None):
@@ -341,7 +341,7 @@ def resolved(repo, pr, old, new, checkout):
         if pull['headRefOid'] not in (old, new):
             raise Refused(f'the branch moved to {pull["headRefOid"][:9]}, neither the reviewed head nor the resolution')
         ledger.update_resolution(repo, pr, old, state='gating', to=new)
-        # `ship gate` takes the machine queue itself (bin/shipgate.py, the queue bin/ship gate-run uses); wrapping it in gate-run would
+        # `ship gate` takes the machine queue itself (libexec/shipgate.py, the queue bin/ship gate-run uses); wrapping it in gate-run would
         # take this worktree's gate guard twice and refuse itself.
         gate = run(
             SHIP, 'gate', '--report', str(Path(checkout) / 'plans/reports/ship-resolve'), '--pr', str(pr), cwd=checkout, timeout=7200

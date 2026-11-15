@@ -5,7 +5,8 @@
   <key>Label</key><string>dev.dartdesk.ao-patch-watch</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/vietthangvunguyen/Workspace/software-factory/bin/ao-patch</string>
+    <string>/Users/vietthangvunguyen/Workspace/software-factory/bin/harness</string>
+    <string>ao-patch</string>
     <string>watch</string>
   </array>
   <key>EnvironmentVariables</key>

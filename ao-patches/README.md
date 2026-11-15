@@ -1,6 +1,6 @@
 # AO patch kit
 
-Our own changes to Agent Orchestrator (`OrchestratorInc/agent-orchestrator`), kept on top of each upstream release and re-applied to every new one. We do not send them upstream. `bin/ao-patch` does the work; a failing step is handed to one AO worker.
+Our own changes to Agent Orchestrator (`OrchestratorInc/agent-orchestrator`), kept on top of each upstream release and re-applied to every new one. We do not send them upstream. `bin/harness ao-patch` does the work; a failing step is handed to one AO worker.
 
 ```
 ao-patches/
@@ -10,7 +10,7 @@ ao-patches/
 
 ## A patch
 
-A patch is one commit made on top of an upstream tag and exported with `bin/ao-patch export --tag <tag>`, or with `git format-patch` directly. Its commit message carries two trailers, which `status` prints and the resolver reads:
+A patch is one commit made on top of an upstream tag and exported with `bin/harness ao-patch export --tag <tag>`, or with `git format-patch` directly. Its commit message carries two trailers, which `status` prints and the resolver reads:
 
 ```
 Default new chats to Pi
@@ -25,18 +25,18 @@ A patch can touch the Go backend (`backend/`) or the frontend (`frontend/`). `bu
 
 | Command | What it does |
 | --- | --- |
-| `bin/ao-patch status [--tag T]` | Installed app and its daemon's signer, latest release, lock; for each patch against T (default: latest): already upstream (droppable), applies cleanly, or conflicts. Reads only; the cache gets a shallow fetch of T. |
-| `bin/ao-patch rebase [--tag T]` | Shallow-fetches T into `~/.cache/ao-patch/src`, checks out branch `patched/<T>` in `~/.cache/ao-patch/trees/<T>`, skips the patches T already contains (`git apply --reverse --check`), runs `git am -3` on the rest, and writes `upstream.lock`. |
-| `bin/ao-patch export --tag T` | Rewrites `patches/` from `patched/<T>` with `git format-patch`; a patch dropped from the branch loses its file. |
-| `bin/ao-patch build [--tag T]` | `CGO_ENABLED=0 go build -o ~/.cache/ao-patch/builds/<T>/ao ./cmd/ao` in `backend/` with upstream's version stamps, then the focused tests above. T defaults to the installed app's tag. Needs Go at the version in `backend/go.mod` (1.27.1 today): `brew install go`. |
-| `bin/ao-patch install [--force]` | Swaps the green build for the installed app's tag into the app (see below). Refuses while any session is working, unless `--force`. |
-| `bin/ao-patch rollback` | Puts the backed-up upstream daemon back and restarts it. |
-| `bin/ao-patch watch [--auto-install]` | One unattended pass; launchd runs it every 6 hours, and at once when `check` sees the app change. |
-| `bin/ao-patch check` | Local only, no network: compares the app's version, the daemon's sha256 and its `ao version` with the last pass; on a change, starts the watch agent with `launchctl kickstart`. launchd runs it when the daemon file or Info.plist changes and every 10 minutes. |
+| `bin/harness ao-patch status [--tag T]` | Installed app and its daemon's signer, latest release, lock; for each patch against T (default: latest): already upstream (droppable), applies cleanly, or conflicts. Reads only; the cache gets a shallow fetch of T. |
+| `bin/harness ao-patch rebase [--tag T]` | Shallow-fetches T into `~/.cache/ao-patch/src`, checks out branch `patched/<T>` in `~/.cache/ao-patch/trees/<T>`, skips the patches T already contains (`git apply --reverse --check`), runs `git am -3` on the rest, and writes `upstream.lock`. |
+| `bin/harness ao-patch export --tag T` | Rewrites `patches/` from `patched/<T>` with `git format-patch`; a patch dropped from the branch loses its file. |
+| `bin/harness ao-patch build [--tag T]` | `CGO_ENABLED=0 go build -o ~/.cache/ao-patch/builds/<T>/ao ./cmd/ao` in `backend/` with upstream's version stamps, then the focused tests above. T defaults to the installed app's tag. Needs Go at the version in `backend/go.mod` (1.27.1 today): `brew install go`. |
+| `bin/harness ao-patch install [--force]` | Swaps the green build for the installed app's tag into the app (see below). Refuses while any session is working, unless `--force`. |
+| `bin/harness ao-patch rollback` | Puts the backed-up upstream daemon back and restarts it. |
+| `bin/harness ao-patch watch [--auto-install]` | One unattended pass; launchd runs it every 6 hours, and at once when `check` sees the app change. |
+| `bin/harness ao-patch check` | Local only, no network: compares the app's version, the daemon's sha256 and its `ao version` with the last pass; on a change, starts the watch agent with `launchctl kickstart`. launchd runs it when the daemon file or Info.plist changes and every 10 minutes. |
 
 ## Failures go to one worker
 
-When `git am -3`, `go build`, `go test`, the typecheck or vitest fails, `bin/ao-patch` writes the full output under `~/.cache/ao-patch/logs/<T>/` and runs
+When `git am -3`, `go build`, `go test`, the typecheck or vitest fails, `bin/harness ao-patch` writes the full output under `~/.cache/ao-patch/logs/<T>/` and runs
 
 ```
 ao spawn --project software-factory --name "ao-patch: resolve <T>" --prompt <brief>
@@ -61,14 +61,14 @@ stateDiagram-v2
     Resolving --> Resolving: rerun or watch (same tag, no second worker)
     Resolving --> Rebasing: worker merges the PR with refreshed patches
     Ready --> Idle: notify "patched build ready" (once per build)
-    Ready --> Installing: bin/ao-patch install, or watch --auto-install
+    Ready --> Installing: bin/harness ao-patch install, or watch --auto-install
     Installing --> Ready: sessions working (no --force)
     Installing --> Ready: rehearsal in a clone fails (app untouched)
     Installing --> Installed: daemon restarts with our commit in ao version
     Installing --> RolledBack: probe or restart fails
     RolledBack --> Idle: upstream daemon restored, finding recorded
     Installed --> Checking: app auto-updates (daemon hash changes)
-    Installed --> RolledBack: bin/ao-patch rollback
+    Installed --> RolledBack: bin/harness ao-patch rollback
 ```
 
 ## Installing into the signed app
@@ -101,13 +101,13 @@ Two LaunchAgents, both notify-only (neither passes `--auto-install`):
 
 | Agent | Runs | When |
 | --- | --- | --- |
-| `bin/dev.dartdesk.ao-patch-check.plist` | `bin/ao-patch check` | on a change to `Contents/Resources/daemon/ao` or `Contents/Info.plist` (WatchPaths), every 10 minutes, at load |
-| `bin/dev.dartdesk.ao-patch-watch.plist` | `bin/ao-patch watch` | every 6 hours, at load, and when `check` kickstarts it |
+| `launchd/dev.dartdesk.ao-patch-check.plist` | `bin/harness ao-patch check` | on a change to `Contents/Resources/daemon/ao` or `Contents/Info.plist` (WatchPaths), every 10 minutes, at load |
+| `launchd/dev.dartdesk.ao-patch-watch.plist` | `bin/harness ao-patch watch` | every 6 hours, at load, and when `check` kickstarts it |
 
 `check` reads only local files: no GitHub call, no git fetch. An auto-update replaces both watched files, so launchd fires `check` within seconds, and the 10-minute poll catches a change WatchPaths missed. `check` skips the run when another ao-patch pass holds the cache lock; the next poll sees the change again. Both PATHs start with the app's `Contents/Resources/daemon`, where `ao` lives. Install them from the main checkout:
 
 ```
-cp bin/dev.dartdesk.ao-patch-watch.plist bin/dev.dartdesk.ao-patch-check.plist ~/Library/LaunchAgents/
+cp launchd/dev.dartdesk.ao-patch-watch.plist launchd/dev.dartdesk.ao-patch-check.plist ~/Library/LaunchAgents/
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.dartdesk.ao-patch-watch.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.dartdesk.ao-patch-check.plist
 ```

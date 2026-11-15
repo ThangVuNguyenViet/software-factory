@@ -1,5 +1,5 @@
-"""The capacity rules: bin/capacity (sessions counted from a recorded process list, no AO), bin/reap-orphans, bin/retire-idle and the
-disk floor of bin/disk-report, against a fake ao, sysctl, df, ps, lsof and kill in a temporary folder."""
+"""The capacity rules: bin/machine capacity (sessions counted from a recorded process list, no AO), bin/machine reap-orphans, bin/machine retire-idle and the
+disk floor of bin/machine disk-report, against a fake ao, sysctl, df, ps, lsof and kill in a temporary folder."""
 
 import json
 import os
@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'bin'))
+sys.path.insert(0, str(ROOT / 'libexec'))
 import machine
 
 GIB = 1024**3
@@ -213,7 +213,7 @@ class SessionSource(Processes):
 
 
 class SpawnGuard(Processes):
-    """bin/capacity check: the answer `capacity wait` and the AO adapters act on."""
+    """bin/machine capacity check: the answer `capacity wait` and the AO adapters act on."""
 
     def test_allows_below_every_threshold(self):
         self.procs(self.claude('hackathon', 5))
@@ -284,12 +284,18 @@ class SpawnGuard(Processes):
 
 
 class ClaudeHook(Processes):
-    """`bin/capacity claude-hook`: the same guard for an `ao spawn` a Claude Code session runs (the AO adapter), as a PreToolUse hook."""
+    """`bin/machine capacity claude-hook`: the same guard for an `ao spawn` a Claude Code session runs (the AO adapter), as a PreToolUse hook."""
 
     def hook(self, command, tool='Bash'):
         event = json.dumps({'tool_name': tool, 'tool_input': {'command': command}})
         return subprocess.run(
-            [str(ROOT / 'bin/capacity'), 'claude-hook'], input=event, env=self.env, capture_output=True, text=True, timeout=60, check=False
+            [str(ROOT / 'libexec/capacity'), 'claude-hook'],
+            input=event,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
         )
 
     def test_refuses_ao_spawn_without_room_with_exit_2_and_lets_the_rest_through(self):
@@ -300,7 +306,7 @@ class ClaudeHook(Processes):
         self.assertEqual(self.hook('ao session ls').returncode, 0)
         self.assertEqual(self.hook('echo ao spawn').returncode, 0)
         self.assertEqual(self.hook('ao spawn --project hackathon', tool='Read').returncode, 0)
-        self.assertEqual(self.hook('bin/capacity override --minutes 9 --reason x').returncode, 2)
+        self.assertEqual(self.hook('bin/machine capacity override --minutes 9 --reason x').returncode, 2)
         self.machine(pressure=1, swap=(0, 1024), free_gib=100)
         self.assertEqual(self.hook('ao spawn --project hackathon --prompt go').returncode, 0)
 
@@ -380,15 +386,17 @@ class Reaper(Fixture):
         self.assertFalse(self.kills.exists())
 
     def test_the_launchd_plist_runs_the_dry_run_every_10_minutes_and_logs(self):
-        plist = (ROOT / 'bin' / 'dev.dartdesk.reap-orphans.plist').read_text()
-        self.assertIn('<string>/Users/vietthangvunguyen/Workspace/software-factory/bin/reap-orphans</string>', plist)
+        plist = (ROOT / 'launchd' / 'dev.dartdesk.reap-orphans.plist').read_text()
+        self.assertIn(
+            '<string>/Users/vietthangvunguyen/Workspace/software-factory/bin/machine</string>\n    <string>reap-orphans</string>', plist
+        )
         self.assertNotIn('--apply', plist.split('<plist')[1], 'the scheduled run never stops anything')
         self.assertIn('<key>StartInterval</key><integer>600</integer>', plist)
         self.assertIn('Library/Logs/reap-orphans.log', plist)
 
 
 class PreviewServers(Fixture):
-    """A preview server left by an exited gate, capture or test run: bin/reap-orphans stops it, bin/gate-census lists it."""
+    """A preview server left by an exited gate, capture or test run: bin/machine reap-orphans stops it, bin/ship gate-census lists it."""
 
     def setUp(self):
         super().setUp()
@@ -434,7 +442,7 @@ class PreviewServers(Fixture):
 
 
 class Worktrees(Fixture):
-    """The worktree cap (bin/capacity) and bin/prune-worktrees."""
+    """The worktree cap (bin/machine capacity) and bin/machine prune-worktrees."""
 
     def setUp(self):
         super().setUp()
@@ -597,7 +605,7 @@ class DiskFloor(Fixture):
         first = result.stdout.splitlines()[0]
         self.assertTrue(first.startswith('DISK FLOOR ALERT: 9.5 GiB free'), first)
         self.assertIn('below the 10 GiB floor', first)
-        self.assertIn('bin/worktree-sweep --apply', first)
+        self.assertIn('bin/machine worktree-sweep --apply', first)
 
     def test_quiet_above_the_floor_and_the_floor_comes_from_ship_json_or_the_flag(self):
         self.machine(pressure=1, swap=(0, 1024), free_gib=12)
@@ -610,7 +618,7 @@ class DiskFloor(Fixture):
 
 
 class Cleanup(Fixture):
-    """bin/cleanup: the threshold-driven clean-up of the ship-fixes brief, item 13. One test per rule."""
+    """bin/machine cleanup: the threshold-driven clean-up of the ship-fixes brief, item 13. One test per rule."""
 
     def setUp(self):
         super().setUp()

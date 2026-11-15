@@ -13,7 +13,7 @@ An agent's:
 Steps the scripts run (`ship <step> --help` for each):
   path | diff | gate [--static]                     report folder, diff files, the project's checks (ship.json) in the machine queue
   pr-ready  pr-rebase  report-review  review-gate  review-page  local-ci  ci-state
-  merge-button  gate-run  gate-census  ratchet  ui-references  check-explainer
+  merge-button  gate-run  gate-census  ratchet  ui-references  ui-audit  check-explainer
 Old names (bin/ship-merge, bin/pr-ready, ...) still run their step for one release and say the new form on stderr.
 Old GitHub path, deprecated: request-approval, record, merge --report DIR --pr N.
 
@@ -37,7 +37,6 @@ import time
 import uuid
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
 import ship_steps
 import shipgate
@@ -247,10 +246,10 @@ def run_gate(command, deadline=None):
 
 
 def open_prs(repo):
-    """The repository's open PRs with the next SDLC stage each lacks (bin/sdlc-check's table, one GitHub read), or why it could not."""
+    """The repository's open PRs with the next SDLC stage each lacks (bin/sdlc check's table, one GitHub read), or why it could not."""
     checker = [
         sys.executable,
-        str(Path(__file__).resolve().parent / 'sdlc-check'),
+        str(ship_steps.HERE / 'sdlc-check'),
         '--repo',
         repo,
         '--open',
@@ -886,11 +885,11 @@ REMOVED = {
 
 
 def default_path(argv):
-    """`ship --pr N --page FILE ...`: the steps in bin/ship-local, with its flags."""
+    """`ship --pr N --page FILE ...`: the steps in libexec/ship-local, with its flags."""
     import importlib.machinery
     import importlib.util
 
-    loader = importlib.machinery.SourceFileLoader('ship_local', str(Path(__file__).resolve().parent / 'ship-local'))
+    loader = importlib.machinery.SourceFileLoader('ship_local', str(ship_steps.HERE / 'ship-local'))
     spec = importlib.util.spec_from_loader('ship_local', loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)

@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+"""One poller for every AO project: a merge reaches AO within seconds, and every merge gets a receipt (owner, 2026-11-12).
+
+The owner merges with the local Merge link or GitHub's button; nobody could tell whether the event was sent or received. The ticket
+loop's path (GitHub Actions on the Mac's self-hosted runner) was cancelled, queued or failed many times, so this watcher needs neither
+the runner nor Actions: it reads GitHub's REST API itself, with the owner's gh login.
+
+Every tick, for each project's repository (from `ao project ls`), three conditional GETs, each with the ETag of its last answer:
+  pulls?state=closed   newly merged PRs
+  pulls?state=open     the PRs to watch, and whether any is open
+  actions/runs         check suites that finished on a watched PR's head
+GitHub answers 304 when nothing changed, which costs no quota. Never GraphQL.
+The tick is 15 s while any PR is open in any project, else 60 s. A repository whose read fails waits 15, 30, 60 ... up to 300 s.
+Below the quota floor (GH_RATE_FLOOR, default 500) nothing is asked until GitHub's reset.
+
+A newly merged PR is handled once:
+  1. after_merge.settle claims it in the ledger (repo, PR, merged head): the merge button and GitHub's event claim the same key, so
+     whichever path is first handles the merge and the others only acknowledge it. The claimer closes out the PR's AO session.
+  2. ONE `ao send` line to the PR's live worker (unless the settle code already told or ended it) and ONE to the project's orchestrator.
+  3. A receipt line in receipts.jsonl: merged_at, detected_at, latency, handled_by, delivered_to, settled. `bin/loop merge-events` reads it.
+A check suite that finishes on a watched PR's head sends one `ci` line to the PR's live worker, or to the orchestrator when the PR
+has none.
+
+  merge-watch run              poll forever (launchd: launchd/dev.dartdesk.merge-watch.plist, not loaded by anything here)
+  merge-watch once             one tick, then exit
+  merge-watch run --since ISO  also handle merges since ISO (default: merges after the watcher's first start only)
+
+Spawns no session and never runs the ticket loop, so it takes none of the loop's room. Never merges, reverts or pushes.
+State: SHIP_LEDGER_DIR/merge-watch/ (default ~/.dsh/state/ship-ledger). Runs on macOS's /usr/bin/python3 (3.9).
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
+
+import ghcache
+import ledger
+
+UTC = timezone.utc  # noqa: UP017 (3.9 has no datetime.UTC)
+BUSY_SECONDS = int(os.environ.get('MERGE_WATCH_BUSY', '15'))
+IDLE_SECONDS = int(os.environ.get('MERGE_WATCH_IDLE', '60'))
+MAX_BACKOFF = 300
+SLOW = 60  # a receipt whose latency is above this many seconds is marked slow
+LIVE = {'working', 'idle', 'needs_input', 'stuck', 'waiting', 'blocked'}  # AO session states that can take a message
+CLOSED_PAGE = 50  # bin/loop merge-events shows the last 20 merges; closed-unmerged PRs share the page
+AO_APP = '/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao'
+
+
+def state_dir():
+    return ledger.root() / 'merge-watch'
+
+
+def now_iso(at=None):
+    return datetime.fromtimestamp(time.time() if at is None else at, UTC).isoformat(timespec='seconds')
+
+
+def parse_time(text):
+    # 3.9's fromisoformat does not read a trailing Z
+    return datetime.fromisoformat(text.replace('Z', '+00:00')).timestamp()  # noqa: FURB162
+
+
+def read_json(path, default):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+    tmp.write_text(json.dumps(data, indent=1) + '\n')
+    os.replace(tmp, path)
+
+
+def read_lines(path):
+    try:
+        return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    except OSError:
+        return []
+
+
+def append_line(path, item):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'a') as out:
+        out.write(json.dumps(item) + '\n')
+
+
+def receipts_path():
+    return state_dir() / 'receipts.jsonl'
+
+
+def ci_path():
+    return state_dir() / 'ci.jsonl'
+
+
+def receipt_key(repo, pr, sha):
+    return f'{repo}#{pr}@{sha}'
+
+
+# AO -----------------------------------------------------------------------------------------------------------------------------
+
+
+def ao_command():
+    return os.environ.get('LOOP_AO') or shutil.which('ao') or AO_APP
+
+
+def ao(*args, timeout=60):
+    try:
+        return subprocess.run([ao_command(), *args], text=True, capture_output=True, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as failed:
+        return subprocess.CompletedProcess(args, 1, '', str(failed))
+
+
+def slug_of(url):
+    """owner/name of a GitHub remote, SSH or HTTPS; None for anything else."""
+    url = (url or '').strip()
+    for prefix in ('git@github.com:', 'https://github.com/', 'ssh://git@github.com/'):
+        if url.startswith(prefix):
+            path = url[len(prefix) :].rstrip('/')
+            return path.removesuffix('.git')
+    return None
+
+
+def projects():
+    """{owner/name: AO project id} for every registered project on GitHub. MERGE_WATCH_REPOS (owner/name=project,...) overrides."""
+    pinned = os.environ.get('MERGE_WATCH_REPOS')
+    if pinned:
+        return dict(pair.split('=', 1) for pair in pinned.split(',') if '=' in pair)
+    listed = ao('project', 'ls', '--json')
+    try:
+        ids = [p['id'] for p in json.loads(listed.stdout).get('projects', [])]
+    except ValueError:
+        return {}
+    found = {}
+    for project in ids:
+        shown = ao('project', 'get', project, '--json')
+        try:
+            body = json.loads(shown.stdout).get('project') or {}
+        except ValueError:
+            continue
+        repo = slug_of((body.get('config') or {}).get('canonicalRepoURL')) or slug_of(body.get('repo'))
+        if repo:
+            found[repo] = project
+    return found
+
+
+def sessions():
+    """Every AO session, workers and orchestrators (`ao session ls --all --json`), or None when AO cannot be read."""
+    listed = ao('session', 'ls', '--all', '--json')
+    try:
+        return json.loads(listed.stdout).get('data', []) if listed.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+def live(session):
+    return not session.get('isTerminated') and session.get('status') in LIVE
+
+
+def owner_of(every, project, pr, branch):
+    """The live worker of `project` that owns PR `pr` (AO's PR list), else the one on its branch; None when there is none."""
+    workers = [s for s in every or [] if s.get('role') != 'orchestrator' and s.get('projectId') == project and live(s)]
+    for session in workers:
+        if any(p.get('number') == int(pr) for p in session.get('prs') or []):
+            return session['id']
+    for session in workers:
+        own = session.get('branch') or ''
+        if own and (branch == own or branch.startswith((own.removesuffix('/root') + '/', own + '-'))):
+            return session['id']
+    return None
+
+
+def orchestrator_of(every, project):
+    for session in every or []:
+        if session.get('role') == 'orchestrator' and session.get('projectId') == project and not session.get('isTerminated'):
+            return session['id']
+    return None
+
+
+def send(session, message):
+    said = ao('send', '--session', session, '--message', message)
+    return {
+        'session': session,
+        'ok': said.returncode == 0,
+        **({'error': (said.stderr or said.stdout).strip()[-200:]} if said.returncode else {}),
+    }
+
+
+# GitHub -------------------------------------------------------------------------------------------------------------------------
+
+
+class Reader:
+    """Conditional REST GETs with stored ETags, a shared quota floor and per-repository backoff."""
+
+    def __init__(self, request=None, clock=time.time):
+        self.request = request or ghcache.request
+        self.clock = clock
+        self.cache_path = state_dir() / 'etags.json'
+        self.cache = read_json(self.cache_path, {})
+        self.health = read_json(state_dir() / 'health.json', {})
+
+    def below_floor(self):
+        rate = self.health.get('_rate') or {}
+        return rate.get('remaining', ghcache.RATE_FLOOR) < ghcache.RATE_FLOOR and self.clock() < rate.get('reset', 0)
+
+    def waiting(self, repo):
+        return self.clock() < (self.health.get(repo) or {}).get('retry_at', 0)
+
+    def get(self, repo, path):
+        """The JSON at `path` (from the cache on 304). Raises RuntimeError on a failure, after which `repo` backs off."""
+        stored = self.cache.get(path) or {}
+        status, headers, body = self.request(path, stored.get('etag'))
+        if 'x-ratelimit-remaining' in headers:
+            self.health['_rate'] = {'remaining': int(headers['x-ratelimit-remaining']), 'reset': int(headers.get('x-ratelimit-reset') or 0)}
+        if status == 304 and 'body' in stored:
+            return stored['body'], False
+        if 200 <= status < 300:
+            value = json.loads(body)
+            self.cache[path] = {'etag': headers.get('etag'), 'body': value}
+            return value, True
+        raise RuntimeError(f'GitHub answered {status} for {path}')
+
+    def ok(self, repo):
+        self.health[repo] = {'last_ok': now_iso(self.clock()), 'failures': 0}
+
+    def failed(self, repo, error):
+        old = self.health.get(repo) or {}
+        failures = old.get('failures', 0) + 1
+        wait = min(MAX_BACKOFF, BUSY_SECONDS * 2 ** (failures - 1))
+        self.health[repo] = {**old, 'failures': failures, 'retry_at': self.clock() + wait, 'error': str(error)[-200:]}
+
+    def save(self):
+        write_json(self.cache_path, self.cache)
+        write_json(state_dir() / 'health.json', {**self.health, '_tick': now_iso(self.clock())})
+
+
+def closed_path(repo):
+    return f'repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page={CLOSED_PAGE}'
+
+
+def open_path(repo):
+    return f'repos/{repo}/pulls?state=open&per_page=100'
+
+
+def runs_path(repo):
+    return f'repos/{repo}/actions/runs?per_page=50'
+
+
+def rest_pull(pull):
+    """A REST pull in the shape after_merge.settle reads. REST has no closing issues; GitHub closes those itself on the default branch."""
+    return {
+        'headRefName': pull['head']['ref'],
+        'headRefOid': pull['head']['sha'],
+        'baseRefName': pull['base']['ref'],
+        'mergeCommit': {'oid': pull.get('merge_commit_sha')},
+        'closingIssuesReferences': [],
+    }
+
+
+# Handling ---------------------------------------------------------------------------------------------------------------------
+
+
+def settle_merge(repo, pr, pull):
+    """after_merge.settle: claims (repo, pr, head) in the ledger and runs the merge reaction once; any later path only acknowledges."""
+    import after_merge
+
+    reviewed = ledger.reviewed(repo, pr) or after_merge.reviewed_on_github(repo, pr)
+    return after_merge.settle(repo, pr, pull, reviewed, None, source='merge-watch')
+
+
+def told_by_settle(settled):
+    """Sessions the merge reaction already messaged or ended, so they get no second line."""
+    return {s['id'] for s in settled.get('sessions') or [] if s.get('ok')}
+
+
+def merge_line(repo, pr, head, latency, settled):
+    if settled.get('already'):
+        how = f'already handled by {settled.get("by") or "another path"}'
+    else:
+        how = {
+            'seen': 'the reviewed commit merged',
+            'unseen': 'a commit other than the reviewed one merged',
+            'unknown': 'no review page on record',
+        }.get(settled.get('verdict'), 'settled')
+    return f'[merge-watch] {repo}#{pr} merged at {head[:9]}, seen {latency:.0f}s after the merge; {how}. Receipt: bin/loop merge-events.'
+
+
+def handle_merge(repo, project, raw, detected, every):
+    pull = rest_pull(raw)
+    pr, head = raw['number'], pull['headRefOid']
+    latency = detected - parse_time(raw['merged_at'])
+    try:
+        settled = settle_merge(repo, pr, pull)
+    except Exception as failed:  # noqa: BLE001 (the receipt says it failed; the next tick does not retry a delivered merge)
+        settled = {'error': str(failed)[-300:]}
+    if settled.get('already'):
+        earlier = ledger.claimed(repo, pr, head) or {}
+        settled = {**settled, 'sessions': (earlier.get('outcome') or {}).get('sessions', [])}
+    line = merge_line(repo, pr, head, latency, settled)
+    delivered = [{'session': s, 'ok': True, 'how': 'merge reaction'} for s in sorted(told_by_settle(settled))]
+    worker = owner_of(every, project, pr, pull['headRefName'])
+    if worker and worker not in told_by_settle(settled):
+        delivered.append({**send(worker, line), 'how': 'worker'})
+    orchestrator = orchestrator_of(every, project)
+    if orchestrator:
+        delivered.append({**send(orchestrator, line), 'how': 'orchestrator'})
+    claim = ledger.claimed(repo, pr, head) or {}
+    receipt = {
+        'key': receipt_key(repo, pr, head),
+        'repo': repo,
+        'project': project,
+        'pr': pr,
+        'sha': head,
+        'merge_commit': pull['mergeCommit']['oid'],
+        'merged_at': raw['merged_at'],
+        'detected_at': now_iso(detected),
+        'latency_s': round(latency, 1),
+        'handled_by': claim.get('source'),
+        'delivered_to': delivered,
+        'settled': {k: settled[k] for k in ('verdict', 'already', 'by', 'error', 'note', 'review_warning') if k in settled},
+        'at': now_iso(),
+    }
+    append_line(receipts_path(), receipt)
+    return receipt
+
+
+def finished_heads(runs, heads):
+    """{(pr, sha): (conclusion, run ids)} for watched heads whose every run in the page has completed."""
+    by_head = {}
+    for run in runs.get('workflow_runs', []):
+        if run.get('head_sha') in heads:
+            by_head.setdefault(run['head_sha'], []).append(run)
+    done = {}
+    for sha, mine in by_head.items():
+        if all(r.get('status') == 'completed' for r in mine):
+            conclusions = {r.get('conclusion') for r in mine}
+            bad = conclusions - {'success', 'neutral', 'skipped'}
+            done[(heads[sha], sha)] = ('failure' if bad else 'success', sorted(r['id'] for r in mine))
+    return done
+
+
+def ci_key(repo, pr, sha, ids):
+    return f'ci:{repo}#{pr}@{sha}:{",".join(str(i) for i in ids)}'
+
+
+# The tick ----------------------------------------------------------------------------------------------------------------------
+
+
+def start_marker(since=None):
+    """Merges before this time were before the watcher: they are not handled (bin/loop merge-events still lists them)."""
+    path = state_dir() / 'since'
+    if since:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(since)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(now_iso())
+    return parse_time(path.read_text().strip())
+
+
+def tick(reader, repos, since, clock=time.time, every=None):
+    """One pass over every repository. Returns (receipts written, ci lines sent, whether any PR is open)."""
+    done = {r['key'] for r in read_lines(receipts_path())}
+    ci_done = {c['key'] for c in read_lines(ci_path())}
+    receipts, ci_sent, any_open = [], [], False
+    if reader.below_floor():
+        return receipts, ci_sent, True
+    for repo, project in repos.items():
+        if reader.waiting(repo):
+            any_open = True
+            continue
+        try:
+            closed, _ = reader.get(repo, closed_path(repo))
+            opened, _ = reader.get(repo, open_path(repo))
+        except (RuntimeError, ValueError, OSError) as failed:
+            reader.failed(repo, failed)
+            any_open = True
+            continue
+        reader.ok(repo)
+        try:
+            runs, _ = reader.get(repo, runs_path(repo))
+        except (RuntimeError, ValueError, OSError):
+            runs = {}  # Actions down or off: merges are still handled, only the ci line waits
+        any_open = any_open or bool(opened)
+        fresh = [
+            p
+            for p in closed
+            if p.get('merged_at') and parse_time(p['merged_at']) >= since and receipt_key(repo, p['number'], p['head']['sha']) not in done
+        ]
+        heads = {p['head']['sha']: p['number'] for p in opened}
+        finished = finished_heads(runs, heads)
+        new_ci = {k: v for k, v in finished.items() if ci_key(repo, k[0], k[1], v[1]) not in ci_done}
+        if not fresh and not new_ci:
+            continue
+        if every is None:
+            every = sessions()
+        for raw in sorted(fresh, key=lambda p: p['merged_at']):
+            receipts.append(handle_merge(repo, project, raw, clock(), every))
+        for (pr, sha), (conclusion, ids) in new_ci.items():
+            branch = next((p['head']['ref'] for p in opened if p['number'] == pr), '')
+            target = owner_of(every, project, pr, branch) or orchestrator_of(every, project)
+            line = f'[merge-watch] ci: {repo}#{pr} head {sha[:9]} finished, {conclusion}.'
+            sent = send(target, line) if target else {'session': None, 'ok': False, 'error': 'no live session'}
+            item = {
+                'key': ci_key(repo, pr, sha, ids),
+                'repo': repo,
+                'pr': pr,
+                'sha': sha,
+                'conclusion': conclusion,
+                'sent': sent,
+                'at': now_iso(),
+            }
+            append_line(ci_path(), item)
+            ci_sent.append(item)
+    reader.save()
+    return receipts, ci_sent, any_open
+
+
+def baseline_ci(reader, repos):
+    """On the first start, runs that finished before the watcher are marked seen, so it sends no backlog."""
+    marker = state_dir() / 'ci-baseline'
+    if marker.exists():
+        return
+    for repo in repos:
+        try:
+            opened, _ = reader.get(repo, open_path(repo))
+            runs, _ = reader.get(repo, runs_path(repo))
+        except (RuntimeError, ValueError, OSError):
+            continue
+        heads = {p['head']['sha']: p['number'] for p in opened}
+        for (pr, sha), (conclusion, ids) in finished_heads(runs, heads).items():
+            append_line(
+                ci_path(),
+                {'key': ci_key(repo, pr, sha, ids), 'repo': repo, 'pr': pr, 'sha': sha, 'conclusion': conclusion, 'baseline': True},
+            )
+    reader.save()
+    marker.write_text(now_iso())
+
+
+def run_forever(since=None):
+    state_dir().mkdir(parents=True, exist_ok=True)
+    with open(state_dir() / 'run.lock', 'w') as held:
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            sys.exit('merge-watch: another merge-watch is running')
+        repos, start = projects(), start_marker(since)
+        reader = Reader()
+        baseline_ci(reader, repos)
+        print(f'merge-watch: watching {", ".join(sorted(repos))}', flush=True)
+        while True:
+            receipts, ci_sent, any_open = tick(reader, repos, start)
+            for r in receipts:
+                print(json.dumps(r), flush=True)
+            for c in ci_sent:
+                print(json.dumps(c), flush=True)
+            time.sleep(BUSY_SECONDS if any_open else IDLE_SECONDS)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('command', choices=['run', 'once'])
+    parser.add_argument('--since', help='also handle merges since this ISO time')
+    args = parser.parse_args(argv)
+    if args.command == 'run':
+        run_forever(args.since)
+    repos, start = projects(), start_marker(args.since)
+    reader = Reader()
+    baseline_ci(reader, repos)
+    receipts, ci_sent, _ = tick(reader, repos, start)
+    print(json.dumps({'repos': sorted(repos), 'receipts': receipts, 'ci': ci_sent}, indent=1))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

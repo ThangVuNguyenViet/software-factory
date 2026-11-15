@@ -479,7 +479,7 @@ class Launch(unittest.TestCase):
         import launch
         command = ['ao', 'spawn', '--project', 'hackathon', '--issue', '433', '--prompt', 'go']
         queued = launch.through_queue(command)
-        self.assertEqual(queued[1:5], [str(launch.ROOT / 'bin/capacity'), 'wait', '--project', 'hackathon'])
+        self.assertEqual(queued[1:6], [str(launch.ROOT / 'bin/machine'), 'capacity', 'wait', '--project', 'hackathon'])
         self.assertEqual(queued[queued.index('--') + 1:], command)
         self.dispatch([self.ticket(433)])
         full = SimpleNamespace(returncode=3, stdout='', stderr='capacity: gave up after 600 s in the start queue: swap is 95% used')

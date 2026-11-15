@@ -2,9 +2,9 @@
 // No PR is ever a draft (owner, 2026-11-15: "I NEVER WANT ANY PR TO BE IN DRAFT"). On every push this gate marks a draft PR ready and
 // checks whether a ready PR may merge as it is:
 //   1. the review status (ship.json review.context, default ship/reviewed) is success on its current head; the publish step posts it
-//      only after it checked the review page stamped for that head. With --local, a valid local receipt from bin/ship-local for that
+//      only after it checked the review page stamped for that head. With --local, a valid local receipt from libexec/ship-local for that
 //      head (gate passed, signed on this machine, page unchanged; ship/receipt.mjs) counts the same, so GitHub need not be reachable;
-//   2. every SDLC stage before review has its artifact (bin/sdlc-check --gate ready);
+//   2. every SDLC stage before review has its artifact (bin/sdlc check --gate ready);
 //   3. with --local (on the reviewing machine), the PR's review page is registered and stamped for the head (ship/check-local-review.mjs);
 //   4. bin/ship pr-ready says GitHub can merge it as it is (open, CLEAN). This gate calls it and never re-checks mergeability itself.
 // A PR that fails one gets one comment per head naming what is missing; it never changes draft state except to leave draft.
@@ -41,7 +41,7 @@ export function readyVerdict({ draft, head, statuses, context, mergeable, local 
   const latest = statuses.find((status) => status.context === context);
   let problem = null;
   let page = null;
-  // The local receipt (bin/ship-local) stands in for the GitHub status, so a billing-blocked Actions or an API outage never blocks a PR.
+  // The local receipt (libexec/ship-local) stands in for the GitHub status, so a billing-blocked Actions or an API outage never blocks a PR.
   const localWhy = receipt ? receipt() : 'no local receipt checked';
   if (latest?.state !== 'success' && localWhy) {
     problem = latest ? `\`${context}\` is ${latest.state} on ${head}, not success` : `no \`${context}\` on ${head}`;

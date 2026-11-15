@@ -12,7 +12,7 @@ Layout under SHIP_LEDGER_DIR (default ~/.dsh/state/ship-ledger):
   merges/<owner>__<name>#<pr>@<sha>.json  the claim: {"source", "at", ...}, then the outcome once handled
   merges/<owner>__<name>#<pr>@<sha>.acks.jsonl   one line per later path that found the claim
   locks/<owner>__<name>#<pr>.lock         held while the merge button works on a PR, so two clicks never merge twice
-  receipts/<owner>__<name>#<pr>@<sha>.json  the local review receipt bin/ship-local writes for that exact head (below)
+  receipts/<owner>__<name>#<pr>@<sha>.json  the local review receipt libexec/ship-local writes for that exact head (below)
   resolving/<owner>__<name>#<pr>@<sha>.json one quick agent per conflict of that reviewed head with its base: who, which files, the outcome
 
 The local review receipt (schema ship-local-receipt/1, agreed with software-factory-35 on 2026-11-12) is what the Merge button merges on,
@@ -151,7 +151,7 @@ def page_key():
 
 def receipt_sig(key, receipt):
     body = {k: v for k, v in receipt.items() if k != 'sig'}
-    canonical = json.dumps(body, sort_keys=True, separators=(',', ':')).encode()  # as bin/ship-local signs: non-ASCII as \uXXXX
+    canonical = json.dumps(body, sort_keys=True, separators=(',', ':')).encode()  # as libexec/ship-local signs: non-ASCII as \uXXXX
     return hmac.new(key.encode(), canonical, hashlib.sha256).hexdigest()
 
 

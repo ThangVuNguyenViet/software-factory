@@ -9,7 +9,7 @@ loop event, with no timer and no retry loop.
 Nothing starts twice: the harness says what runs first, and a task whose ticket or lane already runs is skipped. A harness that cannot
 be read or cannot start anything starts nothing: the run degrades to propose-only, says so in one line (`note`, also on stderr) and
 exits 0, so the merge event and the proposal go on. With the harness `none` the loop only proposes.
-A harness that starts sessions on this Mac sends every start through the Mac's start queue (`bin/capacity wait`,
+A harness that starts sessions on this Mac sends every start through the Mac's start queue (`bin/machine capacity wait`,
 harness.through_queue): it waits for room instead of being refused.
 Nothing starts without the owner's `start <n>` while loop.yaml says `autostart.launch: false`; when it is true, the loop starts tickets by
 itself within `autostart.max_running`, counting the loop's running work.
@@ -42,9 +42,9 @@ def ui_research_first(ticket):
         return ''
     return (
         f'This ticket builds UI. Start with the ui-research procedure, before any UI file: '
-        f'`{ROOT}/bin/skill-run {ROOT}/procedures/ui-research --workdir <the project checkout> --input start.json` with topic, screen '
+        f'`{ROOT}/bin/sdlc skill-run {ROOT}/procedures/ui-research --workdir <the project checkout> --input start.json` with topic, screen '
         'and minimum. bin/ship ui-references fails the PR unless it commits the references.json with the studied references and its '
-        'description cites them, and bin/ui-audit fails the UI it touches on design findings.\n\n'
+        'description cites them, and bin/ship ui-audit fails the UI it touches on design findings.\n\n'
     )
 
 

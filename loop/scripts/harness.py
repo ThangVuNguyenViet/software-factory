@@ -159,15 +159,15 @@ def running_sessions(sessions, sources, every=()):
     return list(dict.fromkeys(running))
 
 
-# How long one start waits in the Mac's start queue before the loop reports it as not started (bin/capacity wait exits 3).
+# How long one start waits in the Mac's start queue before the loop reports it as not started (bin/machine capacity wait exits 3).
 QUEUE_MAX_WAIT = 600
 
 
 def through_queue(command):
-    """The start, sent through the Mac's start queue (bin/capacity wait, sf#197): it runs once the Mac has room, at least the launch
+    """The start, sent through the Mac's start queue (bin/machine capacity wait, sf#197): it runs once the Mac has room, at least the launch
     gap after the start before it, and a launch that fails at once is queued again once. No fixed one-at-a-time."""
     project = command[command.index('--project') + 1]
-    return [sys.executable, str(ROOT / 'bin/capacity'), 'wait', '--project', project, '--max-wait', str(QUEUE_MAX_WAIT), '--', *command]
+    return [sys.executable, str(ROOT / 'bin/machine'), 'capacity', 'wait', '--project', project, '--max-wait', str(QUEUE_MAX_WAIT), '--', *command]
 
 
 class Ao:

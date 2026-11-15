@@ -1,3 +1,10 @@
-#!/bin/sh
-# Links the Claude skills of the repository you are in into .agents/skills, where Pi reads them. See pi/agent-skills/agent-skills.mjs.
-exec node "$(dirname "$0")/../pi/agent-skills/agent-skills.mjs" "$@"
+#!/usr/bin/env python3
+"""Old name of a `bin/harness` step, kept for one release (sf#185): prints the new form on stderr, then runs libexec/agent-skills."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'libexec'))
+import steps
+
+steps.alias('agent-skills', sys.argv[1:])

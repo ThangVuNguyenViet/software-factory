@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 # shipgate.py and machine.py stay in bin/ beside the scripts that share them.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'bin'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
 import machine
 import shipgate
 
@@ -187,7 +187,9 @@ def text(state):
     for tree, pids in state['duplicates'].items():
         lines.append(f'DUPLICATE gates for {tree}: pids {", ".join(map(str, pids))}')
     if state.get('leftoverPreviews'):
-        lines.append(f'{len(state["leftoverPreviews"])} leftover preview server(s), their starter gone (bin/reap-orphans stops them)')
+        lines.append(
+            f'{len(state["leftoverPreviews"])} leftover preview server(s), their starter gone (bin/machine reap-orphans stops them)'
+        )
         for proc in state['leftoverPreviews']:
             lines.append(f'  leftover pid {proc["pid"]:<7} {age(proc["age"]):>7}  {proc["command"][:100]}')
     if not state['ok']:

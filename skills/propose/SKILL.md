@@ -38,7 +38,7 @@ trigger_when:
 
 do_not_use_when:
   - A ticket is already on the effort's frontier; work on it instead.
-  - The idea is a bug fix, a data change or a chore with nothing new for people to use; file it as one ticket with bin/file-tickets.
+  - The idea is a bug fix, a data change or a chore with nothing new for people to use; file it as one ticket with bin/sdlc file-tickets.
 
 requires:
   interpreter:
@@ -67,7 +67,7 @@ steps:
         description: The run's folder, where each step writes its file.
       - name: frontier
         type: object
-        description: The map's destination, notes, sections and frontier (bin/wayfinder-frontier).
+        description: The map's destination, notes, sections and frontier (bin/sdlc wayfinder-frontier).
     inputs_to: relevant
 
   - name: relevant
@@ -139,7 +139,7 @@ steps:
     outputs:
       - name: prior
         type: object
-        description: Ranked hits from bin/find-prior-research.
+        description: Ranked hits from bin/sdlc find-prior-research.
     inputs_to: grill
 
   - name: grill
@@ -263,7 +263,7 @@ steps:
 
   - name: write-tickets
     kind: client_task
-    description: Write the tickets file - titles, bodies, types and blockers - for bin/file-tickets.
+    description: Write the tickets file - titles, bodies, types and blockers - for bin/sdlc file-tickets.
     inputs:
       - name: idea
         type: string

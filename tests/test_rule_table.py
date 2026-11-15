@@ -1,4 +1,4 @@
-"""bin/rule-table: reads the rule table of an AGENTS.md and checks that every enforcer it names still exists."""
+"""bin/sdlc rule-table: reads the rule table of an AGENTS.md and checks that every enforcer it names still exists."""
 
 import os
 import subprocess
@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-RULE_TABLE = Path(__file__).resolve().parent.parent / 'bin' / 'rule-table'
+RULE_TABLE = Path(__file__).resolve().parent.parent / 'libexec' / 'rule-table'
 
 TABLE = """# AGENTS.md
 

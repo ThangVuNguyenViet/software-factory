@@ -1,5 +1,5 @@
-"""Exactly one ship (owner, 2026-11-12): `bin/ship --pr N --page FILE` is the default path and runs bin/ship-local's steps with the
-same flags; the old GitHub steps still run but say what replaces them, and `bin/ship-local` on its own says it is the old name."""
+"""Exactly one ship (owner, 2026-11-12): `bin/ship --pr N --page FILE` is the default path and runs libexec/ship-local's steps with the
+same flags; the old GitHub steps still run but say what replaces them, and `libexec/ship-local` on its own says it is the old name."""
 
 import json
 import os

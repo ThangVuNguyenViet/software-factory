@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { browserPath } from './axe.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const BIN = join(HERE, '..', 'bin', 'ui-audit');
+const BIN = join(HERE, '..', 'libexec', 'ui-audit');
 
 /** A project on a feature branch: main has web/old.html; the branch adds the given files. */
 function project(ship, files) {

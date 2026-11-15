@@ -1,4 +1,4 @@
-"""bin/gate-run, the one wrapper every gate entry point calls, and bin/gate-census, which finds gates that skipped it.
+"""bin/ship gate-run, the one wrapper every gate entry point calls, and bin/ship gate-census, which finds gates that skipped it.
 
 12 Nov 2026: ten hackathon ship runs were alive in five worktrees, two per worktree, and an ao-patch vitest ran with no gate at all.
 These replay that with real processes under a temporary lock path (SHIP_GATE_LOCK), never the machine's own gate.
@@ -330,7 +330,7 @@ class GateCensus(unittest.TestCase):
                 f'{self.holder} 1 01:50:00 python3 bin/ship gate --report r122',
                 f'900001 {self.holder} 30:00 node scripts/ship-gate.mjs',
                 # ao-patch watch's vitest and a hand-run lint: no ship gate or gate-run above them.
-                '900020 1 58:00 python3 bin/ao-patch watch',
+                '900020 1 58:00 python3 libexec/ao-patch watch',
                 '900021 900020 05:00 npm exec vitest run --no-file-parallelism src/a.test.tsx',
                 '900030 1 01:47 node scripts/lint-gate.mjs eslint apps/web',
                 '900031 900030 01:44 node node_modules/.bin/tsc -p tsconfig.json',

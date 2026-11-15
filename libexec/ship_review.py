@@ -1,5 +1,5 @@
 """The one code review a PR head gets: AO's native reviewer, at most once per head (owner, 2026-11-12: tokens were spent too fast,
-and the same review must not run twice). bin/ship's default path (bin/ship-local) calls `decide` and then `start` for the receipt.
+and the same review must not run twice). bin/ship's default path (libexec/ship-local) calls `decide` and then `start` for the receipt.
 
 The rules, each with a test in tests/test_ship_one_review.py:
   1. once per head: a receipt for this head that already carries a review (started or with a verdict) makes no `ao review` call;

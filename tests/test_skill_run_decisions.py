@@ -1,4 +1,4 @@
-"""bin/skill-run's decision steps against the real aip and a stub decision model on localhost, which answers like Fastino's GLiDE."""
+"""bin/sdlc skill-run's decision steps against the real aip and a stub decision model on localhost, which answers like Fastino's GLiDE."""
 
 import json
 import os
@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
 
-SKILL_RUN = Path(__file__).resolve().parent.parent / 'bin' / 'skill-run'
+SKILL_RUN = Path(__file__).resolve().parent.parent / 'libexec' / 'skill-run'
 KEY = 'stub-key-must-not-leak'
 PROCEDURE = """```yaml
 purpose: A test procedure.

@@ -168,7 +168,9 @@ class NoAO(unittest.TestCase):
     def test_a_machine_without_ao_skips_the_review(self):
         import importlib.util
 
-        spec = importlib.util.spec_from_file_location('ship_review_noao', Path(__file__).resolve().parent.parent / 'bin' / 'ship_review.py')
+        spec = importlib.util.spec_from_file_location(
+            'ship_review_noao', Path(__file__).resolve().parent.parent / 'libexec' / 'ship_review.py'
+        )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         with mock.patch.dict(os.environ, {'SHIP_AO': '/nowhere/ao'}):

@@ -490,14 +490,14 @@ def linked(ticket):
 
 
 def start_gaps(tickets, run=subprocess.run):
-    """{label: [what the ticket lacks before `start <n>`]} from `bin/sdlc-check --gate start`, read on the ticket on GitHub. A ticket
+    """{label: [what the ticket lacks before `start <n>`]} from `bin/sdlc check --gate start`, read on the ticket on GitHub. A ticket
     with nothing missing, a legacy file, or an answer GitHub could not give (exit 2) gets no entry."""
     gaps = {}
     for ticket in tickets:
         found = ISSUE_URL.search(ticket.get('path') or '') if ticket.get('source') == 'github' else None
         if not found:
             continue
-        done = run([sys.executable, str(ROOT / 'bin/sdlc-check'), '--gate', 'start', '--repo', found.group(1), '--ticket', found.group(2)],
+        done = run([sys.executable, str(ROOT / 'bin/sdlc'), 'check', '--gate', 'start', '--repo', found.group(1), '--ticket', found.group(2)],
                    capture_output=True, text=True, check=False)
         missing = [line[2:].strip() for line in done.stdout.splitlines() if line.startswith('- ')] if done.returncode == 1 else []
         if missing:

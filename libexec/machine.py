@@ -1,25 +1,25 @@
-"""What this Mac has left, and how much each project may take: shared by bin/capacity, bin/reap-orphans, bin/retire-idle and
-bin/disk-report. Reads only.
+"""What this Mac has left, and how much each project may take: shared by bin/machine capacity, bin/machine reap-orphans, bin/machine retire-idle and
+bin/machine disk-report. Reads only.
 
 Agent sessions are counted from the processes on this Mac (sf#195): every Claude Code process (the `claude` CLI, sessions the
 Claude app or Remote Control starts) and every Pi agent, whoever started it, one per process tree. A session's project is the git
 checkout its working folder sits in (a worktree counts for its main checkout). Nothing here asks AO; `ao_sessions` is the AO adapter
-that bin/retire-idle still reads.
+that bin/machine retire-idle still reads.
 
 Limits come from the `capacity` object of a project's ship.json (its checkout on this Mac), over these defaults:
 
   maxWorkers           6   live agent sessions in the project before a start is refused
   maxSessionsMachine   12  live agent sessions on this Mac, every project and standalone: memory is shared
-  maxWorktrees         15  AO worktrees of the project ($AO_DATA_DIR/worktrees/<project>) before a spawn is refused; bin/prune-worktrees
+  maxWorktrees         15  AO worktrees of the project ($AO_DATA_DIR/worktrees/<project>) before a spawn is refused; bin/machine prune-worktrees
                            removes those of exited and terminated sessions
   previewServers       []  regular expressions for the project's preview servers (hackathon: "serve-studio-preview[.]mjs"); one whose
-                           parent has exited is a leftover that bin/ship gate-census lists and bin/reap-orphans stops
+                           parent has exited is a leftover that bin/ship gate-census lists and bin/machine reap-orphans stops
   memoryPressureLevel  3   refuse at this macOS pressure level or above (macOS reports 1 normal, 2 warning, 4 critical)
   swapPercent          80  refuse when more than this share of swap is in use
-  diskFloorGiB         10  refuse, and bin/disk-report alerts, below this much free disk
-  idleHours            2   bin/retire-idle archives a worker idle this long with everything pushed and no open PR
-  softDiskGiB, softSwapPercent   25, 85  bin/cleanup's soft line: under this free disk or over this swap, clean up
-  hardDiskGiB, hardSwapPercent   10, 95  bin/cleanup's hard line: the same clean-up, reported as urgent (owner, item 13, 2026-11-13)
+  diskFloorGiB         10  refuse, and bin/machine disk-report alerts, below this much free disk
+  idleHours            2   bin/machine retire-idle archives a worker idle this long with everything pushed and no open PR
+  softDiskGiB, softSwapPercent   25, 85  bin/machine cleanup's soft line: under this free disk or over this swap, clean up
+  hardDiskGiB, hardSwapPercent   10, 95  bin/machine cleanup's hard line: the same clean-up, reported as urgent (owner, item 13, 2026-11-13)
 
 Environment: CAPACITY_PS and CAPACITY_LSOF (the ps and lsof binaries the sessions are read with), CAPACITY_AGENT_PATTERN (a regular
 expression for an agent's command line, replacing AGENT_COMMAND), CAPACITY_WORKSPACE (where project checkouts live, default
@@ -464,14 +464,14 @@ def retire_candidates(sessions, idle_limit, at=None):
     """Cheapest first: exited sessions whose processes still hold memory (no work at stake), then idle workers the idle rule
     archives, then idle workers with everything pushed and no open PR that are under the idle limit (the owner's call), each
     tier largest first. [(session, why)]"""
-    orphans = [(s, 'exited, processes still running: bin/reap-orphans') for s in sessions if is_dead(s)]
+    orphans = [(s, 'exited, processes still running: bin/machine reap-orphans') for s in sessions if is_dead(s)]
     idle, recent = [], []
     for s in sessions:
         if is_dead(s):
             continue
         block = retirement_block(s, idle_limit, at)
         if block is None:
-            idle.append((s, f'idle {idle_hours(s, at):.1f} h, all pushed, no open PR: bin/retire-idle'))
+            idle.append((s, f'idle {idle_hours(s, at):.1f} h, all pushed, no open PR: bin/machine retire-idle'))
         elif block.startswith('idle '):
             recent.append((s, f'{block}, all pushed, no open PR: the owner may retire it'))
 

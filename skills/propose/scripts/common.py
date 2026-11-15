@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-# skills/propose/scripts/ -> the software-factory repository, which holds bin/.
+# skills/propose/scripts/ -> the software-factory repository, which holds bin/sdlc.
 REPO = Path(__file__).resolve().parents[3]
 
 
@@ -24,8 +24,8 @@ def checkout():
 
 
 def tool(name, *arguments, stdin=None):
-    """Runs one of bin/'s scripts in the checkout and returns its JSON. Its errors go to stderr, because a step's stdout is its result."""
-    call = subprocess.run([str(REPO / 'bin' / name), *arguments], capture_output=True, text=True, cwd=checkout(), input=stdin)
+    """Runs one of `bin/sdlc`'s steps in the checkout and returns its JSON. Its errors go to stderr, because a step's stdout is its result."""
+    call = subprocess.run([str(REPO / 'bin' / 'sdlc'), name, *arguments], capture_output=True, text=True, cwd=checkout(), input=stdin)
     if call.returncode != 0:
         sys.exit(f'propose: {name} failed:\n{call.stderr.strip() or call.stdout.strip()}')
     return json.loads(call.stdout)

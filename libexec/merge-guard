@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Agents never merge around the ship gate (sf#165): a Claude Code PreToolUse hook that refuses a direct merge and names the command.
+
+Every merge goes through the terminal ship command (`bin/ship merge`, or the project's own, shown at the top of the PR) or the Merge
+button (`bin/ship merge-button`): they run `bin/sdlc check --gate merge` and fire the ticket loop's merge event. 34 software-factory PRs were
+merged by direct API calls with no gate and no loop (sf#165). Refused, before the tool runs:
+  - `gh pr merge`, `ao pr merge`, and `gh pr merge --auto`;
+  - a write to the merge API: `gh api ... repos/O/N/pulls/N/merge` other than a plain GET, `curl -X PUT .../pulls/N/merge`;
+  - the GitHub MCP tools merge_pull_request and enable_pr_auto_merge;
+  - `git push` to main or master.
+The scripts' own merges are not tool calls, so the ship command and the Merge button pass. Bash is read as shell words split at
+operators; a command that hides its target (eval, variables, a script of its own) is not caught: the hook stops the plain path, and
+bin/sdlc check reports any merge that skipped the cycle. Pi workers have the same rule in pi/ao-role-tools/worker-gate.mjs.
+
+  merge-guard claude-hook        the hook (JSON on stdin; exit 2 with the reason on stderr refuses the call)
+  merge-guard install            adds the hook to ~/.claude/settings.json (CLAUDE_SETTINGS overrides), once; every Claude Code session
+                                 on this Mac, in any repository, then runs it
+  merge-guard check              exit 1 when ~/.claude/settings.json does not run it
+"""
+
+import argparse
+import json
+import os
+import re
+import shlex
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MARK = 'bin/harness merge-guard claude-hook'
+# The hook as installed before sf#185; bin/merge-guard still runs it for one release, and install rewrites it to the new form.
+OLD_MARK = 'bin/merge-guard claude-hook'
+MCP_MERGE = re.compile(r'^mcp__.+__(merge_pull_request|enable_pr_auto_merge)$')
+MCP_MATCHER = 'mcp__.*__(merge_pull_request|enable_pr_auto_merge)'
+MERGE_PATH = re.compile(r'(?:^|/)repos/[^/\s]+/[^/\s]+/pulls/\d+/merge\b|/pulls/\d+/merge\b')
+OPERATORS = {';', '&&', '||', '|', '&', '\n', '(', ')'}
+PROTECTED = re.compile(r'^(?:\+?(?:HEAD|[\w./-]+)?:)?(?:refs/heads/)?(main|master)$')
+HOW = (
+    'Every merge goes through the terminal ship command, `bin/ship merge <pr> --repo OWNER/NAME --commit <reviewed sha>` in '
+    "software-factory (or the project's own, shown at the top of the PR), or the review page's Merge button: they run the SDLC "
+    "merge gate (bin/sdlc check --gate merge) and fire the ticket loop. Merging is the owner's: run it when the owner says "
+    '`ship <n>`, otherwise push the branch and report the PR head (sf#165).'
+)
+
+
+def commands(text):
+    """The simple commands of a shell line, each a list of words."""
+    lexer = shlex.shlex(text.replace('\n', ' ; '), posix=True, punctuation_chars=';&|()')
+    lexer.whitespace_split = True
+    found, words = [], []
+    try:
+        for token in lexer:
+            if token in OPERATORS or set(token) <= set(';&|()'):
+                if words:
+                    found.append(words)
+                words = []
+            else:
+                words.append(token)
+    except ValueError:
+        return [text.split()]
+    if words:
+        found.append(words)
+    return found
+
+
+def program(words):
+    """The command's program name and its arguments, past `env VAR=...`, `sudo`, `command` and assignments."""
+    rest = list(words)
+    while rest and (re.match(r'^\w+=', rest[0]) or rest[0] in ('env', 'sudo', 'command', 'exec', 'time', 'nohup')):
+        rest.pop(0)
+    if not rest:
+        return '', []
+    name = os.path.basename(rest[0])
+    if name == 'harness' and rest[1:2] == ['gh-agent']:  # `bin/harness gh-agent ...` is gh as the agent's account
+        return 'gh', rest[2:]
+    return ('gh' if name in ('gh', 'gh-agent') else name), rest[1:]
+
+
+def method_of(args):
+    for i, arg in enumerate(args):
+        if arg in ('-X', '--method', '--request') and i + 1 < len(args):
+            return args[i + 1].upper()
+        for prefix in ('-X', '--method=', '--request='):
+            if arg.startswith(prefix) and len(arg) > len(prefix):
+                return arg[len(prefix) :].upper()
+    return None
+
+
+def bash_reason(command):
+    """Why the shell line merges around the ship gate, or None."""
+    for words in commands(command):
+        name, args = program(words)
+        if name in ('gh', 'ao') and args[:2] == ['pr', 'merge']:
+            return f'`{name} pr merge` merges without the SDLC merge gate.'
+        if name == 'gh' and args[:1] == ['api'] and any(MERGE_PATH.search(a) for a in args):
+            fields = any(a in ('-f', '-F', '--field', '--raw-field', '--input') or a.startswith(('-f', '-F')) for a in args[1:])
+            method = method_of(args) or ('POST' if fields else 'GET')
+            if method != 'GET':
+                return f'`gh api -X {method} .../pulls/N/merge` merges without the SDLC merge gate.'
+        if name in ('curl', 'http', 'xh', 'wget') and any(MERGE_PATH.search(a) for a in args) and (method_of(args) or 'GET') != 'GET':
+            return 'a direct call to the merge API merges without the SDLC merge gate.'
+        if name == 'git' and args[:1] == ['push']:
+            refs = [a for a in args[1:] if not a.startswith('-')]
+            if any(PROTECTED.match(ref) for ref in refs[1:]):
+                return 'a push to main or master lands commits without a PR or the SDLC merge gate.'
+    return None
+
+
+def reason(event):
+    tool = event.get('tool_name') or ''
+    if MCP_MERGE.match(tool):
+        return f'the {tool.split("__")[-1]} tool merges without the SDLC merge gate.'
+    command = (event.get('tool_input') or {}).get('command')
+    if tool == 'Bash' and isinstance(command, str):
+        return bash_reason(command)
+    return None
+
+
+def claude_hook(stdin):
+    try:
+        event = json.loads(stdin.read() or '{}')
+    except ValueError:
+        return 0
+    why = reason(event)
+    if not why:
+        return 0
+    print(f'Blocked: {why} {HOW}', file=sys.stderr)
+    return 2
+
+
+def settings_path(env=os.environ):
+    return Path(env.get('CLAUDE_SETTINGS') or Path.home() / '.claude' / 'settings.json')
+
+
+def with_hook(settings, command):
+    """`settings` with the hook on Bash and on the MCP merge tools; unchanged (False) when it already runs it."""
+    entries = settings.setdefault('hooks', {}).setdefault('PreToolUse', [])
+    old = [h for e in entries for h in e.get('hooks') or [] if str(h.get('command', '')).endswith(OLD_MARK)]
+    for hook in old:
+        hook['command'] = command
+    have = {(e.get('matcher'), h.get('command')) for e in entries for h in e.get('hooks') or []}
+    added = False
+    for matcher in ('Bash', MCP_MATCHER):
+        if (matcher, command) not in have:
+            entries.append({'matcher': matcher, 'hooks': [{'type': 'command', 'command': command}]})
+            added = True
+    return settings, added or bool(old)
+
+
+def install(path):
+    try:
+        settings = json.loads(path.read_text()) if path.exists() else {}
+    except ValueError:
+        print(f'merge-guard: {path} is not JSON; fix it, then install again.', file=sys.stderr)
+        return 1
+    settings, added = with_hook(settings, f'{ROOT}/{MARK}')
+    if added:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(settings, indent=2) + '\n')
+    print(f'merge-guard: {path} {"now runs" if added else "already runs"} {MARK}')
+    return 0
+
+
+def installed(path):
+    try:
+        text = path.read_text()
+        return MARK in text or OLD_MARK in text
+    except OSError:
+        return False
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('command', choices=['claude-hook', 'install', 'check'])
+    args = parser.parse_args(argv)
+    if args.command == 'claude-hook':
+        return claude_hook(sys.stdin)
+    if args.command == 'install':
+        return install(settings_path())
+    if installed(settings_path()):
+        return 0
+    print(f'merge-guard: {settings_path()} does not run {MARK}; run bin/harness merge-guard install', file=sys.stderr)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

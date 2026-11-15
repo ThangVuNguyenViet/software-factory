@@ -109,7 +109,7 @@ export function createAoRoleTools(registerCodemode: Registrar, helpers: PiHelper
     });
 
     // Nested calls from codemode scripts arrive here too, with parentToolCallId.
-    // Every ao spawn, from either role, first asks bin/capacity for room (capacity-guard.mjs).
+    // Every ao spawn, from either role, first asks bin/machine capacity for room (capacity-guard.mjs).
     const exec = (cmd: string, args: string[], options: object) => pi.exec(cmd, args, options);
     const spawnGuard = (event: { toolName?: string; input?: { command?: unknown } }) =>
       event.toolName === 'bash' ? capacityBlock(event.input?.command, { exec }) : undefined;

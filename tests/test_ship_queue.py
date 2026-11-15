@@ -1,4 +1,4 @@
-"""The machine's gate queue (bin/shipgate.py), replayed with real processes under a temporary lock path, never the live one.
+"""The machine's gate queue (libexec/shipgate.py), replayed with real processes under a temporary lock path, never the live one.
 
 The first test reproduces what held hackathon's gates for 89 minutes on 12 Nov 2026: software-factory's bin/ship took the lock with a
 blocking flock, so a gate that polls every few seconds lost every hand-over. The rest show the fix: first come, first served; memory

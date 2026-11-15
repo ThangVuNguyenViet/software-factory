@@ -1,4 +1,4 @@
-"""bin/merge-events: the last merges per project with bin/merge-watch's receipt fields; no receipt or a slow one is marked."""
+"""bin/loop merge-events: the last merges per project with bin/loop merge-watch's receipt fields; no receipt or a slow one is marked."""
 
 import importlib.machinery
 import importlib.util
@@ -24,7 +24,7 @@ def load(name, path):
     return module
 
 
-events = load('merge_events', ROOT / 'bin' / 'merge-events')
+events = load('merge_events', ROOT / 'libexec' / 'merge-events')
 watch = events.watch
 REPO = 'ThangVuNguyenViet/software-factory'
 

@@ -201,7 +201,7 @@ class SharedRules(unittest.TestCase):
         outcome = after_merge.settle_claimed(self.slug, 7, 'b' * 40, 'a' * 40, 'm' * 40, pull={'headRefOid': 'b' * 40})
         self.assertEqual(
             [c[1:] for c in self.ran],
-            [(str(after_merge.ROOT / 'bin' / 'factory-setup'), '--sync-rules'), (str(after_merge.ROOT / 'bin' / 'sdlc-sync'), 'pull')],
+            [(str(after_merge.ROOT / 'bin' / 'loop'), 'factory-setup', '--sync-rules'), (str(after_merge.ROOT / 'bin' / 'sdlc'), 'sync', 'pull')],
         )
         self.assertTrue(outcome['rules_synced']['ok'])
         self.assertTrue(any(line.startswith('SDLC: ') for line in outcome['rules_synced']['lines']))

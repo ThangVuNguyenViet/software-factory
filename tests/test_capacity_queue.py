@@ -1,4 +1,4 @@
-"""`bin/capacity wait` (sf#196): the Mac's session start queue, driven by recorded measurements (a fake ps, lsof, sysctl and df)."""
+"""`bin/machine capacity wait` (sf#196): the Mac's session start queue, driven by recorded measurements (a fake ps, lsof, sysctl and df)."""
 
 import contextlib
 import importlib.machinery
@@ -62,7 +62,7 @@ class Queue(Processes):
             waiter.communicate()
 
     def waiter(self, *args):
-        process = subprocess.Popen([str(ROOT / 'bin/capacity'), 'wait', *args], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        process = subprocess.Popen([str(ROOT / 'libexec/capacity'), 'wait', *args], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True)  # fmt: skip
         self.waiters.append(process)
         return process
@@ -100,7 +100,7 @@ class StartQueue(Queue):
         self.assertEqual([s['name'] for s in self.starts()], ['first'], 'no room for a second session in hackathon')
         self.assertIn('1 live sessions in hackathon, the cap is 1', self.events('refused')[0]['reasons'][0])
         status = subprocess.run(
-            [str(ROOT / 'bin/capacity'), 'wait', '--status'], env=self.env, capture_output=True, text=True, check=False
+            [str(ROOT / 'libexec/capacity'), 'wait', '--status'], env=self.env, capture_output=True, text=True, check=False
         ).stdout
         self.assertIn('2 waiting to start', status)
         self.assertIn('waiting for: 1 live sessions in hackathon', status)
@@ -174,7 +174,7 @@ class StartQueue(Queue):
 
 
 def load_capacity():
-    loader = importlib.machinery.SourceFileLoader('capacity_bin', str(ROOT / 'bin/capacity'))
+    loader = importlib.machinery.SourceFileLoader('capacity_bin', str(ROOT / 'libexec/capacity'))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader('capacity_bin', loader))
     loader.exec_module(module)
     return module
@@ -184,7 +184,7 @@ class SessionStartHook(Queue):
     """sf#197: every new Claude Code session on the Mac waits in the queue in its SessionStart hook."""
 
     def hook(self, event):
-        return subprocess.run([str(ROOT / 'bin/capacity'), 'session-start'], input=json.dumps(event), env=self.env, capture_output=True,
+        return subprocess.run([str(ROOT / 'libexec/capacity'), 'session-start'], input=json.dumps(event), env=self.env, capture_output=True,
                               text=True, timeout=60, check=False)  # fmt: skip
 
     def test_a_new_session_takes_its_turn_and_a_resumed_one_does_not(self):
@@ -222,8 +222,8 @@ class SessionStartHook(Queue):
         )
         shell = self.proc('/bin/zsh -c hook', ppid=top['pid'])
         nested = self.proc('claude -p "summarise"', ppid=shell['pid'])
-        hook = self.proc('bin/capacity session-start', ppid=nested['pid'])
-        first = self.proc('bin/capacity session-start', ppid=shell['pid'])
+        hook = self.proc('bin/machine capacity session-start', ppid=nested['pid'])
+        first = self.proc('bin/machine capacity session-start', ppid=shell['pid'])
         procs = [wrapper, top, shell, nested, hook, first]
         self.assertEqual(capacity.session_agent(procs, hook['pid']), (nested['pid'], True))
         self.assertEqual(capacity.session_agent(procs, first['pid']), (top['pid'], False), "the Claude app's wrapper is not a parent agent")
@@ -233,7 +233,7 @@ class SessionStartHook(Queue):
         settings = self.root / 'settings.json'
         settings.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Bash', 'hooks': []}]}, 'model': 'x'}))
         self.env['CLAUDE_SETTINGS'] = str(settings)
-        run = lambda *a: subprocess.run([str(ROOT / 'bin/capacity'), *a], env=self.env, capture_output=True, text=True, check=False)
+        run = lambda *a: subprocess.run([str(ROOT / 'libexec/capacity'), *a], env=self.env, capture_output=True, text=True, check=False)
         self.assertEqual(run('installed').returncode, 1)
         self.assertEqual(run('install').returncode, 0)
         self.assertEqual(run('install').returncode, 0)
@@ -242,8 +242,19 @@ class SessionStartHook(Queue):
         self.assertEqual(len(found['hooks']['PreToolUse']), 1)
         [entry] = found['hooks']['SessionStart']
         self.assertEqual(entry['matcher'], 'startup')
-        self.assertEqual(entry['hooks'], [{'type': 'command', 'command': f'{ROOT}/bin/capacity session-start', 'timeout': 600}])
+        self.assertEqual(entry['hooks'], [{'type': 'command', 'command': f'{ROOT}/bin/machine capacity session-start', 'timeout': 600}])
         self.assertEqual(run('installed').returncode, 0)
+
+    def test_install_rewrites_the_hook_installed_under_its_old_name(self):
+        settings = self.root / 'settings.json'
+        hook = {'type': 'command', 'command': f'{ROOT}/bin/capacity session-start', 'timeout': 600}
+        settings.write_text(json.dumps({'hooks': {'SessionStart': [{'matcher': 'startup', 'hooks': [hook]}]}}))
+        self.env['CLAUDE_SETTINGS'] = str(settings)
+        run = lambda *a: subprocess.run([str(ROOT / 'libexec/capacity'), *a], env=self.env, capture_output=True, text=True, check=False)
+        self.assertEqual(run('installed').returncode, 0, 'the old name still runs the hook for one release')
+        self.assertEqual(run('install').returncode, 0)
+        [entry] = json.loads(settings.read_text())['hooks']['SessionStart']
+        self.assertEqual(entry['hooks'], [{**hook, 'command': f'{ROOT}/bin/machine capacity session-start'}])
 
 
 if __name__ == '__main__':

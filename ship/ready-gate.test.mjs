@@ -191,11 +191,11 @@ test('a reviewed PR that skipped an SDLC stage is warned naming the stage, and a
   assert.equal(verdict({ statuses: [status('success')], sdlc: missing }).action, 'warn');
 });
 
-test('sdlcProblem fails closed when bin/sdlc-check cannot run', async () => {
+test('sdlcProblem fails closed when bin/sdlc check cannot run', async () => {
   const { sdlcProblem } = await import('./sdlc.mjs');
   assert.equal(sdlcProblem('o/r', 9, 'ready', [], () => ''), null);
   const failing = () => { const error = new Error('x'); error.status = 1; error.stdout = 'PR 9 may not go ready: missing Ticket'; throw error; };
   assert.match(sdlcProblem('o/r', 9, 'ready', [], failing), /missing Ticket/);
   const absent = () => { const error = new Error('ENOENT'); error.code = 'ENOENT'; throw error; };
-  assert.match(sdlcProblem('o/r', 9, 'ready', [], absent), /sdlc-check exited/);
+  assert.match(sdlcProblem('o/r', 9, 'ready', [], absent), /sdlc check exited/);
 });

@@ -1,4 +1,4 @@
-"""bin/skill-run against the real aip, with a skill built in a temporary folder and every state folder moved there too."""
+"""bin/sdlc skill-run against the real aip, with a skill built in a temporary folder and every state folder moved there too."""
 
 import json
 import os
@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-SKILL_RUN = Path(__file__).resolve().parent.parent / 'bin' / 'skill-run'
+SKILL_RUN = Path(__file__).resolve().parent.parent / 'libexec' / 'skill-run'
 PROCEDURE = """```yaml
 purpose: A test procedure.
 trigger_when: [A test runs it.]

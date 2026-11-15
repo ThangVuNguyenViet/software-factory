@@ -1,6 +1,6 @@
 """One gate for the queue tests: `gate_worker.py NAME LOG HOLD_SECONDS [new|blocking|poll]`.
 
-new       bin/shipgate.py's machine_gate (the fix)
+new       libexec/shipgate.py's machine_gate (the fix)
 blocking  the gate of software-factory bin/ship before the fix (main b6ce2c7): a blocking flock, no queue file, no holder file, and the
           memory wait inside the lock
 poll      the gate of deepseek-stack's ship: a queue file and a holder file, then a non-blocking flock every SHIP_GATE_POLL_SECONDS
@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'bin'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'libexec'))
 import shipgate
 
 name, log, hold = sys.argv[1], Path(sys.argv[2]), float(sys.argv[3])

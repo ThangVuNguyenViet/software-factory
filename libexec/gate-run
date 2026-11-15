@@ -10,7 +10,7 @@ Every entry point that starts a gate goes through here or through `ship gate`, w
 a capture that builds and serves two checkouts, ao-patch's go test and vitest. It
   - refuses at once (exit 3) when a gate already runs or waits for this worktree, naming its pid and command;
   - refuses (exit 4) when the disk has less than SHIP_GATE_MIN_FREE_GIB (6) free, before it queues and again when its turn comes;
-  - takes a ticket in the machine queue (bin/shipgate.py) and prints its place, the holder and the expected wait while it waits;
+  - takes a ticket in the machine queue (libexec/shipgate.py) and prints its place, the holder and the expected wait while it waits;
   - runs the command in its own process group, ends the whole group past --timeout (exit 124) or when stopped, and frees the slot.
 
 Inside a gate that already holds a slot (an ancestor process is a holder: SHIP_GATE_HELD, or a holder file names it) the command runs at
@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 # shipgate.py and machine.py stay in bin/ beside the scripts that share them.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'bin'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
 import shipgate
 
 EXIT_ALREADY_RUNNING = 3

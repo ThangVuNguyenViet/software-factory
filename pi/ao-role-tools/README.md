@@ -20,7 +20,7 @@ Each part is a hook in this package, with its test:
 | Part | Hook | Code | Test |
 | --- | --- | --- | --- |
 | One tool: bash, one allowlisted command per call | `session_start` (`setActiveTools(['bash'])`), `tool_call` | `policy.mjs` | `policy.test.mjs`, `e2e.test.mjs` |
-| One short status call | bash runs `orchestrator-status` | `../../bin/orchestrator-status` | `../../tests/test_orchestrator_status.py` |
+| One short status call | bash runs `orchestrator-status` | `../../bin/loop orchestrator-status` | `../../tests/test_orchestrator_status.py` |
 | Any command output cut at 2500 characters | `tool_result` | `policy.mjs` `capToolOutput` | `policy.test.mjs`, `extension.test.mjs` |
 | Replies: status lines and links, 600 characters | `message_start`, `message_update`, `message_end`, `turn_end` | `reply.mjs` | `reply.test.mjs`, `e2e.test.mjs` |
 | Worker reports: one line each with the session link | `input`, `context` | `report-digest.mjs` | `report-digest.test.mjs`, `e2e.test.mjs` |
@@ -55,7 +55,7 @@ Bash runs one command, optionally with one trailing `2>&1`:
 | Command | Allowed forms |
 | --- | --- |
 | `orchestrator-status` | `[--project <id>]... [--hours <n>]`, the status view below |
-| `factory-status` | `[--project <id>]... [--hours <n>]`; not `--json` (every row into context). Refused until software-factory has `bin/factory-status` (PR 111) |
+| `factory-status` | `[--project <id>]... [--hours <n>]`; not `--json` (every row into context). Refused until software-factory has `bin/loop factory-status` (PR 111) |
 | `ao spawn`, `ao send`, `ao status`, `ao report` | any arguments, except `ao spawn --mode tui` (O7) |
 | `session-archive` | `[--apply] [--json] <session id>...`, the only way to retire a worker (O9): it refuses an active session and saves unsaved work to `rescue/<id>-<topic>` first |
 | `ao session` | `ls`, `list`, `get`, `restore` (not `kill`, O9); not `--transcript`, `--before`, `--cap` (reading a worker's conversation) |
@@ -78,7 +78,7 @@ literal.
 
 ### orchestrator-status
 
-`bin/orchestrator-status [--project ID] [--hours H]` prints, per project, one line per live worker and one line per open PR:
+`bin/loop orchestrator-status [--project ID] [--hours H]` prints, per project, one line per live worker and one line per open PR:
 
 ```
 orchestrator-status 2026-11-12T09:06:08Z factory-status fetched_at 2026-11-12T09:07:05Z
@@ -88,7 +88,7 @@ hackathon
   +16 lines cut (orchestrator-status --project hackathon)
 ```
 
-PR lines come from `bin/factory-status --json --hours 0` (REST through ghcache, its quota floor, STALE after 120 s); worker lines
+PR lines come from `bin/loop factory-status --json --hours 0` (REST through ghcache, its quota floor, STALE after 120 s); worker lines
 from one `ao session ls --json`; each worker's last report age and state from AO's `ao.db`, opened read-only. Active workers come
 first; idle ones are listed only when they acted in the last H hours (default 24) and counted otherwise. At most 8 worker and 8 PR
 lines per project, 160 characters per line, 2400 in all with every project keeping its name and at least one line. Exit 3 when any

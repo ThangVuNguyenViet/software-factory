@@ -6,7 +6,7 @@
 //
 // The review-link block bin/ship publish writes at the top of the description (ship/review-link.mjs), naming the head sha, is the
 // review from any harness. Without it the PR fails; the lines below say what else is checked, to name what is missing.
-// A valid local receipt from bin/ship-local for the head (ship/receipt.mjs) counts first, with no Orchestrator or GitHub call beyond the
+// A valid local receipt from libexec/ship-local for the head (ship/receipt.mjs) counts first, with no Orchestrator or GitHub call beyond the
 // PR list. Otherwise a page counts only when it is a registered artifact of the Orchestrator session that owns the PR (`ao session ls --json` names the
 // session by PR number in the project; `ao session get <id> --json` lists its artifactFiles) and it carries, for the PR's head sha,
 // what ship/stamp.mjs writes and signs: the head sha, the PR link, the local Merge link for that sha and the gate passed on it, and
@@ -105,7 +105,7 @@ function main(argv) {
   let listing;
   const ao = (args) => (args[1] === 'ls' ? (listing ??= aoJson(args)) : aoJson(args));
   // The owner reviews from the published page (owner, 2026-11-13), so a ready PR needs the review-link block bin/ship publish writes,
-  // naming its head, whatever harness published it. A PR without one is judged as before: a valid local receipt (bin/ship-local), else
+  // naming its head, whatever harness published it. A PR without one is judged as before: a valid local receipt (libexec/ship-local), else
   // a page registered in an Orchestrator session; a PR that passes only those is listed with what is missing.
   const results = verdicts(prs, (pr) => linkedVerdict(pr, () => (receiptProblem(repo, pr.number, pr.head) === null
     ? { page: receiptFile(repo, pr.number, pr.head), problem: null }

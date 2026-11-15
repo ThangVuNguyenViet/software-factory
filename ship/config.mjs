@@ -6,7 +6,7 @@
 //     "project": "<id>",              the Orchestrator project whose sessions register the review pages (AO_PROJECT_ID wins)
 //     "build": "<command>",           what builds the page, named in messages that ask for a new one
 //     "publisher": "<name>",          the ship/publishers/ adapter to ask for; SHIP_PUBLISHER wins. Empty: the session's, else local
-//     "skip": ["*.md", ...],          files whose change needs no code review (bin/ship_review.py DEFAULT_SKIP when absent)
+//     "skip": ["*.md", ...],          files whose change needs no code review (libexec/ship_review.py DEFAULT_SKIP when absent)
 //     "effort": "medium",             the AO reviewer's effort for this project's one review per head
 //     "merge": "<command>",           the terminal command that merges only the reviewed commit, with {pr}, {commit}, {repo}, {root}
 //                                     (the main checkout) and {factory} (software-factory's), so it runs from any folder; shown on the PR
@@ -23,7 +23,7 @@ export const DEFAULTS = Object.freeze({
   project: null,
   build: "the project's ship procedure",
   publisher: '',
-  // Read by bin/ship_review.py, which owns their defaults; here so a project may set them without failing this check.
+  // Read by libexec/ship_review.py, which owns their defaults; here so a project may set them without failing this check.
   skip: null,
   effort: 'medium',
   // Pinned to the reviewed head, so a later push cannot slip in, and through the SDLC merge gate and the loop's merge event (sf#165):

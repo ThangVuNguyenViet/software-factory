@@ -1,4 +1,4 @@
-"""bin/factory-status: one fresh read of every project's PRs, with its age. GitHub and AO are fakes; ghcache's real cache runs."""
+"""bin/loop factory-status: one fresh read of every project's PRs, with its age. GitHub and AO are fakes; ghcache's real cache runs."""
 
 import contextlib
 import importlib.machinery
@@ -20,7 +20,7 @@ import ghcache
 
 
 def load():
-    loader = importlib.machinery.SourceFileLoader('factory_status', str(ROOT / 'bin' / 'factory-status'))
+    loader = importlib.machinery.SourceFileLoader('factory_status', str(ROOT / 'libexec' / 'factory-status'))
     spec = importlib.util.spec_from_loader('factory_status', loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
@@ -192,7 +192,7 @@ class FactoryStatus(unittest.TestCase):
 
     def test_one_quota_floor_constant_is_shared_with_ghcache(self):
         self.assertIs(status.ghcache, ghcache)
-        self.assertNotIn('RATE_FLOOR =', (ROOT / 'bin' / 'factory-status').read_text())
+        self.assertNotIn('RATE_FLOOR =', (ROOT / 'libexec' / 'factory-status').read_text())
 
 
 if __name__ == '__main__':

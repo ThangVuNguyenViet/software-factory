@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- bin/merge-watch: one REST poller for every AO project's merges and CI. Not loaded by anything in this repository.
-     Load:   cp bin/dev.dartdesk.merge-watch.plist ~/Library/LaunchAgents/ && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.dartdesk.merge-watch.plist
+<!-- bin/loop merge-watch: one REST poller for every AO project's merges and CI. Not loaded by anything in this repository.
+     Load:   cp launchd/dev.dartdesk.merge-watch.plist ~/Library/LaunchAgents/ && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.dartdesk.merge-watch.plist
      Unload: launchctl bootout gui/$(id -u)/dev.dartdesk.merge-watch && rm ~/Library/LaunchAgents/dev.dartdesk.merge-watch.plist -->
 <plist version="1.0">
 <dict>
@@ -9,7 +9,8 @@
   <key>ProgramArguments</key>
   <array>
     <string>/usr/bin/python3</string>
-    <string>/Users/vietthangvunguyen/Workspace/software-factory/bin/merge-watch</string>
+    <string>/Users/vietthangvunguyen/Workspace/software-factory/bin/loop</string>
+    <string>merge-watch</string>
     <string>run</string>
   </array>
   <key>EnvironmentVariables</key>

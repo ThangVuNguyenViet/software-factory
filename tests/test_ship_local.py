@@ -1,4 +1,4 @@
-"""bin/ship-local: the one command a worker runs at the end. It runs with the network off, writes the signed receipt
+"""libexec/ship-local: the one command a worker runs at the end. It runs with the network off, writes the signed receipt
 software-factory-71's Merge button reads, and posts the page to the thread before the gate and again when it ends."""
 
 import hashlib
@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SHIP_LOCAL = ROOT / 'bin' / 'ship-local'
+SHIP_LOCAL = ROOT / 'libexec' / 'ship-local'
 SANDBOX = shutil.which('sandbox-exec')
 # macOS sandbox profile: everything allowed except the network. A GitHub call would fail, so the command must make none.
 NO_NETWORK = '(version 1)(allow default)(deny network*)(allow network* (local unix))'

@@ -1,4 +1,4 @@
-"""bin/merge-watch: one REST poller hands every merge to AO once and leaves a receipt.
+"""bin/loop merge-watch: one REST poller hands every merge to AO once and leaves a receipt.
 
 GitHub is a fake that replays a recorded REST payload (tests/fixtures/merge-watch, software-factory PR 116 as GitHub returned it);
 AO is a fake that records each `ao send`. The ledger and the merge reaction are the real code; only the reaction's GitHub and AO calls
@@ -31,7 +31,7 @@ def load(name, path):
     return module
 
 
-watch = load('merge_watch', ROOT / 'bin' / 'merge-watch')
+watch = load('merge_watch', ROOT / 'libexec' / 'merge-watch')
 button = load('merge_button_for_watch', ROOT / 'libexec' / 'merge-button')
 RECORDED = json.loads((ROOT / 'tests/fixtures/merge-watch/sf-116-merged.json').read_text())['closed']
 REPO = 'ThangVuNguyenViet/software-factory'
@@ -99,7 +99,7 @@ class WithWatch(unittest.TestCase):
         for target, name, value in (
             (after_merge, 'settle_seen', seen),
             (after_merge, 'reviewed_on_github', lambda repo, pr: None),
-            # REPO is software-factory itself, so the reaction would run the real `bin/factory-setup --sync-rules` against AO (#136).
+            # REPO is software-factory itself, so the reaction would run the real `bin/loop factory-setup --sync-rules` against AO (#136).
             (after_merge, 'sync_shared_rules', lambda repo: None),
             (watch, 'send', self.record_send),
         ):
@@ -295,21 +295,21 @@ class Poller(WithWatch):
 
 class Never(unittest.TestCase):
     def test_no_graphql_and_no_loop_run(self):
-        source = (ROOT / 'bin' / 'merge-watch').read_text()
+        source = (ROOT / 'libexec' / 'merge-watch').read_text()
         self.assertNotIn('graphql', source.lower().replace('never graphql', ''))
         for spawn in ("'spawn'", 'run_loop', 'on_github.py', 'launch.py'):
             self.assertNotIn(spawn, source)
 
     def test_the_plist_is_not_loaded_by_anything_in_the_repository(self):
-        plist = (ROOT / 'bin' / 'dev.dartdesk.merge-watch.plist').read_text()
+        plist = (ROOT / 'launchd' / 'dev.dartdesk.merge-watch.plist').read_text()
         self.assertIn('/usr/bin/python3', plist)
-        for path in (ROOT / 'bin').iterdir():
+        for path in [*(ROOT / 'bin').iterdir(), *(ROOT / 'libexec').iterdir(), *(ROOT / 'launchd').iterdir()]:
             if path.name != 'dev.dartdesk.merge-watch.plist' and path.is_file():
                 self.assertNotIn('bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.dartdesk.merge-watch', path.read_text(errors='ignore'))
 
     def test_it_imports_on_the_macs_python_3_9(self):
         done = subprocess.run(
-            ['/usr/bin/python3', str(ROOT / 'bin' / 'merge-watch'), '--help'], check=False, capture_output=True, text=True
+            ['/usr/bin/python3', str(ROOT / 'libexec' / 'merge-watch'), '--help'], check=False, capture_output=True, text=True
         )
         if done.returncode == 127 or not Path('/usr/bin/python3').exists():
             self.skipTest('no /usr/bin/python3')

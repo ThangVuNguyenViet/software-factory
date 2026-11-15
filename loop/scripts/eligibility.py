@@ -2,7 +2,7 @@
 The loop never closes a ticket: closing is the owner's reply (`close <n>`, run_loop.py --close) or the merge of a PR that marks it.
 
 Deterministic checks come first, each in its own function. What they leave undecided goes to the decision model (Fastino), through the
-`eligibility` procedure (../eligibility/SKILL.md) run by bin/skill-run. When the model is unsure, fails or has no key,
+`eligibility` procedure (../eligibility/SKILL.md) run by bin/sdlc skill-run. When the model is unsure, fails or has no key,
 skill-run pauses the run for the agent: the ticket goes to eligibility-pending.json, dispatch.json carries one `eligibility` task for the
 agent (assets/eligibility.md), and the agent answers with `eligibility.py --answer <key> <verdict>`, which resumes that run and caches the
 answer. Until then the ticket is "not checked" and stays in Ready to start. Answers are cached by ticket and last update, and each event
@@ -27,7 +27,7 @@ LOOP = ROOT / 'plans/reports/loop'
 CACHE = LOOP / 'eligibility-cache.json'
 PENDING = LOOP / 'eligibility-pending.json'
 RUNS = LOOP / 'eligibility-runs'
-SKILL_RUN = os.environ.get('SKILL_RUN') or str(ROOT / 'bin/skill-run')
+SKILL_RUN = os.environ.get('SKILL_RUN') or str(ROOT / 'libexec/skill-run')
 RESUME = re.compile(r'skill-run --resume ([0-9a-zA-Z_-]+)')
 PROPOSED = re.compile(r'It proposes (\{.*?\}) for this state')
 DEFAULTS = {'close_after_days': 60, 'model_calls': 30, 'model_timeout': 90, 'model_retry_minutes': 60}

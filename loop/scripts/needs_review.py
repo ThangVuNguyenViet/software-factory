@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes the owner's single list: review pages to approve, tickets waiting on them, what is running, what starts next, what the loop
-proposes to close and what is parked. Each ticket ready to start is its GitHub link, with what it lacks before `start <n>` (bin/sdlc-check
+proposes to close and what is parked. Each ticket ready to start is its GitHub link, with what it lacks before `start <n>` (bin/sdlc check
 --gate start).
 
 stdin:  {"state": {"proposal": str, "stale": str, "parked": str, "running": str, "to_close": str, "not_checked": str}}

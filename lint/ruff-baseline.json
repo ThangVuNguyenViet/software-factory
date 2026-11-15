@@ -9,11 +9,11 @@
    "PLW1509": 1,
    "PLW1510": 1
   },
-  "bin/skill-run": {
+  "libexec/skill-run": {
    "I001": 1,
    "SIM115": 1
   },
-  "bin/worktree-sweep": {
+  "libexec/worktree-sweep": {
    "I001": 1,
    "PLW1510": 3
   },

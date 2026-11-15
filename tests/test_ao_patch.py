@@ -1,4 +1,4 @@
-"""bin/ao-patch against a fixture upstream git repository, with fake `ao` and `go` on PATH that record what they were asked to do."""
+"""bin/harness ao-patch against a fixture upstream git repository, with fake `ao` and `go` on PATH that record what they were asked to do."""
 
 import json
 import os
@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-AO_PATCH = ROOT / 'bin' / 'ao-patch'
+AO_PATCH = ROOT / 'libexec' / 'ao-patch'
 
 PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -297,8 +297,8 @@ class AoPatch(unittest.TestCase):
             'Why: Pi Chat is our default harness.',
             'Drop when: upstream makes',
             'am-0001-pi-default.patch.log',
-            'bin/ao-patch export --tag v0.2.0',
-            'bin/ao-patch rebase --tag v0.2.0',
+            'bin/harness ao-patch export --tag v0.2.0',
+            'bin/harness ao-patch rebase --tag v0.2.0',
             'Never touch /Applications/Agent Orchestrator.app',
             'open one PR',
         ):
@@ -393,7 +393,7 @@ class AoPatch(unittest.TestCase):
         self.make_app('0.2.0')
         first = self.ao_patch('watch', check=0)
         self.assertIn('v0.2.0 already contains 0001-pi-default.patch', first.stdout)
-        self.assertIn('patched build for v0.2.0 is ready, run bin/ao-patch install', first.stdout)
+        self.assertIn('patched build for v0.2.0 is ready, run bin/harness ao-patch install', first.stdout)
         # The 6-hourly pass is current and quiet about it.
         self.assertNotIn('already contains', self.ao_patch('watch', check=0).stdout)
         # The step it names: rebase writes a lock without the dropped patch.
@@ -520,7 +520,7 @@ class AoPatch(unittest.TestCase):
         daemon = self.make_app('0.1.0')
         first = self.ao_patch('watch', check=0)
         self.assertIn('v0.1.0: rebasing', first.stdout)
-        self.assertIn('patched build for v0.1.0 is ready, run bin/ao-patch install', first.stdout)
+        self.assertIn('patched build for v0.1.0 is ready, run bin/harness ao-patch install', first.stdout)
         again = self.ao_patch('watch', check=0)
         self.assertIn('v0.1.0: the patched build is current', again.stdout)
         self.assertNotIn('is ready', again.stdout)
@@ -537,7 +537,7 @@ class AoPatch(unittest.TestCase):
         after = self.ao_patch('watch', check=0)
         self.assertIn('the app replaced the patched daemon', after.stdout)
         self.assertIn('v0.2.0: rebasing', after.stdout)
-        self.assertIn('patched build for v0.2.0 is ready, run bin/ao-patch install', after.stdout)
+        self.assertIn('patched build for v0.2.0 is ready, run bin/harness ao-patch install', after.stdout)
         self.assertTrue((self.cache / 'builds/v0.2.0/build.json').exists())
         self.assertIsNone(json.loads(state_path.read_text())['installed'])
         self.assertEqual(self.spawn_calls(), [])
@@ -663,7 +663,7 @@ class AoPatch(unittest.TestCase):
         self.make_patch('0001-pi-default.patch', 'backend/internal/chat/default.go', '"claude-code"', '"pi"')
         self.make_app('0.1.0')
         p = self.ao_patch('watch', check=0)
-        self.assertIn('patched build for v0.1.0 is ready, run bin/ao-patch install. Command: ', p.stdout)
+        self.assertIn('patched build for v0.1.0 is ready, run bin/harness ao-patch install. Command: ', p.stdout)
         daemon = self.app / 'Contents/Resources/daemon/ao'
         self.assertIn(f"Rollback: cp -p '{self.cache}/backup/0.1.0/ao' '{daemon}' && kill -9 $(pgrep -f '^{daemon} daemon$')", p.stdout)
         self.assertEqual(self.ao_patch('watch', check=0).stdout.count('is ready'), 0)
@@ -675,13 +675,14 @@ class AoPatch(unittest.TestCase):
 
     def test_check_plist_watches_the_daemon_and_polls_every_ten_minutes(self):
         out = subprocess.run(
-            ['plutil', '-convert', 'json', '-o', '-', str(ROOT / 'bin' / 'dev.dartdesk.ao-patch-check.plist')],
+            ['plutil', '-convert', 'json', '-o', '-', str(ROOT / 'launchd' / 'dev.dartdesk.ao-patch-check.plist')],
             capture_output=True,
             check=True,
         )
         plist = json.loads(out.stdout)
-        self.assertEqual(plist['ProgramArguments'][1:], ['check'])
-        self.assertTrue(plist['ProgramArguments'][0].endswith('/bin/ao-patch'))
+        self.assertEqual(plist['ProgramArguments'][2:], ['check'])
+        self.assertTrue(plist['ProgramArguments'][0].endswith('/bin/harness'))
+        self.assertEqual(plist['ProgramArguments'][1], 'ao-patch')
         self.assertEqual(plist['StartInterval'], 600)
         self.assertEqual(
             plist['WatchPaths'],
@@ -696,14 +697,15 @@ class AoPatch(unittest.TestCase):
 
     def test_watch_plist_runs_every_six_hours(self):
         out = subprocess.run(
-            ['plutil', '-convert', 'json', '-o', '-', str(ROOT / 'bin' / 'dev.dartdesk.ao-patch-watch.plist')],
+            ['plutil', '-convert', 'json', '-o', '-', str(ROOT / 'launchd' / 'dev.dartdesk.ao-patch-watch.plist')],
             capture_output=True,
             check=True,
         )
         plist = json.loads(out.stdout)
         self.assertEqual(plist['StartInterval'], 6 * 3600)
         self.assertEqual(plist['ProgramArguments'][-1], 'watch')
-        self.assertTrue(plist['ProgramArguments'][0].endswith('/bin/ao-patch'))
+        self.assertTrue(plist['ProgramArguments'][0].endswith('/bin/harness'))
+        self.assertEqual(plist['ProgramArguments'][1], 'ao-patch')
 
     def test_every_kit_patch_has_why_and_drop_when(self):
         for path in sorted((ROOT / 'ao-patches' / 'patches').glob('*.patch')):

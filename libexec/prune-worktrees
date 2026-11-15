@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Removes the AO worktrees of sessions that have exited or been terminated, so a project stays under its worktree cap. Dry run by default.
+
+  prune-worktrees [--project ID ...] [--apply] [--json]
+
+The cap is ship.json `capacity.maxWorktrees` (15, libexec/machine.py); bin/machine capacity refuses a spawn at it. For each folder under
+$AO_DATA_DIR/worktrees/<project>/ (every AO project by default):
+  - a live session (AO lists it as neither exited nor terminated) is never touched;
+  - a folder AO does not list is reported and left: no session can say whose work it holds;
+  - a worktree on the project's hold list (ship.json `capacity.holdWorktrees`: session ids or worktree paths, each a string or
+    {"id" or "path", "reason"}) is printed as HELD with its reason and never archived, even with --apply; when a held worktree belongs
+    to a terminated session, `ao session cleanup` is not run for that project, since it cannot skip one session. A project whose hold
+    list cannot be read is left alone entirely, and the run exits 1;
+  - an exited or terminated session is archived through software-factory-58's bin/machine session-archive (`--apply --json <id>`), which
+    first pushes anything uncommitted or unpushed to rescue/<session>-<topic> and refuses when that push fails; then
+    `ao session cleanup --project <id>`, answered yes, removes what is left of terminated sessions' folders.
+Without --apply each one is listed with what would happen: "clean and pushed" or "rescue first" (its uncommitted paths and commits on
+no remote branch). A worktree that is still there after --apply is reported.
+
+Environment: AO, AO_DATA_DIR (libexec/machine.py), SESSION_ARCHIVE (the archive command, default bin/machine session-archive beside this script).
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import machine
+
+ARCHIVE = Path(__file__).resolve().parent / 'session-archive'
+
+
+def git(tree, *args):
+    return subprocess.run(['git', '-C', str(tree), *args], text=True, capture_output=True, timeout=60, check=False)
+
+
+def at_risk(tree):
+    """(uncommitted paths, commits on no remote branch) of a worktree; ([], []) when it holds no git checkout."""
+    if not (tree / '.git').exists():
+        return [], []
+    dirty = [row[3:] for row in git(tree, 'status', '--porcelain', '--untracked-files=all').stdout.splitlines()]
+    unpushed = git(tree, 'rev-list', 'HEAD', '--not', '--remotes').stdout.split()
+    return dirty, unpushed
+
+
+def plan(project_id, sessions, hold):
+    """[{session, worktree, state, action, detail}] for every worktree folder of the project. `hold` is machine.holds(project_id)."""
+    rows = []
+    for name in machine.worktrees(project_id):
+        tree = machine.ao_data() / 'worktrees' / project_id / name
+        session = sessions.get(name)
+        row = {'session': name, 'project': project_id, 'worktree': str(tree), 'state': None, 'action': None, 'detail': ''}
+        reason = machine.held(name, tree, hold)
+        if reason:
+            state = None if session is None else ('terminated' if session.get('isTerminated') else session.get('status'))
+            row.update(state=state, action='HELD', detail=reason)
+        elif session is None:
+            row.update(state='not listed by AO', action='left', detail='no session says whose work it holds')
+        elif not machine.is_dead(session) or machine.activity_state(session) == 'active':
+            row.update(state=session.get('status'), action='live, left alone')
+        else:
+            dirty, unpushed = at_risk(tree)
+            row['state'] = 'terminated' if session.get('isTerminated') else session.get('status')
+            if dirty or unpushed:
+                row.update(action='rescue first', detail=f'{len(dirty)} uncommitted path(s), {len(unpushed)} commit(s) on no remote branch')
+            else:
+                row.update(action='clean and pushed')
+        rows.append(row)
+    return rows
+
+
+def archive(session_id):
+    command = os.environ.get('SESSION_ARCHIVE') or str(ARCHIVE)
+    if not Path(command).exists():
+        # TODO(software-factory-58): bin/machine session-archive is PR #113, not on main yet. Until it is, nothing is archived.
+        return 'skipped', f'{command} is not installed yet (software-factory-58, PR #113); nothing archived'
+    done = subprocess.run([command, '--apply', '--json', session_id], text=True, capture_output=True, timeout=600, check=False)
+    detail = (done.stderr or done.stdout).strip()[-300:]
+    try:
+        detail = json.loads(done.stdout.splitlines()[-1]).get('reason') or detail
+    except (ValueError, IndexError, AttributeError):
+        pass
+    return {0: 'archived', 3: 'refused'}.get(done.returncode, 'error'), detail
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--project', action='append', default=[])
+    parser.add_argument('--apply', action='store_true', help='archive and clean up (default: list only)')
+    parser.add_argument('--json', action='store_true')
+    args = parser.parse_args(argv)
+    try:
+        sessions = {s['id']: s for s in machine.ao_json('session', 'ls', '--all', '--include-terminated').get('data', [])}
+        projects = args.project or [p['id'] for p in machine.ao_json('project', 'ls').get('projects') or []]
+    except machine.Unavailable as error:
+        print(f'prune-worktrees: AO cannot be read, so nothing is touched: {error}', file=sys.stderr)
+        return 2
+    rows, unread = [], []
+    for project in projects:
+        try:
+            hold = machine.holds(project)
+        except (machine.Unavailable, ValueError) as error:
+            # Without its hold list nothing in the project is known to be safe to remove, so nothing there is touched.
+            unread.append(project)
+            print(f'prune-worktrees: {project} left alone, its hold list cannot be read: {error}', file=sys.stderr)
+            continue
+        rows += plan(project, sessions, hold)
+    if args.apply:
+        for row in rows:
+            if row['action'] in ('clean and pushed', 'rescue first'):
+                row['outcome'], row['outcome_detail'] = archive(row['session'])
+        # ao session cleanup cannot be told to skip a session: a project holding a terminated session's worktree is not cleaned.
+        guarded = {row['project'] for row in rows if row['action'] == 'HELD' and row['state'] == 'terminated'}
+        for project in sorted(guarded):
+            print(f'prune-worktrees: ao session cleanup not run for {project}: it would reach a held terminated worktree', file=sys.stderr)
+        for project in {row['project'] for row in rows if row.get('outcome') in ('archived', 'skipped')} - guarded:
+            subprocess.run([os.environ.get('AO', 'ao'), 'session', 'cleanup', '--project', project], input='yes\n',
+                           text=True, capture_output=True, timeout=600, check=False)  # fmt: skip
+        for row in rows:
+            if row.get('outcome'):
+                row['remains'] = Path(row['worktree']).exists()
+    if args.json:
+        print(json.dumps(rows))
+    else:
+        report(rows, args.apply)
+    return 1 if unread or any(row.get('outcome') == 'error' for row in rows) else 0
+
+
+def report(rows, applied):
+    by_project = {}
+    for row in rows:
+        by_project.setdefault(row['project'], []).append(row)
+    for project, found in by_project.items():
+        cap = machine.limits_or_default(project)['maxWorktrees']
+        prunable = [r for r in found if r['action'] in ('clean and pushed', 'rescue first')]
+        print(f'{project}: {len(found)} worktrees, cap {cap}; {len(prunable)} of exited or terminated sessions')
+        for row in found:
+            if row['action'] == 'live, left alone':
+                continue
+            outcome = f'  -> {row["outcome"]}: {row["outcome_detail"]}' if applied and row.get('outcome') else ''
+            remains = '  (still on disk)' if row.get('remains') else ''
+            detail = f' ({row["detail"]})' if row['detail'] else ''
+            print(f'  {row["session"]:<26} {row["state"] or "":<18} {row["action"]}{detail}{outcome}{remains}')
+    if not applied:
+        print(
+            'Dry run: nothing changed. --apply archives each through bin/machine session-archive (rescue branch first), then ao session cleanup.'
+        )
+
+
+if __name__ == '__main__':
+    sys.exit(main())

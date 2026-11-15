@@ -1,4 +1,4 @@
-"""loop/scripts/ci_state.py and bin/ci-state: a hosted check that never ran is NOT RUN, never failed and never a blocker.
+"""loop/scripts/ci_state.py and bin/ship ci-state: a hosted check that never ran is NOT RUN, never failed and never a blocker.
 
 The billing case is the real one from software-factory PR 121 on 2026-11-12: `static / static` completed with conclusion failure, zero
 steps, no runner, and the annotation "The job was not started because recent account payments have failed or your spending limit
