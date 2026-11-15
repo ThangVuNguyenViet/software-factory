@@ -98,9 +98,7 @@ class SdlcCheck(unittest.TestCase):
     def test_the_ship_command_counts_on_the_page_when_the_page_is_readable_here(self):
         with tempfile.TemporaryDirectory() as tmp:
             page = Path(tmp) / 'review.html'
-            body = GOOD_BODY.replace('https://claude.ai/artifact/abc123', f'file://{page}').replace(
-                'Review page:', '**Review page:**'
-            )
+            body = GOOD_BODY.replace('https://claude.ai/artifact/abc123', f'file://{page}').replace('Review page:', '**Review page:**')
             answers = self.base_answers(pull(5, body, draft=True))
             # The description carries the command, the page does not: the owner reads the page, so the stage is missing.
             page.write_text('<html><body>Review</body></html>')
