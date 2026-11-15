@@ -50,13 +50,13 @@ stateDiagram-v2
 | 7 | Local gate passed on the head (`gate`) | script | every PR | Commit status `local/gate` success on the PR's head (bin/local-ci), or `ship/reviewed` success, which the ship script posts only after the gate passed. |
 | 8 | Linked ship review page for the head (`review`) | script | every PR | The PR description links the published review page and names the head commit (7+ characters). |
 | 9 | Terminal ship command on the page (`ship_command`) | script | every PR | The PR description or page shows the terminal command that merges this PR at the reviewed head, e.g. `node scripts/ship/merge.mjs <n>` or `bin/ship --pr <n>`. |
-| 10 | Reviewed head marked (ready) (`reviewed`) | script | every PR | Commit status `ship/reviewed` success on the head, and the PR is out of draft. |
+| 10 | Reviewed head marked (ready) (`reviewed`) | script | every PR | Commit status `ship/reviewed` success on the head. No PR is ever a draft (owner, 2026-11-15); the ready gate marks any draft ready. |
 | 11 | Owner merges the reviewed head (`merge`) | owner | after the merge | The ticket loop's record of the merge (ledger `loop-ran`, written by on_github.py; nothing is posted on GitHub) says it merged the commit the owner reviewed. |
 | 12 | Unblocked tickets listed as startable (`startable`) | script | after the merge | The loop wrote what can start to plans/reports/loop/needs-review.md (its ledger `loop-ran` record counts it), which the agent chat proposes; nothing starts without `start <n>`. |
 
 ## Gates
 
-- Ready: a PR leaves draft only when Ticket, Use-case explainer, Research checked and saved, Placed on the map (wayfinder), Ask pinned down (grill), Built as stacked PRs, Local gate passed on the head, Linked ship review page for the head, Terminal ship command on the page have their artifacts (`bin/sdlc-check --gate ready`, run by `ship/ready-gate.mjs`).
+- Ready for review (no PR is ever a draft): a PR is up for review only when Ticket, Use-case explainer, Research checked and saved, Placed on the map (wayfinder), Ask pinned down (grill), Built as stacked PRs, Local gate passed on the head, Linked ship review page for the head, Terminal ship command on the page have their artifacts (`bin/sdlc-check --gate ready`, run by `ship/ready-gate.mjs`).
 - Merge: the Merge button and the terminal ship command merge only when Ticket, Use-case explainer, Research checked and saved, Placed on the map (wayfinder), Ask pinned down (grill), Built as stacked PRs, Local gate passed on the head, Linked ship review page for the head, Terminal ship command on the page, Reviewed head marked (ready) have theirs (`bin/sdlc-check --gate merge`).
 - A PR whose head branch matches `^wip/` is not in the cycle: preserved local work from 2026-11-11, not a change in the cycle; close it or give it a ticket.
 

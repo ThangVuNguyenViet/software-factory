@@ -174,7 +174,7 @@ class OnAPullRequest(unittest.TestCase):
         )
         self.assertEqual(self.local_ci('status', '--repo', 'o/r', '--sha', 'e' * 40).returncode, 3)
 
-    def test_on_push_runs_main_s_rules_not_the_prs_and_leaves_a_draft_to_its_ship_run(self):
+    def test_on_push_runs_main_s_rules_not_the_prs_and_gates_a_draft_too(self):
         marker = self.root / 'marker'
         config = json.loads((self.checkout / 'ship.json').read_text())
         config['localCi'] = {'onPush': [f'sh scripts/mark.sh {marker} # {{repo}} {{pr}} {{sha}}']}
@@ -183,10 +183,10 @@ class OnAPullRequest(unittest.TestCase):
         self.git(self.checkout, 'push', '-q', 'origin', 'main')
         self.open_pr(draft=True)
         with mock.patch.dict(os.environ, self.env):
-            result = local_ci.on_push('o/r', 7, start=lambda *a: self.fail('a draft starts no gate'))
+            result = local_ci.on_push('o/r', 7, start=lambda repo, pr: 'started')
         self.assertEqual(marker.read_text().strip(), 'main')
         self.assertEqual(result['onPush'][0]['exit'], 0)
-        self.assertIn('draft', result['gate'])
+        self.assertEqual(result['gate'], 'started', 'no PR is ever a draft (owner, 2026-11-15), so a leftover one is gated like any')
 
     def test_on_push_starts_the_checks_for_a_ready_pr_without_a_result(self):
         self.open_pr()
