@@ -54,6 +54,23 @@ def worker(sid, project='hackathon', state='active', last=NOW, unpushed=0, prs=(
     }  # fmt: skip
 
 
+FAKE_PS = """#!/usr/bin/env python3
+import json, os
+for p in json.load(open(os.environ['FAKE_PS_STATE'])):
+    print(f"{p['pid']:>6} {p['ppid']:>5} {p['uid']:>4} {p['rss'] // 1024:>8} {p['etime']} {p['command']}")
+"""
+
+FAKE_LSOF = """#!/usr/bin/env python3
+import json, os, sys
+wanted = sys.argv[sys.argv.index('-p') + 1].split(',')
+for p in json.load(open(os.environ['FAKE_PS_STATE'])):
+    if str(p['pid']) in wanted and p.get('cwd'):
+        print(f"p{p['pid']}")
+        print('fcwd')
+        print(f"n{p['cwd']}")
+"""
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix='capacity-test-')).resolve()
@@ -75,8 +92,13 @@ class Fixture(unittest.TestCase):
             'CAPACITY_WORKSPACE': str(self.root),
             'PYTHONDONTWRITEBYTECODE': '1',
         }
-        for name in ('AO_SESSION_ID', 'CLAUDECODE', 'CAPACITY_PS', 'CAPACITY_LSOF', 'CAPACITY_AGENT_PATTERN'):
+        for name in ('AO_SESSION_ID', 'CLAUDECODE', 'CAPACITY_AGENT_PATTERN'):
             self.env.pop(name, None)
+        # No test reads this Mac's own processes: an empty recorded list unless a test writes one.
+        self.env['FAKE_PS_STATE'] = str(self.root / 'ps.json')
+        self.env['CAPACITY_PS'] = str(self.tool('ps', FAKE_PS))
+        self.env['CAPACITY_LSOF'] = str(self.tool('lsof', FAKE_LSOF))
+        (self.root / 'ps.json').write_text('[]')
         self.sessions([])
         self.machine(pressure=1, swap=(1000, 8192), free_gib=200)
 
@@ -111,25 +133,9 @@ class Fixture(unittest.TestCase):
         return result
 
 
-FAKE_PS = """#!/usr/bin/env python3
-import json, os
-for p in json.load(open(os.environ['FAKE_PS_STATE'])):
-    print(f"{p['pid']:>6} {p['ppid']:>5} {p['uid']:>4} {p['rss'] // 1024:>8} {p['etime']} {p['command']}")
-"""
-
-FAKE_LSOF = """#!/usr/bin/env python3
-import json, os, sys
-wanted = sys.argv[sys.argv.index('-p') + 1].split(',')
-for p in json.load(open(os.environ['FAKE_PS_STATE'])):
-    if str(p['pid']) in wanted and p.get('cwd'):
-        print(f"p{p['pid']}")
-        print('fcwd')
-        print(f"n{p['cwd']}")
-"""
-
 # Recorded on the owner's Mac shapes (sf#195): the Claude app's Code sessions, a terminal `claude`, a Remote Control session, a Pi
 # session AO started, and what is not a session (the Claude app itself, an editor, a test run under a session, `cat` of a file).
-CLAUDE_APP = '/Users/u/Library/Application Support/Claude/claude-code/2.1.4/claude'
+CLAUDE_APP = '/Users/u/Library/Application Support/Claude/claude-code/2.1.325/claude.app/Contents/MacOS/claude'
 
 
 class Processes(Fixture):
@@ -138,10 +144,6 @@ class Processes(Fixture):
     def setUp(self):
         super().setUp()
         self.env['AO'] = str(self.root / 'no-ao-installed')
-        self.env['FAKE_PS_STATE'] = str(self.root / 'ps.json')
-        self.env['CAPACITY_PS'] = str(self.tool('ps', FAKE_PS))
-        self.env['CAPACITY_LSOF'] = str(self.tool('lsof', FAKE_LSOF))
-        self.env['CAPACITY_WORKSPACE'] = str(self.root)
         self.next_pid = 1000
         self.procs([])
 
@@ -174,7 +176,8 @@ class Processes(Fixture):
 class SessionSource(Processes):
     def test_counts_every_claude_and_pi_session_tree_once_from_a_recorded_process_list(self):
         hack = self.checkout('hackathon')
-        app = self.proc(f'{CLAUDE_APP} --output-format stream-json --verbose', cwd=hack, rss=500 * 2**20)
+        wrapper = self.proc(f'/Applications/Claude.app/Contents/Helpers/disclaimer --pgroup -- {CLAUDE_APP}', cwd=hack, rss=0)
+        app = self.proc(f'{CLAUDE_APP} --output-format stream-json --verbose', cwd=hack, ppid=wrapper['pid'], rss=500 * 2**20)
         tests = self.proc('node --test scripts/x.test.mjs', cwd=hack, ppid=app['pid'], rss=300 * 2**20)
         nested = self.proc('claude -p "summarise"', cwd=hack, ppid=tests['pid'], rss=100 * 2**20)
         terminal = self.proc('/Users/u/.local/bin/claude --resume', cwd=self.worktree_of('software-factory', 'sf-195'))
@@ -193,7 +196,7 @@ class SessionSource(Processes):
             self.proc('/bin/zsh -c grep claude x'),
             self.proc('/opt/homebrew/bin/claude', cwd=hack, uid=os.getuid() + 1),
         ]
-        self.procs([app, tests, nested, terminal, remote, daemon, pi_claude, loose, *others])
+        self.procs([wrapper, app, tests, nested, terminal, remote, daemon, pi_claude, loose, *others])
         found = self.live()
         self.assertEqual(found['live'], 5, [s['command'] for s in found['list']])
         self.assertEqual(found['byProject'], {'braise': 1, 'hackathon': 1, 'paino': 1, 'software-factory': 1, 'standalone': 1})
