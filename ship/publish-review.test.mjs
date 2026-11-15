@@ -23,7 +23,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'ship-publish-review-'));
   mkdirSync(join(root, 'report'));
   page = join(root, 'report', 'review.html');
-  writeFileSync(page, `<html><meta name="ship-review" content="commit=${commit} inputs=ab"><body>Review</body></html>`);
+  writeFileSync(page, `<html><meta name="ship-review" content="commit=${commit} inputs=ab"><body><pre class="mermaid">flowchart LR\n  A --> B</pre><p>Review</p></body></html>`);
   writeFileSync(join(root, 'report', 'gate.json'), JSON.stringify({ ok: true, commit }));
   writeFileSync(join(root, 'ship.json'), JSON.stringify({ review: { merge: 'node {root}/scripts/ship/merge.mjs {pr} --repo {repo}' } }));
   execFileSync('git', ['init', '-q'], { cwd: root });
@@ -70,6 +70,11 @@ test('--record writes the link the agent got back, replacing an older block and 
   assert.deepEqual(linkedPage(edits[0]), { link: 'https://pages.example/r7', commit });
   assert.equal(linkProblem(edits[0], commit), null);
   assert.match(edits[0], /Body text\.$/);
+});
+
+test('refuses a page that is all words and no picture (owner, 2026-11-15)', () => {
+  writeFileSync(page, `<html><body><p>Review of ${commit}, told in words only.</p></body></html>`);
+  assert.throws(() => main(args('--page', page), { env: bare, call: fakeGh(), root }), /no diagram or picture: lead with a Mermaid diagram of what changed/);
 });
 
 test('refuses a page for another commit, a short sha, a PR that moved on, and a record without a link', () => {

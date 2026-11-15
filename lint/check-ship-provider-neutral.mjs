@@ -33,7 +33,8 @@ export const FORBIDDEN = [
 // harness"). It names no harness either, Orchestrator (AO) and Pi included: while AO was the board, AO-only steps crept into ship/ and
 // loop/ unchecked because only model providers were forbidden. A folder here covers every file in it but the adapters and tests.
 // The rest of ship/ still names AO (software-factory#160: remove AO coupling from the ship, merge and loop path); add a file here once it is clean.
-export const CORE = ['ship/publish-review.mjs', 'ship/review-link.mjs', 'bin/ship-publish', 'loop'];
+// The shared design check (software-factory#176) runs the same under every harness too.
+export const CORE = ['ship/publish-review.mjs', 'ship/review-link.mjs', 'bin/ship-publish', 'ui/audit.mjs', 'ui/axe.mjs', 'bin/ui-audit', 'loop'];
 // Files in a CORE folder that still name AO, each made neutral by a later PR of software-factory#160: the merge's message to the worker
 // and its session close-out, the reactor's AO event stream, the worker prompts (ship review steps) and the retired runner notes.
 export const NOT_YET_NEUTRAL = ['loop/scripts/after_merge.py', 'loop/scripts/reactor.py', 'loop/assets/start.md', 'loop/assets/propose.md', 'loop/assets/routine.md', 'loop/runner.md'];

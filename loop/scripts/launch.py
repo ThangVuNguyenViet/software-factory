@@ -35,14 +35,14 @@ def is_ui(ticket):
 
 
 def ui_research_first(ticket):
-    """The first lines of a UI ticket's prompt: the worker gate refuses its UI files until the research is done, so start there."""
+    """The first lines of a UI ticket's prompt: the UI gates refuse its change until the research is done, so start there."""
     if not is_ui(ticket):
         return ''
     return (
         f'This ticket builds UI. Start with the ui-research procedure, before any UI file: '
-        f'`{ROOT}/bin/skill-run {ROOT}/procedures/ui-research --input start.json` with topic, screen and minimum. '
-        'The worker gate refuses UI files until its references.json holds the studied references, and bin/ui-references fails the PR '
-        'unless its description cites them.\n\n'
+        f'`{ROOT}/bin/skill-run {ROOT}/procedures/ui-research --workdir <the project checkout> --input start.json` with topic, screen '
+        'and minimum. bin/ui-references fails the PR unless it commits the references.json with the studied references and its '
+        'description cites them, and bin/ui-audit fails the UI it touches on design findings.\n\n'
     )
 
 
