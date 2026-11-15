@@ -144,10 +144,11 @@ class ClaudeProjectHarness(Base):
         again = launch.launch(owner=True, sources=SOURCES, spec=spec_with('claude-project'))
         self.assertEqual((again['launched'], again['already_running']), ([], ['hackathon#1', 'hackathon#2']), 'never requested twice')
         queue = harness.ClaudeProject()
+        self.assertEqual((queue.running(), queue.taken()), ([], ['hackathon#1', 'hackathon#2']), 'requested: still proposed, but taken')
         queue.mark('hackathon#1', 'started')
-        self.assertEqual(queue.running(), ['hackathon#1', 'hackathon#2'])
+        self.assertEqual((queue.running(), queue.taken()), (['hackathon#1'], ['hackathon#1', 'hackathon#2']))
         queue.mark('hackathon#1', 'done')
-        self.assertEqual(queue.running(), ['hackathon#2'])
+        self.assertEqual((queue.running(), queue.taken()), ([], ['hackathon#2']))
         with self.assertRaises(SystemExit):
             queue.mark('hackathon#99', 'done')
         third = launch.launch(owner=True, sources=SOURCES, spec=spec_with('claude-project'))
@@ -157,6 +158,23 @@ class ClaudeProjectHarness(Base):
         self.dispatch([ticket(n) for n in range(1, 7)])
         done = launch.launch(sources=SOURCES, spec=spec_with('claude-project'))
         self.assertEqual(len(done['launched']), launch.max_running(spec_with('claude-project')['autostart']))
+
+    def test_a_requested_ticket_stays_on_the_owners_list_until_the_coordinator_starts_it(self):
+        self.dispatch([ticket(1)])
+        launch.launch(owner=True, sources=SOURCES, spec=spec_with('claude-project'))
+        # sweep.py reads `running`: the proposal keeps the ticket and the list does not call it running
+        self.assertEqual(harness.chosen(spec_with('claude-project')).running(SOURCES), [])
+        again = launch.launch(sources=SOURCES, spec=spec_with('claude-project'))
+        self.assertEqual((again['launched'], again['already_running']), ([], ['hackathon#1']))
+
+    def test_the_owners_start_and_a_dry_run_leave_the_last_startable_list_alone(self):
+        self.dispatch([ticket(1)], proposal=[{'repo': 'hackathon', 'number': 1}])
+        launch.launch(sources=SOURCES, spec=spec_with('claude-project', launch_on=False))
+        before = (self.queue / 'startable.json').read_text()
+        launch.LOOP.joinpath('dispatch.json').write_text(json.dumps({'tasks': [ticket(1)]}))  # run_loop --start writes tasks only
+        launch.launch(owner=True, sources=SOURCES, spec=spec_with('claude-project'), dry_run=True)
+        launch.launch(owner=True, sources=SOURCES, spec=spec_with('claude-project'))
+        self.assertEqual((self.queue / 'startable.json').read_text(), before)
 
     def test_the_startable_list_is_written_even_while_autostart_is_off(self):
         self.dispatch([ticket(1)], proposal=[{'repo': 'hackathon', 'number': 1}])
@@ -229,6 +247,16 @@ class Unreachable(Base):
             done = launch.launch(owner=True, sources=SOURCES, harness=adapter, spec=spec_with('ao'))
         self.assertEqual((done['launched'], done['would_launch'], done['propose_only']), (['hackathon#1'], ['hackathon#2'], True))
 
+    def test_an_unknown_harness_name_proposes_only_and_never_stops_the_sweep(self):
+        self.assertEqual(harness.chosen(spec_with('claude-project'), {'SF_HARNESS': 'bogus'}).running(SOURCES), [])
+        self.dispatch([ticket(1)])
+        done = self.run_launch({'SF_HARNESS': 'bogus'})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        outcome = json.loads(done.stdout)
+        self.assertEqual((outcome['launched'], outcome['propose_only']), ([], True))
+        self.assertEqual(done.stderr.strip().splitlines(), [outcome['note']])
+        self.assertIn("unknown harness 'bogus' from SF_HARNESS", outcome['note'])
+
     def test_the_merge_event_logs_the_degrade_once_and_still_records_the_merge(self):
         import on_github
 
@@ -251,6 +279,7 @@ class Unreachable(Base):
             done = on_github.handle('merge', 'o/r', 38)
         written = ''.join(call.args[0] for call in err.write.call_args_list)
         self.assertEqual(written.strip().splitlines(), [note])
+        self.assertNotIn(note, json.dumps(done), 'the line is logged once, not again inside the outcome')
         self.assertEqual(recorded, [('o/r', 38)])
         self.assertNotIn('loop_failed', done)
         self.assertTrue(done['launched']['propose_only'])

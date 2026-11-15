@@ -97,9 +97,9 @@ def todo(dispatch, running, autostart, owner):
     return picked
 
 
-def propose_only(name, why, waiting):
+def propose_only(name, why, waiting, note=None):
     """The outcome when the harness cannot be reached: nothing started, one line saying so."""
-    note = f'loop: the {name} harness could not be reached ({why}); proposing only, nothing started'
+    note = note or f'loop: the {name} harness could not be reached ({why}); proposing only, nothing started'
     print(note, file=sys.stderr)
     return {'launched': [], 'would_launch': waiting, 'harness': name, 'propose_only': True, 'note': note}
 
@@ -112,9 +112,11 @@ def launch(dry_run=False, owner=False, harness=None, sources=None, spec=None):
     autostart = spec.get('autostart', {})
     every = [key(t) for t in dispatch.get('tasks', [])]
     harness = harness or harnesses.chosen(spec)
-    if harness.name == 'claude-project':
+    if getattr(harness, 'unreachable', None):
+        return propose_only(harness.name, harness.unreachable, every, note=f'loop: {harness.unreachable}; proposing only, nothing started')
+    if harness.name == 'claude-project' and 'proposal' in dispatch and not dry_run:
         try:
-            harness.publish_startable(dispatch.get('proposal', []))
+            harness.publish_startable(dispatch['proposal'])
         except harnesses.Unreachable as failed:
             return propose_only(harness.name, failed, every)
     if not owner and not autostart.get('launch'):
@@ -123,7 +125,7 @@ def launch(dry_run=False, owner=False, harness=None, sources=None, spec=None):
         return {'launched': [], 'would_launch': every, 'harness': 'none', 'propose_only': True}
     sources = json.loads(SOURCES.read_text()) if sources is None else sources
     try:
-        running = harness.running(sources, strict=True)
+        running = harness.taken(sources, strict=True)
     except harnesses.Unreachable as failed:
         return propose_only(harness.name, failed, every)
     tasks = todo(dispatch, running, autostart, owner)

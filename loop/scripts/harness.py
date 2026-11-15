@@ -19,7 +19,8 @@ The start queue (claude-project), in <ledger>/loop/:
   start-requests.jsonl  append-only, one JSON object per line. The loop appends {"key", "state": "requested", "by", "at", "step",
                         "name", "ticket" or "lane", "project", "checkout", "prompt"}; the coordinator appends {"key", "state": "started"}
                         when it opens the thread and {"key", "state": "done"} when the thread ends (`harness.py mark <key> started|done`).
-                        A key's last line decides: a requested or started key is running and takes the loop's room; a done key frees it.
+                        A key's last line decides. A requested or started key is never requested again and takes the loop's room; a
+                        done key frees it. Only a started key shows as running on the owner's list; a requested one stays proposed.
 
   python3 loop/scripts/harness.py which                    the harness in use and where that was set
   python3 loop/scripts/harness.py pending                  the start requests not done yet, as JSON
@@ -46,6 +47,10 @@ USAGE = 'usage: harness.py which | pending | mark <key> started|done'
 
 class Unreachable(Exception):
     """The harness cannot be read or cannot start anything right now."""
+
+
+class Unknown(SystemExit):
+    """The harness named is none of NAMES. The CLI stops on it; the loop proposes only (chosen())."""
 
 
 def now():
@@ -83,14 +88,18 @@ def which(spec=None, env=None):
 
 def checked(name, where):
     if name not in NAMES:
-        raise SystemExit(f'loop: unknown harness {name!r} from {where}; the harnesses are {", ".join(NAMES)}')
+        raise Unknown(f'loop: unknown harness {name!r} from {where}; the harnesses are {", ".join(NAMES)}')
     return name, where
 
 
 def chosen(spec=None, env=None, **settings):
-    """The adapter for the harness in use, with loop.yaml's `harness.<name>` settings. `settings` override them (tests pass stubs)."""
+    """The adapter for the harness in use, with loop.yaml's `harness.<name>` settings. `settings` override them (tests pass stubs).
+    A name that is no harness never stops the loop: it proposes only, and launch.py says why in one line."""
     spec = spec_or_loaded(spec)
-    name, _ = which(spec, env)
+    try:
+        name, _ = which(spec, env)
+    except Unknown as unknown:
+        return NoHarness(unreachable=str(unknown).removeprefix('loop: '))
     options = {**((spec.get('harness') or {}).get(name) or {}), **settings}
     if name == 'claude-project' and env is not None:
         options.setdefault('folder', state_dir(env))
@@ -169,6 +178,9 @@ class Ao:
         self.sessions = sessions
         self.spawn = spawn or (lambda command: subprocess.run(command, text=True, capture_output=True, cwd=ROOT))
         self.capacity = capacity or capacity_check
+
+    def taken(self, sources, every=(), strict=False):
+        return self.running(sources, every, strict)
 
     def running(self, sources, every=(), strict=False):
         """The loop's keys AO runs now. None when AO cannot be read; with `strict`, Unreachable instead."""
@@ -253,13 +265,21 @@ class ClaudeProject:
             last[entry['key']] = {**last.get(entry['key'], {}), **entry}
         return [entry for entry in last.values() if entry.get('state') in ('requested', 'started')]
 
-    def running(self, sources=None, every=(), strict=False):
+    def keys(self, states, strict):
         try:
-            return [entry['key'] for entry in self.pending()]
+            return [entry['key'] for entry in self.pending() if entry.get('state') in states]
         except Unreachable:
             if strict:
                 raise
             return None
+
+    def running(self, sources=None, every=(), strict=False):
+        """What the coordinator has started: the owner's list shows these as running, and keeps a request it has not started on offer."""
+        return self.keys(('started',), strict)
+
+    def taken(self, sources=None, every=(), strict=False):
+        """Requested or started: launch.py never asks for these again, and they take the loop's room until the coordinator marks them done."""
+        return self.keys(('requested', 'started'), strict)
 
     def append(self, entry):
         try:
@@ -327,8 +347,13 @@ class NoHarness:
 
     name = 'none'
 
+    def __init__(self, unreachable=None):
+        self.unreachable = unreachable  # set when the harness named is unknown, so the loop says why it only proposes
+
     def running(self, sources=None, every=(), strict=False):
         return []
+
+    taken = running
 
 
 def main(argv=None):
