@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import harness
 import loop
 
 
@@ -172,8 +173,8 @@ class Sweep(unittest.TestCase):
                     {'id': 'e', 'projectId': 'elsewhere', 'issueId': '1', 'displayName': 'z'},
                     {'id': 'f', 'projectId': 'here-p', 'displayName': 'here ticket file 12: A file'}]
         every = [{'source': 'file', 'repo': 'here', 'number': 12}]
-        self.assertEqual(loop.running_sessions(sessions, sources, every), ['here#1', 'software-factory#7', 'propose:kfc', 'here#12'])
-        self.assertEqual(loop.running_sessions(None, sources), [])
+        self.assertEqual(harness.running_sessions(sessions, sources, every), ['here#1', 'software-factory#7', 'propose:kfc', 'here#12'])
+        self.assertEqual(harness.running_sessions(None, sources), [])
 
     def test_the_room_left_by_running_sessions_holds_tickets_back(self):
         def build(root):
@@ -185,9 +186,9 @@ class Sweep(unittest.TestCase):
         saved = os.environ.get('LOOP_AO')
         os.environ['LOOP_AO'] = '/nonexistent/ao'
         try:
-            self.assertIsNone(loop.ao_sessions())
+            self.assertIsNone(harness.ao_sessions())
             with self.assertRaises(SystemExit):
-                loop.ao_sessions(strict=True)
+                harness.ao_sessions(strict=True)
         finally:
             os.environ.pop('LOOP_AO') if saved is None else os.environ.__setitem__('LOOP_AO', saved)
 
@@ -427,8 +428,8 @@ class Launch(unittest.TestCase):
         import launch
         self.dispatch([self.ticket(433), self.ticket(9, 'software-factory')])
         calls = []
-        done = launch.launch(owner=True, sessions=[], sources=self.SOURCES, capacity=lambda p: None,
-                             spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='Spawned hackathon-9', stderr=''))
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[], capacity=lambda p: None,
+                             spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='Spawned hackathon-9', stderr='')))
         self.assertEqual(done['launched'], ['hackathon#433', 'software-factory#9'])
         first = calls[0]
         self.assertEqual(first[1:6], ['spawn', '--project', 'hackathon', '--issue', '433'])
@@ -441,8 +442,8 @@ class Launch(unittest.TestCase):
         self.dispatch([self.ticket(433), self.ticket(9, 'software-factory')])
         asked, calls = [], []
         refuse = lambda project: asked.append(project) or ('capacity: spawn refused: swap is 95% used' if project == 'hackathon' else None)  # noqa: E731
-        done = launch.launch(owner=True, sessions=[], sources=self.SOURCES, capacity=refuse,
-                             spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='Spawned', stderr=''))
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[], capacity=refuse,
+                             spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='Spawned', stderr='')))
         self.assertEqual(asked, ['hackathon', 'software-factory'], 'asked once per spawn, for its project')
         self.assertEqual(done['launched'], ['software-factory#9'])
         self.assertIn('swap is 95% used', done['failed']['hackathon#433'])
@@ -453,8 +454,8 @@ class Launch(unittest.TestCase):
         self.dispatch([self.ticket(433), self.ticket(434)])
         calls = []
         live = [{'id': 'hackathon-7', 'projectId': 'hackathon', 'issueId': '433', 'displayName': 'x'}]
-        done = launch.launch(owner=True, sessions=live, sources=self.SOURCES, capacity=lambda p: None,
-                             spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='', stderr=''))
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=live, capacity=lambda p: None,
+                             spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='', stderr='')))
         self.assertEqual((done['launched'], done['already_running']), (['hackathon#434'], ['hackathon#433']))
         self.assertEqual(len(calls), 1)
 
@@ -463,36 +464,36 @@ class Launch(unittest.TestCase):
         self.dispatch([self.ticket(433)])
         off = {**loop.load_spec(), 'autostart': {**loop.load_spec()['autostart'], 'launch': False}}
         with mock.patch.object(launch, 'load_spec', return_value=off):
-            done = launch.launch(sessions=[], sources=self.SOURCES, spawn=lambda c: self.fail('spawned without start <n>'))
+            done = launch.launch(sources=self.SOURCES, harness=harness.Ao(sessions=[], spawn=lambda c: self.fail('spawned without start <n>')))
         self.assertEqual((done['launched'], done['off'], done['would_launch']), ([], True, ['hackathon#433']))
 
     def test_the_loop_starts_only_within_the_room_when_launch_is_on(self):
         import launch
         tasks = [self.ticket(n) for n in (1, 2, 3)] + [{'step': 'eligibility', 'template': 'assets/eligibility.md', 'pending': {}}]
         live = [{'projectId': 'hackathon', 'issueId': '9', 'displayName': 'x'}]
-        picked = launch.todo({'tasks': tasks}, loop.running_sessions(live, self.SOURCES), {'max_running': 2}, owner=False)
+        picked = launch.todo({'tasks': tasks}, harness.running_sessions(live, self.SOURCES), {'max_running': 2}, owner=False)
         self.assertEqual([launch.key(t) for t in picked], ['hackathon#1', 'eligibility'])
         self.assertEqual(len(launch.todo({'tasks': tasks}, [], {}, owner=True)), 4)
 
     def test_a_legacy_file_and_a_lane_start_without_an_issue_and_are_read_back_by_name(self):
         import launch
         file = self.ticket(12, source='file')
-        command = launch.spawn_command(file, self.SOURCES)
+        command = harness.Ao().command(file, launch.session_name(file), self.SOURCES)
         self.assertNotIn('--issue', command)
         name = command[command.index('--name') + 1]
         self.assertEqual(name, 'hackathon ticket file 12: T12')
         lane = {'step': 'propose', 'template': 'assets/propose.md', 'lane': 'kfc', 'project': 'hackathon'}
-        command = launch.spawn_command(lane, self.SOURCES, 'pi')
+        command = harness.Ao(agent='pi').command(lane, launch.session_name(lane), self.SOURCES)
         self.assertEqual(command[1:4] + command[command.index('--name'):command.index('--name') + 4], ['spawn', '--project', 'hackathon', '--name', 'propose kfc', '--agent', 'pi'])
         every = [{'source': 'file', 'repo': 'hackathon', 'number': 12}]
-        back = loop.running_sessions([{'projectId': 'hackathon', 'displayName': name}, {'projectId': 'hackathon', 'displayName': 'propose kfc'}], self.SOURCES, every)
+        back = harness.running_sessions([{'projectId': 'hackathon', 'displayName': name}, {'projectId': 'hackathon', 'displayName': 'propose kfc'}], self.SOURCES, every)
         self.assertEqual(back, ['hackathon#12', 'propose:kfc'])
 
     def test_a_failed_spawn_is_reported_and_the_rest_still_start(self):
         import launch
         self.dispatch([self.ticket(1), self.ticket(2)])
         answers = iter([SimpleNamespace(returncode=1, stdout='', stderr='project not found'), SimpleNamespace(returncode=0, stdout='', stderr='')])
-        done = launch.launch(owner=True, sessions=[], sources=self.SOURCES, capacity=lambda p: None, spawn=lambda c: next(answers))
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[], capacity=lambda p: None, spawn=lambda c: next(answers)))
         self.assertEqual((done['launched'], list(done['failed'])), (['hackathon#2'], ['hackathon#1']))
 
     def test_a_merge_posts_nothing_on_github_and_proposes_in_needs_review(self):

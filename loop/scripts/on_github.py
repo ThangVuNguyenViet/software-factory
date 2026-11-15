@@ -6,7 +6,7 @@ Whatever delivers a GitHub event to the Mac runs this script:
   python3 loop/scripts/on_github.py --event merge --repo OWNER/NAME --pr N   # a PR merged
   python3 loop/scripts/on_github.py --event ci      # a check run finished
   python3 loop/scripts/on_github.py --event ticket  # an issue was labelled, closed or reopened
-  python3 loop/scripts/on_github.py --event done    # an AO worker session ended
+  python3 loop/scripts/on_github.py --event done    # a worker session ended
 
 A merge in any repository reaches this script from the main software-factory checkout, so the one loop runs whichever repository merged
 (loop/scripts/merge_event.py): the terminal ship command and the Merge button fire it after their merge, and the Mac's reactor
@@ -17,9 +17,10 @@ A merge is the owner's ship: after_merge.py records it beside the branch's ship 
 be lost, so no agent turn follows a merge.
 
 It fast-forwards this checkout to origin/main, logs the event to this checkout's events.jsonl, runs the loop, then hands the tasks that have
-room to launch.py, which starts nothing while loop.yaml says `autostart.launch: false`. It posts nothing on GitHub (owner, 2026-11-14): what can start is proposed
+room to launch.py, which starts them through the harness in use (harness.py) and starts nothing while loop.yaml says
+`autostart.launch: false`. A harness that cannot be reached leaves one line in the merge-events log and the run proposes only. It posts nothing on GitHub (owner, 2026-11-14): what can start is proposed
 in the agent chat from plans/reports/loop/needs-review.md, and the after-merge notes (reviewed commit, worktree) go to the printed outcome
-and the merge-events log. `--event done` is an AO session that ended, so room and blockers are read again. Nothing here asks GitHub on
+and the merge-events log. `--event done` is a worker session that ended, so room and blockers are read again. Nothing here asks GitHub on
 a schedule. One event runs at a time: two repositories can merge at once.
 """
 
@@ -79,6 +80,8 @@ def handle(event, repo=None, pr=None):
         )
     out = subprocess.run([sys.executable, str(HERE / 'launch.py')], text=True, capture_output=True, cwd=ROOT)
     result['launched'] = json.loads(out.stdout) if out.returncode == 0 else {'error': (out.stderr or out.stdout)[-600:]}
+    if result['launched'].get('note'):
+        print(result['launched']['note'], file=sys.stderr)  # merge_event.py sends this to the merge-events log: one line, nothing else
     return result
 
 

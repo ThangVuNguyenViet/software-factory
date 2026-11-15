@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every merge fires the ticket loop's merge event, for every repository, with no AO (sf#165).
+"""Every merge fires the ticket loop's merge event, for every repository, whatever harness runs the workers (sf#165).
 
 The loop's merge reaction is `loop/scripts/on_github.py --event merge --repo OWNER/NAME --pr N`: it records the merge (after_merge.py),
 runs the loop, which proposes what can start in plans/reports/loop/needs-review.md (nothing is posted on GitHub). Three paths reach it,

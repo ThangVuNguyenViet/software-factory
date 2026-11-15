@@ -5,7 +5,7 @@ merge is keyed (repo, pr, merged head sha) and claimed by an atomic exclusive cr
 the other path finds the file and only appends an acknowledgement beside it, so nothing is closed, ended or noted twice.
 
 The page record (`reviewed/`) is written when a review page's merge link is made (bin/merge-button link), outside any worktree, so it
-survives AO removing the worker's worktree after the merge.
+survives the harness removing the worker's worktree after the merge.
 
 Layout under SHIP_LEDGER_DIR (default ~/.dsh/state/ship-ledger):
   reviewed/<owner>__<name>#<pr>.json      {"sha": the commit the page showed, "page": ..., "at": ..., "history": [...]}
