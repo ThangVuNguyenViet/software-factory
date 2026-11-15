@@ -1,0 +1,6 @@
+#!/bin/sh
+# The shared design check: impeccable's detector, the design-os gate and axe on the UI a change touches. See ui/audit.mjs.
+#   ui-audit [--base REF] [--file PATH]... [--url URL]... [--json]
+here="$(dirname "$0")/../ui"
+[ -d "$here/node_modules" ] || (cd "$here" && pnpm install --frozen-lockfile --silent) >&2 || exit 1
+exec node "$here/audit.mjs" "$@"
