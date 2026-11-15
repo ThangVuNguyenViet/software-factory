@@ -7,8 +7,9 @@ The captures, each with its screenshot path relative to {folder}:
 {captured}
 
 Open every screenshot that has no `error` (the read tool shows images) and study it against the screen to build. A capture with an
-`error`, a blank image, a cookie wall or a login page is no reference: drop it, or capture another page yourself with
-`ao browser open <url>` then `ao browser screenshot {folder}/shots/<name>.png`.
+`error`, a blank image, a cookie wall or a login page is no reference: drop it, or capture another page yourself with headless
+Chrome, `<chrome> --headless=new --window-size=1440,900 --screenshot={folder}/shots/<name>.png <url>`, or any browser tool your
+harness has.
 
 For each reference you keep, write two single lines in plain words:
 - `takeaway`: the one thing this screen does that ours should do too, specific enough to check (layout, order, copy pattern, control).
