@@ -1,0 +1,38 @@
+<h1>PR 26: Beer catalogue in Recommendation Studio</h1>
+<p><strong>Head:</strong> <code>57f5897df42bad962903292b97cfcda64463d8d3</code>. The gate passed: no GitHub Actions, SDLC block, UI references, and the connector test (4/4).</p>
+<p><strong>Summary</strong></p>
+<ul><li>The Beers and Dishes are connected to the Studio as tenant <code>baron</code>, with three rule-built Capabilities published.</li>
+<li><code>content/</code> holds only facts and Stories, and becomes the EmDash seed. Label scores live apart, in the Studio's files.</li>
+<li>The catalogue source can be swapped: it reads the repo seed today and will read EmDash's API later.</li>
+<li>Scores still reach the Studio through the connector. Moving them into the Studio's tag store is a follow-up.</li></ul>
+<h2>Data flow</h2>
+<pre class="mermaid">flowchart LR
+  subgraph EmDash seed
+    F[&quot;content/beers, dishes&lt;br/&gt;facts&quot;]
+    S[&quot;content/stories&lt;br/&gt;99 Stories + 7 story_of&quot;]
+  end
+  subgraph Studio-owned
+    SC[&quot;recsys/scores&lt;br/&gt;inferred label scores&quot;]
+    P[&quot;recsys/pairings.json&lt;br/&gt;530 pairs&quot;]
+  end
+  F --&gt;|&quot;sources/repo.mjs&lt;br/&gt;(EmDash API later)&quot;| B[&quot;bundle.mjs&lt;br/&gt;catalogue.json&quot;]
+  SC --&gt; B
+  SC --&gt; P --&gt; B
+  B --&gt; C[&quot;connector&lt;br/&gt;baron-catalogue&quot;]
+  C --&gt; T((&quot;Studio&lt;br/&gt;tenant baron&quot;))
+  T --&gt; C1[&quot;Similar Beers&quot;]
+  T --&gt; C2[&quot;Next Step up&quot;]
+  T --&gt; C3[&quot;Paired bites&quot;]
+  S -. &quot;kept out&quot; .-&gt; C</pre>
+<h2>Counts</h2>
+<div class="scroll"><table><thead><tr><th>What</th><th>Count</th></tr></thead><tbody><tr><td>Beers / Dishes</td><td>106 / 71</td></tr><tr><td>Labels (Beer + Dish)</td><td>41 (29 + 12)</td></tr><tr><td>Links: <code>pairs_with</code> / <code>same_beer</code></td><td>530 / 19</td></tr><tr><td>Stories / <code>story_of</code> pointers</td><td>99 / 7</td></tr><tr><td>Disputed Beer tags accepted</td><td>6 of 6</td></tr><tr><td>Disputed Dish tags accepted / using the checker's value / rejected</td><td>28 / 12 of those / 8</td></tr><tr><td>Label fill, Beer</td><td>100% except certification 66%, brewer_kind 58%, conditioning 36%</td></tr><tr><td>Label fill, Dish</td><td>79–100% per label</td></tr></tbody></table></div>
+<h2>Sample answers</h2>
+<pre class="mermaid">flowchart TB
+  W[&quot;Westmalle Dubbel · 7%&quot;]
+  W --&gt;|similar| W1[&quot;Steen Brugge Brune · La Trappe Dubbel · Chimay Red · Rochefort 6 · Westvleteren 8&quot;]
+  W --&gt;|step up| W2[&quot;Corsendonk Agnus 7.5% · Rochefort 6 7.5% · Averbode 7.5%&quot;]
+  W --&gt;|bites| W3[&quot;Fish sauce fried chicken · Lemongrass chili chicken · Mackerel, garlic fish sauce&quot;]</pre>
+<div class="scroll"><table><thead><tr><th>Beer</th><th>Similar Beers</th><th>Next Step up</th><th>Paired bites</th></tr></thead><tbody><tr><td><strong>Westmalle Dubbel</strong> 7%</td><td>Steen Brugge Brune, St. Sebastiaan Dark, La Trappe Dubbel, Chimay Red, Rochefort 6, Westvleteren 8</td><td>Corsendonk Agnus, Rochefort 6, Averbode</td><td>Fish sauce fried chicken, Lemongrass chili chicken, Pan-fried mackerel, Smoked goose wings</td></tr><tr><td><strong>Karmeliet Tripel</strong> 8.4%</td><td>Corsendonk Agnus, St. Paul Tripel, Achel Blond, La Trappe Tripel, St. Bernardus Tripel, Lefort Tripel</td><td>Delirium Tremens, Duvel, Gouden Carolus Classic</td><td>Sun-dried beef with ant salt, Salmon with passion fruit, US top blade steak, Fuji beef steak</td></tr><tr><td><strong>Lindemans Framboise</strong> 2.5%</td><td>Lindemans Pecheresse, St. Louis Peche, St. Louis Framboise</td><td>St. Louis Peche, Framboise, Kriek</td><td>Meatballs in tomato, Pineapple pork ribs, Mackerel in tomato, Smoked string cheese</td></tr></tbody></table></div>
+<p><em>Rules: Similar Beers = within 20% ABV, same Style group, same serve size. Next Step up = stronger, same serve size, lowest first. Paired bites = <code>pairs_with</code>, cheapest first.</em></p>
+<h2>Ship</h2>
+<p><code>$SOFTWARE_FACTORY/bin/ship-merge 26 --repo ThangVuNguyenViet/baron --commit 57f5897df42bad962903292b97cfcda64463d8d3</code></p>

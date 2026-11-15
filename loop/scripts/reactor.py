@@ -13,7 +13,7 @@ ledger, so whichever path is first handles a merge and the others only acknowled
 Each fact becomes an inbox line with an idempotency key; a key already done is skipped. What each fact does:
 
   merged          the loop's merge event (merge_event.fire: on_github.py --event merge): after_merge.settle (claim in the ledger; close
-                  issues; notes only), the loop, and the merged PR's comment listing what can start, once per merge;
+                  issues; notes only), and the loop (its proposal goes to needs-review.md, nothing to GitHub), once per merge;
                   the base moved, so the repository's open PRs that are now BEHIND or DIRTY get bin/pr-rebase (`after-merge`)
   head moved      bin/review-gate post (ao-review pending on the new head)
   review changed  bin/review-gate post
@@ -418,7 +418,7 @@ def default_actions():
     """What each fact does on this Mac."""
 
     def merged(item):
-        # The loop's merge event (sf#165): after_merge, the loop, and the "ticket loop ran" comment with what can start. Once per merge:
+        # The loop's merge event (sf#165): after_merge and the loop, which proposes what can start in needs-review.md. Once per merge:
         # when the ship command or the Merge button already fired it, on_github.py only acknowledges.
         # A loop that failed keeps the fact in the inbox, so the next drain runs it again.
         fired = merge_event.fire(item['repo'], item['pr'], wait=True)

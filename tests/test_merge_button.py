@@ -251,6 +251,10 @@ class FakeGitHub:
             if command[1:3] == ('review', 'ls'):
                 return subprocess.CompletedProcess(command, 0, json.dumps({'reviews': []}), '')
             return subprocess.CompletedProcess(command, 0, '', '')
+        if command[1:3] == ('pr', 'ready'):
+            self.calls.append(('READY', command[3], {}))
+            self.pull['draft'] = False
+            return subprocess.CompletedProcess(command, 0, '', '')
         self.test.assertEqual(command[:4], (button.ghcache.GH, 'api', '-i', '-X'))
         method, path, fields = command[4], command[5], dict(f.split('=', 1) for f in command[7::2])
         self.calls.append((method, path, fields))
@@ -434,9 +438,13 @@ class Button(WithReceipt):
         why = self.refused(FakeGitHub(self, head=B), sha=A)
         self.assertIn('the branch moved to bbbbbbbbb', why)
 
-    def test_a_draft_is_refused(self):
+    def test_a_draft_is_marked_ready_and_merged(self):
+        # Owner, 2026-11-15: no PR is ever a draft, so a draft never holds a merge back.
         self.write_receipt()
-        self.assertIn('the PR is a draft', self.refused(FakeGitHub(self, draft=True)))
+        gh = FakeGitHub(self, draft=True)
+        self.click(gh)
+        self.assertEqual([c[0] for c in gh.writes()][:2], ['READY', 'PUT'])
+        self.assertEqual(len(gh.merges()), 1)
 
     def test_a_gate_that_has_not_passed_is_refused(self):
         self.write_receipt(gate='failed')

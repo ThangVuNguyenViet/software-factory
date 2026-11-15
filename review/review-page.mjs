@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 // Builds review pages that follow the reader's light or dark theme, and fails any page or template that writes colours down.
 //
-//   node review/review-page.mjs build --title T --body body.html --pr N [--commit SHA] [--repo OWNER/NAME] [--out page.html]
+//   node review/review-page.mjs build --title T --body body.html --pr N [--commit SHA] [--repo OWNER/NAME] [--out page.html] [--ship]
 //       Wraps an HTML body fragment in the shared stylesheet (review-page.css) and Mermaid theme (review-theme.js), with the
 //       terminal command that merges PR N at SHA (default HEAD) at the top and again at the foot, each with a copy button: the
 //       same command `bin/ship-publish --record` writes into the PR (ship/terminal-command.mjs). --no-ship-command leaves it out,
-//       for a page that is not the review of a PR.
+//       for a page that is not the review of a PR. --ship marks it a ship review page, which must also be few words and mostly
+//       visual (below).
 //   node review/review-page.mjs restyle <old-page.html> --pr N [--out page.html]   (the same --pr, --commit, --repo)
 //       Rebuilds a hand-written page with the shared stylesheet: drops its <style> and Mermaid set-up, turns Mermaid
 //       `style X fill:#...` lines into the shared good/bad/warn/context classes, and keeps the body as it was.
-//   node review/review-page.mjs markdown --in note.md --out page.html [--title T]
+//   node review/review-page.mjs markdown --in note.md --out page.html [--title T] [--ship]
 //       The same page from Markdown and pictures (review/markdown-page.mjs): ```mermaid fences become zoomable diagrams.
 //   node review/review-page.mjs mermaid [FILE ...]
 //       Runs every Mermaid diagram in pages, Markdown and .mmd files through Mermaid's parser (see review/mermaid-check.mjs).
@@ -22,6 +23,12 @@
 //       Mermaid itself instead of using review-theme.js. With no FILE it checks the page templates and every .html file in this
 //       repository (ship.json runs it that way), so a PR cannot add a page that ignores the reader's theme.
 //
+// A ship review page is few words, mostly visual (owner, 2026-11-15: "less words, super more visual"). A page built with --ship, or
+// stamped by ship/stamp.mjs, fails `check` when it has no diagram or picture (Mermaid, <img>, <svg>, <figure>), when more than
+// ship.json review.leadWords (60) words of prose come before its first one, or when its prose runs over review.proseWords (300).
+// Prose is what a reader reads as text: tables, code, Mermaid source, figures and their captions, and the head/ship block
+// (<section data-ship-facts>, or an element of class ship, meta or head) do not count. bin/ship-publish applies the same rule.
+//
 // review-page.css and review-theme.js are the only files allowed to hold colours. A built page carries them in
 // <style data-review-shared> and <script data-review-theme>, which `check` accepts only when they match those files exactly.
 // `build`, `restyle` and `check` also run each diagram on the page through Mermaid's parser, and `build` writes no page that fails.
@@ -30,6 +37,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DEFAULTS, shipConfig } from '../ship/config.mjs'
 import { originRepo, shipCommandProblem, terminalCommand } from '../ship/terminal-command.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -92,8 +100,89 @@ export function coloursIn(text, offset = 0) {
 
 const blocks = (html, tag) => [...html.matchAll(new RegExp(`<${tag}\\b([^>]*)>([\\s\\S]*?)</${tag}>`, 'gi'))]
 
-/** What is wrong with one file: a review page (.html) or a template (.css, .js, .mjs). Each problem is "file:line: what". */
-export function check(name, text) {
+/** Whether `html` is a ship review page: built with --ship, or stamped for a head by ship/stamp.mjs. */
+export const isShipPage = (html) => /<meta\s+name=["']review-page["']\s+content=["']ship review["']/i.test(html) || /<section\s+data-ship-facts\b/i.test(html) || /<meta\s+name=["']ship-review["']/i.test(html)
+
+const VISUAL = /<(?:pre|div)\b[^>]*\bclass=["']?[^"'>]*\bmermaid\b|<img\b|<svg\b|<figure\b/i
+// Elements whose words are not prose: tables, code, figures and captions, the head/ship block, and what a reader never sees as text.
+const NOT_PROSE_TAGS = new Set(['head', 'script', 'style', 'title', 'template', 'table', 'pre', 'code', 'kbd', 'samp', 'figure', 'figcaption', 'caption', 'svg'])
+const NOT_PROSE_CLASSES = /(?:^|\s)(?:ship|shipcmd|meta|head|sha|gate)(?:\s|$)/
+const notProse = (tag, attributes) => NOT_PROSE_TAGS.has(tag) || /\bdata-ship(?:-facts)?\b/.test(attributes) || NOT_PROSE_CLASSES.test((attributes.match(/\bclass=(?:"([^"]*)"|'([^']*)'|([^\s>]+))/) ?? []).slice(1).join(' '))
+
+/** The [start, end) of each element in `html` that `test(tag, attributes)` picks, outermost only, matched to its closing tag. */
+function elementSpans(html, test) {
+  const spans = []
+  const opening = /<([a-zA-Z][\w-]*)\b([^>]*)>/g
+  for (let open = opening.exec(html); open; open = opening.exec(html)) {
+    const tag = open[1].toLowerCase()
+    if (!test(tag, open[2]) || open[2].trim().endsWith('/')) continue
+    const tags = new RegExp(`<(/?)${tag}\\b[^>]*>`, 'gi')
+    tags.lastIndex = opening.lastIndex
+    let depth = 1
+    let end = html.length
+    for (let next = tags.exec(html); next; next = tags.exec(html)) {
+      depth += next[1] ? -1 : 1
+      if (!depth) {
+        end = tags.lastIndex
+        break
+      }
+    }
+    spans.push([open.index, end])
+    opening.lastIndex = end
+  }
+  return spans
+}
+
+// Spaces in place of every character but a newline, so offsets and line numbers stay those of the page.
+const blankOut = (text, spans) => spans.reduceRight((out, [from, to]) => out.slice(0, from) + out.slice(from, to).replace(/[^\n]/g, ' ') + out.slice(to), text)
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
+const textOf = (html) => html.replace(/<[^>]*>/g, ' ').replace(/&(#\d+|#x[0-9a-f]+|\w+);/gi, (whole, name) => ENTITIES[name.toLowerCase()] ?? (name[0] === '#' ? ' ' : whole))
+const wordsIn = (html) => textOf(html).split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length
+
+/** How much prose a page carries: { words, lead (words before the first visual), visualAt (offset or -1), blocks, prose }. */
+export function proseOf(html) {
+  const unseen = blankOut(html.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, ' ')), elementSpans(html, (tag) => ['head', 'script', 'style', 'template'].includes(tag)))
+  const prose = blankOut(unseen, elementSpans(unseen, notProse))
+  const visual = unseen.search(VISUAL)
+  const blocks = [...prose.matchAll(/<(p|li|blockquote|dd|h[1-6])\b[^>]*>([\s\S]*?)<\/\1>/gi)]
+    .map((block) => ({ tag: block[1].toLowerCase(), line: lineOf(html, block.index), words: wordsIn(block[2]) }))
+    .filter((block) => block.words)
+  return { words: wordsIn(prose), lead: visual === -1 ? wordsIn(prose) : wordsIn(prose.slice(0, visual)), visualAt: visual, blocks, prose }
+}
+
+/** Why a ship review page is not few words and mostly visual, as "file:line: what" problems; [] when it is. */
+export function proseProblems(name, html, { proseWords = DEFAULTS.proseWords, leadWords = DEFAULTS.leadWords } = {}) {
+  const { words, lead, visualAt, blocks } = proseOf(html)
+  const problems = []
+  if (visualAt === -1) {
+    problems.push(`${name}:1: a ship review page shows, it does not tell, and this one has no diagram or picture: lead with a Mermaid diagram of what changed (<pre class="mermaid">), and show the result in screenshots or before/after images (<img>, <figure>, <svg>)`)
+  } else if (lead > leadWords) {
+    problems.push(`${name}:${lineOf(html, visualAt)}: ${lead} words of prose come before the first diagram or picture, more than ${leadWords} (ship.json review.leadWords): put the diagram of what changed first and move the summary under it`)
+  }
+  if (words > proseWords) {
+    const longest = [...blocks].sort((a, b) => b.words - a.words).slice(0, 3).map((block) => `<${block.tag}> at line ${block.line} (${block.words} words)`).join(', ')
+    problems.push(`${name}:1: ${words} words of prose, over the budget of ${proseWords} (ship.json review.proseWords): keep captions and a short summary, cut at least ${words - proseWords} words, put numbers in a table and show the rest as a diagram or picture${longest ? `; the longest are ${longest}` : ''}`)
+  }
+  return problems
+}
+
+/** The prose budget of the repository at `root` (its ship.json review block, else the defaults). */
+export function proseBudget(root = process.cwd()) {
+  let top = root
+  try {
+    top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || root
+  } catch {
+    top = root
+  }
+  const { proseWords, leadWords } = shipConfig(top)
+  return { proseWords, leadWords }
+}
+
+/**
+ * What is wrong with one file: a review page (.html) or a template (.css, .js, .mjs). Each problem is "file:line: what".
+ * A ship review page (isShipPage) is also held to `budget` ({ proseWords, leadWords }, the defaults when omitted).
+ */
+export function check(name, text, budget) {
   const problems = []
   const say = (line, what) => problems.push(`${name}:${line}: ${what}`)
   const colours = (part, at, where) => {
@@ -142,6 +231,7 @@ export function check(name, text) {
   const hasMermaid = /<(?:pre|div)\b[^>]*class=["'][^"']*\bmermaid\b/i.test(rest)
   if (!shared.size && !problems.length) say(1, 'the page does not carry review/review-page.css; build it with review/review-page.mjs')
   else if (hasMermaid && ![...blocks(text, 'script')].some((m) => /\bdata-review-theme\b/.test(m[1]))) say(1, 'the page has Mermaid but not review/review-theme.js; build it with review/review-page.mjs')
+  if (isShipPage(text)) problems.push(...proseProblems(name, text, budget))
   return problems
 }
 
@@ -152,7 +242,7 @@ var c=b.parentElement.querySelector('code.command');var done=function(){var t=b.
 var select=function(){var r=document.createRange();r.selectNodeContents(c);var s=getSelection();s.removeAllRanges();s.addRange(r);try{if(document.execCommand('copy'))done()}catch(_){}};
 if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(c.textContent).then(done,select);else select()})`
 
-/** The terminal-command box of a page: `ship` is {pr, commit, command}; `end` is the foot's line. */
+/** The terminal-command box of a page: `command` is {pr, commit, command}; `end` is the foot's line. */
 function shipBox({ pr, commit, command }, end) {
   const short = escape(commit.slice(0, 9))
   const code = `<code class="command">${escape(command)}</code> <button type="button" data-copy>Copy</button>`
@@ -163,9 +253,10 @@ function shipBox({ pr, commit, command }, end) {
 
 /**
  * A whole page around an HTML body fragment, with the shared stylesheet and Mermaid theme inlined so it works as one file.
- * `ship` ({pr, commit, command}) puts the terminal merge command at the top and foot of the page.
+ * `ship` marks it a ship review page, which `check` holds to the prose budget. `command` ({pr, commit, command}) puts the
+ * terminal merge command at the top and foot of the page.
  */
-export function build({ title, body, ship }) {
+export function build({ title, body, ship = false, command = null }) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -173,7 +264,7 @@ export function build({ title, body, ship }) {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="generator" content="software-factory review/review-page.mjs">
-<meta name="review-page" content="owner review">
+<meta name="review-page" content="${ship ? 'ship review' : 'owner review'}">
 <title>${escape(title)}</title>
 <style data-review-shared>
 ${SHARED_CSS.trim()}
@@ -181,8 +272,8 @@ ${SHARED_CSS.trim()}
 </head>
 <body>
 <main>
-${ship ? `${shipBox(ship)}\n` : ''}${body.trim()}${ship ? `\n${shipBox(ship, true)}` : ''}
-</main>${ship ? `\n<script data-review-copy>\n${COPY_SCRIPT}\n</script>` : ''}
+${command ? `${shipBox(command)}\n` : ''}${body.trim()}${command ? `\n${shipBox(command, true)}` : ''}
+</main>${command ? `\n<script data-review-copy>\n${COPY_SCRIPT}\n</script>` : ''}
 <script data-review-theme>
 ${THEME_JS.trim()}
 </script>
@@ -227,7 +318,7 @@ export function restyleMermaid(source) {
 }
 
 /** A hand-written page rebuilt with the shared stylesheet: its body and diagrams stay, its own colours go. */
-export function restyle(html, ship) {
+export function restyle(html, command) {
   const title = (html.match(/<title>([\s\S]*?)<\/title>/i) ?? [])[1]?.trim() ?? 'Review'
   let body = (html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i) ?? [])[1] ?? html.replace(/^[\s\S]*?<\/head>/i, '')
   body = body
@@ -240,7 +331,7 @@ export function restyle(html, ship) {
       const kept = css.split(';').filter((part) => part.trim() && coloursIn(part).length === 0).join(';')
       return kept ? ` style="${kept}"` : ''
     })
-  return build({ title: title.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'), body, ship })
+  return build({ title: title.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'), body, ship: isShipPage(html), command })
 }
 
 function option(args, name) {
@@ -282,7 +373,7 @@ async function run(argv) {
   const write = async (html) => {
     const out = option(args, '--out')
     const name = out ?? 'page.html'
-    const problems = [...check(name, html), ...(await checkText(name, html))]
+    const problems = [...check(name, html, proseBudget()), ...(await checkText(name, html))]
     if (problems.length) {
       console.error(`${problems.join('\n')}\n\nThe page was not written.`)
       return 1
@@ -295,10 +386,10 @@ async function run(argv) {
     const title = option(args, '--title')
     const body = option(args, '--body')
     if (!title || !body) {
-      console.error('Usage: review-page.mjs build --title TITLE --body BODY.html --pr N [--commit SHA] [--repo OWNER/NAME] [--out PAGE.html]')
+      console.error('Usage: review-page.mjs build --title TITLE --body BODY.html --pr N [--commit SHA] [--repo OWNER/NAME] [--out PAGE.html] [--ship]')
       return 2
     }
-    return write(build({ title, body: readFileSync(body, 'utf8'), ship: shipFromArgs(args) }))
+    return write(build({ title, body: readFileSync(body, 'utf8'), ship: args.includes('--ship'), command: shipFromArgs(args) }))
   }
   if (command === 'restyle') {
     const input = args.find((arg, at) => !arg.startsWith('--') && !['--out', '--pr', '--commit', '--repo'].includes(args[at - 1]))
@@ -326,6 +417,7 @@ async function run(argv) {
     }
     const named = args.filter((arg, at) => !arg.startsWith('--') && !['--pr', '--commit'].includes(args[at - 1]))
     const files = named.length ? named : defaultFiles()
+    const budget = proseBudget()
     const problems = []
     for (const file of files) {
       if (!existsSync(file)) {
@@ -334,7 +426,7 @@ async function run(argv) {
       }
       const name = relative(process.cwd(), file) || file
       const text = readFileSync(file, 'utf8')
-      problems.push(...check(name, text))
+      problems.push(...check(name, text, budget))
       if (/\.html?$/i.test(file)) problems.push(...(await checkText(name, text)))
       if (pr && /\.html?$/i.test(file)) {
         const missing = shipCommandProblem(text, pr, commit)
@@ -343,7 +435,7 @@ async function run(argv) {
     }
     if (problems.length) {
       console.error(
-        `${problems.join('\n')}\n\n${problems.length} problem${problems.length === 1 ? '' : 's'}: a review page takes its colours from review/review-page.css, so it reads in light and dark mode, and every diagram on it must parse.`,
+        `${problems.join('\n')}\n\n${problems.length} problem${problems.length === 1 ? '' : 's'}: a review page takes its colours from review/review-page.css, so it reads in light and dark mode, and every diagram on it must parse; a ship review page is few words and mostly visual.`,
       )
       return 1
     }

@@ -170,12 +170,12 @@ class PrRebase(unittest.TestCase):
         self.assertEqual(self.sha('feature'), self.old)
         self.assertEqual(self.calls('SHIP'), [])
 
-    def test_a_draft_is_never_rebased(self):
+    def test_a_draft_is_rebased_like_any_pr(self):
+        # No PR is ever a draft (owner, 2026-11-15): a leftover one is kept up to date like any.
         self.move_main()
         self.github('BEHIND', draft=True)
         [result] = self.pr_rebase('one', '--repo', REPO, '--pr', '7')
-        self.assertEqual(result['result'], 'skipped')
-        self.assertEqual(self.sha('feature'), self.old)
+        self.assertNotEqual(result['result'], 'skipped')
 
     def test_a_failed_gate_pushes_nothing(self):
         self.move_main()

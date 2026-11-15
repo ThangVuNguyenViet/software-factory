@@ -49,6 +49,22 @@ test('turns an identical copy into a link, refuses a different one, keeps a Pi-o
   rmSync(dir, { recursive: true });
 });
 
+test('a .claude/skills link to a skills/ folder is one skill, not a duplicate', () => {
+  const dir = repo();
+  skill(join(dir, 'skills'), 'ui-research');
+  mkdirSync(join(dir, '.claude/skills'), { recursive: true });
+  symlinkSync('../../skills/ui-research', join(dir, '.claude/skills/ui-research'));
+  skill(join(dir, '.claude/skills'), 'other');
+  skill(join(dir, 'skills'), 'other');
+  const twice = run(dir);
+  assert.equal(twice.status, 1, 'two different folders with one name are still refused');
+  assert.match(twice.stderr, /"other" is in both/);
+  rmSync(join(dir, 'skills/other'), { recursive: true });
+  assert.equal(run(dir).status, 0);
+  assert.equal(readlinkSync(join(dir, '.agents/skills/ui-research')), '../../.claude/skills/ui-research');
+  rmSync(dir, { recursive: true });
+});
+
 test('leaves a .claude link into .agents alone and removes a link to a removed skill', () => {
   const dir = repo();
   skill(join(dir, '.agents/skills'), 'typesafe-ai');

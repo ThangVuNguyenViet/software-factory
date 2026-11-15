@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import eligibility as e
 import loop
-import on_github
 import run_loop
 
 SPEC = {'autostart': {'park': ['(?i)rate.?limit']}, 'eligibility': {'close_after_days': 60, 'model_calls': 2}}
@@ -199,14 +198,6 @@ class Shown(unittest.TestCase):
         self.assertIn('**hackathon#5**: Add a thing. Reasons: merged PR 40 names it. Reply `close 5`.', text)
         self.assertIn('Decide whether to close the 1 ticket under Propose to close', text)
         self.assertIn("Not checked yet, so they stay in Ready to start: 1 wait for the agent's answer (the decision model was unsure or failed), 1 for the decision model at the next event.", text)
-
-    def test_the_merge_comment_shows_both_groups_and_closes_nothing(self):
-        said = on_github.merge_comment('38', [issue(6)], to_close=self.CLOSE)
-        self.assertIn('**Ready to start**', said)
-        self.assertIn('**Propose to close**', said)
-        self.assertIn('hackathon#5: Add a thing. Reasons: merged PR 40 names it. Reply `close 5`.', said)
-        self.assertIn('The loop closes nothing itself.', said)
-        self.assertNotIn('Propose to close', on_github.merge_comment('38', [issue(6)]))
 
     def test_a_number_two_proposals_share_is_named_in_full(self):
         both = [{'ticket': issue(5), 'reason': 'r.'}, {'ticket': issue(5, repo='software-factory'), 'reason': 'r.'}]

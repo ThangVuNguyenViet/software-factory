@@ -23,17 +23,10 @@ export const getJson = (path, call = ghCall) => JSON.parse(call(['api', '-X', 'G
 
 /**
  * Makes the PR with GraphQL node id `nodeId` a draft (true) or ready (false). GitHub's REST API cannot change draft state (its
- * "update a pull request" takes no draft field), so this is the one GraphQL call left in ship/. It costs one point and runs only
- * when a PR's state actually changes, which only happens with SHIP_REVIEWED_ENFORCE=1; every read is REST.
+ * "update a pull request" takes no draft field), so this is the one GraphQL call left in ship/. Only `false` is ever used: no PR is
+ * a draft (owner, 2026-11-15), so the ready gate marks a draft ready; nothing makes one. It costs one point; every read is REST.
  */
 export function setDraft(nodeId, draft, call = ghCall) {
   const mutation = draft ? 'convertPullRequestToDraft' : 'markPullRequestReadyForReview';
   call(['api', 'graphql', '-f', `query=mutation($id: ID!) { ${mutation}(input: {pullRequestId: $id}) { clientMutationId } }`, '-f', `id=${nodeId}`]);
 }
-
-/** The comment that says why a PR went back to draft. */
-export const draftComment = (head, reason, context) => `Back to draft: ${reason}. This PR stays a draft until \`${context}\` shows its head \`${head}\`, `
-  + 'its review page for that head is registered on the reviewing machine, and it merges cleanly; publishing its review marks it ready again.';
-
-/** Whether a failing ready PR goes back to draft (SHIP_REVIEWED_ENFORCE=1) or only gets a comment (the default for now). */
-export const enforcing = (env = process.env) => env.SHIP_REVIEWED_ENFORCE === '1';

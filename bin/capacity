@@ -1,23 +1,31 @@
 #!/usr/bin/env python3
-"""Whether this Mac has room for one more agent session, and what to retire when it does not. The spawn guard asks this before
-every `ao spawn`: pi/ao-role-tools/capacity-guard.mjs for orchestrators and workers in every project, and loop/scripts/launch.py for
-the ticket loop.
+"""Whether this Mac has room for one more agent session, and what to retire when it does not. Sessions are counted from the Mac's
+processes (bin/machine.py: every Claude Code and Pi process tree, whichever harness started it; sf#195), never through AO. The AO
+adapters still ask it before every `ao spawn`: pi/ao-role-tools/capacity-guard.mjs and `capacity claude-hook`.
 
   capacity check [--project ID] [--json]     exit 0 room, 1 refused (with the reasons and the cheapest things to retire), 2 unmeasured
+  capacity wait [--project ID] [--max-wait S] [-- CMD...]
+                                              queue a session start until the Mac has room (bin/startqueue.py), then run CMD;
+                                              a CMD that fails within 30 s failed to launch and is queued once more (sf#196)
+  capacity wait --status                      the queue: each waiter's position, wait and what it waits for
+  capacity session-start                      Claude Code SessionStart hook (JSON on stdin): a new session waits in the queue
+                                              before it does any work, whoever started it (app, Remote Control, terminal; sf#197)
+  capacity install | installed                add the SessionStart hook to ~/.claude/settings.json once (CLAUDE_SETTINGS), or
+                                              exit 1 when it is missing; bin/factory-setup --mac runs install
   capacity override --minutes N --reason TEXT    the owner lets spawns through for N minutes (at most 240)
   capacity override --clear
   capacity claude-hook                        Claude Code PreToolUse hook (JSON on stdin): exit 2 refuses an `ao spawn` without room
 
 A spawn is refused when any of these holds (limits from the project's ship.json `capacity`, see bin/machine.py):
-  - live workers in the project >= maxWorkers (6)
-  - live agent sessions on this Mac, all projects and standalone, orchestrators included >= maxSessionsMachine (12)
-  - AO worktrees of the project >= maxWorktrees (15)
+  - live agent sessions in the project (the checkout their working folder sits in) >= maxWorkers (6)
+  - live agent sessions on this Mac, all projects and standalone >= maxSessionsMachine (12)
+  - AO worktrees of the project >= maxWorktrees (15), when AO keeps any
   - macOS memory pressure level >= memoryPressureLevel (3; macOS reports 1 normal, 2 warning, 4 critical)
   - swap used > swapPercent (80) percent
   - free disk < diskFloorGiB (10) GiB
 
-The override is the owner's: it refuses to run inside an AO session (AO_SESSION_ID set) or without a terminal on stdin, the
-orchestrator's bash policy cannot run it, and the worker gate refuses it. It lives in $AO_DATA_DIR/capacity-override.json.
+The override is the owner's: it refuses to run inside an agent session (CLAUDECODE or AO_SESSION_ID set) or without a terminal on
+stdin, and the Claude Code hook and the Pi worker gate refuse it. It lives in ~/.dsh/state/capacity-override.json (CAPACITY_STATE_DIR).
 """
 
 import argparse
@@ -28,11 +36,13 @@ import os
 import re
 import shlex
 import sys
+import time
 from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machine
+import startqueue
 
 RETIRE_SHOWN = 5
 
@@ -43,13 +53,10 @@ def decide(project_id, measured, sessions, limit, at=None):
     workers = machine.live_workers([s for s in sessions if not project_id or s.get('projectId') == project_id])
     machine_wide = [s for s in sessions if not machine.is_dead(s)]
     if len(machine_wide) >= limit['maxSessionsMachine']:
-        projects = {}
-        for s in machine_wide:
-            projects[s.get('projectId') or 'standalone'] = projects.get(s.get('projectId') or 'standalone', 0) + 1
-        split = ', '.join(f'{name} {count}' for name, count in sorted(projects.items(), key=lambda kv: (-kv[1], kv[0])))
+        split = ', '.join(f'{name} {count}' for name, count in by_project(machine_wide).items())
         reasons.append(f'{len(machine_wide)} live agent sessions on this Mac ({split}), the machine cap is {limit["maxSessionsMachine"]}')
     if project_id and len(workers) >= limit['maxWorkers']:
-        reasons.append(f'{len(workers)} live workers in {project_id}, the cap is {limit["maxWorkers"]} (ship.json capacity.maxWorkers)')
+        reasons.append(f'{len(workers)} live sessions in {project_id}, the cap is {limit["maxWorkers"]} (ship.json capacity.maxWorkers)')
     trees = measured.get('worktrees')
     if project_id and trees is not None and len(trees) >= limit['maxWorktrees']:
         reasons.append(
@@ -93,10 +100,11 @@ def check(project_id, as_json):
     if as_json:
         print(json.dumps({
             'allowed': not reasons or bool(override), 'reasons': reasons, 'limits': limit, 'measured': measured,
+            'sessions': {'live': len(sessions), 'byProject': by_project(sessions), 'list': sessions},
             'override': override, 'retire': [{'id': s['id'], 'rssBytes': s.get('rssBytes'), 'why': why} for s, why in candidates],
         }, indent=1))  # fmt: skip
     elif not reasons:
-        print(f'capacity: room for a session ({summary(measured)})')
+        print(f'capacity: room for a session ({len(sessions)} live, {summary(measured)})')
     else:
         verb = 'allowed by the owner override' if override else 'refused'
         print(f'capacity: spawn {verb}: ' + '; '.join(reasons) + '.')
@@ -106,8 +114,70 @@ def check(project_id, as_json):
             print('Cheapest to retire first:')
             print('\n'.join(describe(candidates)))
         else:
-            print('Nothing is idle or orphaned: wait for a worker to finish, or free disk with bin/disk-report and bin/worktree-sweep.')
+            print('Nothing is idle or orphaned: wait for a session to finish, or free disk with bin/disk-report and bin/worktree-sweep.')
+        if reasons and not override:
+            print('Largest sessions now:')
+            print('\n'.join(largest(sessions)))
     return 0 if not reasons or override else 1
+
+
+def by_project(sessions):
+    counts = {}
+    for s in sessions:
+        counts[s.get('projectId') or 'standalone'] = counts.get(s.get('projectId') or 'standalone', 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def largest(sessions, shown=RETIRE_SHOWN):
+    ordered = sorted(sessions, key=lambda s: -(s.get('rssBytes') or 0))
+    return [f'  - {s["id"]} ({s.get("projectId") or "standalone"}, {machine.human(s.get("rssBytes") or 0)}): {s.get("cwd") or ""}'
+            for s in ordered[:shown]]  # fmt: skip
+
+
+def room(project_id):
+    """The queue's question: the reasons there is no room for a session in `project_id`, sessions in `excluded` not counted; [] under
+    the owner's override. A Mac that cannot be measured has no room."""
+
+    def reasons(excluded=()):
+        try:
+            limit = machine.limits(project_id) if project_id else machine.limits()
+            sessions = [s for s in machine.live_sessions() if s['pid'] not in excluded]
+        except (machine.Unavailable, ValueError, OSError) as error:
+            return [f'cannot measure: {error}']
+        measured = {**machine.measure(), 'worktrees': machine.worktrees(project_id) if project_id else None}
+        found, _ = decide(project_id, measured, sessions, limit)
+        return [] if machine.active_override() else found
+
+    return reasons
+
+
+def wait(project_id, command, max_wait=None, session_pid=None):
+    """Waits for a turn and for room, then runs `command` (exit code passed on). A command failing within the launch-fail window is
+    queued again once, keeping its first place. Without a command, exit 0 at the turn. Exit 3 when `max_wait` seconds pass first."""
+    import subprocess
+
+    deadline = None if max_wait is None else time.time() + max_wait
+    label = ' '.join(command)[:160] if command else (project_id or '')
+    first_at = None
+    for attempt in (1, 2):
+        waiter = startqueue.Waiter(room(project_id), project_id, session_pid, label, first_at=first_at)
+        first_at = waiter.ticket['at']
+        if not waiter.turn(deadline):
+            print(f'capacity: gave up after {max_wait:.0f} s in the start queue: {waiter.ticket.get("waitingFor")}', file=sys.stderr)
+            return 3
+        if not command:
+            return 0
+        started = time.time()
+        code = subprocess.run(command, env={**os.environ, 'CAPACITY_LAUNCHED': '1'}, check=False).returncode
+        failed_fast = code != 0 and time.time() - started < startqueue.launch_fail_seconds()
+        if not failed_fast:
+            return code
+        if attempt == 1:
+            startqueue.log('retried', project=project_id or '', label=label, exitCode=code)
+            print(f'capacity: {label} exited {code} within {startqueue.launch_fail_seconds():.0f} s; queued again once', file=sys.stderr)
+        else:
+            startqueue.log('failed', project=project_id or '', label=label, exitCode=code)
+    return code
 
 
 def summary(measured):
@@ -117,8 +187,8 @@ def summary(measured):
 
 
 def override(minutes, reason, clear):
-    if os.environ.get('AO_SESSION_ID'):
-        print("capacity: the override is the owner's; it does not run inside an AO session.", file=sys.stderr)
+    if os.environ.get('AO_SESSION_ID') or os.environ.get('CLAUDECODE'):
+        print("capacity: the override is the owner's; it does not run inside an agent session.", file=sys.stderr)
         return 1
     if not sys.stdin.isatty():
         print("capacity: the override is the owner's; run it from a terminal.", file=sys.stderr)
@@ -190,6 +260,83 @@ def claude_hook(stdin):
     return 0
 
 
+HOOK_MARK = 'bin/capacity session-start'
+# Claude Code stops waiting for a hook after its timeout (seconds) and the session goes on; the queue gives up a little earlier and
+# logs it, so a session never hangs on a full Mac for more than ten minutes.
+HOOK_TIMEOUT = 600
+HOOK_MAX_WAIT = 570
+
+
+def session_agent(procs, pid=None):
+    """(the agent process this hook runs under, whether that agent itself runs under another agent): a nested `claude -p` that a
+    session or a Pi daemon runs is part of its parent's session, which already took its turn."""
+    pattern = machine.agent_pattern()
+    by_pid = {p['pid']: p for p in procs}
+    chain, here, seen = [], by_pid.get(pid or os.getpid(), {}).get('ppid'), set()
+    while here in by_pid and here not in seen:
+        seen.add(here)
+        if machine.is_agent(by_pid[here]['command'], pattern):
+            chain.append(here)
+        here = by_pid[here]['ppid']
+    return (chain[0] if chain else None), len(chain) > 1
+
+
+def session_start(stdin):
+    """SessionStart hook: a new top-level session waits for its turn and for room. Never fails the session: any error lets it go."""
+    try:
+        event = json.loads(stdin.read() or '{}')
+    except ValueError:
+        event = {}
+    if event.get('source', 'startup') != 'startup' or os.environ.get('CAPACITY_LAUNCHED'):
+        return 0  # a resumed, cleared or compacted session already runs; one started by `capacity wait` already took its turn
+    try:
+        agent, nested = session_agent(machine.processes())
+    except machine.Unavailable:
+        return 0
+    if nested:
+        return 0
+    project = machine.checkout_of(event.get('cwd') or os.getcwd())
+    started = time.time()
+    out = io.StringIO()
+    with redirect_stdout(out):
+        code = wait(project, [], HOOK_MAX_WAIT, agent)
+    waited = time.time() - started
+    if code == 0 and waited >= 2:
+        print(f'capacity: this session waited {waited:.0f} s in the Mac start queue for room (bin/capacity wait --status).')
+    elif code:
+        print(f'capacity: this session waited {waited:.0f} s for room and started anyway; the Mac is full (bin/capacity check).')
+    return 0
+
+
+def settings_path():
+    return Path(os.environ.get('CLAUDE_SETTINGS') or Path.home() / '.claude' / 'settings.json')
+
+
+def install(path):
+    try:
+        settings = json.loads(path.read_text()) if path.exists() else {}
+    except ValueError:
+        print(f'capacity: {path} is not JSON; fix it, then install again.', file=sys.stderr)
+        return 1
+    entries = settings.setdefault('hooks', {}).setdefault('SessionStart', [])
+    command = f'{Path(__file__).resolve().parent.parent}/{HOOK_MARK}'
+    if not any(h.get('command') == command for e in entries for h in e.get('hooks') or []):
+        entries.append({'matcher': 'startup', 'hooks': [{'type': 'command', 'command': command, 'timeout': HOOK_TIMEOUT}]})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(settings, indent=2) + '\n')
+        print(f'capacity: {path} now runs {HOOK_MARK} when a session starts')
+    else:
+        print(f'capacity: {path} already runs {HOOK_MARK}')
+    return 0
+
+
+def installed(path):
+    try:
+        return HOOK_MARK in path.read_text()
+    except OSError:
+        return False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
@@ -201,9 +348,33 @@ def main(argv=None):
     owner.add_argument('--reason')
     owner.add_argument('--clear', action='store_true')
     sub.add_parser('claude-hook')
+    sub.add_parser('session-start')
+    sub.add_parser('install')
+    sub.add_parser('installed')
+    waiting = sub.add_parser('wait')
+    waiting.add_argument('--project')
+    waiting.add_argument('--max-wait', type=float)
+    waiting.add_argument('--session-pid', type=int, help='the agent process of a session waiting in its start hook (not counted)')
+    waiting.add_argument('--status', action='store_true')
+    waiting.add_argument('cmd', nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if args.command == 'wait':
+        if args.status:
+            print(startqueue.status())
+            return 0
+        command = args.cmd[1:] if args.cmd[:1] == ['--'] else args.cmd
+        return wait(args.project, command, args.max_wait, args.session_pid)
     if args.command == 'claude-hook':
         return claude_hook(sys.stdin)
+    if args.command == 'session-start':
+        return session_start(sys.stdin)
+    if args.command == 'install':
+        return install(settings_path())
+    if args.command == 'installed':
+        if installed(settings_path()):
+            return 0
+        print(f'capacity: {settings_path()} does not run {HOOK_MARK}; run bin/capacity install', file=sys.stderr)
+        return 1
     if args.command == 'check':
         return check(args.project, args.json)
     return override(args.minutes, args.reason, args.clear)

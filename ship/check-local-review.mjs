@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Lists every open, ready PR that links no published review page for its head commit, and fails on one (owner, 2026-11-13: every PR
-// for review links its published review page; this overrides 2026-11-12's "nothing is hosted"). Drafts are exempt.
+// for review links its published review page; this overrides 2026-11-12's "nothing is hosted"). No PR is ever a draft (owner, 2026-11-15), so every open PR is checked.
 //
-//   node ship/check-local-review.mjs [--repo OWNER/NAME] [--project ID] [--warn] [--to-draft]
+//   node ship/check-local-review.mjs [--repo OWNER/NAME] [--project ID] [--warn]
 //
 // The review-link block bin/ship-publish writes at the top of the description (ship/review-link.mjs), naming the head sha, is the
 // review from any harness. Without it the PR fails; the lines below say what else is checked, to name what is missing.
@@ -15,13 +15,12 @@
 // `ao` cannot be read. The failure names the missing element. The project is --project, else AO_PROJECT_ID, else ship.json review.project.
 //
 // One REST call lists the PRs. Prints one line per PR and exits 1 when a ready PR lacks a page (0 with --warn, which only flags it).
-// --to-draft turns each such PR back into a draft with a comment saying why: CI cannot see this machine's files, so this is the half
-// of the rule that ship/ready-gate.mjs in CI cannot do. It acts only with SHIP_REVIEWED_ENFORCE=1, like the ready gate. SHIP_GH replaces gh, SHIP_AO the ao binary; AO_DATA_DIR is AO's data folder.
+// It changes no PR: the ready gate comments what is missing. SHIP_GH replaces gh, SHIP_AO the ao binary; AO_DATA_DIR is AO's data folder.
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
-import { draftComment, enforcing, ghCall, setDraft } from './github.mjs';
+import { ghCall } from './github.mjs';
 import { receiptFile, receiptProblem } from './receipt.mjs';
 import { linkedPage, linkProblem } from './review-link.mjs';
 import { pageProblem, reportProblem } from './stamp.mjs';
@@ -72,24 +71,9 @@ export function registeredPage({ repo, project, number, head, ao, listing, probl
   return { page: null, problem: reasons.find((why) => !/is missing|registered no review page/.test(why)) ?? reasons[0] };
 }
 
-/** The verdict for each PR: {number, head, draft, page, problem}. `find(pr)` is registeredPage for that PR. Drafts are exempt. */
+/** The verdict for each open PR, draft or not: {number, head, page, problem}. `find(pr)` is registeredPage for that PR. */
 export function verdicts(prs, find) {
-  return prs.map((pr) => {
-    const verdict = { number: pr.number, head: pr.head, draft: pr.draft, nodeId: pr.nodeId, page: null, problem: null };
-    return pr.draft ? verdict : { ...verdict, ...find(pr) };
-  });
-}
-
-/** Turns each ready PR that has a problem back into a draft and comments why. Returns the PR numbers it moved. */
-export function toDraft(results, repo, context, call = ghCall) {
-  const moved = [];
-  for (const result of results.filter((item) => item.problem)) {
-    setDraft(result.nodeId, true, call);
-    call(['api', '-X', 'POST', `repos/${repo}/issues/${result.number}/comments`, '-f',
-      `body=${draftComment(result.head, `this machine has no registered review page for it (${result.problem})`, context)}`]);
-    moved.push(result.number);
-  }
-  return moved;
+  return prs.map((pr) => ({ number: pr.number, head: pr.head, nodeId: pr.nodeId, page: null, problem: null, ...find(pr) }));
 }
 
 /**
@@ -127,22 +111,12 @@ function main(argv) {
     ? { page: receiptFile(repo, pr.number, pr.head), problem: null }
     : registeredPage({ repo, project, number: pr.number, head: pr.head, ao }))));
   for (const result of results) {
-    const state = result.draft ? 'draft, exempt' : result.page ? `ok: ${result.page}` : `MISSING: ${result.problem}`;
+    const state = result.page ? `ok: ${result.page}` : `MISSING: ${result.problem}`;
     console.log(`#${result.number} ${String(result.head).slice(0, 9)} ${state}`);
   }
   const missing = results.filter((result) => result.problem);
   if (!missing.length) return;
-  if (argv.includes('--to-draft') && !enforcing()) {
-    console.error('SHIP_REVIEWED_ENFORCE is not 1, so --to-draft only lists them; no PR changes state.');
-    if (!argv.includes('--warn')) process.exit(1);
-    return;
-  }
-  if (argv.includes('--to-draft')) {
-    const moved = toDraft(missing, repo, config.context);
-    console.error(`Back to draft, with a comment on each: ${moved.map((number) => `#${number}`).join(' ')}.`);
-    return;
-  }
-  console.error(`${missing.length} ready PR(s) link no published review page for their head commit: ${missing.map((result) => `#${result.number}`).join(' ')}. `
+  console.error(`${missing.length} open PR(s) link no published review page for their head commit: ${missing.map((result) => `#${result.number}`).join(' ')}. `
     + `Build one with ${config.build}, stamp it with node ship/stamp.mjs --report <report> --page <page>, and publish it with bin/ship-publish --pr <n> --commit <head> --page <page>, which links it on the PR from any harness.`);
   if (!argv.includes('--warn')) process.exit(1);
 }
