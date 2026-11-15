@@ -8,6 +8,10 @@ adapters still ask it before every `ao spawn`: pi/ao-role-tools/capacity-guard.m
                                               queue a session start until the Mac has room (bin/startqueue.py), then run CMD;
                                               a CMD that fails within 30 s failed to launch and is queued once more (sf#196)
   capacity wait --status                      the queue: each waiter's position, wait and what it waits for
+  capacity session-start                      Claude Code SessionStart hook (JSON on stdin): a new session waits in the queue
+                                              before it does any work, whoever started it (app, Remote Control, terminal; sf#197)
+  capacity install | installed                add the SessionStart hook to ~/.claude/settings.json once (CLAUDE_SETTINGS), or
+                                              exit 1 when it is missing; bin/factory-setup --mac runs install
   capacity override --minutes N --reason TEXT    the owner lets spawns through for N minutes (at most 240)
   capacity override --clear
   capacity claude-hook                        Claude Code PreToolUse hook (JSON on stdin): exit 2 refuses an `ao spawn` without room
@@ -256,6 +260,83 @@ def claude_hook(stdin):
     return 0
 
 
+HOOK_MARK = 'bin/capacity session-start'
+# Claude Code stops waiting for a hook after its timeout (seconds) and the session goes on; the queue gives up a little earlier and
+# logs it, so a session never hangs on a full Mac for more than ten minutes.
+HOOK_TIMEOUT = 600
+HOOK_MAX_WAIT = 570
+
+
+def session_agent(procs, pid=None):
+    """(the agent process this hook runs under, whether that agent itself runs under another agent): a nested `claude -p` that a
+    session or a Pi daemon runs is part of its parent's session, which already took its turn."""
+    pattern = machine.agent_pattern()
+    by_pid = {p['pid']: p for p in procs}
+    chain, here, seen = [], by_pid.get(pid or os.getpid(), {}).get('ppid'), set()
+    while here in by_pid and here not in seen:
+        seen.add(here)
+        if pattern.search(by_pid[here]['command']):
+            chain.append(here)
+        here = by_pid[here]['ppid']
+    return (chain[0] if chain else None), len(chain) > 1
+
+
+def session_start(stdin):
+    """SessionStart hook: a new top-level session waits for its turn and for room. Never fails the session: any error lets it go."""
+    try:
+        event = json.loads(stdin.read() or '{}')
+    except ValueError:
+        event = {}
+    if event.get('source', 'startup') != 'startup' or os.environ.get('CAPACITY_LAUNCHED'):
+        return 0  # a resumed, cleared or compacted session already runs; one started by `capacity wait` already took its turn
+    try:
+        agent, nested = session_agent(machine.processes())
+    except machine.Unavailable:
+        return 0
+    if nested:
+        return 0
+    project = machine.checkout_of(event.get('cwd') or os.getcwd())
+    started = time.time()
+    out = io.StringIO()
+    with redirect_stdout(out):
+        code = wait(project, [], HOOK_MAX_WAIT, agent)
+    waited = time.time() - started
+    if code == 0 and waited >= 2:
+        print(f'capacity: this session waited {waited:.0f} s in the Mac start queue for room (bin/capacity wait --status).')
+    elif code:
+        print(f'capacity: this session waited {waited:.0f} s for room and started anyway; the Mac is full (bin/capacity check).')
+    return 0
+
+
+def settings_path():
+    return Path(os.environ.get('CLAUDE_SETTINGS') or Path.home() / '.claude' / 'settings.json')
+
+
+def install(path):
+    try:
+        settings = json.loads(path.read_text()) if path.exists() else {}
+    except ValueError:
+        print(f'capacity: {path} is not JSON; fix it, then install again.', file=sys.stderr)
+        return 1
+    entries = settings.setdefault('hooks', {}).setdefault('SessionStart', [])
+    command = f'{Path(__file__).resolve().parent.parent}/{HOOK_MARK}'
+    if not any(h.get('command') == command for e in entries for h in e.get('hooks') or []):
+        entries.append({'matcher': 'startup', 'hooks': [{'type': 'command', 'command': command, 'timeout': HOOK_TIMEOUT}]})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(settings, indent=2) + '\n')
+        print(f'capacity: {path} now runs {HOOK_MARK} when a session starts')
+    else:
+        print(f'capacity: {path} already runs {HOOK_MARK}')
+    return 0
+
+
+def installed(path):
+    try:
+        return HOOK_MARK in path.read_text()
+    except OSError:
+        return False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
@@ -267,6 +348,9 @@ def main(argv=None):
     owner.add_argument('--reason')
     owner.add_argument('--clear', action='store_true')
     sub.add_parser('claude-hook')
+    sub.add_parser('session-start')
+    sub.add_parser('install')
+    sub.add_parser('installed')
     waiting = sub.add_parser('wait')
     waiting.add_argument('--project')
     waiting.add_argument('--max-wait', type=float)
@@ -282,6 +366,15 @@ def main(argv=None):
         return wait(args.project, command, args.max_wait, args.session_pid)
     if args.command == 'claude-hook':
         return claude_hook(sys.stdin)
+    if args.command == 'session-start':
+        return session_start(sys.stdin)
+    if args.command == 'install':
+        return install(settings_path())
+    if args.command == 'installed':
+        if installed(settings_path()):
+            return 0
+        print(f'capacity: {settings_path()} does not run {HOOK_MARK}; run bin/capacity install', file=sys.stderr)
+        return 1
     if args.command == 'check':
         return check(args.project, args.json)
     return override(args.minutes, args.reason, args.clear)

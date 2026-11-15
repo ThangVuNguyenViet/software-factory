@@ -8,6 +8,7 @@
 A task is one `ao spawn --project <p> --issue <n> --name ... --prompt ...`: AO makes the worktree, runs the worker, reviews and merges.
 Nothing starts twice: AO's live sessions are read first (`ao session ls --json`), and a task whose ticket or lane already has a live
 session is skipped. An AO that cannot be read starts nothing.
+Every start goes through the Mac's start queue (`bin/capacity wait`): it waits for room instead of being refused.
 Nothing starts without the owner's `start <n>` while loop.yaml says `autostart.launch: false`; when it is true, the loop starts tickets by
 itself within `autostart.max_running`, counting the loop's live sessions.
 """
@@ -68,8 +69,7 @@ def prompt(task):
             + text
             + unattended
             + "At the procedure's grill step, answer the questions yourself with your recommended answers and put them on the idea "
-            'explainer page, then file the tickets `ready-for-agent` without waiting; the owner starts them with `start <n>`.\n'
-            + routine
+            'explainer page, then file the tickets `ready-for-agent` without waiting; the owner starts them with `start <n>`.\n' + routine
         )
     return ui_research_first(task['ticket']) + text.replace('{queue}', json.dumps([task['ticket']], indent=2)) + unattended + routine
 
@@ -112,10 +112,15 @@ def todo(dispatch, running, autostart, owner):
     return picked
 
 
-def capacity_check(project):
-    """bin/capacity's answer for one more session in `project`: None when there is room, else its message (reasons and what to retire)."""
-    done = subprocess.run([sys.executable, str(ROOT / 'bin/capacity'), 'check', '--project', project], text=True, capture_output=True, cwd=ROOT)
-    return None if done.returncode == 0 else (done.stdout + done.stderr).strip()[-600:]
+# How long one start waits in the Mac's start queue before the loop reports it as not started (bin/capacity wait exits 3).
+QUEUE_MAX_WAIT = 600
+
+
+def through_queue(command):
+    """The start, sent through the Mac's start queue (bin/capacity wait, sf#197): it runs once the Mac has room, at least the launch
+    gap after the start before it, and a launch that fails at once is queued again once. No fixed one-at-a-time."""
+    project = spawn_project(command)
+    return [sys.executable, str(ROOT / 'bin/capacity'), 'wait', '--project', project, '--max-wait', str(QUEUE_MAX_WAIT), '--', *command]
 
 
 def spawn_project(command):
@@ -138,27 +143,43 @@ def launch(dry_run=False, owner=False, spawn=None, sessions=None, sources=None, 
     tasks = todo(dispatch, running, autostart, owner)
     skipped = [key(t) for t in dispatch.get('tasks', []) if key(t) in running]
     if dry_run:
-        return {'launched': [], 'would_launch': [key(t) for t in tasks], 'already_running': skipped,
-                'commands': [spawn_command(t, sources, autostart.get('harness'))[:-1] for t in tasks]}
-    spawn = spawn or (lambda command: subprocess.run(command, text=True, capture_output=True, cwd=ROOT))
-    capacity = capacity or capacity_check
+        return {
+            'launched': [],
+            'would_launch': [key(t) for t in tasks],
+            'already_running': skipped,
+            'commands': [spawn_command(t, sources, autostart.get('harness'))[:-1] for t in tasks],
+        }
+    spawn = spawn or (lambda command: subprocess.run(through_queue(command), text=True, capture_output=True, cwd=ROOT))
+    # The queue waits for room; `capacity` is an extra refusal before queueing (tests, or a caller that must not wait).
+    capacity = capacity or (lambda project: None)
     LOOP.mkdir(parents=True, exist_ok=True)
     started, failed = [], {}
     for task in tasks:
         command = spawn_command(task, sources, autostart.get('harness'))
-        # The same spawn guard the Pi sessions get (pi/ao-role-tools/capacity-guard.mjs), measured again before each start.
         refused = capacity(spawn_project(command))
         if refused:
             failed[key(task)] = refused
             continue
         done = spawn(command)
+        if done.returncode == 3 and 'start queue' in (done.stderr or ''):
+            failed[key(task)] = f'no room on the Mac within {QUEUE_MAX_WAIT} s: ' + done.stderr.strip()[-300:]
+            continue
         if done.returncode:
             failed[key(task)] = (done.stderr or done.stdout).strip()[-300:]
             continue
         started.append(key(task))
         with open(LOOP / 'events.jsonl', 'a') as events:
-            events.write(json.dumps({'launched': key(task), 'by': 'owner' if owner else 'loop', 'session': done.stdout.strip()[-200:],
-                                     'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}) + '\n')
+            events.write(
+                json.dumps(
+                    {
+                        'launched': key(task),
+                        'by': 'owner' if owner else 'loop',
+                        'session': done.stdout.strip()[-200:],
+                        'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                    }
+                )
+                + '\n'
+            )
     return {'launched': started, 'already_running': skipped, **({'failed': failed} if failed else {})}
 
 

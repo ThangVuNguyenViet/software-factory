@@ -1,11 +1,17 @@
 """`bin/capacity wait` (sf#196): the Mac's session start queue, driven by recorded measurements (a fake ps, lsof, sysctl and df)."""
 
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
 import itertools
 import json
+import os
 import subprocess
 import sys
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -163,6 +169,71 @@ class StartQueue(Queue):
         self.procs([])
         self.assertEqual(behind.wait(20), 0)
         self.assertEqual([s['name'] for s in self.starts()], ['behind'])
+
+
+def load_capacity():
+    loader = importlib.machinery.SourceFileLoader('capacity_bin', str(ROOT / 'bin/capacity'))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader('capacity_bin', loader))
+    loader.exec_module(module)
+    return module
+
+
+class SessionStartHook(Queue):
+    """sf#197: every new Claude Code session on the Mac waits in the queue in its SessionStart hook."""
+
+    def hook(self, event):
+        return subprocess.run([str(ROOT / 'bin/capacity'), 'session-start'], input=json.dumps(event), env=self.env, capture_output=True,
+                              text=True, timeout=60, check=False)  # fmt: skip
+
+    def test_a_new_session_takes_its_turn_and_a_resumed_one_does_not(self):
+        done = self.hook({'hook_event_name': 'SessionStart', 'source': 'startup', 'cwd': str(self.hack)})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([(e['event'], e['project']) for e in self.events()], [('queued', 'hackathon'), ('launched', 'hackathon')])
+        for source in ('resume', 'clear', 'compact'):
+            self.assertEqual(self.hook({'source': source, 'cwd': str(self.hack)}).returncode, 0)
+        self.env['CAPACITY_LAUNCHED'] = '1'
+        self.assertEqual(self.hook({'source': 'startup', 'cwd': str(self.hack)}).returncode, 0)
+        self.assertEqual(len(self.events('queued')), 1, 'resumed sessions and those `capacity wait` started do not queue again')
+
+    def test_a_full_mac_holds_the_session_then_lets_it_go_and_says_so(self):
+        self.machine(pressure=4, swap=(0, 1024), free_gib=100)
+        capacity = load_capacity()
+        self.assertEqual((capacity.HOOK_TIMEOUT, capacity.HOOK_MAX_WAIT < capacity.HOOK_TIMEOUT), (600, True))
+        with unittest.mock.patch.dict(os.environ, self.env, clear=True), unittest.mock.patch.object(capacity, 'HOOK_MAX_WAIT', 0.5):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                code = capacity.session_start(io.StringIO(json.dumps({'source': 'startup', 'cwd': str(self.hack)})))
+        self.assertEqual(code, 0, 'a hook never fails the session')
+        self.assertIn('started anyway', out.getvalue())
+        self.assertEqual(len(self.events('gave-up')), 1)
+
+    def test_a_nested_agent_belongs_to_its_parents_session(self):
+        capacity = load_capacity()
+        top = self.proc('/opt/homebrew/bin/claude', cwd=self.hack)
+        shell = self.proc('/bin/zsh -c hook', ppid=top['pid'])
+        nested = self.proc('claude -p "summarise"', ppid=shell['pid'])
+        hook = self.proc('bin/capacity session-start', ppid=nested['pid'])
+        first = self.proc('bin/capacity session-start', ppid=shell['pid'])
+        procs = [top, shell, nested, hook, first]
+        self.assertEqual(capacity.session_agent(procs, hook['pid']), (nested['pid'], True))
+        self.assertEqual(capacity.session_agent(procs, first['pid']), (top['pid'], False))
+        self.assertEqual(capacity.session_agent(procs, 99999), (None, False))
+
+    def test_install_adds_the_hook_once_with_a_timeout_long_enough_to_queue(self):
+        settings = self.root / 'settings.json'
+        settings.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Bash', 'hooks': []}]}, 'model': 'x'}))
+        self.env['CLAUDE_SETTINGS'] = str(settings)
+        run = lambda *a: subprocess.run([str(ROOT / 'bin/capacity'), *a], env=self.env, capture_output=True, text=True, check=False)
+        self.assertEqual(run('installed').returncode, 1)
+        self.assertEqual(run('install').returncode, 0)
+        self.assertEqual(run('install').returncode, 0)
+        found = json.loads(settings.read_text())
+        self.assertEqual(found['model'], 'x')
+        self.assertEqual(len(found['hooks']['PreToolUse']), 1)
+        [entry] = found['hooks']['SessionStart']
+        self.assertEqual(entry['matcher'], 'startup')
+        self.assertEqual(entry['hooks'], [{'type': 'command', 'command': f'{ROOT}/bin/capacity session-start', 'timeout': 600}])
+        self.assertEqual(run('installed').returncode, 0)
 
 
 if __name__ == '__main__':
