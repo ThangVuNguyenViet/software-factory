@@ -180,7 +180,9 @@ class SessionSource(Processes):
         terminal = self.proc('/Users/u/.local/bin/claude --resume', cwd=self.worktree_of('software-factory', 'sf-195'))
         remote = self.proc('/opt/homebrew/bin/node /opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js remote-control',
                            cwd=self.checkout('paino'))  # fmt: skip
-        daemon = self.proc('/opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon', cwd=self.checkout('braise'))
+        daemon = self.proc(
+            '/opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon', cwd=self.checkout('braise')
+        )
         pi_claude = self.proc('/opt/homebrew/bin/claude -p --model opus --system-prompt-file /tmp/pi-claude-code-x', ppid=daemon['pid'])
         loose = self.proc('/opt/homebrew/bin/claude', cwd='/tmp')
         others = [
@@ -226,7 +228,9 @@ class SpawnGuard(Processes):
         self.assertIn(f'pid-{big[0]["pid"]} (hackathon, 3.0G)', lines[first + 1])
 
     def test_the_machine_cap_counts_every_project_and_standalone(self):
-        others = self.claude('paino', 6) + self.claude('braise', 3) + self.claude(None) + self.claude('hackathon') + self.claude('nestle-vn')
+        others = (
+            self.claude('paino', 6) + self.claude('braise', 3) + self.claude(None) + self.claude('hackathon') + self.claude('nestle-vn')
+        )
         self.procs(others)
         result = self.run_bin('capacity', 'check', '--project', 'hackathon', ok=1)
         self.assertIn(
