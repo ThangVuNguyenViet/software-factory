@@ -28,7 +28,7 @@ autostart:
     carehub: {match: '(?i)carehub|chatbot', project: hackathon}
     nestle: {match: '(?i)nestl', project: nestle-vn}
     factory: {match: '(?i)^software-factory\b', project: software-factory}
-  launch: true              # owner, 2026-11-12: start the next unblocked ticket without `start <n>`, within max_running (never above 4, loop.py HARD_CAP). The owner's start always spawns.
+  launch: false             # owner, 2026-11-15: two owner gates; the loop proposes newly unlocked tickets and the owner's `start <n>` starts one (was true from 2026-11-12). The owner's start always launches.
 
 # Who starts the work (scripts/harness.py): `ao` spawns a worker session per task; `claude-project` writes the startable list and a start
 # request per task to the start queue in <ledger>/loop/ (startable.json, start-requests.jsonl) for the project's coordinator; `none`
