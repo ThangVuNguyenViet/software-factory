@@ -1,5 +1,5 @@
-"""The capacity rules: bin/capacity (the spawn guard's decision), bin/reap-orphans, bin/retire-idle and the disk floor of
-bin/disk-report, against a fake ao, sysctl, df, ps and kill in a temporary folder."""
+"""The capacity rules: bin/capacity (sessions counted from a recorded process list, no AO), bin/reap-orphans, bin/retire-idle and the
+disk floor of bin/disk-report, against a fake ao, sysctl, df, ps, lsof and kill in a temporary folder."""
 
 import json
 import os
@@ -71,9 +71,12 @@ class Fixture(unittest.TestCase):
             'CAPACITY_SYSCTL': str(self.root / 'bin' / 'sysctl'),
             'CAPACITY_DF': str(self.root / 'bin' / 'df'),
             'CAPACITY_NOW': NOW,
+            'CAPACITY_STATE_DIR': str(self.root / 'state'),
+            'CAPACITY_WORKSPACE': str(self.root),
             'PYTHONDONTWRITEBYTECODE': '1',
         }
-        self.env.pop('AO_SESSION_ID', None)
+        for name in ('AO_SESSION_ID', 'CLAUDECODE', 'CAPACITY_PS', 'CAPACITY_LSOF', 'CAPACITY_AGENT_PATTERN'):
+            self.env.pop(name, None)
         self.sessions([])
         self.machine(pressure=1, swap=(1000, 8192), free_gib=200)
 
@@ -108,53 +111,139 @@ class Fixture(unittest.TestCase):
         return result
 
 
-class SpawnGuard(Fixture):
-    """bin/capacity check: the answer pi/ao-role-tools/capacity-guard.mjs and loop/scripts/launch.py act on."""
+FAKE_PS = """#!/usr/bin/env python3
+import json, os
+for p in json.load(open(os.environ['FAKE_PS_STATE'])):
+    print(f"{p['pid']:>6} {p['ppid']:>5} {p['uid']:>4} {p['rss'] // 1024:>8} {p['etime']} {p['command']}")
+"""
+
+FAKE_LSOF = """#!/usr/bin/env python3
+import json, os, sys
+wanted = sys.argv[sys.argv.index('-p') + 1].split(',')
+for p in json.load(open(os.environ['FAKE_PS_STATE'])):
+    if str(p['pid']) in wanted and p.get('cwd'):
+        print(f"p{p['pid']}")
+        print('fcwd')
+        print(f"n{p['cwd']}")
+"""
+
+# Recorded on the owner's Mac shapes (sf#195): the Claude app's Code sessions, a terminal `claude`, a Remote Control session, a Pi
+# session AO started, and what is not a session (the Claude app itself, an editor, a test run under a session, `cat` of a file).
+CLAUDE_APP = '/Users/u/Library/Application Support/Claude/claude-code/2.1.4/claude'
+
+
+class Processes(Fixture):
+    """The session source: agent process trees on this Mac, with no AO installed."""
+
+    def setUp(self):
+        super().setUp()
+        self.env['AO'] = str(self.root / 'no-ao-installed')
+        self.env['FAKE_PS_STATE'] = str(self.root / 'ps.json')
+        self.env['CAPACITY_PS'] = str(self.tool('ps', FAKE_PS))
+        self.env['CAPACITY_LSOF'] = str(self.tool('lsof', FAKE_LSOF))
+        self.env['CAPACITY_WORKSPACE'] = str(self.root)
+        self.next_pid = 1000
+        self.procs([])
+
+    def checkout(self, name):
+        path = self.root / name
+        (path / '.git').mkdir(parents=True, exist_ok=True)
+        return path
+
+    def worktree_of(self, name, tree):
+        path = self.root / '.worktrees' / tree
+        path.mkdir(parents=True, exist_ok=True)
+        (path / '.git').write_text(f'gitdir: {self.checkout(name)}/.git/worktrees/{tree}\n')
+        return path
+
+    def proc(self, command, cwd=None, ppid=1, rss=400 * 2**20, uid=None, etime='01:00:00'):
+        self.next_pid += 1
+        return {'pid': self.next_pid, 'ppid': ppid, 'uid': os.getuid() if uid is None else uid, 'rss': rss, 'etime': etime,
+                'command': command, 'cwd': str(cwd) if cwd else None}  # fmt: skip
+
+    def claude(self, project, count=1, **kw):
+        return [self.proc('/opt/homebrew/bin/claude', cwd=self.checkout(project) if project else self.root, **kw) for _ in range(count)]
+
+    def procs(self, procs):
+        (self.root / 'ps.json').write_text(json.dumps(procs))
+
+    def live(self):
+        return json.loads(self.run_bin('capacity', 'check', '--json').stdout)['sessions']
+
+
+class SessionSource(Processes):
+    def test_counts_every_claude_and_pi_session_tree_once_from_a_recorded_process_list(self):
+        hack = self.checkout('hackathon')
+        app = self.proc(f'{CLAUDE_APP} --output-format stream-json --verbose', cwd=hack, rss=500 * 2**20)
+        tests = self.proc('node --test scripts/x.test.mjs', cwd=hack, ppid=app['pid'], rss=300 * 2**20)
+        nested = self.proc('claude -p "summarise"', cwd=hack, ppid=tests['pid'], rss=100 * 2**20)
+        terminal = self.proc('/Users/u/.local/bin/claude --resume', cwd=self.worktree_of('software-factory', 'sf-195'))
+        remote = self.proc('/opt/homebrew/bin/node /opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js remote-control',
+                           cwd=self.checkout('paino'))  # fmt: skip
+        daemon = self.proc('/opt/homebrew/bin/bun.exe /Users/u/.local/lib/ao-pi-acp/0.17.1/dist/index.mjs --daemon', cwd=self.checkout('braise'))
+        pi_claude = self.proc('/opt/homebrew/bin/claude -p --model opus --system-prompt-file /tmp/pi-claude-code-x', ppid=daemon['pid'])
+        loose = self.proc('/opt/homebrew/bin/claude', cwd='/tmp')
+        others = [
+            self.proc('/Applications/Claude.app/Contents/MacOS/Claude'),
+            self.proc('/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper --type=renderer'),
+            self.proc('/Applications/Visual Studio Code.app/Contents/MacOS/Electron'),
+            self.proc('cat /Users/u/notes/claude'),
+            self.proc('/bin/zsh -c grep claude x'),
+            self.proc('/opt/homebrew/bin/claude', cwd=hack, uid=os.getuid() + 1),
+        ]
+        self.procs([app, tests, nested, terminal, remote, daemon, pi_claude, loose, *others])
+        found = self.live()
+        self.assertEqual(found['live'], 5, [s['command'] for s in found['list']])
+        self.assertEqual(found['byProject'], {'braise': 1, 'hackathon': 1, 'paino': 1, 'software-factory': 1, 'standalone': 1})
+        top = next(s for s in found['list'] if s['pid'] == app['pid'])
+        self.assertEqual(top['rssBytes'], 900 * 2**20, 'a session holds the memory of its whole tree')
+        self.assertEqual(next(s for s in found['list'] if s['pid'] == terminal['pid'])['projectId'], 'software-factory',
+                         'a worktree counts for its main checkout')  # fmt: skip
+        calls = json.loads((self.root / 'ao.json').read_text()).get('calls')
+        self.assertIsNone(calls, 'nothing asks AO')
+
+    def test_an_unreadable_process_list_refuses_as_unmeasured(self):
+        self.env['CAPACITY_PS'] = str(self.tool('broken-ps', '#!/bin/sh\nexit 1\n'))
+        self.run_bin('capacity', 'check', '--project', 'hackathon', ok=2)
+
+
+class SpawnGuard(Processes):
+    """bin/capacity check: the answer `capacity wait` and the AO adapters act on."""
 
     def test_allows_below_every_threshold(self):
-        self.sessions([worker(f'hackathon-{i}') for i in range(5)])
+        self.procs(self.claude('hackathon', 5))
         self.machine(pressure=2, swap=(6400, 8192), free_gib=10.5)
         result = self.run_bin('capacity', 'check', '--project', 'hackathon', ok=0)
-        self.assertIn('room for a session', result.stdout)
+        self.assertIn('room for a session (5 live', result.stdout)
 
-    def test_refuses_at_the_worker_cap_and_names_the_cheapest_to_retire(self):
-        orphan = worker('hackathon-1', status='exited', state='exited', rss=900 * 2**20)
-        idle = worker('hackathon-2', state='idle', last='2026-11-12T07:00:00+00:00', rss=500 * 2**20)
-        busy = [worker(f'hackathon-{i}') for i in range(3, 9)]
-        self.sessions([orphan, idle, *busy, worker('paino-1', project='paino')])
+    def test_refuses_at_the_project_cap_and_lists_the_largest_sessions(self):
+        big = self.claude('hackathon', rss=3 * 2**30)
+        self.procs(big + self.claude('hackathon', 5) + self.claude('paino'))
         result = self.run_bin('capacity', 'check', '--project', 'hackathon', ok=1)
-        self.assertIn('7 live workers in hackathon, the cap is 6', result.stdout, 'exited sessions do not count; idle ones do')
+        self.assertIn('6 live sessions in hackathon, the cap is 6', result.stdout)
         lines = result.stdout.splitlines()
-        first = lines.index('Cheapest to retire first:')
-        self.assertIn('hackathon-1', lines[first + 1], 'an exited session still holding memory is cheapest')
-        self.assertIn('bin/reap-orphans', lines[first + 1])
-        self.assertIn('hackathon-2', lines[first + 2])
-        self.assertIn('idle 3.0 h', lines[first + 2])
-        self.assertNotIn('hackathon-3 ', result.stdout, 'a working session is never offered')
+        first = lines.index('Largest sessions now:')
+        self.assertIn(f'pid-{big[0]["pid"]} (hackathon, 3.0G)', lines[first + 1])
 
-    def test_the_machine_cap_counts_every_project_and_standalone_orchestrators_included(self):
-        others = [worker(f'paino-{i}', project='paino') for i in range(6)] + [worker(f'braise-{i}', project='braise') for i in range(3)]
-        others += [
-            worker('standalone-1', project=''),
-            worker('hackathon-108', kind='orchestrator'),
-            worker('nestle-vn-1', project='nestle-vn'),
-        ]
-        self.sessions(others)
+    def test_the_machine_cap_counts_every_project_and_standalone(self):
+        others = self.claude('paino', 6) + self.claude('braise', 3) + self.claude(None) + self.claude('hackathon') + self.claude('nestle-vn')
+        self.procs(others)
         result = self.run_bin('capacity', 'check', '--project', 'hackathon', ok=1)
         self.assertIn(
             '12 live agent sessions on this Mac (paino 6, braise 3, hackathon 1, nestle-vn 1, standalone 1), the machine cap is 12',
             result.stdout,
         )
-        self.sessions(others[:-1] + [worker('nestle-vn-1', project='nestle-vn', status='exited', state='exited')])
+        self.procs(others[:-1])
         self.run_bin('capacity', 'check', '--project', 'hackathon', ok=0)
         self.run_bin('capacity', 'check', ok=0)
 
     def test_the_cap_is_per_project_and_read_from_ship_json(self):
-        self.sessions([worker(f'hackathon-{i}') for i in range(3)], ship={'capacity': {'maxWorkers': 3}})
+        self.procs(self.claude('hackathon', 3))
+        (self.root / 'hackathon' / 'ship.json').write_text(json.dumps({'capacity': {'maxWorkers': 3}}))
         self.assertIn('the cap is 3', self.run_bin('capacity', 'check', '--project', 'hackathon', ok=1).stdout)
-        self.sessions([worker(f'hackathon-{i}') for i in range(3)], ship={'capacity': {'maxWorkers': 4}})
+        (self.root / 'hackathon' / 'ship.json').write_text(json.dumps({'capacity': {'maxWorkers': 4}}))
         self.run_bin('capacity', 'check', '--project', 'hackathon', ok=0)
-        self.sessions([], ship={'capacity': {'maxWorkers': 'six'}})
+        (self.root / 'hackathon' / 'ship.json').write_text(json.dumps({'capacity': {'maxWorkers': 'six'}}))
         self.run_bin('capacity', 'check', '--project', 'hackathon', ok=2)
 
     def test_refuses_at_memory_pressure_3_and_above(self):
@@ -176,23 +265,19 @@ class SpawnGuard(Fixture):
 
     def test_the_four_failed_spawns_of_2026_11_12_would_have_been_refused(self):
         """Measured on this Mac while spawns failed with "peer disconnected before response": swap 17.2 of 18.0 GiB, 7 live
-        software-factory workers, and earlier the same day 1 GiB free. Each alone refuses; together all are named."""
-        self.sessions([worker(f'hackathon-{i}') for i in range(7)])
+        sessions in one project, and earlier the same day 1 GiB free. Each alone refuses; together all are named."""
+        self.procs(self.claude('hackathon', 7))
         self.machine(pressure=1, swap=(17.2 * 1024, 18.0 * 1024), free_gib=1.0)
         result = self.run_bin('capacity', 'check', '--project', 'hackathon', ok=1)
-        for part in ('7 live workers', 'swap is 96% used (17.2 of 18.0 GiB)', '1.0 GiB free'):
+        for part in ('7 live sessions', 'swap is 96% used (17.2 of 18.0 GiB)', '1.0 GiB free'):
             self.assertIn(part, result.stdout)
         found = json.loads(self.run_bin('capacity', 'check', '--project', 'hackathon', '--json', ok=1).stdout)
         self.assertFalse(found['allowed'])
         self.assertEqual(len(found['reasons']), 3)
 
-    def test_unmeasurable_ao_refuses(self):
-        self.env['AO'] = str(self.tool('broken-ao', '#!/bin/sh\nexit 1\n'))
-        self.run_bin('capacity', 'check', '--project', 'hackathon', ok=2)
 
-
-class ClaudeHook(Fixture):
-    """`bin/capacity claude-hook`: the same guard for Claude Code sessions (braise), as a PreToolUse hook."""
+class ClaudeHook(Processes):
+    """`bin/capacity claude-hook`: the same guard for an `ao spawn` a Claude Code session runs (the AO adapter), as a PreToolUse hook."""
 
     def hook(self, command, tool='Bash'):
         event = json.dumps({'tool_name': tool, 'tool_input': {'command': command}})
@@ -213,10 +298,10 @@ class ClaudeHook(Fixture):
         self.assertEqual(self.hook('ao spawn --project hackathon --prompt go').returncode, 0)
 
 
-class Override(Fixture):
+class Override(Processes):
     def test_the_owner_override_lets_a_refused_spawn_through_until_it_ends(self):
         self.machine(pressure=4, swap=(0, 1024), free_gib=100)
-        path = Path(self.env['AO_DATA_DIR']) / 'capacity-override.json'
+        path = Path(self.env['CAPACITY_STATE_DIR']) / 'capacity-override.json'
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({'until': '2026-11-12T10:30:00+00:00', 'reason': 'owner demo'}))
         result = self.run_bin('capacity', 'check', '--project', 'hackathon', ok=0)
@@ -224,13 +309,13 @@ class Override(Fixture):
         path.write_text(json.dumps({'until': '2026-11-12T09:59:00+00:00', 'reason': 'expired'}))
         self.run_bin('capacity', 'check', '--project', 'hackathon', ok=1)
 
-    def test_the_override_refuses_inside_an_ao_session_and_without_a_terminal(self):
-        self.env['AO_SESSION_ID'] = 'hackathon-3'
-        result = self.run_bin('capacity', 'override', '--minutes', '30', '--reason', 'x', ok=1)
-        self.assertIn("owner's", result.stderr)
-        del self.env['AO_SESSION_ID']
+    def test_the_override_refuses_inside_an_agent_session_and_without_a_terminal(self):
+        for name in ('AO_SESSION_ID', 'CLAUDECODE'):
+            self.env[name] = '1'
+            self.assertIn("owner's", self.run_bin('capacity', 'override', '--minutes', '30', '--reason', 'x', ok=1).stderr)
+            del self.env[name]
         self.assertIn('from a terminal', self.run_bin('capacity', 'override', '--minutes', '30', '--reason', 'x', ok=1).stderr)
-        self.assertFalse((Path(self.env['AO_DATA_DIR']) / 'capacity-override.json').exists())
+        self.assertFalse((Path(self.env['CAPACITY_STATE_DIR']) / 'capacity-override.json').exists())
 
 
 PS = """\

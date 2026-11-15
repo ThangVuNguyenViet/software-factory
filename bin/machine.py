@@ -1,10 +1,15 @@
 """What this Mac has left, and how much each project may take: shared by bin/capacity, bin/reap-orphans, bin/retire-idle and
 bin/disk-report. Reads only.
 
+Agent sessions are counted from the processes on this Mac (sf#195): every Claude Code process (the `claude` CLI, sessions the
+Claude app or Remote Control starts) and every Pi agent, whoever started it, one per process tree. A session's project is the git
+checkout its working folder sits in (a worktree counts for its main checkout). Nothing here asks AO; `ao_sessions` is the AO adapter
+that bin/retire-idle still reads.
+
 Limits come from the `capacity` object of a project's ship.json (its checkout on this Mac), over these defaults:
 
-  maxWorkers           6   live worker sessions in the project before a spawn is refused
-  maxSessionsMachine   12  live agent sessions on this Mac, every project and standalone, orchestrators included: memory is shared
+  maxWorkers           6   live agent sessions in the project before a start is refused
+  maxSessionsMachine   12  live agent sessions on this Mac, every project and standalone: memory is shared
   maxWorktrees         15  AO worktrees of the project ($AO_DATA_DIR/worktrees/<project>) before a spawn is refused; bin/prune-worktrees
                            removes those of exited and terminated sessions
   previewServers       []  regular expressions for the project's preview servers (hackathon: "serve-studio-preview[.]mjs"); one whose
@@ -16,8 +21,11 @@ Limits come from the `capacity` object of a project's ship.json (its checkout on
   softDiskGiB, softSwapPercent   25, 85  bin/cleanup's soft line: under this free disk or over this swap, clean up
   hardDiskGiB, hardSwapPercent   10, 95  bin/cleanup's hard line: the same clean-up, reported as urgent (owner, item 13, 2026-11-13)
 
-Environment: AO (the ao binary), CAPACITY_SYSCTL and CAPACITY_DF (the sysctl and df binaries), CAPACITY_DISK_PATH (the volume to
-measure, default HOME), AO_DATA_DIR (where the owner's override lives), CAPACITY_NOW (a fixed ISO time, for tests).
+Environment: CAPACITY_PS and CAPACITY_LSOF (the ps and lsof binaries the sessions are read with), CAPACITY_AGENT_PATTERN (a regular
+expression for an agent's command line, replacing AGENT_COMMAND), CAPACITY_WORKSPACE (where project checkouts live, default
+~/Workspace), CAPACITY_SYSCTL and CAPACITY_DF (the sysctl and df binaries), CAPACITY_DISK_PATH (the volume to measure, default HOME),
+CAPACITY_STATE_DIR (where the owner's override lives, default ~/.dsh/state), CAPACITY_NOW (a fixed ISO time, for tests); AO and
+AO_DATA_DIR for the AO adapter only.
 """
 
 import datetime
@@ -51,7 +59,18 @@ class HoldListError(ValueError):
 
 
 class Unavailable(Exception):
-    """AO or a project could not be read."""
+    """The sessions, AO or a project could not be read."""
+
+
+# The command line of an agent session, whoever started it: the Claude Code CLI (any install path, the Claude app's own copy under
+# Application Support or inside Claude.app), the Claude Code or Agent SDK cli.js under node, and Pi (its CLI, its npm package, AO's Pi
+# daemon). Only the program is matched, never an argument, so `cat ~/x/claude` is not a session.
+AGENT_COMMAND = (
+    r'^(?:\S*/)?claude(?:\s|$)'
+    r'|^/(?:Users/[^/]+/Library/Application Support/Claude|Applications/Claude\.app)/(?:[^/]+/)*claude(?:\s|$)'
+    r'|^(?:\S*/)?(?:node|bun|bun\.exe) \S*@anthropic-ai/claude-(?:code|agent-sdk)/cli\.(?:js|mjs)(?:\s|$)'
+    r'|^(?:\S*/)?pi(?:\s|$)|^(?:\S*/)?(?:node|bun|bun\.exe) \S*(?:pi-coding-agent|ao-pi-acp)\S*(?:\s|$)'
+)
 
 
 def ao_data():
@@ -124,7 +143,15 @@ def measure():
     return {'pressure': memory_pressure(), 'swapPercent': swap_percent(), 'swap': swap(), 'diskFree': free, 'diskPath': path}
 
 
+def workspace():
+    return Path(os.environ.get('CAPACITY_WORKSPACE') or Path.home() / 'Workspace')
+
+
 def project_path(project_id):
+    """A project's checkout: ~/Workspace/<id> when it is there, else where AO says (the AO adapter)."""
+    here = workspace() / project_id
+    if here.is_dir():
+        return str(here)
     return ao_json('project', 'get', project_id)['project']['path']
 
 
@@ -258,10 +285,127 @@ def now():
     return parse_time(fixed) if fixed else datetime.datetime.now(datetime.UTC)
 
 
-def live_sessions(project_id=None):
-    """Sessions with a live process tree (ao session top), orchestrators included."""
+def ao_sessions(project_id=None):
+    """The AO adapter: sessions with a live process tree (ao session top), orchestrators included."""
     args = ['session', 'top', '--all'] + (['--project', project_id] if project_id else [])
     return [s for s in ao_json(*args).get('data', []) if s.get('rssBytes') and not s.get('isTerminated')]
+
+
+def etime_seconds(etime):
+    """ps etime ([[dd-]hh:]mm:ss) in seconds; 0 when it cannot be read."""
+    days, _, rest = etime.rpartition('-')
+    try:
+        parts = [int(p) for p in rest.split(':')]
+        return int(days or 0) * 86400 + sum(v * 60**i for i, v in enumerate(reversed(parts)))
+    except ValueError:
+        return 0
+
+
+def processes():
+    """[{pid, ppid, uid, rss, age, command}] of every process on this Mac (`ps`, CAPACITY_PS replaces it)."""
+    try:
+        result = subprocess.run(
+            [os.environ.get('CAPACITY_PS', 'ps'), '-axww', '-o', 'pid=,ppid=,uid=,rss=,etime=,command='],
+            text=True, capture_output=True, timeout=20, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Unavailable(f'ps: {error}') from error
+    if result.returncode:
+        raise Unavailable(f'ps failed ({result.returncode}): {result.stderr.strip()[:300]}')
+    found = []
+    for line in result.stdout.splitlines():
+        parts = line.split(None, 5)
+        if len(parts) < 6 or not parts[0].isdigit():
+            continue
+        pid, ppid, uid, rss, etime, command = parts
+        found.append({'pid': int(pid), 'ppid': int(ppid), 'uid': int(uid), 'rss': int(rss) * 1024, 'age': etime_seconds(etime),
+                      'command': command.strip()})  # fmt: skip
+    return found
+
+
+def working_folders(pids):
+    """{pid: working folder} from one `lsof -a -d cwd` call (CAPACITY_LSOF replaces it); a pid it cannot read is left out."""
+    if not pids:
+        return {}
+    try:
+        result = subprocess.run(
+            [os.environ.get('CAPACITY_LSOF', 'lsof'), '-a', '-d', 'cwd', '-p', ','.join(str(p) for p in pids), '-Fpn'],
+            text=True, capture_output=True, timeout=20, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    found, pid = {}, None
+    for line in result.stdout.splitlines():
+        if line.startswith('p') and line[1:].isdigit():
+            pid = int(line[1:])
+        elif line.startswith('n') and pid is not None:
+            found[pid] = line[1:]
+    return found
+
+
+def checkout_of(folder):
+    """The name of the git checkout a folder sits in: a worktree counts for its main checkout. None outside any checkout."""
+    if not folder:
+        return None
+    path = Path(folder)
+    for here in [path, *path.parents]:
+        marker = here / '.git'
+        if marker.is_dir():
+            return here.name
+        if marker.is_file():
+            # A worktree: `gitdir: <main>/.git/worktrees/<name>`.
+            found = re.search(r'gitdir:\s*(.+?)/\.git/worktrees/', marker.read_text(errors='replace'))
+            return Path(found.group(1)).name if found else here.name
+    return None
+
+
+def agent_pattern():
+    return re.compile(os.environ.get('CAPACITY_AGENT_PATTERN') or AGENT_COMMAND)
+
+
+def agent_sessions(procs, folders=None, uid=None):
+    """One session per agent process tree of this user: an agent whose ancestor is an agent (a Pi daemon's `claude -p`, a session's
+    nested `claude`) belongs to that ancestor's session. Each session: id `pid-<n>`, pid, projectId (its checkout, '' outside one),
+    cwd, rssBytes (the whole tree), ageSeconds, command, kind 'worker'."""
+    uid = os.getuid() if uid is None else uid
+    pattern = agent_pattern()
+    by_pid = {p['pid']: p for p in procs}
+    agents = {p['pid'] for p in procs if p['uid'] == uid and pattern.search(p['command'])}
+
+    def root_agent(pid):
+        top, seen = None, set()
+        while pid in by_pid and pid not in seen:
+            seen.add(pid)
+            if pid in agents:
+                top = pid
+            pid = by_pid[pid]['ppid']
+        return top
+
+    roots = {pid for pid in agents if root_agent(pid) == pid}
+    rss = dict.fromkeys(roots, 0)
+    for proc in procs:
+        top = root_agent(proc['pid'])
+        if top is None:
+            # A child of an agent that is not itself one (a test run, a dev server) is part of that agent's tree.
+            parent, seen = proc['ppid'], set()
+            while parent in by_pid and parent not in seen and parent not in roots:
+                seen.add(parent)
+                parent = by_pid[parent]['ppid']
+            top = root_agent(parent) if parent in by_pid else None
+        if top in rss:
+            rss[top] += proc['rss']
+    folders = working_folders(sorted(roots)) if folders is None else folders
+    return [
+        {'id': f'pid-{pid}', 'pid': pid, 'projectId': checkout_of(folders.get(pid)) or '', 'cwd': folders.get(pid), 'rssBytes': rss[pid],
+         'ageSeconds': by_pid[pid]['age'], 'command': by_pid[pid]['command'][:200], 'kind': 'worker'}
+        for pid in sorted(roots)
+    ]  # fmt: skip
+
+
+def live_sessions(project_id=None):
+    """Every live agent session on this Mac, from its processes (no AO); only `project_id`'s when given."""
+    found = agent_sessions(processes())
+    return [s for s in found if not project_id or s['projectId'] == project_id]
 
 
 def is_dead(session):
@@ -337,8 +481,12 @@ def human(count):
     return str(count)
 
 
+def state_dir():
+    return Path(os.environ.get('CAPACITY_STATE_DIR') or Path.home() / '.dsh/state')
+
+
 def override_path():
-    return ao_data() / 'capacity-override.json'
+    return state_dir() / 'capacity-override.json'
 
 
 def active_override(at=None):
