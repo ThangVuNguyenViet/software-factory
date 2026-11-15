@@ -2,8 +2,8 @@
 """Every merge fires the ticket loop's merge event, for every repository, with no AO (sf#165).
 
 The loop's merge reaction is `loop/scripts/on_github.py --event merge --repo OWNER/NAME --pr N`: it records the merge (after_merge.py),
-runs the loop and comments on the merged PR what can start. Three paths reach it, all on the Mac, and on_github.py comments once per
-merge whichever comes first (ledger.loop_ran):
+runs the loop, which proposes what can start in plans/reports/loop/needs-review.md (nothing is posted on GitHub). Three paths reach it,
+all on the Mac, and on_github.py runs the loop once per merge whichever comes first (ledger.loop_ran):
   1. the terminal ship command (bin/ship-merge) and the Merge button (bin/merge-button) fire it right after their merge;
   2. the reactor (loop/scripts/reactor.py) hears GitHub's merge webhook, or finds the merge in its sweep, for a merge made any other way.
 

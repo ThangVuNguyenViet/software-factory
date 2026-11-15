@@ -51,8 +51,8 @@ stateDiagram-v2
 | 8 | Linked ship review page for the head (`review`) | script | every PR | The PR description links the published review page and names the head commit (7+ characters). |
 | 9 | Terminal ship command on the page (`ship_command`) | script | every PR | The PR description or page shows the terminal command that merges this PR at the reviewed head, e.g. `node scripts/ship/merge.mjs <n>` or `bin/ship --pr <n>`. |
 | 10 | Reviewed head marked (ready) (`reviewed`) | script | every PR | Commit status `ship/reviewed` success on the head, and the PR is out of draft. |
-| 11 | Owner merges the reviewed head (`merge`) | owner | after the merge | The ticket loop's merge comment says it merged the commit the owner reviewed. |
-| 12 | Unblocked tickets listed as startable (`startable`) | script | after the merge | The same merge comment lists what can start (`Ready to start` or `Nothing can start`), and nothing starts without `start <n>`. |
+| 11 | Owner merges the reviewed head (`merge`) | owner | after the merge | The ticket loop's record of the merge (ledger `loop-ran`, written by on_github.py; nothing is posted on GitHub) says it merged the commit the owner reviewed. |
+| 12 | Unblocked tickets listed as startable (`startable`) | script | after the merge | The loop wrote what can start to plans/reports/loop/needs-review.md (its ledger `loop-ran` record counts it), which the agent chat proposes; nothing starts without `start <n>`. |
 
 ## Gates
 

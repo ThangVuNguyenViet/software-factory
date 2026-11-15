@@ -495,24 +495,33 @@ class Launch(unittest.TestCase):
         done = launch.launch(owner=True, sessions=[], sources=self.SOURCES, capacity=lambda p: None, spawn=lambda c: next(answers))
         self.assertEqual((done['launched'], list(done['failed'])), (['hackathon#2'], ['hackathon#1']))
 
-    def test_the_merged_pr_hears_what_can_start_and_that_nothing_starts_alone(self):
+    def test_a_merge_posts_nothing_on_github_and_proposes_in_needs_review(self):
+        # Owner, 2026-11-14: what can start is proposed in the agent chat (needs-review.md), never as a comment on the merged PR.
         import on_github
-        proposal = [{'source': 'github', 'repo': 'software-factory', 'number': n, 'title': f'T{n}'} for n in range(1, 11)]
-        said = on_github.merge_comment('38', proposal)
-        self.assertIn('Merged. The ticket loop ran for PR 38.', said)
-        self.assertIn('1. software-factory#1: T1', said)
-        self.assertNotIn('software-factory#9:', said)
-        self.assertIn('and 2 more', said)
-        self.assertIn('Nothing starts without it.', said)
-        self.assertIn('Reply `start <n>` to start one.', said)
-        self.assertIn('Nothing can start now.', on_github.merge_comment('38', []))
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return SimpleNamespace(returncode=0, stdout='{}', stderr='')
+
+        with (
+            mock.patch.object(on_github, 'git', lambda *a: None),
+            mock.patch.object(on_github, 'after_merge', lambda *a: {'settled': {}}),
+            mock.patch.object(on_github.ledger, 'loop_ran', lambda *a: None),
+            mock.patch.object(on_github.ledger, 'record_loop_ran', lambda *a, **k: calls.append(['ledger', *a])),
+            mock.patch.object(on_github.subprocess, 'run', run),
+            mock.patch.object(on_github, 'LOOP', Path(tempfile.mkdtemp()) / 'loop'),
+        ):
+            done = on_github.handle('merge', 'o/r', 38)
+        self.assertFalse([c for c in calls if c[0] == 'gh'], 'no gh call at all')
+        self.assertFalse(hasattr(on_github, 'merge_comment'))
+        self.assertIn(['ledger', 'o/r', 38], calls, 'the merge is still recorded once')
+        self.assertTrue(any(str(c[1]).endswith('run_loop.py') for c in calls if c[0] != 'ledger'), 'the loop still runs')
+        self.assertNotIn('commented', done)
 
     def test_an_issue_and_a_ticket_file_with_one_number_read_apart(self):
-        import on_github
         both = [{'source': 'github', 'repo': 'hackathon', 'number': 1, 'title': 'Issue'}, {'source': 'file', 'repo': 'hackathon', 'number': 1, 'title': 'File'}]
-        said = on_github.merge_comment('41', both)
-        self.assertIn('1. hackathon#1: Issue', said)
-        self.assertIn('2. hackathon ticket file 1: File', said)
+        self.assertEqual([loop.label(t) for t in both], ['hackathon#1', 'hackathon ticket file 1'])
 
     def test_a_merge_ci_ticket_or_ended_worker_runs_the_loop(self):
         import on_github
