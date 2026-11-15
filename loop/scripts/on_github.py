@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 
 import ledger
+import merge_event
 from after_merge import after_merge, merge_lines
 from loop import ROOT
 
@@ -59,10 +60,12 @@ def handle(event, repo=None, pr=None):
         events.write(json.dumps({'event': event, 'from': 'github', 'repo': repo, 'pr': pr, 'at': stamp}) + '\n')
     # A merge is the owner's ship: record it and free its worktree first, so the loop counts the room it leaves.
     merged = after_merge(repo, pr) if event == 'merge' and repo and pr else None
+    # The repository's own release step (ticket-sources.json `on_merge`, sf#174), detached: CareHub sends main's commit to its VM to be built.
+    released = merge_event.on_merge(repo) if event == 'merge' and repo and pr else None
     ran = subprocess.run([sys.executable, str(HERE / 'run_loop.py'), '--event', EVENTS[event]], text=True, capture_output=True, cwd=ROOT)
     if ran.returncode:
         return {'event': event, 'after_merge': merged, 'loop_failed': (ran.stderr or ran.stdout).strip()[-600:]}
-    result = {'event': event, 'after_merge': merged}
+    result = {'event': event, 'after_merge': merged, 'on_merge': released}
     if merged is not None:
         result['merge_notes'] = merge_lines(merged)
     if event == 'merge' and repo and pr:
