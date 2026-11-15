@@ -63,7 +63,14 @@ class SdlcCheck(unittest.TestCase):
             spec_path = Path(tmp) / 'sdlc.json'
             spec_path.write_text(json.dumps(spec))
             log = Path(tmp) / 'log'
-            env = {**os.environ, 'SDLC_GH': str(FAKE), 'SDLC_FAKE': str(fake), 'SDLC_FAKE_LOG': str(log), 'SDLC_SPEC': str(spec_path), 'SHIP_LEDGER_DIR': str(Path(tmp) / 'ledger')}
+            env = {
+                **os.environ,
+                'SDLC_GH': str(FAKE),
+                'SDLC_FAKE': str(fake),
+                'SDLC_FAKE_LOG': str(log),
+                'SDLC_SPEC': str(spec_path),
+                'SHIP_LEDGER_DIR': str(Path(tmp) / 'ledger'),
+            }
             done = subprocess.run([str(CHECK), *args], capture_output=True, text=True, env=env, cwd=tmp, check=False)
             out_json = Path(tmp) / 'report.json'
             report = json.loads(out_json.read_text()) if out_json.exists() else None
@@ -177,7 +184,12 @@ class SdlcCheck(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         stages = {r['pr']: r for r in report['rows']}[6]['stages']
         self.assertEqual((stages['merge'], stages['startable']), ('ok', 'ok'))
-        moved = {slug: {'notes': ['It merged `bbbbbbbbb`, not the reviewed `aaaaaaaaa`: the commits after the review merged unreviewed.'], 'proposal': 0}}
+        moved = {
+            slug: {
+                'notes': ['It merged `bbbbbbbbb`, not the reviewed `aaaaaaaaa`: the commits after the review merged unreviewed.'],
+                'proposal': 0,
+            }
+        }
         done, report = self.run_check(self.base_answers(pull(5, GOOD_BODY), merged), '--json', 'report.json', loop_ran=moved)
         stages = {r['pr']: r for r in report['rows']}[6]['stages']
         self.assertEqual((stages['merge'], stages['startable']), ('bad', 'ok'))
