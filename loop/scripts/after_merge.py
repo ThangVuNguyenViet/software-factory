@@ -202,7 +202,7 @@ def close_out(session, pr):
 
 
 def ao(*args):
-    from loop import ao_command
+    from harness import ao_command
 
     try:
         return subprocess.run([ao_command(), *args], text=True, capture_output=True, timeout=60, check=False)
@@ -392,7 +392,7 @@ def cleanup(repo, pr, dry):
 
 
 def merge_lines(outcome):
-    """The after-merge part of the comment on the merged PR."""
+    """The after-merge notes for the merged PR, in the merge event's printed outcome (on_github.py posts nothing on GitHub)."""
     lines = []
     settled = (outcome or {}).get('settled') or {}
     seen = (outcome or {}).get('record') or {}

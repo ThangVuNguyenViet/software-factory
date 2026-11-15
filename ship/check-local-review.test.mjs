@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { fromRest, linkedVerdict, owners, registeredPage, toDraft, verdicts } from './check-local-review.mjs';
+import { fromRest, linkedVerdict, owners, registeredPage, verdicts } from './check-local-review.mjs';
 import { repoSlug, shipConfig } from './config.mjs';
 import { factsBlock, receiptPath, stamped, writeReceipt } from './stamp.mjs';
 import { pageBlock } from './review-link.mjs';
@@ -46,19 +46,10 @@ test('every way of not having a registered page for the head fails closed', () =
   assert.match(find({ ao: unreadable }).problem, /session acme-4 could not be read/);
 });
 
-test('drafts are exempt and a ready PR gets the page check', () => {
+test('every open PR gets the page check, a draft too (no PR is ever a draft)', () => {
   const prs = fromRest([{ number: 7, node_id: 'N7', draft: false, head: { ref: 'a', sha } }, { number: 3, node_id: 'N3', draft: true, head: { ref: 'b', sha: other } }]);
   const results = verdicts(prs, (pr) => find({ number: pr.number, head: pr.head }));
-  assert.deepEqual(results.map((result) => [result.number, result.page, result.problem]), [[7, '/a/acme-4/page.html', null], [3, null, null]]);
-});
-
-test('--to-draft turns each PR with a problem back into a draft and comments why, naming the head', () => {
-  const calls = [];
-  const moved = toDraft([{ number: 1, nodeId: 'N1', head: sha, problem: 'session acme-5 registered no review page as an artifact' }, { number: 2, nodeId: 'N2', head: sha, problem: null }],
-    'acme/widgets', 'ship/reviewed', (args) => calls.push(args));
-  assert.deepEqual(moved, [1]);
-  assert.match(calls[0].join(' '), /convertPullRequestToDraft.*id=N1/);
-  assert.match(calls[1].join(' '), new RegExp(`repos/acme/widgets/issues/1/comments -f body=Back to draft: this machine has no registered review page for it \\(session acme-5 .*\\).*\`${sha}\``));
+  assert.deepEqual(results.map((result) => [result.number, result.page, result.problem]), [[7, '/a/acme-4/page.html', null], [3, null, 'no acme session owns PR 3, so no page is registered for it']]);
 });
 
 test('ship.json review settings and GitHub remotes', () => {
@@ -116,20 +107,12 @@ esac
     // A receipt alone is not enough (owner, 2026-11-13): the PR must link the published page.
     assert.match(run.stdout, /#7 c9680064c MISSING: the description links no published review page \(run bin\/ship-publish --pr 7 --commit c9680064c/);
     assert.match(run.stdout, /#8 000000000 MISSING: the description links no published review page; session acme-5 registered no review page as an artifact/);
-    assert.match(run.stdout, /#3 000000000 draft, exempt/);
-    assert.match(run.stderr, /#7 #8\. Build one with make review, stamp it with node ship\/stamp\.mjs .*publish it with bin\/ship-publish --pr <n>/);
+    assert.match(run.stdout, /#3 000000000 MISSING: /);
+    assert.match(run.stderr, /#7 #8 #3\. Build one with make review, stamp it with node ship\/stamp\.mjs .*publish it with bin\/ship-publish --pr <n>/);
     assert.match(readFileSync(join(root, 'gh.log'), 'utf8'), /^api -X GET repos\/acme\/widgets\/pulls\?state=open/);
     assert.equal(readFileSync(join(root, 'ao.log'), 'utf8').split('\n').filter((line) => line === 'session ls --json').length, 1, 'the session list is read once');
     assert.equal(spawnSync(process.execPath, [script, '--warn'], { cwd: repo, encoding: 'utf8', env }).status, 0);
-    const listed = spawnSync(process.execPath, [script, '--to-draft'], { cwd: repo, encoding: 'utf8', env });
-    assert.equal(listed.status, 1);
-    assert.match(listed.stderr, /SHIP_REVIEWED_ENFORCE is not 1, so --to-draft only lists them/);
-    assert.doesNotMatch(readFileSync(join(root, 'gh.log'), 'utf8'), /convertPullRequestToDraft/, 'enforcement off changes no PR');
-    const drafted = spawnSync(process.execPath, [script, '--to-draft'], { cwd: repo, encoding: 'utf8', env: { ...env, SHIP_REVIEWED_ENFORCE: '1' } });
-    assert.equal(drafted.status, 0, drafted.stderr);
-    assert.match(readFileSync(join(root, 'gh.log'), 'utf8'), /convertPullRequestToDraft.*id=N8/);
-    assert.match(readFileSync(join(root, 'gh.log'), 'utf8'), /convertPullRequestToDraft.*id=N7/, 'a receipt without the PR link is not ready');
-    assert.doesNotMatch(readFileSync(join(root, 'gh.log'), 'utf8'), /id=N3/);
+    assert.doesNotMatch(readFileSync(join(root, 'gh.log'), 'utf8'), /convertPullRequestToDraft/, 'nothing makes a draft');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

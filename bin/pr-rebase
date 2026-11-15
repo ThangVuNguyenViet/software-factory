@@ -21,7 +21,7 @@ a message to the PR's live session, else to PR_REBASE_ESCALATE (default software
 the PR's head or its base moves.
 
 GitHub is read through loop/scripts/ghcache.py (REST, shared answer per PR, ETags, the quota floor GH_RATE_FLOOR, backoff); no GraphQL.
-Never merges, never force-pushes without a lease, never rebases a draft. Prints one JSON line per PR it looked at. Exit 0 unless a
+Never merges, never force-pushes without a lease, rebases a draft like any PR (no PR is ever a draft, owner 2026-11-15). Prints one JSON line per PR it looked at. Exit 0 unless a
 PR could not be read; a refused rebase is a result, not an error.
 """
 
@@ -272,7 +272,7 @@ def one(repo, pr, dry_run=False, every=None):
     """Looks at one PR; rebases it when it is out of date. Returns a JSON-able result."""
     pull = ghcache.pull_state_or_raise(repo, pr, max_age=60)
     result = {'repo': repo, 'pr': int(pr), 'state': pull['mergeStateStatus'], 'head': pull['headRefOid']}
-    if pull['state'] != 'OPEN' or pull['isDraft'] or pull['mergeStateStatus'] not in OUT_OF_DATE or pull.get('stale'):
+    if pull['state'] != 'OPEN' or pull['mergeStateStatus'] not in OUT_OF_DATE or pull.get('stale'):
         return {**result, 'result': 'skipped'}
     checkout = checkout_for(repo)
     if not checkout:

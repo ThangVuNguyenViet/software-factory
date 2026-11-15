@@ -68,7 +68,7 @@ def main(argv=None):
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
     try:
-        sessions = [s for s in machine.live_sessions() if not args.project or s.get('projectId') in args.project]
+        sessions = [s for s in machine.ao_sessions() if not args.project or s.get('projectId') in args.project]
     except machine.Unavailable as error:
         print(f'retire-idle: AO cannot be read, so nothing is retired: {error}', file=sys.stderr)
         return 2

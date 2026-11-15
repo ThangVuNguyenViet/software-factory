@@ -5,7 +5,7 @@ merge is keyed (repo, pr, merged head sha) and claimed by an atomic exclusive cr
 the other path finds the file and only appends an acknowledgement beside it, so nothing is closed, ended or noted twice.
 
 The page record (`reviewed/`) is written when a review page's merge link is made (bin/merge-button link), outside any worktree, so it
-survives AO removing the worker's worktree after the merge.
+survives the harness removing the worker's worktree after the merge.
 
 Layout under SHIP_LEDGER_DIR (default ~/.dsh/state/ship-ledger):
   reviewed/<owner>__<name>#<pr>.json      {"sha": the commit the page showed, "page": ..., "at": ..., "history": [...]}
@@ -122,13 +122,13 @@ def loop_ran_path(repo, pr):
 
 
 def loop_ran(repo, pr):
-    """The record that the ticket loop already ran and commented for the merge of `repo#pr` (on_github.py), or None (sf#165)."""
+    """The record that the ticket loop already ran for the merge of `repo#pr` (on_github.py), or None (sf#165)."""
     return _read(loop_ran_path(repo, pr))
 
 
 def record_loop_ran(repo, pr, **facts):
     """Notes that the loop ran for this merge, so a second merge event (the reactor's sweep after the ship command fired it) only
-    acknowledges it instead of commenting twice."""
+    acknowledges it instead of running the loop twice."""
     _write_atomic(loop_ran_path(repo, pr), {'at': now(), **facts})
 
 

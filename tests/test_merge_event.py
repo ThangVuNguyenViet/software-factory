@@ -1,5 +1,5 @@
 """loop/scripts/merge_event.py and on_github.py (sf#165): every repository the loop reads has its merges fire the loop, and a merge
-fired twice (the ship command, then the reactor) comments once."""
+fired twice (the ship command, then the reactor) runs the loop once."""
 
 import json
 import os
@@ -95,10 +95,10 @@ class MergeEvent(unittest.TestCase):
             mock.patch.object(on_github, 'git', lambda *a: calls.append(a)),
             mock.patch.object(on_github, 'after_merge', lambda *a: calls.append(a)),
         ):
-            ledger.record_loop_ran('o/r', 7, commented=True)
+            ledger.record_loop_ran('o/r', 7)
             done = on_github.handle('merge', 'o/r', 7)
         self.assertEqual(calls, [], 'nothing runs again')
-        self.assertTrue(done['already']['commented'])
+        self.assertTrue(done['already'])
 
 
 if __name__ == '__main__':

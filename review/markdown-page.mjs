@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Markdown and images in, one page out: the shared page builder for review pages, notes and the pictures in an agent's reply.
 //
-//   node review/markdown-page.mjs --in note.md --out page.html [--title T]
+//   node review/markdown-page.mjs --in note.md --out page.html [--title T] [--ship] [--pr N [--commit SHA] [--repo OWNER/NAME]]
+//       --ship makes it a ship review page, held to review-page.mjs's prose budget: few words, mostly visual.
+//       --pr puts the terminal merge command for PR N at the top and foot, as `bin/review-page build` does.
 //
 // The page is review/review-page.mjs's: the shared stylesheet (review-page.css, the reader's light or dark theme) and
 // review-theme.js, which draws every ```mermaid fence (flowchart, stateDiagram-v2, ...) in a box of its own that zooms with the wheel,
@@ -12,8 +14,8 @@
 //
 // From JavaScript (no dependencies, so a Pi extension can import it from a checkout without node_modules):
 //   import { markdownPage, renderMarkdown, writeMarkdownPage } from '<software-factory>/review/markdown-page.mjs'
-//   markdownPage({ markdown, title })          -> the page's HTML
-//   writeMarkdownPage({ markdown, out, base }) -> { out, title, images, missing }: the page written, its pictures copied
+//   markdownPage({ markdown, title, ship, command }) -> the page's HTML
+//   writeMarkdownPage({ markdown, out, base, ship, command }) -> { out, title, images, missing }: the page written, its pictures copied
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
@@ -165,9 +167,9 @@ function renderList(lines, start) {
 }
 
 /** The page for a Markdown note: its title is `title`, else the note's first level-one heading, else "Notes". */
-export function markdownPage({ markdown, title }) {
+export function markdownPage({ markdown, title, ship = false, command = null }) {
   const rendered = renderMarkdown(markdown)
-  return build({ title: title || rendered.title || 'Notes', body: rendered.body })
+  return build({ title: title || rendered.title || 'Notes', body: rendered.body, ship, command })
 }
 
 const isLocal = (src) => !/^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(src)
@@ -177,7 +179,7 @@ const unescapeAttr = (value) => value.replaceAll('&quot;', '"').replaceAll('&lt;
  * Writes the page for `markdown` to `out` and copies its local pictures (relative to `base`, or absolute) into `<out stem>-files/`.
  * A picture that does not exist is dropped from the page and listed in `missing`.
  */
-export function writeMarkdownPage({ markdown, out, base = process.cwd(), title }) {
+export function writeMarkdownPage({ markdown, out, base = process.cwd(), title, ship = false, command = null }) {
   const rendered = renderMarkdown(markdown)
   const folderName = `${basename(out, extname(out))}-files`
   const folder = join(dirname(out), folderName)
@@ -205,7 +207,7 @@ export function writeMarkdownPage({ markdown, out, base = process.cwd(), title }
   })
   // A paragraph left with only the break between two pictures that were dropped.
   body = body.replace(/<p>(?:\s|<br>)*<\/p>\n?/g, '')
-  const html = build({ title: title || rendered.title || 'Notes', body })
+  const html = build({ title: title || rendered.title || 'Notes', body, ship, command })
   mkdirSync(dirname(resolve(out)), { recursive: true })
   writeFileSync(out, html)
   return { out, title: title || rendered.title || 'Notes', html, images, missing }
@@ -220,7 +222,7 @@ export async function main(args) {
   const input = option(args, '--in')
   const out = option(args, '--out')
   if (!input || !out) {
-    console.error('Usage: markdown-page.mjs --in NOTE.md --out PAGE.html [--title TITLE]')
+    console.error('Usage: markdown-page.mjs --in NOTE.md --out PAGE.html [--title TITLE] [--ship] [--pr N [--commit SHA] [--repo OWNER/NAME]]')
     return 2
   }
   if (!existsSync(input)) {
@@ -228,15 +230,18 @@ export async function main(args) {
     return 2
   }
   const markdown = readFileSync(input, 'utf8')
-  const html = markdownPage({ markdown, title: option(args, '--title') })
-  const { check } = await import('./review-page.mjs')
+  const { check, proseBudget, shipFromArgs } = await import('./review-page.mjs')
+  const ship = args.includes('--ship')
+  // A note is not always the review of a PR: the terminal command goes on it only when it names --pr N.
+  const command = args.includes('--pr') ? shipFromArgs(args) : null
+  const html = markdownPage({ markdown, title: option(args, '--title'), ship, command })
   const { checkText } = await import('./mermaid-check.mjs')
-  const problems = [...check(out, html), ...(await checkText(out, html))]
+  const problems = [...check(out, html, proseBudget()), ...(await checkText(out, html))]
   if (problems.length) {
     console.error(`${problems.join('\n')}\n\nThe page was not written.`)
     return 1
   }
-  const written = writeMarkdownPage({ markdown, out, base: dirname(resolve(input)), title: option(args, '--title') })
+  const written = writeMarkdownPage({ markdown, out, base: dirname(resolve(input)), title: option(args, '--title'), ship, command })
   for (const src of written.missing) console.error(`${input}: picture ${src} does not exist; the page leaves it out`)
   console.log(`${out}: ${written.title}${written.images.length ? `, ${written.images.length} picture${written.images.length === 1 ? '' : 's'} in ${basename(out, extname(out))}-files/` : ''}`)
   return 0

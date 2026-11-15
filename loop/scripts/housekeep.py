@@ -5,7 +5,7 @@
   still names it. GitHub closes it only for `Closes` into the default branch, so a stacked PR's or a trailer-named ticket stayed open.
 - Settles a legacy ticket file a merged PR of its repository names by its file name or branch while no open PR does: it files the carrying issue
   `<title> (ticket <n>)` and closes it as completed, which is how a file counts as resolved (loop.py `with_issue_status`). No commit.
-Worktrees are AO's: a session's worktree goes when AO ends the session, so nothing here removes one.
+Worktrees belong to the harness's sessions and go when a session ends, so nothing here removes one.
 LOOP_DRY=1 reports what it would do and does nothing.
 
 stdin:  {"state": {...}}

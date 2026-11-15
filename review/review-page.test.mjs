@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { SHARED_CSS, THEME_JS, build, check, coloursIn, restyle, restyleMermaid } from './review-page.mjs'
+import { main as publishMain } from '../ship/publish-review.mjs'
+import { pageCommands, shipCommandProblem, terminalCommand } from '../ship/terminal-command.mjs'
+import { SHARED_CSS, THEME_JS, build, check, coloursIn, isShipPage, proseOf, proseProblems, restyle, restyleMermaid } from './review-page.mjs'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
 const fixture = (name) => readFileSync(join(HERE, 'fixtures', name), 'utf8')
@@ -95,7 +97,7 @@ test('build writes the page and fails when the body brings its own colour', () =
   const dir = mkdtempSync(join(tmpdir(), 'review-page-'))
   try {
     writeFileSync(join(dir, 'body.html'), '<p style="color:#b3261e">Before</p>')
-    const run = cli('build', '--title', 'T', '--body', join(dir, 'body.html'), '--out', join(dir, 'page.html'))
+    const run = cli('build', '--title', 'T', '--body', join(dir, 'body.html'), '--no-ship-command', '--out', join(dir, 'page.html'))
     assert.equal(run.status, 1)
     assert.match(run.stderr, /a style attribute writes a colour down \(#b3261e\)/)
   } finally {
@@ -141,7 +143,7 @@ test('build writes no page whose diagram does not parse', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-page-'))
   try {
     writeFileSync(join(dir, 'body.html'), '<pre class="mermaid">\nstateDiagram-v2\n  A --> B: done; next\n</pre>')
-    const run = cli('build', '--title', 'T', '--body', join(dir, 'body.html'), '--out', join(dir, 'page.html'))
+    const run = cli('build', '--title', 'T', '--body', join(dir, 'body.html'), '--no-ship-command', '--out', join(dir, 'page.html'))
     assert.equal(run.status, 1)
     assert.match(run.stderr, /stray states/)
     assert.equal(existsSync(join(dir, 'page.html')), false)
@@ -153,4 +155,132 @@ test('build writes no page whose diagram does not parse', () => {
 test('every diagram in this repository parses', () => {
   const run = cli('mermaid')
   assert.equal(run.status, 0, run.stderr)
+})
+
+const SHA = 'c9680064cd8f84f56f6db1860331d127ce10891a'
+
+test('a page built the old way, with no terminal command, fails check --pr --commit; a page built with --pr passes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-page-ship-'))
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: dir })
+    writeFileSync(join(dir, 'body.html'), `<p>Shows ${SHA}</p>`)
+    writeFileSync(join(dir, 'old.html'), build({ title: 'T', body: `<p>Shows ${SHA}</p>` }))
+    const old = cli('check', '--pr', '7', '--commit', SHA, join(dir, 'old.html'))
+    assert.equal(old.status, 1)
+    assert.match(old.stderr, /shows no terminal merge command/)
+
+    const built = spawnSync(process.execPath, [join(HERE, 'review-page.mjs'), 'build', '--title', 'T', '--body', join(dir, 'body.html'), '--pr', '7', '--commit', SHA, '--repo', 'acme/widgets', '--out', join(dir, 'new.html')], { cwd: dir, encoding: 'utf8' })
+    assert.equal(built.status, 0, built.stderr)
+    const good = cli('check', '--pr', '7', '--commit', SHA, join(dir, 'new.html'))
+    assert.equal(good.status, 0, good.stderr)
+
+    // The command on the page is the one ship-publish records, from the one shared derivation, at the top and at the foot.
+    const command = terminalCommand({ top: realpathSync(dir), pr: '7', commit: SHA, repo: 'acme/widgets' })
+    const page = readFileSync(join(dir, 'new.html'), 'utf8')
+    assert.deepEqual(pageCommands(page), [command, command])
+    assert.ok(page.indexOf('class="command"') < page.indexOf('Shows '), 'the command comes before the body')
+    assert.match(page, /<button type="button" data-copy>Copy<\/button>/)
+    assert.equal(publishMain(['--pr', '7', '--commit', SHA, '--repo', 'acme/widgets', '--record', '--link', 'file:///x', '--dry-run'], { root: dir, call: () => JSON.stringify({ head: { sha: SHA }, body: '' }) }).merge_command, command)
+
+    // The same page for another PR or another head is not the review of this one.
+    assert.match(cli('check', '--pr', '8', '--commit', SHA, join(dir, 'new.html')).stderr, /does not name PR 8/)
+    assert.match(cli('check', '--pr', '7', '--commit', 'a'.repeat(40), join(dir, 'new.html')).stderr, /names another commit/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('build without --pr stops, naming the flag, unless the page is not a PR review', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-page-ship-'))
+  try {
+    writeFileSync(join(dir, 'body.html'), '<p>x</p>')
+    const run = cli('build', '--title', 'T', '--body', join(dir, 'body.html'), '--out', join(dir, 'page.html'))
+    assert.equal(run.status, 2)
+    assert.match(run.stderr, /--pr N/)
+    assert.equal(existsSync(join(dir, 'page.html')), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a built page with the command still passes the colour check, and its copy script writes no colour', () => {
+  const page = build({ title: 'T', body: '<p>x</p>', command: { pr: '7', commit: SHA, command: 'bin/ship-merge 7 --commit ' + SHA } })
+  assert.deepEqual(check('page.html', page), [])
+  assert.equal(shipCommandProblem(page, '7', SHA), null)
+})
+
+test('a ship page with the terminal command: the command box is not prose', () => {
+  const plain = build({ title: 'T', body: fixture('ship-visual-body.html'), ship: true })
+  const page = build({ title: 'T', body: fixture('ship-visual-body.html'), ship: true, command: { pr: '7', commit: SHA, command: 'bin/ship-merge 7 --commit ' + SHA } })
+  assert.deepEqual(check('page.html', page), [])
+  assert.deepEqual([proseOf(page).words, proseOf(page).lead], [proseOf(plain).words, proseOf(plain).lead])
+})
+
+// A ship review page is few words, mostly visual (owner, 2026-11-15).
+const shipPage = (name, ship = true) => build({ title: name, body: fixture(name), ship })
+
+test('a ship page that leads with diagrams, a picture and a table passes', () => {
+  const page = shipPage('ship-visual-body.html')
+  assert.ok(isShipPage(page))
+  assert.deepEqual(check('page.html', page), [])
+  // The head line, the table, the caption, the Mermaid source and the ship block are not prose.
+  const { words, lead } = proseOf(page)
+  assert.equal(lead, 7)
+  assert.equal(words, 25)
+})
+
+test('baron PR 26: its summary comes before its first diagram, so it fails the lead', () => {
+  const problems = check('baron.html', shipPage('baron-pr-26-body.html')).join('\n')
+  assert.match(problems, /baron\.html:\d+: 96 words of prose come before the first diagram or picture, more than 60 \(ship\.json review\.leadWords\): put the diagram of what changed first/)
+  assert.doesNotMatch(problems, /over the budget/)
+})
+
+test('baron PR 26 without its diagrams has no visual at all', () => {
+  const body = fixture('baron-pr-26-body.html').replace(/<pre class="mermaid">[\s\S]*?<\/pre>/g, '')
+  const problems = check('prose.html', build({ title: 'T', body, ship: true })).join('\n')
+  assert.match(problems, /prose\.html:1: a ship review page shows, it does not tell, and this one has no diagram or picture: lead with a Mermaid diagram of what changed/)
+})
+
+test('a wall of text fails the word budget and names its longest paragraphs', () => {
+  const problems = check('wordy.html', shipPage('ship-wordy-body.html')).join('\n')
+  assert.match(problems, /wordy\.html:1: \d+ words of prose, over the budget of 300 \(ship\.json review\.proseWords\): keep captions and a short summary, cut at least \d+ words, put numbers in a table/)
+  assert.match(problems, /the longest are <p> at line \d+ \(129 words\)/)
+  assert.doesNotMatch(problems, /before the first diagram/)
+})
+
+test('the budget comes from ship.json', () => {
+  const page = shipPage('ship-wordy-body.html')
+  assert.deepEqual(proseProblems('wordy.html', page, { proseWords: 1000, leadWords: 60 }), [])
+  assert.equal(proseProblems('v.html', shipPage('ship-visual-body.html'), { proseWords: 10, leadWords: 60 }).length, 1)
+})
+
+test('pages that are not ship reviews (notes, explainers, status pages) are not held to the budget', () => {
+  assert.deepEqual(check('note.html', shipPage('ship-wordy-body.html', false)), [])
+  assert.deepEqual(check('note.html', build({ title: 'T', body: '<p>Only words.</p>' })), [])
+  assert.equal(isShipPage('<meta name="ship-review" content="commit=abc sig=def">'), true)
+  assert.equal(isShipPage('<section data-ship-facts><p>x</p></section>'), true)
+})
+
+test('build --ship writes no prose-only page; markdown --ship does the same', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-page-'))
+  try {
+    writeFileSync(join(dir, 'body.html'), '<p>Only words, no picture.</p>')
+    const run = cli('build', '--ship', '--no-ship-command', '--title', 'T', '--body', join(dir, 'body.html'), '--out', join(dir, 'page.html'))
+    assert.equal(run.status, 1)
+    assert.match(run.stderr, /no diagram or picture/)
+    assert.equal(existsSync(join(dir, 'page.html')), false)
+    const plain = cli('build', '--no-ship-command', '--title', 'T', '--body', join(dir, 'body.html'), '--out', join(dir, 'page.html'))
+    assert.equal(plain.status, 0, plain.stderr)
+    writeFileSync(join(dir, 'note.md'), '# T\n\nOnly words, no picture.\n')
+    const md = spawnSync(process.execPath, [join(HERE, 'review-page.mjs'), 'markdown', '--ship', '--in', join(dir, 'note.md'), '--out', join(dir, 'md.html')], { encoding: 'utf8' })
+    assert.equal(md.status, 1)
+    assert.match(md.stderr, /no diagram or picture/)
+    assert.equal(existsSync(join(dir, 'md.html')), false)
+    writeFileSync(join(dir, 'note.md'), '# T\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\nOne caption.\n')
+    const good = spawnSync(process.execPath, [join(HERE, 'review-page.mjs'), 'markdown', '--ship', '--in', join(dir, 'note.md'), '--out', join(dir, 'md.html')], { encoding: 'utf8' })
+    assert.equal(good.status, 0, good.stderr)
+    assert.match(readFileSync(join(dir, 'md.html'), 'utf8'), /<meta name="review-page" content="ship review">/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -12,7 +12,7 @@ and should not rely on github actions & things at all. Issues and PRs are meant 
   local-ci on-push --repo OWNER/NAME --pr N [--sha SHA]
         What a project's pull_request workflows did on a push: ship.json's localCi.onPush commands, run from the default branch's copy
         of the files they need (localCi.onPushPaths), never the PR's, so a PR cannot change the rule that judges it; then `run` in the
-        background for a ready (non-draft) PR whose head has no local result yet. A draft gets its gate from its own ship run.
+        background for any open PR whose head has no local result yet (no PR is ever a draft, owner 2026-11-15).
         software-factory's reactor calls it for every new head.
   local-ci status --repo OWNER/NAME --sha SHA [--context local/gate]
         The recorded result as JSON. Exit 0 passed, 1 failed, 3 none recorded.
@@ -325,9 +325,7 @@ def on_push(repo, pr, sha=None, start=None):
                 )
                 ran.append({'command': command, 'exit': done.returncode, 'out': (done.stdout + done.stderr).strip()[-300:]})
     result['onPush'] = ran
-    if pull['draft']:
-        result['gate'] = 'not run: a draft gets its gate from its own ship run'
-    elif read_record(repo, sha, 'static') or read_record(repo, sha, 'full'):
+    if read_record(repo, sha, 'static') or read_record(repo, sha, 'full'):
         result['gate'] = 'already has a local result'
     else:
         result['gate'] = (start or start_background)(repo, pr)

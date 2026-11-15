@@ -1,6 +1,6 @@
 ---
 name: ui-research
-description: "Before building any UI screen or page, study real products. Capture each with ao browser screenshot, write what we take and avoid into references.json in the session's research folder, and show the owner a references page. The worker gate refuses UI writes until this file holds three studied references."
+description: "Before building any UI screen or page, study real products. Capture each with headless Chrome, write what we take and avoid into references.json in the project's ui.research folder, and show the owner a references page. bin/ui-references refuses a UI change until it commits this file with three studied references; in an AO session the Pi worker gate also refuses the UI writes."
 metadata:
   aip-version: "0.6a1"
 ---
@@ -28,10 +28,11 @@ The state starts as the start step's `inputs` and flows along `inputs_to`; each 
 ```yaml
 purpose: >
   Design a screen from what real products ship, before any of its files are written. Scripts open the research folder, capture each
-  candidate page with ao browser screenshot (headless Chrome when the browser cannot), write references.json through the worker gate's
-  own check and draw the owner's page; the agent picks the products, studies each screenshot and chooses the direction. The worker
-  gate (pi/ao-role-tools/worker-gate.mjs) refuses the screen's files until this file exists, and bin/ui-references refuses the PR
-  until its description cites the references.
+  candidate page with headless Chrome, write references.json through the gate's own check and draw the owner's page; the agent
+  picks the products, studies each screenshot and chooses the direction. It runs the same under any agent harness: the folder is the
+  project's ship.json ui.research (aip's --workdir is the project), and bin/ui-references refuses the PR until it commits that file and
+  its description cites the references. In an AO session the folder is the session's, the session browser is a capture adapter, and
+  the Pi worker gate (pi/ao-role-tools/worker-gate.mjs) refuses the screen's files until the file exists.
 
 trigger_when:
   - A task builds or redesigns a screen, page, landing page, email or any other UI a person sees.
@@ -46,13 +47,13 @@ requires:
     name: python
     version: "3.10"
   tools:
-    - ao
     - node
+    - git
 
 steps:
   - name: prepare
     kind: execution
-    description: Open the topic's folder under the session's research folder.
+    description: Open the topic's folder under the project's ui.research folder (the session's research folder in AO).
     inputs:
       - name: topic
         type: string
@@ -68,7 +69,7 @@ steps:
     outputs:
       - name: folder
         type: string
-        description: research/<topic>/ in the session artifact folder.
+        description: <ui.research>/<topic>/ in the project (research/<topic>/ in the AO session folder).
       - name: references_file
         type: string
         description: Where references.json will be written.
@@ -93,7 +94,7 @@ steps:
 
   - name: capture
     kind: execution
-    description: Screenshot each page with ao browser screenshot, falling back to headless Chrome.
+    description: Screenshot each page with headless Chrome (the AO session browser as a fallback adapter in AO).
     inputs:
       - name: folder
         type: string
@@ -128,7 +129,7 @@ steps:
 
   - name: write
     kind: execution
-    description: Write references.json and check it with the worker gate's own check.
+    description: Write references.json and check it with the gate's own check.
     inputs:
       - name: folder
         type: string
@@ -186,7 +187,7 @@ steps:
 
   - name: owner
     kind: client_task
-    description: Check the page with ao render, show it to the owner and carry the references into the PR.
+    description: Look at the page, show it to the owner and carry the references into the PR.
     inputs:
       - name: page
         type: string
@@ -211,7 +212,7 @@ steps:
         type: boolean
 
 anti_patterns:
-  - Writing the screen's files before the write step has passed; the worker gate refuses them anyway.
+  - Writing the screen's files before the write step has passed; bin/ui-references refuses the change anyway.
   - Using a template gallery, a Dribbble shot or our own earlier page as a reference.
   - A takeaway that cannot be checked, such as "clean and modern".
   - Writing references.json by hand instead of through the write step.

@@ -1,5 +1,6 @@
 """bin/sdlc-sync: one generated SDLC page, and a managed AGENTS.md block in every repository that points at it and cannot drift."""
 
+import json
 import subprocess
 import tempfile
 import unittest
@@ -21,21 +22,53 @@ class SdlcSync(unittest.TestCase):
     def test_every_stage_is_on_the_page_and_in_the_chart(self):
         text = (ROOT / 'sdlc' / 'WORKFLOW.md').read_text()
         for stage in (
-            'ticket',
-            'explainer',
             'research',
-            'wayfinder',
+            'explainer',
             'grill',
+            'ticket',
+            'wayfinder',
+            'start',
             'build',
             'gate',
             'review',
             'ship_command',
             'reviewed',
-            'merge',
+            'ship',
             'startable',
         ):
             self.assertIn(f'`{stage}`', text)
             self.assertIn(f'  {stage}: ', text)
+
+    def test_the_owner_stops_the_cycle_at_start_and_ship_only(self):
+        # Owner, 2026-11-15: two gates, `start <n>` after the research and the ship command after the visual review page.
+        cycle = json.loads((ROOT / 'sdlc' / 'sdlc.json').read_text())
+        stages = {s['id']: s for s in cycle['stages']}
+        self.assertEqual([s['id'] for s in cycle['stages'] if s.get('gate') == 'owner'], ['start', 'ship'])
+        self.assertEqual([i for i, s in stages.items() if 'owner' in s['who']], ['start', 'ship'])
+        for edge in cycle['transitions']:
+            if len(edge) > 2 and 'owner' in edge[2]:
+                self.assertIn(edge[0], ('start', 'ship'), edge)
+        order = list(stages)
+        self.assertLess(order.index('research'), order.index('start'))
+        self.assertLess(order.index('review'), order.index('ship'))
+        self.assertEqual(cycle['paths']['idea']['stages'][:6], ['research', 'explainer', 'grill', 'ticket', 'wayfinder', 'start'])
+        self.assertEqual(cycle['paths']['bug']['stages'][0], 'ticket')
+        self.assertEqual(set(cycle['gate_start']), {'research', 'explainer', 'grill', 'wayfinder'})
+        for gate in ('gate_ready', 'gate_merge'):
+            self.assertFalse(set(cycle[gate]) & set(cycle['gate_start']), f'{gate} never asks for a start item')
+        text = (ROOT / 'sdlc' / 'WORKFLOW.md').read_text()
+        self.assertIn('class start,ship owner', text)
+        self.assertIn('start: Owner gate 1, ', text)
+        self.assertIn('ship: Owner gate 2, ', text)
+
+    def test_the_review_page_shows_both_diffs_and_the_ship_command(self):
+        review = next(s for s in json.loads((ROOT / 'sdlc' / 'sdlc.json').read_text())['stages'] if s['id'] == 'review')
+        for words in ('system diff', 'workflow diff', 'statechart', 'terminal ship command'):
+            self.assertIn(words, review['artifact'])
+
+    def test_the_rules_say_every_ticket_or_pr_is_a_link(self):
+        text = (ROOT / 'sdlc' / 'WORKFLOW.md').read_text()
+        self.assertIn('Every ticket or PR an agent mentions is its GitHub link', text)
 
     def test_write_then_check_and_an_edited_block_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -46,6 +79,12 @@ class SdlcSync(unittest.TestCase):
             text = agents.read_text()
             self.assertTrue(text.startswith('# AGENTS.md\n\n<!-- sdlc:begin'))
             self.assertIn('Read CONTEXT.md first.', text)
+            self.assertEqual(sync('check', tmp).returncode, 0)
+            template = Path(tmp) / '.github' / 'pull_request_template.md'
+            self.assertIn('Research:', template.read_text())
+            template.write_text('Anything goes\n')
+            self.assertIn('pull_request_template', sync('check', tmp).stderr)
+            sync('write', tmp)
             self.assertEqual(sync('check', tmp).returncode, 0)
             sync('write', tmp)
             self.assertEqual(agents.read_text(), text, 'a second write changes nothing')
