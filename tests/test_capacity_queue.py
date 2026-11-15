@@ -120,9 +120,11 @@ class StartQueue(Queue):
             self.waiter('--project', 'hackathon', '--', str(self.start), name)
         for waiter in self.waiters:
             self.assertEqual(waiter.wait(30), 0)
-        times = sorted(s['at'] for s in self.starts())
-        self.assertEqual(len(times), 5, 'no one-at-a-time rule: all five start')
-        self.assertTrue(all(b - a >= 0.95 for a, b in itertools.pairwise(times)), times)
+        self.assertEqual(len(self.starts()), 5, 'no one-at-a-time rule: all five start')
+        # The gap is between the launches the queue records, not when each child got round to writing (slower under swap).
+        times = sorted(e['epoch'] for e in self.events('launched'))
+        self.assertEqual(len(times), 5)
+        self.assertTrue(all(b - a >= 1 for a, b in itertools.pairwise(times)), times)
 
     def test_memory_pressure_at_the_limit_holds_every_start(self):
         (self.hack / 'ship.json').write_text(json.dumps({'capacity': {'maxWorkers': 6}}))

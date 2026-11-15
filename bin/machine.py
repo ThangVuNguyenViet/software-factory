@@ -71,6 +71,10 @@ AGENT_COMMAND = (
     r'|^(?:\S*/)?(?:node|bun|bun\.exe) \S*@anthropic-ai/claude-(?:code|agent-sdk)/cli\.(?:js|mjs)(?:\s|$)'
     r'|^(?:\S*/)?pi(?:\s|$)|^(?:\S*/)?(?:node|bun|bun\.exe) \S*(?:pi-coding-agent|ao-pi-acp)\S*(?:\s|$)'
 )
+# A launcher that only wraps an agent and is never one: the Claude app starts each Code session as
+# `/Applications/Claude.app/Contents/Helpers/disclaimer --pgroup -- <…>/claude` (seen on the owner's Mac, 2026-11-15). The session is
+# the `claude` under it, so a start hook inside that session is not mistaken for a nested agent.
+WRAPPER_COMMAND = r'^/Applications/Claude\.app/Contents/Helpers/disclaimer(?:\s|$)'
 
 
 def ao_data():
@@ -363,6 +367,10 @@ def agent_pattern():
     return re.compile(os.environ.get('CAPACITY_AGENT_PATTERN') or AGENT_COMMAND)
 
 
+def is_agent(command, pattern=None):
+    return bool((pattern or agent_pattern()).search(command)) and not re.search(WRAPPER_COMMAND, command)
+
+
 def agent_sessions(procs, folders=None, uid=None):
     """One session per agent process tree of this user: an agent whose ancestor is an agent (a Pi daemon's `claude -p`, a session's
     nested `claude`) belongs to that ancestor's session. Each session: id `pid-<n>`, pid, projectId (its checkout, '' outside one),
@@ -370,7 +378,7 @@ def agent_sessions(procs, folders=None, uid=None):
     uid = os.getuid() if uid is None else uid
     pattern = agent_pattern()
     by_pid = {p['pid']: p for p in procs}
-    agents = {p['pid'] for p in procs if p['uid'] == uid and pattern.search(p['command'])}
+    agents = {p['pid'] for p in procs if p['uid'] == uid and is_agent(p['command'], pattern)}
 
     def root_agent(pid):
         top, seen = None, set()
