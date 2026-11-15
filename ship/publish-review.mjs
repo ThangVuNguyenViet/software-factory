@@ -23,21 +23,13 @@ import { fileURLToPath } from 'node:url';
 import { proseProblems } from '../review/review-page.mjs';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
 import { publishWith } from './publishers/index.mjs';
-import { fill, gateLine, pageBlock, withPageBlock } from './review-link.mjs';
+import { gateLine, pageBlock, withPageBlock } from './review-link.mjs';
+import { factoryCheckout, shipCommandProblem, terminalCommand } from './terminal-command.mjs';
+
+export { factoryCheckout };
 
 const gh = (args, input) => execFileSync(process.env.SHIP_GH || 'gh', args, { encoding: 'utf8', input }).trim();
 const git = (args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-
-/** software-factory's main checkout (SOFTWARE_FACTORY wins): the one holding this file, or its main checkout when this is a worktree. */
-export function factoryCheckout(env = process.env) {
-  if (env.SOFTWARE_FACTORY) return env.SOFTWARE_FACTORY;
-  const here = dirname(dirname(fileURLToPath(import.meta.url)));
-  try {
-    return dirname(git(['-C', here, 'rev-parse', '--path-format=absolute', '--git-common-dir']));
-  } catch {
-    return here;
-  }
-}
 
 /** The gate.json `ship gate` wrote in `report`, or null. */
 export function readGate(report) {
@@ -46,17 +38,18 @@ export function readGate(report) {
 }
 
 /**
- * Why `page` cannot be published as the review of `commit`, or null. A ship review page is few words, mostly visual (owner,
- * 2026-11-15): review/review-page.mjs's prose rule, with `budget` from ship.json, applies to every page published here.
+ * Why `page` cannot be published as the review of `commit`, or null. A page with `pr` must show the terminal command for it.
+ * A ship review page is few words, mostly visual (owner, 2026-11-15): review/review-page.mjs's prose rule, with `budget` from
+ * ship.json, applies to every page published here.
  */
-export function pageProblem(page, commit, budget = {}) {
+export function pageProblem(page, commit, pr, budget = {}) {
   if (!/^[0-9a-f]{40}$/.test(String(commit))) return `--commit must be the full 40-character sha, not ${commit}`;
   if (!page || !existsSync(page)) return `the page ${page} is missing`;
   const html = readFileSync(page, 'utf8');
   if (!html.includes(commit)) return `the page ${page} does not name ${commit}: build it again for this commit`;
   const prose = proseProblems(page, html, budget);
   if (prose.length) return prose.join('\n');
-  return null;
+  return pr ? shipCommandProblem(html, pr, commit) : null;
 }
 
 /** The --record command for a link an agent gets back from its harness's tool. */
@@ -87,10 +80,7 @@ export function main(argv, { env = process.env, run, call = gh, root } = {}) {
   const page = value('--page') ? resolve(value('--page')) : null;
   const report = value('--report') ?? (page ? dirname(page) : undefined);
   const gate = gateLine(readGate(report), commit);
-  // The main checkout, not a worktree that is removed after the merge, so {root} still exists when the owner runs the command.
-  const common = git(['-C', top, 'rev-parse', '--path-format=absolute', '--git-common-dir']);
-  // SHIP_MAIN_CHECKOUT names the checkout on the machine that will merge, when this runs on another machine.
-  const merge = fill(config.merge, { pr, commit, repo, root: env.SHIP_MAIN_CHECKOUT || (common ? dirname(common) : top), factory: factoryCheckout(env) });
+  const merge = terminalCommand({ top, pr, commit, repo, env });
   const out = { pr: String(pr), commit, publisher: null, link: null, call: null, record: null, merge_command: merge, gate, recorded: false };
   const dry = argv.includes('--dry-run');
   if (argv.includes('--record')) {
@@ -98,7 +88,7 @@ export function main(argv, { env = process.env, run, call = gh, root } = {}) {
     if (!link || link === '<link>') throw new Error('--record needs --link URL, the link the publish call returned');
     return { ...out, link, recorded: record({ repo, pr, commit, link, merge, gate, dry, call }).recorded };
   }
-  const problem = pageProblem(page, commit, { proseWords: config.proseWords, leadWords: config.leadWords });
+  const problem = pageProblem(page, commit, pr, { proseWords: config.proseWords, leadWords: config.leadWords });
   if (problem) throw new Error(problem);
   const prUrl = `https://github.com/${repo}/pull/${pr}`;
   const { publisher, result } = publishWith({ page, commit, pr: prUrl, merge, requested: config.publisher, env, ...(run ? { run } : {}) });

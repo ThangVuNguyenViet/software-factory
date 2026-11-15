@@ -465,6 +465,17 @@ class Launch(unittest.TestCase):
         self.assertIn('swap is 95% used', done['failed']['hackathon#433'])
         self.assertEqual([c[3] for c in calls], ['software-factory'])
 
+    def test_every_start_goes_through_the_macs_start_queue(self):
+        import launch
+        command = ['ao', 'spawn', '--project', 'hackathon', '--issue', '433', '--prompt', 'go']
+        queued = launch.through_queue(command)
+        self.assertEqual(queued[1:5], [str(launch.ROOT / 'bin/capacity'), 'wait', '--project', 'hackathon'])
+        self.assertEqual(queued[queued.index('--') + 1:], command)
+        self.dispatch([self.ticket(433)])
+        full = SimpleNamespace(returncode=3, stdout='', stderr='capacity: gave up after 600 s in the start queue: swap is 95% used')
+        done = launch.launch(owner=True, sessions=[], sources=self.SOURCES, spawn=lambda c: full)
+        self.assertIn('no room on the Mac', done['failed']['hackathon#433'])
+
     def test_a_ticket_with_a_live_ao_session_is_skipped(self):
         import launch
         self.dispatch([self.ticket(433), self.ticket(434)])
