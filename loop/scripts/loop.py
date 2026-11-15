@@ -480,7 +480,32 @@ def pending_pages(root=ROOT, everywhere=True, pulls=None, ready=None):
     return pages
 
 
-def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=None, to_close=(), not_checked=(), with_agent=0):
+ISSUE_URL = re.compile(r'github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)')
+
+
+def linked(ticket):
+    """The ticket as the owner reads it: its GitHub link when it is an issue (sdlc.json: every ticket mentioned is a link), else its label."""
+    path = ticket.get('path') or ''
+    return f'[{label(ticket)}]({path})' if ticket.get('source') == 'github' and ISSUE_URL.search(path) else label(ticket)
+
+
+def start_gaps(tickets, run=subprocess.run):
+    """{label: [what the ticket lacks before `start <n>`]} from `bin/sdlc-check --gate start`, read on the ticket on GitHub. A ticket
+    with nothing missing, a legacy file, or an answer GitHub could not give (exit 2) gets no entry."""
+    gaps = {}
+    for ticket in tickets:
+        found = ISSUE_URL.search(ticket.get('path') or '') if ticket.get('source') == 'github' else None
+        if not found:
+            continue
+        done = run([sys.executable, str(ROOT / 'bin/sdlc-check'), '--gate', 'start', '--repo', found.group(1), '--ticket', found.group(2)],
+                   capture_output=True, text=True, check=False)
+        missing = [line[2:].strip() for line in done.stdout.splitlines() if line.startswith('- ')] if done.returncode == 1 else []
+        if missing:
+            gaps[label(ticket)] = missing
+    return gaps
+
+
+def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=None, to_close=(), not_checked=(), with_agent=0, gaps=None):
     """The one list the owner reads, as a status: a BLUF line and the owner's request first, then the State (pages to approve,
     tickets that wait on the owner, what is running) and Next (what could start or close). scripts/check-update.mjs --kind status passes it."""
     waiting = [t for t in every if t['status'] in OWNER]
@@ -507,7 +532,10 @@ def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=N
     lines += ['', '## Next', '', '### Ready to start', '']
     lines += ['The loop starts these by itself, in order, one lane at a time, as room frees up'
               + (f' ({room} running at most)' if room else '') + '. Answer `start <n>` to start one sooner.', '']
-    lines += [f"{rank}. **{label(t)}**, {t['effort']}: {t['title']}. {t['why']}. {signal_text(t)}" for rank, t in enumerate(proposed, 1)] or ['Nothing can start now.']
+    gaps = gaps or {}
+    lines += [f"{rank}. **{linked(t)}**, {t['effort']}: {t['title']}. {t['why']}. {signal_text(t)}"
+              + (f" Before `start`: {'; '.join(gaps[label(t)])}." if gaps.get(label(t)) else '')
+              for rank, t in enumerate(proposed, 1)] or ['Nothing can start now.']
     if not_checked:
         later = len(not_checked) - with_agent
         lines += ['', f"Not checked yet, so they stay in Ready to start: {with_agent} wait for the agent's answer (the decision model was unsure or failed)"

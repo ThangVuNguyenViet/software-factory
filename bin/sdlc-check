@@ -6,6 +6,9 @@
                                                                        ready (ready) or be merged (merge); --skip leaves out stages
                                                                        the caller proves itself (the merge button's local receipt
                                                                        proves gate and reviewed)
+  sdlc-check --gate start --repo OWNER/NAME --ticket N                 exit 1, one `- <what is missing>` line per item, when the
+                                                                       ticket may not start: the owner's first gate, checked on the
+                                                                       ticket (its body, comments and map), never on a PR
 
 The cycle is sdlc/sdlc.json, one statechart: each stage names the artifact that proves it and the check below that looks for it.
 Everything is read from GitHub over REST (`gh api -X GET`), never GraphQL, and nothing is written. Exit 2 means GitHub could not be
@@ -80,20 +83,46 @@ def refs(text, repo):
     return found
 
 
+def ticket_at(gh, repo, n, issue=None):
+    """Issue repo#n with its map and comments; None when it is not an issue (a PR, or unreadable)."""
+    issue = issue or gh.maybe(f'repos/{repo}/issues/{n}')
+    if not issue or issue.get('pull_request'):
+        return None
+    parent = None
+    if issue.get('parent_issue_url'):
+        parent = gh.maybe(issue['parent_issue_url'].split('api.github.com/', 1)[-1])
+    comments = gh.maybe(f'repos/{repo}/issues/{n}/comments?per_page=100') or [] if issue.get('comments') else []
+    return {'repo': repo, 'number': n, 'issue': issue, 'map': parent, 'comments': comments}
+
+
 def ticket_of(gh, pull, repo):
     """The first referenced number that is an issue (not a PR), with its map and comments; None when the PR names none."""
     for ref_repo, n in refs(f'{pull.get("title") or ""}\n{pull.get("body") or ""}', repo):
         if ref_repo.lower() == repo.lower() and n == pull['number']:
             continue
-        issue = gh.maybe(f'repos/{ref_repo}/issues/{n}')
-        if not issue or issue.get('pull_request'):
-            continue
-        parent = None
-        if issue.get('parent_issue_url'):
-            parent = gh.maybe(issue['parent_issue_url'].split('api.github.com/', 1)[-1])
-        comments = gh.maybe(f'repos/{ref_repo}/issues/{n}/comments?per_page=100') or [] if issue.get('comments') else []
-        return {'repo': ref_repo, 'number': n, 'issue': issue, 'map': parent, 'comments': comments}
+        ticket = ticket_at(gh, ref_repo, n)
+        if ticket:
+            return ticket
     return None
+
+
+def ticket_text(ticket):
+    """The ticket's body, its map's body and its comments: where the start items live."""
+    if not ticket:
+        return ''
+    return '\n'.join(
+        [ticket['issue'].get('body') or '', (ticket['map'] or {}).get('body') or ''] + [c.get('body') or '' for c in ticket['comments']]
+    )
+
+
+def is_idea(cycle, ticket):
+    return bool(ticket) and bool((labels(ticket['issue']) | labels(ticket['map'])) & {x.lower() for x in cycle['idea_labels']})
+
+
+def on_map(ticket, text):
+    return bool(ticket) and (
+        bool(ticket['map']) or bool(re.search(r'(?i)\bmap:\s*\S+|wayfinder:map', text)) or 'wayfinder:map' in labels(ticket['issue'])
+    )
 
 
 def labels(issue):
@@ -132,14 +161,10 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
     merged = bool(pull.get('merged_at'))
     head = pull['head']['sha']
     ticket = ticket_of(gh, pull, repo)
-    is_idea = bool(ticket) and bool((labels(ticket['issue']) | labels(ticket['map'])) & {x.lower() for x in cycle['idea_labels']})
+    idea = is_idea(cycle, ticket)
     pr_comments = (gh.maybe(f'repos/{repo}/issues/{pull["number"]}/comments?per_page=100') or []) if pull.get('comments', 1) else []
     pr_text = filled('\n'.join([pull.get('title') or '', pull.get('body') or ''] + [c.get('body') or '' for c in pr_comments]))
-    ticket_text = ''
-    if ticket:
-        ticket_text = '\n'.join(
-            [ticket['issue'].get('body') or '', (ticket['map'] or {}).get('body') or ''] + [c.get('body') or '' for c in ticket['comments']]
-        )
+    text_of_ticket = ticket_text(ticket)
     statuses = gh.maybe(f'repos/{repo}/commits/{head}/statuses?per_page=100') or []
     result = {}
     for stage in cycle['stages']:
@@ -147,7 +172,7 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
         if applies == 'merged' and not merged:
             result[stage['id']] = 'n/a'
             continue
-        if applies == 'idea' and not is_idea:
+        if applies == 'idea' and not idea:
             result[stage['id']] = 'n/a'
             continue
         kind = stage['check']
@@ -156,15 +181,14 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
         if kind == 'ticket':
             ok = ticket is not None
         elif kind == 'text':
-            ok = bool(re.search(stage['pattern'], f'{pr_text}\n{ticket_text}'))
+            ok = bool(re.search(stage['pattern'], f'{pr_text}\n{text_of_ticket}'))
         elif kind == 'text_comments':
             ok = any(re.search(stage['pattern'], c.get('body') or '') for c in pr_comments)
         elif kind == 'map':
-            ok = bool(ticket) and (
-                bool(ticket['map'])
-                or bool(re.search(r'(?i)\bmap:\s*\S+|wayfinder:map', ticket_text))
-                or 'wayfinder:map' in labels(ticket['issue'])
-            )
+            ok = on_map(ticket, text_of_ticket)
+        elif kind == 'claimed':
+            # The started worker claims its ticket (loop/assets/start.md): an assignee is the start's trace on GitHub.
+            ok = bool(ticket) and bool(ticket['issue'].get('assignees') or ticket['issue'].get('assignee'))
         elif kind == 'stack':
             base = pull['base']['ref']
             ok = base == default or base in open_heads or merged
@@ -190,7 +214,7 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
             ok = bool(texts)
             bad = bool(stage.get('bad')) and any(re.search(stage['bad'], t) for t in texts)
         result[stage['id']] = 'bad' if bad else ('ok' if ok else 'missing')
-    return result, ticket, is_idea
+    return result, ticket, idea
 
 
 def repo_rows(gh, cycle, entry, now=None):
@@ -217,13 +241,13 @@ def repo_rows(gh, cycle, entry, now=None):
             row.update(not_in_cycle=cycle['not_in_cycle']['why'], stages={}, missing=[], next=None)
             rows.append(row)
             continue
-        stages, ticket, is_idea = check_pr(gh, cycle, repo, pull, open_heads, default)
+        stages, ticket, idea = check_pr(gh, cycle, repo, pull, open_heads, default)
         order = [s['id'] for s in cycle['stages']]
         missing = [s for s in order if stages[s] in ('missing', 'bad')]
         row.update(
             stages=stages,
             ticket=f'{ticket["repo"]}#{ticket["number"]}' if ticket else None,
-            idea=is_idea,
+            idea=idea,
             missing=missing,
             next=missing[0] if missing else None,
         )
@@ -241,6 +265,21 @@ def gate(gh, cycle, repo, number, which, skip=()):
     titles = {s['id']: s for s in cycle['stages']}
     need = cycle['gate_ready'] if which == 'ready' else cycle['gate_merge']
     return [f'{titles[s]["title"]}: {titles[s]["artifact"]}' for s in need if s not in skip and stages.get(s) in ('missing', 'bad')]
+
+
+def start_gate(gh, cycle, repo, number):
+    """What ticket repo#number lacks before the owner's `start <n>` (gate_start), each in plain words; checked on the ticket alone."""
+    ticket = ticket_at(gh, repo, number, gh.get(f'repos/{repo}/issues/{number}'))
+    if not ticket:
+        return [f'{repo}#{number} is a pull request, not a ticket: start the issue it closes']
+    text, idea, problems = ticket_text(ticket), is_idea(cycle, ticket), []
+    for stage in (s for s in cycle['stages'] if s['id'] in cycle['gate_start']):
+        if stage['applies'] == 'idea' and not idea:
+            continue
+        ok = on_map(ticket, text) if stage['check'] == 'map' else bool(re.search(stage['pattern'], text))
+        if not ok:
+            problems.append(stage.get('missing') or f'{stage["title"]}: {stage["artifact"]}')
+    return problems
 
 
 MARK = {'ok': '✓', 'missing': '✗', 'bad': '!', 'n/a': '·'}
@@ -275,7 +314,7 @@ def summary(cycle, rows, unreadable):
             s['conforming'] += 1
         for stage in row['missing']:
             s['missing'][stage] = s['missing'].get(stage, 0) + 1
-        at = row['next'] or ('done' if row['state'] == 'merged' else 'merge')
+        at = row['next'] or ('done' if row['state'] == 'merged' else 'ship')
         s['at'][at] = s['at'].get(at, 0) + 1
     for repo, why in unreadable.items():
         out[repo] = {'unreadable': why}
@@ -286,13 +325,27 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--repo', action='append', help='OWNER/NAME; repeat. Default: every repo in sdlc.json')
     parser.add_argument('--pr', type=int)
-    parser.add_argument('--gate', choices=['ready', 'merge'])
+    parser.add_argument('--ticket', type=int, help='the issue number (with --gate start)')
+    parser.add_argument('--gate', choices=['start', 'ready', 'merge'])
     parser.add_argument('--skip', default='', help='comma-separated stage ids the caller checks itself (with --gate)')
     parser.add_argument('--json', dest='json_out')
     parser.add_argument('--md', dest='md_out')
     args = parser.parse_args(argv)
     cycle = spec()
     gh = GitHub()
+    if args.gate == 'start':
+        if not args.repo or not args.ticket:
+            parser.error('--gate start needs --repo and --ticket')
+        try:
+            problems = start_gate(gh, cycle, args.repo[0], args.ticket)
+        except Unreadable as error:
+            print(f'sdlc-check: GitHub could not be read: {error}', file=sys.stderr)
+            return 2
+        if problems:
+            print(f'{args.repo[0]}#{args.ticket} may not start yet:\n' + '\n'.join(f'- {p}' for p in problems))
+            return 1
+        print(f'{args.repo[0]}#{args.ticket}: every start item is on the ticket')
+        return 0
     if args.gate:
         if not args.repo or not args.pr:
             parser.error('--gate needs --repo and --pr')
