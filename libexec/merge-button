@@ -196,7 +196,7 @@ def checks(repo, pr, sha):
 
 def sdlc_reasons(repo, pr):
     """The stages of sdlc/sdlc.json the PR still lacks (sf#162); the receipt above proves the gate and the reviewed head. Fails closed."""
-    check = os.environ.get('SDLC_CHECK') or str(Path(__file__).resolve().parent / 'sdlc-check')
+    check = os.environ.get('SDLC_CHECK') or str(ROOT / 'bin' / 'sdlc-check')
     done = subprocess.run(
         [check, '--gate', 'merge', '--repo', repo, '--pr', str(pr), '--skip', 'gate,reviewed'], capture_output=True, text=True, check=False
     )

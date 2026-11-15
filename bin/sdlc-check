@@ -291,6 +291,10 @@ def main(argv=None):
         print(f'PR {args.pr}: every stage before {args.gate} has its artifact')
         return 0
     wanted = [r for r in cycle['repos'] if not args.repo or r['slug'].lower() in {x.lower() for x in args.repo}]
+    if args.open:
+        # `ship status` asks for the repository it runs in, which may be one sdlc.json does not list (or lists by another slug).
+        known = {name.lower() for r in wanted for name in [r['slug'], *r.get('aliases', [])]}
+        wanted += [{'slug': x, 'default': 'main'} for x in args.repo or [] if x.lower() not in known]
     rows, unreadable = [], {}
     for entry in wanted:
         try:
