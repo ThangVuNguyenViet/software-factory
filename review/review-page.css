@@ -1,7 +1,7 @@
-/* The one stylesheet for every review page: bin/ship review-page inlines it, and the explainer renderer puts it under explainer.css.
+/* The one stylesheet for every review page: bin/review-page inlines it, and the explainer renderer puts it under explainer.css.
    Inside Orchestrator, colours come from the theme variables it injects on :root (--background, --foreground, ...), which follow its
    light/dark mode live. Opened anywhere else, those are missing and the --rp-light / --rp-dark fallbacks below follow the system.
-   This file and review-theme.js are the only places bin/ship review-page check lets a colour be written down.
+   This file and review-theme.js are the only places bin/review-page check lets a colour be written down.
    Inlined as <style data-review-shared>, it is also the page marker: the worker gate (pi/ao-role-tools/worker-gate.mjs) reads a page
    carrying it as an owner-reading page, not product UI, and needs no ui-research references to write it. */
 :root{
