@@ -348,6 +348,15 @@ class Housekeep(unittest.TestCase):
         every += [{'source': 'github', 'own': True, 'number': 9}, {'source': 'github', 'own': True, 'number': 10}]
         self.assertEqual([i['number'] for i in housekeep.issues_to_close(every, pulls)], [5, 9])
 
+    def test_a_pr_that_only_mentions_a_ticket_in_prose_never_closes_it(self):
+        import housekeep
+        every = [{'source': 'github', 'own': True, 'number': 553}, {'source': 'github', 'own': True, 'number': 549}]
+        pulls = [{'number': 818, 'state': 'MERGED', 'title': 'Releases as images',
+                  'body': 'Closes #817\n- Production stays on systemd until the cutover (ticket 553).\nAfter ticket 549 merges.'}]
+        self.assertEqual(housekeep.issues_to_close(every, pulls), [])
+        pulls.append({'number': 900, 'state': 'MERGED', 'title': 'Cutover', 'body': 'Done.\n\nTicket: 553'})
+        self.assertEqual([i['number'] for i in housekeep.issues_to_close(every, pulls)], [553])
+
     def test_another_repositorys_pr_never_closes_an_issue_here(self):
         import housekeep
         every = [{'source': 'github', 'own': True, 'repo': 'hackathon', 'number': 35}]

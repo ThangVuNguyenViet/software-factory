@@ -19,7 +19,8 @@ from pathlib import Path
 
 from loop import ROOT, SOURCES, every_ticket, finish, on_github, pull_requests, state
 
-CLOSES = r'\b(?:(?:[Cc]lose[sd]?|[Ff]ix(?:e[sd])?|[Rr]esolve[sd]?) #|[Tt]icket:? #?){n}\b'
+# A closing keyword, or a `Ticket: n` trailer line. Prose such as "until the cutover (ticket 553)" only names a ticket.
+CLOSES = r'\b(?:[Cc]lose[sd]?|[Ff]ix(?:e[sd])?|[Rr]esolve[sd]?) #{n}\b|(?m:^[Tt]icket: *#?{n}\b)'
 
 
 def issues_to_close(every, pulls):
@@ -32,7 +33,7 @@ def issues_to_close(every, pulls):
         # Another repository's PR naming the same number closes that repository's issue, never this one. An untagged PR is this checkout's.
         repo = ticket.get('repo')
         own = [p for p in pulls or [] if ('repo' in p and p['repo'] == repo) or ('repo' not in p and ticket.get('own'))]
-        naming = [p for p in own if re.search(pattern, f"{p.get('title') or ''} {p.get('body') or ''}")]
+        naming = [p for p in own if re.search(pattern, f"{p.get('title') or ''}\n{p.get('body') or ''}")]
         merged = [p['number'] for p in naming if p['state'] == 'MERGED']
         if merged and not any(p['state'] == 'OPEN' for p in naming):
             found.append({'number': ticket['number'], 'pr': merged[0], 'repo': ticket.get('repo')})
