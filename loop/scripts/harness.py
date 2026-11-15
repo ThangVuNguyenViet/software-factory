@@ -159,25 +159,30 @@ def running_sessions(sessions, sources, every=()):
     return list(dict.fromkeys(running))
 
 
-def capacity_check(project):
-    """bin/capacity's answer for one more session in `project`: None when there is room, else its message (reasons and what to retire)."""
-    done = subprocess.run(
-        [sys.executable, str(ROOT / 'bin/capacity'), 'check', '--project', project], text=True, capture_output=True, cwd=ROOT
-    )
-    return None if done.returncode == 0 else (done.stdout + done.stderr).strip()[-600:]
+# How long one start waits in the Mac's start queue before the loop reports it as not started (bin/capacity wait exits 3).
+QUEUE_MAX_WAIT = 600
+
+
+def through_queue(command):
+    """The start, sent through the Mac's start queue (bin/capacity wait, sf#197): it runs once the Mac has room, at least the launch
+    gap after the start before it, and a launch that fails at once is queued again once. No fixed one-at-a-time."""
+    project = command[command.index('--project') + 1]
+    return [sys.executable, str(ROOT / 'bin/capacity'), 'wait', '--project', project, '--max-wait', str(QUEUE_MAX_WAIT), '--', *command]
 
 
 class Ao:
-    """Each task is one `ao spawn`: AO makes the worktree and runs the worker. bin/capacity is asked for room before each spawn, the same
-    guard the Pi sessions get (pi/ao-role-tools/capacity-guard.mjs)."""
+    """Each task is one `ao spawn`: AO makes the worktree and runs the worker. Every spawn goes through the Mac's start queue
+    (through_queue; `queue` replaces it in tests), and `capacity` is an extra refusal before queueing (tests, or a caller that must not
+    wait)."""
 
     name = 'ao'
 
-    def __init__(self, agent=None, sessions=None, spawn=None, capacity=None):
+    def __init__(self, agent=None, sessions=None, spawn=None, capacity=None, queue=None):
         self.agent = agent
         self.sessions = sessions
-        self.spawn = spawn or (lambda command: subprocess.run(command, text=True, capture_output=True, cwd=ROOT))
-        self.capacity = capacity or capacity_check
+        queue = queue or through_queue
+        self.spawn = spawn or (lambda command: subprocess.run(queue(command), text=True, capture_output=True, cwd=ROOT))
+        self.capacity = capacity or (lambda project: None)
 
     def taken(self, sources, every=(), strict=False):
         return self.running(sources, every, strict)
@@ -221,6 +226,8 @@ class Ao:
             done = self.spawn(command)
         except OSError as failed:
             raise Unreachable(f'could not run `ao spawn` ({failed})') from None
+        if done.returncode == 3 and 'start queue' in (done.stderr or ''):
+            return False, f'no room on the Mac within {QUEUE_MAX_WAIT} s: ' + done.stderr.strip()[-300:]
         if done.returncode:
             return False, (done.stderr or done.stdout).strip()[-300:]
         return True, done.stdout.strip()[-200:]

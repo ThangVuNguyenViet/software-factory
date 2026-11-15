@@ -54,7 +54,7 @@
     },
     {
       "id": "ship_command", "title": "Terminal ship command on the page", "who": "script", "applies": "pr",
-      "artifact": "The PR description or page shows the terminal command that merges this PR at the reviewed head, e.g. `node scripts/ship/merge.mjs <n>` or `bin/ship --pr <n>`.",
+      "artifact": "The published page shows the terminal command that merges this PR at the reviewed head (the PR description counts only when the page is not readable from the machine that checks), e.g. `node scripts/ship/merge.mjs <n>` or `bin/ship --pr <n>`.",
       "check": "ship_command", "pattern": "(?:merge\\.mjs|bin/ship(?:-merge)?|\\bship)\\s+(?:--pr\\s+)?{pr}\\b|merge-button"
     },
     {

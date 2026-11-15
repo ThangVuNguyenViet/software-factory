@@ -9,6 +9,8 @@ loop event, with no timer and no retry loop.
 Nothing starts twice: the harness says what runs first, and a task whose ticket or lane already runs is skipped. A harness that cannot
 be read or cannot start anything starts nothing: the run degrades to propose-only, says so in one line (`note`, also on stderr) and
 exits 0, so the merge event and the proposal go on. With the harness `none` the loop only proposes.
+With AO, every start goes through the Mac's start queue (`bin/capacity wait`, harness.through_queue): it waits for room instead of
+being refused.
 Nothing starts without the owner's `start <n>` while loop.yaml says `autostart.launch: false`; when it is true, the loop starts tickets by
 itself within `autostart.max_running`, counting the loop's running work.
 """
@@ -68,8 +70,7 @@ def prompt(task):
             + text
             + unattended
             + "At the procedure's grill step, answer the questions yourself with your recommended answers and put them on the idea "
-            'explainer page, then file the tickets `ready-for-agent` without waiting; the owner starts them with `start <n>`.\n'
-            + routine
+            'explainer page, then file the tickets `ready-for-agent` without waiting; the owner starts them with `start <n>`.\n' + routine
         )
     return ui_research_first(task['ticket']) + text.replace('{queue}', json.dumps([task['ticket']], indent=2)) + unattended + routine
 
@@ -102,6 +103,11 @@ def propose_only(name, why, waiting, note=None):
     note = note or f'loop: the {name} harness could not be reached ({why}); proposing only, nothing started'
     print(note, file=sys.stderr)
     return {'launched': [], 'would_launch': waiting, 'harness': name, 'propose_only': True, 'note': note}
+
+
+# The Mac's start queue lives with the AO harness, which runs the starts; kept here under the names callers know.
+QUEUE_MAX_WAIT = harnesses.QUEUE_MAX_WAIT
+through_queue = harnesses.through_queue
 
 
 def launch(dry_run=False, owner=False, harness=None, sources=None, spec=None):

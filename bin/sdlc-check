@@ -24,6 +24,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
 REF = re.compile(r'(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#|(?:\bTicket:\s*#?|#))(?P<n>\d+)\b')
@@ -104,6 +105,20 @@ def latest_status(statuses, context):
     return next((s.get('state') for s in statuses if s.get('context') == context), None)
 
 
+LOCAL_PAGE = re.compile(r'\*\*Review page:\*\*\s+file://(?P<path>\S+)')
+
+
+def local_page(text):
+    """The text of the published review page when the PR links it as a file on this machine, else None (a claude.ai artifact is not readable here)."""
+    m = LOCAL_PAGE.search(text or '')
+    if not m:
+        return None
+    try:
+        return Path(unquote(m.group('path'))).read_text()
+    except OSError:
+        return None
+
+
 def loop_ran(repo, number):
     """The ticket loop's ledger record of the merge of repo#number (loop/scripts/on_github.py), or None."""
     sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
@@ -161,7 +176,9 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
             named = any(head.startswith(s) for s in SHA.findall(pr_text))
             ok = bool(linked) and named
         elif kind == 'ship_command':
-            ok = bool(re.search(stage['pattern'].replace('{pr}', str(pull['number'])), pr_text))
+            # The command counts where the owner reads it: on the page, when the PR links one this machine can read.
+            page = local_page(pr_text)
+            ok = bool(re.search(stage['pattern'].replace('{pr}', str(pull['number'])), pr_text if page is None else page))
         elif kind == 'loop_record':
             # The loop posts nothing on GitHub (owner, 2026-11-14): its ledger record on the Mac is the artifact. A merge from before
             # that still counts by its old comment (`pattern`).
