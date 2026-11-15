@@ -4,7 +4,7 @@ direction. It is written beside references.json, which the worker gate exempts, 
 
 stdin:  {"state": {"folder": str, "topic": str, "references_file": str, "direction": str}}
 stdout: {"page": str}
-Screenshots are linked by absolute path, which `ao render` puts into the page.
+Screenshots are linked relative to the page, so it still shows them once committed with its shots/ folder.
 """
 
 import html
@@ -18,9 +18,9 @@ folder = Path(current['folder'])
 data = json.loads(Path(current['references_file']).read_text())
 cards = []
 for ref in data['references']:
-    shot = (folder / ref['screenshot']).resolve()
+    shot = ref['screenshot']
     cards.append(
-        f'<figure><img src="{html.escape(str(shot))}" alt=""><figcaption><a href="{html.escape(ref["url"])}">'
+        f'<figure><img src="{html.escape(shot)}" alt=""><figcaption><a href="{html.escape(ref["url"])}">'
         f'{html.escape(ref.get("name") or ref["url"])}</a><p><b>Take</b> {html.escape(ref["takeaway"])}</p>'
         f'<p><b>Avoid</b> {html.escape(ref["avoid"])}</p></figcaption></figure>'
     )

@@ -1,0 +1,18 @@
+<h1>Steering reaches a running Pi turn</h1>
+<p class="meta">PR <a href="https://github.com/ThangVuNguyenViet/software-factory/pull/59">#59</a> · head <code>9496111</code></p>
+<div class="pair">
+<div class="before"><h3>Before</h3><pre class="mermaid">
+flowchart LR
+  O[Owner steers] --> Q[Queued] --> N[Next turn]
+  class Q bad
+</pre></div>
+<div class="after"><h3>After</h3><pre class="mermaid">
+flowchart LR
+  O[Owner steers] --> R[Read in the same turn]
+  class R good
+</pre></div>
+</div>
+<p>The owner's guidance now reaches the turn that is running instead of waiting for the next one.</p>
+<figure><img src="steer-after.png" alt="The turn answering the steer"><figcaption>After: the running turn answers the steer within the same reply, with no new prompt and no wait.</figcaption></figure>
+<table><tr><th>Steer</th><th>Before</th><th>After</th></tr><tr><td>Delay</td><td class="bad">one turn</td><td class="ok">none</td></tr></table>
+<section data-ship-facts><p>Head 9496111, gate passed. Merge with bin/ship-merge 59 --repo ThangVuNguyenViet/software-factory --commit 9496111.</p></section>

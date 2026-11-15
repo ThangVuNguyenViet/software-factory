@@ -62,9 +62,8 @@
     },
     {
       "id": "review", "title": "Linked ship review page for the head", "who": "script", "applies": "pr",
-      "artifact": "The PR description links the review page for the head commit (7+ characters). The page shows the system diff and the workflow diff as visuals (the before and after statechart, graphs) and the terminal ship command.",
-      "check": "review_link",
-      "pattern": "(?i)https://claude\\.ai/(?:code/)?artifact/\\S+|https?://\\S*review\\S*\\.html|file://\\S*review\\S*\\.html"
+      "artifact": "The PR description links the published review page and names the head commit (7+ characters). The page is few words, mostly visual (owner, 2026-11-15): it leads with a Mermaid diagram of what changed and shows the system diff and the workflow diff as visuals (the before and after statechart, graphs), screenshots or before/after images, and the terminal ship command; prose is captions and a short summary; numbers go in tables. bin/review-page check fails a ship page with no visual, over ship.json review.leadWords (60) words before its first visual, or over review.proseWords (300) words of prose.",
+      "check": "review_link", "pattern": "(?i)https://claude\\.ai/(?:code/)?artifact/\\S+|https?://\\S*review\\S*\\.html|file://\\S*review\\S*\\.html"
     },
     {
       "id": "ship_command", "title": "Terminal ship command on the page", "who": "script", "applies": "pr",
