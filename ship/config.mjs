@@ -28,7 +28,7 @@ export const DEFAULTS = Object.freeze({
   effort: 'medium',
   // Pinned to the reviewed head, so a later push cannot slip in, and through the SDLC merge gate and the loop's merge event (sf#165):
   // never a bare `gh pr merge`. A project with its own merge script names it (hackathon: scripts/ship/merge.mjs).
-  merge: '{factory}/bin/ship-merge {pr} --repo {repo} --commit {commit}',
+  merge: '{factory}/bin/ship merge {pr} --repo {repo} --commit {commit}',
   // A ship review page is few words, mostly visual (owner, 2026-11-15): review/review-page.mjs fails a page with more prose than
   // proseWords outside tables, code, captions and the head/ship block, or more than leadWords before its first visual.
   proseWords: 300,

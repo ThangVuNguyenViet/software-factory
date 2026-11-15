@@ -3,7 +3,7 @@
 Hosted CI is optional; the local gate and its receipt are the truth. A GitHub Actions job that never started still reports a
 completed check run with conclusion `failure`: GitHub refused it for billing ("recent account payments have failed or your spending
 limit needs to be increased"), or it had no runner. That is NOT RUN, never a failure and never a blocker. Only a check that really ran
-and failed counts as `failed`. Every script that reads check runs or commit statuses to decide whether a PR is ready (bin/pr-ready,
+and failed counts as `failed`. Every script that reads check runs or commit statuses to decide whether a PR is ready (bin/ship pr-ready,
 ghcache's ci summary, the merge button, factory-status) asks here instead of reading conclusions itself.
 
   check_state(run, annotations=None, job=None)    one check run (REST /commits/{sha}/check-runs item)

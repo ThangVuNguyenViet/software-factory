@@ -1,10 +1,10 @@
 """The merge ledger: which commit each PR's review page showed, and each merge handled exactly once.
 
-Two paths can learn of the same merge: the owner's local merge button (bin/merge-button) and GitHub's merge event (on_github.py). Each
+Two paths can learn of the same merge: the owner's local merge button (bin/ship merge-button) and GitHub's merge event (on_github.py). Each
 merge is keyed (repo, pr, merged head sha) and claimed by an atomic exclusive create of one file. Whoever creates it handles the merge;
 the other path finds the file and only appends an acknowledgement beside it, so nothing is closed, ended or noted twice.
 
-The page record (`reviewed/`) is written when a review page's merge link is made (bin/merge-button link), outside any worktree, so it
+The page record (`reviewed/`) is written when a review page's merge link is made (bin/ship merge-button link), outside any worktree, so it
 survives AO removing the worker's worktree after the merge.
 
 Layout under SHIP_LEDGER_DIR (default ~/.dsh/state/ship-ledger):

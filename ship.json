@@ -1,10 +1,10 @@
 {
   "steps": [
-    { "name": "no GitHub Actions", "run": "python3 bin/local-ci no-actions", "static": true },
-    { "name": "ruff check", "run": "python3 bin/ratchet --name ruff --baseline lint/ruff-baseline.json -- uvx ruff@0.17.4 check --output-format=json .", "static": true },
+    { "name": "no GitHub Actions", "run": "bin/ship local-ci no-actions", "static": true },
+    { "name": "ruff check", "run": "bin/ship ratchet --name ruff --baseline lint/ruff-baseline.json -- uvx ruff@0.17.4 check --output-format=json .", "static": true },
     { "name": "SDLC page and AGENTS.md block", "run": "bin/sdlc-sync workflow --check && bin/sdlc-sync check . && python3 bin/rule-table --check AGENTS.md", "static": true },
     { "name": "owner rules", "run": "python3 bin/rule-table --strict ao/owner-rules.md", "static": true },
-    { "name": "UI references", "run": "bin/ui-references --base origin/main", "static": true },
+    { "name": "UI references", "run": "bin/ship ui-references --base origin/main", "static": true },
     { "name": "UI audit", "run": "bin/ui-audit --base origin/main", "static": true },
     { "name": "UI audit tests", "run": "cd ui && pnpm install --frozen-lockfile --silent && node --test", "static": true },
     { "name": "ruff format", "run": "uvx ruff@0.17.4 format --check .", "static": true },
@@ -13,8 +13,8 @@
     { "name": "tests", "run": "python3 -m unittest discover -s tests -p 'test_*.py'" },
     { "name": "ticket loop", "run": "cd loop/scripts && uv run -q --no-project --with pyyaml python -m unittest test_loop test_loop_text test_after_merge test_eligibility" },
     { "name": "explainer", "run": "node --test explainer/*.test.mjs" },
-    { "name": "review pages follow the theme", "run": "cd review && pnpm install --frozen-lockfile --silent && cd .. && bin/review-page check && node --test review/*.test.mjs", "static": true },
-    { "name": "Mermaid diagrams parse", "run": "cd review && pnpm install --frozen-lockfile --silent && cd .. && bin/review-page mermaid", "static": true },
+    { "name": "review pages follow the theme", "run": "cd review && pnpm install --frozen-lockfile --silent && cd .. && bin/ship review-page check && node --test review/*.test.mjs", "static": true },
+    { "name": "Mermaid diagrams parse", "run": "cd review && pnpm install --frozen-lockfile --silent && cd .. && bin/ship review-page mermaid", "static": true },
     { "name": "Pi sees every skill", "run": "bin/agent-skills --check && node --test pi/agent-skills/*.test.mjs", "static": true },
     { "name": "ship scripts", "run": "node --test ship/*.test.mjs", "static": true },
     { "name": "provider-neutral ship", "run": "node lint/check-ship-provider-neutral.mjs && node --test lint/*.test.mjs", "static": true },
@@ -29,6 +29,6 @@
   },
   "localCi": {
     "onPush": ["node ship/ready-gate.mjs --repo {repo} --pr {pr}"],
-    "onPushPaths": ["ship.json", "ship", "bin", "loop/scripts"]
+    "onPushPaths": ["ship.json", "ship", "bin", "libexec", "loop/scripts"]
   }
 }

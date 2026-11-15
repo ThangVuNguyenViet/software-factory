@@ -77,10 +77,10 @@ test('the publish core names no harness, AO and Pi included; a publisher may', (
   const root = mkdtempSync(join(tmpdir(), 'ship-core-'));
   try {
     mkdirSync(join(root, 'ship', 'publishers'), { recursive: true });
-    mkdirSync(join(root, 'bin'));
+    mkdirSync(join(root, 'libexec'));
     writeFileSync(join(root, 'ship', 'publish-review.mjs'), "if (env.AO_SESSION_ID) run('ao', ['report']);\n");
     writeFileSync(join(root, 'ship', 'review-link.mjs'), '// the link block\n');
-    writeFileSync(join(root, 'bin', 'ship-publish'), 'exec node ship/publish-review.mjs\n');
+    writeFileSync(join(root, 'libexec', 'ship-publish'), 'exec node ship/publish-review.mjs\n');
     writeFileSync(join(root, 'ship', 'publishers', 'ao.mjs'), "export const applies = (env) => Boolean(env.AO_SESSION_ID);\n");
     const found = coreFindings(root);
     assert.equal(found.length, 1);

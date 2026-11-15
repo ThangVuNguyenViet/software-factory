@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PR_READY = ROOT / 'bin' / 'pr-ready'
-REPORT_REVIEW = ROOT / 'bin' / 'report-review'
+PR_READY = ROOT / 'libexec' / 'pr-ready'
+REPORT_REVIEW = ROOT / 'libexec' / 'report-review'
 HEAD = 'a' * 40
 
 

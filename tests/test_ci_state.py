@@ -33,7 +33,7 @@ REFUSED = {
 
 
 def load_cli():
-    loader = importlib.machinery.SourceFileLoader('ci_state_cli', str(ROOT / 'bin' / 'ci-state'))
+    loader = importlib.machinery.SourceFileLoader('ci_state_cli', str(ROOT / 'libexec' / 'ci-state'))
     spec = importlib.util.spec_from_loader('ci_state_cli', loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)

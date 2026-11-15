@@ -1,6 +1,10 @@
-#!/bin/sh
-# The one publish step of a ship review, the same call from every harness: publishes the stamped page through the adapter for the
-# harness it runs in and links it, with the terminal merge command and the gate, at the top of the PR. See ship/publish-review.mjs.
-#   bin/ship-publish --pr N --commit SHA --page FILE [--report DIR]
-#   bin/ship-publish --record --pr N --commit SHA --link URL [--report DIR]
-exec node "$(dirname "$0")/../ship/publish-review.mjs" "$@"
+#!/usr/bin/env python3
+"""Old name of a `bin/ship` step, kept for one release (sf#184): prints the new form on stderr, then runs libexec/ship-publish."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'libexec'))
+import ship_steps
+
+ship_steps.alias('ship-publish', sys.argv[1:])

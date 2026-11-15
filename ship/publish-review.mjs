@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // The one publish step of a ship review, the same call from every harness (owner, 2026-11-13: the factory is harness-agnostic; the
-// publish step had become a hand step while one harness was the board). bin/ship-publish runs it.
+// publish step had become a hand step while one harness was the board). bin/ship publish runs it.
 //
-//   bin/ship-publish --pr N --commit SHA --page FILE [--report DIR] [--repo OWNER/NAME] [--dry-run]
-//   bin/ship-publish --record --pr N --commit SHA --link URL [--report DIR] [--repo OWNER/NAME] [--dry-run]
+//   bin/ship publish --pr N --commit SHA --page FILE [--report DIR] [--repo OWNER/NAME] [--dry-run]
+//   bin/ship publish --record --pr N --commit SHA --link URL [--report DIR] [--repo OWNER/NAME] [--dry-run]
 //
 // Publish: refuses a page that does not name SHA, or a PR whose head is not SHA. Publishes FILE through ship/publishers/, which picks
 // the adapter for the harness it runs in. When the adapter returns a link, it records it at once (below). When the harness can only
@@ -60,7 +60,7 @@ export function pageProblem(page, commit, budget = {}) {
 }
 
 /** The --record command for a link an agent gets back from its harness's tool. */
-const BIN = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'ship-publish');
+const BIN = `${resolve(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'ship')} publish`;
 export const recordCommand = ({ pr, commit, report, repo }) => [BIN, '--record', '--pr', pr, '--commit', commit, '--link', '<link>',
   ...(report ? ['--report', report] : []), ...(repo ? ['--repo', repo] : [])].join(' ');
 
@@ -79,7 +79,7 @@ export function main(argv, { env = process.env, run, call = gh, root } = {}) {
   const value = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
   const pr = value('--pr');
   const commit = value('--commit');
-  if (!/^\d+$/.test(String(pr)) || !commit) throw new Error('usage: bin/ship-publish --pr N --commit SHA (--page FILE | --record --link URL) [--report DIR] [--repo OWNER/NAME]');
+  if (!/^\d+$/.test(String(pr)) || !commit) throw new Error('usage: bin/ship publish --pr N --commit SHA (--page FILE | --record --link URL) [--report DIR] [--repo OWNER/NAME]');
   const top = root ?? git(['rev-parse', '--show-toplevel']);
   const config = shipConfig(top);
   const repo = value('--repo') ?? repoSlug(git(['-C', top, 'remote', 'get-url', 'origin']));

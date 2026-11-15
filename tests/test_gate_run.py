@@ -14,8 +14,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GATE_RUN = ROOT / 'bin' / 'gate-run'
-CENSUS = ROOT / 'bin' / 'gate-census'
+GATE_RUN = ROOT / 'libexec' / 'gate-run'
+CENSUS = ROOT / 'libexec' / 'gate-census'
 SHIP = ROOT / 'bin' / 'ship'
 
 

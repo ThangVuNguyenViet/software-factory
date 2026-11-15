@@ -257,7 +257,7 @@ def settle_seen(repo, pr, pull):
 
 
 def recorded_review(repo, pr, head):
-    """The code review state bin/review-gate last recorded for `head`: 'waived' when the owner opted out, 'none' when nothing was
+    """The code review state bin/ship review-gate last recorded for `head`: 'waived' when the owner opted out, 'none' when nothing was
     recorded. Anything but up_to_date and waived is unfinished."""
     path = ledger.root() / 'reviewed' / f'{ledger.slug(repo, pr)}.review.json'
     try:

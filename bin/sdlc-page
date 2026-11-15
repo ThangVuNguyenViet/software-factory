@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Draws bin/sdlc-check's report as a page body: the SDLC statechart with each repository's PRs marked at the stage they are stuck
-on, a per-repository summary and the per-PR table. Build the page with bin/review-page build (it follows the reader's theme).
+on, a per-repository summary and the per-PR table. Build the page with bin/ship review-page build (it follows the reader's theme).
 
   sdlc-page REPORT.json BODY.html [--gaps GAPS.html]
 

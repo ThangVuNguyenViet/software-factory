@@ -1,6 +1,6 @@
 ---
 name: ui-research
-description: "Before building any UI screen or page, study real products. Capture each with headless Chrome, write what we take and avoid into references.json in the project's ui.research folder, and show the owner a references page. bin/ui-references refuses a UI change until it commits this file with three studied references; in an AO session the Pi worker gate also refuses the UI writes."
+description: "Before building any UI screen or page, study real products. Capture each with headless Chrome, write what we take and avoid into references.json in the project's ui.research folder, and show the owner a references page. bin/ship ui-references refuses a UI change until it commits this file with three studied references; in an AO session the Pi worker gate also refuses the UI writes."
 metadata:
   aip-version: "0.6a1"
 ---
@@ -30,7 +30,7 @@ purpose: >
   Design a screen from what real products ship, before any of its files are written. Scripts open the research folder, capture each
   candidate page with headless Chrome, write references.json through the gate's own check and draw the owner's page; the agent
   picks the products, studies each screenshot and chooses the direction. It runs the same under any agent harness: the folder is the
-  project's ship.json ui.research (aip's --workdir is the project), and bin/ui-references refuses the PR until it commits that file and
+  project's ship.json ui.research (aip's --workdir is the project), and bin/ship ui-references refuses the PR until it commits that file and
   its description cites the references. In an AO session the folder is the session's, the session browser is a capture adapter, and
   the Pi worker gate (pi/ao-role-tools/worker-gate.mjs) refuses the screen's files until the file exists.
 
@@ -212,7 +212,7 @@ steps:
         type: boolean
 
 anti_patterns:
-  - Writing the screen's files before the write step has passed; bin/ui-references refuses the change anyway.
+  - Writing the screen's files before the write step has passed; bin/ship ui-references refuses the change anyway.
   - Using a template gallery, a Dribbble shot or our own earlier page as a reference.
   - A takeaway that cannot be checked, such as "clean and modern".
   - Writing references.json by hand instead of through the write step.

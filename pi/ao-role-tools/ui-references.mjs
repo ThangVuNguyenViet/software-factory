@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// bin/ui-references runs this.
+// bin/ship ui-references runs this.
 // A UI change ships only with the references it was designed from (owner rules O2, W7; hackathon#672).
 //
 //   ui-references [--base REF] [--body FILE]

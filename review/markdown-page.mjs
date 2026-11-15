@@ -9,7 +9,7 @@
 // pans with a drag and fits again on a double-click, and opens every picture at full size on a tap.
 // Local pictures (![alt](shot.png), relative to the note) are copied beside the page in <page>-files/, so the page works on its own
 // wherever it is served from, an artifact folder included. A picture that does not exist is left out and named on stderr.
-// Like `bin/review-page build`, the CLI writes no page whose colours are its own or whose diagrams Mermaid cannot parse.
+// Like `bin/ship review-page build`, the CLI writes no page whose colours are its own or whose diagrams Mermaid cannot parse.
 //
 // From JavaScript (no dependencies, so a Pi extension can import it from a checkout without node_modules):
 //   import { markdownPage, renderMarkdown, writeMarkdownPage } from '<software-factory>/review/markdown-page.mjs'

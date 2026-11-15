@@ -129,7 +129,7 @@ test('stamping is refused without a passed gate on the head or without the Merge
   }
 });
 
-test('the commits a page names are read from every stamp bin/pr-ready reads', () => {
+test('the commits a page names are read from every stamp bin/ship pr-ready reads', () => {
   assert.deepEqual(pageCommits(`<meta name="pr-head" content="${head}">\nCommit \`${old.slice(0, 9)}\``), [head, old.slice(0, 9)]);
 });
 

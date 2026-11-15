@@ -42,7 +42,7 @@ def ui_research_first(ticket):
     return (
         f'This ticket builds UI. Start with the ui-research procedure, before any UI file: '
         f'`{ROOT}/bin/skill-run {ROOT}/procedures/ui-research --workdir <the project checkout> --input start.json` with topic, screen '
-        'and minimum. bin/ui-references fails the PR unless it commits the references.json with the studied references and its '
+        'and minimum. bin/ship ui-references fails the PR unless it commits the references.json with the studied references and its '
         'description cites them, and bin/ui-audit fails the UI it touches on design findings.\n\n'
     )
 

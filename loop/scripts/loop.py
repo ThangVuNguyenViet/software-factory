@@ -476,7 +476,7 @@ def checkouts(root=ROOT):
     return [Path(root)] + [folder for folder in folders if folder.resolve() != Path(root).resolve() and folder.is_dir()]
 
 
-PR_READY = ROOT / 'bin' / 'pr-ready'
+PR_READY = ROOT / 'libexec' / 'pr-ready'
 
 
 def page_repo(folder):
@@ -487,7 +487,7 @@ def page_repo(folder):
 
 
 def pr_ready(repo, pr, page=None):
-    """None when bin/pr-ready says the PR may be shown (open, CLEAN on GitHub, the page at its head), else its one-line reason."""
+    """None when bin/ship pr-ready says the PR may be shown (open, CLEAN on GitHub, the page at its head), else its one-line reason."""
     number = str(pr).rstrip('/').rsplit('/', 1)[-1]
     if not repo or not number.isdigit():
         return f'cannot tell which PR this page is for ({repo or "no GitHub remote"}, PR {pr})'
@@ -533,7 +533,7 @@ def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=N
     """The one list the owner reads, as a status: a BLUF line and the owner's request first, then the State (pages to approve,
     tickets that wait on the owner, what is running) and Next (what could start or close). scripts/check-update.mjs --kind status passes it."""
     waiting = [t for t in every if t['status'] in OWNER]
-    # A page whose PR conflicts with its base, or shows an older head, is never offered to ship (bin/pr-ready).
+    # A page whose PR conflicts with its base, or shows an older head, is never offered to ship (bin/ship pr-ready).
     held_back = [p for p in pages if p.get('blocked')]
     pages = [p for p in pages if not p.get('blocked')]
     lines = [f'BLUF: {plural(len(pages), "review page")} to ship, {plural(len(waiting), "ticket")} waiting on you, '
@@ -543,7 +543,7 @@ def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=N
              '', '## State', '']
     lines += [f"- **Ship?** {p['summary'] or p['report']} (PR {p['pr']}, {p['commit']})" for p in pages] or ['- No review pages waiting.']
     if held_back:
-        lines += ['', '### Not ready to ship', '', 'bin/pr-rebase brings these up to date; each comes back here once GitHub says it merges cleanly.', '']
+        lines += ['', '### Not ready to ship', '', 'bin/ship pr-rebase brings these up to date; each comes back here once GitHub says it merges cleanly.', '']
         lines += [f"- {p['summary'] or p['report']} (PR {p['pr']}): {p['blocked']}" for p in held_back]
     if waiting or to_close:
         lines += ['', '### Waiting on you', '']

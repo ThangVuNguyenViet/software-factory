@@ -4,7 +4,7 @@
 //
 //   node ship/check-local-review.mjs [--repo OWNER/NAME] [--project ID] [--warn]
 //
-// The review-link block bin/ship-publish writes at the top of the description (ship/review-link.mjs), naming the head sha, is the
+// The review-link block bin/ship publish writes at the top of the description (ship/review-link.mjs), naming the head sha, is the
 // review from any harness. Without it the PR fails; the lines below say what else is checked, to name what is missing.
 // A valid local receipt from bin/ship-local for the head (ship/receipt.mjs) counts first, with no Orchestrator or GitHub call beyond the
 // PR list. Otherwise a page counts only when it is a registered artifact of the Orchestrator session that owns the PR (`ao session ls --json` names the
@@ -86,7 +86,7 @@ export function linkedVerdict(pr, fallback, strictLink = true) {
   if (!missing) return { page: linkedPage(pr.body).link, problem: null };
   const other = fallback();
   if (other.problem) return { page: null, problem: `${missing}; ${other.problem}` };
-  return strictLink ? { page: null, problem: `${missing} (run bin/ship-publish --pr ${pr.number} --commit ${pr.head} --page <page>)` } : other;
+  return strictLink ? { page: null, problem: `${missing} (run bin/ship publish --pr ${pr.number} --commit ${pr.head} --page <page>)` } : other;
 }
 
 /** One ao call, parsed. */
@@ -104,7 +104,7 @@ function main(argv) {
   const prs = fromRest(JSON.parse(ghCall(['api', '-X', 'GET', `repos/${repo}/pulls?state=open&per_page=100`, '--paginate'])));
   let listing;
   const ao = (args) => (args[1] === 'ls' ? (listing ??= aoJson(args)) : aoJson(args));
-  // The owner reviews from the published page (owner, 2026-11-13), so a ready PR needs the review-link block bin/ship-publish writes,
+  // The owner reviews from the published page (owner, 2026-11-13), so a ready PR needs the review-link block bin/ship publish writes,
   // naming its head, whatever harness published it. A PR without one is judged as before: a valid local receipt (bin/ship-local), else
   // a page registered in an Orchestrator session; a PR that passes only those is listed with what is missing.
   const results = verdicts(prs, (pr) => linkedVerdict(pr, () => (receiptProblem(repo, pr.number, pr.head) === null
@@ -117,7 +117,7 @@ function main(argv) {
   const missing = results.filter((result) => result.problem);
   if (!missing.length) return;
   console.error(`${missing.length} open PR(s) link no published review page for their head commit: ${missing.map((result) => `#${result.number}`).join(' ')}. `
-    + `Build one with ${config.build}, stamp it with node ship/stamp.mjs --report <report> --page <page>, and publish it with bin/ship-publish --pr <n> --commit <head> --page <page>, which links it on the PR from any harness.`);
+    + `Build one with ${config.build}, stamp it with node ship/stamp.mjs --report <report> --page <page>, and publish it with bin/ship publish --pr <n> --commit <head> --page <page>, which links it on the PR from any harness.`);
   if (!argv.includes('--warn')) process.exit(1);
 }
 

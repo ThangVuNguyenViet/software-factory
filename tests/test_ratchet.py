@@ -10,7 +10,7 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
-RATCHET = Path(__file__).resolve().parent.parent / 'bin' / 'ratchet'
+RATCHET = Path(__file__).resolve().parent.parent / 'libexec' / 'ratchet'
 FIXTURES = Path(__file__).resolve().parent / 'fixtures' / 'ratchet'
 
 _loader = SourceFileLoader('ratchet', str(RATCHET))

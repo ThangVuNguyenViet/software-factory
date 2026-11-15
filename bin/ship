@@ -1,43 +1,23 @@
 #!/usr/bin/env python3
-"""The one ship command, shared by every project (owner, 2026-11-12: exactly one ship). Run inside the PR's worktree.
+"""ship: the one ship command, shared by every project (owner, 2026-11-12; sf#184). Run inside the PR's worktree.
 
-  ship --pr N --page FILE [--summary TEXT] [--base BRANCH] [--report DIR] [--no-gate]
-                                                the default path, what a worker runs when a PR is pushed and its review page
-                                                built: the gate, the stamped page with its Merge link posted to the thread before
-                                                and after the gate, and the signed receipt the Merge button reads. No GitHub call.
-                                                The steps are in bin/ship-local, which this runs; `bin/ship-local` itself is an old
-                                                name for the same command.
+The owner's command:
+  ship merge <pr> --commit SHA [--repo OWNER/NAME]  merge the reviewed head; it always merges (base merged in, a real conflict
+                                                    resolved by one bounded agent, the gate rerun). Repo from the cwd or --repo.
+An agent's:
+  ship <pr> --page FILE [--summary T] [--base B] [--no-gate]   finish a PR: gate, stamped page, Merge link, signed receipt
+                                                    (also `ship --pr N --page FILE`)
+  ship status [--repo OWNER/NAME] [--json]          open PRs and their next SDLC stage, then who holds the machine's gate and who waits
+  ship publish --pr N --commit SHA --page FILE      publish the page and link it, with the merge command, at the top of the PR
 
-The steps below stay for the scripts that call them (bin/ship-local runs `ship gate`; hackathon's ship-review skill runs `diff`,
-`gate`, `request-approval` and `record`). `request-approval`, `record` and `merge` are the old GitHub path: each prints a line on
-stderr naming what replaces it, and still runs. `ship review` (rounds of AO's reviewer) is removed: the default path starts AO's
-native review once per head, skips it for docs, lock and generated files (ship.json review.skip) and records it in the receipt.
+Steps the scripts run (`ship <step> --help` for each):
+  path | diff | gate [--static]                     report folder, diff files, the project's checks (ship.json) in the machine queue
+  pr-ready  pr-rebase  report-review  review-gate  review-page  local-ci  ci-state
+  merge-button  gate-run  gate-census  ratchet  ui-references  check-explainer
+Old names (bin/ship-merge, bin/pr-ready, ...) still run their step for one release and say the new form on stderr.
+Old GitHub path, deprecated: request-approval, record, merge --report DIR --pr N.
 
-  ship path                                     print where this checkout's report belongs: inside its git directory, so a reboot
-                                                keeps it and it never enters a commit
-  ship diff --report DIR [--base BRANCH]        write the diff files the review reads; a BRANCH other than the default stacks this PR on that one
-  ship gate --report DIR [--base BRANCH] [--static] [--pr N]
-                                                run the project's checks (ship.json) as named steps, static ones first, stopping at the
-                                                first failure; write each step to DIR/gate.json, and the diff files. --static runs only the
-                                                static steps (what CI calls) and never counts as a passed gate. Gates on this machine run
-                                                in the order they asked (bin/shipgate.py); one running longer than ship.json's
-                                                "timeoutMinutes" (SHIP_GATE_TIMEOUT_SECONDS, default 60 min) is ended and frees the gate
-  ship status [--json]                          who holds the machine's gate and for how long, and each waiting gate's place, the gates
-                                                ahead of it and a guess at its wait
-  ship request-approval --report DIR --summary TEXT [--pr N]
-                                                pin the commit, write DIR/approval.md, print the `Review needed:` line; when
-                                                ship.json declares design layers, draw the design diff (design/design-diff.mjs) into
-                                                DIR/design.md, the approval page and the PR description, never failing for it
-  ship record ship|changes --report DIR [--notes TEXT]
-                                                write the owner's verdict; refused when the branch moved since request-approval
-  ship merge --report DIR --pr N                merge only the approved commit through AO:
-                                                `ao pr merge N --url <PR url> --expected-head-sha <approved commit>`
-
-request-approval --pr N gives no page while bin/pr-ready says the PR cannot merge as it is (DIRTY, BEHIND, closed): a conflicting PR is
-never shown to the owner.
-
-AO_SESSION_ID names the worker session whose PR is reviewed (AO sets it); SHIP_AO replaces the ao binary, SHIP_GH the gh binary,
-SHIP_PR_READY the pr-ready script and SHIP_REPO the owner/name of the repository.
+Environment: AO_SESSION_ID (the worker session), SHIP_AO, SHIP_GH, SHIP_PR_READY, SHIP_REPO replace ao, gh, pr-ready and the repo.
 """
 
 import argparse
@@ -54,6 +34,8 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
+import ship_steps
 import shipgate
 
 MAX_REWORKS = 2
@@ -260,10 +242,47 @@ def run_gate(command, deadline=None):
         end_left_over(tag, tree)
 
 
+def open_prs(repo):
+    """The repository's open PRs with the next SDLC stage each lacks (bin/sdlc-check's table, one GitHub read), or why it could not."""
+    checker = [
+        sys.executable,
+        str(Path(__file__).resolve().parent / 'sdlc-check'),
+        '--repo',
+        repo,
+        '--open',
+        '--json',
+        '/dev/stdout',
+        '--md',
+        os.devnull,
+    ]
+    done = sh(checker)
+    try:
+        report = json.loads(done.stdout)
+    except ValueError:
+        return None, (done.stderr or done.stdout).strip()[-200:] or f'sdlc-check exited {done.returncode}'
+    if repo in report.get('unreadable', {}):
+        return None, report['unreadable'][repo]
+    return [row for row in report.get('rows', []) if row.get('state') != 'merged'], None
+
+
 def status(args):
-    """Reads the machine's gate from its local files only (no GitHub call), so any tool can show who holds it and who waits."""
+    """One read of where things stand: the open PRs of this checkout's repository (or --repo) with the next stage each lacks, from
+    GitHub; then the machine's gate from its local files only. Outside a GitHub checkout only the gate is shown."""
     state = shipgate.snapshot()
-    print(json.dumps(state, indent=1) if args.json else shipgate.status_text(state))
+    repo = args.repo or repo_slug()
+    prs, why = open_prs(repo) if repo else (None, None)
+    if args.json:
+        print(json.dumps({**state, 'repo': repo, 'prs': prs, 'prsUnreadable': why}, indent=1))
+        return
+    if repo:
+        print(f'open PRs of {repo}:' if prs or why else f'open PRs of {repo}: none')
+        if why:
+            print(f'  could not be read: {why}')
+        for row in prs or []:
+            stage = row.get('not_in_cycle') and 'not in the cycle' or (f'next: {row["next"]}' if row.get('next') else 'ready to merge')
+            print(f'  #{row["pr"]} {row["title"][:60]}: {stage}  {row["url"]}')
+        print()
+    print(shipgate.status_text(state))
 
 
 def path(_args):
@@ -560,12 +579,12 @@ def repo_slug():
 
 
 def not_ready(pr, page=None):
-    """Why the PR may not be shown to the owner (bin/pr-ready: open, CLEAN on GitHub, the page at its head), or None when it may."""
+    """Why the PR may not be shown to the owner (bin/ship pr-ready: open, CLEAN on GitHub, the page at its head), or None when it may."""
     url = str(pr)
     slug, number = (url.split('/pull/')[0].removeprefix('https://github.com/'), pr_number(url)) if '/pull/' in url else (repo_slug(), pr)
     if not slug:
         return f'cannot tell which GitHub repository PR {pr} is in (no GitHub origin remote)'
-    command = [os.environ.get('SHIP_PR_READY') or str(Path(__file__).resolve().parent / 'pr-ready'), slug, str(number)]
+    command = [os.environ.get('SHIP_PR_READY') or str(ship_steps.HERE / 'pr-ready'), slug, str(number)]
     checked = sh([*command, *(['--page', str(page)] if page else [])])
     if checked.returncode == 0:
         return None
@@ -590,7 +609,7 @@ def request_approval(args):
         sys.exit(
             f'ship: {commit[:9]} is not pushed: GitHub has {remote[:9]} on this branch, so Ship could not merge it. Push it, then ask again.'
         )
-    # A PR that conflicts with its base, or is behind it, would merge something nobody saw; it gets no page (bin/pr-ready).
+    # A PR that conflicts with its base, or is behind it, would merge something nobody saw; it gets no page (bin/ship pr-ready).
     blocked = not_ready(args.pr) if args.pr else None
     if blocked:
         sys.exit(f'ship: no review page for a PR GitHub cannot merge as it is: {blocked}')
@@ -638,14 +657,14 @@ def request_approval(args):
 
 
 def merge_link(pr, commit, report):
-    """Records in the merge ledger that the page shows `commit`, and returns the local Merge link (bin/merge-button), or None."""
+    """Records in the merge ledger that the page shows `commit`, and returns the local Merge link (bin/ship merge-button), or None."""
     pull, _ = pull_rest(pr)
     url = (pull or {}).get('html_url') or ''
     found = re.match(r'^https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+$', url)
     if not found:
         return None  # no PR URL from GitHub: the page goes out without a merge link rather than with a wrong one
     repo = found.group(1)
-    button = Path(__file__).resolve().parent / 'merge-button'
+    button = ship_steps.HERE / 'merge-button'
     made = sh(
         [
             sys.executable,
@@ -764,7 +783,7 @@ def merge(args):
 DEPRECATED = {
     'request-approval': 'the review page and its Merge link come from `bin/ship --pr N --page FILE`',
     'record': "the owner's verdict is the Merge button or a PR review, not a typed word",
-    'merge': "the owner's Merge button merges the reviewed head (bin/merge-button); workers never merge",
+    'merge': '`ship merge --report DIR` is the old AO path; the owner merges with `ship merge <pr> --commit SHA` or the Merge button',
 }
 SUBCOMMANDS = ('path', 'diff', 'gate', 'status', 'request-approval', 'record', 'merge')
 # Removed: `ship review trigger|status` ran AO's reviewer in rounds of up to three per PR, a second path beside the native review.
@@ -792,6 +811,10 @@ def main():
         sys.exit(0 if argv else 2)
     if argv[0] in REMOVED:
         sys.exit(f'ship: `ship {argv[0]}` is {REMOVED[argv[0]]}.')
+    if argv[0].isdigit():
+        sys.exit(default_path(['--pr', *argv]))
+    if argv[0] in ship_steps.STEPS and not (argv[0] == 'merge' and '--report' in argv):
+        ship_steps.run(argv[0], argv[1:])
     if argv[0] not in SUBCOMMANDS:
         sys.exit(default_path(argv))
     if argv[0] in DEPRECATED:
@@ -812,6 +835,7 @@ def main():
     p.set_defaults(run=gate)
     p = commands.add_parser('status')
     p.add_argument('--json', action='store_true')
+    p.add_argument('--repo', help='OWNER/NAME; default: the origin of this checkout')
     p.set_defaults(run=status)
     p = commands.add_parser('request-approval')
     p.add_argument('--report', required=True)

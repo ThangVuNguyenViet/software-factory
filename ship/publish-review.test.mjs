@@ -37,7 +37,7 @@ test('inside Claude Code the step prints the one tool call and the record comman
   const out = main(args('--page', page), { env: { ...bare, CLAUDECODE: '1' }, call: fakeGh(), root });
   assert.equal(out.publisher, 'claude-artifact');
   assert.deepEqual(out.call, { tool: 'Artifact', file_path: page, files: {}, capabilities: {} });
-  assert.match(out.record, /bin\/ship-publish --record --pr 7 --commit c9680064c\S* --link <link> --report \S+\/report --repo acme\/widgets$/);
+  assert.match(out.record, /bin\/ship publish --record --pr 7 --commit c9680064c\S* --link <link> --report \S+\/report --repo acme\/widgets$/);
   assert.equal(out.merge_command, `node ${realpathSync(root)}/scripts/ship/merge.mjs 7 --repo acme/widgets`, 'runs from any folder');
   assert.equal(out.gate, 'passed on `c9680064c`');
   assert.equal(edits.length, 0);
@@ -98,7 +98,7 @@ test('the default terminal command names the repository, so it runs from any fol
   const out = main(args('--record', '--link', 'https://x'), { env: bare, call: fakeGh(), root });
   const out2 = main(args('--record', '--link', 'https://x'), { env: { ...bare, SOFTWARE_FACTORY: '/sf' }, call: fakeGh(), root });
   // Through the SDLC merge gate and the loop's merge event (sf#165), never a bare `gh pr merge`.
-  assert.equal(out2.merge_command, `/sf/bin/ship-merge 7 --repo acme/widgets --commit ${commit}`);
-  assert.match(out.merge_command, /\/bin\/ship-merge 7 --repo acme\/widgets --commit /);
+  assert.equal(out2.merge_command, `/sf/bin/ship merge 7 --repo acme/widgets --commit ${commit}`);
+  assert.match(out.merge_command, /\/bin\/ship merge 7 --repo acme\/widgets --commit /);
   assert.doesNotMatch(out.merge_command, /gh pr merge/);
 });

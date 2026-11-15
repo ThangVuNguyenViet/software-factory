@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Attaches a review page to the worker's report only when its PR may be shown to the owner.
+
+  report-review <owner/name> <pr> --page FILE --note TEXT [--done]
+
+It runs bin/ship pr-ready <owner/name> <pr> --page FILE first: the PR must be open, CLEAN on GitHub, and the page must show the PR's current
+head. Then bin/ship review-page (PR 72) checks every Mermaid diagram: `review-page mermaid FILE` for the page and `review-page pr <pr> --repo
+<owner/name>` for the PR description; each must exit 0. Before bin/ship review-page exists in this checkout, those two checks are skipped
+and that is printed. Every failure is printed, with FILE:LINE for each diagram. Only when all pass does it register the page (`ao artifact add FILE`) and attach it (`ao report --checkpoint|--done --artifact FILE
+--pr-created <PR url> --note TEXT`). Otherwise it exits 1 with pr-ready's reason and reports nothing, so a page of a conflicting or
+moved PR, or one whose diagrams do not draw, never reaches the owner. REPORT_REVIEW_AO replaces the ao binary,
+REPORT_REVIEW_PR_READY the pr-ready script and REPORT_REVIEW_PAGE the review-page script.
+"""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def run(command):
+    return subprocess.run(command, check=False, text=True, capture_output=True)
+
+
+def diagram_problems(page, repo, pr):
+    """What bin/ship review-page says about the Mermaid on the page and in the PR description; empty when both parse."""
+    checker = os.environ.get('REPORT_REVIEW_PAGE') or str(HERE / 'review-page')
+    if not Path(checker).exists():
+        print(f'report-review: {checker} is not in this checkout yet, so the Mermaid checks were skipped', file=sys.stderr)
+        return []
+    problems = []
+    for what, command in (('page', ['mermaid', page]), ('PR description', ['pr', str(pr), '--repo', repo])):
+        done = run([checker, *command])
+        if done.returncode:
+            said = (done.stdout + done.stderr).strip()
+            problems.append(f'Mermaid in the {what} does not parse:\n{said or f"review-page exited {done.returncode}"}')
+    return problems
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('repo')
+    parser.add_argument('pr', type=int)
+    parser.add_argument('--page', required=True)
+    parser.add_argument('--note', required=True)
+    parser.add_argument('--done', action='store_true', help='report done instead of a checkpoint')
+    args = parser.parse_args(argv)
+    page = str(Path(args.page).resolve())
+    ready = run([os.environ.get('REPORT_REVIEW_PR_READY') or str(HERE / 'pr-ready'), args.repo, str(args.pr), '--page', page])
+    failed = []
+    if ready.returncode:
+        failed.append((ready.stderr or ready.stdout).strip() or f'pr-ready exited {ready.returncode}')
+    failed += diagram_problems(page, args.repo, args.pr)
+    if failed:
+        print('report-review: not reported:\n' + '\n'.join(failed), file=sys.stderr)
+        return 1
+    ao = os.environ.get('REPORT_REVIEW_AO') or shutil.which('ao') or 'ao'
+    added = run([ao, 'artifact', 'add', page])
+    if added.returncode:
+        print(f'report-review: could not register the page: {(added.stderr or added.stdout).strip()}', file=sys.stderr)
+        return added.returncode
+    url = f'https://github.com/{args.repo}/pull/{args.pr}'
+    kind = '--done' if args.done else '--checkpoint'
+    reported = run([ao, 'report', kind, '--artifact', page, '--pr-created', url, '--note', f'{args.note} ({ready.stdout.strip()})'])
+    print((reported.stdout + reported.stderr).strip())
+    return reported.returncode
+
+
+if __name__ == '__main__':
+    sys.exit(main())

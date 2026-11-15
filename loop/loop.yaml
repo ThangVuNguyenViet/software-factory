@@ -12,7 +12,7 @@
 
 # What wakes the loop. Each event runs its steps in order; state accumulates from one step's output to the next.
 events:
-  ship:        [housekeep, sweep, list, dispatch]   # the owner pressed Merge on a review page's local Merge link (bin/merge-button)
+  ship:        [housekeep, sweep, list, dispatch]   # the owner pressed Merge on a review page's local Merge link (bin/ship merge-button)
   merge:       [housekeep, sweep, list, dispatch]   # a merge seen on GitHub
   ci:          [housekeep, sweep, list, dispatch]   # a subscribed PR's CI finished
   thread-done: [housekeep, sweep, list, dispatch]   # an AO session ended, so room and blockers changed

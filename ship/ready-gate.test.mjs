@@ -32,14 +32,14 @@ test('a draft is always marked ready, reviewed or not (owner, 2026-11-15)', () =
   assert.match(unreviewed.missing, /no `ship\/reviewed` on 2dea83aa1/);
   let asked = false;
   verdict({ draft: true, statuses: [status('success')], mergeable: () => { asked = true; return clean(); } });
-  assert.equal(asked, false, 'bin/pr-ready refuses any draft, so it is not asked for one');
+  assert.equal(asked, false, 'bin/ship pr-ready refuses any draft, so it is not asked for one');
 });
 
 test('a ready PR whose head is reviewed and merges cleanly stays ready', () => {
   assert.deepEqual(verdict({ statuses: [status('success'), status('pending')] }), { action: 'keep', reason: `reviewed at ${head}` });
 });
 
-test('a ready PR with no review of its head is warned, stays ready, and bin/pr-ready is not asked', () => {
+test('a ready PR with no review of its head is warned, stays ready, and bin/ship pr-ready is not asked', () => {
   let asked = false;
   const result = verdict({ statuses: [status('success', 'other/check')], local: () => { asked = true; return {}; }, mergeable: () => { asked = true; return clean(); } });
   assert.equal(result.action, 'warn');
@@ -51,17 +51,17 @@ test('a push after the review (newest status pending) is warned', () => {
   assert.match(verdict({ statuses: [status('pending'), status('success')] }).reason, /is pending on/);
 });
 
-test('a reviewed PR that bin/pr-ready says cannot merge is warned with its reason', () => {
+test('a reviewed PR that bin/ship pr-ready says cannot merge is warned with its reason', () => {
   const result = verdict({ statuses: [status('success')], mergeable: () => ({ ok: false, reason: 'PR 9 is DIRTY: it conflicts with its base' }) });
   assert.deepEqual(result, { action: 'warn', reason: 'PR 9 is DIRTY: it conflicts with its base' });
 });
 
-test('with --local, a page not registered for the head is warned, fails closed, and bin/pr-ready gets the page', () => {
+test('with --local, a page not registered for the head is warned, fails closed, and bin/ship pr-ready gets the page', () => {
   const pages = [];
   const mergeable = (page) => { pages.push(page); return clean(); };
   const missing = verdict({ statuses: [status('success')], local: () => ({ page: null, problem: 'session acme-5 registered no review page as an artifact' }), mergeable });
   assert.deepEqual(missing, { action: 'warn', reason: 'session acme-5 registered no review page as an artifact' });
-  assert.deepEqual(pages, [], 'bin/pr-ready is not asked once the page check failed');
+  assert.deepEqual(pages, [], 'bin/ship pr-ready is not asked once the page check failed');
   assert.equal(verdict({ statuses: [status('success')], local: () => ({ page: '/a/p.html', problem: null }), mergeable }).action, 'keep');
   assert.deepEqual(pages, ['/a/p.html']);
 });
@@ -70,7 +70,7 @@ test('the status context comes from ship.json, not a fixed name', () => {
   assert.equal(verdict({ context: 'acme/reviewed', statuses: [status('success', 'acme/reviewed')] }).action, 'keep');
 });
 
-test('bin/pr-ready is called with the repo, the PR and the local page, and its last line is the reason', () => {
+test('bin/ship pr-ready is called with the repo, the PR and the local page, and its last line is the reason', () => {
   const calls = [];
   const ok = askPrReady('o/r', 9, '/w/review.html', (bin, args) => { calls.push(args); return 'PR 9 is ready: CLEAN at 2dea83aa1\n'; });
   assert.deepEqual(ok, { ok: true, reason: 'PR 9 is ready: CLEAN at 2dea83aa1' });

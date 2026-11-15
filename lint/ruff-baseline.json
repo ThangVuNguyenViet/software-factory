@@ -1,6 +1,6 @@
 {
  "findings": {
-  "bin/ratchet": {
+  "libexec/ratchet": {
    "I001": 1,
    "PLW1510": 1
   },

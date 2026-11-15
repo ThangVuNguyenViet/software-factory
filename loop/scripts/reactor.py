@@ -14,10 +14,10 @@ Each fact becomes an inbox line with an idempotency key; a key already done is s
 
   merged          the loop's merge event (merge_event.fire: on_github.py --event merge): after_merge.settle (claim in the ledger; close
                   issues; notes only), and the loop (its proposal goes to needs-review.md, nothing to GitHub), once per merge;
-                  the base moved, so the repository's open PRs that are now BEHIND or DIRTY get bin/pr-rebase (`after-merge`)
-  head moved      bin/review-gate post (ao-review pending on the new head)
-  review changed  bin/review-gate post
-  conflicting     a `conflicting` line in the attention list, then bin/pr-rebase one: the DIRTY or BEHIND PR is rebased onto its
+                  the base moved, so the repository's open PRs that are now BEHIND or DIRTY get bin/ship pr-rebase (`after-merge`)
+  head moved      bin/ship review-gate post (ao-review pending on the new head)
+  review changed  bin/ship review-gate post
+  conflicting     a `conflicting` line in the attention list, then bin/ship pr-rebase one: the DIRTY or BEHIND PR is rebased onto its
                   base, gated through the machine queue and pushed pinned to its old head (two tries, then needs-input)
   session ended   room may have freed: run the loop (`thread-done`), whose launch.py starts tickets within max_running when allowed
   ticket changed  an issue of a factory repository was opened, labelled, closed or reopened since the last sweep: run the loop
@@ -29,7 +29,7 @@ Each fact becomes an inbox line with an idempotency key; a key already done is s
      happen. While the forwarders run, the sweep is only the fallback, every REACTOR_FALLBACK_SWEEP_SECONDS (30 minutes); without them
      (no `gh webhook` extension, no admin right on the repository) it stays at 5 minutes.
 
-A new head also runs bin/local-ci on-push: what the project's pull_request workflows did on GitHub Actions (the pending review status,
+A new head also runs bin/ship local-ci on-push: what the project's pull_request workflows did on GitHub Actions (the pending review status,
 the ready gate), and the static checks for a ready PR whose head has no local result (owner, 2026-11-13: workflows run locally, never
 on GitHub Actions; issues and PRs are tracking only).
 
@@ -37,7 +37,7 @@ on GitHub Actions; issues and PRs are tracking only).
   reactor.py sweep          one sweep, then exit
   reactor.py drain          handle what is in the inbox, then exit
 
-Never merges, never reverts; the only push is bin/pr-rebase's, pinned with --force-with-lease. Runs on macOS's /usr/bin/python3 (3.9).
+Never merges, never reverts; the only push is bin/ship pr-rebase's, pinned with --force-with-lease. Runs on macOS's /usr/bin/python3 (3.9).
 """
 
 import argparse
@@ -392,22 +392,22 @@ def compact(done_keys):
 
 
 def pr_rebase(*args):
-    """bin/pr-rebase in the background: a rebase gates for minutes, and the reactor must keep hearing events meanwhile. Its own
+    """bin/ship pr-rebase in the background: a rebase gates for minutes, and the reactor must keep hearing events meanwhile. Its own
     per-PR lock keeps two runs off one PR; its output goes to the reactor's log folder."""
     if os.environ.get('REACTOR_NO_REBASE'):
         return 'off'
     log = state_dir() / 'pr-rebase.log'
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, 'a') as out:
-        subprocess.Popen([sys.executable, str(ROOT / 'bin' / 'pr-rebase'), *args], stdout=out, stderr=out, start_new_session=True, cwd=ROOT)
+        subprocess.Popen([sys.executable, str(ROOT / 'libexec' / 'pr-rebase'), *args], stdout=out, stderr=out, start_new_session=True, cwd=ROOT)
     return 'started'
 
 
 def local_ci_on_push(item):
-    """bin/local-ci on-push for a new head: the project's push checks, run on this Mac instead of GitHub Actions."""
+    """bin/ship local-ci on-push for a new head: the project's push checks, run on this Mac instead of GitHub Actions."""
     if os.environ.get('REACTOR_NO_LOCAL_CI'):
         return 'off'
-    args = [sys.executable, str(ROOT / 'bin' / 'local-ci'), 'on-push', '--repo', item['repo'], '--pr', str(item['pr'])]
+    args = [sys.executable, str(ROOT / 'libexec' / 'local-ci'), 'on-push', '--repo', item['repo'], '--pr', str(item['pr'])]
     done = subprocess.run(args + (['--sha', item['sha']] if item.get('sha') else []), text=True, capture_output=True, check=False)
     if done.returncode:
         return {'error': done.stderr.strip()[-300:]}
@@ -428,7 +428,7 @@ def default_actions():
 
     def review(item):
         done = subprocess.run(
-            [sys.executable, str(ROOT / 'bin' / 'review-gate'), 'post', '--repo', item['repo'], '--pr', str(item['pr'])],
+            [sys.executable, str(ROOT / 'libexec' / 'review-gate'), 'post', '--repo', item['repo'], '--pr', str(item['pr'])],
             text=True,
             capture_output=True,
             check=False,

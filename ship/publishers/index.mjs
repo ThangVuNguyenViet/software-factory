@@ -1,7 +1,7 @@
 // Publishes the stamped review page where this harness shows it. The publisher is the first in PUBLISHERS whose applies(env, requested)
 // is true, where `requested` is SHIP_PUBLISHER, else the project's ship.json review.publisher. Each harness is recognised by its own
 // environment, so no harness is the default: ao inside an Orchestrator session, claude-artifact inside Claude Code, pi inside Pi,
-// local otherwise (and when requested). bin/ship-publish (ship/publish-review.mjs) is the one entry point every harness calls. A new publisher goes into PUBLISHERS before local; no
+// local otherwise (and when requested). bin/ship publish (ship/publish-review.mjs) is the one entry point every harness calls. A new publisher goes into PUBLISHERS before local; no
 // caller changes.
 // Each publisher returns {done:true, where} when the page is published, or {done:false, tool, files, capabilities} when an agent has
 // to make the call itself with `tool`: `files` maps each relative path the page links to its file, `capabilities` what the tool needs.

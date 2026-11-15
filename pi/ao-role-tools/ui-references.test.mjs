@@ -1,4 +1,4 @@
-// ui-references.mjs (run as bin/ui-references): a PR that touches ship.json ui.globs fails unless it commits a references.json and cites each url in its description.
+// ui-references.mjs (run as bin/ship ui-references): a PR that touches ship.json ui.globs fails unless it commits a references.json and cites each url in its description.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';

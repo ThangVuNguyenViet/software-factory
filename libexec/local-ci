@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Every check a project used to get from GitHub Actions, run on this Mac instead (owner, 2026-11-13: "our workflow can be run locally,
+and should not rely on github actions & things at all. Issues and PRs are meant to be used as tracking").
+
+  local-ci post --report DIR [--repo OWNER/NAME]
+        Records the `ship gate` result in DIR/gate.json and posts it on the PR's commit as a commit status: `local/gate` for the full
+        gate, `local/static` for `ship gate --static`. The ship flow calls it right after its gate.
+  local-ci run --repo OWNER/NAME --pr N [--full] [--force]
+        The checks a push used to get from Actions: a throwaway worktree of the repository's Mac checkout at the PR's head, ship.json's
+        localCi.prepare (installs), `ship gate --static` (or the whole gate with --full) against the PR's own base, then `post`. The
+        worktree is removed whatever happened. A head that already has a result for that kind is not run again (--force runs it).
+  local-ci on-push --repo OWNER/NAME --pr N [--sha SHA]
+        What a project's pull_request workflows did on a push: ship.json's localCi.onPush commands, run from the default branch's copy
+        of the files they need (localCi.onPushPaths), never the PR's, so a PR cannot change the rule that judges it; then `run` in the
+        background for any open PR whose head has no local result yet (no PR is ever a draft, owner 2026-11-15).
+        software-factory's reactor calls it for every new head.
+  local-ci status --repo OWNER/NAME --sha SHA [--context local/gate]
+        The recorded result as JSON. Exit 0 passed, 1 failed, 3 none recorded.
+  local-ci no-actions [--root DIR]
+        Fails, naming them, when .github/workflows holds a workflow: nothing of ours may run on or wait for GitHub Actions. Projects
+        run it as a static step of ship.json. Disabled workflows are kept in .github/workflows-disabled/, which GitHub never runs.
+
+Results live in ${LOCAL_CI_DIR:-~/.dsh/state/local-ci}/<owner>__<name>/<sha>.<kind>.json, so a merge script can trust the Mac's own
+record; the commit status is the same result shown on the PR, posted with the owner's gh login through the REST API (not Actions).
+
+ship.json, all keys optional:
+  "localCi": {
+    "prepare": "<shell command run in a fresh worktree before the gate, such as dependency installs>",
+    "onPush": ["<command with {repo}, {pr}, {sha} filled in>", ...],
+    "onPushPaths": ["ship.json", "scripts"]        what of the default branch onPush needs (default: ship.json and scripts)
+  }
+
+LOCAL_CI_PREPARE is the install for a head whose ship.json names none. LOCAL_CI_CHECKOUTS (JSON {"owner/name": "/path"}) names the checkouts; otherwise ~/Workspace/<name>. LOCAL_CI_GH replaces gh.
+Runs on macOS's /usr/bin/python3 (3.9).
+"""
+
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CONTEXTS = {'full': 'local/gate', 'static': 'local/static'}
+DEFAULT_ON_PUSH_PATHS = ['ship.json', 'scripts']
+# GitHub cuts a status description at 140 characters.
+DESCRIPTION_LIMIT = 140
+
+
+def gh_bin():
+    return os.environ.get('LOCAL_CI_GH', 'gh')
+
+
+def state_root():
+    return Path(os.environ.get('LOCAL_CI_DIR') or Path.home() / '.dsh/state/local-ci')
+
+
+def sh(args, cwd=None, env=None, check=False):
+    return subprocess.run(args, cwd=cwd, env=env, text=True, capture_output=True, check=check)
+
+
+def gh_json(*args):
+    done = sh([gh_bin(), *args])
+    if done.returncode:
+        raise RuntimeError(f'gh {" ".join(args[:3])} failed: {done.stderr.strip()[-300:]}')
+    return json.loads(done.stdout) if done.stdout.strip() else None
+
+
+# The result -------------------------------------------------------------------------------------------------------------------------
+
+
+def kind_of(gate):
+    return 'static' if gate.get('staticOnly') else 'full'
+
+
+def describe(gate):
+    """The status line for one gate.json: what passed or where it failed, on the Mac, fitting GitHub's 140 characters."""
+    what = 'Static checks' if gate.get('staticOnly') else 'Ship gate'
+    if gate.get('markdownOnly'):
+        return f'{what}: only Markdown changed, nothing to run (run on the Mac)'
+    if gate.get('unrunnable'):
+        return f'{what} could not run on the Mac: {gate["unrunnable"]}'[:DESCRIPTION_LIMIT]
+    steps = [step for step in gate.get('steps', []) if not step.get('skipped')]
+    if gate.get('ok'):
+        text = f'{what} passed on the Mac: ' + ', '.join(step['step'] for step in steps)
+    else:
+        failed = next((step['step'] for step in steps if step.get('exitCode')), 'a step')
+        text = f'{what} failed on the Mac at {failed}'
+    return text if len(text) <= DESCRIPTION_LIMIT else text[: DESCRIPTION_LIMIT - 1] + '…'
+
+
+def state_of(gate):
+    return 'success' if gate.get('ok') else 'failure'
+
+
+def record_path(repo, sha, kind):
+    return state_root() / repo.replace('/', '__') / f'{sha}.{kind}.json'
+
+
+def write_record(repo, gate, posted):
+    path = record_path(repo, gate['commit'], kind_of(gate))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        'repo': repo,
+        'sha': gate['commit'],
+        'context': CONTEXTS[kind_of(gate)],
+        'state': state_of(gate),
+        'description': describe(gate),
+        'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        'posted': posted,
+        'gate': gate,
+    }
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(record, indent=1))
+    os.replace(tmp, path)
+    return record
+
+
+def read_record(repo, sha, kind):
+    try:
+        return json.loads(record_path(repo, sha, kind).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def post_status(repo, sha, state, context, description):
+    """One commit status through the REST API with the owner's gh login. Returns True when GitHub took it."""
+    try:
+        done = sh(
+            [
+                gh_bin(),
+                'api',
+                '-X',
+                'POST',
+                f'repos/{repo}/statuses/{sha}',
+                '-f',
+                f'state={state}',
+                '-f',
+                f'context={context}',
+                '-f',
+                f'description={description}',
+            ]
+        )
+    except OSError as missing:
+        print(f'local-ci: cannot post the {context} status: {missing}', file=sys.stderr)
+        return False
+    if done.returncode:
+        print(f'local-ci: GitHub did not take the {context} status on {sha[:9]}: {done.stderr.strip()[-200:]}', file=sys.stderr)
+    return done.returncode == 0
+
+
+def repo_of(cwd):
+    url = sh(['git', 'remote', 'get-url', 'origin'], cwd=cwd).stdout.strip()
+    match = re.search(r'github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$', url)
+    if not match:
+        sys.exit(f'local-ci: origin of {cwd} is not a GitHub repository ({url!r}); pass --repo')
+    return match.group(1)
+
+
+def post(report, repo=None):
+    """Records DIR/gate.json and posts it. Returns the record."""
+    gate_file = Path(report) / 'gate.json'
+    try:
+        gate = json.loads(gate_file.read_text())
+    except (OSError, ValueError):
+        sys.exit(f'local-ci: no gate result in {gate_file}; run `ship gate --report {report}` first')
+    if not gate.get('commit'):
+        sys.exit(f'local-ci: {gate_file} names no commit')
+    repo = repo or repo_of(os.getcwd())
+    context = CONTEXTS[kind_of(gate)]
+    posted = post_status(repo, gate['commit'], state_of(gate), context, describe(gate))
+    return write_record(repo, gate, posted)
+
+
+# Running on a PR's head ---------------------------------------------------------------------------------------------------------------
+
+
+def checkout_for(repo):
+    """The repository's checkout on this Mac: LOCAL_CI_CHECKOUTS, else ~/Workspace/<name>, else this repository when it is the one."""
+    named = json.loads(os.environ.get('LOCAL_CI_CHECKOUTS') or '{}')
+    if repo in named:
+        return Path(named[repo])
+    guess = Path.home() / 'Workspace' / repo.split('/')[-1]
+    if (guess / '.git').exists():
+        return guess
+    if repo_of(ROOT) == repo:
+        return ROOT
+    sys.exit(f'local-ci: no checkout of {repo} on this Mac; name it in LOCAL_CI_CHECKOUTS')
+
+
+def ship_config(root):
+    try:
+        return json.loads((Path(root) / 'ship.json').read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+@contextlib.contextmanager
+def pr_lock(repo, pr):
+    """One local-ci run per PR at a time; a second gets False and leaves."""
+    path = state_root() / 'locks' / f'{repo.replace("/", "__")}#{pr}.lock'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'w') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def pull_of(repo, pr):
+    pull = gh_json('api', f'repos/{repo}/pulls/{pr}')
+    return {
+        'state': pull['state'],
+        'draft': pull.get('draft', False),
+        'head': pull['head']['sha'],
+        'base': pull['base']['ref'],
+        'default': pull['base']['repo']['default_branch'],
+    }
+
+
+def run(repo, pr, full=False, force=False, pull=None):
+    """The gate on the PR's head in a throwaway worktree, posted and recorded. Returns a JSON-able result."""
+    pull = pull or pull_of(repo, pr)
+    kind = 'full' if full else 'static'
+    result = {'repo': repo, 'pr': int(pr), 'sha': pull['head'], 'kind': kind}
+    if pull['state'] != 'open':
+        return {**result, 'result': 'skipped', 'why': f'the PR is {pull["state"]}'}
+    if not force and read_record(repo, pull['head'], kind):
+        return {**result, 'result': 'skipped', 'why': 'this head already has a local result', **read_record(repo, pull['head'], kind)}
+    checkout = checkout_for(repo)
+    with pr_lock(repo, pr) as mine:
+        if not mine:
+            return {**result, 'result': 'busy', 'why': 'another local-ci run holds this PR'}
+        fetched = sh(
+            ['git', 'fetch', '-q', 'origin', f'+refs/heads/{pull["base"]}:refs/remotes/origin/{pull["base"]}', f'pull/{pr}/head'],
+            cwd=checkout,
+        )
+        if fetched.returncode:
+            return {**result, 'result': 'error', 'why': f'git fetch failed: {fetched.stderr.strip()[-200:]}'}
+        context = CONTEXTS[kind]
+        post_status(repo, pull['head'], 'pending', context, f'{"Ship gate" if full else "Static checks"} running on the Mac')
+        work = Path(tempfile.mkdtemp(prefix=f'local-ci-{repo.split("/")[-1]}-{pr}-'))
+        where = work / 'tree'
+        try:
+            added = sh(['git', 'worktree', 'add', '-q', '--detach', str(where), pull['head']], cwd=checkout)
+            if added.returncode:
+                post_status(repo, pull['head'], 'error', context, 'Could not check out this commit on the Mac')
+                return {**result, 'result': 'error', 'why': f'could not check out the head: {added.stderr.strip()[-200:]}'}
+            env = {**os.environ, 'SOFTWARE_FACTORY': os.environ.get('SOFTWARE_FACTORY') or str(ROOT)}
+            # The PR's own install, else LOCAL_CI_PREPARE: a head from before its project named one still gets its dependencies.
+            prepare = (ship_config(where).get('localCi') or {}).get('prepare') or os.environ.get('LOCAL_CI_PREPARE')
+            if prepare:
+                done = subprocess.run(prepare, shell=True, cwd=where, env=env, check=False)
+                if done.returncode:
+                    post_status(repo, pull['head'], 'error', context, 'The install before the checks failed on the Mac')
+                    return {**result, 'result': 'error', 'why': f'localCi.prepare exited {done.returncode}'}
+            report = work / 'report'
+            gate = [
+                sys.executable,
+                str(ROOT / 'bin' / 'ship'),
+                'gate',
+                '--report',
+                str(report),
+                '--base',
+                f'origin/{pull["base"]}',
+                '--pr',
+                str(pr),
+            ]
+            subprocess.run(gate + ([] if full else ['--static']), cwd=where, env=env, check=False)
+            if not (report / 'gate.json').exists():
+                post_status(repo, pull['head'], 'error', context, 'The gate did not finish on the Mac (queue, disk or stop)')
+                return {**result, 'result': 'error', 'why': 'the gate wrote no gate.json'}
+            record = post(report, repo)
+            return {**result, 'result': record['state'], 'description': record['description'], 'posted': record['posted']}
+        finally:
+            sh(['git', 'worktree', 'remove', '--force', str(where)], cwd=checkout)
+            sh(['git', 'worktree', 'prune'], cwd=checkout)
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def fill(command, **values):
+    return command.format(**{key: str(value) for key, value in values.items()})
+
+
+def on_push(repo, pr, sha=None, start=None):
+    """ship.json localCi.onPush from the default branch's files, then a background `run` for a ready PR with no local result."""
+    pull = pull_of(repo, pr)
+    sha = sha or pull['head']
+    result = {'repo': repo, 'pr': int(pr), 'sha': sha}
+    if pull['state'] != 'open' or pull['head'] != sha:
+        return {**result, 'result': 'skipped', 'why': 'the PR is closed or moved on'}
+    checkout = checkout_for(repo)
+    sh(['git', 'fetch', '-q', 'origin', f'+refs/heads/{pull["default"]}:refs/remotes/origin/{pull["default"]}'], cwd=checkout)
+    main_ref = f'origin/{pull["default"]}'
+    config = json.loads(sh(['git', 'show', f'{main_ref}:ship.json'], cwd=checkout).stdout or '{}')
+    local = config.get('localCi') or {}
+    ran = []
+    if local.get('onPush'):
+        with tempfile.TemporaryDirectory(prefix='local-ci-main-') as tmp:
+            paths = local.get('onPushPaths') or DEFAULT_ON_PUSH_PATHS
+            archive = subprocess.run(['git', 'archive', main_ref, *paths], cwd=checkout, capture_output=True, check=False)
+            if archive.returncode == 0:
+                subprocess.run(['tar', '-x', '-C', tmp], input=archive.stdout, check=False)
+            for command in local['onPush']:
+                done = subprocess.run(
+                    fill(command, repo=repo, pr=pr, sha=sha),
+                    shell=True,
+                    cwd=tmp,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                    env={**os.environ, 'SOFTWARE_FACTORY': os.environ.get('SOFTWARE_FACTORY') or str(ROOT)},
+                )
+                ran.append({'command': command, 'exit': done.returncode, 'out': (done.stdout + done.stderr).strip()[-300:]})
+    result['onPush'] = ran
+    if read_record(repo, sha, 'static') or read_record(repo, sha, 'full'):
+        result['gate'] = 'already has a local result'
+    else:
+        result['gate'] = (start or start_background)(repo, pr)
+    return result
+
+
+def start_background(repo, pr):
+    log = state_root() / 'run.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, 'a') as out:
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), 'run', '--repo', repo, '--pr', str(pr)],
+            stdout=out,
+            stderr=out,
+            start_new_session=True,
+            cwd=ROOT,
+        )
+    return 'started'
+
+
+def workflows_in(root):
+    folder = Path(root) / '.github' / 'workflows'
+    return sorted(str(path.relative_to(root)) for path in folder.glob('*') if path.suffix in ('.yml', '.yaml')) if folder.is_dir() else []
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True)
+    p = commands.add_parser('post')
+    p.add_argument('--report', required=True)
+    p.add_argument('--repo')
+    p = commands.add_parser('run')
+    p.add_argument('--repo', required=True)
+    p.add_argument('--pr', required=True, type=int)
+    p.add_argument('--full', action='store_true')
+    p.add_argument('--force', action='store_true')
+    p = commands.add_parser('on-push')
+    p.add_argument('--repo', required=True)
+    p.add_argument('--pr', required=True, type=int)
+    p.add_argument('--sha')
+    p = commands.add_parser('status')
+    p.add_argument('--repo', required=True)
+    p.add_argument('--sha', required=True)
+    p.add_argument('--context', default=CONTEXTS['full'], choices=sorted(CONTEXTS.values()))
+    p = commands.add_parser('no-actions')
+    p.add_argument('--root', default='.')
+    args = parser.parse_args(argv)
+    if args.command == 'no-actions':
+        found = workflows_in(Path(args.root))
+        for path in found:
+            print(
+                f'{path}: a GitHub Actions workflow. Our workflows run locally (owner, 2026-11-13); run it from a script and '
+                'ship.json, and keep the file in .github/workflows-disabled/ if it is worth keeping.',
+                file=sys.stderr,
+            )
+        return 1 if found else 0
+    if args.command == 'post':
+        print(json.dumps(post(args.report, args.repo)))
+    elif args.command == 'run':
+        result = run(args.repo, args.pr, args.full, args.force)
+        print(json.dumps(result))
+        return 0 if result['result'] in ('success', 'skipped') else 1
+    elif args.command == 'on-push':
+        print(json.dumps(on_push(args.repo, args.pr, args.sha)))
+    else:
+        kind = next(kind for kind, context in CONTEXTS.items() if context == args.context)
+        record = read_record(args.repo, args.sha, kind)
+        print(json.dumps(record))
+        return 3 if record is None else 0 if record['state'] == 'success' else 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

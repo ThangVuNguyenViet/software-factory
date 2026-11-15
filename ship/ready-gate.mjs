@@ -6,15 +6,15 @@
 //      head (gate passed, signed on this machine, page unchanged; ship/receipt.mjs) counts the same, so GitHub need not be reachable;
 //   2. every SDLC stage before review has its artifact (bin/sdlc-check --gate ready);
 //   3. with --local (on the reviewing machine), the PR's review page is registered and stamped for the head (ship/check-local-review.mjs);
-//   4. bin/pr-ready says GitHub can merge it as it is (open, CLEAN). This gate calls it and never re-checks mergeability itself.
+//   4. bin/ship pr-ready says GitHub can merge it as it is (open, CLEAN). This gate calls it and never re-checks mergeability itself.
 // A PR that fails one gets one comment per head naming what is missing; it never changes draft state except to leave draft.
 //
 //   node ship/ready-gate.mjs (--pr N | --all) [--repo OWNER/NAME] [--local [--project ID]] [--dry-run]
 //
-// The Mac runs it without --local on every opened, pushed, reopened and ready_for_review PR: the reactor's bin/local-ci on-push, from the
+// The Mac runs it without --local on every opened, pushed, reopened and ready_for_review PR: the reactor's bin/ship local-ci on-push, from the
 // default branch's copy (ship.json localCi.onPush); no GitHub Actions since 2026-11-13. --all checks every open PR. Prints one
 // {"pr","head","action","reason"} JSON line per PR; action is keep, warn (something is missing) or ready (a draft marked ready).
-// SHIP_GH replaces gh, SHIP_PR_READY bin/pr-ready, SHIP_AO the ao binary.
+// SHIP_GH replaces gh, SHIP_PR_READY bin/ship pr-ready, SHIP_AO the ao binary.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -30,11 +30,11 @@ const warnMarker = (head) => `<!-- ship-ready-gate:warn ${head} -->`;
 export const warnComment = (head, reason, context) => `${warnMarker(head)}\nNot ready to merge yet: ${reason}. `
   + `It stays open for review (no PR is ever a draft); publishing its review posts \`${context}\` on the head \`${head}\`.`;
 
-const prReadyPath = () => process.env.SHIP_PR_READY || join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'pr-ready');
+const prReadyPath = () => process.env.SHIP_PR_READY || join(dirname(fileURLToPath(import.meta.url)), '..', 'libexec', 'pr-ready');
 
 /**
  * What to do with a PR: keep, warn or ready, and why. A draft is always marked ready (owner, 2026-11-15), whatever it still lacks. `statuses` are the head's statuses, newest first, as GitHub lists them;
- * `local()` is the registered page check, {page, problem}, asked only with --local; `mergeable(page)` is bin/pr-ready's answer,
+ * `local()` is the registered page check, {page, problem}, asked only with --local; `mergeable(page)` is bin/ship pr-ready's answer,
  * {ok, reason}. Each is asked only when the checks before it passed.
  */
 export function readyVerdict({ draft, head, statuses, context, mergeable, local = null, receipt = null, sdlc = null }) {
@@ -50,7 +50,7 @@ export function readyVerdict({ draft, head, statuses, context, mergeable, local 
   // Every stage of the SDLC before ready has its artifact (sdlc/sdlc.json): ticket, research, map, linked review page, ship command.
   if (!problem && sdlc) problem = sdlc();
   if (!problem && local) ({ page, problem } = local());
-  // bin/pr-ready refuses any draft, so a draft is only asked once it is marked ready (the next push or --all run).
+  // bin/ship pr-ready refuses any draft, so a draft is only asked once it is marked ready (the next push or --all run).
   if (!problem && !draft) {
     const answer = mergeable(page);
     if (!answer.ok) problem = answer.reason;
@@ -59,7 +59,7 @@ export function readyVerdict({ draft, head, statuses, context, mergeable, local 
   return problem ? { action: 'warn', reason: problem } : { action: 'keep', reason: `reviewed at ${head}` };
 }
 
-/** bin/pr-ready's answer as {ok, reason}. Anything but exit 0, a missing script included, is not ready. */
+/** bin/ship pr-ready's answer as {ok, reason}. Anything but exit 0, a missing script included, is not ready. */
 export function askPrReady(repo, number, page, run = execFileSync) {
   const bin = prReadyPath();
   if (run === execFileSync && !existsSync(bin)) return { ok: false, reason: `${bin} is missing, so whether it merges cleanly is unknown` };
@@ -68,7 +68,7 @@ export function askPrReady(repo, number, page, run = execFileSync) {
     return { ok: true, reason: String(said).trim() };
   } catch (problem) {
     const said = `${problem.stderr ?? ''}${problem.stdout ?? ''}`.trim().split('\n').pop();
-    return { ok: false, reason: said || `bin/pr-ready exited ${problem.status}` };
+    return { ok: false, reason: said || `bin/ship pr-ready exited ${problem.status}` };
   }
 }
 

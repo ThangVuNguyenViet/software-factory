@@ -2,7 +2,7 @@
 
 The owner's rule "reference before building UI" (orchestrator-rules 1 and 2, hackathon `docs/agents/owner-rules.md`) was prose only:
 hackathon-138 built a landing page before any research (hackathon-108 asked why; hackathon#672 asked for a check). This procedure is
-the research step an agent runs first, under any harness; `bin/ui-references` refuses the PR until it commits the references and its
+the research step an agent runs first, under any harness; `bin/ship ui-references` refuses the PR until it commits the references and its
 description cites them, and in an AO session `pi/ao-role-tools/worker-gate.mjs` refuses UI files until it has run.
 
 The capture is hackathon-138's own (`/tmp/lp138/shoot.sh`: headless Chrome at 1440 wide), which needs no harness; AO's
