@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { SHARED_CSS, THEME_JS, build, check, coloursIn, restyle, restyleMermaid } from './review-page.mjs'
+import { SHARED_CSS, THEME_JS, build, check, coloursIn, isShipPage, proseOf, proseProblems, restyle, restyleMermaid } from './review-page.mjs'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
 const fixture = (name) => readFileSync(join(HERE, 'fixtures', name), 'utf8')
@@ -153,4 +153,72 @@ test('build writes no page whose diagram does not parse', () => {
 test('every diagram in this repository parses', () => {
   const run = cli('mermaid')
   assert.equal(run.status, 0, run.stderr)
+})
+// A ship review page is few words, mostly visual (owner, 2026-11-15).
+const shipPage = (name, ship = true) => build({ title: name, body: fixture(name), ship })
+
+test('a ship page that leads with diagrams, a picture and a table passes', () => {
+  const page = shipPage('ship-visual-body.html')
+  assert.ok(isShipPage(page))
+  assert.deepEqual(check('page.html', page), [])
+  // The head line, the table, the caption, the Mermaid source and the ship block are not prose.
+  const { words, lead } = proseOf(page)
+  assert.equal(lead, 6)
+  assert.equal(words, 22)
+})
+
+test('baron PR 26: its summary comes before its first diagram, so it fails the lead', () => {
+  const problems = check('baron.html', shipPage('baron-pr-26-body.html')).join('\n')
+  assert.match(problems, /baron\.html:\d+: 96 words of prose come before the first diagram or picture, more than 60 \(ship\.json review\.leadWords\): put the diagram of what changed first/)
+  assert.doesNotMatch(problems, /over the budget/)
+})
+
+test('baron PR 26 without its diagrams has no visual at all', () => {
+  const body = fixture('baron-pr-26-body.html').replace(/<pre class="mermaid">[\s\S]*?<\/pre>/g, '')
+  const problems = check('prose.html', build({ title: 'T', body, ship: true })).join('\n')
+  assert.match(problems, /prose\.html:1: a ship review page shows, it does not tell, and this one has no diagram or picture: lead with a Mermaid diagram of what changed/)
+})
+
+test('a wall of text fails the word budget and names its longest paragraphs', () => {
+  const problems = check('wordy.html', shipPage('ship-wordy-body.html')).join('\n')
+  assert.match(problems, /wordy\.html:1: \d+ words of prose, over the budget of 300 \(ship\.json review\.proseWords\): keep captions and a short summary, cut at least \d+ words, put numbers in a table/)
+  assert.match(problems, /the longest are <p> at line \d+ \(135 words\)/)
+  assert.doesNotMatch(problems, /before the first diagram/)
+})
+
+test('the budget comes from ship.json', () => {
+  const page = shipPage('ship-wordy-body.html')
+  assert.deepEqual(proseProblems('wordy.html', page, { proseWords: 1000, leadWords: 60 }), [])
+  assert.equal(proseProblems('v.html', shipPage('ship-visual-body.html'), { proseWords: 10, leadWords: 60 }).length, 1)
+})
+
+test('pages that are not ship reviews (notes, explainers, status pages) are not held to the budget', () => {
+  assert.deepEqual(check('note.html', shipPage('ship-wordy-body.html', false)), [])
+  assert.deepEqual(check('note.html', build({ title: 'T', body: '<p>Only words.</p>' })), [])
+  assert.equal(isShipPage('<meta name="ship-review" content="commit=abc sig=def">'), true)
+  assert.equal(isShipPage('<section data-ship-facts><p>x</p></section>'), true)
+})
+
+test('build --ship writes no prose-only page; markdown --ship does the same', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-page-'))
+  try {
+    writeFileSync(join(dir, 'body.html'), '<p>Only words, no picture.</p>')
+    const run = cli('build', '--ship', '--title', 'T', '--body', join(dir, 'body.html'), '--out', join(dir, 'page.html'))
+    assert.equal(run.status, 1)
+    assert.match(run.stderr, /no diagram or picture/)
+    assert.equal(existsSync(join(dir, 'page.html')), false)
+    const plain = cli('build', '--title', 'T', '--body', join(dir, 'body.html'), '--out', join(dir, 'page.html'))
+    assert.equal(plain.status, 0, plain.stderr)
+    writeFileSync(join(dir, 'note.md'), '# T\n\nOnly words, no picture.\n')
+    const md = spawnSync(process.execPath, [join(HERE, 'review-page.mjs'), 'markdown', '--ship', '--in', join(dir, 'note.md'), '--out', join(dir, 'md.html')], { encoding: 'utf8' })
+    assert.equal(md.status, 1)
+    assert.match(md.stderr, /no diagram or picture/)
+    assert.equal(existsSync(join(dir, 'md.html')), false)
+    writeFileSync(join(dir, 'note.md'), '# T\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\nOne caption.\n')
+    const good = spawnSync(process.execPath, [join(HERE, 'review-page.mjs'), 'markdown', '--ship', '--in', join(dir, 'note.md'), '--out', join(dir, 'md.html')], { encoding: 'utf8' })
+    assert.equal(good.status, 0, good.stderr)
+    assert.match(readFileSync(join(dir, 'md.html'), 'utf8'), /<meta name="review-page" content="ship review">/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
