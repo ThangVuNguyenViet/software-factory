@@ -123,7 +123,9 @@ class UiResearch(unittest.TestCase):
         written = self.step('write_references.py', state)
         self.assertEqual(written['complete'], 3)
         drawn = self.step('page.py', {**state, 'references_file': written['written'], 'direction': 'Follow Product 0.'})
-        self.assertIn('src="shots/product-0.png"', Path(drawn['page']).read_text(), 'screenshots stay relative, so the committed page shows them')
+        self.assertIn(
+            'src="shots/product-0.png"', Path(drawn['page']).read_text(), 'screenshots stay relative, so the committed page shows them'
+        )
 
     def test_the_procedure_is_valid_aip_and_needs_no_harness(self):
         text = (PROCEDURE / 'SKILL.md').read_text()
@@ -132,6 +134,7 @@ class UiResearch(unittest.TestCase):
         tools = text.split('  tools:\n', 1)[1].split('\n\n', 1)[0]
         self.assertNotIn('- ao', tools, 'the procedure must not require AO')
         self.assertTrue((ROOT / '.claude' / 'skills' / 'ui-research' / 'SKILL.md').exists(), 'Claude Code sees the skill')
+
 
 if __name__ == '__main__':
     unittest.main()
