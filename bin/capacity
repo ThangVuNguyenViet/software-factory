@@ -4,6 +4,10 @@ processes (bin/machine.py: every Claude Code and Pi process tree, whichever harn
 adapters still ask it before every `ao spawn`: pi/ao-role-tools/capacity-guard.mjs and `capacity claude-hook`.
 
   capacity check [--project ID] [--json]     exit 0 room, 1 refused (with the reasons and the cheapest things to retire), 2 unmeasured
+  capacity wait [--project ID] [--max-wait S] [-- CMD...]
+                                              queue a session start until the Mac has room (bin/startqueue.py), then run CMD;
+                                              a CMD that fails within 30 s failed to launch and is queued once more (sf#196)
+  capacity wait --status                      the queue: each waiter's position, wait and what it waits for
   capacity override --minutes N --reason TEXT    the owner lets spawns through for N minutes (at most 240)
   capacity override --clear
   capacity claude-hook                        Claude Code PreToolUse hook (JSON on stdin): exit 2 refuses an `ao spawn` without room
@@ -28,11 +32,13 @@ import os
 import re
 import shlex
 import sys
+import time
 from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machine
+import startqueue
 
 RETIRE_SHOWN = 5
 
@@ -122,6 +128,52 @@ def largest(sessions, shown=RETIRE_SHOWN):
     ordered = sorted(sessions, key=lambda s: -(s.get('rssBytes') or 0))
     return [f'  - {s["id"]} ({s.get("projectId") or "standalone"}, {machine.human(s.get("rssBytes") or 0)}): {s.get("cwd") or ""}'
             for s in ordered[:shown]]  # fmt: skip
+
+
+def room(project_id):
+    """The queue's question: the reasons there is no room for a session in `project_id`, sessions in `excluded` not counted; [] under
+    the owner's override. A Mac that cannot be measured has no room."""
+
+    def reasons(excluded=()):
+        try:
+            limit = machine.limits(project_id) if project_id else machine.limits()
+            sessions = [s for s in machine.live_sessions() if s['pid'] not in excluded]
+        except (machine.Unavailable, ValueError, OSError) as error:
+            return [f'cannot measure: {error}']
+        measured = {**machine.measure(), 'worktrees': machine.worktrees(project_id) if project_id else None}
+        found, _ = decide(project_id, measured, sessions, limit)
+        return [] if machine.active_override() else found
+
+    return reasons
+
+
+def wait(project_id, command, max_wait=None, session_pid=None):
+    """Waits for a turn and for room, then runs `command` (exit code passed on). A command failing within the launch-fail window is
+    queued again once, keeping its first place. Without a command, exit 0 at the turn. Exit 3 when `max_wait` seconds pass first."""
+    import subprocess
+
+    deadline = None if max_wait is None else time.time() + max_wait
+    label = ' '.join(command)[:160] if command else (project_id or '')
+    first_at = None
+    for attempt in (1, 2):
+        waiter = startqueue.Waiter(room(project_id), project_id, session_pid, label, first_at=first_at)
+        first_at = waiter.ticket['at']
+        if not waiter.turn(deadline):
+            print(f'capacity: gave up after {max_wait:.0f} s in the start queue: {waiter.ticket.get("waitingFor")}', file=sys.stderr)
+            return 3
+        if not command:
+            return 0
+        started = time.time()
+        code = subprocess.run(command, env={**os.environ, 'CAPACITY_LAUNCHED': '1'}, check=False).returncode
+        failed_fast = code != 0 and time.time() - started < startqueue.launch_fail_seconds()
+        if not failed_fast:
+            return code
+        if attempt == 1:
+            startqueue.log('retried', project=project_id or '', label=label, exitCode=code)
+            print(f'capacity: {label} exited {code} within {startqueue.launch_fail_seconds():.0f} s; queued again once', file=sys.stderr)
+        else:
+            startqueue.log('failed', project=project_id or '', label=label, exitCode=code)
+    return code
 
 
 def summary(measured):
@@ -215,7 +267,19 @@ def main(argv=None):
     owner.add_argument('--reason')
     owner.add_argument('--clear', action='store_true')
     sub.add_parser('claude-hook')
+    waiting = sub.add_parser('wait')
+    waiting.add_argument('--project')
+    waiting.add_argument('--max-wait', type=float)
+    waiting.add_argument('--session-pid', type=int, help='the agent process of a session waiting in its start hook (not counted)')
+    waiting.add_argument('--status', action='store_true')
+    waiting.add_argument('cmd', nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if args.command == 'wait':
+        if args.status:
+            print(startqueue.status())
+            return 0
+        command = args.cmd[1:] if args.cmd[:1] == ['--'] else args.cmd
+        return wait(args.project, command, args.max_wait, args.session_pid)
     if args.command == 'claude-hook':
         return claude_hook(sys.stdin)
     if args.command == 'check':
