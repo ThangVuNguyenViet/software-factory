@@ -49,7 +49,7 @@ stateDiagram-v2
 | 6 | Built as stacked PRs (`build`) | agent | every PR | The PR's base is the default branch or the head branch of another open PR (a stack). |
 | 7 | Local gate passed on the head (`gate`) | script | every PR | Commit status `local/gate` success on the PR's head (bin/local-ci), or `ship/reviewed` success, which the ship script posts only after the gate passed. |
 | 8 | Linked ship review page for the head (`review`) | script | every PR | The PR description links the published review page and names the head commit (7+ characters). |
-| 9 | Terminal ship command on the page (`ship_command`) | script | every PR | The PR description or page shows the terminal command that merges this PR at the reviewed head, e.g. `node scripts/ship/merge.mjs <n>` or `bin/ship --pr <n>`. |
+| 9 | Terminal ship command on the page (`ship_command`) | script | every PR | The published page shows the terminal command that merges this PR at the reviewed head (the PR description counts only when the page is not readable from the machine that checks), e.g. `node scripts/ship/merge.mjs <n>` or `bin/ship --pr <n>`. |
 | 10 | Reviewed head marked (ready) (`reviewed`) | script | every PR | Commit status `ship/reviewed` success on the head, and the PR is out of draft. |
 | 11 | Owner merges the reviewed head (`merge`) | owner | after the merge | The ticket loop's merge comment says it merged the commit the owner reviewed. |
 | 12 | Unblocked tickets listed as startable (`startable`) | script | after the merge | The same merge comment lists what can start (`Ready to start` or `Nothing can start`), and nothing starts without `start <n>`. |

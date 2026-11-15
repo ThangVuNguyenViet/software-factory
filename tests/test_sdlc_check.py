@@ -95,6 +95,22 @@ class SdlcCheck(unittest.TestCase):
         self.assertIn('Linked ship review page', done.stdout)
         self.assertIn('Terminal ship command', done.stdout)
 
+    def test_the_ship_command_counts_on_the_page_when_the_page_is_readable_here(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / 'review.html'
+            body = GOOD_BODY.replace('https://claude.ai/artifact/abc123', f'file://{page}').replace(
+                'Review page:', '**Review page:**'
+            )
+            answers = self.base_answers(pull(5, body, draft=True))
+            # The description carries the command, the page does not: the owner reads the page, so the stage is missing.
+            page.write_text('<html><body>Review</body></html>')
+            done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '5')
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('Terminal ship command', done.stdout)
+            page.write_text('<html><body><code class="command">node scripts/ship/merge.mjs 5</code></body></html>')
+            done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '5')
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def test_a_page_for_an_older_commit_does_not_count(self):
         body = GOOD_BODY.replace(HEAD[:9], 'b' * 9)
         done, _ = self.run_check(self.base_answers(pull(5, body)), '--gate', 'ready', '--repo', REPO, '--pr', '5')
