@@ -20,6 +20,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { proseProblems } from '../review/review-page.mjs';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
 import { publishWith } from './publishers/index.mjs';
 import { fill, gateLine, pageBlock, withPageBlock } from './review-link.mjs';
@@ -44,11 +45,17 @@ export function readGate(report) {
   return file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
 }
 
-/** Why `page` cannot be published as the review of `commit`, or null. */
-export function pageProblem(page, commit) {
+/**
+ * Why `page` cannot be published as the review of `commit`, or null. A ship review page is few words, mostly visual (owner,
+ * 2026-11-15): review/review-page.mjs's prose rule, with `budget` from ship.json, applies to every page published here.
+ */
+export function pageProblem(page, commit, budget = {}) {
   if (!/^[0-9a-f]{40}$/.test(String(commit))) return `--commit must be the full 40-character sha, not ${commit}`;
   if (!page || !existsSync(page)) return `the page ${page} is missing`;
-  if (!readFileSync(page, 'utf8').includes(commit)) return `the page ${page} does not name ${commit}: build it again for this commit`;
+  const html = readFileSync(page, 'utf8');
+  if (!html.includes(commit)) return `the page ${page} does not name ${commit}: build it again for this commit`;
+  const prose = proseProblems(page, html, budget);
+  if (prose.length) return prose.join('\n');
   return null;
 }
 
@@ -91,7 +98,7 @@ export function main(argv, { env = process.env, run, call = gh, root } = {}) {
     if (!link || link === '<link>') throw new Error('--record needs --link URL, the link the publish call returned');
     return { ...out, link, recorded: record({ repo, pr, commit, link, merge, gate, dry, call }).recorded };
   }
-  const problem = pageProblem(page, commit);
+  const problem = pageProblem(page, commit, { proseWords: config.proseWords, leadWords: config.leadWords });
   if (problem) throw new Error(problem);
   const prUrl = `https://github.com/${repo}/pull/${pr}`;
   const { publisher, result } = publishWith({ page, commit, pr: prUrl, merge, requested: config.publisher, env, ...(run ? { run } : {}) });
