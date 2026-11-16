@@ -3,7 +3,7 @@
 site was read, and every page that could not be read with the reason.
 
 stdin:  {"state": {"folder": str, "topic": str, "screen": str, "crawl_file": str,
-                   "findings": [{"name", "summary", "points": [{"text", "source"}]}]}}
+                   "findings": [{"name", "summary", "points": [{"text", "source", "kind"}]}]}}
 stdout: {"research_file": str, "research_line": str}
 
 Every point cites a source. A source on a product's own site must be a page the crawl visited, so no claim rests on a page nobody read;
@@ -12,6 +12,7 @@ read, or a point with no source, fails the step with each problem named. researc
 write-up and crawl.json, the visited-url list bin/sdlc-check looks for.
 """
 
+import datetime
 import json
 import sys
 from pathlib import Path
@@ -40,6 +41,8 @@ def problems_of(findings, products):
             problems.append(f'{finding["name"]}: no summary')
         for point in finding.get('points') or []:
             source = (point.get('source') or '').strip()
+            if (point.get('kind') or 'observed') not in ('observed', 'inferred'):
+                problems.append(f'{finding["name"]}: "{point.get("text", "")[:60]}" is {point.get("kind")!r}, not observed or inferred')
             if not source:
                 problems.append(f'{finding["name"]}: "{point.get("text", "")[:60]}" cites no source')
             elif on_site(source, product['site']) and normal(source) not in read:
@@ -50,7 +53,7 @@ def problems_of(findings, products):
 
 
 def markdown(current, crawl, products, crawl_name):
-    lines = [f'# {current["topic"]}: research', '', current['screen'].strip(), '']
+    lines = [f'# {current["topic"]}: research', '', current['screen'].strip(), '', f'Read on {datetime.date.today().isoformat()}.', '']
     lines += [
         '## Coverage', '',
         (
@@ -71,7 +74,8 @@ def markdown(current, crawl, products, crawl_name):
         for point in finding['points']:
             source = point['source'].strip()
             mark = '' if on_site(source, product['site']) else ' (off the site)'
-            lines.append(f'- {point["text"].strip()} ([source]({source}){mark})')
+            label = 'Inferred: ' if point.get('kind') == 'inferred' else ''
+            lines.append(f'- {label}{point["text"].strip()} ([source]({source}){mark})')
         shots = [g for g in product['layouts'] if not g.get('error')]
         if shots:
             lines += ['', '| Layout | Pages | Screen |', '| --- | --- | --- |']

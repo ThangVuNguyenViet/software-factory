@@ -170,11 +170,13 @@ class Crawl(unittest.TestCase):
         good = [{'name': 'Acme', 'summary': 'Sells three plans.', 'points': [
             {'text': 'Plans are on one page', 'source': self.base + '/pricing/'},
             {'text': 'Reviewers like it', 'source': 'https://reviews.example.org/acme'},
+            {'text': 'Plans suit small teams', 'source': self.base + '/pricing', 'kind': 'inferred'},
         ]}]  # fmt: skip
         done = self.step('write_research.py', {**state, 'findings': good})
         text = Path(done['research_file']).read_text()
         self.assertIn('Plans are on one page', text)
         self.assertIn('(off the site)', text)
+        self.assertIn('- Inferred: Plans suit small teams', text)
         self.assertIn('[crawl.json](crawl.json)', text)
         self.assertIn('/missing: HTTP 404', text)
         self.assertEqual(

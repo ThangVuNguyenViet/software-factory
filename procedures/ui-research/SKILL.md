@@ -166,7 +166,7 @@ steps:
     outputs:
       - name: findings
         type: list[*]
-        description: Each {name, summary, points [{text, source}]}, a source on the product's site being a page the crawl read.
+        description: Each {name, summary, points [{text, source, kind}]}, kind observed or inferred, a source on the product's site being a page the crawl read.
     inputs_to: research
 
   - name: research
