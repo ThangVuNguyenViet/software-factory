@@ -9,6 +9,7 @@
     { "slug": "ThangVuNguyenViet/software-factory", "path": "~/Workspace/software-factory", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr" }
   ],
   "idea_labels": ["needs-explainer", "use-case", "idea"],
+  "ledger_dir": "requirements",
   "not_in_cycle": { "head_ref": "^wip/", "why": "preserved local work from 2026-11-11, not a change in the cycle; close it or give it a ticket" },
   "merged_window_days": 7,
   "stages": [
@@ -43,6 +44,12 @@
       "artifact": "The ticket is a sub-issue of a `wayfinder:map` issue, or names its map (`Map: #n`).",
       "check": "map",
       "missing": "the ticket is on no map: make it a sub-issue of a `wayfinder:map` issue or add a `Map: #n` line"
+    },
+    {
+      "id": "trace", "title": "Ticket names the brief lines it covers", "who": "agent", "applies": "use_case",
+      "artifact": "A ticket for a client use case that has a brief ledger (`requirements/<case>.json`, bin/brief-ledger) carries `Covers: SALES-1.L03, SALES-1.L09`, naming rows the ledger has, and its Accepted when quotes each covered line from the brief. `start <n>` also lists the case's lines that no open ticket covers and the owner has not parked.",
+      "check": "trace",
+      "missing": "the use-case ticket names no brief lines: add `Covers: <CASE>.L<nn>, ...` (rows of requirements/<case>.json) and quote each covered line in Accepted when"
     },
     {
       "id": "start", "title": "Owner starts the ticket", "who": "owner", "gate": "owner", "applies": "pr",
@@ -94,17 +101,17 @@
     }
   ],
   "paths": {
-    "idea": { "title": "A new idea", "stages": ["research", "explainer", "grill", "ticket", "wayfinder", "start", "build", "gate", "review", "ship_command", "reviewed", "ship", "startable"] },
-    "bug": { "title": "A plain bug: the ticket comes first", "stages": ["ticket", "research", "wayfinder", "start", "build", "gate", "review", "ship_command", "reviewed", "ship", "startable"] }
+    "idea": { "title": "A new idea", "stages": ["research", "explainer", "grill", "ticket", "wayfinder", "trace", "start", "build", "gate", "review", "ship_command", "reviewed", "ship", "startable"] },
+    "bug": { "title": "A plain bug: the ticket comes first", "stages": ["ticket", "research", "wayfinder", "trace", "start", "build", "gate", "review", "ship_command", "reviewed", "ship", "startable"] }
   },
   "transitions": [
     ["idea", "research", "new idea"], ["idea", "ticket", "plain bug, ticket first"], ["research", "explainer", "idea"], ["explainer", "grill"],
     ["grill", "ticket", "tickets filed"], ["ticket", "research", "bug"], ["research", "wayfinder", "bug"], ["ticket", "wayfinder", "idea"],
-    ["wayfinder", "start"], ["start", "research", "start refused, a start item is missing"], ["start", "build", "owner replies start n"], ["build", "gate"],
+    ["wayfinder", "trace", "a client use case"], ["wayfinder", "start"], ["trace", "start"], ["start", "research", "start refused, a start item is missing"], ["start", "build", "owner replies start n"], ["build", "gate"],
     ["gate", "build", "gate failed"], ["gate", "review"], ["review", "ship_command"], ["ship_command", "reviewed"],
     ["reviewed", "ship"], ["ship", "build", "owner asks for changes"], ["ship", "startable", "owner runs the ship command"], ["startable", "start", "agent proposes the unlocked tickets"]
   ],
-  "gate_start": ["research", "explainer", "grill", "wayfinder"],
+  "gate_start": ["research", "explainer", "grill", "wayfinder", "trace"],
   "gate_ready": ["ticket", "build", "gate", "review", "ship_command"],
   "gate_merge": ["ticket", "build", "gate", "review", "ship_command", "reviewed"],
   "rules": [
