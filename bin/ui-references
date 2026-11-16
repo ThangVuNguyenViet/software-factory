@@ -1,3 +1,10 @@
-#!/bin/sh
-# A UI change ships only with the references it was designed from. See pi/ao-role-tools/ui-references.mjs.
-exec node "$(dirname "$0")/../pi/ao-role-tools/ui-references.mjs" "$@"
+#!/usr/bin/env python3
+"""Old name of a `bin/ship` step, kept for one release (sf#184): prints the new form on stderr, then runs libexec/ui-references."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'libexec'))
+import ship_steps
+
+ship_steps.alias('ui-references', sys.argv[1:])

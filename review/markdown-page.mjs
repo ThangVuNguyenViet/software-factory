@@ -3,14 +3,14 @@
 //
 //   node review/markdown-page.mjs --in note.md --out page.html [--title T] [--ship] [--pr N [--commit SHA] [--repo OWNER/NAME]]
 //       --ship makes it a ship review page, held to review-page.mjs's prose budget: few words, mostly visual.
-//       --pr puts the terminal merge command for PR N at the top and foot, as `bin/review-page build` does.
+//       --pr puts the terminal merge command for PR N at the top and foot, as `bin/ship review-page build` does.
 //
 // The page is review/review-page.mjs's: the shared stylesheet (review-page.css, the reader's light or dark theme) and
 // review-theme.js, which draws every ```mermaid fence (flowchart, stateDiagram-v2, ...) in a box of its own that zooms with the wheel,
 // pans with a drag and fits again on a double-click, and opens every picture at full size on a tap.
 // Local pictures (![alt](shot.png), relative to the note) are copied beside the page in <page>-files/, so the page works on its own
 // wherever it is served from, an artifact folder included. A picture that does not exist is left out and named on stderr.
-// Like `bin/review-page build`, the CLI writes no page whose colours are its own or whose diagrams Mermaid cannot parse.
+// Like `bin/ship review-page build`, the CLI writes no page whose colours are its own or whose diagrams Mermaid cannot parse.
 //
 // From JavaScript (no dependencies, so a Pi extension can import it from a checkout without node_modules):
 //   import { markdownPage, renderMarkdown, writeMarkdownPage } from '<software-factory>/review/markdown-page.mjs'

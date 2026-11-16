@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Shows, on the PR itself, whether Orchestrator's code review of its exact head has finished (owner, 2026-11-12).
+
+  review-gate post --repo OWNER/NAME --pr N [--session ID]
+        read AO's review of the PR's current head (`ao review ls --json`) and post the `ao-review` commit status on that head:
+          success   AO finished and asked for no changes (up_to_date)
+          failure   AO asked for changes (changes_requested)
+          pending   anything else: running, needs_review, ineligible, or no review (all count as unfinished)
+        and record the state in the ledger (reviewed/<pr>.review.json), so the merge reaction and the review page read the same thing.
+  review-gate opt-out --repo OWNER/NAME --pr N --sha SHA
+        the owner waives the review for that one head: the status turns success with "waived by the owner"; a new push needs a review again
+
+The status only shows. These private repositories have no GitHub Pro, so it cannot block GitHub's Merge button. The local merge button
+(bin/ship merge-button) shows it on the confirm page, and a merge of a head whose review had not finished gets the loud line
+"Merged without a finished code review (state: ...)" in the merge note. Nothing is reverted for it.
+Runs on macOS's /usr/bin/python3 (3.9).
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
+
+import ghcache
+import ledger
+
+CONTEXT = 'ao-review'
+AO = os.environ.get('MERGE_BUTTON_AO') or 'ao'
+GH = os.environ.get('MERGE_BUTTON_GH', 'gh')
+DONE = 'up_to_date'
+STATUS = {DONE: 'success', 'changes_requested': 'failure'}
+WORDS = {
+    DONE: 'Code review finished with no changes asked',
+    'changes_requested': 'Code review asked for changes',
+    'running': 'Code review is running',
+    'needs_review': 'Code review has not started',
+    'ineligible': 'Code review could not run on this commit',
+    'none': 'No code review of this commit',
+    'waived': 'Code review waived by the owner for this commit',
+}
+
+
+def run(*command, timeout=60):
+    try:
+        return subprocess.run(command, text=True, capture_output=True, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as failed:
+        return subprocess.CompletedProcess(command, 1, '', str(failed))
+
+
+def review_of(pr_url, sha, session=None):
+    """AO's review state for exactly `sha`: up_to_date, changes_requested, running, needs_review, ineligible or none."""
+    listed = run(AO, 'review', 'ls', *([session] if session else []), '--json')
+    try:
+        reviews = json.loads(listed.stdout).get('reviews', []) if listed.returncode == 0 else []
+    except ValueError:
+        reviews = []
+    for review in reviews:
+        if review.get('prUrl') == pr_url and review.get('targetSha') == sha:
+            return review.get('status') or 'none'
+    return 'none'
+
+
+def state_for(review, waived=False):
+    """(GitHub status state, description) for an AO review state."""
+    if waived:
+        return 'success', WORDS['waived']
+    return STATUS.get(review, 'pending'), WORDS.get(review, f'Code review state: {review}')
+
+
+def review_path(repo, pr):
+    return ledger.root() / 'reviewed' / f'{ledger.slug(repo, pr)}.review.json'
+
+
+def recorded(repo, pr):
+    try:
+        return json.loads(review_path(repo, pr).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def record(repo, pr, sha, review, waived=False):
+    """The review state of `sha` as last posted; the ledger keeps the last one per head."""
+    heads = recorded(repo, pr)
+    heads[sha] = {'review': review, 'waived': waived or heads.get(sha, {}).get('waived', False), 'at': ledger.now()}
+    path = review_path(repo, pr)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(heads, indent=2) + '\n')
+    return heads[sha]
+
+
+def finished(repo, pr, sha):
+    """True when the review of `sha` finished with no changes asked, or the owner waived it."""
+    seen = recorded(repo, pr).get(sha) or {}
+    return seen.get('waived') or seen.get('review') == DONE
+
+
+def post_status(repo, sha, state, description):
+    done = run(
+        GH,
+        'api',
+        '-X',
+        'POST',
+        f'repos/{repo}/statuses/{sha}',
+        '-f',
+        f'state={state}',
+        '-f',
+        f'context={CONTEXT}',
+        '-f',
+        f'description={description[:140]}',
+    )
+    return done.returncode == 0
+
+
+def post(repo, pr, session=None):
+    pull = ghcache.pull_state_or_raise(repo, pr, max_age=60)
+    sha = pull['headRefOid']
+    if pull['state'] != 'OPEN':
+        return {'pr': int(pr), 'sha': sha, 'skipped': f'the PR is {pull["state"].lower()}'}
+    review = review_of(pull['url'], sha, session)
+    waived = (recorded(repo, pr).get(sha) or {}).get('waived', False)
+    state, description = state_for(review, waived)
+    posted = post_status(repo, sha, state, description)
+    record(repo, pr, sha, review, waived)
+    return {'pr': int(pr), 'sha': sha, 'review': review, 'status': state, 'posted': posted}
+
+
+def opt_out(repo, pr, sha):
+    seen = record(repo, pr, sha, (recorded(repo, pr).get(sha) or {}).get('review', 'none'), waived=True)
+    posted = post_status(repo, sha, *state_for(seen['review'], waived=True))
+    return {'pr': int(pr), 'sha': sha, 'waived': True, 'posted': posted}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest='command', required=True)
+    posting = commands.add_parser('post')
+    posting.add_argument('--repo', required=True)
+    posting.add_argument('--pr', required=True)
+    posting.add_argument('--session')
+    waiving = commands.add_parser('opt-out')
+    waiving.add_argument('--repo', required=True)
+    waiving.add_argument('--pr', required=True)
+    waiving.add_argument('--sha', required=True)
+    args = parser.parse_args(argv)
+    done = post(args.repo, args.pr, args.session) if args.command == 'post' else opt_out(args.repo, args.pr, args.sha)
+    print(json.dumps(done, indent=2))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

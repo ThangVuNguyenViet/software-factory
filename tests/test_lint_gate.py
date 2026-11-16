@@ -51,7 +51,7 @@ class Planted(unittest.TestCase):
         listed = subprocess.run(
             ['uvx', 'ruff@0.17.4', 'check', '--show-files', '.'], cwd=ROOT, capture_output=True, text=True, check=False
         ).stdout
-        for name in ('bin/check-explainer', 'bin/gh-agent', 'bin/review-page', 'bin/dev.dartdesk.worktree-sweep.plist'):
+        for name in ('libexec/check-explainer', 'bin/gh-agent', 'libexec/review-page', 'bin/dev.dartdesk.worktree-sweep.plist'):
             self.assertNotIn(f'/{name}\n', listed, name)
         self.assertIn('/bin/ship\n', listed)
 

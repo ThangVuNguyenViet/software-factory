@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PR_REBASE = ROOT / 'bin' / 'pr-rebase'
+PR_REBASE = ROOT / 'libexec' / 'pr-rebase'
 REPO = 'o/r'
 
 FAKE_GH = r'''#!/usr/bin/env python3

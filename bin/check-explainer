@@ -1,3 +1,10 @@
-#!/bin/sh
-# Checks an explainer's JSON before it is rendered: its shape and the checks before posting. See explainer/check-explainer.mjs.
-exec node "$(dirname "$0")/../explainer/check-explainer.mjs" "$@"
+#!/usr/bin/env python3
+"""Old name of a `bin/ship` step, kept for one release (sf#184): prints the new form on stderr, then runs libexec/check-explainer."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'libexec'))
+import ship_steps
+
+ship_steps.alias('check-explainer', sys.argv[1:])

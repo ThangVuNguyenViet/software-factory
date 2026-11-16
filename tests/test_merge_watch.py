@@ -32,7 +32,7 @@ def load(name, path):
 
 
 watch = load('merge_watch', ROOT / 'bin' / 'merge-watch')
-button = load('merge_button_for_watch', ROOT / 'bin' / 'merge-button')
+button = load('merge_button_for_watch', ROOT / 'libexec' / 'merge-button')
 RECORDED = json.loads((ROOT / 'tests/fixtures/merge-watch/sf-116-merged.json').read_text())['closed']
 REPO = 'ThangVuNguyenViet/software-factory'
 PULL = RECORDED[0]

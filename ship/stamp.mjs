@@ -8,7 +8,7 @@
 // signs the page:
 //   - the full head sha the page shows (request.json),
 //   - the PR link (https://github.com/<owner>/<name>/pull/<n>),
-//   - the local Merge link for that exact sha (bin/merge-button link, which request-approval put in approval.md),
+//   - the local Merge link for that exact sha (bin/ship merge-button link, which request-approval put in approval.md),
 //   - the gate state: passed on that sha (gate.json), with its steps.
 // The signature is an HMAC over the whole page with a key kept only on this machine (SHIP_PAGE_KEY, default ~/.dsh/state/ship-page.key,
 // made on first use with mode 0600, outside every repository, never committed; a key file inside a git checkout is refused). With no
@@ -18,7 +18,7 @@
 // place in the machine queue, so the owner has the page while the gate waits; such a page never passes pageProblem until the gate
 // passes and the page is stamped again. The Merge link comes from merge-link.txt (bin/ship-local) or approval.md (request-approval). Only this
 // repository's bin/ship request-approval writes that link, so a page made with an older copy of ship cannot be stamped.
-// It asks the Merge link's address whether the merge-button server answers (bin/merge-button serve, kept running by launchd). When it
+// It asks the Merge link's address whether the merge-button server answers (bin/ship merge-button serve, kept running by launchd). When it
 // does not, the page says so in a loud line above the link, rather than linking to a dead address in silence; the server is the owner's
 // to start (it merges as their account), so this never starts it.
 // Stamping again replaces the block and the signature, so a rebuilt page is stamped the same way.
@@ -49,7 +49,7 @@ function pageKey(create) {
 
 const sign = (key, commit, text) => createHmac('sha256', key).update(`${commit}\0${text.replace(STAMP, '')}`).digest('hex');
 
-/** Every commit the page says it shows: the stamp's, and the plain ones bin/pr-ready also reads. */
+/** Every commit the page says it shows: the stamp's, and the plain ones bin/ship pr-ready also reads. */
 export function pageCommits(text) {
   const patterns = [/<meta\s+name="ship-review"\s+content="commit=([0-9a-f]{7,40})/g, /<meta\s+name="pr-head"\s+content="([0-9a-f]{7,40})"/g, /data-head-sha="([0-9a-f]{7,40})"/g, /^Commit `([0-9a-f]{7,40})`/gm];
   return [...new Set(patterns.flatMap((pattern) => [...text.matchAll(pattern)].map((match) => match[1])))];
@@ -140,7 +140,7 @@ export function factsBlock({ commit, prUrl, merge, gate, serverUp = true, gateSt
 <h2>Merge</h2>
 <p>This page shows commit <code data-head-sha="${commit}">${commit}</code>. Pull request: <a href="${escape(prUrl)}">${escape(prUrl)}</a>.</p>
 <p>Gate: <span data-gate="${gateState}" data-gate-commit="${commit}">${escape(gateText)}</span> on <code>${commit.slice(0, 9)}</code>.</p>
-${reviewState ? `<p>Code review: <span data-review="${escape(reviewState)}">${escape(reviewText ?? reviewState)}</span>.</p>\n` : ''}${serverUp ? '' : `<p data-merge-server="down"><strong>The Merge button server is not answering at ${escape(new URL(merge).host)}. Start it on this Mac (bin/merge-button serve) before you press Merge.</strong></p>\n`}<p><a href="${escape(merge)}">Merge this commit</a>: it opens a confirm page on this Mac and merges only <code>${commit.slice(0, 9)}</code>.</p>
+${reviewState ? `<p>Code review: <span data-review="${escape(reviewState)}">${escape(reviewText ?? reviewState)}</span>.</p>\n` : ''}${serverUp ? '' : `<p data-merge-server="down"><strong>The Merge button server is not answering at ${escape(new URL(merge).host)}. Start it on this Mac (bin/ship merge-button serve) before you press Merge.</strong></p>\n`}<p><a href="${escape(merge)}">Merge this commit</a>: it opens a confirm page on this Mac and merges only <code>${commit.slice(0, 9)}</code>.</p>
 </section>`;
 }
 
@@ -166,7 +166,7 @@ export function factsFrom(report, gateState = 'passed') {
   const merge = read('merge-link.txt').trim() || (read('approval.md').match(/\]\((https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/merge\?[^)\s]+)\)/) ?? [])[1];
   const link = merge && mergeLinks(merge)[0];
   if (!link || link.sha !== request.commit || !link.repo) {
-    throw new Error(`${report}/approval.md has no Merge link for ${request.commit.slice(0, 9)}; bin/ship request-approval --pr ${request.pr} writes it (bin/merge-button link).`);
+    throw new Error(`${report}/approval.md has no Merge link for ${request.commit.slice(0, 9)}; bin/ship request-approval --pr ${request.pr} writes it (bin/ship merge-button link).`);
   }
   return { commit: request.commit, merge, gate: gate?.commit === request.commit ? gate : null, prUrl: `https://github.com/${link.repo}/pull/${link.pr}`, gateState };
 }

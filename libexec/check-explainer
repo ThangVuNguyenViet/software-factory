@@ -1,0 +1,3 @@
+#!/bin/sh
+# Checks an explainer's JSON before it is rendered: its shape and the checks before posting. See explainer/check-explainer.mjs.
+exec node "$(dirname "$0")/../explainer/check-explainer.mjs" "$@"

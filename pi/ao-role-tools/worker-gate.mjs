@@ -11,7 +11,7 @@ import { RESEARCH_PROCEDURE, hasPageMarker, matchAny, referenceFiles, referenceP
  *   the session's research folder, $AO_DATA_DIR/artifacts/$AO_SESSION_ID/research[/<topic>]/references.json. UI files are the
  *   project's ship.json `ui.globs` and any .html written into the session artifact folder, except an owner-reading page:
  *   one carrying the page marker (<meta name="review-page"> or <meta name="explainer">, or the shared review stylesheet that
- *   bin/review-page and the explainer renderer inline) or named by `ui.explainers` (default *explainer*, *walkthrough*,
+ *   bin/ship review-page and the explainer renderer inline) or named by `ui.explainers` (default *explainer*, *walkthrough*,
  *   *report* pages). Viewing is never gated: ao preview, ao render, ao artifact add and ao report --artifact of a file that
  *   is already built pass, because the write that built it was the gated step (owner, 2026-11-12).
  * - No nested subagents (W1): subagent tools are refused.

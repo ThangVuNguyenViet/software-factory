@@ -1,5 +1,5 @@
-// The terminal command that merges only one reviewed commit, derived in one place: bin/ship-publish writes it into the PR
-// description and bin/review-page puts the same text on the page, so the owner sees one command wherever they read.
+// The terminal command that merges only one reviewed commit, derived in one place: bin/ship publish writes it into the PR
+// description and bin/ship review-page puts the same text on the page, so the owner sees one command wherever they read.
 import { execFileSync } from 'node:child_process';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,7 +44,7 @@ export function pageCommands(html) {
  */
 export function shipCommandProblem(html, pr, commit) {
   const commands = pageCommands(html);
-  if (!commands.length) return `the page shows no terminal merge command (a <code class="command">): build it again with bin/review-page build --pr ${pr}`;
+  if (!commands.length) return `the page shows no terminal merge command (a <code class="command">): build it again with bin/ship review-page build --pr ${pr}`;
   const named = commands.filter((command) => new RegExp(`(?<![\\w-])${pr}(?![\\w-])`).test(command));
   if (!named.length) return `the terminal command on the page does not name PR ${pr}: ${commands[0]}`;
   const stale = named.find((command) => (command.match(/\b[0-9a-f]{40}\b/g) ?? []).some((sha) => sha !== commit));

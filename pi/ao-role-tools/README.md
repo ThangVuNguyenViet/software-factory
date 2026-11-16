@@ -161,7 +161,7 @@ every worker tool call, nested codemode calls included. It refuses:
     carries the page marker (`<meta name="review-page">`, `<meta name="explainer">`,
     or the shared stylesheet inlined as `<style data-review-shared>`) or its name
     matches `*explainer*.html`, `*walkthrough*.html`, `*report*.html` or a
-    `ship.json` → `ui.explainers` glob. `bin/review-page build` and
+    `ship.json` → `ui.explainers` glob. `bin/ship review-page build` and
     `explainer/render-explainer.mjs` write the marker. A `write` is judged by the
     new text, an `edit` by the page on disk, a `cp` by its source. The marker
     never exempts a file under `ui.globs`: product UI always needs its references.
@@ -175,7 +175,7 @@ read as shell words, so a script that writes the file itself is not caught; the
 gate stops the plain path. `bash_job` is never blocked for a worker.
 
 `references.mjs` holds the references schema and the UI globs for both the
-worker gate and `ui-references.mjs` (run as `bin/ui-references`), the PR-side check: a change touching
+worker gate and `ui-references.mjs` (run as `bin/ship ui-references`), the PR-side check: a change touching
 `ui.globs` fails unless it commits a `references.json` under `ui.research`
 (default `docs/research/ui/<topic>/`) and the PR description cites each url.
 Tests: `worker-gate.test.mjs`, `ui-references.test.mjs`. `ao/owner-rules.md`

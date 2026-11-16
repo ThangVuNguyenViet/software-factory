@@ -19,7 +19,7 @@ import after_merge
 
 
 def load_gate():
-    loader = importlib.machinery.SourceFileLoader('review_gate', str(ROOT / 'bin' / 'review-gate'))
+    loader = importlib.machinery.SourceFileLoader('review_gate', str(ROOT / 'libexec' / 'review-gate'))
     spec = importlib.util.spec_from_loader('review_gate', loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)

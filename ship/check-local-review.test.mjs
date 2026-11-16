@@ -105,10 +105,10 @@ esac
     const run = spawnSync(process.execPath, [script], { cwd: repo, encoding: 'utf8', env });
     assert.equal(run.status, 1, run.stderr);
     // A receipt alone is not enough (owner, 2026-11-13): the PR must link the published page.
-    assert.match(run.stdout, /#7 c9680064c MISSING: the description links no published review page \(run bin\/ship-publish --pr 7 --commit c9680064c/);
+    assert.match(run.stdout, /#7 c9680064c MISSING: the description links no published review page \(run bin\/ship publish --pr 7 --commit c9680064c/);
     assert.match(run.stdout, /#8 000000000 MISSING: the description links no published review page; session acme-5 registered no review page as an artifact/);
     assert.match(run.stdout, /#3 000000000 MISSING: /);
-    assert.match(run.stderr, /#7 #8 #3\. Build one with make review, stamp it with node ship\/stamp\.mjs .*publish it with bin\/ship-publish --pr <n>/);
+    assert.match(run.stderr, /#7 #8 #3\. Build one with make review, stamp it with node ship\/stamp\.mjs .*publish it with bin\/ship publish --pr <n>/);
     assert.match(readFileSync(join(root, 'gh.log'), 'utf8'), /^api -X GET repos\/acme\/widgets\/pulls\?state=open/);
     assert.equal(readFileSync(join(root, 'ao.log'), 'utf8').split('\n').filter((line) => line === 'session ls --json').length, 1, 'the session list is read once');
     assert.equal(spawnSync(process.execPath, [script, '--warn'], { cwd: repo, encoding: 'utf8', env }).status, 0);
@@ -123,7 +123,7 @@ test('a ready PR is judged by the published review page its description links fo
   const never = () => assert.fail('the fallback is not read when the link is there');
   assert.deepEqual(linkedVerdict({ number: 7, head: sha, body: `${block}\n\nWhat it does.` }, never), { page: 'https://pages.example/review-7', problem: null });
   const stale = linkedVerdict({ number: 7, head: other, body: block }, () => ({ page: '/receipt', problem: null }));
-  assert.match(stale.problem, /the linked review page shows c9680064c, not the head 000000000 \(run bin\/ship-publish --pr 7/);
+  assert.match(stale.problem, /the linked review page shows c9680064c, not the head 000000000 \(run bin\/ship publish --pr 7/);
   assert.match(linkedVerdict({ number: 7, head: sha, body: '' }, () => ({ page: null, problem: 'no session' })).problem, /links no published review page; no session/);
   assert.deepEqual(linkedVerdict({ number: 7, head: sha, body: '' }, () => ({ page: '/receipt', problem: null }), false), { page: '/receipt', problem: null });
 });

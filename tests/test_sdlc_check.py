@@ -95,6 +95,18 @@ class SdlcCheck(unittest.TestCase):
         done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '5')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_the_one_ship_command_counts_as_the_terminal_command(self):
+        for command in (f'ship merge 5 --commit {HEAD[:9]}', f'$SOFTWARE_FACTORY/bin/ship merge 5 --repo {REPO} --commit {HEAD}'):
+            with self.subTest(command=command):
+                body = GOOD_BODY.replace('node scripts/ship/merge.mjs 5', command)
+                done, _ = self.run_check(self.base_answers(pull(5, body)), '--gate', 'ready', '--repo', REPO, '--pr', '5')
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_open_lists_only_the_open_prs(self):
+        answers = self.base_answers(pull(5, GOOD_BODY), pull(6, GOOD_BODY, merged_at='2999-01-01T00:00:00+00:00'))
+        _, report = self.run_check(answers, '--repo', REPO, '--open', '--json', 'report.json')
+        self.assertEqual([row['pr'] for row in report['rows']], [5])
+
     def test_the_gate_names_the_missing_review_page_and_ship_command(self):
         # The 2026-11-13 mistake: a PR with only a description and a graph, no linked review page and no terminal command.
         answers = self.base_answers(

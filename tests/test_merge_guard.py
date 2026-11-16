@@ -53,7 +53,7 @@ class MergeGuard(unittest.TestCase):
             with self.subTest(command=command):
                 code, said = bash(command)
                 self.assertEqual(code, 2)
-                self.assertIn('bin/ship-merge <pr>', said)
+                self.assertIn('bin/ship merge <pr>', said)
                 self.assertIn('ship <n>', said)
 
     def test_reading_and_the_gated_paths_pass(self):
@@ -61,8 +61,11 @@ class MergeGuard(unittest.TestCase):
             'gh pr view 3 --json state',
             'gh api repos/o/r/pulls/5/merge',
             'gh api -X GET repos/o/r/pulls/5/merge',
+            'bin/ship merge 5 --repo o/r --commit abc',
+            'ship merge 5 --commit abc',
             'bin/ship-merge 5 --repo o/r --commit abc',
             'node scripts/ship/merge.mjs 5 --repo o/r --commit abc',
+            'bin/ship merge-button merge --repo o/r --pr 5 --sha abc --checkout .',
             'bin/merge-button merge --repo o/r --pr 5 --sha abc --checkout .',
             'git push -u origin claude/project-thread-ee3bez',
             'git push --force-with-lease=claude/x:abc origin claude/x',

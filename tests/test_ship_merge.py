@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
 
 def load():
-    loader = importlib.machinery.SourceFileLoader('ship_merge', str(ROOT / 'bin' / 'ship-merge'))
+    loader = importlib.machinery.SourceFileLoader('ship_merge', str(ROOT / 'libexec' / 'ship-merge'))
     spec = importlib.util.spec_from_loader('ship_merge', loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)

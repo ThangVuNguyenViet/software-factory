@@ -426,7 +426,9 @@ class PreviewServers(Fixture):
         )
         ps.chmod(0o755)
         env = {**self.env, 'SHIP_PS': str(ps), 'SHIP_GATE_LOCK': str(self.root / 'gate.lock'), 'SHIP_GATE_HEAVY': 'nothing-heavy-here'}
-        result = subprocess.run([str(ROOT / 'bin/gate-census'), '--json'], env=env, capture_output=True, text=True, timeout=60, check=False)
+        result = subprocess.run(
+            [str(ROOT / 'libexec/gate-census'), '--json'], env=env, capture_output=True, text=True, timeout=60, check=False
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual([p['pid'] for p in json.loads(result.stdout)['leftoverPreviews']], [701])
 

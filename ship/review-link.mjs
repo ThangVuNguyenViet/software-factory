@@ -13,7 +13,7 @@ export const CLOSE = '<!-- /ship-page -->';
 const quoted = (path) => (/\s/.test(path) ? `'${path}'` : String(path));
 
 /** `template` with {pr}, {commit}, {repo} (owner/name), {root} (the project's main checkout) and {factory} (software-factory's main
- * checkout, where bin/ship-merge lives) filled in, so the command runs from any folder. */
+ * checkout, where bin/ship merge lives) filled in, so the command runs from any folder. */
 export const fill = (template, { pr, commit, repo = '', root = '', factory = '' }) => String(template).replaceAll('{pr}', String(pr)).replaceAll('{commit}', String(commit))
   .replaceAll('{repo}', String(repo)).replaceAll('{root}', quoted(root)).replaceAll('{factory}', quoted(factory));
 

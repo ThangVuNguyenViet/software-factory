@@ -36,7 +36,7 @@ os.environ.setdefault('MERGE_EVENT_COMMAND', 'true')
 
 
 def load_button():
-    loader = importlib.machinery.SourceFileLoader('merge_button', str(ROOT / 'bin' / 'merge-button'))
+    loader = importlib.machinery.SourceFileLoader('merge_button', str(ROOT / 'libexec' / 'merge-button'))
     spec = importlib.util.spec_from_loader('merge_button', loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
@@ -493,7 +493,7 @@ class Button(WithReceipt):
         self.assertNotIn('told', done['outcome'])
 
     def test_no_graphql_and_no_ao_merge_in_the_source(self):
-        source = (ROOT / 'bin' / 'merge-button').read_text()
+        source = (ROOT / 'libexec' / 'merge-button').read_text()
         code = source.split('"""', 2)[2]  # past the docstring, which names what it never does
         self.assertNotIn("'graphql'", code.lower())
         self.assertNotIn('/graphql', code.lower())
@@ -674,7 +674,7 @@ class Conflict(WithReceipt):
 
     def test_nothing_the_button_says_is_stop_ship_or_changes(self):
         # Owner, 2026-11-13: the button never says stop, ship or changes:, and never reverts. Every sentence it can say is checked.
-        tree = ast.parse((ROOT / 'bin' / 'merge-button').read_text())
+        tree = ast.parse((ROOT / 'libexec' / 'merge-button').read_text())
         docstrings = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
         said = [
             n.value
@@ -769,7 +769,7 @@ class RunsOnTheMacsPython(unittest.TestCase):
     def test_the_button_and_the_ledger_import_on_python_3_9(self):
         code = (
             'import importlib.machinery,sys;sys.path.insert(0,"loop/scripts");import ledger;'
-            'importlib.machinery.SourceFileLoader("b","bin/merge-button").load_module()'
+            'importlib.machinery.SourceFileLoader("b","libexec/merge-button").load_module()'
         )
         done = subprocess.run(['/usr/bin/python3', '-c', code], cwd=ROOT, text=True, capture_output=True, check=False)
         self.assertEqual(done.returncode, 0, done.stderr[-400:])

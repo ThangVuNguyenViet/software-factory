@@ -1,8 +1,10 @@
-#!/bin/sh
-# Builds review pages that follow the reader's light or dark theme, and checks pages and templates for colours of their own.
-#   bin/review-page build --title T --body body.html --out page.html
-#   bin/review-page markdown --in note.md --out page.html   (Markdown and pictures; diagrams zoom and pan, pictures enlarge on a tap)
-#   bin/review-page restyle old-page.html --out page.html
-#   bin/review-page check [page.html ...]
-# See review/review-page.mjs.
-exec node "$(dirname "$0")/../review/review-page.mjs" "$@"
+#!/usr/bin/env python3
+"""Old name of a `bin/ship` step, kept for one release (sf#184): prints the new form on stderr, then runs libexec/review-page."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'libexec'))
+import ship_steps
+
+ship_steps.alias('review-page', sys.argv[1:])

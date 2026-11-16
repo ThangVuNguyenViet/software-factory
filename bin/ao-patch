@@ -608,16 +608,16 @@ def build_steps(items, tree, binary, ldflags):
     return steps
 
 
-# The steps that load the machine like a test suite; they wait their turn in the machine's gate (bin/gate-run) like any `ship gate`.
+# The steps that load the machine like a test suite; they wait their turn in the machine's gate (bin/ship gate-run) like any `ship gate`.
 GATED_STEPS = ('go test', 'typecheck', 'vitest')
 
 
 def gated(name, cmd):
-    """`cmd` run through bin/gate-run when it is a heavy step, so it waits for the machine's gate instead of running beside a project's
+    """`cmd` run through bin/ship gate-run when it is a heavy step, so it waits for the machine's gate instead of running beside a project's
     gate. AO_PATCH_NO_GATE=1 runs it directly (the tests, which fake every command)."""
     if name not in GATED_STEPS or os.environ.get('AO_PATCH_NO_GATE'):
         return cmd
-    return [sys.executable, str(ROOT / 'bin' / 'gate-run'), '--label', f'ao-patch {name}', '--', *map(str, cmd)]
+    return [sys.executable, str(ROOT / 'libexec' / 'gate-run'), '--label', f'ao-patch {name}', '--', *map(str, cmd)]
 
 
 def vitest_failed_files(output):

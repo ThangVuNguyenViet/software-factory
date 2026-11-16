@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks that every open PR (and every PR merged in the last week) in every factory repository went through the whole SDLC.
 
-  sdlc-check [--repo OWNER/NAME ...] [--json FILE] [--md FILE]        the per-repo, per-PR table
+  sdlc-check [--repo OWNER/NAME ...] [--json FILE] [--md FILE] [--open] the per-repo, per-PR table (--open: open PRs only)
   sdlc-check --gate ready|merge --repo OWNER/NAME --pr N [--skip a,b]  exit 1, naming each missing stage, when the PR may not go
                                                                        ready (ready) or be merged (merge); --skip leaves out stages
                                                                        the caller proves itself (the merge button's local receipt
@@ -217,12 +217,12 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
     return result, ticket, idea
 
 
-def repo_rows(gh, cycle, entry, now=None):
+def repo_rows(gh, cycle, entry, now=None, merged_too=True):
     repo, default = entry['slug'], entry.get('default', 'main')
     now = now or dt.datetime.now(dt.UTC)
     pulls = gh.get(f'repos/{repo}/pulls?state=open&per_page=100')
     since = now - dt.timedelta(days=cycle.get('merged_window_days', 7))
-    closed = gh.maybe(f'repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50') or []
+    closed = (gh.maybe(f'repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50') or []) if merged_too else []
     merged = [p for p in closed if p.get('merged_at') and dt.datetime.fromisoformat(p['merged_at']) >= since]
     open_heads = {p['head']['ref'] for p in pulls}
     skip = re.compile(cycle['not_in_cycle']['head_ref'])
@@ -330,6 +330,7 @@ def main(argv=None):
     parser.add_argument('--skip', default='', help='comma-separated stage ids the caller checks itself (with --gate)')
     parser.add_argument('--json', dest='json_out')
     parser.add_argument('--md', dest='md_out')
+    parser.add_argument('--open', action='store_true', help='open PRs only, not those merged in the last week (`ship status`)')
     args = parser.parse_args(argv)
     cycle = spec()
     gh = GitHub()
@@ -360,10 +361,14 @@ def main(argv=None):
         print(f'PR {args.pr}: every stage before {args.gate} has its artifact')
         return 0
     wanted = [r for r in cycle['repos'] if not args.repo or r['slug'].lower() in {x.lower() for x in args.repo}]
+    if args.open:
+        # `ship status` asks for the repository it runs in, which may be one sdlc.json does not list (or lists by another slug).
+        known = {name.lower() for r in wanted for name in [r['slug'], *r.get('aliases', [])]}
+        wanted += [{'slug': x, 'default': 'main'} for x in args.repo or [] if x.lower() not in known]
     rows, unreadable = [], {}
     for entry in wanted:
         try:
-            rows += repo_rows(gh, cycle, entry)
+            rows += repo_rows(gh, cycle, entry, merged_too=not args.open)
         except Unreadable as error:
             unreadable[entry['slug']] = str(error)
     report = {

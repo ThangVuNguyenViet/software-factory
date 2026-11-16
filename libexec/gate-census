@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Lists the gates running on this machine from `ps`, and fails when more run than the machine's gate allows.
+
+  gate-census [--json] [--pattern REGEX]
+
+A gate is "running" when it does heavy work: a process matching the heavy-check pattern (vitest, eslint, tsc, pytest, go test, a ship gate
+script ...) together with everything it started. Each such tree is put under the gate process it runs in:
+  in gate     its ancestry holds a slot of the machine's gate (a holder file names the pid)
+  OUTSIDE     no ancestor holds a slot: a check started without `ship gate` or `bin/ship gate-run`, which is the bypass this exists to find
+Waiting gates (a `ship gate` or `gate-run` process with no heavy work yet) are listed, and do not count. Two gate processes for the same
+worktree are listed as a duplicate.
+
+Preview servers whose starter has exited (ship.json capacity.previewServers, parent pid 1) are listed as leftovers; they do not fail it.
+Exits 1 when more gates run than maxConcurrency (shipgate: 1 unless configured) or a worktree has two gates, else 0.
+SHIP_GATE_HEAVY replaces the pattern; SHIP_PS replaces `ps` (tests). Reads processes and local files only.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+# shipgate.py and machine.py stay in bin/ beside the scripts that share them.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'bin'))
+import machine
+import shipgate
+
+HEAVY = (
+    r'\bvitest\b|\beslint\b|lint-gate\.mjs|ship-gate\.mjs|ship-check\.mjs|\btsc\b|\bpytest\b|\bgo test\b|unittest discover'
+    r'|\bjest\b|\bplaywright test\b|\bflutter test\b|\bcargo test\b|capture-pairs\.mjs'
+)
+GATE = r'(?:^|[\s/])ship gate\b|(?:^|[\s/])gate-run\b|scripts/ship/run\.sh'
+
+
+def seconds(etime):
+    """ps etime ([[dd-]hh:]mm:ss) in seconds."""
+    days, _, rest = etime.rpartition('-')
+    parts = [int(p) for p in rest.split(':')]
+    while len(parts) < 3:
+        parts.insert(0, 0)
+    return int(days or 0) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def processes():
+    out = subprocess.run(
+        [os.environ.get('SHIP_PS', 'ps'), '-axo', 'pid=,ppid=,etime=,command='], capture_output=True, text=True, check=False
+    ).stdout
+    table = {}
+    for row in out.splitlines():
+        parts = row.split(None, 3)
+        if len(parts) == 4 and parts[0].isdigit():
+            table[int(parts[0])] = {'pid': int(parts[0]), 'ppid': int(parts[1]), 'age': seconds(parts[2]), 'command': parts[3]}
+    return table
+
+
+def cwds(pids):
+    """Each pid's working directory: /proc on Linux, one lsof call on macOS."""
+    found = {}
+    for pid in pids:
+        try:
+            found[pid] = os.readlink(f'/proc/{pid}/cwd')
+        except OSError:
+            pass
+    rest = [pid for pid in pids if pid not in found]
+    if rest:
+        out = subprocess.run(
+            ['lsof', '-a', '-d', 'cwd', '-p', ','.join(map(str, rest)), '-Fpn'], capture_output=True, text=True, check=False
+        ).stdout
+        pid = None
+        for line in out.splitlines():
+            if line.startswith('p'):
+                pid = int(line[1:])
+            elif line.startswith('n') and pid:
+                found[pid] = line[1:]
+    return found
+
+
+def worktree(path, cache={}):  # noqa: B006 - a cache for one run
+    if not path:
+        return None
+    if path not in cache:
+        top = subprocess.run(['git', '-C', path, 'rev-parse', '--show-toplevel'], capture_output=True, text=True, check=False)
+        cache[path] = top.stdout.strip() or path
+    return cache[path]
+
+
+def ancestors(table, pid):
+    chain = []
+    while pid in table and pid > 1 and pid not in chain:
+        chain.append(pid)
+        pid = table[pid]['ppid']
+    return chain
+
+
+def census(pattern=None):
+    heavy = re.compile(pattern or os.environ.get('SHIP_GATE_HEAVY') or HEAVY)
+    gate_cmd = re.compile(GATE)
+    table = processes()
+    me = set(ancestors(table, os.getpid()))
+    paths = shipgate.Paths()
+    holders = {int(h['pid']): h for h in shipgate.holders(paths, reap=False)}
+    # The heavy trees: a heavy process with no heavy ancestor (a build's tsc under a lint script is part of that script's run).
+    roots = [
+        p
+        for pid, p in table.items()
+        if pid not in me and heavy.search(p['command']) and not any(heavy.search(table[a]['command']) for a in ancestors(table, pid)[1:])
+    ]
+    gate_procs = [p for pid, p in table.items() if pid not in me and gate_cmd.search(p['command'])]
+    # A gate inside another gate (run.sh's subshell, ship gate under run.sh, gate-run under ship gate) is the same gate. A gate above
+    # this census (it runs inside one, as the test suite does) is not counted, so it hides no duplicate among the gates below it.
+    outer = [
+        g
+        for g in gate_procs
+        if not any(a != g['pid'] and a not in me and gate_cmd.search(table[a]['command']) for a in ancestors(table, g['pid']))
+    ]
+    where = cwds([p['pid'] for p in roots + outer])
+    running = {}
+    for root in roots:
+        chain = ancestors(table, root['pid'])
+        holder = next((a for a in chain if a in holders), None)
+        gate = next((g['pid'] for g in outer if g['pid'] in chain), None)
+        key = ('in gate', holder) if holder else ('OUTSIDE', gate or worktree(where.get(root['pid'])) or root['pid'])
+        entry = running.setdefault(
+            key,
+            {
+                'state': key[0],
+                'pid': holder or gate or root['pid'],
+                'worktree': worktree(where.get(gate or root['pid'])) or worktree(where.get(root['pid'])),
+                'age': table[holder or gate or root['pid']]['age'],
+                'work': [],
+            },
+        )
+        entry['work'].append({'pid': root['pid'], 'age': root['age'], 'command': root['command'][:160]})
+    for holder, record in holders.items():
+        if ('in gate', holder) not in running and holder in table:
+            running[('in gate', holder)] = {
+                'state': 'in gate',
+                'pid': holder,
+                'worktree': record.get('checkout'),
+                'age': table[holder]['age'],
+                'work': [],
+            }
+    busy = {e['pid'] for e in running.values()} | {a for e in running.values() for w in e['work'] for a in ancestors(table, w['pid'])}
+    waiting = [
+        {'pid': g['pid'], 'worktree': worktree(where.get(g['pid'])), 'age': g['age'], 'command': g['command'][:160]}
+        for g in outer
+        if g['pid'] not in busy
+    ]
+    by_tree = {}
+    for g in outer:
+        by_tree.setdefault(worktree(where.get(g['pid'])), []).append(g['pid'])
+    duplicates = {tree: pids for tree, pids in by_tree.items() if tree and len(pids) > 1}
+    limit = shipgate.max_concurrency(paths)
+    gates = sorted(running.values(), key=lambda e: -e['age'])
+    return {
+        'maxConcurrency': limit,
+        'running': gates,
+        'waiting': sorted(waiting, key=lambda e: -e['age']),
+        'duplicates': duplicates,
+        # Preview servers left by an exited gate, capture or test run (ship.json capacity.previewServers): listed, never counted.
+        'leftoverPreviews': [
+            {'pid': p['pid'], 'age': p['age'], 'command': p['command'][:160]}
+            for p in machine.leftover_previews([p for pid, p in table.items() if pid not in me], machine.preview_patterns())
+        ],
+        'ok': len(gates) <= limit and not duplicates,
+    }
+
+
+def age(value):
+    hours, rest = divmod(int(value), 3600)
+    return f'{hours}h{rest // 60:02d}m' if hours else f'{rest // 60}m{rest % 60:02d}s'
+
+
+def text(state):
+    lines = [f'{len(state["running"])} gate(s) running, {state["maxConcurrency"]} allowed']
+    for gate in state['running']:
+        lines.append(f'  {gate["state"]:<8} pid {gate["pid"]:<7} {age(gate["age"]):>7}  {gate["worktree"]}')
+        for work in gate['work']:
+            lines.append(f'           pid {work["pid"]:<7} {age(work["age"]):>7}  {work["command"][:100]}')
+    if state['waiting']:
+        lines.append(f'{len(state["waiting"])} waiting')
+        for gate in state['waiting']:
+            lines.append(f'  waiting  pid {gate["pid"]:<7} {age(gate["age"]):>7}  {gate["worktree"]}')
+    for tree, pids in state['duplicates'].items():
+        lines.append(f'DUPLICATE gates for {tree}: pids {", ".join(map(str, pids))}')
+    if state.get('leftoverPreviews'):
+        lines.append(f'{len(state["leftoverPreviews"])} leftover preview server(s), their starter gone (bin/reap-orphans stops them)')
+        for proc in state['leftoverPreviews']:
+            lines.append(f'  leftover pid {proc["pid"]:<7} {age(proc["age"]):>7}  {proc["command"][:100]}')
+    if not state['ok']:
+        lines.append('FAIL: more gates run than the machine allows; the OUTSIDE ones skipped `ship gate` / `bin/ship gate-run`.')
+    return '\n'.join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--json', action='store_true')
+    parser.add_argument('--pattern')
+    args = parser.parse_args()
+    state = census(args.pattern)
+    print(json.dumps(state, indent=1) if args.json else text(state))
+    sys.exit(0 if state['ok'] else 1)
+
+
+if __name__ == '__main__':
+    main()

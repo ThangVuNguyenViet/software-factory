@@ -56,20 +56,20 @@
     },
     {
       "id": "gate", "title": "Local gate passed on the head", "who": "script", "applies": "pr",
-      "artifact": "Commit status `local/gate` success on the PR's head (bin/local-ci), or `ship/reviewed` success, which the ship script posts only after the gate passed.",
+      "artifact": "Commit status `local/gate` success on the PR's head (`ship local-ci`), or `ship/reviewed` success, which the ship script posts only after the gate passed.",
       "check": "status",
       "contexts": ["local/gate", "ship/reviewed"]
     },
     {
       "id": "review", "title": "Linked ship review page for the head", "who": "script", "applies": "pr",
-      "artifact": "The PR description links the published review page and names the head commit (7+ characters). The page is few words, mostly visual (owner, 2026-11-15): it leads with a Mermaid diagram of what changed and shows the system diff and the workflow diff as visuals (the before and after statechart, graphs), screenshots or before/after images, and the terminal ship command; prose is captions and a short summary; numbers go in tables. bin/review-page check fails a ship page with no visual, over ship.json review.leadWords (60) words before its first visual, or over review.proseWords (300) words of prose.",
+      "artifact": "The PR description links the published review page and names the head commit (7+ characters). The page is few words, mostly visual (owner, 2026-11-15): it leads with a Mermaid diagram of what changed and shows the system diff and the workflow diff as visuals (the before and after statechart, graphs), screenshots or before/after images, and the terminal ship command; prose is captions and a short summary; numbers go in tables. bin/ship review-page check fails a ship page with no visual, over ship.json review.leadWords (60) words before its first visual, or over review.proseWords (300) words of prose.",
       "check": "review_link", "pattern": "(?i)https://claude\\.ai/(?:code/)?artifact/\\S+|https?://\\S*review\\S*\\.html|file://\\S*review\\S*\\.html"
     },
     {
       "id": "ship_command", "title": "Terminal ship command on the page", "who": "script", "applies": "pr",
-      "artifact": "The published page shows the terminal command that merges this PR at the reviewed head (the PR description counts only when the page is not readable from the machine that checks), e.g. `bin/ship-merge <n> --repo R --commit <sha>`, `node scripts/ship/merge.mjs <n>` or `bin/ship --pr <n>`.",
+      "artifact": "The published page shows the terminal command that merges this PR at the reviewed head (the PR description counts only when the page is not readable from the machine that checks), e.g. `ship merge <n> --commit <sha>`, `node scripts/ship/merge.mjs <n>` or `bin/ship --pr <n>`.",
       "check": "ship_command",
-      "pattern": "(?:merge\\.mjs|bin/ship(?:-merge)?|\\bship)\\s+(?:--pr\\s+)?{pr}\\b|merge-button"
+      "pattern": "(?:merge\\.mjs|bin/ship(?:-merge)?|\\bship)\\s+(?:--pr\\s+|merge\\s+)?{pr}\\b|merge-button"
     },
     {
       "id": "reviewed", "title": "Reviewed head marked (ready)", "who": "script", "applies": "pr",

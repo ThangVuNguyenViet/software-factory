@@ -6,7 +6,8 @@
   <key>ProgramArguments</key>
   <array>
     <string>/usr/bin/python3</string>
-    <string>/Users/vietthangvunguyen/Workspace/software-factory/bin/merge-button</string>
+    <string>/Users/vietthangvunguyen/Workspace/software-factory/bin/ship</string>
+    <string>merge-button</string>
     <string>serve</string>
   </array>
   <key>EnvironmentVariables</key>

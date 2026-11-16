@@ -11,7 +11,7 @@
 //   merges (review-assets), so they show inline in the description without landing on the default branch;
 // - rewrites the PR description: the text above the review marker stays, the review below it is replaced, headed by the full commit
 //   it shows and the local page's path, then the images, the Mermaid graphs of system.md and design.md, the findings and the checks;
-// - checks every Mermaid block of the new description with bin/review-page mermaid, when this checkout has it, before the edit;
+// - checks every Mermaid block of the new description with bin/ship review-page mermaid, when this checkout has it, before the edit;
 // - posts the review.context status (default ship/reviewed) as success on that commit, naming it, only while the PR is open and its
 //   head is still that commit. A PR that merged or moved on gets the description but no status. That status is what
 //   ship/ready-gate.mjs needs before a PR may be ready.
@@ -33,7 +33,7 @@ export const MARKER = '<!-- ship-review: written by ship/publish.mjs; everything
 // GitHub refuses a description longer than 65,536 characters.
 export const BODY_LIMIT = 65_000;
 const ASSETS = 'review-assets';
-const REVIEW_PAGE = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'review-page');
+const REVIEW_PAGE = join(dirname(fileURLToPath(import.meta.url)), '..', 'libexec', 'review-page');
 
 const read = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
 const readJson = (file) => JSON.parse(read(file) || 'null');
@@ -108,7 +108,7 @@ export function withReview(body, section) {
   return text;
 }
 
-/** Why the Mermaid in `body` does not parse, or null; null too when this checkout has no bin/review-page mermaid. */
+/** Why the Mermaid in `body` does not parse, or null; null too when this checkout has no bin/ship review-page mermaid. */
 export function mermaidProblem(body, reviewPage = REVIEW_PAGE) {
   if (!body.includes('```mermaid') || !existsSync(reviewPage)) return null;
   const work = mkdtempSync(join(tmpdir(), 'ship-publish-'));
@@ -116,9 +116,9 @@ export function mermaidProblem(body, reviewPage = REVIEW_PAGE) {
     writeFileSync(join(work, 'body.md'), body);
     const run = spawnSync(reviewPage, ['mermaid', join(work, 'body.md')], { encoding: 'utf8' });
     if (run.status === 0) return null;
-    // An older bin/review-page has no mermaid command; the description goes out unchecked rather than not at all.
+    // An older bin/ship review-page has no mermaid command; the description goes out unchecked rather than not at all.
     if (/unknown command|usage/i.test(run.stderr) && !/parse/i.test(run.stderr)) return null;
-    return (run.stderr || run.stdout).trim() || `bin/review-page mermaid exited ${run.status}`;
+    return (run.stderr || run.stdout).trim() || `bin/ship review-page mermaid exited ${run.status}`;
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

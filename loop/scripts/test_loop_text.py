@@ -17,7 +17,7 @@ TEXTS = [LOOP / 'loop.yaml', LOOP / 'runner.md', LOOP / 'scripts' / 'loop.py', *
 MANUAL_ONLY = re.compile(
     r"nothing starts without the owner|only (?:on|after) the owner's `start|the owner answered `start <n>` for this ticket, and", re.I
 )
-# The owner no longer types a verdict word: the review page's local Merge link merges (bin/merge-button).
+# The owner no longer types a verdict word: the review page's local Merge link merges (bin/ship merge-button).
 OLD_SHIP_VERDICT = re.compile(r"owner'?s `ship` merges|`ship merge` merged|reply `ship`|answers? `ship`", re.I)
 CONDITIONAL = re.compile(r'launch: false|launch` is false|with `launch: false`', re.I)
 

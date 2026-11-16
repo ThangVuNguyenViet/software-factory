@@ -1,4 +1,4 @@
-// The shared page builder (review/markdown-page.mjs) and the pages bin/review-page builds, as a reader sees them in headless Chrome:
+// The shared page builder (review/markdown-page.mjs) and the pages bin/ship review-page builds, as a reader sees them in headless Chrome:
 // every Mermaid diagram sits in its own zoomable box and fits it (a state diagram included: standalone-26's sample blew it up until
 // only the start dot showed), pictures open at full size on a tap, the page carries no Claude-artifact traces, and the browser
 // reports no errors.
@@ -78,9 +78,9 @@ test('the CLI turns a note with a flowchart, a state diagram and a picture into 
   assert.match(html, /<img src="page-files\/panel\.png" alt="Browser panel"/)
   assert.ok(existsSync(join(dir, 'out', 'page-files', 'panel.png')))
   assert.deepEqual(check('page.html', html), [], 'the page takes its colours from the theme')
-  // bin/review-page offers the same builder.
+  // bin/ship review-page offers the same builder.
   const again = join(dir, 'again.html')
-  execFileSync(join(ROOT, 'bin', 'review-page'), ['markdown', '--in', join(dir, 'note.md'), '--out', again])
+  execFileSync(join(ROOT, 'libexec', 'review-page'), ['markdown', '--in', join(dir, 'note.md'), '--out', again])
   assert.equal(readFileSync(again, 'utf8'), html.replace('page-files/', 'again-files/'))
 })
 
@@ -171,11 +171,11 @@ test('the wheel zooms, a drag pans, a double-click fits again, and a tap opens a
   assert.deepEqual(seen.errors, [])
 })
 
-test('bin/review-page build pages get the same zoomable diagrams', async () => {
+test('bin/ship review-page build pages get the same zoomable diagrams', async () => {
   const body = join(dir, 'body.html')
   writeFileSync(body, `<h1>Review</h1>\n<pre class="mermaid">${STATES}</pre>\n`)
   const out = join(dir, 'review.html')
-  execFileSync(join(ROOT, 'bin', 'review-page'), ['build', '--title', 'Review', '--body', body, '--no-ship-command', '--out', out])
+  execFileSync(join(ROOT, 'libexec', 'review-page'), ['build', '--title', 'Review', '--body', body, '--no-ship-command', '--out', out])
   const seen = await inspectPage(out, { browser })
   assert.deepEqual(seen.errors, [])
   assert.equal(seen.claudeMeta, 0)

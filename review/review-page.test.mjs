@@ -204,14 +204,14 @@ test('build without --pr stops, naming the flag, unless the page is not a PR rev
 })
 
 test('a built page with the command still passes the colour check, and its copy script writes no colour', () => {
-  const page = build({ title: 'T', body: '<p>x</p>', command: { pr: '7', commit: SHA, command: 'bin/ship-merge 7 --commit ' + SHA } })
+  const page = build({ title: 'T', body: '<p>x</p>', command: { pr: '7', commit: SHA, command: 'bin/ship merge 7 --commit ' + SHA } })
   assert.deepEqual(check('page.html', page), [])
   assert.equal(shipCommandProblem(page, '7', SHA), null)
 })
 
 test('a ship page with the terminal command: the command box is not prose', () => {
   const plain = build({ title: 'T', body: fixture('ship-visual-body.html'), ship: true })
-  const page = build({ title: 'T', body: fixture('ship-visual-body.html'), ship: true, command: { pr: '7', commit: SHA, command: 'bin/ship-merge 7 --commit ' + SHA } })
+  const page = build({ title: 'T', body: fixture('ship-visual-body.html'), ship: true, command: { pr: '7', commit: SHA, command: 'bin/ship merge 7 --commit ' + SHA } })
   assert.deepEqual(check('page.html', page), [])
   assert.deepEqual([proseOf(page).words, proseOf(page).lead], [proseOf(plain).words, proseOf(plain).lead])
 })

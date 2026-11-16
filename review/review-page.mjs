@@ -4,7 +4,7 @@
 //   node review/review-page.mjs build --title T --body body.html --pr N [--commit SHA] [--repo OWNER/NAME] [--out page.html] [--ship]
 //       Wraps an HTML body fragment in the shared stylesheet (review-page.css) and Mermaid theme (review-theme.js), with the
 //       terminal command that merges PR N at SHA (default HEAD) at the top and again at the foot, each with a copy button: the
-//       same command `bin/ship-publish --record` writes into the PR (ship/terminal-command.mjs). --no-ship-command leaves it out,
+//       same command `bin/ship publish --record` writes into the PR (ship/terminal-command.mjs). --no-ship-command leaves it out,
 //       for a page that is not the review of a PR. --ship marks it a ship review page, which must also be few words and mostly
 //       visual (below).
 //   node review/review-page.mjs restyle <old-page.html> --pr N [--out page.html]   (the same --pr, --commit, --repo)
@@ -27,7 +27,7 @@
 // stamped by ship/stamp.mjs, fails `check` when it has no diagram or picture (Mermaid, <img>, <svg>, <figure>), when more than
 // ship.json review.leadWords (60) words of prose come before its first one, or when its prose runs over review.proseWords (300).
 // Prose is what a reader reads as text: tables, code, Mermaid source, figures and their captions, and the head/ship block
-// (<section data-ship-facts>, or an element of class ship, meta or head) do not count. bin/ship-publish applies the same rule.
+// (<section data-ship-facts>, or an element of class ship, meta or head) do not count. bin/ship publish applies the same rule.
 //
 // review-page.css and review-theme.js are the only files allowed to hold colours. A built page carries them in
 // <style data-review-shared> and <script data-review-theme>, which `check` accepts only when they match those files exactly.
@@ -343,7 +343,7 @@ const gitOut = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8',
 
 /**
  * The {pr, commit, command} a page shows, from --pr N [--commit SHA] [--repo OWNER/NAME], or null with --no-ship-command. The command
- * is ship/terminal-command.mjs's, the one `bin/ship-publish --record` writes into the PR. Throws when --pr is missing.
+ * is ship/terminal-command.mjs's, the one `bin/ship publish --record` writes into the PR. Throws when --pr is missing.
  */
 export function shipFromArgs(args, { cwd = process.cwd(), env = process.env } = {}) {
   if (args.includes('--no-ship-command')) return null
