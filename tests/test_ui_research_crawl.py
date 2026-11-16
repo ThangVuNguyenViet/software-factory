@@ -148,9 +148,13 @@ class Crawl(unittest.TestCase):
     def test_the_caps_are_reported_never_silent(self):
         _, product = self.crawl(UI_RESEARCH_MAX_PAGES='3', UI_RESEARCH_MAX_SHOTS='1')
         self.assertEqual(len(product['visited']), 3)
+        self.assertNotIn(self.base + '/only-in-sitemap', [page['url'] for page in product['visited']], 'linked pages come first')
         capped = [entry for entry in product['failed'] if 'cap of 3 pages' in entry['reason']]
         self.assertGreaterEqual(len(capped), 5, product['failed'])
         self.assertTrue(all('cap of 1 screenshots' in group['error'] for group in product['layouts'][1:]))
+        _, product = self.crawl(UI_RESEARCH_MAX_MINUTES='0')
+        self.assertEqual(len(product['visited']), 0)
+        self.assertTrue(all('minutes of crawling were up' in entry['reason'] for entry in product['failed'][:2]), product['failed'])
 
     def test_the_write_up_cites_only_pages_the_crawl_read(self):
         out, _ = self.crawl()

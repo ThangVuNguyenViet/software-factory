@@ -8,20 +8,22 @@ stdout: {"crawled": [{"name", "url", "visited", "failed", "skipped", "layouts": 
 For each product it starts at its url and at every page its sitemaps list (robots.txt Sitemap lines, else /sitemap.xml), then follows
 every link on every page it reads (nav, footer, body, docs) that stays on the same site: the url's registrable domain and its
 subdomains, so docs.<site> and help.<site> are read too. A page whose plain HTML has almost no links is read again rendered by headless
-Chrome, for sites that build their nav with scripts. crawl.json, beside references.json, lists per product every visited url with its
+Chrome, for sites that build their nav with scripts. Linked pages are read before the pages only a sitemap lists, so a cap reached
+on a large site leaves out the least linked pages. crawl.json, beside references.json, lists per product every visited url with its
 title and layout, and every url that was not read with the reason: an HTTP status, a timeout, a redirect off the site, robots.txt, or
 the page cap. Files that are not pages (a PDF, an image) are listed as skipped. Nothing is dropped without a line saying why.
 
 Visited pages are grouped by their path pattern (numbers, ids and the last segment of a deep path collapsed), and one page of each
 group is screenshotted into shots/<product>/; the agent decides which groups are distinct layouts. Limits, each reported when reached:
-UI_RESEARCH_MAX_PAGES pages per product (300), UI_RESEARCH_MAX_SHOTS screenshots per product (40). UI_RESEARCH_DELAY seconds between
-requests (0.2). Only the standard library and headless Chrome are used, under any harness.
+UI_RESEARCH_MAX_PAGES pages per product (500), UI_RESEARCH_MAX_MINUTES minutes of crawling per product (30), UI_RESEARCH_MAX_SHOTS
+screenshots per product (40). UI_RESEARCH_DELAY seconds between requests (0.2). Progress goes to stderr every 25 pages. Only the standard library and headless Chrome are used, under any harness.
 """
 
 import html as entities
 import json
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -50,9 +52,10 @@ def number(name, default):
         return default
 
 
-MAX_PAGES = number('UI_RESEARCH_MAX_PAGES', 300)
+MAX_PAGES = number('UI_RESEARCH_MAX_PAGES', 500)
 MAX_SHOTS = number('UI_RESEARCH_MAX_SHOTS', 40)
 DELAY = number('UI_RESEARCH_DELAY', 0.2)
+MINUTES = number('UI_RESEARCH_MAX_MINUTES', 30.0)
 
 
 def site_of(url):
@@ -222,7 +225,8 @@ def sitemap_urls(sitemaps, site, limit):
 def crawl(start, robots):
     site = site_of(start)
     visited, failed, skipped, queued = [], [], [], set()
-    queue = deque()
+    # Linked pages first (the nav, footer and body say what matters), then what only the sitemaps list.
+    linked, listed = deque(), deque()
 
     def add(url, source):
         url = normal(url)
@@ -232,16 +236,20 @@ def crawl(start, robots):
         if NOT_PAGES.search(urlsplit(url).path):
             skipped.append({'url': url, 'reason': f'not a page ({urlsplit(url).path.rsplit(".", 1)[-1].lower()})', 'from': source})
         else:
-            queue.append((url, source))
+            (listed if source == 'sitemap' else linked).append((url, source))
 
     add(start, 'start')
     for url in sitemap_urls(robots.sitemaps(start), site, MAX_PAGES):
         add(url, 'sitemap')
     read = set()
-    while queue:
-        url, source = queue.popleft()
+    deadline = time.monotonic() + MINUTES * 60
+    while linked or listed:
+        url, source = (linked or listed).popleft()
         if len(visited) >= MAX_PAGES:
             failed.append({'url': url, 'reason': f'not read: the cap of {MAX_PAGES} pages was reached (UI_RESEARCH_MAX_PAGES)', 'from': source})
+            continue
+        if time.monotonic() > deadline:
+            failed.append({'url': url, 'reason': f'not read: {MINUTES:g} minutes of crawling were up (UI_RESEARCH_MAX_MINUTES)', 'from': source})
             continue
         if not robots.allows(url):
             failed.append({'url': url, 'reason': 'robots.txt disallows it', 'from': source})
@@ -274,6 +282,8 @@ def crawl(start, robots):
             if again:
                 page = parse(again)
         visited.append({'url': final, 'title': ' '.join(page.title.split()), 'layout': pattern(final), 'from': source})
+        if len(visited) % 25 == 0:
+            print(f'crawl {site}: {len(visited)} read, {len(linked) + len(listed)} queued, {len(failed)} not read', file=sys.stderr, flush=True)
         for href in page.links:
             if not href.startswith(('mailto:', 'tel:', 'javascript:', '#')):
                 add(urljoin(final, href), final)
