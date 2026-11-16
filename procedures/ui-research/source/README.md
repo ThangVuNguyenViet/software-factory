@@ -21,3 +21,11 @@ The hands-on step (the owner's 2026-11-16 follow-up on software-factory#220: "yo
 any feature, ask me") has the agent use each product after the crawl: sign up, onboarding, the first core task and each feature in scope,
 a screenshot per step. `scripts/write_walkthrough.py` refuses a product nobody used or a step without its screenshot, and stops the run
 with the list of accounts to ask the owner for; research.md shows every flow step by step.
+
+The owner's correction the same evening ("find the competitors, and ACTUALLY TRY THEIR PRODUCT") made the trial the main step, modelled
+on hackathon's CareHub onboarding research (plans/reports/landing-research/onboarding/, section 5a, 86 screens across 8 products): find
+the three to five best products and the local leader, ask the owner once for every sign-up, walk each product past its login, screenshot
+every distinct screen into shots/<product>/NN-<what>.jpg, and write what each flow does. write_references.py takes a reference only from a
+walked screen past the sign-in. TinyFish fetch returns only the shell of a JavaScript page and stops at a login; TinyFish's web agent can
+walk a logged-in flow from a Browser Context Profile the owner signed in to, but it picks its own steps and keeps its step screenshots in
+its Runs API (docs.tinyfish.ai, Browser Context Profiles and Runs, read 2026-11-16), so the step prefers a browser the agent drives.

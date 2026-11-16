@@ -1,6 +1,6 @@
 ---
 name: ui-research
-description: "Stage 1 of the SDLC (research checked and saved), for every ticket and before building any UI screen or page: study real products thoroughly. Crawl every page of each product's site (nav, footer, body, docs, sitemap) into crawl.json with every visited and every unread url and why, screenshot each layout, use each product by hand (sign up, onboarding, the first core task, each feature in scope, a screenshot per step, asking the owner for any account it needs) into walkthrough.json, write research.md citing the pages read and the flows walked, write what we take and avoid into references.json in the project's ui.research folder, and show the owner a references page. bin/ship ui-references refuses a UI change until it commits references.json with three studied references; in an AO session the Pi worker gate also refuses the UI writes."
+description: "Stage 1 of the SDLC (research checked and saved), for every ticket and before building any UI screen or page: study real products thoroughly. Crawl every page of each product's site (nav, footer, body, docs, sitemap) into crawl.json with every visited and every unread url and why, screenshot each layout, sign up for a real trial of each product and walk its whole post-login flow (onboarding, first dashboard, the key feature, a screenshot per distinct screen into shots/<product>/, the owner doing every sign-in) into walkthrough.json, write research.md citing the pages read and the flows walked, write what we take and avoid from the walked screens into references.json in the project's ui.research folder, and show the owner a references page. bin/ship ui-references refuses a UI change until it commits references.json with three studied references; in an AO session the Pi worker gate also refuses the UI writes."
 metadata:
   aip-version: "0.6a1"
 ---
@@ -30,8 +30,8 @@ purpose: >
   Research a ticket from what real products ship, reading all of each product rather than its home page, and design a screen from it
   before any of its files are written. Scripts open the research folder, capture each candidate page with headless Chrome, crawl every
   page of each product's site into crawl.json (every visited url, every url not read with its reason) with one screenshot per layout,
-  check the agent's hands-on walk through each product (every flow, a screenshot per step, stopping for the owner at any account it
-  needs) into walkthrough.json, write research.md checking that each claim cites a page the crawl read, write references.json through the gate's own check and draw
+  check the main step, the agent's real trial of each product (signed up by the owner, every post-login screen in flow order into
+  shots/<product>/, what could not be walked and why) into walkthrough.json, write research.md checking that each claim cites a page the crawl read, write references.json from walked screens only, through the gate's own check and draw
   the owner's page; the agent picks the products, uses each one, reads the pages, studies each screenshot and chooses the direction. It runs the same under any agent harness: the folder is the
   project's ship.json ui.research (aip's --workdir is the project), and bin/ship ui-references refuses the PR until it commits that file and
   its description cites the references. In an AO session the folder is the session's, the session browser is a capture adapter, and
@@ -45,7 +45,7 @@ trigger_when:
 
 do_not_use_when:
   - "The ticket's research is already saved with its crawl.json and walkthrough.json, or the ticket says `Research: none needed, <why>`."
-  - The session already has a references.json and crawl.json for this topic that the gate accepts.
+  - The session already has a references.json, crawl.json and walkthrough.json for this topic that the gate accepts.
 
 requires:
   interpreter:
@@ -134,7 +134,7 @@ steps:
 
   - name: use
     kind: client_task
-    description: Use every product by hand (sign up, onboarding, the first core task, each feature in scope), a screenshot per step.
+    description: The main step. Sign up for a real trial of every product (the owner signs in) and walk its whole post-login flow, a screenshot per distinct screen.
     inputs:
       - name: topic
         type: string
@@ -153,7 +153,7 @@ steps:
 
   - name: walkthrough
     kind: execution
-    description: Check every product was used, every step has its screenshot, and stop to ask the owner for each account a flow needs.
+    description: Check every product was tried past its login, every screen has its screenshot, and stop to ask the owner for each account a flow needs.
     inputs:
       - name: folder
         type: string
@@ -174,7 +174,7 @@ steps:
 
   - name: study
     kind: client_task
-    description: Look at each screenshot and write what we take and what we avoid.
+    description: Look at each walked screen and write what we take and what we avoid.
     inputs:
       - name: topic
         type: string
@@ -184,13 +184,15 @@ steps:
         type: list[*]
       - name: crawled
         type: list[*]
+      - name: walkthrough_file
+        type: string
       - name: minimum
         type: integer
     template: assets/study.md
     outputs:
       - name: studied
         type: list[*]
-        description: Each {name, url, screenshot, takeaway, avoid}.
+        description: Each {name, url, screenshot, takeaway, avoid}, the screenshot a walked screen from walkthrough.json.
     inputs_to: findings
 
   - name: findings
@@ -239,11 +241,13 @@ steps:
 
   - name: write
     kind: execution
-    description: Write references.json and check it with the gate's own check.
+    description: Write references.json from walked screens only and check it with the gate's own check.
     inputs:
       - name: folder
         type: string
       - name: topic
+        type: string
+      - name: walkthrough_file
         type: string
       - name: studied
         type: list[*]
@@ -328,8 +332,10 @@ steps:
 anti_patterns:
   - Researching a product from its home page alone, or from memory; the crawl reads every page and the write-up cites them.
   - Dropping a page the crawl could not read without saying so; crawl.json lists it with its reason, and a page that matters is read another way and cited.
-  - Researching a product from its pages without using it; the use step walks sign-up, onboarding, the first core task and each feature in scope.
-  - Skipping a flow that needs an account, or typing a password; the walkthrough step stops and names the accounts to ask the owner for.
+  - Researching a product from its pages, or from a fetch, without trying it; the use step signs up and walks every screen past the login.
+  - A reference that is a marketing page or a login screen; write_references.py takes only walked screens past the sign-in.
+  - Skipping a flow that needs an account, or typing a password; sign-ins are the owner's, asked for all products in one message.
+  - Connecting a real shop or channel, paying, or publishing an agent during a trial.
   - Writing the screen's files before the write step has passed; bin/ship ui-references refuses the change anyway.
   - Using a template gallery, a Dribbble shot or our own earlier page as a reference.
   - A takeaway that cannot be checked, such as "clean and modern".

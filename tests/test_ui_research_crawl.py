@@ -162,26 +162,26 @@ class Crawl(unittest.TestCase):
         )
 
     def shot(self, name):
-        path = self.folder / 'walkthrough' / 'acme' / name
+        path = self.folder / 'shots' / 'acme' / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'png')
-        return f'walkthrough/acme/{name}'
+        return f'shots/acme/{name}'
 
     def test_every_product_is_used_and_an_account_stops_for_the_owner(self):
         out, _ = self.crawl()
         state = {'folder': str(self.folder), 'crawl_file': out['crawl_file']}
         error = self.step('write_walkthrough.py', {**state, 'walks': []}, ok=False)
         self.assertIn('Acme: not walked; use the product, not only its pages', error)
-        step = {'action': 'Clicked Start free', 'url': self.base + '/', 'saw': 'An email field', 'screenshot': 'walkthrough/acme/01.png'}
+        step = {'action': 'Clicked Start free', 'url': self.base + '/', 'saw': 'An email field', 'screenshot': 'shots/acme/01-start.png'}
         error = self.step(
             'write_walkthrough.py',
             {**state, 'walks': [{'name': 'Acme', 'flows': [{'flow': 'Sign up', 'status': 'done', 'steps': [step]}]}]},
             ok=False,
         )
-        self.assertIn('Acme, Sign up, step 1: walkthrough/acme/01.png does not exist', error)
-        signup = {'flow': 'Sign up', 'status': 'done', 'steps': [{**step, 'screenshot': self.shot('01.png')}]}
+        self.assertIn('Acme, Sign up, step 1: shots/acme/01-start.png does not exist', error)
+        signup = {'flow': 'Sign up', 'status': 'done', 'steps': [{**step, 'screenshot': self.shot('01-start.png')}]}
         locked = {'flow': 'First project', 'status': 'needs-account', 'account': 'a free Acme workspace', 'steps': [
-            {'action': 'Opened the app', 'url': self.base + '/app', 'saw': 'A login form', 'screenshot': self.shot('02.png')}]}  # fmt: skip
+            {'action': 'Opened the app', 'url': self.base + '/app', 'saw': 'A login form', 'screenshot': self.shot('02-login.png')}]}  # fmt: skip
         error = self.step('write_walkthrough.py', {**state, 'walks': [{'name': 'Acme', 'flows': [signup, locked]}]}, ok=False)
         self.assertIn('stop and ask the owner for these accounts', error)
         self.assertIn('Acme, First project: needs a free Acme workspace', error)
@@ -192,10 +192,22 @@ class Crawl(unittest.TestCase):
         self.assertEqual(done['flows'], 2)
         self.assertTrue(Path(done['walkthrough_file']).is_file())
 
+    def test_a_trial_goes_past_the_login_and_names_its_screens_in_order(self):
+        out, _ = self.crawl()
+        state = {'folder': str(self.folder), 'crawl_file': out['crawl_file']}
+        login = {'action': 'Signed in with Google (owner)', 'url': self.base + '/app', 'saw': 'Google consent', 'gate': True}
+        flows = [{'flow': 'Onboarding', 'status': 'done', 'steps': [{**login, 'screenshot': self.shot('01-sign-in.png')}]}]
+        error = self.step('write_walkthrough.py', {**state, 'walks': [{'name': 'Acme', 'flows': flows}]}, ok=False)
+        self.assertIn('Acme: only sign-in screens were walked; walk the product past its login', error)
+        loose = {'action': 'Opened the dashboard', 'url': self.base + '/app', 'saw': 'A checklist', 'screenshot': 'dashboard.png'}
+        flows[0]['steps'].append(loose)
+        error = self.step('write_walkthrough.py', {**state, 'walks': [{'name': 'Acme', 'flows': flows}]}, ok=False)
+        self.assertIn('dashboard.png is not shots/<product>/NN-<what>.jpg or .png', error)
+
     def test_the_write_up_cites_only_pages_the_crawl_read(self):
         out, _ = self.crawl()
         used = {'flow': 'Sign up', 'status': 'done', 'steps': [
-            {'action': 'Clicked Start free', 'url': self.base + '/', 'saw': 'Asks for an email | then a code', 'screenshot': self.shot('01.png')}]}  # fmt: skip
+            {'action': 'Clicked Start free', 'url': self.base + '/', 'saw': 'Asks for an email | then a code', 'screenshot': self.shot('01-start.png')}]}  # fmt: skip
         walked = self.walk(out['crawl_file'], [used])
         state = {
             'folder': str(self.folder),
@@ -219,9 +231,9 @@ class Crawl(unittest.TestCase):
         self.assertIn('- Inferred: Plans suit small teams', text)
         self.assertIn('[crawl.json](crawl.json)', text)
         self.assertIn('/missing: HTTP 404', text)
-        self.assertIn('### Using it', text)
+        self.assertIn('### Trying it', text)
         self.assertIn(
-            f'| 1 | [Clicked Start free]({self.base}/) | Asks for an email \\| then a code | ![Sign up 1](walkthrough/acme/01.png) |', text
+            f'| 1 | [Clicked Start free]({self.base}/) | Asks for an email \\| then a code | ![Sign up 1](shots/acme/01-start.png) |', text
         )
         self.assertEqual(
             done['research_line'],

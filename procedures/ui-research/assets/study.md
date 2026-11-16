@@ -11,15 +11,17 @@ and its screenshot relative to {folder}), and how many pages it read and could n
 
 {crawled}
 
-Open every screenshot that has no `error` (the read tool shows images), the captures and the layout shots both, and study them against
-the screen to build. Layouts that look the same are one layout; a layout the crawl grouped with others but that looks different deserves
-its own screenshot, taken with the command below. A capture with an
-`error`, a blank image, a cookie wall or a login page is no reference: drop it, or capture another page yourself with headless
-Chrome, `<chrome> --headless=new --window-size=1440,900 --screenshot={folder}/shots/<name>.png <url>`, or any browser tool your
-harness has.
+The hands-on walk of each product, every screen in flow order (`shots/<product>/NN-<what>`), is in {walkthrough_file}. A reference is one
+of those screens: a screen of the product in use, past its sign-in (never a `gate` step), named by its product and its screenshot exactly
+as walkthrough.json gives them. The write step refuses any other screenshot.
+
+Open every walked screenshot (the read tool shows images) and study it against the screen to build. Open the captures and the layout
+shots too: they show how each product sells and documents itself, which the write-up uses, but they are not references. When a screen
+you need was not walked, go back and walk it (the use step), so it lands in walkthrough.json; a blank image, a cookie wall or a login is
+never a reference.
 
 For each reference you keep, write two single lines in plain words:
 - `takeaway`: the one thing this screen does that ours should do too, specific enough to check (layout, order, copy pattern, control).
 - `avoid`: the one thing it does that ours should not.
 
-Keep at least {minimum}. Return JSON with `studied`: a list of {"name", "url", "screenshot", "takeaway", "avoid"} (screenshot as given).
+Keep at least {minimum}, from at least {minimum} products. Return JSON with `studied`: a list of {"name", "url", "screenshot", "takeaway", "avoid"} (screenshot as given).

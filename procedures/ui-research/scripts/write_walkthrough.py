@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Writes walkthrough.json, the record of using each product by hand: every flow walked (sign up, onboarding, the first core task, each
-feature in scope), every step of it with its screenshot, and every flow that stopped at a sign-up or login the owner must open.
+"""Writes walkthrough.json, the record of trying each product for real: every flow walked after the owner's sign-in (onboarding, the first
+dashboard, the key feature, each feature in scope), every distinct screen in flow order with its screenshot, and every flow not walked
+with why.
 
 stdin:  {"state": {"folder": str, "crawl_file": str,
                    "walks": [{"name", "flows": [{"flow", "status", "account", "owner",
-                                                 "steps": [{"action", "url", "saw", "screenshot"}]}]}]}}
+                                                 "steps": [{"action", "url", "saw", "screenshot", "gate"}]}]}]}}
 stdout: {"walkthrough_file": str, "flows": int}
 
 status is `done` (walked to its end), `needs-account` (stopped at a sign-up, login or paywall; `account` says what account it needs) or
@@ -12,15 +13,21 @@ status is `done` (walked to its end), `needs-account` (stopped at a sign-up, log
 product, not its pages alone. The step fails when a product has no walk, a walked flow has no steps, a step's screenshot is missing, or any
 flow still needs an account: that failure is the stop, and its message is what to ask the owner. Once the owner signs in, finish the flow
 and run the step again.
+
+Screenshots are shots/<product>/NN-<what>.jpg (or .png) under the folder, numbered in flow order. A step marked `gate` is a sign-in,
+registration or verification screen: it is recorded but is never a reference, and a product whose walked flows hold nothing past its gate
+was not tried; walk past the login. write_references.py takes a reference's screenshot only from a walked screen past the gate.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 
 from common import finish, state
 
 STATUSES = ('done', 'needs-account', 'declined')
+SHOT = re.compile(r'^shots/[a-z0-9-]+/\d{2,3}-[a-z0-9-]+\.(jpe?g|png)$')
 
 
 def shot_of(folder, screenshot):
@@ -40,6 +47,9 @@ def problems_of(walks, products, folder):
             continue
         if not walk.get('flows'):
             problems.append(f'{name}: no flows walked')
+        walked_steps = [s for f in walk.get('flows') or [] if f.get('status') == 'done' for s in f.get('steps') or []]
+        if walked_steps and all(step.get('gate') for step in walked_steps):
+            problems.append(f'{name}: only sign-in screens were walked; walk the product past its login')
         for flow in walk.get('flows') or []:
             label = f'{name}, {flow.get("flow") or "a flow with no name"}'
             status = flow.get('status')
@@ -55,7 +65,10 @@ def problems_of(walks, products, folder):
                 for key in ('action', 'saw', 'screenshot'):
                     if not (step.get(key) or '').strip():
                         problems.append(f'{label}, step {number}: no {key}')
-                if (step.get('screenshot') or '').strip() and not shot_of(folder, step['screenshot']).is_file():
+                shot = (step.get('screenshot') or '').strip()
+                if shot and not SHOT.match(shot):
+                    problems.append(f'{label}, step {number}: {shot} is not shots/<product>/NN-<what>.jpg or .png')
+                elif shot and not shot_of(folder, shot).is_file():
                     problems.append(f'{label}, step {number}: {step["screenshot"]} does not exist')
     return problems, asks
 

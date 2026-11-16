@@ -55,7 +55,7 @@ def problems_of(findings, products):
 
 def walk_lines(walk):
     """The product's walkthrough: per flow, each step with what the screen showed and its screenshot."""
-    lines = ['', '### Using it']
+    lines = ['', '### Trying it']
     for flow in walk['flows']:
         status = {'done': '', 'declined': f' (not walked: the owner declined the account, "{(flow.get("owner") or "").strip()}")'}
         lines += ['', f'**{flow["flow"]}**{status.get(flow["status"], "")}']
@@ -64,7 +64,8 @@ def walk_lines(walk):
             for number, step in enumerate(flow['steps'], 1):
                 action = f'[{step["action"].strip()}]({step["url"]})' if (step.get('url') or '').strip() else step['action'].strip()
                 cell = step['saw'].strip().replace('|', '\\|').replace('\n', ' ')
-                lines.append(f'| {number} | {action} | {cell} | ![{flow["flow"]} {number}]({step["screenshot"]}) |')
+                gate = ' (sign-in, the owner\'s)' if step.get('gate') else ''
+                lines.append(f'| {number} | {action}{gate} | {cell} | ![{flow["flow"]} {number}]({step["screenshot"]}) |')
     return lines
 
 
@@ -86,14 +87,15 @@ def markdown(current, crawl, products, crawl_name, walks):
         )
     for finding in current['findings']:
         product = products[finding['name']]
-        lines += ['', f'## {finding["name"]}', '', finding['summary'].strip(), '']
+        lines += ['', f'## {finding["name"]}', '', finding['summary'].strip()]
+        if finding['name'] in walks:
+            lines += walk_lines(walks[finding['name']])
+        lines += ['', '### From its pages', '']
         for point in finding['points']:
             source = point['source'].strip()
             mark = '' if on_site(source, product['site']) else ' (off the site)'
             label = 'Inferred: ' if point.get('kind') == 'inferred' else ''
             lines.append(f'- {label}{point["text"].strip()} ([source]({source}){mark})')
-        if finding['name'] in walks:
-            lines += walk_lines(walks[finding['name']])
         shots = [g for g in product['layouts'] if not g.get('error')]
         if shots:
             lines += ['', '| Layout | Pages | Screen |', '| --- | --- | --- |']

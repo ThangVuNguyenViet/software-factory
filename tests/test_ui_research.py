@@ -49,6 +49,21 @@ class UiResearch(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         return run.stderr
 
+    def walked(self, folder, names):
+        """A walkthrough.json in which each product was tried past its sign-in, one screen each; returns it and the screens as references."""
+        products, studied = [], []
+        for name in names:
+            slug = name.lower().replace(' ', '-')
+            shot = f'shots/{slug}/02-dashboard.png'
+            (Path(folder) / shot).parent.mkdir(parents=True, exist_ok=True)
+            (Path(folder) / shot).write_bytes(b'png')
+            step = {'action': 'Opened the dashboard', 'url': f'https://{slug}.example/app', 'saw': 'A checklist', 'screenshot': shot}
+            products.append({'name': name, 'flows': [{'flow': 'Onboarding', 'status': 'done', 'steps': [step]}]})
+            studied.append({'name': name, 'url': f'https://{slug}.example/app', 'screenshot': shot})
+        path = Path(folder) / 'walkthrough.json'
+        path.write_text(json.dumps({'products': products}))
+        return str(path), studied
+
     def gate(self, path):
         code = (
             f'import {{ guardWorkerCall }} from {json.dumps(str(GATE))};'
@@ -69,23 +84,29 @@ class UiResearch(unittest.TestCase):
         captured = self.step('capture.py', {'folder': prepared['folder'], 'candidates': candidates})['captured']
         self.assertEqual([c['screenshot'] for c in captured[:3]], ['shots/product-0.png', 'shots/product-1.png', 'shots/product-2.png'])
         self.assertIn('error', captured[3])
-        studied = [{**c, 'takeaway': 'Price beside the call to action', 'avoid': 'A carousel hero'} for c in captured[:3]]
-        state = {'folder': prepared['folder'], 'topic': 'CareHub landing page', 'studied': studied, 'minimum': 3}
+        landing = [{**c, 'takeaway': 'Price beside the call to action', 'avoid': 'A carousel hero'} for c in captured[:3]]
+        walkthrough, screens = self.walked(prepared['folder'], [c['name'] for c in captured[:3]])
+        state = {'folder': prepared['folder'], 'topic': 'CareHub landing page', 'walkthrough_file': walkthrough, 'minimum': 3}
+        error = self.step('write_references.py', {**state, 'studied': landing}, ok=False)
+        self.assertIn('Product 0: shots/product-0.png is not a screen walked past the sign-in', error, 'a marketing page is no reference')
+        studied = [{**s, 'takeaway': 'Price beside the call to action', 'avoid': 'A carousel hero'} for s in screens]
+        state['studied'] = studied
         written = self.step('write_references.py', state)
         self.assertEqual(written['complete'], 3)
         self.assertIsNone(self.gate(page), 'the gate lets the page through once research is done')
         drawn = self.step('page.py', {**state, 'references_file': written['written'], 'direction': 'Follow Product 0.'})
         text = Path(drawn['page']).read_text()
-        self.assertIn('https://p1.example/', text)
+        self.assertIn('https://product-1.example/app', text)
         self.assertIn('Price beside the call to action', text)
         self.assertIsNone(self.gate(drawn['page']), 'the references page itself is exempt')
 
     def test_the_write_step_refuses_what_the_gate_would(self):
         prepared = self.step('prepare.py', {'topic': 'Landing', 'screen': 'x', 'minimum': 3})
-        studied = [{'name': 'A', 'url': 'https://a.example/', 'screenshot': 'shots/missing.png', 'takeaway': 't', 'avoid': 'a'}]
-        error = self.step(
-            'write_references.py', {'folder': prepared['folder'], 'topic': 'Landing', 'studied': studied, 'minimum': 3}, ok=False
-        )
+        walkthrough, screens = self.walked(prepared['folder'], ['A'])
+        (Path(prepared['folder']) / screens[0]['screenshot']).unlink()
+        studied = [{**screens[0], 'takeaway': 't', 'avoid': 'a'}]
+        state = {'folder': prepared['folder'], 'topic': 'Landing', 'walkthrough_file': walkthrough, 'studied': studied, 'minimum': 3}
+        error = self.step('write_references.py', state, ok=False)
         self.assertIn('the worker gate would refuse', error)
         self.assertIn('0 complete reference(s); at least 3', error)
 
@@ -118,13 +139,16 @@ class UiResearch(unittest.TestCase):
         self.assertEqual([c.get('error') for c in captured[:3]], [None, None, None])
         self.assertIn('error', captured[3])
         self.assertFalse(calls.exists(), 'outside an AO session the AO adapter is never called')
-        studied = [{**c, 'takeaway': 'Totals above the line items', 'avoid': 'A modal over the list'} for c in captured[:3]]
-        state = {'folder': prepared['folder'], 'topic': 'Order panel', 'studied': studied, 'minimum': 3}
+        walkthrough, screens = self.walked(prepared['folder'], [c['name'] for c in captured[:3]])
+        studied = [{**s, 'takeaway': 'Totals above the line items', 'avoid': 'A modal over the list'} for s in screens]
+        state = {'folder': prepared['folder'], 'topic': 'Order panel', 'walkthrough_file': walkthrough, 'studied': studied, 'minimum': 3}
         written = self.step('write_references.py', state)
         self.assertEqual(written['complete'], 3)
         drawn = self.step('page.py', {**state, 'references_file': written['written'], 'direction': 'Follow Product 0.'})
         self.assertIn(
-            'src="shots/product-0.png"', Path(drawn['page']).read_text(), 'screenshots stay relative, so the committed page shows them'
+            'src="shots/product-0/02-dashboard.png"',
+            Path(drawn['page']).read_text(),
+            'screenshots stay relative, so the committed page shows them',
         )
 
     def test_the_procedure_is_valid_aip_and_needs_no_harness(self):
