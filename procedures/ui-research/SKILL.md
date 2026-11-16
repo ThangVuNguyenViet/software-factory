@@ -1,6 +1,6 @@
 ---
 name: ui-research
-description: "Before building any UI screen or page, study real products. Capture each with headless Chrome, write what we take and avoid into references.json in the project's ui.research folder, and show the owner a references page. bin/ship ui-references refuses a UI change until it commits this file with three studied references; in an AO session the Pi worker gate also refuses the UI writes."
+description: "Stage 1 of the SDLC (research checked and saved), for every ticket and before building any UI screen or page: study real products thoroughly. Crawl every page of each product's site (nav, footer, body, docs, sitemap) into crawl.json with every visited and every unread url and why, screenshot each layout, write research.md citing the pages read, write what we take and avoid into references.json in the project's ui.research folder, and show the owner a references page. bin/ship ui-references refuses a UI change until it commits references.json with three studied references; in an AO session the Pi worker gate also refuses the UI writes."
 metadata:
   aip-version: "0.6a1"
 ---
@@ -27,20 +27,24 @@ The state starts as the start step's `inputs` and flows along `inputs_to`; each 
 
 ```yaml
 purpose: >
-  Design a screen from what real products ship, before any of its files are written. Scripts open the research folder, capture each
-  candidate page with headless Chrome, write references.json through the gate's own check and draw the owner's page; the agent
-  picks the products, studies each screenshot and chooses the direction. It runs the same under any agent harness: the folder is the
+  Research a ticket from what real products ship, reading all of each product rather than its home page, and design a screen from it
+  before any of its files are written. Scripts open the research folder, capture each candidate page with headless Chrome, crawl every
+  page of each product's site into crawl.json (every visited url, every url not read with its reason) with one screenshot per layout,
+  write research.md checking that each claim cites a page the crawl read, write references.json through the gate's own check and draw
+  the owner's page; the agent picks the products, reads the pages, studies each screenshot and chooses the direction. It runs the same under any agent harness: the folder is the
   project's ship.json ui.research (aip's --workdir is the project), and bin/ship ui-references refuses the PR until it commits that file and
   its description cites the references. In an AO session the folder is the session's, the session browser is a capture adapter, and
   the Pi worker gate (pi/ao-role-tools/worker-gate.mjs) refuses the screen's files until the file exists.
 
 trigger_when:
+  - "A ticket needs its stage 1 research (sdlc/sdlc.json, Research checked and saved): competitors, similar products, how they work."
+  - The owner asks to research a product, a competitor or a market of products.
   - A task builds or redesigns a screen, page, landing page, email or any other UI a person sees.
   - The worker gate blocked a write with "UI is built only after its references are studied".
 
 do_not_use_when:
-  - The change touches no UI a person sees (an API, a test, a type).
-  - The session already has a references.json for this screen that the gate accepts.
+  - "The ticket's research is already saved with its crawl.json, or the ticket says `Research: none needed, <why>`."
+  - The session already has a references.json and crawl.json for this topic that the gate accepts.
 
 requires:
   interpreter:
@@ -106,6 +110,25 @@ steps:
       - name: captured
         type: list[*]
         description: Each {name, url, screenshot}, with an error when nothing captured it.
+    inputs_to: crawl
+
+  - name: crawl
+    kind: execution
+    description: Crawl every page of each product's site, list what was read and what was not, and screenshot one page per layout.
+    inputs:
+      - name: folder
+        type: string
+      - name: candidates
+        type: list[*]
+    script: scripts/crawl.py
+    timeout: 7200
+    outputs:
+      - name: crawled
+        type: list[*]
+        description: Each {name, url, visited, failed, skipped, layouts}, the counts and one {pattern, url, pages, screenshot} per layout.
+      - name: crawl_file
+        type: string
+        description: crawl.json beside references.json, every visited url and every url not read with its reason.
     inputs_to: study
 
   - name: study
@@ -118,6 +141,8 @@ steps:
         type: string
       - name: captured
         type: list[*]
+      - name: crawled
+        type: list[*]
       - name: minimum
         type: integer
     template: assets/study.md
@@ -125,6 +150,48 @@ steps:
       - name: studied
         type: list[*]
         description: Each {name, url, screenshot, takeaway, avoid}.
+    inputs_to: findings
+
+  - name: findings
+    kind: client_task
+    description: Read the crawled pages of each product and write what it does, each point citing the page that says so.
+    inputs:
+      - name: topic
+        type: string
+      - name: screen
+        type: string
+      - name: crawl_file
+        type: string
+    template: assets/findings.md
+    outputs:
+      - name: findings
+        type: list[*]
+        description: Each {name, summary, points [{text, source}]}, a source on the product's site being a page the crawl read.
+    inputs_to: research
+
+  - name: research
+    kind: execution
+    description: Write research.md from the findings and the crawl, refusing a claim that cites a page the crawl did not read.
+    inputs:
+      - name: folder
+        type: string
+      - name: topic
+        type: string
+      - name: screen
+        type: string
+      - name: crawl_file
+        type: string
+      - name: findings
+        type: list[*]
+    script: scripts/write_research.py
+    timeout: 60
+    outputs:
+      - name: research_file
+        type: string
+        description: research.md beside crawl.json and references.json.
+      - name: research_line
+        type: string
+        description: The ticket's Research line, naming research.md and its visited-url list crawl.json.
     inputs_to: write
 
   - name: write
@@ -193,6 +260,8 @@ steps:
         type: string
       - name: references_file
         type: string
+      - name: research_line
+        type: string
     template: assets/owner.md
     outputs:
       - name: shown
@@ -202,8 +271,10 @@ steps:
 
   - name: end
     kind: end
-    description: The screen may be built; references.json is the record of what it was designed from.
+    description: The research is saved and the screen may be built; research.md, crawl.json and references.json are the record.
     inputs:
+      - name: research_file
+        type: string
       - name: written
         type: string
       - name: page
@@ -212,6 +283,8 @@ steps:
         type: boolean
 
 anti_patterns:
+  - Researching a product from its home page alone, or from memory; the crawl reads every page and the write-up cites them.
+  - Dropping a page the crawl could not read without saying so; crawl.json lists it with its reason, and a page that matters is read another way and cited.
   - Writing the screen's files before the write step has passed; bin/ship ui-references refuses the change anyway.
   - Using a template gallery, a Dribbble shot or our own earlier page as a reference.
   - A takeaway that cannot be checked, such as "clean and modern".

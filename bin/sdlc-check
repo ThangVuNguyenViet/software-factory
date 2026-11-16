@@ -156,6 +156,13 @@ def loop_ran(repo, number):
     return ledger.loop_ran(repo, number)
 
 
+def lacks(stage, text):
+    """A text stage's `needs`: when its `when` matches, its `pattern` must too (research.md is linked with its visited-url list, the
+    crawl.json the research procedure writes beside it). Text that never matches `when`, such as older research links, is never held to it."""
+    needs = stage.get('needs')
+    return bool(needs) and bool(re.search(needs['when'], text)) and not re.search(needs['pattern'], text)
+
+
 def check_pr(gh, cycle, repo, pull, open_heads, default):
     """{stage id: ok|missing|bad|n/a} for one PR, with the texts each check read."""
     merged = bool(pull.get('merged_at'))
@@ -182,6 +189,7 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
             ok = ticket is not None
         elif kind == 'text':
             ok = bool(re.search(stage['pattern'], f'{pr_text}\n{text_of_ticket}'))
+            bad = ok and lacks(stage, f'{pr_text}\n{text_of_ticket}')
         elif kind == 'text_comments':
             ok = any(re.search(stage['pattern'], c.get('body') or '') for c in pr_comments)
         elif kind == 'map':
@@ -279,6 +287,8 @@ def start_gate(gh, cycle, repo, number):
         ok = on_map(ticket, text) if stage['check'] == 'map' else bool(re.search(stage['pattern'], text))
         if not ok:
             problems.append(stage.get('missing') or f'{stage["title"]}: {stage["artifact"]}')
+        elif stage['check'] == 'text' and lacks(stage, text):
+            problems.append(stage['needs']['missing'])
     return problems
 
 

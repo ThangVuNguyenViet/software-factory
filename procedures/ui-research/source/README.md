@@ -11,3 +11,8 @@ ship procedure; `skills/ui-research` links to it, `.claude/skills/ui-research` m
 to Pi. Run it with
 `bin/skill-run procedures/ui-research --workdir <project checkout> --input start.json`, where `start.json` holds `topic`, `screen` and `minimum`.
 `aip validate procedures/ui-research` checks the format; `tests/test_ui_research.py` runs its script steps.
+
+The crawl and the write-up (software-factory#219) answer the owner's 2026-11-16 complaint that product research was too shallow ("CHECK FOR
+ALL PAGES YOU CAN"). `scripts/crawl.py` reads every same-site page of each product into crawl.json and screenshots one page per layout;
+`scripts/write_research.py` writes research.md, the `/research` skill's shape (primary sources saved in the repo), refusing a claim whose
+page the crawl never read. SDLC stage 1 names this procedure; `tests/test_ui_research_crawl.py` crawls a local fixture site.

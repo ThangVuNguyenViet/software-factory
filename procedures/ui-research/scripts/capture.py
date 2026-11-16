@@ -11,38 +11,12 @@ listed with its error, so the agent replaces it.
 """
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
-from common import finish, slug, state
+from common import captured, chrome, finish, slug, state
 
-MAC_CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 AO = os.environ.get('AO', 'ao')
-
-
-def chrome_binary():
-    if os.environ.get('UI_RESEARCH_CHROME'):
-        return os.environ['UI_RESEARCH_CHROME']
-    if Path(MAC_CHROME).exists():
-        return MAC_CHROME
-    return next(filter(None, map(shutil.which, ('chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable'))), MAC_CHROME)
-
-
-def captured(path):
-    return path.exists() and path.stat().st_size > 0
-
-
-def chrome(url, path):
-    binary = chrome_binary()
-    if not Path(binary).exists():
-        return f'no headless Chrome at {binary} (set UI_RESEARCH_CHROME)'
-    run = subprocess.run(
-        [binary, '--headless=new', '--disable-gpu', '--no-first-run', '--hide-scrollbars', '--window-size=1440,900',
-         '--virtual-time-budget=10000', f'--screenshot={path}', url],
-        capture_output=True, text=True, timeout=90, check=False,
-    )  # fmt: skip
-    return None if captured(path) else (run.stderr.strip()[-200:] or 'headless Chrome wrote nothing')
 
 
 def ao_browser(url, path):

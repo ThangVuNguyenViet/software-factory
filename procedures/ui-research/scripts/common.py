@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 # procedures/ui-research/scripts/ -> the software-factory repository.
 REPO = Path(__file__).resolve().parents[3]
 CHECK = REPO / 'pi' / 'ao-role-tools' / 'references-check.mjs'
+MAC_CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 
 def state():
@@ -53,3 +55,45 @@ def check(path, minimum):
     """The gate's own check of references.json, so the procedure and the gate cannot disagree."""
     run = subprocess.run(['node', str(CHECK), str(path), str(minimum)], capture_output=True, text=True, check=False)
     return json.loads(run.stdout) if run.stdout.strip() else {'problems': [run.stderr.strip() or 'the check failed']}
+
+def chrome_binary():
+    """Headless Chrome: UI_RESEARCH_CHROME, else the macOS Google Chrome, else chromium or google-chrome on PATH."""
+    if os.environ.get('UI_RESEARCH_CHROME'):
+        return os.environ['UI_RESEARCH_CHROME']
+    if Path(MAC_CHROME).exists():
+        return MAC_CHROME
+    return next(filter(None, map(shutil.which, ('chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable'))), MAC_CHROME)
+
+
+def captured(path):
+    return path.exists() and path.stat().st_size > 0
+
+
+def chrome(url, path):
+    """Screenshots url into path at 1440x900; None when it did, else why not."""
+    binary = chrome_binary()
+    if not Path(binary).exists():
+        return f'no headless Chrome at {binary} (set UI_RESEARCH_CHROME)'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    run = subprocess.run(
+        [binary, '--headless=new', '--disable-gpu', '--no-first-run', '--hide-scrollbars', '--window-size=1440,900',
+         '--virtual-time-budget=10000', f'--screenshot={path}', url],
+        capture_output=True, text=True, timeout=90, check=False,
+    )  # fmt: skip
+    return None if captured(path) else (run.stderr.strip()[-200:] or 'headless Chrome wrote nothing')
+
+
+def rendered(url):
+    """The page's DOM after its scripts ran (headless Chrome --dump-dom), for sites whose links only exist once rendered; None when
+    Chrome is missing or printed nothing."""
+    binary = chrome_binary()
+    if not Path(binary).exists():
+        return None
+    try:
+        run = subprocess.run(
+            [binary, '--headless=new', '--disable-gpu', '--no-first-run', '--virtual-time-budget=10000', '--dump-dom', url],
+            capture_output=True, text=True, timeout=90, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return run.stdout if run.returncode == 0 and run.stdout.strip() else None
