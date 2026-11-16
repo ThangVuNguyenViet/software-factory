@@ -16,3 +16,8 @@ The crawl and the write-up (software-factory#219) answer the owner's 2026-11-16 
 ALL PAGES YOU CAN"). `scripts/crawl.py` reads every same-site page of each product into crawl.json and screenshots one page per layout;
 `scripts/write_research.py` writes research.md, the `/research` skill's shape (primary sources saved in the repo), refusing a claim whose
 page the crawl never read. SDLC stage 1 names this procedure; `tests/test_ui_research_crawl.py` crawls a local fixture site.
+
+The hands-on step (the owner's 2026-11-16 follow-up on software-factory#220: "you need to do ALL, and if you need an account to test
+any feature, ask me") has the agent use each product after the crawl: sign up, onboarding, the first core task and each feature in scope,
+a screenshot per step. `scripts/write_walkthrough.py` refuses a product nobody used or a step without its screenshot, and stops the run
+with the list of accounts to ask the owner for; research.md shows every flow step by step.

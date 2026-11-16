@@ -170,8 +170,9 @@ class SdlcCheck(unittest.TestCase):
         done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10')
         self.assertEqual(done.returncode, 0, done.stdout)
 
-    def test_research_md_is_linked_with_its_visited_url_list(self):
-        """The research procedure writes research.md beside crawl.json; a ticket linking the write-up without the crawl may not start."""
+    def test_research_md_is_linked_with_its_visited_url_list_and_walkthrough(self):
+        """The research procedure writes research.md beside crawl.json and walkthrough.json; a ticket linking the write-up without both
+        may not start."""
         answers = self.base_answers(pull(5, GOOD_BODY))
         answers[f'repos/{REPO}/issues/10'] = {**TICKET, 'body': 'Do it.\n\nResearch: docs/research/ui/acme/research.md'}
         done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10')
@@ -179,8 +180,13 @@ class SdlcCheck(unittest.TestCase):
         self.assertIn('research.md is linked without its visited-url list', done.stdout)
         _, report = self.run_check(answers, '--repo', REPO, '--open', '--json', 'report.json')
         self.assertEqual(report['rows'][0]['stages']['research'], 'bad', 'the table marks it too')
-        line = 'Research: docs/research/ui/acme/research.md (3 products, 120 pages read; visited-url list docs/research/ui/acme/crawl.json)'
-        answers[f'repos/{REPO}/issues/10'] = {**TICKET, 'body': f'Do it.\n\n{line}'}
+        crawled = (
+            'Research: docs/research/ui/acme/research.md (3 products, 120 pages read; visited-url list docs/research/ui/acme/crawl.json'
+        )
+        answers[f'repos/{REPO}/issues/10'] = {**TICKET, 'body': f'Do it.\n\n{crawled})'}
+        done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10')
+        self.assertEqual(done.returncode, 1, 'crawled but never used: the walkthrough is missing')
+        answers[f'repos/{REPO}/issues/10'] = {**TICKET, 'body': f'Do it.\n\n{crawled}, walkthrough docs/research/ui/acme/walkthrough.json)'}
         done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10')
         self.assertEqual(done.returncode, 0, done.stdout)
 

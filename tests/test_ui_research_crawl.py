@@ -156,13 +156,53 @@ class Crawl(unittest.TestCase):
         self.assertEqual(len(product['visited']), 0)
         self.assertTrue(all('minutes of crawling were up' in entry['reason'] for entry in product['failed'][:2]), product['failed'])
 
+    def walk(self, crawl_file, flows):
+        return self.step(
+            'write_walkthrough.py', {'folder': str(self.folder), 'crawl_file': crawl_file, 'walks': [{'name': 'Acme', 'flows': flows}]}
+        )
+
+    def shot(self, name):
+        path = self.folder / 'walkthrough' / 'acme' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'png')
+        return f'walkthrough/acme/{name}'
+
+    def test_every_product_is_used_and_an_account_stops_for_the_owner(self):
+        out, _ = self.crawl()
+        state = {'folder': str(self.folder), 'crawl_file': out['crawl_file']}
+        error = self.step('write_walkthrough.py', {**state, 'walks': []}, ok=False)
+        self.assertIn('Acme: not walked; use the product, not only its pages', error)
+        step = {'action': 'Clicked Start free', 'url': self.base + '/', 'saw': 'An email field', 'screenshot': 'walkthrough/acme/01.png'}
+        error = self.step(
+            'write_walkthrough.py',
+            {**state, 'walks': [{'name': 'Acme', 'flows': [{'flow': 'Sign up', 'status': 'done', 'steps': [step]}]}]},
+            ok=False,
+        )
+        self.assertIn('Acme, Sign up, step 1: walkthrough/acme/01.png does not exist', error)
+        signup = {'flow': 'Sign up', 'status': 'done', 'steps': [{**step, 'screenshot': self.shot('01.png')}]}
+        locked = {'flow': 'First project', 'status': 'needs-account', 'account': 'a free Acme workspace', 'steps': [
+            {'action': 'Opened the app', 'url': self.base + '/app', 'saw': 'A login form', 'screenshot': self.shot('02.png')}]}  # fmt: skip
+        error = self.step('write_walkthrough.py', {**state, 'walks': [{'name': 'Acme', 'flows': [signup, locked]}]}, ok=False)
+        self.assertIn('stop and ask the owner for these accounts', error)
+        self.assertIn('Acme, First project: needs a free Acme workspace', error)
+        declined = {**locked, 'status': 'declined'}
+        error = self.step('write_walkthrough.py', {**state, 'walks': [{'name': 'Acme', 'flows': [signup, declined]}]}, ok=False)
+        self.assertIn("declined without the owner's answer", error)
+        done = self.walk(out['crawl_file'], [signup, {**declined, 'owner': 'no paid trials'}])
+        self.assertEqual(done['flows'], 2)
+        self.assertTrue(Path(done['walkthrough_file']).is_file())
+
     def test_the_write_up_cites_only_pages_the_crawl_read(self):
         out, _ = self.crawl()
+        used = {'flow': 'Sign up', 'status': 'done', 'steps': [
+            {'action': 'Clicked Start free', 'url': self.base + '/', 'saw': 'Asks for an email | then a code', 'screenshot': self.shot('01.png')}]}  # fmt: skip
+        walked = self.walk(out['crawl_file'], [used])
         state = {
             'folder': str(self.folder),
             'topic': 'Acme pricing',
             'screen': 'How Acme sells its plans.',
             'crawl_file': out['crawl_file'],
+            'walkthrough_file': walked['walkthrough_file'],
         }
         bad = [{'name': 'Acme', 'summary': 'Sells plans.', 'points': [{'text': 'Has a secret plan', 'source': self.base + '/secret'}]}]
         error = self.step('write_research.py', {**state, 'findings': bad}, ok=False)
@@ -179,9 +219,14 @@ class Crawl(unittest.TestCase):
         self.assertIn('- Inferred: Plans suit small teams', text)
         self.assertIn('[crawl.json](crawl.json)', text)
         self.assertIn('/missing: HTTP 404', text)
+        self.assertIn('### Using it', text)
+        self.assertIn(
+            f'| 1 | [Clicked Start free]({self.base}/) | Asks for an email \\| then a code | ![Sign up 1](walkthrough/acme/01.png) |', text
+        )
         self.assertEqual(
             done['research_line'],
-            'Research: docs/research/ui/acme/research.md (1 products, 10 pages read; visited-url list docs/research/ui/acme/crawl.json)',
+            'Research: docs/research/ui/acme/research.md (1 products, 10 pages read, 1 flows used; visited-url list '
+            'docs/research/ui/acme/crawl.json, walkthrough docs/research/ui/acme/walkthrough.json)',
         )
 
     def test_the_site_is_the_registrable_domain(self):

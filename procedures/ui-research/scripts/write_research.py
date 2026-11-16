@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Writes research.md, the research write-up the ticket links: per product what it does with the page that says so, how much of the
-site was read, and every page that could not be read with the reason.
+site was read, how it went to use it (every flow walked, step by step, with its screenshot), and every page that could not be read with the
+reason.
 
-stdin:  {"state": {"folder": str, "topic": str, "screen": str, "crawl_file": str,
+stdin:  {"state": {"folder": str, "topic": str, "screen": str, "crawl_file": str, "walkthrough_file": str,
                    "findings": [{"name", "summary", "points": [{"text", "source", "kind"}]}]}}
 stdout: {"research_file": str, "research_line": str}
 
 Every point cites a source. A source on a product's own site must be a page the crawl visited, so no claim rests on a page nobody read;
 a page on another site (a review, a changelog elsewhere) is allowed and marked as off the site. A finding for a product the crawl did not
 read, or a point with no source, fails the step with each problem named. research_line is the line to paste on the ticket: it names the
-write-up and crawl.json, the visited-url list bin/sdlc-check looks for.
+write-up, crawl.json and walkthrough.json, which bin/sdlc-check looks for.
 """
 
 import datetime
@@ -52,7 +53,22 @@ def problems_of(findings, products):
     return problems
 
 
-def markdown(current, crawl, products, crawl_name):
+def walk_lines(walk):
+    """The product's walkthrough: per flow, each step with what the screen showed and its screenshot."""
+    lines = ['', '### Using it']
+    for flow in walk['flows']:
+        status = {'done': '', 'declined': f' (not walked: the owner declined the account, "{(flow.get("owner") or "").strip()}")'}
+        lines += ['', f'**{flow["flow"]}**{status.get(flow["status"], "")}']
+        if flow.get('steps'):
+            lines += ['', '| Step | Action | What it showed | Screen |', '| --- | --- | --- | --- |']
+            for number, step in enumerate(flow['steps'], 1):
+                action = f'[{step["action"].strip()}]({step["url"]})' if (step.get('url') or '').strip() else step['action'].strip()
+                cell = step['saw'].strip().replace('|', '\\|').replace('\n', ' ')
+                lines.append(f'| {number} | {action} | {cell} | ![{flow["flow"]} {number}]({step["screenshot"]}) |')
+    return lines
+
+
+def markdown(current, crawl, products, crawl_name, walks):
     lines = [f'# {current["topic"]}: research', '', current['screen'].strip(), '', f'Read on {datetime.date.today().isoformat()}.', '']
     lines += [
         '## Coverage', '',
@@ -76,6 +92,8 @@ def markdown(current, crawl, products, crawl_name):
             mark = '' if on_site(source, product['site']) else ' (off the site)'
             label = 'Inferred: ' if point.get('kind') == 'inferred' else ''
             lines.append(f'- {label}{point["text"].strip()} ([source]({source}){mark})')
+        if finding['name'] in walks:
+            lines += walk_lines(walks[finding['name']])
         shots = [g for g in product['layouts'] if not g.get('error')]
         if shots:
             lines += ['', '| Layout | Pages | Screen |', '| --- | --- | --- |']
@@ -95,13 +113,16 @@ def main():
     problems = problems_of(current['findings'], products)
     if problems:
         sys.exit('ui-research: the write-up cites what the crawl did not read:\n' + '\n'.join(problems))
+    walkthrough = json.loads(Path(current['walkthrough_file']).read_text())
+    walks = {walk['name']: walk for walk in walkthrough['products']}
     crawl_name = Path(current['crawl_file']).name
     path = folder / 'research.md'
-    path.write_text(markdown(current, crawl, products, crawl_name))
+    path.write_text(markdown(current, crawl, products, crawl_name, walks))
     pages = sum(len(product['visited']) for product in crawl['products'])
+    flows = sum(len(walk['flows']) for walk in walks.values())
     line = (
-        f'Research: {relative(path)} ({len(crawl["products"])} products, {pages} pages read; visited-url list '
-        f'{relative(current["crawl_file"])})'
+        f'Research: {relative(path)} ({len(crawl["products"])} products, {pages} pages read, {flows} flows used; visited-url list '
+        f'{relative(current["crawl_file"])}, walkthrough {relative(current["walkthrough_file"])})'
     )
     finish(research_file=str(path), research_line=line)
 

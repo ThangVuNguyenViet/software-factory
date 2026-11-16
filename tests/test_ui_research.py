@@ -129,7 +129,15 @@ class UiResearch(unittest.TestCase):
 
     def test_the_procedure_is_valid_aip_and_needs_no_harness(self):
         text = (PROCEDURE / 'SKILL.md').read_text()
-        for script in ('prepare.py', 'capture.py', 'crawl.py', 'write_research.py', 'write_references.py', 'page.py'):
+        for script in (
+            'prepare.py',
+            'capture.py',
+            'crawl.py',
+            'write_walkthrough.py',
+            'write_research.py',
+            'write_references.py',
+            'page.py',
+        ):
             self.assertIn(f'scripts/{script}', text)
         tools = text.split('  tools:\n', 1)[1].split('\n\n', 1)[0]
         self.assertNotIn('- ao', tools, 'the procedure must not require AO')
