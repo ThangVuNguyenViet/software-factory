@@ -80,14 +80,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--references', required=True, help='references.json (procedures/ui-research)')
     parser.add_argument('--verdicts', required=True, help="the page's `verdicts` collection, saved as JSON")
-    parser.add_argument('--page', required=True, help='the published references page (a claude.ai artifact link)')
+    parser.add_argument('--page', required=True, help='the published references page (an https link)')
     parser.add_argument('--repo')
     parser.add_argument('--ticket', type=int)
     args = parser.parse_args(argv)
     if bool(args.repo) != bool(args.ticket):
         parser.error('--repo and --ticket go together')
-    if not args.page.startswith('https://claude.ai/'):
-        parser.error('--page must be the published claude.ai artifact link')
+    if not args.page.startswith('https://'):
+        parser.error('--page must be the published page link (https)')
     path = Path(args.references)
     data = json.loads(path.read_text())
     references = data['references'] if isinstance(data, dict) else data

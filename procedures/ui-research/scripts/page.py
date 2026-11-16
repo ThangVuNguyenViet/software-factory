@@ -6,7 +6,7 @@ mostly screenshots. It is written beside references.json, which the worker gate 
 stdin:  {"state": {"folder": str, "topic": str, "references_file": str, "direction": str}}
 stdout: {"page": str, "files": {published path: source path}, "capabilities": {...}}
 
-Published as a claude.ai artifact (`files` maps each screenshot, `capabilities` grants the shared database), the owner's verdicts
+Published as a hosted page (`files` maps each screenshot, `capabilities` grants the shared database), the owner's verdicts
 are saved in the page's database, collection `verdicts`, one document per reference id (common.reference_id), never in browser
 storage; only the artifact's owner writes them. Opened as a plain file it shows the references read-only. bin/reference-verdicts
 copies the verdicts onto references.json and the ticket, where bin/sdlc-check reads them at `start <n>`.

@@ -5,13 +5,13 @@ The references page is {page}.
 Look at it first: screenshot it with headless Chrome (`<chrome> --headless=new --window-size=1440,1800 --screenshot=<png> file://{page}`)
 and read the image: every screenshot shows, every link works.
 
-Publish it as a claude.ai artifact (the Artifact tool) so the owner can judge each reference: pass the page step's `files` as the
-artifact's files and its `capabilities` as the page's capabilities. The owner marks each reference good, bad or neutral with a note;
+Publish it as a hosted page the owner can judge each reference on, through your harness's page adapter (source/README.md names
+each): the page step's `files` are its screenshots and its `capabilities` the shared database the page needs. The owner marks each reference good, bad or neutral with a note;
 the page keeps the verdicts in its shared database (collection `verdicts`), never in browser storage, and only the owner writes them.
 
-Put the page on the ticket now, every reference still pending: save the `verdicts` collection (ArtifactData `list` with an
-`out_dir`; an empty folder before the owner has looked) and run
-`$SOFTWARE_FACTORY/bin/reference-verdicts --references {references_file} --verdicts <out_dir> --page <artifact link> --repo <owner/name> --ticket <n>`.
+Put the page on the ticket now, every reference still pending: save the page's `verdicts` collection (to a folder of
+<id>.json files, or one JSON file; empty before the owner has looked) and run
+`$SOFTWARE_FACTORY/bin/reference-verdicts --references {references_file} --verdicts <out_dir> --page <page link> --repo <owner/name> --ticket <n>`.
 Do not wait for the verdicts: the owner gives them before `start <n>`, and `bin/sdlc-check --gate start` refuses a UI ticket until
 every reference is judged. Once they are in, run the same command again; it writes each verdict into {references_file} and onto the
 ticket. From then on build only from the references marked good, avoid what the bad ones do, and ignore the neutral ones.
