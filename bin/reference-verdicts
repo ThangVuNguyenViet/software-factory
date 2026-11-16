@@ -5,7 +5,8 @@
 
 The references page (procedures/ui-research, page.py) keeps each verdict in its shared database, collection `verdicts`, one document per
 reference, keyed by the reference's id (`slug(name)`), body {"verdict": "good"|"bad"|"neutral", "note": str}. The agent saves that
-collection to --verdicts (the ArtifactData `list` result: a list of {"id", "data"} or {"id", ...}, or an {id: body} object). This
+collection to --verdicts: the folder ArtifactData `list` writes with `out_dir` (one <id>.json per reference), or one JSON file holding
+a list of {"id", "data"} or an {id: body} object. This
 script writes each verdict and note into references.json, the record committed with the change, and prints the ticket block that
 bin/sdlc-check reads at `start <n>`. With --repo and --ticket it also writes that block as one marked comment on the ticket, updating
 the comment it wrote before. A reference with no verdict is listed `pending`, and the start gate refuses the ticket until none is.
@@ -27,7 +28,10 @@ VERDICTS = ('good', 'bad', 'neutral')
 
 
 def load_verdicts(path):
-    raw = json.loads(Path(path).read_text())
+    path = Path(path)
+    if path.is_dir():  # ArtifactData `list` with `out_dir`: <dir>/verdicts/<id>.json, one file per reference
+        return {file.stem: body for file in sorted(path.rglob('*.json')) if isinstance(body := json.loads(file.read_text()), dict)}
+    raw = json.loads(path.read_text())
     if isinstance(raw, dict) and isinstance(raw.get('docs') or raw.get('documents'), list):
         raw = raw.get('docs') or raw.get('documents')
     if isinstance(raw, dict):

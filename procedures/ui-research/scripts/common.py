@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 # procedures/ui-research/scripts/ -> the software-factory repository.
@@ -51,7 +52,8 @@ def slug(text):
 
 def reference_id(ref):
     """One reference's key on the references page and in its `verdicts` collection (page.py, bin/reference-verdicts)."""
-    return slug(ref.get('name') or ref.get('url') or '')
+    # The page's database takes ASCII letters, digits and `_ - . ~ : @ +` in a path: "Delirium Café" is `delirium-cafe`.
+    return slug(unicodedata.normalize('NFKD', ref.get('name') or ref.get('url') or '').encode('ascii', 'ignore').decode())
 
 
 def check(path, minimum):

@@ -151,10 +151,14 @@ class UiResearch(unittest.TestCase):
         tool = [str(ROOT / 'bin' / 'reference-verdicts'), '--references', str(references), '--verdicts', str(saved)]
         tool += ['--page', 'https://claude.ai/artifact/refs1', '--repo', 'o/r', '--ticket', '7']
         env = {**self.env, 'SDLC_GH': str(gh)}
-        saved.write_text(json.dumps([{'id': 'product-0', 'data': {'verdict': 'good', 'note': 'the totals'}}]))
+        saved.mkdir()  # the folder ArtifactData `list` writes with `out_dir`: verdicts/<id>.json
+        (saved / 'verdicts').mkdir()
+        (saved / 'verdicts' / 'product-0.json').write_text(json.dumps({'verdict': 'good', 'note': 'the totals'}))
         run = subprocess.run(tool, capture_output=True, text=True, env=env, check=False)
         self.assertEqual(run.returncode, 1, 'two references are still pending')
         self.assertIn('| pending | [Product 1](https://p1.example/) |', run.stdout)
+        saved = self.base / 'verdicts-list.json'
+        tool[tool.index('--verdicts') + 1] = str(saved)
         saved.write_text(
             json.dumps(
                 {'product-0': {'verdict': 'good'}, 'product-1': {'verdict': 'bad', 'note': 'a modal'}, 'product-2': {'verdict': 'neutral'}}
