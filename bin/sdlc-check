@@ -242,6 +242,63 @@ def left_out(gh, cycle, repo, ticket):
     }
 
 
+# ---------------------------------------------------------------- stated gaps and stubs need tickets (sf#206)
+
+GAP_HEAD = re.compile(r'(?i)^\s*(?:#+\s*|\*\*|__)?\s*(?:not done(?: here)?|still missing)\b[^\n]*$')
+OTHER_HEAD = re.compile(r'^\s*(?:#+\s|\*\*[^*]+\*\*\s*:?\s*$|[A-Z][^.\n]{0,60}:\s*$)')
+BULLET = re.compile(r'^\s*(?:[-*+]|\d+[.)])\s+(?P<text>.+)$')
+STUB = re.compile(r'STUB\((?P<row>[A-Z][A-Z0-9]*(?:-[A-Z0-9.]*[A-Z0-9])?\.L\d{2,})\)')
+DETAILS = {}
+
+
+def gap_bullets(body):
+    """The bullets under each `Not done`, `Still missing` or `Not done here` heading of a PR description."""
+    out, inside = [], False
+    for line in (body or '').splitlines():
+        if GAP_HEAD.match(line):
+            inside = True
+            continue
+        bullet = BULLET.match(line)
+        if inside and bullet:
+            out.append(bullet.group('text').strip())
+        elif inside and line.strip() and (OTHER_HEAD.match(line) or not line.startswith((' ', '\t'))):
+            inside = False
+    return out
+
+
+def added_stubs(gh, repo, number):
+    """(file, text) for each line the PR adds that declares a STUB(<row>)."""
+    out = []
+    for item in gh.maybe(f'repos/{repo}/pulls/{number}/files?per_page=100') or []:
+        for line in (item.get('patch') or '').splitlines():
+            if line.startswith('+') and not line.startswith('+++') and STUB.search(line):
+                out.append((item.get('filename') or '?', line[1:].strip()))
+    return out
+
+
+def gap_problems(gh, repo, pull):
+    """Each stated gap or new STUB with no link to an open ticket other than the ones the PR closes."""
+    body = pull.get('body') or ''
+    closing = {(r or repo).lower() + f'#{n}' for r, n in ((m.group('repo'), m.group('n')) for m in CLOSES.finditer(body))}
+
+    def open_ticket(text):
+        for ref_repo, n in refs(text, repo):
+            if f'{ref_repo.lower()}#{n}' in closing or (ref_repo.lower() == repo.lower() and n == pull['number']):
+                continue
+            issue = gh.maybe(f'repos/{ref_repo}/issues/{n}')
+            if issue and not issue.get('pull_request') and issue.get('state') == 'open':
+                return True
+        return False
+
+    problems = [f'"{b[:120]}" (under Not done or Still missing) links no open ticket' for b in gap_bullets(body) if not open_ticket(b)]
+    problems += [
+        f'{name}: `{text[:120]}` declares a stub with no open ticket on its line'
+        for name, text in added_stubs(gh, repo, pull['number'])
+        if not open_ticket(text)
+    ]
+    return problems
+
+
 LOCAL_PAGE = re.compile(r'\*\*Review page:\*\*\s+file://(?P<path>\S+)')
 
 
@@ -284,6 +341,11 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
             result[stage['id']] = 'n/a'
             continue
         kind = stage['check']
+        if kind == 'gaps':
+            found = gap_problems(gh, repo, pull)
+            DETAILS[(repo.lower(), pull['number'], stage['id'])] = found
+            result[stage['id']] = 'missing' if found else 'ok'
+            continue
         if kind == 'trace':
             traced = trace_problems(gh, cycle, repo, ticket) if ticket else None
             result[stage['id']] = 'n/a' if traced is None else ('missing' if traced else 'ok')
@@ -376,7 +438,13 @@ def gate(gh, cycle, repo, number, which, skip=()):
     stages, _, _ = check_pr(gh, cycle, repo, pull, {p['head']['ref'] for p in pulls}, entry.get('default', 'main'))
     titles = {s['id']: s for s in cycle['stages']}
     need = cycle['gate_ready'] if which == 'ready' else cycle['gate_merge']
-    return [f'{titles[s]["title"]}: {titles[s]["artifact"]}' for s in need if s not in skip and stages.get(s) in ('missing', 'bad')]
+    out = []
+    for s in need:
+        if s in skip or stages.get(s) not in ('missing', 'bad'):
+            continue
+        detail = DETAILS.get((repo.lower(), number, s))
+        out.append(f'{titles[s]["title"]}: ' + ('; '.join(detail) if detail else titles[s]['artifact']))
+    return out
 
 
 def start_gate(gh, cycle, repo, number):

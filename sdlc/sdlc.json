@@ -62,6 +62,11 @@
       "check": "stack"
     },
     {
+      "id": "gaps", "title": "Every stated gap and stub has a ticket", "who": "agent", "applies": "pr",
+      "artifact": "Each bullet under a `Not done`, `Still missing` or `Not done here` heading in the PR description, and each `STUB(<CASE>.L<nn>)` the PR adds to the code (a brief line the build fakes, such as replies composed in code), links an open ticket other than the one the PR closes. The review page shows every STUB in red under Brief coverage (bin/brief-ledger coverage).",
+      "check": "gaps"
+    },
+    {
       "id": "gate", "title": "Local gate passed on the head", "who": "script", "applies": "pr",
       "artifact": "Commit status `local/gate` success on the PR's head (`ship local-ci`), or `ship/reviewed` success, which the ship script posts only after the gate passed.",
       "check": "status",
@@ -101,19 +106,19 @@
     }
   ],
   "paths": {
-    "idea": { "title": "A new idea", "stages": ["research", "explainer", "grill", "ticket", "wayfinder", "trace", "start", "build", "gate", "review", "ship_command", "reviewed", "ship", "startable"] },
-    "bug": { "title": "A plain bug: the ticket comes first", "stages": ["ticket", "research", "wayfinder", "trace", "start", "build", "gate", "review", "ship_command", "reviewed", "ship", "startable"] }
+    "idea": { "title": "A new idea", "stages": ["research", "explainer", "grill", "ticket", "wayfinder", "trace", "start", "build", "gaps", "gate", "review", "ship_command", "reviewed", "ship", "startable"] },
+    "bug": { "title": "A plain bug: the ticket comes first", "stages": ["ticket", "research", "wayfinder", "trace", "start", "build", "gaps", "gate", "review", "ship_command", "reviewed", "ship", "startable"] }
   },
   "transitions": [
     ["idea", "research", "new idea"], ["idea", "ticket", "plain bug, ticket first"], ["research", "explainer", "idea"], ["explainer", "grill"],
     ["grill", "ticket", "tickets filed"], ["ticket", "research", "bug"], ["research", "wayfinder", "bug"], ["ticket", "wayfinder", "idea"],
-    ["wayfinder", "trace", "a client use case"], ["wayfinder", "start"], ["trace", "start"], ["start", "research", "start refused, a start item is missing"], ["start", "build", "owner replies start n"], ["build", "gate"],
+    ["wayfinder", "trace", "a client use case"], ["wayfinder", "start"], ["trace", "start"], ["start", "research", "start refused, a start item is missing"], ["start", "build", "owner replies start n"], ["build", "gaps"], ["gaps", "build", "a gap has no ticket"], ["gaps", "gate"],
     ["gate", "build", "gate failed"], ["gate", "review"], ["review", "ship_command"], ["ship_command", "reviewed"],
     ["reviewed", "ship"], ["ship", "build", "owner asks for changes"], ["ship", "startable", "owner runs the ship command"], ["startable", "start", "agent proposes the unlocked tickets"]
   ],
   "gate_start": ["research", "explainer", "grill", "wayfinder", "trace"],
-  "gate_ready": ["ticket", "build", "gate", "review", "ship_command"],
-  "gate_merge": ["ticket", "build", "gate", "review", "ship_command", "reviewed"],
+  "gate_ready": ["ticket", "build", "gaps", "gate", "review", "ship_command"],
+  "gate_merge": ["ticket", "build", "gaps", "gate", "review", "ship_command", "reviewed"],
   "rules": [
     "Two owner gates only: the owner's `start <n>` and the ship command. Agents and scripts run every other stage and never wait on the owner in between; where a step would ask, the agent takes its recommended answer and writes it where the owner reads it.",
     "Every ticket or PR an agent mentions is its GitHub link (`[#187](https://github.com/<owner>/<repo>/issues/187)`), never a bare number, so the owner sees what it is about.",

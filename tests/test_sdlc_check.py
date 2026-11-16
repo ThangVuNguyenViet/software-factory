@@ -370,5 +370,49 @@ class Trace(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout)
 
 
+class Gaps(unittest.TestCase):
+    """sf#206: nestle-vn PR #83 said "not yet written by the model" with no ticket, and merged; a stated gap or a stub needs one."""
+
+    run_check = SdlcCheck.run_check
+    base_answers = SdlcCheck.base_answers
+
+    def ready(self, body, files=(), issues=None):
+        answers = self.base_answers(pull(5, GOOD_BODY + body))
+        answers[f'repos/{REPO}/pulls/5/files?per_page=100'] = list(files)
+        for n, state in (issues or {}).items():
+            answers[f'repos/{REPO}/issues/{n}'] = {'number': n, 'state': state, 'body': '', 'labels': []}
+        done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '5')
+        return done
+
+    def test_a_still_missing_bullet_with_no_ticket_link_fails_the_ready_gate(self):
+        done = self.ready('\n## Still missing\n\n- Replies are not yet written by the model.\n')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('Every stated gap and stub has a ticket: "Replies are not yet written by the model." (under Not done', done.stdout)
+
+    def test_with_a_link_to_an_open_ticket_it_passes(self):
+        done = self.ready('\n## Still missing\n\n- Replies are not yet written by the model (#104).\n', issues={104: 'open'})
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def test_a_closed_ticket_or_the_one_this_pr_closes_does_not_count(self):
+        for body in ('\n**Not done here**\n- model replies, #104\n', '\nNot done:\n- model replies, see #10\n'):
+            with self.subTest(body=body):
+                done = self.ready(body, issues={104: 'closed'})
+                self.assertEqual(done.returncode, 1, done.stdout)
+
+    def test_bullets_after_the_gap_section_are_not_gaps(self):
+        done = self.ready('\n## Not done\n\n- model replies (#104)\n\n## Tests\n\n- 12 pass\n', issues={104: 'open'})
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def test_a_stub_the_pr_adds_needs_an_open_ticket_on_its_line(self):
+        stub = {'filename': 'agent.ts', 'patch': '@@ -1 +1,2 @@\n+// STUB(SALES-1.L09): replies composed in code\n context'}
+        done = self.ready('', files=[stub])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('agent.ts: `// STUB(SALES-1.L09): replies composed in code` declares a stub with no open ticket', done.stdout)
+        stub['patch'] = stub['patch'].replace('in code', 'in code, #104')
+        self.assertEqual(self.ready('', files=[stub], issues={104: 'open'}).returncode, 0)
+        removed = {'filename': 'agent.ts', 'patch': '-// STUB(SALES-1.L09): replies composed in code'}
+        self.assertEqual(self.ready('', files=[removed]).returncode, 0, 'a stub the PR removes is not a new gap')
+
+
 if __name__ == '__main__':
     unittest.main()
