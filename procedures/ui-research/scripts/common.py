@@ -49,6 +49,11 @@ def slug(text):
     return '-'.join(part for part in keep.split('-') if part)[:60] or 'ui'
 
 
+def reference_id(ref):
+    """One reference's key on the references page and in its `verdicts` collection (page.py, bin/reference-verdicts)."""
+    return slug(ref.get('name') or ref.get('url') or '')
+
+
 def check(path, minimum):
     """The gate's own check of references.json, so the procedure and the gate cannot disagree."""
     run = subprocess.run(['node', str(CHECK), str(path), str(minimum)], capture_output=True, text=True, check=False)
