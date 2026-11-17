@@ -1,0 +1,513 @@
+#!/usr/bin/env python3
+"""The brief ledger: every line of a client's use-case brief is one row, so a line nobody ticketed cannot disappear (sf#204).
+
+  brief-ledger init <brief> --case ID [--quotes FILE] [--dir requirements] [--title T]
+        writes <dir>/<ID>.json: one row per brief line. Without --quotes each sentence and bullet of the brief is a line; with --quotes
+        (one quote per line, `#` comments) the rows are those quotes, each of which must be in the brief word for word. A quote may join
+        fragments with ` … `, each of which must be in the brief; `@source <file>` before a quote reads it from another copy.
+  brief-ledger diff <ID> --from <url|file> [--old <file>] [--dir requirements] [--apply]
+        compares the live brief (--from) with the saved copy (--old, default the ledger's source) and lists the added, changed and
+        removed lines, then each ledger row the change touches. --apply writes them: a changed or removed row goes back to `not`
+        (its tickets move to `was_tickets`) until a ticket covers it again, and an added line becomes a new `not` row.
+  brief-ledger check [ID ...] [--dir requirements]
+        exit 1 naming each problem: an unknown status, a duplicate id, a quote no longer in its source, a `parked` row whose
+        `decision` does not name the owner, the date and a link to the owner's message or decision card, and a handoff ask
+        (<dir>/handoffs/*.md) with no `->` answer.
+  brief-ledger report [ID ...] [--dir requirements] [--json]
+        the coverage count per case, for example `SALES-1: 7 of 62 built (30 part, 25 not, 0 parked)`.
+  brief-ledger set <ROW-ID> [--status S] [--ticket N ...] [--decision-by WHO --decision-date D --decision-link URL] [--dir requirements]
+        changes one row, so no agent edits the JSON by hand.
+  brief-ledger handoff <transcript ...> [--dir requirements] [--out FILE] [--since ISO]
+        when work moves between harnesses, pulls every message a person wrote from the transcripts (Claude Code and Pi .jsonl, AO's
+        Pi sessions, or a plain {"role","text","ts"} .jsonl), not only one kind, into one checklist. Every message that names a case,
+        a row, the brief or the UI is an ask and needs `-> <ROW-ID>`, `-> <ticket link or #n>` or `-> none: <why>`; check fails until
+        each has one.
+
+A brief is a Markdown file of `### <ID> — <title>` sections with `**Problem.**`, `**Outcomes.**`, `**Users.**`, `**Data.**` and
+`**Tech.**` parts (the form nestle-vn keeps in docs/research), or a BeyondPilot export (a JSON list of {title, sections}), or a URL to
+either, or to the brief's web page. Rows: {id: "<ID>.L01", section, quote, status: built|part|not|parked, tickets, decision}.
+"""
+
+import argparse
+import datetime as dt
+import difflib
+import glob
+import html
+import json
+import os
+import re
+import sys
+import urllib.request
+from pathlib import Path
+
+STATUSES = ('built', 'part', 'not', 'parked')
+SECTIONS = {
+    'problem': 'Problem',
+    'problem statement': 'Problem',
+    'today': 'Today',
+    'outcomes': 'Outcomes',
+    'expected outcomes and success metrics': 'Outcomes',
+    'users': 'Users',
+    'target users and impacted teams': 'Users',
+    'data': 'Data',
+    'data availability and readiness': 'Data',
+    'tech': 'Tech',
+    'relevant ai technologies': 'Tech',
+    'integration, deployment and infrastructure': 'Integration',
+    'current process': 'Today',
+    'current solution': 'Today',
+}
+JOIN = ' … '
+LINK = re.compile(r'https?://\S+')
+ROW_ID = re.compile(r'\b([A-Z][A-Z0-9]*(?:-[A-Z0-9.]*[A-Z0-9])?)\.L(\d{2,})\b')
+
+
+def norm(text):
+    """Text as compared: dashes, quotes and spacing unified, case folded, no closing full stop."""
+    text = text.replace('–', '-').replace('—', '-').replace('’', "'").replace('‘', "'").replace('“', '"').replace('”', '"')
+    text = text.replace('•', ' ').replace(' ', ' ')
+    return re.sub(r'\s+', ' ', text).strip().lower().rstrip('.').strip()
+
+
+# ---------------------------------------------------------------- reading a brief
+
+
+def fetch(where):
+    if re.match(r'https?://', where):
+        request = urllib.request.Request(where, headers={'User-Agent': 'brief-ledger'})
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            return answer.read().decode('utf-8', 'replace')
+    return Path(where).read_text()
+
+
+def page_text(raw):
+    """A web page as Markdown-ish text: headings, paragraphs and list items on their own lines."""
+    raw = re.sub(r'(?is)<(script|style|noscript)\b.*?</\1>', '', raw)
+    raw = re.sub(r'(?i)<li\b[^>]*>', '\n- ', raw)
+    raw = re.sub(r'(?i)<h[1-6]\b[^>]*>', '\n\n**', raw)
+    raw = re.sub(r'(?i)</h[1-6]>', '.**\n', raw)
+    raw = re.sub(r'(?i)<(?:br|/p|/div|/li|/ul|/ol|/section)\b[^>]*>', '\n', raw)
+    text = html.unescape(re.sub(r'<[^>]+>', '', raw))
+    return '\n'.join(line.strip() for line in text.splitlines())
+
+
+def cases_in(text):
+    """{case id: {'title', 'parts': [(section, text)]}} from a brief in any of the accepted forms."""
+    stripped = text.lstrip()
+    if stripped.startswith('['):
+        found = {}
+        for item in json.loads(text):
+            title = item.get('title') or ''
+            m = re.match(r'\s*([A-Z][A-Z0-9]*(?:-[A-Z0-9.]*[A-Z0-9])?)\s+[—–-]\s+(.*)', title)
+            if not m:
+                continue
+            parts = [(SECTIONS.get(name.lower(), name), body) for name, body in (item.get('sections') or {}).items()]
+            found[m.group(1)] = {'title': m.group(2).strip(), 'parts': parts}
+        return found
+    if re.search(r'(?i)<html|<body|<div', text[:5000]):
+        text = page_text(text)
+    found = {}
+    for m in re.finditer(r'(?ms)^#{2,3} ([A-Z][A-Z0-9]*(?:-[A-Z0-9.]*[A-Z0-9])?) [—–-] (.+?)$(.*?)(?=^#{1,3} |\Z)', text):
+        parts, section = [], 'Problem'
+        for chunk in re.split(r'(\*\*[^*\n]+?\.?\*\*)', m.group(3)):
+            head = re.fullmatch(r'\*\*([^*\n]+?)\.?\*\*', chunk.strip())
+            if head:
+                section = SECTIONS.get(head.group(1).strip().rstrip('.').lower(), head.group(1).strip().rstrip('.'))
+            elif chunk.strip():
+                parts.append((section, chunk))
+        found[m.group(1)] = {'title': m.group(2).strip().rstrip('.'), 'parts': parts}
+    return found
+
+
+def units(case):
+    """The brief's lines in order, as (section, text): each bullet, and each sentence of prose. The Tech part's `Based on` gloss is ours."""
+    out = []
+    for section, body in case['parts']:
+        for raw in body.splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            if re.fullmatch(r'(?i)today:?', line):
+                section = 'Today'
+                continue
+            bullet = re.match(r'^(?:[-*•]|\d+\.)\s+(.*)', line)
+            if section == 'Tech':
+                line = re.split(r'\s+Based on\b', line)[0]
+            if bullet:
+                pieces = [bullet.group(1)]
+            else:
+                pieces = re.split(r'(?<=[.!?])\s+(?=[A-Z“"(])', line)
+            for piece in pieces:
+                piece = piece.strip()
+                if piece.lower().startswith('today:'):
+                    section, piece = 'Today', piece[6:].strip()
+                if norm(piece) and not norm(piece).startswith('note:'):
+                    out.append((section, piece.rstrip()))
+    return out
+
+
+def case_text(case):
+    return norm(' '.join(text for _, text in units(case)) + ' ' + ' '.join(body for _, body in case['parts']))
+
+
+def in_brief(quote, case):
+    whole = case_text(case)
+    return all(norm(fragment) in whole for fragment in quote.split(JOIN.strip()) if norm(fragment))
+
+
+def section_of(quote, case):
+    first = norm(quote.split(JOIN.strip())[0])
+    return next((section for section, text in units(case) if first in norm(text)), None) or next(
+        (section for section, body in case['parts'] if first in norm(body)), 'Problem'
+    )
+
+
+# ---------------------------------------------------------------- the ledger file
+
+
+def ledger_path(folder, case):
+    return Path(folder) / f'{case}.json'
+
+
+def load(folder, case):
+    path = ledger_path(folder, case)
+    if not path.exists():
+        raise SystemExit(f'brief-ledger: no ledger for {case} at {path}; run `brief-ledger init <brief> --case {case}` first')
+    return json.loads(path.read_text())
+
+
+def save(folder, ledger):
+    path = ledger_path(folder, ledger['case'])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(ledger, indent=1, ensure_ascii=False) + '\n')
+    return path
+
+
+def all_cases(folder):
+    return sorted(Path(p).stem for p in glob.glob(str(Path(folder) / '*.json')))
+
+
+def next_id(ledger):
+    taken = [int(ROW_ID.search(row['id']).group(2)) for row in ledger['lines'] if ROW_ID.search(row['id'])]
+    return f'{ledger["case"]}.L{(max(taken) if taken else 0) + 1:02d}'
+
+
+def row(case_id, n, section, quote, source=None):
+    entry = {'id': f'{case_id}.L{n:02d}', 'section': section, 'quote': quote, 'status': 'not', 'tickets': [], 'decision': None}
+    if source:
+        entry['source'] = source
+    return entry
+
+
+def read_case(where, case_id):
+    found = cases_in(fetch(where))
+    if case_id not in found:
+        raise SystemExit(f'brief-ledger: {where} has no brief {case_id} (it has {", ".join(sorted(found)) or "none"})')
+    return found[case_id]
+
+
+def init(args):
+    case = read_case(args.brief, args.case)
+    lines = []
+    if args.quotes:
+        source = None
+        for raw in Path(args.quotes).read_text().splitlines():
+            quote = raw.strip()
+            if not quote or quote.startswith('#'):
+                continue
+            if quote == '@source' or quote.startswith('@source '):
+                source = quote[len('@source') :].strip() or None
+                continue
+            where = read_case(source, args.case) if source else case
+            if not in_brief(quote, where):
+                raise SystemExit(f'brief-ledger: not in {source or args.brief} word for word: {quote!r}')
+            lines.append(row(args.case, len(lines) + 1, section_of(quote, where), quote, source))
+    else:
+        lines = [row(args.case, i, section, text) for i, (section, text) in enumerate(units(case), 1)]
+    ledger = {
+        'case': args.case,
+        'title': args.title or case['title'],
+        'source': args.brief,
+        'read': args.read or dt.date.today().isoformat(),
+        'lines': lines,
+    }
+    path = ledger_path(args.dir, args.case)
+    if path.exists() and not args.force:
+        raise SystemExit(f'brief-ledger: {path} exists; use `diff` to bring it up to date, or --force to start over')
+    print(f'{save(args.dir, ledger)}: {len(lines)} lines of {args.case}')
+    return 0
+
+
+# ---------------------------------------------------------------- diff
+
+
+def compare(old, new):
+    """(added, changed [(old, new)], removed) between two lists of brief lines."""
+    old_texts, new_texts = [t for _, t in units(old)], [t for _, t in units(new)]
+    old_n, new_n = {norm(t) for t in old_texts}, {norm(t) for t in new_texts}
+    gone = [t for t in old_texts if norm(t) not in new_n]
+    came = [t for t in new_texts if norm(t) not in old_n]
+    changed = []
+    for text in list(gone):
+        best = max(came, key=lambda c: difflib.SequenceMatcher(None, norm(text), norm(c)).ratio(), default=None)
+        if best is not None and difflib.SequenceMatcher(None, norm(text), norm(best)).ratio() >= 0.6:
+            changed.append((text, best))
+            gone.remove(text)
+            came.remove(best)
+    return came, changed, gone
+
+
+def diff(args):
+    ledger = load(args.dir, args.case)
+    try:
+        old = read_case(args.old or ledger['source'], args.case)
+    except SystemExit:
+        print(f'{args.case}: not in {args.old or ledger["source"]}, so every line of the live brief is new')
+        old = {'title': '(none)', 'parts': []}
+    new = read_case(args.source, args.case)
+    added, changed, removed = compare(old, new)
+    out = [f'{args.case}: {old["title"]} -> {new["title"]}' if norm(old['title']) != norm(new['title']) else f'{args.case}: {new["title"]}']
+    out += [f'+ {t}' for t in added] + [f'~ {a}\n  -> {b}' for a, b in changed] + [f'- {t}' for t in removed]
+    touched = []
+    for entry in ledger['lines']:
+        if entry.get('gone') or entry.get('source'):
+            continue
+        if not in_brief(entry['quote'], new):
+            touched.append(entry)
+    out += [f'! {e["id"]} ({e["status"]}) is no longer in the brief as quoted: {e["quote"]}' for e in touched]
+    quoted = [norm(e['quote']) for e in ledger['lines'] if not e.get('gone')]
+    related = lambda q, t: bool(q) and (q in norm(t) or norm(t) in q)
+    # A changed line a row quoted is that row's new wording, not a new line.
+    taken = {b for a, b in changed if any(related(q, a) for q in quoted)}
+    fresh = [t for t in added + [b for _, b in changed] if t not in taken and not any(related(q, t) for q in quoted)]
+    out += [f'? new line no row covers: {t}' for t in fresh]
+    if not (added or changed or removed or touched):
+        out.append('no change')
+    print('\n'.join(out))
+    if args.apply:
+        today = dt.date.today().isoformat()
+        for entry in touched:
+            replacement = next((b for a, b in changed if norm(entry['quote']) in norm(a) or norm(a) in norm(entry['quote'])), None)
+            entry['was_quote'], entry['changed'] = entry['quote'], today
+            if replacement:
+                entry['quote'] = replacement
+            else:
+                entry['gone'] = today
+            entry['was_tickets'] = entry.get('tickets') or []
+            entry['status'], entry['tickets'] = 'not', []
+        for text in fresh:
+            ledger['lines'].append({**row(args.case, 0, section_of(text, new), text), 'id': next_id(ledger), 'added': today})
+        ledger['source'], ledger['read'] = args.source, today
+        print(f'{save(args.dir, ledger)}: {len(touched)} rows back to not, {len(fresh)} added')
+    return 0
+
+
+# ---------------------------------------------------------------- check and report
+
+
+def problems_of(ledger, folder):
+    found, seen = [], set()
+    case = ledger.get('case') or '?'
+    sources = {}
+    for entry in ledger.get('lines') or []:
+        rid = entry.get('id', '?')
+        if rid in seen:
+            found.append(f'{rid}: the id is used twice')
+        seen.add(rid)
+        if not str(rid).startswith(f'{case}.L'):
+            found.append(f'{rid}: the id does not start with {case}.L')
+        if entry.get('status') not in STATUSES:
+            found.append(f'{rid}: status {entry.get("status")!r} is not one of {", ".join(STATUSES)}')
+        if entry.get('status') == 'parked':
+            decision = entry.get('decision') if isinstance(entry.get('decision'), dict) else {}
+            if not (decision.get('by') and decision.get('date') and LINK.search(str(decision.get('link') or ''))):
+                found.append(
+                    f'{rid}: parked with no owner decision: only the owner parks a line, so `decision` names who decided (by), when (date) '
+                    "and a link to the owner's message or decision card (link)"
+                )
+        if entry.get('gone'):
+            continue
+        source = entry.get('source') or ledger.get('source')
+        if source and not re.match(r'https?://', source):
+            path = next((p for p in (Path(source), Path(folder).parent / source) if p.exists()), None)
+            if path:
+                if source not in sources:
+                    sources[source] = cases_in(path.read_text()).get(case)
+                where = sources[source]
+                if where and not in_brief(entry.get('quote') or '', where):
+                    found.append(f'{rid}: the quote is no longer in {source}: run `brief-ledger diff {case} --from <the live brief>`')
+    return found
+
+
+def handoff_problems(folder):
+    found = []
+    for path in sorted(glob.glob(str(Path(folder) / 'handoffs' / '*.md'))):
+        for number, line in enumerate(Path(path).read_text().splitlines(), 1):
+            if line.startswith('- [ ] ASK') and not re.search(r'->\s*\S', line):
+                found.append(f'{path}:{number}: an owner ask with no answer: add `-> <ROW-ID>`, `-> <ticket link>` or `-> none: <why>`')
+    return found
+
+
+def check(args):
+    cases = args.case or all_cases(args.dir)
+    found = []
+    for case in cases:
+        found += [f'{case}: {p}' for p in problems_of(load(args.dir, case), args.dir)]
+    found += handoff_problems(args.dir)
+    if found:
+        print('brief-ledger check failed:\n' + '\n'.join(f'- {p}' for p in found))
+        return 1
+    print(f'brief-ledger: {len(cases)} ledger{"s" * (len(cases) != 1)} pass')
+    return 0
+
+
+def counts(ledger):
+    live = [e for e in ledger['lines'] if not e.get('gone')]
+    tally = {s: sum(1 for e in live if e['status'] == s) for s in STATUSES}
+    return {'case': ledger['case'], 'lines': len(live), **tally}
+
+
+def report(args):
+    rows = [counts(load(args.dir, case)) for case in (args.case or all_cases(args.dir))]
+    if args.json:
+        print(json.dumps(rows, indent=1))
+        return 0
+    for c in rows:
+        print(f'{c["case"]}: {c["built"]} of {c["lines"]} built ({c["part"]} part, {c["not"]} not, {c["parked"]} parked)')
+    if len(rows) > 1:
+        print(f'all: {sum(c["built"] for c in rows)} of {sum(c["lines"] for c in rows)} built')
+    return 0
+
+
+def set_row(args):
+    m = ROW_ID.search(args.row)
+    if not m:
+        raise SystemExit(f'brief-ledger: {args.row} is not a row id like SALES-1.L03')
+    ledger = load(args.dir, m.group(1))
+    entry = next((e for e in ledger['lines'] if e['id'] == args.row), None)
+    if not entry:
+        raise SystemExit(f'brief-ledger: {m.group(1)} has no row {args.row}')
+    if args.status:
+        entry['status'] = args.status
+    if args.ticket:
+        entry['tickets'] = sorted({*entry.get('tickets', []), *args.ticket}, key=str)
+    if args.decision_by or args.decision_date or args.decision_link:
+        entry['decision'] = {'by': args.decision_by, 'date': args.decision_date, 'link': args.decision_link}
+    problems = problems_of({**ledger, 'lines': [entry]}, args.dir)
+    if problems:
+        print('\n'.join(problems))
+        return 1
+    save(args.dir, ledger)
+    print(f'{args.row}: {entry["status"]}' + (f', tickets {", ".join(map(str, entry["tickets"]))}' if entry['tickets'] else ''))
+    return 0
+
+
+# ---------------------------------------------------------------- handoff
+
+
+def blocks_text(content):
+    if isinstance(content, str):
+        return content
+    return '\n'.join(b.get('text') or '' for b in content or [] if isinstance(b, dict) and b.get('type') == 'text')
+
+
+def person_messages(path):
+    """(timestamp, harness, text) for every message a person wrote in one transcript, whichever harness wrote it."""
+    out = []
+    for raw in Path(path).read_text(errors='replace').splitlines():
+        try:
+            item = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(item, dict):
+            continue
+        when = item.get('timestamp') or item.get('ts') or ''
+        if item.get('type') == 'message' and isinstance(item.get('message'), dict):  # Pi, and AO's Pi workers
+            msg = item['message']
+            if msg.get('role') == 'user':
+                out.append((when, 'pi', blocks_text(msg.get('content'))))
+        elif item.get('type') == 'user' and isinstance(item.get('message'), dict):  # Claude Code
+            if item.get('isMeta') or item.get('toolUseResult') is not None:
+                continue
+            content = item['message'].get('content')
+            if isinstance(content, list) and any(isinstance(b, dict) and b.get('type') == 'tool_result' for b in content):
+                continue
+            out.append((when, 'claude-code', blocks_text(content)))
+        elif item.get('role') in ('user', 'owner', 'human') and isinstance(item.get('text'), str):  # plain
+            out.append((when, 'plain', item['text']))
+    return [(w, h, t.strip()) for w, h, t in out if t.strip() and not t.lstrip().startswith(('<system-reminder>', '<command-'))]
+
+
+def handoff(args):
+    known = all_cases(args.dir) if Path(args.dir).exists() else []
+    names = re.compile(r'(?i)\b(?:' + '|'.join(re.escape(c) for c in known) + r')\b' if known else r'(?!x)x')
+    asks = re.compile(r'(?i)\b(?:brief|use ?cases?|requirements?|UI|screens?|must|need|conform|pilot)\b')
+    seen, lines = set(), []
+    for path in args.transcripts:
+        for when, harness, text in person_messages(path):
+            key = norm(text)[:400]
+            if key in seen or (args.since and when and when < args.since):
+                continue
+            seen.add(key)
+            flat = re.sub(r'\s+', ' ', text)
+            tag = 'ASK' if (ROW_ID.search(text) or names.search(text) or asks.search(text)) else 'said'
+            lines.append((when, f'- [ ] {tag} {when or "?"} ({harness}, {Path(path).name}): {flat[:600]}'))
+    lines.sort()
+    body = [
+        f'# Handoff, {dt.date.today().isoformat()}',
+        '',
+        (
+            'Every message a person wrote in the transcripts below. Each ASK needs `-> <ROW-ID>` (a ledger row), `-> <ticket link or #n>` '
+            'or `-> none: <why>` at the end of its line; `brief-ledger check` fails until every ASK has one.'
+        ),
+        '',
+        *[f'- {p}' for p in args.transcripts],
+        '',
+        *[text for _, text in lines],
+    ]
+    out = Path(args.out) if args.out else Path(args.dir) / 'handoffs' / f'{dt.date.today().isoformat()}.md'
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text('\n'.join(body) + '\n')
+    print(f'{out}: {len(lines)} messages, {sum(1 for _, t in lines if " ASK " in t)} asks to answer')
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest='command', required=True)
+    p = sub.add_parser('init')
+    p.add_argument('brief')
+    p.add_argument('--case', required=True)
+    p.add_argument('--quotes')
+    p.add_argument('--title')
+    p.add_argument('--read', help='the date the brief was read (default today)')
+    p.add_argument('--force', action='store_true')
+    p = sub.add_parser('diff')
+    p.add_argument('case')
+    p.add_argument('--from', dest='source', required=True)
+    p.add_argument('--old')
+    p.add_argument('--apply', action='store_true')
+    for name in ('check', 'report'):
+        p = sub.add_parser(name)
+        p.add_argument('case', nargs='*')
+        if name == 'report':
+            p.add_argument('--json', action='store_true')
+    p = sub.add_parser('set')
+    p.add_argument('row')
+    p.add_argument('--status', choices=STATUSES)
+    p.add_argument('--ticket', action='append', default=[])
+    p.add_argument('--decision-by')
+    p.add_argument('--decision-date')
+    p.add_argument('--decision-link')
+    p = sub.add_parser('handoff')
+    p.add_argument('transcripts', nargs='+')
+    p.add_argument('--out')
+    p.add_argument('--since')
+    for p in sub.choices.values():
+        p.add_argument('--dir', default=os.environ.get('BRIEF_LEDGER_DIR', 'requirements'))
+    args = parser.parse_args(argv)
+    return {'init': init, 'diff': diff, 'check': check, 'report': report, 'set': set_row, 'handoff': handoff}[args.command](args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
