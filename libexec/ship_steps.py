@@ -25,11 +25,14 @@ STEPS = {
     'merge-button': 'merge-button',
     'gate-run': 'gate-run',
     'gate-census': 'gate-census',
+    'gate-postgres': 'gate-postgres',
     'ratchet': 'ratchet',
     'ui-references': 'ui-references',
     'check-explainer': 'check-explainer',
 }
-OLD_NAMES = {script: verb for verb, script in STEPS.items()}
+# Steps added after the rename have no old name in bin/.
+NEW_STEPS = {'gate-postgres'}
+OLD_NAMES = {script: verb for verb, script in STEPS.items() if verb not in NEW_STEPS}
 
 
 def command(verb):
