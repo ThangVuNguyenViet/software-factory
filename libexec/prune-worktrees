@@ -92,6 +92,10 @@ def main(argv=None):
     parser.add_argument('--apply', action='store_true', help='archive and clean up (default: list only)')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
+    elsewhere = machine.no_sessions_here('prune-worktrees', 'prune')
+    if elsewhere:
+        print(json.dumps([]) if args.json else elsewhere)
+        return 0
     try:
         sessions = {s['id']: s for s in machine.ao_json('session', 'ls', '--all', '--include-terminated').get('data', [])}
         projects = args.project or [p['id'] for p in machine.ao_json('project', 'ls').get('projects') or []]

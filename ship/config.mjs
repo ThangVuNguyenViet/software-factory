@@ -3,11 +3,11 @@
 //
 //   "review": {
 //     "context": "ship/reviewed",     the commit status that says the review page shows that commit
-//     "project": "<id>",              the Orchestrator project whose sessions register the review pages (AO_PROJECT_ID wins)
+//     "project": "<id>",              the harness project whose sessions register the review pages (its publisher may read its own)
 //     "build": "<command>",           what builds the page, named in messages that ask for a new one
 //     "publisher": "<name>",          the ship/publishers/ adapter to ask for; SHIP_PUBLISHER wins. Empty: the session's, else local
 //     "skip": ["*.md", ...],          files whose change needs no code review (libexec/ship_review.py DEFAULT_SKIP when absent)
-//     "effort": "medium",             the AO reviewer's effort for this project's one review per head
+//     "effort": "medium",             the code reviewer's effort for this project's one review per head
 //     "merge": "<command>",           the terminal command that merges only the reviewed commit, with {pr}, {commit}, {repo}, {root}
 //                                     (the main checkout) and {factory} (software-factory's), so it runs from any folder; shown on the PR
 //     "proseWords": 300,              the most words of prose a ship review page may carry (review/review-page.mjs)

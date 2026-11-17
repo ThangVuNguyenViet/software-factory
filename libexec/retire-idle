@@ -69,6 +69,10 @@ def main(argv=None):
     )
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
+    elsewhere = machine.no_sessions_here('retire-idle', 'retire')
+    if elsewhere:
+        print(json.dumps([]) if args.json else elsewhere)
+        return 0
     try:
         sessions = [s for s in machine.ao_sessions() if not args.project or s.get('projectId') in args.project]
     except machine.Unavailable as error:
