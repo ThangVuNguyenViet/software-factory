@@ -171,6 +171,48 @@ class SdlcCheck(unittest.TestCase):
         done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10')
         self.assertEqual(done.returncode, 0, done.stdout)
 
+    def test_a_ui_ticket_starts_only_once_the_owner_judged_every_reference(self):
+        # sf#221: the owner judges each UI reference on the references page; bin/reference-verdicts copies the verdicts onto the ticket.
+        page = 'https://claude.ai/artifact/refs1'
+        ui = {**TICKET, 'body': 'Do it.\n\nResearch: research/landing.md', 'labels': [{'name': 'ui'}], 'comments': 1}
+        answers = self.base_answers(pull(5, GOOD_BODY), ticket=ui)
+        comments = f'repos/{REPO}/issues/10/comments?per_page=100'
+        answers[comments] = [{'body': 'Looks good.'}]
+        done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('the UI references are not judged', done.stdout)
+        self.assertIn('no `References page:` link', done.stdout)
+
+        def verdicts(*rows):
+            return (
+                '<!-- ui-reference-verdicts -->\nReferences page: '
+                + page
+                + '\n\n| Verdict | Reference | Note |\n| --- | --- | --- |\n'
+                + ''.join(f'| {v} | [{name}](https://{name}.example) | |\n' for v, name in rows)
+            )
+
+        answers[comments] = [{'body': verdicts(('good', 'Delirium'), ('pending', 'Hopduvel'), ('bad', 'Stone'))}]
+        done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('the owner has not judged 1 of 3 references: Hopduvel', done.stdout)
+        done, report = self.run_check(answers, '--json', 'report.json')
+        self.assertEqual(report['rows'][0]['stages']['references'], 'missing')
+        done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '5')
+        self.assertEqual(done.returncode, 0, 'the verdicts gate start, never ready: ' + done.stdout)
+
+        answers[comments].append({'body': verdicts(('good', 'Delirium'), ('neutral', 'Hopduvel'), ('bad', 'Stone'))})
+        done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10')
+        self.assertEqual(done.returncode, 0, 'the newest verdicts count: ' + done.stdout)
+        done, report = self.run_check(answers, '--json', 'report.json')
+        self.assertEqual(report['rows'][0]['stages']['references'], 'ok')
+
+    def test_a_ticket_that_builds_no_ui_needs_no_judged_references(self):
+        answers = self.base_answers(pull(5, GOOD_BODY), ticket={**TICKET, 'body': 'Research: research/connectors.md'})
+        done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10')
+        self.assertEqual(done.returncode, 0, done.stdout)
+        done, report = self.run_check(answers, '--json', 'report.json')
+        self.assertEqual(report['rows'][0]['stages']['references'], 'n/a')
+
     def test_a_ticket_on_no_map_may_not_start_and_a_pr_is_not_a_ticket(self):
         answers = self.base_answers(pull(5, GOOD_BODY))
         answers[f'repos/{REPO}/issues/10'] = {**TICKET, 'body': 'Research: none needed, a typo', 'parent_issue_url': None}

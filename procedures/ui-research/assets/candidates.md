@@ -9,4 +9,8 @@ the products this audience already uses every day, then one best-in-class exampl
 Dribbble shot or a template gallery: a reference is what a real product ships. For each, give the exact page URL that shows the
 screen (not the home page when the screen is deeper), and pick one or two more than {minimum}, since a page can fail to capture.
 
-Return JSON with `candidates`: a list of {"name": "<product>", "url": "<https page>"}.
+Weigh each by its fit to our product's style, as the ticket or the project names it (for Baron Bier, a Belgian beer house: European
+first, then US): `fit` 1 is the closest, 2 near, 3 far. Most candidates should be fit 1 or 2; a far one only when nothing close does
+the job.
+
+Return JSON with `candidates`: a list of {"name": "<product>", "url": "<https page>", "fit": 1|2|3}.

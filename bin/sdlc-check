@@ -15,7 +15,7 @@ Everything is read from GitHub over REST (`gh api -X GET`), never GraphQL, and n
 read. SDLC_GH replaces the gh binary (the tests use a fake); SDLC_SPEC replaces sdlc/sdlc.json.
 
 A stage is ok, missing, bad (its artifact says the cycle was broken, such as a merge with no review on record) or n/a (it does not
-apply: the idea-only stages for a ticket that is not a new idea, the merge stages for an open PR). A PR whose head branch matches
+apply: the idea-only stages for a ticket that is not a new idea, the UI references for a ticket that builds no UI, the merge stages for an open PR). A PR whose head branch matches
 `not_in_cycle` is listed apart, with the reason, and is never gated.
 """
 
@@ -116,6 +116,35 @@ def ticket_text(ticket):
     return '\n'.join(
         [ticket['issue'].get('body') or '', (ticket['map'] or {}).get('body') or ''] + [c.get('body') or '' for c in ticket['comments']]
     )
+
+
+# The owner's verdicts on a UI ticket's references, as bin/reference-verdicts writes them onto the ticket: a marked block with the
+# `References page:` link and one table row per reference, `| good | [Name](url) | note |`. The newest marked block counts.
+VERDICT_MARK = '<!-- ui-reference-verdicts -->'
+PAGE_LINK = re.compile(r'(?i)references page:\**\s*<?(https://[^\s>)]+)')
+VERDICT_ROW = re.compile(r'^\|\s*(?P<verdict>[^|\n]*?)\s*\|\s*\[(?P<name>[^\]\n]*)\]\((?P<url>[^)\s]+)\)', re.MULTILINE)
+VERDICTS = {'good', 'bad', 'neutral'}
+
+
+def is_ui(cycle, ticket):
+    return bool(ticket) and bool(labels(ticket['issue']) & {x.lower() for x in cycle.get('ui_labels', [])})
+
+
+def verdict_problems(ticket):
+    """What a UI ticket lacks of its judged references: the page link, the verdicts, a verdict on every reference."""
+    texts = [ticket['issue'].get('body') or ''] + [c.get('body') or '' for c in ticket['comments']]
+    block = next((text for text in reversed(texts) if VERDICT_MARK in text), None)
+    if block is None:
+        page = any(PAGE_LINK.search(text) for text in texts)
+        return [('the verdicts are not on the ticket' if page else 'no `References page:` link') + ' (run `bin/reference-verdicts`)']
+    problems = [] if PAGE_LINK.search(block) else ['the verdicts name no `References page:` link (the published page)']
+    rows = list(VERDICT_ROW.finditer(block))
+    if not rows:
+        problems.append('the verdicts list no reference')
+    pending = [row['name'] or row['url'] for row in rows if row['verdict'].strip('*_` ').lower() not in VERDICTS]
+    if pending:
+        problems.append(f'the owner has not judged {len(pending)} of {len(rows)} references: ' + ', '.join(pending[:8]))
+    return problems
 
 
 def is_idea(cycle, ticket):
@@ -327,6 +356,7 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
     head = pull['head']['sha']
     ticket = ticket_of(gh, pull, repo)
     idea = is_idea(cycle, ticket)
+    ui = is_ui(cycle, ticket)
     pr_comments = (gh.maybe(f'repos/{repo}/issues/{pull["number"]}/comments?per_page=100') or []) if pull.get('comments', 1) else []
     pr_text = filled('\n'.join([pull.get('title') or '', pull.get('body') or ''] + [c.get('body') or '' for c in pr_comments]))
     text_of_ticket = ticket_text(ticket)
@@ -337,7 +367,7 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
         if applies == 'merged' and not merged:
             result[stage['id']] = 'n/a'
             continue
-        if applies == 'idea' and not idea:
+        if (applies == 'idea' and not idea) or (applies == 'ui' and not ui):
             result[stage['id']] = 'n/a'
             continue
         kind = stage['check']
@@ -360,6 +390,8 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
             ok = any(re.search(stage['pattern'], c.get('body') or '') for c in pr_comments)
         elif kind == 'map':
             ok = on_map(ticket, text_of_ticket)
+        elif kind == 'verdicts':
+            ok = bool(ticket) and not verdict_problems(ticket)
         elif kind == 'claimed':
             # The started worker claims its ticket (loop/assets/start.md): an assignee is the start's trace on GitHub.
             ok = bool(ticket) and bool(ticket['issue'].get('assignees') or ticket['issue'].get('assignee'))
@@ -452,16 +484,22 @@ def start_gate(gh, cycle, repo, number):
     ticket = ticket_at(gh, repo, number, gh.get(f'repos/{repo}/issues/{number}'))
     if not ticket:
         return [f'{repo}#{number} is a pull request, not a ticket: start the issue it closes']
-    text, idea, problems = ticket_text(ticket), is_idea(cycle, ticket), []
+    text, idea, ui, problems = ticket_text(ticket), is_idea(cycle, ticket), is_ui(cycle, ticket), []
     for stage in (s for s in cycle['stages'] if s['id'] in cycle['gate_start']):
-        if stage['applies'] == 'idea' and not idea:
+        if (stage['applies'] == 'idea' and not idea) or (stage['applies'] == 'ui' and not ui):
+            continue
+        missing = stage.get('missing') or f'{stage["title"]}: {stage["artifact"]}'
+        if stage['check'] == 'verdicts':
+            found = verdict_problems(ticket)
+            if found:
+                problems.append(f'{missing} ({"; ".join(found)})')
             continue
         if stage['check'] == 'trace':
             problems += trace_problems(gh, cycle, repo, ticket) or []
             continue
         ok = on_map(ticket, text) if stage['check'] == 'map' else bool(re.search(stage['pattern'], text))
         if not ok:
-            problems.append(stage.get('missing') or f'{stage["title"]}: {stage["artifact"]}')
+            problems.append(missing)
     return problems
 
 

@@ -10,6 +10,7 @@
   ],
   "idea_labels": ["needs-explainer", "use-case", "idea"],
   "ledger_dir": "requirements",
+  "ui_labels": ["ui", "frontend", "needs-ui-references"],
   "not_in_cycle": { "head_ref": "^wip/", "why": "preserved local work from 2026-11-11, not a change in the cycle; close it or give it a ticket" },
   "merged_window_days": 7,
   "stages": [
@@ -19,6 +20,12 @@
       "check": "text",
       "pattern": "(?i)\\bresearch(?:/|:| note| page|\\b.*saved)|docs/research|find-prior-research",
       "missing": "research not saved: add a `Research:` line to the ticket (a link to saved research: competitors, similar products, UI references; or `Research: none needed, <why>`)"
+    },
+    {
+      "id": "references", "title": "UI references judged by the owner", "who": "agent", "applies": "ui",
+      "artifact": "A published UI references review page (procedures/ui-research): each reference's desktop and phone screenshots, site name and link, and the agent's takeaway, ordered by fit to the product's style, few words and mostly visual. The owner marks each reference good, bad or neutral with a note on the page; the verdicts live in the page's shared database, never browser storage, and `bin/reference-verdicts` copies them onto the ticket under a `References page:` link. The owner gives them before `start <n>` (owner gate 1, not a third gate). Agents then build only from references marked good, treat bad ones as things to avoid and ignore neutral ones.",
+      "check": "verdicts",
+      "missing": "the UI references are not judged: publish the references page (procedures/ui-research), have the owner mark every reference good, bad or neutral, and copy the verdicts onto the ticket with `bin/reference-verdicts`"
     },
     {
       "id": "explainer", "title": "Use-case explainer", "who": "agent", "applies": "idea",
@@ -106,17 +113,17 @@
     }
   ],
   "paths": {
-    "idea": { "title": "A new idea", "stages": ["research", "explainer", "grill", "ticket", "wayfinder", "trace", "start", "build", "gaps", "gate", "review", "ship_command", "reviewed", "ship", "startable"] },
-    "bug": { "title": "A plain bug: the ticket comes first", "stages": ["ticket", "research", "wayfinder", "trace", "start", "build", "gaps", "gate", "review", "ship_command", "reviewed", "ship", "startable"] }
+    "idea": { "title": "A new idea", "stages": ["research", "references", "explainer", "grill", "ticket", "wayfinder", "trace", "start", "build", "gaps", "gate", "review", "ship_command", "reviewed", "ship", "startable"] },
+    "bug": { "title": "A plain bug: the ticket comes first", "stages": ["ticket", "research", "references", "wayfinder", "trace", "start", "build", "gaps", "gate", "review", "ship_command", "reviewed", "ship", "startable"] }
   },
   "transitions": [
-    ["idea", "research", "new idea"], ["idea", "ticket", "plain bug, ticket first"], ["research", "explainer", "idea"], ["explainer", "grill"],
-    ["grill", "ticket", "tickets filed"], ["ticket", "research", "bug"], ["research", "wayfinder", "bug"], ["ticket", "wayfinder", "idea"],
+    ["idea", "research", "new idea"], ["idea", "ticket", "plain bug, ticket first"], ["research", "references", "UI ticket"], ["research", "explainer", "idea"], ["references", "explainer", "idea"], ["explainer", "grill"],
+    ["grill", "ticket", "tickets filed"], ["ticket", "research", "bug"], ["research", "wayfinder", "bug"], ["references", "wayfinder", "bug"], ["ticket", "wayfinder", "idea"],
     ["wayfinder", "trace", "a client use case"], ["wayfinder", "start"], ["trace", "start"], ["start", "research", "start refused, a start item is missing"], ["start", "build", "owner replies start n"], ["build", "gaps"], ["gaps", "build", "a gap has no ticket"], ["gaps", "gate"],
     ["gate", "build", "gate failed"], ["gate", "review"], ["review", "ship_command"], ["ship_command", "reviewed"],
     ["reviewed", "ship"], ["ship", "build", "owner asks for changes"], ["ship", "startable", "owner runs the ship command"], ["startable", "start", "agent proposes the unlocked tickets"]
   ],
-  "gate_start": ["research", "explainer", "grill", "wayfinder", "trace"],
+  "gate_start": ["research", "references", "explainer", "grill", "wayfinder", "trace"],
   "gate_ready": ["ticket", "build", "gaps", "gate", "review", "ship_command"],
   "gate_merge": ["ticket", "build", "gaps", "gate", "review", "ship_command", "reviewed"],
   "rules": [
