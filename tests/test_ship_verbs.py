@@ -32,6 +32,9 @@ class ShipVerbs(unittest.TestCase):
         for verb, script in ship_steps.STEPS.items():
             with self.subTest(verb):
                 self.assertTrue(os.access(ROOT / 'libexec' / script, os.X_OK), script)
+                if verb in ship_steps.NEW_STEPS:
+                    self.assertFalse((ROOT / 'bin' / script).exists(), f'{script} is new, so it has no old name in bin/')
+                    continue
                 alias = ROOT / 'bin' / script
                 self.assertTrue(os.access(alias, os.X_OK), alias)
                 self.assertIn(f"ship_steps.alias('{script}', sys.argv[1:])", alias.read_text())

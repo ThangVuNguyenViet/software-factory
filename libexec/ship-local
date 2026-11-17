@@ -10,7 +10,7 @@ Run in the PR's worktree, with the review page FILE built (bin/ship review-page 
   2. stamps FILE (ship/stamp.mjs) with the head sha, the PR link, the Merge link and the gate's state, registers it as a
      session artifact and posts it to the worker's thread in one `ao report --checkpoint --artifact`, so the owner has the page
      while the gate waits;
-  3. runs `bin/ship gate` (the machine queue, one at a time), and when it ends restamps the page, rewrites the receipt with the
+  3. runs `bin/ship gate` (the machine queue, which starts gates while the Mac has room), and when it ends restamps the page, rewrites the receipt with the
      gate's result and posts the page once more with that result;
   4. when the gate passed, the one code review (libexec/ship_review.py): AO's native reviewer, started at most once per head, skipped
      for a change of docs, lock or generated files only (ship.json review.skip), at ship.json review.effort (default medium). The

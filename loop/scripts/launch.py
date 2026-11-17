@@ -105,7 +105,7 @@ def propose_only(name, why, waiting, note=None):
     return {'launched': [], 'would_launch': waiting, 'harness': name, 'propose_only': True, 'note': note}
 
 
-# The Mac's start queue lives in the harness adapter that runs the starts; kept here under the names callers know.
+# The Mac's start queue lives with the harness that runs the starts; kept here under the names callers know.
 QUEUE_MAX_WAIT = harnesses.QUEUE_MAX_WAIT
 through_queue = harnesses.through_queue
 

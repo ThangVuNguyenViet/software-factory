@@ -5,7 +5,8 @@ import steps
 
 HERE = steps.HERE
 STEPS = steps.ENTRIES['ship']
-OLD_NAMES = {script: verb for verb, script in STEPS.items()}
+NEW_STEPS = steps.NEW_STEPS
+OLD_NAMES = {script: verb for verb, script in STEPS.items() if verb not in NEW_STEPS}
 alias = steps.alias
 
 

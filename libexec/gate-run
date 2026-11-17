@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs one heavy check command (a test suite, a build, a lint over the whole repo) inside the machine's gate, so only one runs at a time.
+"""Runs one heavy check command (a test suite, a build, a lint over the whole repo) inside the machine's gate, which starts it when the Mac has room.
 
   gate-run [--label TEXT] [--pr N] [--timeout SECONDS] -- <command> [args...]
   gate-run --one-per-worktree NAME -- <command> [args...]

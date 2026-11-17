@@ -13,7 +13,7 @@ An agent's:
 Steps the scripts run (`ship <step> --help` for each):
   path | diff | gate [--static]                     report folder, diff files, the project's checks (ship.json) in the machine queue
   pr-ready  pr-rebase  report-review  review-gate  review-page  local-ci  ci-state
-  merge-button  gate-run  gate-census  ratchet  ui-references  ui-audit  check-explainer
+  merge-button  gate-run  gate-census  gate-postgres  ratchet  ui-references  ui-audit  check-explainer
 Old names (bin/ship-merge, bin/pr-ready, ...) still run their step for one release and say the new form on stderr.
 Old GitHub path, deprecated: request-approval, record, merge --report DIR --pr N.
 
