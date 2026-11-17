@@ -63,7 +63,7 @@ DEFAULT_ESTIMATE_SECONDS = 900
 HISTORY_KEEP = 200
 # A gate's peak memory (its whole process tree, MiB) when the history has no measured peak of its kind, measured on 17 Nov 2026
 # (plans/reports/gate-memory-261117-1537-measured.md): a full hackathon gate (tests, capture's servers) and a static one (ESLint).
-DEFAULT_GATE_MB = {'full': 3000, 'static': 2500}
+DEFAULT_GATE_MB = {'full': 4600, 'static': 2500}
 # Measured peaks of this many recent gates of a kind set the estimate.
 PEAK_SAMPLE = 20
 
