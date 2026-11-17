@@ -19,6 +19,11 @@ It wraps `aip run` and `aip resume`, which run every script step themselves and 
     threshold pauses for the agent to confirm or override, and when the model fails the agent answers the decision itself. Each decision's
     model, answers, confidence and whether the agent overrode it go in the log.
 
+When a durable worker runs on this Mac (libexec/durable-run, sf#232), a start and a resume go to it instead: the run is a DBOS workflow
+that an app restart, a crash or a reboot resumes at its first unfinished step, and the same skill, checkout, commit and input is the
+same run. Its pauses print the same way, `resume <id>` included. SKILL_RUN_AGENT_STEPS (comma-separated step names) has a headless agent
+do those model steps in the worker; SKILL_RUN_DURABLE=0 keeps a run on plain aip. With no worker, a run is plain aip and says so once.
+
 Exit codes: 0 paused or done, 1 the run failed, 2 bad usage, 75 skipped. SKILL_RUN_HOME moves runs/ (default: this repository), AIP_BIN replaces aip,
 SKILL_RUN_ENV_FILE replaces the .env the keys are read from.
 """
@@ -299,15 +304,49 @@ def execute(skill, skill_dir, workdir, arguments, waited=None):
     return 0 if code == 0 and 'error' not in final else code or 1
 
 
+def durable_db():
+    return Path(os.environ.get('DURABLE_DB') or Path.home() / '.dsh/state/durable/runs.sqlite')
+
+
+def durable_worker():
+    """The durable worker's pid when one is running and runs are not kept on plain aip, else None."""
+    if os.environ.get('SKILL_RUN_DURABLE') == '0':
+        return None
+    try:
+        pid = int((durable_db().parent / 'worker.pid').read_text().strip())
+        os.kill(pid, 0)
+    except (OSError, ValueError):
+        return None
+    return pid
+
+
+def durable(arguments):
+    """Runs libexec/durable-run with these arguments; its output and exit code are this run's."""
+    command = os.environ.get('SKILL_RUN_DURABLE_BIN') or str(Path(__file__).resolve().parent.parent / 'libexec' / 'durable-run')
+    return subprocess.run([command, *arguments], check=False).returncode
+
+
 def start(options):
     skill_dir = Path(options.skill_dir)
     workdir = options.workdir or os.getcwd()
+    if durable_worker():
+        agents = os.environ.get('SKILL_RUN_AGENT_STEPS', '')
+        extra = (['--input', options.input] if options.input else []) + (['--agent-steps', agents] if agents else [])
+        return durable(['start', str(skill_dir), '--workdir', str(workdir), *extra])
+    if os.environ.get('SKILL_RUN_DURABLE') != '0':
+        print(
+            'skill-run: no durable worker is running, so this run does not survive a restart; `libexec/durable-run install` starts one.',
+            file=sys.stderr,
+        )
     arguments = ['run', str(skill_dir), '--workdir', workdir] + (['--input', options.input] if options.input else [])
     return execute(skill_dir.resolve().name, skill_dir, workdir, arguments)
 
 
 def resume(options):
     run_id = options.resume
+    if re.fullmatch(r'[0-9a-f]{24}', run_id):
+        # A durable run's id (aip's are 16 digits): the worker holds it, whether or not it is running now.
+        return durable(['answer', run_id] + (['--input', options.input] if options.input else []))
     if not re.fullmatch(r'[0-9a-zA-Z_-]+', run_id) or not (aip_runs() / f'{run_id}.json').exists():
         print(f'skill-run: no run {run_id} in {aip_runs()}.', file=sys.stderr)
         return 2

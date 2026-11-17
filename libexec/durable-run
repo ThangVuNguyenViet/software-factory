@@ -1,0 +1,592 @@
+#!/usr/bin/env python3
+"""Durable procedure runs: an AIP procedure (a skill's SKILL.md, such as hackathon's ship-review) run as a DBOS workflow, so an app
+restart, a crash or a reboot resumes it at the first unfinished step and never repeats a finished one for the same commit
+(sf#232; docs/research/research-261118-durable-ship-workflow.md).
+
+  durable-run worker                       run and recover procedures; launchd keeps it alive (`durable-run install`)
+  durable-run start SKILL_DIR [--input FILE] [--workdir DIR] [--answers FILE] [--agent-steps a,b] [--env K=V ...] [--no-wait]
+                                           start a run (the same skill, worktree, commit and input is the same run), wait for its
+                                           first pause or its end, and print it
+  durable-run answer RUN [--input FILE]    answer the run's pause (a failed step: no input retries it), then print the next pause
+  durable-run status [RUN] [--json]        every run with where it is, or one run's steps
+  durable-run install | uninstall          load or remove the launchd agent (~/Library/LaunchAgents/dev.dartdesk.durable-run.plist)
+
+How a step runs, by AIP's runtime contract (aip 0.7.0, format 0.6a1):
+  execution    the script runs from its folder with AIP_WORKDIR set to the run's worktree, one JSON object on stdin ({"state", "assets",
+               "expects"}) and one on stdout holding its outputs. Each finished script is a DBOS step: recorded once, never run again.
+               A failed script pauses the run; `answer RUN` with no input runs it again.
+  client_task  its rendered task becomes the run's pause and the run waits (DBOS.recv) for the answer, which outlives every agent
+  decision     session. An answer given at start (--answers {"step": {...}}) is used at once. A step named in --agent-steps first runs a
+               headless agent (DURABLE_AGENT, a JSON argv, default `claude -p`) as a DBOS step: a fresh agent that did not build the
+               change, which the UI review asks for. Only when it gives no valid answer does the run wait.
+  router, end  pure: branch on the state, return the end step's inputs.
+
+State: DBOS's SQLite system database at ${DURABLE_DB:-~/.dsh/state/durable/runs.sqlite}. It runs on uv's Python with dbos pinned;
+run under another interpreter it re-runs itself through `uv run`. Exit codes: 0 paused or done, 1 the run failed or the worker is not
+answering, 2 bad usage.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+DBOS_PIN = 'dbos==3.6.0'
+YAML_PIN = 'pyyaml==6.0.3'
+PYTHON = '3.12'
+try:
+    import yaml
+    from dbos import DBOS, DBOSClient, DBOSConfig
+except ImportError:
+    if os.environ.get('DURABLE_REEXEC'):
+        raise
+    os.environ['DURABLE_REEXEC'] = '1'
+    uv = shutil.which('uv') or str(Path.home() / '.local/bin/uv')
+    args = [uv, 'run', '-q', '--no-project', '--python', PYTHON, '--with', DBOS_PIN, '--with', YAML_PIN, 'python', __file__]
+    os.execv(uv, args + sys.argv[1:])
+
+APP = 'software-factory-durable'
+# Pinned: DBOS recovers only runs of the worker's own version, and an unpinned version is a hash of the source, so any edit would strand
+# every pending run (research section 3, probe 2). Raise it only when a change reorders the steps of a run already in flight.
+APP_VERSION = 'procedure-1'
+QUEUE = 'procedures'
+WORKFLOW = 'procedure'
+LABEL = 'dev.dartdesk.durable-run'
+WAIT_SECONDS = 6 * 3600
+DEFAULT_TIMEOUT = 60.0
+KEPT_ENV = ('PATH', 'HOME', 'LANG', 'LC_ALL', 'SOFTWARE_FACTORY', 'AWS_PROFILE', 'AWS_REGION', 'AIP_HOME', 'SKILL_RUN_HOME')
+KEPT_PREFIXES = ('SHIP_', 'DURABLE_')
+DEFAULT_AGENT = [
+    'claude', '-p', '--permission-mode', 'acceptEdits',
+    '--allowedTools', 'Read Write Edit Glob Grep Bash(node:*) Bash(git rev-parse:*) Bash(git diff:*) Bash(git log:*) Bash(ls:*)',
+]  # fmt: skip
+AGENT_PREAMBLE = (
+    'You are a fresh agent started by a durable procedure run. You have not seen this change being built and have no notes from the '
+    'session that built it. Do the task below in the current folder. End your reply with one line holding only the JSON object the task '
+    'asks for, with exactly these keys: {keys}.\n\n'
+)
+
+
+def db_path():
+    return Path(os.environ.get('DURABLE_DB') or Path.home() / '.dsh/state/durable/runs.sqlite')
+
+
+def db_url():
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return f'sqlite:///{path}'
+
+
+# ---- the procedure, read from SKILL.md (pure but for the file reads) ----------------------------------------------------------------
+
+
+def load_procedure(skill_dir):
+    """The procedure of a skill folder: its name, its steps in order, and every asset's text by stem. Read once per run, as a step."""
+    root = Path(skill_dir).resolve()
+    text = (root / 'SKILL.md').read_text()
+    name = re.search(r'^name:\s*(\S+)', text, re.MULTILINE)
+    block = re.search(r'```yaml\n(.*?)\n```', text, re.DOTALL)
+    if not block:
+        raise ValueError(f'{root}/SKILL.md has no fenced yaml procedure')
+    spec = yaml.safe_load(block.group(1))
+    assets = {path.stem: path.read_text() for path in sorted((root / 'assets').glob('*')) if path.is_file()}
+    return {
+        'root': str(root),
+        'name': name.group(1) if name else root.name,
+        'steps': spec['steps'],
+        'requires': spec.get('requires') or {},
+        'assets': assets,
+    }
+
+
+def by_name(procedure):
+    return {step['name']: step for step in procedure['steps']}
+
+
+def names(fields):
+    return [field['name'] for field in fields or []]
+
+
+def describe(procedure, name):
+    """What the step after this one takes, routers expanded, as aip's describe_next gives a script in `expects`."""
+    steps = by_name(procedure)
+    if name is None or name not in steps:
+        return None
+    step = steps[name]
+    if step['kind'] == 'router':
+        return {
+            'step': name,
+            'kind': 'router',
+            'branch_on': step['branch_on'],
+            'branches': {value: describe(procedure, target) for value, target in step['branches'].items()},
+        }
+    return {'step': name, 'kind': step['kind'], 'inputs': {field['name']: field.get('type') for field in step.get('inputs') or []}}
+
+
+class SafeMap(dict):
+    """format_map helper: an unknown placeholder stays as written, as aip renders it."""
+
+    def __missing__(self, key):
+        return '{' + key + '}'
+
+
+class Meta:
+    def __init__(self, name):
+        self.name = name
+
+
+def render(procedure, step, state):
+    """A client_task's or decision's task: its template over its inputs, `{assets[stem]}` and `{meta.name}`."""
+    if step['kind'] == 'decision':
+        return json.dumps({'questions': step.get('questions', {}), 'state': inputs_of(step, state)}, indent=1, ensure_ascii=False)
+    stem = Path(step['template']).stem
+    mapping = SafeMap(inputs_of(step, state))
+    mapping['assets'] = procedure['assets']
+    mapping['meta'] = Meta(procedure['name'])
+    template = procedure['assets'].get(stem, '')
+    try:
+        return template.format_map(mapping)
+    except (ValueError, IndexError, AttributeError, KeyError):
+        return template
+
+
+def inputs_of(step, state):
+    return {name: state[name] for name in names(step.get('inputs')) if name in state}
+
+
+def answer_keys(step):
+    return names(step.get('outputs')) if step['kind'] != 'decision' else sorted(step.get('questions', {}))
+
+
+def missing(step, answer):
+    """The keys an answer for this step lacks, or ['(not a JSON object)']."""
+    if not isinstance(answer, dict):
+        return ['(not a JSON object)']
+    return [key for key in answer_keys(step) if key not in answer]
+
+
+def run_id(skill_dir, workdir, head, start_input):
+    """The run's id: the same skill, worktree, commit and start input is the same run, so a second start never repeats a finished step."""
+    digest = hashlib.sha256(
+        json.dumps([str(Path(skill_dir).resolve()), str(Path(workdir).resolve()), head, start_input], sort_keys=True).encode()
+    )
+    # Hex only, as aip's run ids are, so a caller that reads `resume <hex>` (hackathon's run.sh) reads it; 24 digits to aip's 16.
+    return digest.hexdigest()[:24]
+
+
+def kept_env(environ, extra=()):
+    """The caller's environment a run keeps for its steps: paths, locale, the factory's own variables; never a token."""
+    env = {key: value for key, value in environ.items() if key in KEPT_ENV or key.startswith(KEPT_PREFIXES)}
+    for pair in extra:
+        key, _, value = pair.partition('=')
+        env[key] = value
+    return env
+
+
+def last_json(text):
+    """The last line of `text` that is one JSON object, or None."""
+    for line in reversed(text.strip().splitlines()):
+        line = line.strip().strip('`')
+        if line.startswith('{'):
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(value, dict):
+                return value
+    return None
+
+
+# ---- steps that touch the world: each is a DBOS step, so a finished one is never run again ------------------------------------------
+
+
+def step_env(spec):
+    return {**os.environ, **spec.get('env', {}), 'AIP_WORKDIR': str(Path(spec['workdir']).resolve())}
+
+
+def run_script(procedure, step, state, spec):
+    """One execution step by AIP's contract. Returns {'outputs': {...}} or {'error': '...'}; a failure is a result, not an exception,
+    so the run can wait for a retry instead of ending."""
+    script = Path(procedure['root']) / step['script']
+    if not script.exists():
+        return {'error': f'{step["script"]} is not in {procedure["root"]}'}
+    command = step.get('command')
+    argv = (
+        [sys.executable, str(script)]
+        if not command
+        else [sys.executable if at == 0 and arg == 'python' else arg for at, arg in enumerate(command)]
+    )
+    stdin = {'state': inputs_of(step, state), 'currentState': inputs_of(step, state), 'expects': describe(procedure, step.get('inputs_to'))}
+    if step.get('assets'):
+        stdin['assets'] = {Path(asset).stem: procedure['assets'].get(Path(asset).stem, '') for asset in step['assets']}
+    timeout = step.get('timeout', DEFAULT_TIMEOUT)
+    try:
+        done = subprocess.run(
+            argv,
+            input=json.dumps(stdin),
+            check=False,
+            capture_output=True,
+            text=True,
+            cwd=script.parent,
+            timeout=timeout,
+            env=step_env(spec),
+        )
+    except subprocess.TimeoutExpired:
+        return {'error': f'{step["script"]} ran past its timeout of {timeout} s'}
+    if done.returncode != 0:
+        return {'error': f'{step["script"]} exited with {done.returncode}:\n{done.stderr.strip()[-4000:]}'}
+    try:
+        outputs = json.loads(done.stdout.strip() or '{}')
+    except ValueError:
+        return {'error': f'{step["script"]} did not write one JSON object: {done.stdout.strip()[:500]}'}
+    lacking = missing(step, outputs)
+    if lacking:
+        return {'error': f'{step["script"]} did not write {", ".join(lacking)}'}
+    return {'outputs': {key: outputs[key] for key in answer_keys(step)}}
+
+
+def agent_command():
+    configured = os.environ.get('DURABLE_AGENT')
+    return json.loads(configured) if configured else DEFAULT_AGENT
+
+
+def run_agent(task, keys, spec):
+    """A headless agent does a model step in the run's worktree. Returns its answer, or {'error': ...} when it gives none."""
+    command = agent_command()
+    if not shutil.which(command[0], path=step_env(spec).get('PATH')):
+        return {'error': f'no agent: {command[0]} is not on PATH'}
+    prompt = AGENT_PREAMBLE.format(keys=', '.join(keys)) + task
+    try:
+        done = subprocess.run(
+            command,
+            input=prompt,
+            check=False,
+            capture_output=True,
+            text=True,
+            cwd=spec['workdir'],
+            timeout=WAIT_SECONDS,
+            env=step_env(spec),
+        )
+    except subprocess.TimeoutExpired:
+        return {'error': 'the agent ran past its timeout'}
+    answer = last_json(done.stdout)
+    if done.returncode != 0 or answer is None:
+        return {'error': f'the agent exited with {done.returncode} and no JSON answer: {(done.stderr or done.stdout).strip()[-1000:]}'}
+    return {'answer': answer}
+
+
+# ---- the workflow ---------------------------------------------------------------------------------------------------------------------
+
+
+def register():
+    """Registers the procedure workflow and its steps. Called once in every process that runs or recovers runs."""
+    load = DBOS.step(name='load-procedure')(load_procedure)
+    script = DBOS.step(name='script')(run_script)
+    agent = DBOS.step(name='agent')(run_agent)
+
+    def publish(run, seq, **pause):
+        """The run's pause (or end) as the `pause` event, numbered so a waiting client sees each new one."""
+        DBOS.set_event('pause', {'seq': seq, 'at': time.time(), **pause})
+        run['history'].append({'seq': seq, 'step': pause.get('step'), 'state': pause.get('state')})
+        DBOS.set_event('history', run['history'])
+
+    def wait_answer(run, seq, step, **pause):
+        publish(run, seq, step=step['name'], kind=step['kind'], answer_with=answer_keys(step), state='waiting', **pause)
+        while True:
+            answer = DBOS.recv('answer', timeout_seconds=WAIT_SECONDS)
+            if answer is not None:
+                return answer
+
+    @DBOS.workflow(name=WORKFLOW)
+    def procedure(spec):
+        proc = load(spec['skill_dir'])
+        steps = by_name(proc)
+        state = dict(spec.get('input') or {})
+        answers = spec.get('answers') or {}
+        agents = set(spec.get('agent_steps') or [])
+        run = {'history': []}
+        seq = 0
+        name = proc['steps'][0]['name']
+        while True:
+            step = steps[name]
+            kind = step['kind']
+            if kind == 'end':
+                result = inputs_of(step, state)
+                seq += 1
+                publish(run, seq, step=name, state='done', result=result)
+                return result
+            if kind == 'router':
+                value = state.get(step['branch_on'])
+                if str(value) not in {str(key) for key in step['branches']}:
+                    seq += 1
+                    publish(run, seq, step=name, state='failed', error=f'router {name}: no branch for {value!r}')
+                    raise RuntimeError(f'router {name}: no branch for {value!r}')
+                name = {str(key): target for key, target in step['branches'].items()}[str(value)]
+                continue
+            if kind == 'execution':
+                outcome = script(proc, step, state, spec)
+                while 'error' in outcome:
+                    seq += 1
+                    wait_answer(run, seq, step, error=outcome['error'], retry=True)
+                    outcome = script(proc, step, state, spec)
+                state.update(outcome['outputs'])
+                seq += 1
+                publish(run, seq, step=name, state='finished')
+                name = step['inputs_to']
+                continue
+            # client_task or decision: an answer given at start, else the headless agent for an agent step, else a wait.
+            task = render(proc, step, state)
+            answer, problem = answers.get(name), None
+            if answer is None and name in agents:
+                got = agent(task, answer_keys(step), spec)
+                answer, problem = got.get('answer'), got.get('error')
+            while answer is None or missing(step, answer):
+                if answer is not None:
+                    problem = f'the answer lacks {", ".join(missing(step, answer))}'
+                seq += 1
+                answer = wait_answer(run, seq, step, task=task, problem=problem)
+            state.update({key: answer[key] for key in answer_keys(step)})
+            seq += 1
+            publish(run, seq, step=name, state='finished')
+            name = step['inputs_to']
+
+    return procedure
+
+
+def launch(worker):
+    config: DBOSConfig = {'name': APP, 'system_database_url': db_url(), 'application_version': APP_VERSION}
+    DBOS(config=config)
+    register()
+    DBOS.launch()
+    if worker:
+        DBOS.register_queue(QUEUE, worker_concurrency=int(os.environ.get('DURABLE_CONCURRENCY', '16')))
+
+
+# ---- the client -----------------------------------------------------------------------------------------------------------------------
+
+
+def client():
+    """A client of the worker's database. It creates the tables when no worker has yet (a client never migrates by itself), so a run
+    started before the worker is up waits in the queue instead of failing."""
+    url = db_url()
+    DBOS.migrate(url)
+    return DBOSClient(system_database_url=url)
+
+
+def git_head(workdir):
+    done = subprocess.run(['git', '-C', str(workdir), 'rev-parse', 'HEAD'], check=False, capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else ''
+
+
+def read_json(path):
+    return json.loads(Path(path).read_text()) if path else {}
+
+
+def pause_of(handle_client, rid, timeout=0.0):
+    try:
+        return handle_client.get_event(rid, 'pause', timeout_seconds=timeout)
+    except Exception:  # noqa: BLE001 - a run that has published nothing yet
+        return None
+
+
+def wait_next(dbos_client, rid, after_seq, deadline):
+    """The run's next pause or end after `after_seq`, or None when the worker has not answered by the deadline."""
+    while time.time() < deadline:
+        pause = pause_of(dbos_client, rid, timeout=min(5.0, max(0.1, deadline - time.time())))
+        if pause and pause['seq'] > after_seq and pause['state'] != 'finished':
+            return pause
+        status = dbos_client.retrieve_workflow(rid).get_status()
+        if status.status in ('SUCCESS', 'ERROR', 'CANCELLED', 'MAX_RECOVERY_ATTEMPTS_EXCEEDED'):
+            final = pause_of(dbos_client, rid)
+            return (
+                final
+                if final and final['state'] in ('done', 'failed')
+                else {'seq': -1, 'state': 'failed', 'error': f'run {status.status}: {status.error}'}
+            )
+        if not pause or pause['seq'] <= after_seq or pause['state'] == 'finished':
+            time.sleep(0.5)
+    return None
+
+
+def show(rid, pause):
+    """Prints a pause the way skill-run does, so a caller reading `resume <id>` keeps working. Returns the exit code."""
+    if pause is None:
+        print(
+            f'durable-run: run {rid} is queued, but no worker has taken it. Start one: `durable-run install` (or `durable-run worker`).',
+            file=sys.stderr,
+        )
+        return 1
+    if pause['state'] == 'done':
+        print(json.dumps({'run_id': rid, 'status': 'done', 'result': pause.get('result', {})}, indent=1))
+        return 0
+    if pause['state'] == 'failed':
+        print(json.dumps({'run_id': rid, 'status': 'failed', 'error': pause.get('error')}, indent=1))
+        return 1
+    if pause.get('retry'):
+        print(f'Step {pause["step"]} failed:\n{pause["error"]}')
+        print(f'\n---\nFix it, then run: durable-run answer {rid}   (resume {rid})')
+        return 0
+    if pause.get('problem'):
+        print(f'({pause["problem"]})\n')
+    print((pause.get('task') or '').rstrip())
+    print(
+        f'\n---\nAnswer as JSON with {json.dumps(pause["answer_with"])}, then run: durable-run answer {rid} --input <answer.json>   (resume {rid})'
+    )
+    return 0
+
+
+def start(options):
+    skill_dir = Path(options.skill_dir).resolve()
+    workdir = Path(options.workdir or os.getcwd()).resolve()
+    start_input = read_json(options.input)
+    rid = run_id(skill_dir, workdir, git_head(workdir), start_input)
+    spec = {
+        'skill_dir': str(skill_dir),
+        'workdir': str(workdir),
+        'input': start_input,
+        'answers': read_json(options.answers),
+        'agent_steps': [name for name in (options.agent_steps or '').split(',') if name],
+        'env': kept_env(os.environ, options.env or []),
+    }
+    dbos_client = client()
+    dbos_client.enqueue({'queue_name': QUEUE, 'workflow_name': WORKFLOW, 'workflow_id': rid, 'app_version': APP_VERSION}, spec)
+    if options.no_wait:
+        print(rid)
+        return 0
+    return show(rid, wait_next(dbos_client, rid, 0, time.time() + options.wait))
+
+
+def answer(options):
+    dbos_client = client()
+    pause = pause_of(dbos_client, options.run)
+    if not pause or pause['state'] != 'waiting':
+        print(f'durable-run: run {options.run} is not waiting for an answer.', file=sys.stderr)
+        return 2
+    dbos_client.send(options.run, read_json(options.input), 'answer')
+    return show(options.run, wait_next(dbos_client, options.run, pause['seq'], time.time() + options.wait))
+
+
+def status(options):
+    dbos_client = client()
+    if options.run:
+        history = pause_of(dbos_client, options.run) and dbos_client.get_event(options.run, 'history', timeout_seconds=0)
+        rows = [
+            {'step': step.get('function_name'), 'output': step.get('output'), 'error': str(step['error']) if step.get('error') else None}
+            for step in dbos_client.list_workflow_steps(options.run)
+        ]
+        print(
+            json.dumps(
+                {'run': options.run, 'pause': pause_of(dbos_client, options.run), 'history': history or [], 'steps': rows},
+                indent=1,
+                default=str,
+            )
+        )
+        return 0
+    runs = []
+    for workflow in dbos_client.list_workflows(name=WORKFLOW):
+        pause = pause_of(dbos_client, workflow.workflow_id) or {}
+        runs.append(
+            {
+                'run': workflow.workflow_id,
+                'status': workflow.status,
+                'step': pause.get('step'),
+                'state': pause.get('state'),
+                'workdir': (workflow.input or {}).get('args', [{}])[0].get('workdir') if isinstance(workflow.input, dict) else None,
+            }
+        )
+    if options.json:
+        print(json.dumps(runs, indent=1, default=str))
+    else:
+        for row in runs:
+            print(f'{row["run"]:<40} {row["status"]:<10} {row["state"] or "":<9} {row["step"] or ""}')
+        if not runs:
+            print('No durable runs.')
+    return 0
+
+
+def pid_file():
+    return db_path().parent / 'worker.pid'
+
+
+def worker(_options):
+    launch(worker=True)
+    pid_file().write_text(str(os.getpid()))
+    print(f'durable-run: worker up, version {APP_VERSION}, database {db_path()}', flush=True)
+    threading.Event().wait()
+
+
+def plist(python_argv):
+    log = str(Path.home() / 'Library/Logs/durable-run.log')
+    path = ':'.join([str(Path.home() / '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'])
+    return {
+        'Label': LABEL,
+        'ProgramArguments': python_argv + ['worker'],
+        'EnvironmentVariables': {'PATH': path, 'LANG': 'en_US.UTF-8'},
+        'RunAtLoad': True,
+        'KeepAlive': True,
+        'StandardOutPath': log,
+        'StandardErrorPath': log,
+    }
+
+
+def install(_options):
+    import plistlib
+
+    target = Path.home() / 'Library/LaunchAgents' / f'{LABEL}.plist'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(plistlib.dumps(plist([str(Path(__file__).resolve())])))
+    domain = f'gui/{os.getuid()}'
+    subprocess.run(['launchctl', 'bootout', f'{domain}/{LABEL}'], check=False, capture_output=True)
+    done = subprocess.run(['launchctl', 'bootstrap', domain, str(target)], check=False, capture_output=True, text=True)
+    print(
+        f'durable-run: {"loaded" if done.returncode == 0 else "could not load"} {target}{": " + done.stderr.strip() if done.returncode else ""}'
+    )
+    return done.returncode
+
+
+def uninstall(_options):
+    target = Path.home() / 'Library/LaunchAgents' / f'{LABEL}.plist'
+    subprocess.run(['launchctl', 'bootout', f'gui/{os.getuid()}/{LABEL}'], check=False, capture_output=True)
+    target.unlink(missing_ok=True)
+    print(f'durable-run: removed {target}')
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('worker').set_defaults(handler=worker)
+    p = commands.add_parser('start')
+    p.add_argument('skill_dir')
+    p.add_argument('--input')
+    p.add_argument('--workdir')
+    p.add_argument('--answers')
+    p.add_argument('--agent-steps')
+    p.add_argument('--env', action='append')
+    p.add_argument('--no-wait', action='store_true')
+    p.add_argument('--wait', type=float, default=float(os.environ.get('DURABLE_WAIT', str(4 * 3600))))
+    p.set_defaults(handler=start)
+    p = commands.add_parser('answer')
+    p.add_argument('run')
+    p.add_argument('--input')
+    p.add_argument('--wait', type=float, default=float(os.environ.get('DURABLE_WAIT', str(4 * 3600))))
+    p.set_defaults(handler=answer)
+    p = commands.add_parser('status')
+    p.add_argument('run', nargs='?')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(handler=status)
+    commands.add_parser('install').set_defaults(handler=install)
+    commands.add_parser('uninstall').set_defaults(handler=uninstall)
+    options = parser.parse_args(argv)
+    return options.handler(options)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
