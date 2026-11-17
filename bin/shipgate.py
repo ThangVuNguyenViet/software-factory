@@ -61,8 +61,9 @@ UNREADABLE_SECONDS = 60
 # What a gate is guessed to take when nothing on this machine says otherwise.
 DEFAULT_ESTIMATE_SECONDS = 900
 HISTORY_KEEP = 200
-# A gate's peak memory (its whole process tree, MiB) when the history has no measured peak of its kind, measured on 17 Nov 2026
-# (docs/research/research-261117-gate-memory-measured.md): a full hackathon gate (tests, capture's servers) and a static one (ESLint).
+# A gate's peak memory (its whole process tree, MiB) until the history holds three measured peaks of its kind. The full one is a
+# hackathon gate measured on 17 Nov 2026 (docs/research/research-261117-gate-memory-measured.md); the static one (ESLint) was not
+# seen running that day and is a guess that the first three static gates replace.
 DEFAULT_GATE_MB = {'full': 4600, 'static': 2500}
 # Measured peaks of this many recent gates of a kind set the estimate.
 PEAK_SAMPLE = 20
