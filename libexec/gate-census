@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Lists the gates running on this machine from `ps`, and fails when more run than the machine's gate allows.
+"""Lists the gates running on this machine from `ps`, and fails when one runs outside the machine's gate.
 
   gate-census [--json] [--pattern REGEX]
 
 A gate is "running" when it does heavy work: a process matching the heavy-check pattern (vitest, eslint, tsc, pytest, go test, a ship gate
-script ...) together with everything it started. Each such tree is put under the gate process it runs in:
+script ...) together with everything it started. A gate process itself (`ship gate`, `gate-run`) is never heavy work, even when its
+command line names the check it will run: a `gate-run -- node capture-pairs.mjs` waiting in the queue is a waiting gate. Each heavy tree
+is put under the gate process it runs in:
   in gate     its ancestry holds a slot of the machine's gate (a holder file names the pid)
   OUTSIDE     no ancestor holds a slot: a check started without `ship gate` or `bin/ship gate-run`, which is the bypass this exists to find
 Waiting gates (a `ship gate` or `gate-run` process with no heavy work yet) are listed, and do not count. Two gate processes for the same
 worktree are listed as a duplicate.
 
 Preview servers whose starter has exited (ship.json capacity.previewServers, parent pid 1) are listed as leftovers; they do not fail it.
-Exits 1 when more gates run than maxConcurrency (shipgate: 1 unless configured) or a worktree has two gates, else 0.
+How many gates may run is not a count (sf#223): the queue starts another while the Mac has free memory and CPU for it.
+Exits 1 when a gate runs OUTSIDE or a worktree has two gates, else 0.
 SHIP_GATE_HEAVY replaces the pattern; SHIP_PS replaces `ps` (tests). Reads processes and local files only.
 """
 
@@ -102,11 +105,15 @@ def census(pattern=None):
     me = set(ancestors(table, os.getpid()))
     paths = shipgate.Paths()
     holders = {int(h['pid']): h for h in shipgate.holders(paths, reap=False)}
+
     # The heavy trees: a heavy process with no heavy ancestor (a build's tsc under a lint script is part of that script's run).
+    def is_heavy(command):
+        return bool(heavy.search(command)) and not gate_cmd.search(command)
+
     roots = [
         p
         for pid, p in table.items()
-        if pid not in me and heavy.search(p['command']) and not any(heavy.search(table[a]['command']) for a in ancestors(table, pid)[1:])
+        if pid not in me and is_heavy(p['command']) and not any(is_heavy(table[a]['command']) for a in ancestors(table, pid)[1:])
     ]
     gate_procs = [p for pid, p in table.items() if pid not in me and gate_cmd.search(p['command'])]
     # A gate inside another gate (run.sh's subshell, ship gate under run.sh, gate-run under ship gate) is the same gate. A gate above
@@ -153,10 +160,8 @@ def census(pattern=None):
     for g in outer:
         by_tree.setdefault(worktree(where.get(g['pid'])), []).append(g['pid'])
     duplicates = {tree: pids for tree, pids in by_tree.items() if tree and len(pids) > 1}
-    limit = shipgate.max_concurrency(paths)
     gates = sorted(running.values(), key=lambda e: -e['age'])
     return {
-        'maxConcurrency': limit,
         'running': gates,
         'waiting': sorted(waiting, key=lambda e: -e['age']),
         'duplicates': duplicates,
@@ -165,7 +170,7 @@ def census(pattern=None):
             {'pid': p['pid'], 'age': p['age'], 'command': p['command'][:160]}
             for p in machine.leftover_previews([p for pid, p in table.items() if pid not in me], machine.preview_patterns())
         ],
-        'ok': len(gates) <= limit and not duplicates,
+        'ok': not any(g['state'] == 'OUTSIDE' for g in gates) and not duplicates,
     }
 
 
@@ -175,7 +180,7 @@ def age(value):
 
 
 def text(state):
-    lines = [f'{len(state["running"])} gate(s) running, {state["maxConcurrency"]} allowed']
+    lines = [f'{len(state["running"])} gate(s) running']
     for gate in state['running']:
         lines.append(f'  {gate["state"]:<8} pid {gate["pid"]:<7} {age(gate["age"]):>7}  {gate["worktree"]}')
         for work in gate['work']:
@@ -191,7 +196,7 @@ def text(state):
         for proc in state['leftoverPreviews']:
             lines.append(f'  leftover pid {proc["pid"]:<7} {age(proc["age"]):>7}  {proc["command"][:100]}')
     if not state['ok']:
-        lines.append('FAIL: more gates run than the machine allows; the OUTSIDE ones skipped `ship gate` / `bin/ship gate-run`.')
+        lines.append('FAIL: the OUTSIDE ones skipped `ship gate` / `bin/ship gate-run`, or a worktree runs two gates.')
     return '\n'.join(lines)
 
 
