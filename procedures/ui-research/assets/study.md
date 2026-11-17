@@ -15,4 +15,7 @@ For each reference you keep, write two single lines in plain words:
 - `takeaway`: the one thing this screen does that ours should do too, specific enough to check (layout, order, copy pattern, control).
 - `avoid`: the one thing it does that ours should not.
 
-Keep at least {minimum}. Return JSON with `studied`: a list of {"name", "url", "screenshot", "takeaway", "avoid"} (screenshot as given).
+Look at the phone shot too when the capture has one (`phone`).
+
+Keep at least {minimum}. Return JSON with `studied`: a list of {"name", "url", "screenshot", "phone", "fit", "takeaway", "avoid"}
+(screenshot, phone and fit as given; leave phone out when the capture has none).

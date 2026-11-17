@@ -2,9 +2,11 @@
 """Screenshots each candidate page into the topic's shots/ folder, with headless Chrome under any harness.
 
 stdin:  {"state": {"folder": str, "candidates": [{"name": str, "url": str}]}}
-stdout: {"captured": [{"name", "url", "screenshot", "error"?}]}
+stdout: {"captured": [{"name", "url", "screenshot", "phone"?, "fit"?, "error"?}]}
 
-Headless Chrome captures each page at 1440x900: UI_RESEARCH_CHROME, else the macOS Google Chrome, else chromium or google-chrome on
+Headless Chrome captures each page at 1440x900, then at phone width (390x844, an iPhone user agent) into shots/<name>-phone.png; a
+page with no phone shot keeps its desktop one, and the owner's page says the phone view is missing. A candidate's `fit` passes through.
+The desktop capture: UI_RESEARCH_CHROME, else the macOS Google Chrome, else chromium or google-chrome on
 PATH. Nothing here needs an agent harness. In an AO session (AO_SESSION_ID set) the session's browser is an adapter tried when Chrome
 cannot capture: `ao browser open <url>` then `ao browser screenshot <path>` (AO overrides the binary). A page nothing can capture is
 listed with its error, so the agent replaces it.
@@ -33,12 +35,16 @@ def captured(path):
     return path.exists() and path.stat().st_size > 0
 
 
-def chrome(url, path):
+PHONE_AGENT = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
+
+
+def chrome(url, path, phone=False):
     binary = chrome_binary()
     if not Path(binary).exists():
         return f'no headless Chrome at {binary} (set UI_RESEARCH_CHROME)'
+    size = ['--window-size=390,844', f'--user-agent={PHONE_AGENT}'] if phone else ['--window-size=1440,900']
     run = subprocess.run(
-        [binary, '--headless=new', '--disable-gpu', '--no-first-run', '--hide-scrollbars', '--window-size=1440,900',
+        [binary, '--headless=new', '--disable-gpu', '--no-first-run', '--hide-scrollbars', *size,
          '--virtual-time-budget=10000', f'--screenshot={path}', url],
         capture_output=True, text=True, timeout=90, check=False,
     )  # fmt: skip
@@ -70,7 +76,18 @@ for candidate in current['candidates']:
             break
         errors.append(error)
     entry = {'name': candidate['name'], 'url': candidate['url'], 'screenshot': f'shots/{path.name}'}
+    if 'fit' in candidate:
+        entry['fit'] = candidate['fit']
     if not captured(path):
         entry['error'] = '; '.join(errors)
+    else:
+        phone_shot = path.with_name(f'{path.stem}-phone.png')
+        try:
+            chrome(candidate['url'], phone_shot, phone=True)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if captured(phone_shot):
+            entry['phone'] = f'shots/{phone_shot.name}'
+
     results.append(entry)
 finish(captured=results)

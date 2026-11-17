@@ -53,7 +53,8 @@ class DiskReport(unittest.TestCase):
         path.write_bytes(os.urandom(size))
 
     def run_report(self, *arguments):
-        command = [str(REPORT), '--root', str(self.workspace), *arguments]
+        # --floor 0: the Mac's own free disk never fails these tests; bin/disk-report exits 3 below the floor.
+        command = [str(REPORT), '--root', str(self.workspace), '--floor', '0', *arguments]
         return subprocess.run(command, text=True, capture_output=True, env=self.env, check=True).stdout
 
     def snapshot(self):

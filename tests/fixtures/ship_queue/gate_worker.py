@@ -6,6 +6,8 @@ blocking  the gate of software-factory bin/ship before the fix (main b6ce2c7): a
 poll      the gate of deepseek-stack's ship: a queue file and a holder file, then a non-blocking flock every SHIP_GATE_POLL_SECONDS
 
 GATE_HEAD gives a `new` gate a head (the temporary directory is not a checkout), so a rerun can claim its kept place.
+GATE_RELEASE names a file: after HOLD_SECONDS the gate also holds until that file exists, so a test can keep gates running together for
+as long as a loaded Mac takes to start the others.
 
 Appends `NAME asked`, `NAME took` and `NAME left`, each with the time, to LOG. Everything is under SHIP_GATE_LOCK, a temporary path.
 """
@@ -94,4 +96,7 @@ note('asked')
 with gate():
     note('took')
     time.sleep(hold)
+    release = os.environ.get('GATE_RELEASE')
+    while release and not Path(release).exists():
+        time.sleep(0.02)
     note('left')
