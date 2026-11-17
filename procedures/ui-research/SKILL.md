@@ -1,6 +1,6 @@
 ---
 name: ui-research
-description: "Before building any UI screen or page, study real products. Capture each with headless Chrome, write what we take and avoid into references.json in the project's ui.research folder, and show the owner a references page. bin/ship ui-references refuses a UI change until it commits this file with three studied references; in an AO session the Pi worker gate also refuses the UI writes."
+description: "Before building any UI screen or page, study real products. Capture each with headless Chrome, write what we take and avoid into references.json in the project's ui.research folder, and publish a references review page where the owner marks each reference good, bad or neutral (bin/reference-verdicts copies the verdicts onto the ticket, and bin/sdlc-check --gate start refuses a UI ticket until every one is judged). bin/ship ui-references refuses a UI change until it commits this file with three studied references; in an AO session the Pi worker gate also refuses the UI writes."
 metadata:
   aip-version: "0.6a1"
 ---
@@ -167,7 +167,7 @@ steps:
 
   - name: page
     kind: execution
-    description: Draw the owner's references page beside references.json.
+    description: Draw the owner's references review page beside references.json, with a verdict on each reference.
     inputs:
       - name: folder
         type: string
@@ -183,21 +183,31 @@ steps:
       - name: page
         type: string
         description: references.html.
+      - name: files
+        type: object
+        description: The screenshots to publish with the page, each published path to its file.
+      - name: capabilities
+        type: object
+        description: The artifact capabilities the page needs (its shared database of verdicts).
     inputs_to: owner
 
   - name: owner
     kind: client_task
-    description: Look at the page, show it to the owner and carry the references into the PR.
+    description: Publish the page for the owner's verdicts, put it on the ticket and carry the references into the PR.
     inputs:
       - name: page
         type: string
+      - name: files
+        type: object
+      - name: capabilities
+        type: object
       - name: references_file
         type: string
     template: assets/owner.md
     outputs:
       - name: shown
         type: boolean
-        description: True once the owner has the page.
+        description: True once the page is published and linked on the ticket.
     inputs_to: end
 
   - name: end
@@ -216,4 +226,5 @@ anti_patterns:
   - Using a template gallery, a Dribbble shot or our own earlier page as a reference.
   - A takeaway that cannot be checked, such as "clean and modern".
   - Writing references.json by hand instead of through the write step.
+  - Keeping the owner's verdicts in browser storage, or building from a reference the owner marked bad or neutral.
 ```

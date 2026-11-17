@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Writes references.json from the studied references and checks it with the worker gate's own check.
 
-stdin:  {"state": {"folder": str, "topic": str, "studied": [{"name", "url", "screenshot", "takeaway", "avoid"}], "minimum": int}}
+stdin:  {"state": {"folder": str, "topic": str, "studied": [{"name", "url", "screenshot", "phone"?, "fit"?, "takeaway", "avoid"}],
+         "minimum": int}}
 stdout: {"written": str, "complete": int}
 A file the gate would refuse fails this step, with the gate's reasons.
 """
@@ -14,7 +15,11 @@ from common import check, finish, state
 
 current = state()
 path = Path(current['folder']) / 'references.json'
-references = [{key: ref.get(key, '') for key in ('name', 'url', 'screenshot', 'takeaway', 'avoid')} for ref in current['studied']]
+references = [
+    {key: ref.get(key, '') for key in ('name', 'url', 'screenshot', 'takeaway', 'avoid')}
+    | {key: ref[key] for key in ('phone', 'fit') if ref.get(key) not in (None, '')}
+    for ref in current['studied']
+]
 path.write_text(json.dumps({'topic': current['topic'], 'references': references}, indent=1, ensure_ascii=False) + '\n')
 result = check(path, current.get('minimum') or 3)
 if result['problems']:

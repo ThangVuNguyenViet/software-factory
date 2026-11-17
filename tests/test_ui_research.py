@@ -112,9 +112,13 @@ class UiResearch(unittest.TestCase):
         (project / 'sub').mkdir()
         prepared = self.step('prepare.py', {'topic': 'Order panel', 'screen': 'Staff see an order.', 'minimum': 3})
         self.assertEqual(Path(prepared['folder']).resolve(), (project / 'design/refs/order-panel').resolve())
-        candidates = [{'name': f'Product {i}', 'url': f'https://p{i}.example/'} for i in range(3)]
+        candidates = [{'name': f'Product {i}', 'url': f'https://p{i}.example/', 'fit': 2 - i // 2} for i in range(3)]
         candidates.append({'name': 'Broken', 'url': 'https://fails.example/'})
         captured = self.step('capture.py', {'folder': prepared['folder'], 'candidates': candidates})['captured']
+        self.assertEqual(
+            [c.get('phone') for c in captured],
+            ['shots/product-0-phone.png', 'shots/product-1-phone.png', 'shots/product-2-phone.png', None],
+        )
         self.assertEqual([c.get('error') for c in captured[:3]], [None, None, None])
         self.assertIn('error', captured[3])
         self.assertFalse(calls.exists(), 'outside an AO session the AO adapter is never called')
@@ -123,9 +127,53 @@ class UiResearch(unittest.TestCase):
         written = self.step('write_references.py', state)
         self.assertEqual(written['complete'], 3)
         drawn = self.step('page.py', {**state, 'references_file': written['written'], 'direction': 'Follow Product 0.'})
-        self.assertIn(
-            'src="shots/product-0.png"', Path(drawn['page']).read_text(), 'screenshots stay relative, so the committed page shows them'
+        text = Path(drawn['page']).read_text()
+        self.assertIn('src="shots/product-0.png"', text, 'screenshots stay relative, so the committed page shows them')
+        # sf#221: the owner's review page shows desktop and phone shots, best fit first, with a verdict kept in the page's database.
+        self.assertIn('src="shots/product-0-phone.png"', text)
+        self.assertLess(text.index('data-id="product-2"'), text.index('data-id="product-0"'), 'the closest fit comes first')
+        self.assertEqual(drawn['files']['shots/product-1-phone.png'], str(Path(prepared['folder']) / 'shots/product-1-phone.png'))
+        self.assertIn({'path': 'verdicts', 'read': 'view', 'write': 'owner'}, drawn['capabilities']['db']['rules'])
+        self.assertNotIn('localStorage', text, 'verdicts are never kept in browser storage')
+        self.assertIn("db.doc('verdicts/' + card.dataset.id)", text)
+        self.verdicts_reach_the_ticket(Path(written['written']))
+
+    def verdicts_reach_the_ticket(self, references):
+        """bin/reference-verdicts writes the page's verdicts into references.json and one marked comment on the ticket."""
+        log = self.base / 'gh-log'
+        gh = self.base / 'gh'
+        gh.write_text(
+            f'#!{sys.executable}\nimport json, sys\nopen({str(log)!r}, "a").write(json.dumps(sys.argv[1:]) + "\\n")\n'
+            "print('[]' if 'GET' in sys.argv else '{}')\n"
         )
+        gh.chmod(0o755)
+        saved = self.base / 'verdicts.json'
+        tool = [str(ROOT / 'bin' / 'reference-verdicts'), '--references', str(references), '--verdicts', str(saved)]
+        tool += ['--page', 'https://claude.ai/artifact/refs1', '--repo', 'o/r', '--ticket', '7']
+        env = {**self.env, 'SDLC_GH': str(gh)}
+        saved.mkdir()  # the folder ArtifactData `list` writes with `out_dir`: verdicts/<id>.json
+        (saved / 'verdicts').mkdir()
+        (saved / 'verdicts' / 'product-0.json').write_text(json.dumps({'verdict': 'good', 'note': 'the totals'}))
+        run = subprocess.run(tool, capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(run.returncode, 1, 'two references are still pending')
+        self.assertIn('| pending | [Product 1](https://p1.example/) |', run.stdout)
+        saved = self.base / 'verdicts-list.json'
+        tool[tool.index('--verdicts') + 1] = str(saved)
+        saved.write_text(
+            json.dumps(
+                {'product-0': {'verdict': 'good'}, 'product-1': {'verdict': 'bad', 'note': 'a modal'}, 'product-2': {'verdict': 'neutral'}}
+            )
+        )
+        run = subprocess.run(tool, capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('<!-- ui-reference-verdicts -->\nReferences page: https://claude.ai/artifact/refs1', run.stdout)
+        data = json.loads(references.read_text())
+        self.assertEqual(
+            [(r.get('verdict'), r.get('note')) for r in data['references']], [('good', None), ('bad', 'a modal'), ('neutral', None)]
+        )
+        posts = [json.loads(line) for line in log.read_text().splitlines() if 'POST' in line]
+        self.assertEqual(len(posts), 2)
+        self.assertEqual(posts[0][3], 'repos/o/r/issues/7/comments')
 
     def test_the_procedure_is_valid_aip_and_needs_no_harness(self):
         text = (PROCEDURE / 'SKILL.md').read_text()
