@@ -60,6 +60,8 @@ QUEUE = 'procedures'
 WORKFLOW = 'procedure'
 LABEL = 'dev.dartdesk.durable-run'
 WAIT_SECONDS = 6 * 3600
+# A headless agent is the bounded exception to the no-unattended-agent rule, as ship-merge's resolver is (20 minutes, sf#172).
+AGENT_SECONDS = 60 * float(os.environ.get('DURABLE_AGENT_MINUTES', '20'))
 DEFAULT_TIMEOUT = 60.0
 KEPT_ENV = ('PATH', 'HOME', 'LANG', 'LC_ALL', 'SOFTWARE_FACTORY', 'AWS_PROFILE', 'AWS_REGION', 'AIP_HOME', 'SKILL_RUN_HOME')
 KEPT_PREFIXES = ('SHIP_', 'DURABLE_')
@@ -271,7 +273,7 @@ def run_agent(task, keys, spec):
             capture_output=True,
             text=True,
             cwd=spec['workdir'],
-            timeout=WAIT_SECONDS,
+            timeout=AGENT_SECONDS,
             env=step_env(spec),
         )
     except subprocess.TimeoutExpired:
@@ -366,7 +368,9 @@ def launch(worker):
     register()
     DBOS.launch()
     if worker:
-        DBOS.register_queue(QUEUE, worker_concurrency=int(os.environ.get('DURABLE_CONCURRENCY', '16')))
+        # No concurrency cap: a run waiting on its owner holds its slot for days (it is PENDING in recv), so a cap would let waiting runs
+        # starve new ones. The heavy steps queue for the machine themselves (bin/gate-run).
+        DBOS.register_queue(QUEUE)
 
 
 # ---- the client -----------------------------------------------------------------------------------------------------------------------
@@ -446,7 +450,10 @@ def start(options):
     skill_dir = Path(options.skill_dir).resolve()
     workdir = Path(options.workdir or os.getcwd()).resolve()
     start_input = read_json(options.input)
-    rid = run_id(skill_dir, workdir, git_head(workdir), start_input)
+    dbos_client = client()
+    # A run still going in this worktree is this run, though its own steps moved HEAD (ship-review's prepare merges main): a session
+    # that starts again after an app restart attaches to it instead of running prepare, capture and the gate a second time.
+    rid = live_run(dbos_client, skill_dir, workdir) or run_id(skill_dir, workdir, git_head(workdir), start_input)
     spec = {
         'skill_dir': str(skill_dir),
         'workdir': str(workdir),
@@ -455,7 +462,6 @@ def start(options):
         'agent_steps': [name for name in (options.agent_steps or '').split(',') if name],
         'env': kept_env(os.environ, options.env or []),
     }
-    dbos_client = client()
     dbos_client.enqueue({'queue_name': QUEUE, 'workflow_name': WORKFLOW, 'workflow_id': rid, 'app_version': APP_VERSION}, spec)
     if options.no_wait:
         print(rid)
@@ -471,6 +477,22 @@ def answer(options):
         return 2
     dbos_client.send(options.run, read_json(options.input), 'answer')
     return show(options.run, wait_next(dbos_client, options.run, pause['seq'], time.time() + options.wait))
+
+
+def spec_of(workflow):
+    """The spec a run was started with, from DBOS's record of the workflow's arguments."""
+    value = workflow.input
+    args = value.get('args') if isinstance(value, dict) else getattr(value, 'args', None)
+    return args[0] if args and isinstance(args[0], dict) else {}
+
+
+def live_run(dbos_client, skill_dir, workdir):
+    """The id of a run of this skill in this worktree that has not ended, or None."""
+    for workflow in dbos_client.list_workflows(name=WORKFLOW, status=['ENQUEUED', 'PENDING']):
+        spec = spec_of(workflow)
+        if spec.get('skill_dir') == str(skill_dir) and spec.get('workdir') == str(workdir):
+            return workflow.workflow_id
+    return None
 
 
 def status(options):
@@ -498,7 +520,7 @@ def status(options):
                 'status': workflow.status,
                 'step': pause.get('step'),
                 'state': pause.get('state'),
-                'workdir': (workflow.input or {}).get('args', [{}])[0].get('workdir') if isinstance(workflow.input, dict) else None,
+                'workdir': spec_of(workflow).get('workdir'),
             }
         )
     if options.json:
@@ -555,6 +577,7 @@ def uninstall(_options):
     target = Path.home() / 'Library/LaunchAgents' / f'{LABEL}.plist'
     subprocess.run(['launchctl', 'bootout', f'gui/{os.getuid()}/{LABEL}'], check=False, capture_output=True)
     target.unlink(missing_ok=True)
+    pid_file().unlink(missing_ok=True)
     print(f'durable-run: removed {target}')
     return 0
 

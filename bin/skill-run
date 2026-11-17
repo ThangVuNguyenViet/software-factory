@@ -314,10 +314,11 @@ def durable_worker():
         return None
     try:
         pid = int((durable_db().parent / 'worker.pid').read_text().strip())
-        os.kill(pid, 0)
     except (OSError, ValueError):
         return None
-    return pid
+    # The pid must still be the worker: a stale file whose pid macOS gave to another process would send runs to no one.
+    command = subprocess.run(['ps', '-o', 'command=', '-p', str(pid)], capture_output=True, text=True, check=False).stdout
+    return pid if 'durable-run' in command else None
 
 
 def durable(arguments):

@@ -85,10 +85,13 @@ class DurableRunTest(unittest.TestCase):
         self.workers = []
 
     def tearDown(self):
+        # The worker is uv and the Python it starts, in a session of their own: stop the whole group, or the Python outlives the test.
         for worker in self.workers:
-            if worker.poll() is None:
-                worker.kill()
-                worker.wait()
+            try:
+                os.killpg(worker.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            worker.wait()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def durable(self, *args, env=None):
@@ -146,7 +149,7 @@ class DurableRunTest(unittest.TestCase):
         self.assertEqual(json.loads(done.stdout)['status'], 'done')
         self.assertEqual(json.loads(done.stdout)['result']['verdict'], 'ship')
 
-    def test_a_failed_step_waits_for_a_retry_and_a_new_commit_is_a_new_run(self):
+    def test_a_failed_step_waits_for_a_retry_and_a_fix_after_the_run_ended_is_a_new_run(self):
         (self.work / 'release').touch()
         self.worker()
         run = self.start()
@@ -159,11 +162,50 @@ class DurableRunTest(unittest.TestCase):
         self.assertIn('Review a=', retried.stdout)
         self.assertEqual(self.log().count('start one'), 1)
 
+        answer = self.tmp / 'answer.json'
+        answer.write_text('{"verdict": "fix"}')
+        self.assertEqual(json.loads(self.durable('answer', run, '--input', str(answer)).stdout)['status'], 'done')
+        # Once the run ended, a new commit (the fix) is a new run.
+        self.commit(self.work, 'two')
+        self.assertNotEqual(self.start(), run)
+
+    def commit(self, folder, message):
         subprocess.run(
-            ['git', '-C', str(self.work), '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'two'],
+            ['git', '-C', str(folder), '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', message],
             check=True,
         )
-        self.assertNotEqual(self.start(), run)
+
+    def worktree(self, name):
+        folder = self.tmp / name
+        folder.mkdir()
+        subprocess.run(['git', '-C', str(folder), 'init', '-q'], check=True)
+        self.commit(folder, name)
+        (folder / 'release').touch()
+        (folder / 'fixed').touch()
+        return folder
+
+    def test_runs_waiting_for_an_answer_never_stop_a_new_run_from_starting(self):
+        (self.work / 'release').touch()
+        (self.work / 'fixed').touch()
+        self.worker()
+        self.start()
+        self.wait_for(lambda: 'end three' in self.log())
+        for name in ('second', 'third'):
+            folder = self.worktree(name)
+            done = self.durable('start', str(self.skill), '--input', str(self.tmp / 'in.json'), '--workdir', str(folder), '--wait', '60')
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn('Review a=', done.stdout)
+
+    def test_a_start_attaches_to_the_run_going_in_its_worktree_though_head_moved(self):
+        (self.work / 'release').touch()
+        (self.work / 'fixed').touch()
+        self.worker()
+        run = self.start()
+        self.wait_for(lambda: 'end three' in self.log())
+        # The run's own steps move HEAD (ship-review's prepare merges main); a session that starts again after a restart attaches.
+        self.commit(self.work, 'merge main')
+        self.assertEqual(self.start(), run)
+        self.assertEqual(self.log().count('start one'), 1)
 
     def test_an_agent_step_is_answered_by_a_headless_agent(self):
         (self.work / 'release').touch()
