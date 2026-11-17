@@ -74,7 +74,7 @@ def comparison(walkthrough):
             else:
                 text = f'not tried: {cell(row["reason"])}'
             if row['blockers']:
-                text += '; ' + '; '.join(cell(b) for b in row['blockers'])
+                text += '<br>Friction: ' + '; '.join(cell(b) for b in row['blockers'])
             cells.append(text)
         lines.append(f'| {cell(job["job"])} | {cell(job["done_when"])} | ' + ' | '.join(cells) + ' |')
     return lines

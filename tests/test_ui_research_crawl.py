@@ -284,7 +284,8 @@ class Crawl(unittest.TestCase):
         self.assertIn('## Jobs compared', text)
         self.assertIn('| Set up a shop | The shop page shows its first product | [5 steps](shots/acme/14-setup-end.png) |', text)
         self.assertIn(
-            '| See the sales | The report shows the day | blocked: Reports are on the Pro plan; Reports need the Pro plan |', text
+            '| See the sales | The report shows the day | blocked: Reports are on the Pro plan<br>Friction: Reports need the Pro plan |',
+            text,
         )
         self.assertIn('**Set up a shop: The setup job**', text)
         self.assertIn(
