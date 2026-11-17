@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -319,6 +320,29 @@ class GateRoom(QueueCase):
     def times(self, event):
         return {name: at for at, name, kind in self.events() if kind == event}
 
+    def held(self):
+        """Gates started with this hold until release(): a loaded Mac can take longer to start the next gate than any fixed hold."""
+        self.release_file = Path(self.tmp.name) / 'release'
+        self.env['GATE_RELEASE'] = str(self.release_file)
+
+    def release(self):
+        self.release_file.touch()
+
+    def said(self, proc, text):
+        """Read the gate's output until it says `text`; the gate prints with flush, so this returns as soon as it decides. A gate that
+        took the slot instead never says it: after 60 s the held gates are released, so its output ends and the test fails."""
+        timer = threading.Timer(60, self.release)
+        timer.start()
+        lines = []
+        try:
+            for line in proc.stdout:
+                lines.append(line)
+                if text in line:
+                    return
+        finally:
+            timer.cancel()
+        self.fail(f'{text!r} never said: {"".join(lines)}')
+
     def test_a_lone_gate_starts_with_no_memory_to_spare(self):
         self.free.write_text('0')
         self.start('A', 0.1)
@@ -327,8 +351,11 @@ class GateRoom(QueueCase):
 
     def test_gates_start_together_while_memory_is_free_in_the_order_they_asked(self):
         self.free.write_text('100000')
+        self.held()
         for name in ('A', 'B', 'C', 'D'):
-            self.start(name, 1.0)
+            self.start(name, 0.1)
+        self.wait_for('D took')
+        self.release()
         self.finish()
         took, left = self.times('took'), self.times('left')
         self.assertLess(max(took.values()), min(left.values()))
@@ -336,21 +363,26 @@ class GateRoom(QueueCase):
 
     def test_a_gate_waits_while_memory_is_short_and_starts_when_the_running_gate_ends(self):
         self.free.write_text('1500')
-        self.start('A', 1.0)
+        self.held()
+        self.start('A', 0.1)
         self.wait_for('A took')
         b = self.start('B', 0.1)
+        self.said(b, 'waiting for room: 1 gate(s) running and 1.5 GiB available')
+        self.release()
         self.finish()
         self.assertGreaterEqual(self.times('took')['B'], self.times('left')['A'])
-        self.assertIn('waiting for room: 1 gate(s) running and 1.5 GiB available', b.stdout.read())
 
     def test_memory_a_new_gate_may_still_take_is_kept_so_a_burst_does_not_overfill_the_mac(self):
         # 2.5 GiB free fits A and one 1 GiB gate beside it, not two: B is kept what it may grow into, so C waits.
         self.free.write_text('2500')
-        self.start('A', 1.5)
+        self.held()
+        self.start('A', 0.1)
         self.wait_for('A took')
-        self.start('B', 1.5)
+        self.start('B', 0.1)
         self.wait_for('B took')
-        self.start('C', 0.1)
+        c = self.start('C', 0.1)
+        self.said(c, 'waiting for room: 2 gate(s) running')
+        self.release()
         self.finish()
         took, left = self.times('took'), self.times('left')
         self.assertLess(took['B'], left['A'])
@@ -359,23 +391,27 @@ class GateRoom(QueueCase):
     def test_a_gate_waits_while_the_cpu_is_loaded(self):
         self.free.write_text('100000')
         self.load.write_text('3.0')
-        self.start('A', 0.8)
+        self.held()
+        self.start('A', 0.1)
         self.wait_for('A took')
         b = self.start('B', 0.1)
+        self.said(b, 'the load is 3.00 per core')
+        self.release()
         self.finish()
         self.assertGreaterEqual(self.times('took')['B'], self.times('left')['A'])
-        self.assertIn('the load is 3.00 per core', b.stdout.read())
 
     def test_critical_pressure_never_forces_a_gate_in_beside_a_running_one(self):
         self.free.write_text('100000')
-        self.start('A', 1.2)
+        self.held()
+        self.start('A', 0.1)
         self.wait_for('A took')
         self.level.write_text('4')
         # The bounded wait ends long before A does; with A running, B still waits for it.
         b = self.start('B', 0.1, SHIP_MEMORY_WAIT_SECONDS='0.2')
+        self.said(b, 'memory pressure is critical with 1 gate(s) running')
+        self.release()
         self.finish()
         self.assertGreaterEqual(self.times('took')['B'], self.times('left')['A'])
-        self.assertIn('memory pressure is critical with 1 gate(s) running', b.stdout.read())
 
     def test_the_history_records_each_gates_wait_and_peak_memory_and_the_estimate_follows_it(self):
         self.free.write_text('0')
@@ -405,10 +441,12 @@ class GateRoom(QueueCase):
 
     def test_status_counts_the_running_gates_with_no_slot_count(self):
         self.free.write_text('100000')
-        self.start('A', 1.0)
-        self.start('B', 1.0)
+        self.held()
+        self.start('A', 0.1)
+        self.start('B', 0.1)
         self.wait_for('B took')
         state = self.status()
+        self.release()
         self.assertEqual(state['running'], 2)
         self.assertNotIn('maxConcurrency', state)
         self.assertEqual(sorted(h['slot'] for h in state['holders']), [0, 1])
