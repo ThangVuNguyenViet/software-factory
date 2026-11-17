@@ -557,9 +557,7 @@ def snapshot(paths=None):
         if int(place.get('pid', 0)) not in {int(t['pid']) for t in waiting}
     ]
     # A slot an older `ship` holds counts as a gate of unknown size, guessed to end in the default time.
-    running = held + [
-        {'pid': -1 - index, 'since': now, 'estimateSeconds': DEFAULT_ESTIMATE_SECONDS, 'memoryMB': 1} for index in unknown
-    ]
+    running = held + [{'pid': -1 - index, 'since': now, 'estimateSeconds': DEFAULT_ESTIMATE_SECONDS, 'memoryMB': 1} for index in unknown]
     starts = plan(paths, waiting, running, machine_view(held), now) if waiting else []
     queue = []
     for position, (ticket, wait) in enumerate(zip(waiting, starts), 1):
