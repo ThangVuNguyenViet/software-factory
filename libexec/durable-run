@@ -210,7 +210,9 @@ def last_json(text):
 
 
 def step_env(spec):
-    return {**os.environ, **spec.get('env', {}), 'AIP_WORKDIR': str(Path(spec['workdir']).resolve())}
+    # SHIP_DETACH=0: a ship command a step runs stays in the step (sf#231 detaches it otherwise), so the worker sees it end and a
+    # restart reruns it, instead of a keeper outside the worker that nothing records.
+    return {**os.environ, **spec.get('env', {}), 'AIP_WORKDIR': str(Path(spec['workdir']).resolve()), 'SHIP_DETACH': '0'}
 
 
 def run_script(procedure, step, state, spec):

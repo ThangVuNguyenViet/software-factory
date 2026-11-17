@@ -46,6 +46,7 @@ data = json.load(sys.stdin)
 work = Path(os.environ['AIP_WORKDIR'])
 with open(work / 'log', 'a') as log:
     log.write(f'start {name}\\n')
+(work / 'detach').write_text(os.environ.get('SHIP_DETACH', ''))
 if name == 'two':
     while not (work / 'release').exists():
         time.sleep(0.1)
@@ -206,6 +207,20 @@ class DurableRunTest(unittest.TestCase):
         self.commit(self.work, 'merge main')
         self.assertEqual(self.start(), run)
         self.assertEqual(self.log().count('start one'), 1)
+
+    def test_an_agent_that_fails_stops_the_run_at_its_step_with_a_note(self):
+        (self.work / 'release').touch()
+        (self.work / 'fixed').touch()
+        env = {**self.env, 'DURABLE_AGENT': json.dumps([sys.executable, '-c', 'import sys; sys.exit(3)'])}
+        self.worker(env=env)
+        done = self.durable(
+            'start', str(self.skill), '--input', str(self.tmp / 'in.json'), '--workdir', str(self.work), '--agent-steps', 'review', env=env
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('(the agent exited with 3', done.stdout)
+        self.assertIn('Answer as JSON with ["verdict"]', done.stdout)
+        # Every step's ship command stays in the step instead of detaching (sf#231), so the worker sees it end.
+        self.assertEqual((self.work / 'detach').read_text(), '0')
 
     def test_an_agent_step_is_answered_by_a_headless_agent(self):
         (self.work / 'release').touch()
