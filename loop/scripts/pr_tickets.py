@@ -3,7 +3,7 @@ needs-review.md), so a ticket an open PR already carries is continued on that PR
 
 A PR names a ticket by `Closes #n` (or Fixes/Resolves), an issue URL, `Ticket: n` / `Ticket #n`, `owner/repo#n`, or its branch:
 `loop/<repo>/<n>` or a name ending in `-<n>`. A bare `#n` is not a name (a `Map: #94` line would make every PR on a map a
-duplicate), and neither is a number inside a branch segment (`ao/hackathon-187/...` is an AO session number). Tickets are keyed
+duplicate), and neither is a number inside a branch segment (in `ao/hackathon-187/...` the 187 counts sessions, not tickets). Tickets are keyed
 by (repository name, number), lowercased: every factory repository has one owner, and a source's name is its repository's name.
 """
 
