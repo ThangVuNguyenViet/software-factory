@@ -115,9 +115,10 @@ def ticket_text(ticket):
     )
 
 
-# The owner's verdicts on a UI ticket's references, as bin/reference-verdicts writes them onto the ticket: a marked block with the
+# The owner's verdicts on a UI ticket's references, as bin/reference-verdicts writes them into the ticket's description: a marked block with the
 # `References page:` link and one table row per reference, `| good | [Name](url) | note |`. The newest marked block counts.
 VERDICT_MARK = '<!-- ui-reference-verdicts -->'
+VERDICT_END = '<!-- /ui-reference-verdicts -->'
 PAGE_LINK = re.compile(r'(?i)references page:\**\s*<?(https://[^\s>)]+)')
 VERDICT_ROW = re.compile(r'^\|\s*(?P<verdict>[^|\n]*?)\s*\|\s*\[(?P<name>[^\]\n]*)\]\((?P<url>[^)\s]+)\)', re.MULTILINE)
 VERDICTS = {'good', 'bad', 'neutral'}
@@ -131,6 +132,8 @@ def verdict_problems(ticket):
     """What a UI ticket lacks of its judged references: the page link, the verdicts, a verdict on every reference."""
     texts = [ticket['issue'].get('body') or ''] + [c.get('body') or '' for c in ticket['comments']]
     block = next((text for text in reversed(texts) if VERDICT_MARK in text), None)
+    if block is not None:  # in the description the block sits between its marks; read only that
+        block = block[block.rindex(VERDICT_MARK) :].split(VERDICT_END, 1)[0]
     if block is None:
         page = any(PAGE_LINK.search(text) for text in texts)
         return [('the verdicts are not on the ticket' if page else 'no `References page:` link') + ' (run `bin/reference-verdicts`)']
