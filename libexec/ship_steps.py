@@ -25,6 +25,7 @@ STEPS = {
     'merge-button': 'merge-button',
     'gate-run': 'gate-run',
     'gate-census': 'gate-census',
+    'gate-postgres': 'gate-postgres',
     'ratchet': 'ratchet',
     'ui-references': 'ui-references',
     'check-explainer': 'check-explainer',
