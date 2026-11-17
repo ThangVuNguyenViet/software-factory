@@ -29,3 +29,9 @@ every distinct screen into shots/<product>/NN-<what>.jpg, and write what each fl
 walked screen past the sign-in. TinyFish fetch returns only the shell of a JavaScript page and stops at a login; TinyFish's web agent can
 walk a logged-in flow from a Browser Context Profile the owner signed in to, but it picks its own steps and keeps its step screenshots in
 its Runs API (docs.tinyfish.ai, Browser Context Profiles and Runs, read 2026-11-16), so the step prefers a browser the agent drives.
+
+On 2026-11-17 the owner found the trial "a bit shallow": a walk could stop at onboarding and still pass. The jobs step now lists four to
+six jobs a user does on the screen, from first value to daily use, and every product is tried on all of them. write_walkthrough.py refuses
+a job flow without its end screen or without its empty, filled, error and settings screens (or the reason one cannot be shown), and writes
+the job-by-product matrix (steps to the end screen, what blocked it, the friction met) that research.md turns into its "Jobs compared"
+table; write_references.py wants a reference for every job some product did, each a screen of that job.

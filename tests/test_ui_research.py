@@ -50,18 +50,22 @@ class UiResearch(unittest.TestCase):
         return run.stderr
 
     def walked(self, folder, names):
-        """A walkthrough.json in which each product was tried past its sign-in, one screen each; returns it and the screens as references."""
-        products, studied = [], []
+        """A walkthrough.json in which each product did the one job past its sign-in, one screen each; returns it and the screens as
+        references for that job."""
+        products, studied, matrix = [], [], []
         for name in names:
             slug = name.lower().replace(' ', '-')
             shot = f'shots/{slug}/02-dashboard.png'
             (Path(folder) / shot).parent.mkdir(parents=True, exist_ok=True)
             (Path(folder) / shot).write_bytes(b'png')
             step = {'action': 'Opened the dashboard', 'url': f'https://{slug}.example/app', 'saw': 'A checklist', 'screenshot': shot}
-            products.append({'name': name, 'flows': [{'flow': 'Onboarding', 'status': 'done', 'steps': [step]}]})
-            studied.append({'name': name, 'url': f'https://{slug}.example/app', 'screenshot': shot})
+            products.append({'name': name, 'flows': [{'flow': 'Set up', 'job': 'setup', 'status': 'done', 'steps': [step]}]})
+            matrix.append({'job': 'setup', 'product': name, 'status': 'done'})
+            studied.append({'name': name, 'job': 'setup', 'url': f'https://{slug}.example/app', 'screenshot': shot})
+        jobs = [{'id': 'setup', 'job': 'Set up', 'done_when': 'It works'}, {'id': 'report', 'job': 'Report', 'done_when': 'A report'}]
+        matrix += [{'job': 'report', 'product': name, 'status': 'blocked'} for name in names]
         path = Path(folder) / 'walkthrough.json'
-        path.write_text(json.dumps({'products': products}))
+        path.write_text(json.dumps({'jobs': jobs, 'products': products, 'matrix': matrix}))
         return str(path), studied
 
     def gate(self, path):
@@ -88,7 +92,14 @@ class UiResearch(unittest.TestCase):
         walkthrough, screens = self.walked(prepared['folder'], [c['name'] for c in captured[:3]])
         state = {'folder': prepared['folder'], 'topic': 'CareHub landing page', 'walkthrough_file': walkthrough, 'minimum': 3}
         error = self.step('write_references.py', {**state, 'studied': landing}, ok=False)
-        self.assertIn('Product 0: shots/product-0.png is not a screen walked past the sign-in', error, 'a marketing page is no reference')
+        self.assertIn(
+            'Product 0: shots/product-0.png is not a screen walked past the sign-in for the job None', error, 'a page is no reference'
+        )
+        record = json.loads(Path(walkthrough).read_text())
+        Path(walkthrough).write_text(json.dumps({**record, 'matrix': [{**row, 'status': 'done'} for row in record['matrix']]}))
+        error = self.step('write_references.py', {**state, 'studied': [{**s, 'takeaway': 't', 'avoid': 'a'} for s in screens]}, ok=False)
+        self.assertIn("the job 'report' has no reference; pick the product that does it best", error, 'every job done gets a reference')
+        Path(walkthrough).write_text(json.dumps(record))
         studied = [{**s, 'takeaway': 'Price beside the call to action', 'avoid': 'A carousel hero'} for s in screens]
         state['studied'] = studied
         written = self.step('write_references.py', state)

@@ -11,9 +11,12 @@ and its screenshot relative to {folder}), and how many pages it read and could n
 
 {crawled}
 
-The hands-on walk of each product, every screen in flow order (`shots/<product>/NN-<what>`), is in {walkthrough_file}. A reference is one
-of those screens: a screen of the product in use, past its sign-in (never a `gate` step), named by its product and its screenshot exactly
-as walkthrough.json gives them. The write step refuses any other screenshot.
+The trial of each product, every job done in every product with each screen in flow order (`shots/<product>/NN-<what>`), is in
+{walkthrough_file}; its `matrix` compares them: per job and product, the steps to the end screen, what blocked it and the friction met.
+A reference is the best screen for one job: for each job, find the product that does it best (fewest steps, least friction, clearest
+screens, what the others lack) and pick its screen that shows why, past its sign-in (never a `gate` step), named by its product, its job
+and its screenshot exactly as walkthrough.json gives them. Every job some product did gets at least one reference; the write step refuses
+a reference from any other screenshot.
 
 Open every walked screenshot (the read tool shows images) and study it against the screen to build. Open the captures and the layout
 shots too: they show how each product sells and documents itself, which the write-up uses, but they are not references. When a screen
@@ -24,4 +27,4 @@ For each reference you keep, write two single lines in plain words:
 - `takeaway`: the one thing this screen does that ours should do too, specific enough to check (layout, order, copy pattern, control).
 - `avoid`: the one thing it does that ours should not.
 
-Keep at least {minimum}, from at least {minimum} products. Return JSON with `studied`: a list of {"name", "url", "screenshot", "takeaway", "avoid"} (screenshot as given).
+Keep at least {minimum}. Return JSON with `studied`: a list of {"name", "job", "url", "screenshot", "takeaway", "avoid"} (job id and screenshot as given).

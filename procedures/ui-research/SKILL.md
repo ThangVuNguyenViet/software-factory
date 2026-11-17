@@ -1,6 +1,6 @@
 ---
 name: ui-research
-description: "Stage 1 of the SDLC (research checked and saved), for every ticket and before building any UI screen or page: study real products thoroughly. Crawl every page of each product's site (nav, footer, body, docs, sitemap) into crawl.json with every visited and every unread url and why, screenshot each layout, sign up for a real trial of each product and walk its whole post-login flow (onboarding, first dashboard, the key feature, a screenshot per distinct screen into shots/<product>/, the owner doing every sign-in) into walkthrough.json, write research.md citing the pages read and the flows walked, write what we take and avoid from the walked screens into references.json in the project's ui.research folder, and show the owner a references page. bin/ship ui-references refuses a UI change until it commits references.json with three studied references; in an AO session the Pi worker gate also refuses the UI writes."
+description: "Stage 1 of the SDLC (research checked and saved), for every ticket and before building any UI screen or page: study real products thoroughly. Crawl every page of each product's site (nav, footer, body, docs, sitemap) into crawl.json with every visited and every unread url and why, screenshot each layout, list the four to six jobs a user does on the screen, sign up for a real trial of each product and do every job in every product start to finish with its empty, filled, error and settings screens (a screenshot per distinct screen into shots/<product>/, the owner doing every sign-in) into walkthrough.json with a job-by-product comparison, write research.md citing the pages read and the flows walked, write what we take and avoid from the best screen per job into references.json in the project's ui.research folder, and show the owner a references page. bin/ship ui-references and, in AO, the Pi worker gate refuse UI work until references.json exists."
 metadata:
   aip-version: "0.6a1"
 ---
@@ -30,9 +30,10 @@ purpose: >
   Research a ticket from what real products ship, reading all of each product rather than its home page, and design a screen from it
   before any of its files are written. Scripts open the research folder, capture each candidate page with headless Chrome, crawl every
   page of each product's site into crawl.json (every visited url, every url not read with its reason) with one screenshot per layout,
-  check the main step, the agent's real trial of each product (signed up by the owner, every post-login screen in flow order into
-  shots/<product>/, what could not be walked and why) into walkthrough.json, write research.md checking that each claim cites a page the crawl read, write references.json from walked screens only, through the gate's own check and draw
-  the owner's page; the agent picks the products, uses each one, reads the pages, studies each screenshot and chooses the direction. It runs the same under any agent harness: the folder is the
+  check the main step, the agent's real trial of each product on the same four to six jobs (signed up by the owner, every job done
+  start to finish with its end, empty, filled, error and settings screens in flow order into shots/<product>/, what blocked it and why)
+  into walkthrough.json with its job-by-product matrix, write research.md checking that each claim cites a page the crawl read, write references.json from the best walked screen per job, through the gate's own check and draw
+  the owner's page; the agent picks the products, lists the jobs, tries each product on every job, reads the pages, studies each screenshot and chooses the direction. It runs the same under any agent harness: the folder is the
   project's ship.json ui.research (aip's --workdir is the project), and bin/ship ui-references refuses the PR until it commits that file and
   its description cites the references. In an AO session the folder is the session's, the session browser is a capture adapter, and
   the Pi worker gate (pi/ao-role-tools/worker-gate.mjs) refuses the screen's files until the file exists.
@@ -95,6 +96,23 @@ steps:
       - name: candidates
         type: list[*]
         description: Each {name, url}, at least minimum plus one.
+    inputs_to: jobs
+
+  - name: jobs
+    kind: client_task
+    description: List the four to six jobs a user does on the screen, each with what done looks like, to try in every product.
+    inputs:
+      - name: topic
+        type: string
+      - name: screen
+        type: string
+      - name: candidates
+        type: list[*]
+    template: assets/jobs.md
+    outputs:
+      - name: jobs
+        type: list[*]
+        description: Each {id, job, done_when}, at least four.
     inputs_to: capture
 
   - name: capture
@@ -134,8 +152,10 @@ steps:
 
   - name: use
     kind: client_task
-    description: The main step. Sign up for a real trial of every product (the owner signs in) and walk its whole post-login flow, a screenshot per distinct screen.
+    description: The main step. Sign up for a real trial of every product (the owner signs in) and do every job in each start to finish, a screenshot per distinct screen.
     inputs:
+      - name: jobs
+        type: list[*]
       - name: topic
         type: string
       - name: screen
@@ -148,13 +168,15 @@ steps:
     outputs:
       - name: walks
         type: list[*]
-        description: Each {name, flows [{flow, status, account, owner, steps [{action, url, saw, screenshot}]}]}, status done, needs-account or declined.
+        description: Each {name, flows [{flow, job, status, reason, account, owner, unseen, steps [{action, url, saw, screenshot, gate, state, blocker}]}]}, status done, blocked, needs-account or declined.
     inputs_to: walkthrough
 
   - name: walkthrough
     kind: execution
-    description: Check every product was tried past its login, every screen has its screenshot, and stop to ask the owner for each account a flow needs.
+    description: Check every product did every job to its end screen with its states, every screen has its screenshot, write the job-by-product matrix, and stop to ask the owner for each account a flow needs.
     inputs:
+      - name: jobs
+        type: list[*]
       - name: folder
         type: string
       - name: crawl_file
@@ -166,7 +188,7 @@ steps:
     outputs:
       - name: walkthrough_file
         type: string
-        description: walkthrough.json beside crawl.json, every flow walked with each step and its screenshot.
+        description: walkthrough.json beside crawl.json, the jobs, every flow with each step and its screenshot, and the job-by-product matrix.
       - name: flows
         type: integer
         description: How many flows were walked.
@@ -192,7 +214,7 @@ steps:
     outputs:
       - name: studied
         type: list[*]
-        description: Each {name, url, screenshot, takeaway, avoid}, the screenshot a walked screen from walkthrough.json.
+        description: Each {name, job, url, screenshot, takeaway, avoid}, the best walked screen for that job from walkthrough.json.
     inputs_to: findings
 
   - name: findings
@@ -241,7 +263,7 @@ steps:
 
   - name: write
     kind: execution
-    description: Write references.json from walked screens only and check it with the gate's own check.
+    description: Write references.json from the best walked screen per job and check it with the gate's own check.
     inputs:
       - name: folder
         type: string
@@ -333,7 +355,9 @@ anti_patterns:
   - Researching a product from its home page alone, or from memory; the crawl reads every page and the write-up cites them.
   - Dropping a page the crawl could not read without saying so; crawl.json lists it with its reason, and a page that matters is read another way and cited.
   - Researching a product from its pages, or from a fetch, without trying it; the use step signs up and walks every screen past the login.
-  - A reference that is a marketing page or a login screen; write_references.py takes only walked screens past the sign-in.
+  - A trial that stops at onboarding; every product does every job to its end screen, with its empty, filled, error and settings screens.
+  - Trying each product on different things; the same jobs in every product make them comparable.
+  - A reference that is a marketing page or a login screen; write_references.py takes only the walked screens of a job, past the sign-in.
   - Skipping a flow that needs an account, or typing a password; sign-ins are the owner's, asked for all products in one message.
   - Connecting a real shop or channel, paying, or publishing an agent during a trial.
   - Writing the screen's files before the write step has passed; bin/ship ui-references refuses the change anyway.

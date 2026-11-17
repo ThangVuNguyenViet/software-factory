@@ -69,6 +69,14 @@ class Site(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+JOBS = [
+    {'id': 'setup', 'job': 'Set up a shop', 'done_when': 'The shop page shows its first product'},
+    {'id': 'order', 'job': 'Take an order', 'done_when': 'The order shows as paid'},
+    {'id': 'refund', 'job': 'Refund an order', 'done_when': 'The order shows as refunded'},
+    {'id': 'report', 'job': 'See the sales', 'done_when': 'The report shows the day'},
+]
+
+
 class Crawl(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -156,59 +164,101 @@ class Crawl(unittest.TestCase):
         self.assertEqual(len(product['visited']), 0)
         self.assertTrue(all('minutes of crawling were up' in entry['reason'] for entry in product['failed'][:2]), product['failed'])
 
-    def walk(self, crawl_file, flows):
-        return self.step(
-            'write_walkthrough.py', {'folder': str(self.folder), 'crawl_file': crawl_file, 'walks': [{'name': 'Acme', 'flows': flows}]}
-        )
-
     def shot(self, name):
         path = self.folder / 'shots' / 'acme' / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'png')
         return f'shots/acme/{name}'
 
-    def test_every_product_is_used_and_an_account_stops_for_the_owner(self):
+    def screen(self, number, what, **extra):
+        return {'action': f'Opened {what}', 'url': f'{self.base}/app/{what}', 'saw': f'The {what} screen', **extra,
+                'screenshot': self.shot(f'{number:02d}-{what}.png')}  # fmt: skip
+
+    def job_flow(self, job, first):
+        """A job done to its end, with its empty, filled, error and settings screens."""
+        steps = [
+            self.screen(first + i, f'{job}-{state}', state=state) for i, state in enumerate(('empty', 'filled', 'error', 'settings', 'end'))
+        ]
+        return {'flow': f'The {job} job', 'job': job, 'status': 'done', 'steps': steps}
+
+    def flows(self):
+        login = self.screen(1, 'sign-in', gate=True, saw='Google consent | the owner signs in')
+        onboarding = {'flow': 'Onboarding', 'status': 'done', 'steps': [login, self.screen(2, 'welcome')]}
+        jobs = [self.job_flow(job['id'], 10 * n) for n, job in enumerate(JOBS[:3], 1)]
+        paywall = self.screen(40, 'report-paywall', blocker='Reports need the Pro plan')
+        report = {
+            'flow': 'The report job',
+            'job': 'report',
+            'status': 'blocked',
+            'reason': 'Reports are on the Pro plan',
+            'steps': [paywall],
+        }
+        return [onboarding, *jobs, report]
+
+    def walk(self, crawl_file, flows, jobs=None):
+        state = {
+            'folder': str(self.folder),
+            'crawl_file': crawl_file,
+            'jobs': jobs or JOBS,
+            'walks': [{'name': 'Acme', 'flows': flows}],
+        }
+        return self.step('write_walkthrough.py', state)
+
+    def refused(self, crawl_file, flows, jobs=None):
+        state = {
+            'folder': str(self.folder),
+            'crawl_file': crawl_file,
+            'jobs': jobs or JOBS,
+            'walks': [{'name': 'Acme', 'flows': flows}],
+        }
+        return self.step('write_walkthrough.py', state, ok=False)
+
+    def test_every_product_does_every_job_and_an_account_stops_for_the_owner(self):
         out, _ = self.crawl()
-        state = {'folder': str(self.folder), 'crawl_file': out['crawl_file']}
+        state = {'folder': str(self.folder), 'crawl_file': out['crawl_file'], 'jobs': JOBS}
         error = self.step('write_walkthrough.py', {**state, 'walks': []}, ok=False)
-        self.assertIn('Acme: not walked; use the product, not only its pages', error)
-        step = {'action': 'Clicked Start free', 'url': self.base + '/', 'saw': 'An email field', 'screenshot': 'shots/acme/01-start.png'}
-        error = self.step(
-            'write_walkthrough.py',
-            {**state, 'walks': [{'name': 'Acme', 'flows': [{'flow': 'Sign up', 'status': 'done', 'steps': [step]}]}]},
-            ok=False,
-        )
-        self.assertIn('Acme, Sign up, step 1: shots/acme/01-start.png does not exist', error)
-        signup = {'flow': 'Sign up', 'status': 'done', 'steps': [{**step, 'screenshot': self.shot('01-start.png')}]}
-        locked = {'flow': 'First project', 'status': 'needs-account', 'account': 'a free Acme workspace', 'steps': [
-            {'action': 'Opened the app', 'url': self.base + '/app', 'saw': 'A login form', 'screenshot': self.shot('02-login.png')}]}  # fmt: skip
-        error = self.step('write_walkthrough.py', {**state, 'walks': [{'name': 'Acme', 'flows': [signup, locked]}]}, ok=False)
+        self.assertIn('Acme: not tried; try the product on every job, not only read its pages', error)
+        self.assertIn('2 job(s); list at least 4', self.refused(out['crawl_file'], self.flows(), JOBS[:2]))
+        flows = self.flows()
+        error = self.refused(out['crawl_file'], flows[:2])
+        self.assertIn("Acme: no flow for the job 'Refund an order' (refund)", error)
+        locked = {'flow': 'Take an order', 'job': 'order', 'status': 'needs-account', 'account': 'a free Acme workspace', 'steps': []}
+        error = self.refused(out['crawl_file'], [flows[0], flows[1], locked, flows[3], flows[4]])
         self.assertIn('stop and ask the owner for these accounts', error)
-        self.assertIn('Acme, First project: needs a free Acme workspace', error)
-        declined = {**locked, 'status': 'declined'}
-        error = self.step('write_walkthrough.py', {**state, 'walks': [{'name': 'Acme', 'flows': [signup, declined]}]}, ok=False)
+        self.assertIn('Acme, Take an order: needs a free Acme workspace', error)
+        error = self.refused(out['crawl_file'], [{'flow': 'Acme', 'status': 'declined', 'steps': []}])
         self.assertIn("declined without the owner's answer", error)
-        done = self.walk(out['crawl_file'], [signup, {**declined, 'owner': 'no paid trials'}])
-        self.assertEqual(done['flows'], 2)
-        self.assertTrue(Path(done['walkthrough_file']).is_file())
+        declined = self.walk(out['crawl_file'], [{'flow': 'Acme', 'status': 'declined', 'owner': 'no paid trials', 'steps': []}])
+        record = json.loads(Path(declined['walkthrough_file']).read_text())
+        self.assertEqual({row['status'] for row in record['matrix']}, {'declined'}, 'a declined product shows on every job')
 
-    def test_a_trial_goes_past_the_login_and_names_its_screens_in_order(self):
+    def test_a_job_is_done_to_its_end_with_its_states(self):
         out, _ = self.crawl()
-        state = {'folder': str(self.folder), 'crawl_file': out['crawl_file']}
-        login = {'action': 'Signed in with Google (owner)', 'url': self.base + '/app', 'saw': 'Google consent', 'gate': True}
-        flows = [{'flow': 'Onboarding', 'status': 'done', 'steps': [{**login, 'screenshot': self.shot('01-sign-in.png')}]}]
-        error = self.step('write_walkthrough.py', {**state, 'walks': [{'name': 'Acme', 'flows': flows}]}, ok=False)
-        self.assertIn('Acme: only sign-in screens were walked; walk the product past its login', error)
-        loose = {'action': 'Opened the dashboard', 'url': self.base + '/app', 'saw': 'A checklist', 'screenshot': 'dashboard.png'}
-        flows[0]['steps'].append(loose)
-        error = self.step('write_walkthrough.py', {**state, 'walks': [{'name': 'Acme', 'flows': flows}]}, ok=False)
-        self.assertIn('dashboard.png is not shots/<product>/NN-<what>.jpg or .png', error)
+        flows = self.flows()
+        flows[1]['steps'] = [s for s in flows[1]['steps'] if s.get('state') not in ('end', 'error')]
+        flows[4] = {**flows[4], 'reason': ''}
+        error = self.refused(out['crawl_file'], flows)
+        self.assertIn('Acme, The setup job: done with no end screen past the sign-in', error)
+        self.assertIn('Acme, The setup job: no error screen; walk to it, or say in `unseen` why it cannot be shown', error)
+        self.assertIn('Acme, The report job: blocked without a reason', error)
+        flows = self.flows()
+        flows[1]['steps'][2]['screenshot'] = 'error.png'
+        self.assertIn('error.png is not shots/<product>/NN-<what>.jpg or .png', self.refused(out['crawl_file'], flows))
+        only_login = [{**self.flows()[0], 'steps': [self.flows()[0]['steps'][0]]}]
+        self.assertIn('only sign-in screens were walked', self.refused(out['crawl_file'], only_login))
+        flows = self.flows()
+        flows[2]['steps'] = [s for s in flows[2]['steps'] if s.get('state') != 'settings']
+        flows[2]['unseen'] = {'settings': 'Orders have no settings of their own'}
+        done = self.walk(out['crawl_file'], flows)
+        matrix = {row['job']: row for row in json.loads(Path(done['walkthrough_file']).read_text())['matrix']}
+        self.assertEqual(matrix['setup']['steps'], 5, 'five screens past the sign-in to the end screen')
+        self.assertEqual(matrix['order']['steps'], 4, 'without its settings screen the order job ends one screen sooner')
+        self.assertEqual(matrix['report']['status'], 'blocked')
+        self.assertEqual(matrix['report']['blockers'], ['Reports need the Pro plan'])
 
-    def test_the_write_up_cites_only_pages_the_crawl_read(self):
+    def test_the_write_up_compares_the_jobs_and_cites_only_pages_the_crawl_read(self):
         out, _ = self.crawl()
-        used = {'flow': 'Sign up', 'status': 'done', 'steps': [
-            {'action': 'Clicked Start free', 'url': self.base + '/', 'saw': 'Asks for an email | then a code', 'screenshot': self.shot('01-start.png')}]}  # fmt: skip
-        walked = self.walk(out['crawl_file'], [used])
+        walked = self.walk(out['crawl_file'], self.flows())
         state = {
             'folder': str(self.folder),
             'topic': 'Acme pricing',
@@ -231,13 +281,19 @@ class Crawl(unittest.TestCase):
         self.assertIn('- Inferred: Plans suit small teams', text)
         self.assertIn('[crawl.json](crawl.json)', text)
         self.assertIn('/missing: HTTP 404', text)
-        self.assertIn('### Trying it', text)
+        self.assertIn('## Jobs compared', text)
+        self.assertIn('| Set up a shop | The shop page shows its first product | [5 steps](shots/acme/14-setup-end.png) |', text)
         self.assertIn(
-            f'| 1 | [Clicked Start free]({self.base}/) | Asks for an email \\| then a code | ![Sign up 1](shots/acme/01-start.png) |', text
+            '| See the sales | The report shows the day | blocked: Reports are on the Pro plan; Reports need the Pro plan |', text
+        )
+        self.assertIn('**Set up a shop: The setup job**', text)
+        self.assertIn(
+            '| 1 | [Opened sign-in](' + self.base + "/app/sign-in) (sign-in, the owner's) |  | Google consent \\| the owner signs in |",
+            text,
         )
         self.assertEqual(
             done['research_line'],
-            'Research: docs/research/ui/acme/research.md (1 products, 10 pages read, 1 flows used; visited-url list '
+            'Research: docs/research/ui/acme/research.md (1 products, 10 pages read, 4 jobs tried in each, 3 done; visited-url list '
             'docs/research/ui/acme/crawl.json, walkthrough docs/research/ui/acme/walkthrough.json)',
         )
 

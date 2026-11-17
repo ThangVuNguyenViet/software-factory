@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes research.md, the research write-up the ticket links: per product what it does with the page that says so, how much of the
-site was read, how it went to use it (every flow walked, step by step, with its screenshot), and every page that could not be read with the
-reason.
+site was read, how every product did every job (the job-by-product comparison from walkthrough.json, then each flow step by step with its
+screenshot), and every page that could not be read with the reason.
 
 stdin:  {"state": {"folder": str, "topic": str, "screen": str, "crawl_file": str, "walkthrough_file": str,
                    "findings": [{"name", "summary", "points": [{"text", "source", "kind"}]}]}}
@@ -53,23 +53,61 @@ def problems_of(findings, products):
     return problems
 
 
-def walk_lines(walk):
-    """The product's walkthrough: per flow, each step with what the screen showed and its screenshot."""
-    lines = ['', '### Trying it']
-    for flow in walk['flows']:
-        status = {'done': '', 'declined': f' (not walked: the owner declined the account, "{(flow.get("owner") or "").strip()}")'}
-        lines += ['', f'**{flow["flow"]}**{status.get(flow["status"], "")}']
-        if flow.get('steps'):
-            lines += ['', '| Step | Action | What it showed | Screen |', '| --- | --- | --- | --- |']
-            for number, step in enumerate(flow['steps'], 1):
-                action = f'[{step["action"].strip()}]({step["url"]})' if (step.get('url') or '').strip() else step['action'].strip()
-                cell = step['saw'].strip().replace('|', '\\|').replace('\n', ' ')
-                gate = ' (sign-in, the owner\'s)' if step.get('gate') else ''
-                lines.append(f'| {number} | {action}{gate} | {cell} | ![{flow["flow"]} {number}]({step["screenshot"]}) |')
+def cell(text):
+    return str(text).strip().replace('|', '\\|').replace('\n', ' ')
+
+
+def comparison(walkthrough):
+    """Jobs down, products across: how many steps to the job's end screen, or what stopped it, and the friction met on the way."""
+    names = [walk['name'] for walk in walkthrough['products']]
+    rows = {(row['job'], row['product']): row for row in walkthrough['matrix']}
+    lines = ['## Jobs compared', '', 'Steps count the screens from the first one past the sign-in to the screen where the job is done.', '']
+    lines += ['| Job | Done when | ' + ' | '.join(names) + ' |', '| --- | --- | ' + ' | '.join('---' for _ in names) + ' |']
+    for job in walkthrough['jobs']:
+        cells = []
+        for name in names:
+            row = rows[(job['id'], name)]
+            if row['status'] == 'done':
+                text = f'[{row["steps"]} steps]({row["end"]})'
+            elif row['status'] == 'blocked':
+                text = f'blocked: {cell(row["reason"])}'
+            else:
+                text = f'not tried: {cell(row["reason"])}'
+            if row['blockers']:
+                text += '; ' + '; '.join(cell(b) for b in row['blockers'])
+            cells.append(text)
+        lines.append(f'| {cell(job["job"])} | {cell(job["done_when"])} | ' + ' | '.join(cells) + ' |')
     return lines
 
 
-def markdown(current, crawl, products, crawl_name, walks):
+def walk_lines(walk, jobs):
+    """The product's trial: per flow (its job first), each step with its state, what the screen showed and its screenshot."""
+    lines = ['', '### Trying it']
+    for flow in walk['flows']:
+        job = jobs.get(flow.get('job'))
+        title = f'{job["job"]}: {flow["flow"]}' if job else flow['flow']
+        status = {
+            'blocked': f' (blocked: {cell(flow.get("reason") or "")})',
+            'declined': f' (not tried: the owner declined the account, "{cell(flow.get("owner") or "")}")',
+        }
+        lines += ['', f'**{title}**{status.get(flow["status"], "")}']
+        unseen = flow.get('unseen') or {}
+        if unseen:
+            lines += ['', 'Not shown: ' + '; '.join(f'{name}, {cell(why)}' for name, why in unseen.items())]
+        if flow.get('steps'):
+            lines += ['', '| Step | Action | State | What it showed | Screen |', '| --- | --- | --- | --- | --- |']
+            for number, step in enumerate(flow['steps'], 1):
+                action = f'[{cell(step["action"])}]({step["url"]})' if (step.get('url') or '').strip() else cell(step['action'])
+                gate = " (sign-in, the owner's)" if step.get('gate') else ''
+                state_ = step.get('state') or ''
+                saw = cell(step['saw']) + (f' Friction: {cell(step["blocker"])}' if (step.get('blocker') or '').strip() else '')
+                lines.append(f'| {number} | {action}{gate} | {state_} | {saw} | ![{cell(flow["flow"])} {number}]({step["screenshot"]}) |')
+    return lines
+
+
+def markdown(current, crawl, products, crawl_name, walkthrough):
+    walks = {walk['name']: walk for walk in walkthrough['products']}
+    jobs = {job['id']: job for job in walkthrough['jobs']}
     lines = [f'# {current["topic"]}: research', '', current['screen'].strip(), '', f'Read on {datetime.date.today().isoformat()}.', '']
     lines += [
         '## Coverage', '',
@@ -85,11 +123,12 @@ def markdown(current, crawl, products, crawl_name, walks):
             f'| [{product["name"]}]({product["url"]}) | {len(product["visited"])} | {len(product["failed"])} | {len(product["skipped"])} '
             f'| {len(product["layouts"])} |'
         )
+    lines += [''] + comparison(walkthrough)
     for finding in current['findings']:
         product = products[finding['name']]
         lines += ['', f'## {finding["name"]}', '', finding['summary'].strip()]
         if finding['name'] in walks:
-            lines += walk_lines(walks[finding['name']])
+            lines += walk_lines(walks[finding['name']], jobs)
         lines += ['', '### From its pages', '']
         for point in finding['points']:
             source = point['source'].strip()
@@ -116,14 +155,14 @@ def main():
     if problems:
         sys.exit('ui-research: the write-up cites what the crawl did not read:\n' + '\n'.join(problems))
     walkthrough = json.loads(Path(current['walkthrough_file']).read_text())
-    walks = {walk['name']: walk for walk in walkthrough['products']}
     crawl_name = Path(current['crawl_file']).name
     path = folder / 'research.md'
-    path.write_text(markdown(current, crawl, products, crawl_name, walks))
+    path.write_text(markdown(current, crawl, products, crawl_name, walkthrough))
     pages = sum(len(product['visited']) for product in crawl['products'])
-    flows = sum(len(walk['flows']) for walk in walks.values())
+    done = sum(row['status'] == 'done' for row in walkthrough['matrix'])
     line = (
-        f'Research: {relative(path)} ({len(crawl["products"])} products, {pages} pages read, {flows} flows used; visited-url list '
+        f'Research: {relative(path)} ({len(crawl["products"])} products, {pages} pages read, {len(walkthrough["jobs"])} jobs tried in '
+        f'each, {done} done; visited-url list '
         f'{relative(current["crawl_file"])}, walkthrough {relative(current["walkthrough_file"])})'
     )
     finish(research_file=str(path), research_line=line)
