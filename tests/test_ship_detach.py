@@ -123,7 +123,6 @@ class Detached(DetachCase):
         self.assertEqual(proc.returncode, 7, err)
         self.assertEqual(out, 'out line\ndone\n')
         self.assertIn('err line', err)
-        self.assertIn('ship: running detached as', err)
         run = self.run_dir()
         self.assertEqual(json.loads((run / 'exit.json').read_text())['code'], 7)
         # The run is in a session of its own, not the caller's.

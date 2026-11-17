@@ -3,8 +3,9 @@
 On 18 Nov 2026 the owner restarted the Claude app and every ship run an agent session had started died with it; the one run started
 with nohup lived. So `bin/ship` and `ship gate-run`, when an agent or a person starts them, start the real run detached: in a session
 and process group of its own, stdin from /dev/null, its output in files. The caller then becomes a waiter (`ship wait <id>`) that
-prints the run's output as it comes and exits with the run's exit code, so a caller sees what it saw before. When the caller goes
-(the app quits, a harness ends it), the run goes on; `ship wait <id>` follows it again from any session and gives its result.
+prints the run's output as it comes and exits with the run's exit code, so a caller sees exactly what it saw before. When the caller goes
+(the app quits, a harness ends it), the run goes on; `ship wait` in the same folder (or `ship wait <id>` anywhere, ids from `ship runs`)
+follows it again and gives its result.
 
   <runs>/<id>/run.json     what runs: argv, cwd, the caller's pid, the run's pids, when it started
   <runs>/<id>/stdout.log   the run's stdout; stderr.log its stderr
@@ -95,12 +96,6 @@ def detach(name):
         stderr=subprocess.DEVNULL,
         env={**os.environ, 'SHIP_RUN_ID': run_id, 'PYTHONUNBUFFERED': '1'},
     )
-    print(
-        f'ship: running detached as {run_id} (pid {keeper.pid}), so it outlives this session; if this session goes, '
-        f'`ship wait {run_id}` follows it and gives its result. Output: {run}',
-        file=sys.stderr,
-        flush=True,
-    )
     # The caller becomes the waiter: same pid, so whoever waits on it still gets the run's output and exit code.
     os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), 'wait', run_id, '--keeper', str(keeper.pid)])
 
@@ -156,7 +151,11 @@ def wait(run_id=None, keeper=None):
             except ProcessLookupError:
                 pass
             return
-        print(f'\nship: stopped waiting; run {run.name} goes on. `ship wait {run.name}` follows it.', file=sys.stderr, flush=True)
+        print(
+            f'\nship: stopped waiting; run {run.name} goes on. `ship wait {run.name}` (or `ship wait` in {info.get("cwd")}) follows it.',
+            file=sys.stderr,
+            flush=True,
+        )
         os._exit(128 + number)
 
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
