@@ -105,6 +105,7 @@ def census(pattern=None):
     me = set(ancestors(table, os.getpid()))
     paths = shipgate.Paths()
     holders = {int(h['pid']): h for h in shipgate.holders(paths, reap=False)}
+
     # The heavy trees: a heavy process with no heavy ancestor (a build's tsc under a lint script is part of that script's run).
     def is_heavy(command):
         return bool(heavy.search(command)) and not gate_cmd.search(command)

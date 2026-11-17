@@ -165,13 +165,13 @@ def available_mb():
     if size:
         pages = 0
         for name in ('free', 'inactive', 'speculative', 'purgeable'):
-            found = re.search(rf'^Pages {name}:\s+(\d+)', out, re.M)
+            found = re.search(rf'^Pages {name}:\s+(\d+)', out, re.MULTILINE)
             pages += int(found.group(1)) if found else 0
         return pages * int(size.group(1)) / 1024**2
     if os.environ.get('SHIP_VM_STAT'):
         return None
     try:
-        found = re.search(r'^MemAvailable:\s+(\d+) kB', Path('/proc/meminfo').read_text(), re.M)
+        found = re.search(r'^MemAvailable:\s+(\d+) kB', Path('/proc/meminfo').read_text(), re.MULTILINE)
     except OSError:
         return None
     return int(found.group(1)) / 1024 if found else None

@@ -203,7 +203,9 @@ def main():
         state = {
             'running': running,
             'port': port(),
-            'databases': [{'name': name, **server.owner(name), 'ownerAlive': alive(server.owner(name).get('pid'))} for name in server.databases()],
+            'databases': [
+                {'name': name, **server.owner(name), 'ownerAlive': alive(server.owner(name).get('pid'))} for name in server.databases()
+            ],
         }
         if args.json:
             print(json.dumps(state, indent=1))

@@ -37,8 +37,7 @@ class QueueCase(unittest.TestCase):
         self.load.write_text('0.5')
         sysctl = root / 'sysctl'
         sysctl.write_text(
-            '#!/bin/sh\n'
-            f'case "$2" in vm.loadavg) echo "{{ $(cat {self.load}) 0 0 }}" ;; hw.ncpu) echo 1 ;; *) cat {self.level} ;; esac\n'
+            f'#!/bin/sh\ncase "$2" in vm.loadavg) echo "{{ $(cat {self.load}) 0 0 }}" ;; hw.ncpu) echo 1 ;; *) cat {self.level} ;; esac\n'
         )
         sysctl.chmod(0o755)
         # The memory vm_stat reports; none to spare by default, so a gate starts beside a running one only in GateRoom.
@@ -61,7 +60,14 @@ class QueueCase(unittest.TestCase):
             'SHIP_MEMORY_POLL_SECONDS': '0.1',
             'SHIP_PROGRESS_FILE': str(root / 'progress.log'),
         }
-        for key in ('SHIP_GATE_MEMORY_MB', 'SHIP_GATE_FREE_FLOOR_MB', 'SHIP_GATE_MAX_LOAD', 'SHIP_GATE_STALE_SECONDS', 'AO_SESSION_ID', 'SHIP_PR'):
+        for key in (
+            'SHIP_GATE_MEMORY_MB',
+            'SHIP_GATE_FREE_FLOOR_MB',
+            'SHIP_GATE_MAX_LOAD',
+            'SHIP_GATE_STALE_SECONDS',
+            'AO_SESSION_ID',
+            'SHIP_PR',
+        ):
             self.env.pop(key, None)
         self.procs = []
 
@@ -302,7 +308,6 @@ class GateQueue(QueueCase):
         self.assertAlmostEqual(queue[1]['estimatedWaitSeconds'], 400, delta=20)
 
 
-
 class GateRoom(QueueCase):
     """No count of gates (owner, 2026-11-17, sf#223): the gate at the front starts beside running gates while the Mac's free memory,
     less what the running gates may still grow into, holds its expected peak plus the floor, and the load per core is under the limit."""
@@ -387,8 +392,7 @@ class GateRoom(QueueCase):
 
         paths = shipgate.Paths(self.lock)
         with open(paths.history, 'a') as out:
-            for peak in (900, 1200, 4000):
-                out.write(json.dumps({'seconds': 10, 'static': False, 'peakMB': peak}) + '\n')
+            out.writelines(json.dumps({'seconds': 10, 'static': False, 'peakMB': peak}) + '\n' for peak in (900, 1200, 4000))
         os.environ.pop('SHIP_GATE_MEMORY_MB', None)
         # The 90th percentile of the measured peaks of its kind.
         self.assertEqual(shipgate.memory_estimate(paths, {'static': False}), 4000)
