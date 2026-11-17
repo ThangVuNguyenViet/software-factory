@@ -16,9 +16,9 @@ the merge path, as local CLI procedures on the owner's Mac (Python and Node scri
 - **What we have today is not durable per step.** The ship procedure is hackathon's AIP skill `ship-review`, driven by
   `bin/skill-run` over `aip` 0.7.0. A probe (below) killed `aip run` in its second script step: no run file existed, so the run id and
   the finished first step were lost and a restart began again from step one. aip writes its run file only at a pause.
-- **One engine for all three.** The ticket loop (`loop/scripts/reactor.py`) and the merge path (`libexec/ship-merge`) are Python
-  procedures on the same Mac with the same failure (an app restart or reboot mid-procedure). DBOS workflows, queues and `recv` cover
-  them with the same worker. **Ours.**
+- **One engine fits all three, but only the ship run needs it now.** The merge command and the loop's merge reaction are already
+  idempotent, and the reactor's sweep, which launchd keeps running, recovers a lost merge event. The remaining gap is that nothing reruns
+  an interrupted `ship merge` by itself. Closing it means a workflow on the same worker, proposed as its own ticket (section 5). **Ours.**
 
 ## 1. The use
 
@@ -80,17 +80,24 @@ distributed setting" [1]. One Mac with one worker is that setting's opposite, so
 - **Workflow id** = skill, worktree, HEAD commit and start input, hashed: a second start for the same commit returns the same run, and
   never reruns a finished step.
 - **Application version** pinned in code; the worker restarts (launchd `kickstart -k`) after a software-factory merge.
-- The ticket loop and the merge path follow as workflows on the same worker (section 5).
+- The ticket loop and the merge path: section 5.
 
 ## 5. The ticket loop and the merge path
 
-- `libexec/ship-merge` runs: update the base, resolve a conflict, gate the new head, merge, fire the merge event. An app restart between
-  "merged" and "merge event fired" loses the event today. As a DBOS workflow keyed by `repo#pr@commit`, each of those is a step and the
-  event fires once.
-- `loop/scripts/reactor.py` already runs under launchd; its per-merge work (`merge_event.py`, `after_merge.py`) becomes a workflow
-  keyed by the merge commit, so a crash mid-reaction resumes instead of being lost or run twice.
-- Both reuse the worker, the database and the CLI of section 4. They change files #231 may touch, so they come as a stacked PR after
-  #231 merges.
+Read on main (2026-11-18), both already recover from a lost run by being idempotent:
+
+- `libexec/ship-merge` (the terminal ship command): a PR that is already merged "only gets its loop event", and the merge is one REST
+  call pinned to the head. Running the command again after a crash finishes the job and merges nothing twice. What it lacks is
+  something that runs it again by itself. A merge cut off mid-conflict-resolution or mid-gate stays unmerged until the owner runs the
+  command again.
+- The merge event (`loop/scripts/merge_event.py`) and the loop (`on_github.py`): the reactor, already under launchd, "finds the merge
+  in its sweep, for a merge made any other way", and `on_github.py` runs the loop "once per merge whichever comes first"
+  (`ledger.loop_ran`). An event lost to a restart is caught by the next sweep and never runs twice.
+
+So the one engine supports all three, and the worker, database and CLI of section 4 can hold them. Only the merge command still has a
+real gap: no automatic rerun. Closing it changes the owner's own command, which "ALWAYS WORKS" (sf#172), so it should first be checked
+with the owner. It belongs in its own ticket, stacked on this one: `ship merge` would enqueue a `merge` workflow keyed by
+`repo#pr@commit`, with the update, the resolver, the gate, the merge and the event as steps, and wait for it. **Ours.**
 
 ## Unresolved
 
