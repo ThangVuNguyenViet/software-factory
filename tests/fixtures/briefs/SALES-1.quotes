@@ -10,6 +10,6 @@ Creator portfolios rebalanced monthly
 Live/short-video output scales without the same increase in headcount
 eCommerce … CDT (Customer Development Team) … BU … CMI (Consumer & Market Insights) … Finance
 Generative AI Also: Machine Learning
-@source tests/fixtures/briefs/nestle-2026-10-30.json
+@source nestle-2026-10-30.json
 Nestlé's current environment includes Microsoft Azure and Microsoft Copilot
 @source 

@@ -42,14 +42,27 @@ export function readGate(report) {
  * A ship review page is few words, mostly visual (owner, 2026-11-15): review/review-page.mjs's prose rule, with `budget` from
  * ship.json, applies to every page published here.
  */
-export function pageProblem(page, commit, pr, budget = {}) {
+export function pageProblem(page, commit, pr, budget = {}, root = gitTop()) {
   if (!/^[0-9a-f]{40}$/.test(String(commit))) return `--commit must be the full 40-character sha, not ${commit}`;
   if (!page || !existsSync(page)) return `the page ${page} is missing`;
   const html = readFileSync(page, 'utf8');
   if (!html.includes(commit)) return `the page ${page} does not name ${commit}: build it again for this commit`;
   const prose = proseProblems(page, html, budget);
   if (prose.length) return prose.join('\n');
+  // sf#206: in a repository that keeps a brief ledger, the page shows the Brief coverage block (bin/brief-ledger coverage).
+  if (pr && root && existsSync(join(root, 'requirements')) && !html.includes('data-brief-coverage')) {
+    return `the page has no Brief coverage block, and this repository keeps a brief ledger: build it again with bin/ship review-page build --pr ${pr} (--covers <rows>)`;
+  }
   return pr ? shipCommandProblem(html, pr, commit) : null;
+}
+
+/** The checkout's top folder, or null outside one. */
+function gitTop() {
+  try {
+    return git(['rev-parse', '--show-toplevel']);
+  } catch {
+    return null;
+  }
 }
 
 /** The --record command for a link an agent gets back from its harness's tool. */
