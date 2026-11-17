@@ -414,13 +414,14 @@ def history(paths, static=None):
 
 def memory_estimate(paths, ticket):
     """The peak memory a gate is expected to reach, MiB: SHIP_GATE_MEMORY_MB, else the 90th percentile of the measured peaks of recent
-    gates of its kind, else the measured default."""
+    gates of its kind (static or full, and the same gate-run label), else the measured default."""
     if os.environ.get('SHIP_GATE_MEMORY_MB'):
         return float(os.environ['SHIP_GATE_MEMORY_MB'])
     kind = 'static' if ticket.get('static') else 'full'
-    peaks = sorted(
-        run['peakMB'] for run in history(paths, ticket.get('static'))[-PEAK_SAMPLE:] if isinstance(run.get('peakMB'), (int, float))
-    )
+    # A gate-run's label (capture, install) is a kind of its own: a capture peaks far below a full test gate.
+    label = ticket.get('label') or ''
+    runs = [run for run in history(paths, ticket.get('static')) if (run.get('label') or '') == label]
+    peaks = sorted(run['peakMB'] for run in runs[-PEAK_SAMPLE:] if isinstance(run.get('peakMB'), (int, float)))
     if len(peaks) < 3:
         return DEFAULT_GATE_MB[kind]
     return peaks[min(len(peaks) - 1, int(0.9 * len(peaks)))]
@@ -913,6 +914,7 @@ class machine_gate:
             'repo': self.ticket.get('repo'),
             'pr': self.ticket.get('pr'),
             'static': bool(self.ticket.get('static')),
+            **({'label': self.ticket['label']} if self.ticket.get('label') else {}),
             **({'waitedSeconds': self.waited} if self.waited is not None else {}),
             **({'peakMB': round(self.peak_mb)} if self.peak_mb else {}),
             **({'timedOut': True} if self.timed_out else {}),

@@ -397,6 +397,11 @@ class GateRoom(QueueCase):
         # The 90th percentile of the measured peaks of its kind.
         self.assertEqual(shipgate.memory_estimate(paths, {'static': False}), 4000)
         self.assertEqual(shipgate.memory_estimate(paths, {'static': True}), shipgate.DEFAULT_GATE_MB['static'])
+        # A capture's peaks set the capture's estimate, apart from the full gates'.
+        with open(paths.history, 'a') as out:
+            out.writelines(json.dumps({'seconds': 10, 'static': False, 'label': 'capture', 'peakMB': p}) + '\n' for p in (1300, 1500, 1400))
+        self.assertEqual(shipgate.memory_estimate(paths, {'static': False, 'label': 'capture'}), 1500)
+        self.assertEqual(shipgate.memory_estimate(paths, {'static': False}), 4000)
 
     def test_status_counts_the_running_gates_with_no_slot_count(self):
         self.free.write_text('100000')

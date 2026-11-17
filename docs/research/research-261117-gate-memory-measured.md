@@ -15,7 +15,10 @@ Machine: the owner's Mac, 11 cores, 18 GB, swap 8.2 of 9.2 GB used, memory press
 | Gate | Peak tree RSS | Peak CPU | Notes |
 | --- | --- | --- | --- |
 | Full hackathon gate (`ship gate`, KFC `ship-check.mjs` and CAREHUB vitest), pid 2321 | 4.6 GB | 634 % (6.3 of 11 cores) | 12+ min. The largest processes were vitest workers and the tsx scripts. |
-| Whole machine's gate trees at the peak | 4.7 GB | | One gate held the slot and 7 to 19 others waited (about 20 MB each). |
+| Full hackathon gate, pid 70877 | 4.6 GB | 629 % | The second full gate measured; same peak. |
+| Full hackathon gate, CAREHUB only, pid 40206 | 1.3 GB | 241 % | |
+| Capture (`gate-run --label capture`: two servers, Chrome), pids 36143 and 57985 | 1.3 and 1.5 GB | 290 % | |
+| Whole machine's gate trees at the peak | 4.8 GB | | One gate held the slot and 7 to 19 others waited (about 20 MB each). |
 
 What this does not count:
 
@@ -25,7 +28,7 @@ What this does not count:
 - Summed RSS counts shared pages (Chrome renderers, node's shared libraries) more than once, so it overstates a gate a little. That
   is the safe side for an admission estimate.
 
-No static (ESLint) gate or capture gate ran while the sampler watched: the one full gate held the slot for the whole window. From
+No static (ESLint) gate ran while the sampler watched. From
 now on every gate records its own `peakMB` and `waitedSeconds` in the history (`bin/shipgate.py`). After three measured runs of a
 kind, the estimate comes from those runs instead of the defaults (full 4600 MB, static 2500 MB).
 
@@ -45,13 +48,13 @@ available − (what running gates may still grow) ≥ its peak + 1 GB floor, and
 
 Today's available memory (free + inactive + speculative + purgeable) was 4.3 to 4.9 GB, with a running full gate at its peak.
 
-| Available memory | A second full gate (4.6 GB + 1 GB) | A static gate (2.5 GB + 1 GB) |
-| --- | --- | --- |
-| 4.9 GB (17 Nov, 15:50) | waits | starts |
-| 6 GB | starts | starts |
-| 11 GB (fewer agent sessions) | starts, and a third fits | starts |
+| Available memory | A second full gate (4.6 GB + 1 GB) | A static gate (2.5 GB + 1 GB) | A capture (1.5 GB + 1 GB, after three measured captures) |
+| --- | --- | --- | --- |
+| 4.9 GB (17 Nov, 15:50) | waits | starts | starts |
+| 6 GB | starts | starts | starts |
+| 11 GB (fewer agent sessions) | starts, and a third fits | starts | starts |
 
-On today's Mac the gain goes to static gates, installs and short runs. Most gate runs are short: the median full run took 34 s. Full
+On today's Mac the gain goes to static gates, captures, installs and short runs. The history keys each estimate on the gate's kind and its gate-run label, so after three captures the capture's own 1.5 GB peak sets its estimate. Most gate runs are short: the median full run took 34 s. Full
 gates run two at a time only when agent sessions leave about 6 GB free. A count would have fixed neither case: one slot wasted the
 headroom, and two slots would have pushed a second 4.6 GB gate into 4.9 GB.
 
