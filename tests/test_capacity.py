@@ -83,6 +83,7 @@ class Fixture(unittest.TestCase):
             **os.environ,
             'HOME': str(self.root),
             'AO': str(self.tool('ao', FAKE_AO)),
+            'SF_HARNESS': 'ao',
             'FAKE_AO_STATE': str(self.root / 'ao.json'),
             'AO_DATA_DIR': str(self.root / 'ao-data'),
             'CAPACITY_SYSCTL': str(self.root / 'bin' / 'sysctl'),
@@ -622,6 +623,9 @@ class Cleanup(Fixture):
 
     def setUp(self):
         super().setUp()
+        self.cleanup_fixture()
+
+    def cleanup_fixture(self):
         self.env['REAP_ORPHANS'] = str(self.tool('reap', f'#!/bin/sh\necho "$@" >> {self.root / "reaped"}\necho reaped 0\n'))
         self.docker_log = self.root / 'docker-calls'
         self.env['CLEANUP_DOCKER'] = str(
@@ -743,6 +747,36 @@ class Cleanup(Fixture):
         self.machine(pressure=1, swap=(9900, 10000), free_gib=1)
         self.run_bin('cleanup', '--apply', ok=2)
         self.assertFalse((self.root / 'reaped').exists())
+
+
+class OtherHarness(Fixture):
+    """Under a harness that keeps no sessions on this Mac (claude-project, none), the machine scripts list and end none: each says so in
+    one line, exits 0, and never calls AO; cleanup still runs the orphan reaper and its report at a line."""
+
+    cleanup_fixture = Cleanup.cleanup_fixture
+    ao_calls = Cleanup.ao_calls
+
+    def setUp(self):
+        super().setUp()
+        self.cleanup_fixture()
+        self.env['SF_HARNESS'] = 'claude-project'
+
+    def test_cleanup_ends_no_session_and_still_reaps_orphans_at_a_line(self):
+        self.machine(pressure=1, swap=(0, 1024), free_gib=20)
+        result = self.run_bin('cleanup', '--apply', ok=1)
+        self.assertIn('the claude-project harness keeps no sessions on this Mac to end or reclaim; nothing is touched', result.stderr)
+        self.assertEqual(self.ao_calls(), [])
+        self.assertEqual((self.root / 'reaped').read_text().split(), ['--apply'])
+        self.assertIn('0, ended', result.stdout)
+
+    def test_prune_worktrees_and_retire_idle_touch_nothing_and_say_why(self):
+        for name, verb in (('prune-worktrees', 'prune'), ('retire-idle', 'retire')):
+            result = self.run_bin(name, '--apply', ok=0)
+            self.assertIn(f'the claude-project harness keeps no sessions on this Mac to {verb}', result.stdout)
+            self.assertEqual(json.loads(self.run_bin(name, '--json', ok=0).stdout), [])
+        self.env['SF_HARNESS'] = 'none'
+        self.assertIn('the none harness keeps no sessions', self.run_bin('retire-idle', ok=0).stdout)
+        self.assertEqual(self.ao_calls(), [])
 
 
 class Thresholds(unittest.TestCase):

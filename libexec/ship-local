@@ -7,12 +7,12 @@ no GitHub REST or GraphQL call. `libexec/ship-local` is the old name: run direct
 Run in the PR's worktree, with the review page FILE built (bin/ship review-page build) and everything committed. It:
   1. writes the local Merge link for HEAD (bin/ship merge-button's link: the ledger records that the page shows HEAD), and
      a signed receipt (ship-local-receipt/1, below) with the gate queued at its place in the machine queue;
-  2. stamps FILE (ship/stamp.mjs) with the head sha, the PR link, the Merge link and the gate's state, registers it as a
-     session artifact and posts it to the worker's thread in one `ao report --checkpoint --artifact`, so the owner has the page
-     while the gate waits;
+  2. stamps FILE (ship/stamp.mjs) with the head sha, the PR link, the Merge link and the gate's state, and posts it to the worker's
+     thread through the worker's harness (loop/scripts/harness.py post_page; a harness without a thread says where the page is), so
+     the owner has the page while the gate waits;
   3. runs `bin/ship gate` (the machine queue, which starts gates while the Mac has room), and when it ends restamps the page, rewrites the receipt with the
      gate's result and posts the page once more with that result;
-  4. when the gate passed, the one code review (libexec/ship_review.py): AO's native reviewer, started at most once per head, skipped
+  4. when the gate passed, the one code review (libexec/ship_review.py): the harness's own reviewer, started at most once per head, skipped
      for a change of docs, lock or generated files only (ship.json review.skip), at ship.json review.effort (default medium). The
      receipt's `review` block records it and the page shows it; a later run on the same head reads the verdict and starts nothing.
 --no-gate skips step 3 (a page for a gate that already passed on HEAD is written as passed). --no-review skips step 4.
@@ -25,7 +25,7 @@ The receipt (agreed with software-factory-71, whose Merge button reads it):
   sig = HMAC-SHA256 over json.dumps(receipt without sig, sort_keys=True, separators=(',', ':')), key = the trimmed text of
   SHIP_PAGE_KEY (default ~/.dsh/state/ship-page.key, mode 0600, made on first use, never inside a git checkout).
 
-SHIP_AO replaces ao, SHIP_STAMP the stamp command (default: node ship/stamp.mjs beside this script).
+SHIP_STAMP replaces the stamp command (default: node ship/stamp.mjs beside this script).
 """
 
 import argparse
@@ -45,6 +45,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
+import harness
 import ledger
 import ship_review
 import shipgate
@@ -167,17 +168,9 @@ def stamp(report, page, gate_state, position, review=None):
 
 
 def post(page, receipt, note):
-    """Registers the page and posts it to the worker's thread with the Merge link; returns when, or None outside a session."""
-    if not os.environ.get('AO_SESSION_ID'):
-        print('ship-local: no AO_SESSION_ID, so the page goes to no thread', file=sys.stderr)
-        return None
-    ao = os.environ.get('SHIP_AO') or 'ao'
-    sh([ao, 'artifact', 'add', str(page)])
-    done = sh([ao, 'report', '--checkpoint', '--artifact', str(page), '--note', f'{note} Merge this commit: {receipt["merge"]}'])
-    if done.returncode:
-        print(f'ship-local: posting the page failed: {(done.stderr or done.stdout).strip()}', file=sys.stderr)
-        return None
-    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+    """Posts the page to the worker's thread with the Merge link, through the worker's harness; returns when, or None when it has no
+    thread (the page stays where it is, and the PR description links it)."""
+    return harness.here().post_page(page, f'{note} Merge this commit: {receipt["merge"]}')
 
 
 def gate_from(report, head):
@@ -226,7 +219,7 @@ def main(argv=None, prog=None):
         'base': git('merge-base', 'HEAD', base_branch) or None,
         'page': str(page),
         'merge': merge,
-        'session': os.environ.get('AO_SESSION_ID'),
+        'session': harness.here().session,
         'reported': None,
     }
 
@@ -250,7 +243,7 @@ def main(argv=None, prog=None):
         return written
 
     def reviewed(gate):
-        """The one review, after a passed gate: the receipt's own for this head, a skip, or AO's native review started once."""
+        """The one review, after a passed gate: the receipt's own for this head, a skip, or the harness's review started once."""
         nonlocal review
         if gate['state'] != 'passed' or args.no_review:
             return False

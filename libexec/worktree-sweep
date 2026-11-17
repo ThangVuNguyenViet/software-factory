@@ -110,7 +110,8 @@ def open_tickets():
 
 
 def ao_branches(say):
-    """Branches held by AO sessions that are not terminated. Without `ao` only the path rule protects AO's worktrees."""
+    """Branches held by AO sessions that are not terminated. Without `ao` only the path rule protects AO's worktrees. Read whatever
+    harness is in use (loop/scripts/harness.py): this is a guard, and a Mac that switched harness still holds the old one's sessions."""
     if not shutil.which('ao'):
         return set()
     try:

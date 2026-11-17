@@ -32,15 +32,41 @@ export const FORBIDDEN = [
 // The core every harness runs (owner, 2026-11-13; the loop since 2026-11-15: "it could support AO, or Claude Code Project, or any kind of
 // harness"). It names no harness either, Orchestrator (AO) and Pi included: while AO was the board, AO-only steps crept into ship/ and
 // loop/ unchecked because only model providers were forbidden. A folder here covers every file in it but the adapters and tests.
-// The rest of ship/ still names AO (software-factory#160: remove AO coupling from the ship, merge and loop path); add a file here once it is clean.
+// Since software-factory#212 the core is all of ship/ and loop/, the ship command and its steps in libexec/, and the merge scripts
+// (the Merge button and the merge poller); each reaches a harness only through ship/publishers/ or loop/scripts/harness.py. The old
+// bin/ names of those steps are listed too, so an alias never brings a harness back. The machine scripts (capacity, cleanup,
+// prune-worktrees, retire-idle, worktree-sweep) are outside the core: they list sessions through harness.py but are AO's housekeeping.
 // The shared design check (software-factory#176) runs the same under every harness too.
-export const CORE = ['ship/publish-review.mjs', 'ship/review-link.mjs', 'libexec/ship-publish', 'ui/audit.mjs', 'ui/axe.mjs', 'libexec/ui-audit', 'loop'];
-// Files in a CORE folder that still name AO, each made neutral by a later PR of software-factory#160: the merge's message to the worker
-// and its session close-out, the reactor's AO event stream, the worker prompts (ship review steps) and the retired runner notes.
-export const NOT_YET_NEUTRAL = ['loop/scripts/after_merge.py', 'loop/scripts/reactor.py', 'loop/assets/start.md', 'loop/assets/propose.md', 'loop/assets/routine.md', 'loop/runner.md'];
+export const CORE = [
+  'ship',
+  'loop',
+  'bin/ship',
+  'bin/ship-local',
+  'bin/ship-merge',
+  'bin/ship-publish',
+  'bin/merge-button',
+  'bin/merge-watch',
+  'libexec/ship-local',
+  'libexec/ship-merge',
+  'libexec/ship-publish',
+  'libexec/ship_review.py',
+  'libexec/ship_steps.py',
+  'libexec/shipgate.py',
+  'libexec/merge-button',
+  'libexec/merge-watch',
+  'ui/audit.mjs',
+  'ui/axe.mjs',
+  'libexec/ui-audit',
+];
+// Files in a CORE folder that still name AO, each with why it stays for now. Anything new is neutral from the start.
+export const NOT_YET_NEUTRAL = {
+  'loop/scripts/reactor.py': "the reactor reads the Orchestrator's own event stream as one of its sources; a stream adapter per harness is its own change",
+  'loop/assets/routine.md': "the worker's Docker label is the one AO removes with its session; a harness-neutral label needs that harness's cleanup first",
+  'loop/runner.md': 'retired notes (2026-11-13) kept as history of the AO-era runner; nothing reads them',
+};
 export const HARNESSES = [
   { pattern: /\bAO\b|\bAO_[A-Z_]+|\bOrchestrator\b|\bao (artifact|report|spawn|send|session|review|pr)\b/, why: 'one harness (AO) named in the core' },
-  { pattern: /\bao_command\b|\bao_sessions\b|\bLOOP_AO\b|\[\s*['"]ao['"]/, why: 'a direct AO call outside the harness adapter' },
+  { pattern: /\bao_command\b|\bao_sessions\b|\bLOOP_AO\b|\[\s*['"]ao['"]|\bao\(\s*['"](spawn|send|session|review|pr|project|artifact|report)['"]/, why: 'a direct AO call outside the harness adapter' },
   { pattern: /\bPI_[A-Z_]+|\bPi session\b/, why: 'one harness (Pi) named in the core' },
 ];
 
@@ -48,7 +74,7 @@ export const HARNESSES = [
 export function coreFindings(root) {
   const found = [];
   const core = CORE.flatMap((path) => files(join(root, path))).map((file) => relative(root, file));
-  for (const path of core.filter((file) => !adapter(file) && !NOT_YET_NEUTRAL.includes(file) && !SKIPPED.some((skip) => skip.test(file)))) {
+  for (const path of core.filter((file) => !adapter(file) && !(file in NOT_YET_NEUTRAL) && !SKIPPED.some((skip) => skip.test(file)))) {
     readFileSync(join(root, path), 'utf8').split('\n').forEach((text, index) => {
       for (const { pattern, why } of [...FORBIDDEN, ...HARNESSES]) {
         if (pattern.test(text)) found.push(`${path}:${index + 1}: ${why}: ${text.trim()}`);

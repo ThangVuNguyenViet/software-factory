@@ -10,13 +10,49 @@
 // This folder is the one place in ship/ that may name a provider (lint/check-ship-provider-neutral.mjs).
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, normalize, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as ao from './ao.mjs';
 import * as claudeArtifact from './claude-artifact.mjs';
 import * as local from './local.mjs';
 import * as pi from './pi.mjs';
 
 export const PUBLISHERS = [ao, claudeArtifact, pi, local];
+
+const FACTORY = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+/**
+ * The harness in use on this machine, in the order loop/scripts/harness.py which() reads it: SF_HARNESS, else the one word in
+ * <ledger>/loop/harness (SHIP_LEDGER_DIR, default ~/.dsh/state/ship-ledger), else loop.yaml `harness.use`, else none.
+ */
+export function harnessName(env = process.env, factory = FACTORY) {
+  if (env.SF_HARNESS?.trim()) return env.SF_HARNESS.trim();
+  const ledger = env.SHIP_LEDGER_DIR || join(env.HOME || homedir(), '.dsh', 'state', 'ship-ledger');
+  try {
+    const chosen = readFileSync(join(ledger, 'loop', 'harness'), 'utf8').trim();
+    if (chosen) return chosen;
+  } catch {
+    // no choice on this machine: loop.yaml decides
+  }
+  try {
+    const found = readFileSync(join(factory, 'loop', 'loop.yaml'), 'utf8').match(/^harness:[ \t]*(?:#.*)?\n(?:[ \t]*(?:#.*)?\n)*[ \t]+use:[ \t]*([\w-]+)/m);
+    if (found) return found[1];
+  } catch {
+    // no loop.yaml beside this script
+  }
+  return 'none';
+}
+
+/**
+ * The lookup ({repo, number, head}) => {page, problem} of the harness in use: where its sessions register review pages. A harness
+ * without a registry answers with a problem, never a pass, and is never asked anything: the published page the PR links is the review.
+ */
+export function pageRegistry({ env = process.env, project = null, harness = harnessName(env), all = PUBLISHERS } = {}) {
+  const keeper = all.find((publisher) => publisher.harness === harness && publisher.pageRegistry);
+  if (!keeper) return () => ({ page: null, problem: `the ${harness} harness keeps no page registry` });
+  return keeper.pageRegistry({ env, project });
+}
 
 /** The publishers that apply to `env` and `requested`, in order; local always applies, so the list is never empty. */
 export const applicable = (env, requested = env.SHIP_PUBLISHER, all = PUBLISHERS) => all.filter((publisher) => publisher.applies(env, requested || ''));

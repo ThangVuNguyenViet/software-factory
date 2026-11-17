@@ -54,6 +54,7 @@ def setUpModule():
     os.environ['LOOP_DRY'] = '1'  # an event in a test never closes an issue or removes a worktree
     os.environ['SKILL_RUN'] = '/nonexistent/skill-run'  # an event in a test never asks the decision model
     os.environ['LOOP_AO'] = '/nonexistent/ao'  # an event in a test never reads or starts an AO session
+    os.environ['SDLC_CHECK'] = 'true'  # every ticket here passes `bin/sdlc check --gate start`
     stub = tempfile.TemporaryDirectory()
     gh = Path(stub.name, 'gh')
     gh.write_text(STUB_GH)
@@ -585,7 +586,7 @@ class Launch(unittest.TestCase):
         text = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 433}})
         self.assertIn('"number": 433', text)
         self.assertIn('unattended', text)
-        self.assertIn('ao review trigger', text)
+        self.assertIn('starts the one code review of the head', text)
         self.assertIn('Never merge', text)
         self.assertNotIn('{queue}', text)
         text = launch.prompt({'step': 'propose', 'template': 'assets/propose.md', 'lane': 'kfc', 'project': 'hackathon'})

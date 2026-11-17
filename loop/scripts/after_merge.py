@@ -3,19 +3,20 @@
 For the merged PR's branch it finds the worktree in that repository's checkout on this Mac, records the merge beside the branch's ship
 review (merged.json: the commit that merged, the commit the review showed), keeps a copy of that review folder in the main checkout, and
 removes the worktree and its branch when nothing would be lost: no uncommitted change, nothing unpushed, no open PR from the branch, no
-.env inside, and no process working in it. Otherwise it keeps the worktree and says why. A worktree AO made (under AO's data folder) is
-AO's: its session's end removes it, so it is never removed here. LOOP_DRY=1 records nothing and removes nothing.
+.env inside, and no process working in it. Otherwise it keeps the worktree and says why. A worktree a harness made (harness.managed_by)
+is the harness's: its session's end removes it, so it is never removed here. LOOP_DRY=1 records nothing and removes nothing.
 
 Then it settles the merge (owner, 2026-11-12: the Merge click is the verdict). It finds the commit the review page showed: the ship
 report's request.json, else the newest PR commit GitHub marks `ship/reviewed` success. Then:
-  seen     the merged head is that commit: close the issues the PR closes, and close out the PR's AO session (kill it when it is idle
-           and owns no other PR, else tell it the PR merged).
+  seen     the merged head is that commit: close the issues the PR closes, and close out the PR's worker through the harness in use
+           (harness.py close_out: a session that is idle and owns no other PR ends, any other is told the PR merged; a harness that
+           runs no session here records the message).
   unseen   another commit than the page's merged: one plain note naming both commits. Nothing is reverted or proposed for revert
            (owner, 2026-11-12, every project).
   unknown  no review page is on record: one plain note. Nothing is reverted.
 A merge whose code review had not finished gets one more plain line, and nothing else. No path in this file reverts anything.
 A software-factory merge also runs `bin/loop factory-setup --sync-rules`, which writes software-factory's rules on its origin/main into
-every set-up project's inline AO rules and leaves a project that already matches untouched, so no project needs a rules PR.
+every set-up project's inline harness rules and leaves a project that already matches untouched, so no project needs a rules PR.
 Each merge is handled once (loop/scripts/ledger.py, keyed repo, PR and merged head), whether the owner's local merge button
 or GitHub's merge event sees it first; the other path only acknowledges it.
 """
@@ -30,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import ghcache
+import harness
 import ledger
 
 from loop import CLOSES, ROOT
@@ -37,8 +39,6 @@ from loop import CLOSES, ROOT
 # The runner runs the loop with macOS's /usr/bin/python3 (3.9), which has no datetime.UTC.
 UTC = timezone.utc  # noqa: UP017
 
-# Where AO keeps its sessions' worktrees: AO_DATA_DIR, else ~/.ao/data.
-AO_WORKTREES = Path(os.environ.get('AO_DATA_DIR') or Path.home() / '.ao/data') / 'worktrees'
 REVIEWED = 'ship/reviewed'
 # How many of a PR's newest commits are searched for the one the review page marked.
 REVIEW_SEARCH = 5  # the ledger is the record now; this fallback only covers pages made before it
@@ -105,13 +105,9 @@ def report_folder(path, branch):
     return Path(path) / 'plans/reports' / f'ship-{re.sub(r"[^a-zA-Z0-9]+", "-", branch).strip("-")}'
 
 
-def ao_managed(path, worktrees=AO_WORKTREES):
-    return Path(path).resolve().is_relative_to(Path(worktrees).resolve())
-
-
-def reasons_to_keep(dirty, unpushed, open_prs, has_env, in_use, ao=False):
-    """Why a merged branch's worktree must stay; empty means removing it loses nothing."""
-    reasons = ['AO manages it and removes it when its session ends'] if ao else []
+def reasons_to_keep(dirty, unpushed, open_prs, has_env, in_use, managed=None):
+    """Why a merged branch's worktree must stay; empty means removing it loses nothing. `managed` is why a harness owns it."""
+    reasons = [managed] if managed else []
     if dirty:
         reasons.append('it has uncommitted changes')
     if unpushed:
@@ -189,29 +185,8 @@ def verdict(merged_head, reviewed):
     return 'seen' if merged_head == reviewed else 'unseen'
 
 
-def owning_sessions(sessions, branch):
-    """The live AO sessions working on `branch` (`ao session ls --json` entries)."""
-    return [s for s in sessions or [] if s.get('branch') == branch and not s.get('isTerminated')]
-
-
-def close_out(session, pr):
-    """What happens to a session whose PR merged at the reviewed commit: `kill` when it is idle or exited and owns no other PR, else
-    `tell`, so a session still at work, waiting on the owner, or holding another PR is never cut off."""
-    others = [p.get('number') for p in session.get('prs') or [] if p.get('number') != int(pr)]
-    return 'kill' if session.get('activity') in ('idle', 'exited') and not others else 'tell'
-
-
-def ao(*args):
-    from harness import ao_command
-
-    try:
-        return subprocess.run([ao_command(), *args], text=True, capture_output=True, timeout=60, check=False)
-    except (OSError, subprocess.TimeoutExpired) as failed:
-        return subprocess.CompletedProcess(args, 1, '', str(failed))
-
-
 def settle_seen(repo, pr, pull):
-    """Closes the issues the PR closes (GitHub skips a PR into another base) and closes out the PR's AO session."""
+    """Closes the issues the PR closes (GitHub skips a PR into another base) and closes out the PR's worker through the harness."""
     done = {'closed': [], 'sessions': []}
     for issue in pull.get('closingIssuesReferences') or []:
         number = issue.get('number')
@@ -231,28 +206,11 @@ def settle_seen(repo, pr, pull):
             )
             if closed.returncode == 0:
                 done['closed'].append(number)
-    listed = ao('session', 'ls', '--json')
-    try:
-        sessions = json.loads(listed.stdout).get('data', []) if listed.returncode == 0 else None
-    except ValueError:
-        sessions = None
-    if sessions is None:
-        done['sessions_error'] = 'could not read AO sessions'
-        return done
-    for session in owning_sessions(sessions, pull['headRefName']):
-        how = close_out(session, pr)
-        if how == 'kill':
-            ended = ao('session', 'kill', session['id'])
-        else:
-            ended = ao(
-                'send',
-                '--session',
-                session['id'],
-                '--message',
-                f'PR #{pr} merged at the commit your review page showed ({pull["headRefOid"][:9]}). Its issue is closed. '
-                'Report done (ao report --done) and stop; do not push to this branch again.',
-            )
-        done['sessions'].append({'id': session['id'], 'how': how, 'ok': ended.returncode == 0})
+    message = (
+        f'PR #{pr} merged at the commit your review page showed ({pull["headRefOid"][:9]}). Its issue is closed. '
+        'Report done and stop; do not push to this branch again.'
+    )
+    done.update(harness.current().close_out(repo, pr, pull['headRefName'], message))
     return done
 
 
@@ -268,7 +226,7 @@ def recorded_review(repo, pr, head):
 
 
 def review_line(review):
-    """The loud line for a merge whose head had no finished AO review (owner, 2026-11-12). None when the review finished."""
+    """The loud line for a merge whose head had no finished code review (owner, 2026-11-12). None when the review finished."""
     if review in (None, 'up_to_date', 'waived'):
         return None
     return f'Merged without a finished code review (state: {review}).'
@@ -299,7 +257,7 @@ def sync_shared_rules(repo, root=ROOT):
     done = run(sys.executable, str(root / 'bin' / 'loop'), 'factory-setup', '--sync-rules', cwd=root)
     lines = (done.stdout + done.stderr).strip().splitlines()
     # The SDLC (sf#162): bring the main checkout's sdlc/WORKFLOW.md, which every repository's AGENTS.md points at, up to this merge,
-    # and say which repository's block is missing or edited. Harness-agnostic, unlike the AO rules above.
+    # and say which repository's block is missing or edited. Harness-agnostic, like the rules above.
     sdlc = run(sys.executable, str(root / 'bin' / 'sdlc'), 'sync', 'pull', cwd=root)
     lines += ['SDLC: ' + line for line in (sdlc.stdout + sdlc.stderr).strip().splitlines()]
     return {'ok': done.returncode == 0 and sdlc.returncode == 0, 'lines': lines[-40:]}
@@ -376,7 +334,7 @@ def cleanup(repo, pr, dry):
         open_prs=[p['number'] for p in opened] if isinstance(opened, list) else ['(could not ask GitHub)'],
         has_env=any(Path(path).glob('.env*')),
         in_use=in_use(path),
-        ao=ao_managed(path),
+        managed=harness.managed_by(path),
     )
     if keep:
         outcome['kept'] = keep
@@ -407,7 +365,11 @@ def merge_lines(outcome):
             lines.append('Closed ' + ', '.join(f'#{n}' for n in settled['closed']) + '.')
         for session in settled.get('sessions', []):
             done = {'kill': 'ended', 'tell': 'told to report done and stop'}[session['how']]
-            lines.append(f'AO session `{session["id"]}` {done}' + ('.' if session['ok'] else ' (AO did not answer; do it by hand).'))
+            lines.append(f'Session `{session["id"]}` {done}' + ('.' if session['ok'] else ' (the harness did not answer; do it by hand).'))
+        for told in settled.get('recorded', []):
+            lines.append(f'The worker is told through the harness: {told["how"]} ({told["recorded"]}).')
+        if settled.get('sessions_error'):
+            lines.append(f'The worker was not told: {settled["sessions_error"]}.')
     elif settled.get('note'):
         lines.append(f'**{settled["note"]}**')
     elif seen.get('reviewed'):
