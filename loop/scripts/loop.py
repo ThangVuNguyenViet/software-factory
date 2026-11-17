@@ -505,7 +505,21 @@ def start_gaps(tickets, run=subprocess.run):
     return gaps
 
 
-def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=None, to_close=(), not_checked=(), with_agent=0, gaps=None):
+def script_notes(notes):
+    """What the ship, merge and ready-gate scripts said about each PR (ledger.notes), where a PR comment used to say it: no script posts
+    one (owner, 2026-11-17), so the agent relays these from this list."""
+    if not notes:
+        return []
+    lines = ['', '### From the ship scripts', '', 'What a PR comment used to say; nothing is posted on GitHub.', '']
+    for note in notes:
+        text = ' '.join(str(note['text']).split())
+        head = f", `{note['head'][:9]}`" if note.get('head') else ''
+        lines.append(f"- [{note['repo']}#{note['pr']}](https://github.com/{note['repo']}/pull/{note['pr']}) ({note['kind']}{head}): {text}")
+    return lines
+
+
+def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=None, to_close=(), not_checked=(), with_agent=0, gaps=None,
+                notes=()):  # fmt: skip
     """The one list the owner reads, as a status: a BLUF line and the owner's request first, then the State (pages to approve,
     tickets that wait on the owner, what is running) and Next (what could start or close). scripts/check-update.mjs --kind status passes it."""
     waiting = [t for t in every if t['status'] in OWNER]
@@ -521,6 +535,7 @@ def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=N
     if held_back:
         lines += ['', '### Not ready to ship', '', 'bin/ship pr-rebase brings these up to date; each comes back here once GitHub says it merges cleanly.', '']
         lines += [f"- {p['summary'] or p['report']} (PR {p['pr']}): {p['blocked']}" for p in held_back]
+    lines += script_notes(notes)
     if waiting or to_close:
         lines += ['', '### Waiting on you', '']
         lines += [f"- {t['effort']} #{t['number']}: {t['title']} ({t['status']})" for t in waiting]

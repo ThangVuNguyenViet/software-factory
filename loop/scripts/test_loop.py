@@ -197,6 +197,13 @@ class Sweep(unittest.TestCase):
         self.assertIn('**Ship?** S (PR 9, abc)', text)
         self.assertIn('a #5: Q (needs-info)', text)
 
+    def test_the_ship_scripts_notes_are_listed_as_pr_links_in_place_of_comments(self):
+        note = {'repo': 'o/r', 'pr': 7, 'kind': 'ready-gate', 'head': 'b' * 40, 'text': 'Not ready to merge yet:\nno `ship/reviewed`.'}
+        text = loop.review_list([], [], notes=[note])
+        self.assertIn('### From the ship scripts', text)
+        self.assertIn('- [o/r#7](https://github.com/o/r/pull/7) (ready-gate, `bbbbbbbbb`): Not ready to merge yet: no `ship/reviewed`.', text)
+        self.assertNotIn('From the ship scripts', loop.review_list([], []))
+
     def test_review_list_leads_with_bluf_and_the_owners_request_and_passes_the_status_check(self):
         text = loop.review_list([{'effort': 'a', 'number': 5, 'title': 'Q', 'status': 'needs-info'}], [{'summary': 'S', 'report': 'r', 'pr': 9, 'commit': 'abc'}])
         lines = text.splitlines()
