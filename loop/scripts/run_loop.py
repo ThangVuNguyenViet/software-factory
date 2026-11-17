@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 
-from loop import ROOT, SKILL, SOURCES, every_ticket, load_spec, on_github, start_tasks
+from loop import ROOT, SKILL, SOURCES, every_ticket, load_spec, on_github, pull_requests, start_tasks
 
 
 def run_event(event, spec=None, start=None):
@@ -41,7 +41,7 @@ def run_event(event, spec=None, start=None):
 
 def start(wanted, dry_run=False, launch=None):
     """The owner's `start <n>`: the start tasks for just those tickets, started through the harness now."""
-    tasks = start_tasks(wanted, every_ticket(), load_spec()['agent'])
+    tasks = start_tasks(wanted, every_ticket(), load_spec()['agent'], pull_requests())
     target = ROOT / 'plans/reports/loop/dispatch.json'
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps({'tasks': tasks}, indent=2) + '\n')
