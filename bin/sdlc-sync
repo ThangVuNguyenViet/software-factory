@@ -85,6 +85,7 @@ def workflow(cycle):
         'pr': 'every PR',
         'idea': 'a new idea (labels: ' + ', '.join(f'`{x}`' for x in cycle['idea_labels']) + ', or its map)',
         'merged': 'after the merge',
+        'ui': 'a ticket that builds UI (labels: ' + ', '.join(f'`{x}`' for x in cycle.get('ui_labels', [])) + ')',
     }
     for i, stage in enumerate(cycle['stages'], 1):
         out.append(f'| {i} | {stage["title"]} (`{stage["id"]}`) | {stage["who"]} | {when[stage["applies"]]} | {stage["artifact"]} |')
@@ -109,7 +110,7 @@ def workflow(cycle):
         '- Start (owner gate 1), checked on the ticket (its body, comments and its map), never on the PR: `start <n>` goes ahead only when '
         + ', '.join(titles[s] for s in cycle['gate_start'])
         + ' have their artifacts (`bin/sdlc-check --gate start --repo <owner/name> --ticket <n>`, which names each missing item; the explainer '
-        'and grill only for an idea).',
+        'and grill only for an idea, the judged UI references only for a ticket that builds UI).',
         '- Ready for review (no PR is ever a draft): a PR is up for review only when '
         + ', '.join(titles[s] for s in cycle['gate_ready'])
         + ' have their artifacts '
