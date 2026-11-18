@@ -596,11 +596,11 @@ h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 28px 0 8p
 .meta, .muted { color: GrayText; } .meta code { color: CanvasText; }
 .badge { display: inline-block; padding: 1px 10px; border: 1px solid currentColor; border-radius: 999px; font-size: 14px; }
 .error { border-left: 3px solid currentColor; padding: 6px 12px; margin: 12px 0; }
-table { border-collapse: collapse; width: 100%; }
+.scroll { overflow-x: auto; } table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid GrayText; vertical-align: top; }
-th { font-weight: 600; } td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; } tfoot td { font-weight: 600; border-bottom: 0; }
+th { font-weight: 600; } td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; } tfoot td { font-weight: 600; border-bottom: 0; }
 code { font: 13px ui-monospace, monospace; overflow-wrap: anywhere; } ul { margin: 4px 0; padding-left: 20px; }
-@media (max-width: 640px) { .wide { display: none; } }
+@media (max-width: 640px) { .wide { display: none; } th, td { padding: 6px 4px; } body { font-size: 14px; } }
 """
 
 
@@ -632,7 +632,7 @@ def status_page(outcome):
         )
     total = (
         f'<tfoot><tr><td colspan="3">Total</td><td class="wide"></td><td class="n">{esc(fmt_seconds(seconds))}</td>'
-        f'<td class="n">{tokens:,}</td><td class="n">${cost:.4f}</td></tr></tfoot>'
+        f'<td class="n">{f"{tokens:,}" if tokens else ""}</td><td class="n">{f"${cost:.4f}" if cost else ""}</td></tr></tfoot>'
     )
     commit = outcome.get('sf_commit') or ''
     meta = [f'run <code>{esc(outcome["run"])}</code>']
@@ -646,8 +646,8 @@ def status_page(outcome):
         f'<title>{esc(title)}: {esc(outcome["outcome"])}</title><style>{PAGE_STYLE}</style></head><body>'
         f'<h1>{esc(title)} <span class="badge">{esc(outcome["outcome"])}</span></h1>'
         f'<p class="meta">{" · ".join(meta)}</p>{error}'
-        '<h2>Steps</h2><table><thead><tr><th>Step</th><th>State</th><th>Agent</th><th class="wide">Model</th><th class="n">Time</th>'
-        f'<th class="n">Tokens</th><th class="n">Cost</th></tr></thead><tbody>{"".join(rows)}</tbody>{total}</table>'
+        '<h2>Steps</h2><div class="scroll"><table><thead><tr><th>Step</th><th>State</th><th>Agent</th><th class="wide">Model</th><th class="n">Time</th>'
+        f'<th class="n">Tokens</th><th class="n">Cost</th></tr></thead><tbody>{"".join(rows)}</tbody>{total}</table></div>'
         f'{inflight_html(outcome.get("inflight"))}</body></html>\n'
     )
 
@@ -667,8 +667,8 @@ def inflight_html(inflight):
     note = f'<p class="muted">{esc(inflight["pane_note"])}</p>' if inflight.get('pane_note') else ''
     return (
         f'<h2>Work in flight</h2><h3>Open PRs ({len(inflight.get("prs") or [])})</h3>'
-        '<table><thead><tr><th>PR</th><th>Title</th><th>Branch</th><th class="wide">Files</th><th></th></tr></thead>'
-        f'<tbody>{prs}</tbody></table>'
+        '<div class="scroll"><table><thead><tr><th>PR</th><th>Title</th><th>Branch</th><th class="wide">Files</th><th>Whose</th></tr></thead>'
+        f'<tbody>{prs}</tbody></table></div>'
         f'<h3>Main checkout</h3><p><code>{esc(main.get("path"))}</code> on {esc(main.get("branch"))}: {esc(dirty)}</p>'
         f'<h3>Worktrees</h3><ul>{trees}</ul><h3>Pane panes</h3>{note}<ul>{panes}</ul>'
     )
