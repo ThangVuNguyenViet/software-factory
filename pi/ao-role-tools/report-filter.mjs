@@ -1,5 +1,5 @@
 // The orchestrator's report filter with its memory: which reports were shown, kept in a file per session so a /reload or a restarted
-// Pi still knows them, and factory-status's last answer read from the shared ledger folder (bin/factory-status writes it).
+// Pi still knows them, and factory-status's last answer read from the shared ledger folder (bin/loop factory-status writes it).
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';

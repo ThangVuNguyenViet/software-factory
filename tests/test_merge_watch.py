@@ -1,4 +1,4 @@
-"""bin/merge-watch: one REST poller hands every merge to AO once and leaves a receipt.
+"""bin/loop merge-watch: one REST poller hands every merge to the harness once and leaves a receipt.
 
 GitHub is a fake that replays a recorded REST payload (tests/fixtures/merge-watch, software-factory PR 116 as GitHub returned it);
 AO is a fake that records each `ao send`. The ledger and the merge reaction are the real code; only the reaction's GitHub and AO calls
@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
 import after_merge
+import harness
 import ledger
 
 
@@ -31,8 +32,9 @@ def load(name, path):
     return module
 
 
-watch = load('merge_watch', ROOT / 'bin' / 'merge-watch')
+watch = load('merge_watch', ROOT / 'libexec' / 'merge-watch')
 button = load('merge_button_for_watch', ROOT / 'libexec' / 'merge-button')
+FAKE_AO = 'fake-ao'
 RECORDED = json.loads((ROOT / 'tests/fixtures/merge-watch/sf-116-merged.json').read_text())['closed']
 REPO = 'ThangVuNguyenViet/software-factory'
 PULL = RECORDED[0]
@@ -87,7 +89,7 @@ class WithWatch(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': self.tmp.name, 'SDLC_CHECK': 'true'})
+        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': self.tmp.name, 'SDLC_CHECK': 'true', 'SF_HARNESS': 'ao'})
         env.start()
         self.addCleanup(env.stop)
         self.reactions, self.sent = [], []
@@ -99,9 +101,11 @@ class WithWatch(unittest.TestCase):
         for target, name, value in (
             (after_merge, 'settle_seen', seen),
             (after_merge, 'reviewed_on_github', lambda repo, pr: None),
-            # REPO is software-factory itself, so the reaction would run the real `bin/factory-setup --sync-rules` against AO (#136).
+            # REPO is software-factory itself, so the reaction would run the real `bin/loop factory-setup --sync-rules` against AO (#136).
             (after_merge, 'sync_shared_rules', lambda repo: None),
-            (watch, 'send', self.record_send),
+            (harness.Ao, 'send', lambda adapter, session, message: self.record_send(session, message)),
+            # Any other AO call goes through the merge button's `run`, which a test fakes; outside one it fails.
+            (harness.Ao, 'call', lambda adapter, *args, timeout=60, stdin=None: button.run(FAKE_AO, *args, timeout=timeout)),
         ):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -172,7 +176,7 @@ class ButtonThenPoller(WithWatch):
         def run(*command, cwd=None, timeout=900):
             # AO: no review on record and every `ao send` accepted. GitHub: the owner's `gh api -i`, REST only.
             self.assertNotIn('graphql', ' '.join(map(str, command)).lower())
-            if command[0] == button.AO:
+            if command[0] == FAKE_AO:
                 self.assertNotEqual(command[1:3], ('pr', 'merge'))
                 listed = json.dumps({'reviews': []}) if command[1:3] == ('review', 'ls') else ''
                 return subprocess.CompletedProcess(command, 0, listed, '')
@@ -211,8 +215,9 @@ class ButtonThenPoller(WithWatch):
         self.assertEqual(receipt['merged_at'], '2026-11-12T09:05:39Z')
         self.assertEqual([d['session'] for d in receipt['delivered_to']], ['software-factory-43', 'software-factory-5'])
         self.assertEqual(len(ledger.acknowledgements(REPO, 116, HEAD)), 1)  # the poller only acknowledged
-        self.assertEqual(len(self.sent), 2)
-        self.assertIn('already handled by merge-button', self.sent[0][1])
+        # The button told the receipt's session; the poller told the worker and the orchestrator.
+        self.assertEqual([s for s, _ in self.sent], ['software-factory-35', 'software-factory-43', 'software-factory-5'])
+        self.assertIn('already handled by merge-button', self.sent[1][1])
 
     def test_the_poller_first_then_the_button_also_gives_one_handling(self):
         ledger.record_reviewed(REPO, PULL['number'], HEAD)
@@ -291,23 +296,62 @@ class Poller(WithWatch):
         self.assertIsNone(watch.slug_of('/local/path'))
 
 
+class OtherHarness(WithWatch):
+    """The same poller under a harness that is not AO: the projects come from sdlc/sdlc.json, each line goes to the record its
+    coordinator reads (claude-project) or that waits for the owner (none), and AO is never called."""
+
+    def setUp(self):
+        super().setUp()
+        refuse = mock.patch.object(harness.Ao, 'call', lambda *a, **k: self.fail(f'an AO call under another harness: {a[1:]}'))
+        refuse.start()
+        self.addCleanup(refuse.stop)
+
+    def use(self, name):
+        env = mock.patch.dict(os.environ, {'SF_HARNESS': name})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def lines(self, name):
+        return [json.loads(line) for line in (Path(self.tmp.name) / 'loop' / name).read_text().splitlines()]
+
+    def test_a_claude_project_watches_the_sdlc_repositories_and_queues_each_line_for_its_coordinator(self):
+        self.use('claude-project')
+        self.assertIn(REPO, watch.projects())
+        self.assertEqual(watch.sessions(), [])
+        reader = watch.Reader(request=FakeGitHub(closed=RECORDED), clock=lambda: MERGED_AT + 4)
+        receipts, _, _ = watch.tick(reader, {REPO: 'software-factory'}, MERGED_AT - 60, clock=lambda: MERGED_AT + 4)
+        delivered = receipts[0]['delivered_to']
+        self.assertEqual([(d['ok'], d['how']) for d in delivered], [(True, 'queued for the coordinator')])
+        line = self.lines('messages.jsonl')[0]
+        self.assertEqual((line['to']['pr'], line['to']['who'], line['by']), (116, 'worker+coordinator', 'merge-watch'))
+        self.assertEqual(self.sent, [])
+
+    def test_no_harness_records_the_ci_line_and_the_receipt_says_nobody_delivered_it(self):
+        self.use('none')
+        runs = [{'id': 1, 'head_sha': 'c' * 40, 'status': 'completed', 'conclusion': 'failure'}]
+        reader = watch.Reader(request=FakeGitHub(opened=OPEN, runs=runs), clock=lambda: MERGED_AT + 4)
+        _, ci, _ = watch.tick(reader, {REPO: 'software-factory'}, MERGED_AT - 60, clock=lambda: MERGED_AT + 4)
+        self.assertEqual((ci[0]['sent']['ok'], Path(ci[0]['sent']['recorded']).name), (False, 'held.jsonl'))
+        self.assertIn('ci: ', self.lines('held.jsonl')[0]['message'])
+
+
 class Never(unittest.TestCase):
     def test_no_graphql_and_no_loop_run(self):
-        source = (ROOT / 'bin' / 'merge-watch').read_text()
+        source = (ROOT / 'libexec' / 'merge-watch').read_text()
         self.assertNotIn('graphql', source.lower().replace('never graphql', ''))
         for spawn in ("'spawn'", 'run_loop', 'on_github.py', 'launch.py'):
             self.assertNotIn(spawn, source)
 
     def test_the_plist_is_not_loaded_by_anything_in_the_repository(self):
-        plist = (ROOT / 'bin' / 'dev.dartdesk.merge-watch.plist').read_text()
+        plist = (ROOT / 'launchd' / 'dev.dartdesk.merge-watch.plist').read_text()
         self.assertIn('/usr/bin/python3', plist)
-        for path in (ROOT / 'bin').iterdir():
+        for path in [*(ROOT / 'bin').iterdir(), *(ROOT / 'libexec').iterdir(), *(ROOT / 'launchd').iterdir()]:
             if path.name != 'dev.dartdesk.merge-watch.plist' and path.is_file():
                 self.assertNotIn('bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.dartdesk.merge-watch', path.read_text(errors='ignore'))
 
     def test_it_imports_on_the_macs_python_3_9(self):
         done = subprocess.run(
-            ['/usr/bin/python3', str(ROOT / 'bin' / 'merge-watch'), '--help'], check=False, capture_output=True, text=True
+            ['/usr/bin/python3', str(ROOT / 'libexec' / 'merge-watch'), '--help'], check=False, capture_output=True, text=True
         )
         if done.returncode == 127 or not Path('/usr/bin/python3').exists():
             self.skipTest('no /usr/bin/python3')

@@ -33,7 +33,7 @@ A new head also runs bin/ship local-ci on-push: what the project's pull_request 
 the ready gate), and the static checks for a ready PR whose head has no local result (owner, 2026-11-13: workflows run locally, never
 on GitHub Actions; issues and PRs are tracking only).
 
-  reactor.py run            follow the stream and the webhooks, sweep as above, forever (launchd: bin/dev.dartdesk.reactor.plist)
+  reactor.py run            follow the stream and the webhooks, sweep as above, forever (launchd: launchd/dev.dartdesk.reactor.plist)
   reactor.py sweep          one sweep, then exit
   reactor.py drain          handle what is in the inbox, then exit
 

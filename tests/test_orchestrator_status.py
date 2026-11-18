@@ -1,4 +1,4 @@
-"""bin/orchestrator-status: the orchestrator's one status call is short by construction and built on factory-status.
+"""bin/loop orchestrator-status: the orchestrator's one status call is short by construction and built on factory-status.
 
 AO, ao.db and factory-status are fakes; nothing here calls GitHub.
 """
@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / 'bin' / 'orchestrator-status'
+SCRIPT = ROOT / 'libexec' / 'orchestrator-status'
 
 
 def load():

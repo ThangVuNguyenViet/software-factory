@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Draws bin/sdlc check's report as a page body: the SDLC statechart with each repository's PRs marked at the stage they are stuck
+on, a per-repository summary and the per-PR table. Build the page with bin/ship review-page build (it follows the reader's theme).
+
+  sdlc-page REPORT.json BODY.html [--gaps GAPS.html]
+
+A state is drawn bad when any PR is stuck there, warn when PRs miss it further along, good when no PR misses it. --gaps adds a
+hand-written section (the tickets filed for the gaps) under the table.
+"""
+
+import html
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SHORT = {
+    'ThangVuNguyenViet/hackathon': 'hackathon',
+    'Braise-Lab/paino': 'paino',
+    'ThangVuNguyenViet/braise': 'braise',
+    'Braise-Lab/nestle-vn': 'nestle-vn',
+    'ThangVuNguyenViet/software-factory': 'sf',
+}
+MARK = {'ok': ('✓', 'ok'), 'missing': ('✗', 'bad'), 'bad': ('!', 'bad'), 'n/a': ('·', 'small')}
+
+
+def chart(cycle, summary):
+    stuck, missing = {}, {}
+    for repo, s in summary.items():
+        for stage, n in (s.get('at') or {}).items():
+            stuck.setdefault(stage, []).append(f'{SHORT.get(repo, repo)} {n}')
+        for stage, n in (s.get('missing') or {}).items():
+            missing[stage] = missing.get(stage, 0) + n
+    lines = ['stateDiagram-v2', '  direction TB', '  [*] --> idea', '  idea: Idea or owner request']
+    for stage in cycle['stages']:
+        note = f' ({" · ".join(stuck[stage["id"]])} stuck)' if stage['id'] in stuck else ''
+        lines.append(f'  {stage["id"]}: {stage["title"]}{note}')
+    for edge in cycle['transitions']:
+        label = f': {edge[2]}' if len(edge) > 2 else ''
+        lines.append(f'  {edge[0]} --> {edge[1]}{label}')
+    lines.append('  startable --> [*]')
+    for stage in cycle['stages']:
+        tone = 'bad' if stage['id'] in stuck else ('warn' if missing.get(stage['id']) else 'good')
+        lines.append(f'  class {stage["id"]} {tone}')
+    return '\n'.join(lines)
+
+
+def cards(cycle, summary):
+    """One card per stage, in order, with each repository's PRs stuck there: the statechart read top to bottom."""
+    e = html.escape
+    out = ['<div class="grid3">']
+    for i, stage in enumerate(cycle['stages'], 1):
+        stuck = [(SHORT.get(repo, repo), (s.get('at') or {}).get(stage['id'])) for repo, s in summary.items()]
+        stuck = [(name, n) for name, n in stuck if n]
+        missing = sum((s.get('missing') or {}).get(stage['id'], 0) for s in summary.values())
+        tone, label = (
+            ('bad', 'PRs stuck here')
+            if stuck
+            else (('warn', f'{missing} PRs further on lack it') if missing else ('good', 'no PR misses it'))
+        )
+        who = {'pr': 'every PR', 'idea': 'ideas only', 'ui': 'UI tickets only', 'merged': 'after merge', 'use_case': 'client use cases'}[
+            stage['applies']
+        ]
+        lines = ''.join(f'<div>{e(name)}: <b>{n}</b></div>' for name, n in stuck)
+        out.append(
+            f'<div class="card"><span class="tag {tone}">{i}. {e(label)}</span><h3>{e(stage["title"])}</h3>'
+            f'<div class="small">{e(who)} · {e(stage["who"])}</div>{lines}</div>'
+        )
+    out.append('</div>')
+    return '\n'.join(out)
+
+
+def body(report, cycle, gaps=''):
+    e = html.escape
+    summary = report['summary']
+    rows = report['rows']
+    ids = [s['id'] for s in cycle['stages']]
+    in_cycle = [r for r in rows if not r.get('not_in_cycle')]
+    conforming = sum(1 for r in in_cycle if not r['missing'])
+    out = [
+        '<h1>Does every project follow the full SDLC?</h1>',
+        (
+            f'<p class="lede">Checked {e(report["checked_at"])} by <code>bin/sdlc check</code> from GitHub: every open PR and every PR merged in '
+            f'the last {cycle.get("merged_window_days", 7)} days in the five repositories. <b>{conforming} of {len(in_cycle)}</b> PRs in the cycle '
+            f"have every stage's artifact; {len(rows) - len(in_cycle)} preserved-work drafts are outside it.</p>"
+        ),
+        "<h2>The cycle, with where each repository's PRs are stuck</h2>",
+        (
+            '<p class="small">Red: PRs are stuck at this stage (their first missing artifact). Amber: PRs further along also lack it. '
+            'Green: no PR misses it. Counts are PRs.</p>'
+        ),
+        cards(cycle, summary),
+        '<h3>Transitions</h3>',
+        f'<pre class="mermaid">{e(chart(cycle, summary))}</pre>',
+        '<h2>Per repository</h2>',
+        (
+            '<div class="scroll"><table><tr><th>Repository</th><th>PRs checked</th><th>Every stage</th><th>Outside the cycle</th>'
+            '<th>Stuck at (first missing stage)</th></tr>'
+        ),
+    ]
+    for repo, s in summary.items():
+        if 'unreadable' in s:
+            out.append(
+                f'<tr><td>{e(SHORT.get(repo, repo))}</td><td colspan="4" class="warn">not readable from this run ({e(s["unreadable"].split(":")[0][:60])}); the Mac run adds it</td></tr>'
+            )
+            continue
+        at = ', '.join(f'{e(k)} {v}' for k, v in sorted(s['at'].items(), key=lambda kv: -kv[1]))
+        tone = 'ok' if s['conforming'] == s['prs'] - s['not_in_cycle'] else 'bad'
+        out.append(
+            f'<tr><td>{e(SHORT.get(repo, repo))}</td><td>{s["prs"]}</td><td class="{tone}">{s["conforming"]}</td>'
+            f'<td>{s["not_in_cycle"]}</td><td>{at}</td></tr>'
+        )
+    out.append('</table></div>')
+    if gaps:
+        out.append(gaps)
+    out += [
+        '<h2>Every PR, stage by stage</h2>',
+        (
+            '<p class="small">✓ artifact found, ✗ missing, ! the artifact says the cycle was broken (merged with no review on record), '
+            '· does not apply.</p>'
+        ),
+        '<div class="scroll"><table><tr><th>Repo</th><th>PR</th><th>State</th>'
+        + ''.join(f'<th>{e(i)}</th>' for i in ids)
+        + '<th>Next</th></tr>',
+    ]
+    for r in rows:
+        link = f'<a href="{e(r["url"] or "")}">#{r["pr"]}</a>'
+        name = e(SHORT.get(r['repo'], r['repo']))
+        if r.get('not_in_cycle'):
+            out.append(
+                f'<tr><td>{name}</td><td>{link}</td><td>{e(r["state"])}</td><td colspan="{len(ids) + 1}" class="small">not in the cycle: {e(r["not_in_cycle"])}</td></tr>'
+            )
+            continue
+        cells = ''.join(f'<td class="{MARK[r["stages"][i]][1]}">{MARK[r["stages"][i]][0]}</td>' for i in ids)
+        out.append(f'<tr><td>{name}</td><td>{link}</td><td>{e(r["state"])}</td>{cells}<td>{e(r["next"] or "none")}</td></tr>')
+    out.append('</table></div>')
+    return '\n'.join(out) + '\n'
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    report = json.loads(Path(argv[0]).read_text())
+    cycle = json.loads((ROOT / 'sdlc' / 'sdlc.json').read_text())
+    gaps = Path(argv[argv.index('--gaps') + 1]).read_text() if '--gaps' in argv else ''
+    Path(argv[1]).write_text(body(report, cycle, gaps))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

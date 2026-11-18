@@ -62,7 +62,7 @@ test('AO lifecycle and tool_call wiring', async (t) => {
       assert.equal(await h.handlers.tool_call({ toolName: 'bash', input: { command: 'ao spawn --prompt "Do the work"' } }), undefined);
       const status = { toolName: 'bash', input: { command: 'orchestrator-status --project app' } };
       assert.equal(await h.handlers.tool_call(status), undefined);
-      assert.match(status.input.command, /\/bin\/orchestrator-status --project app$/u, 'runs software-factory\'s own copy');
+      assert.match(status.input.command, /\/libexec\/orchestrator-status --project app$/u, 'runs software-factory\'s own copy');
     });
     await t.test('orchestrator: long tool output, worker reports and long replies are cut by the hooks', async () => {
       const h = harness();
@@ -110,7 +110,7 @@ test('AO lifecycle and tool_call wiring', async (t) => {
       assert.match((await h.handlers.tool_call({ toolName: 'bash', input: { command: 'gh pr merge 1' } }, { cwd: process.cwd() })).reason, /never merge/u);
       assert.match((await h.handlers.tool_call({ toolName: 'Task', input: {} }, { cwd: process.cwd() })).reason, /owner rule W1/u);
     });
-    await t.test('every ao spawn asks bin/capacity first, from either role, and a refusal blocks it', async () => {
+    await t.test('every ao spawn asks bin/machine capacity first, from either role, and a refusal blocks it', async () => {
       const full = { code: 1, stdout: 'capacity: spawn refused: swap is 95% used\nCheapest to retire first:\n  - hackathon-9 (hackathon, 400.0M): exited' };
       for (const kind of ['orchestrator', 'worker']) {
         const room = harness({ code: 0, stdout: `{"kind":"${kind}"}` });

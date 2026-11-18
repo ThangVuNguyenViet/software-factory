@@ -1,4 +1,4 @@
-"""bin/local-ci: the checks GitHub Actions used to run, run on this Mac against a real git origin, with a fake gh that records the
+"""bin/ship local-ci: the checks GitHub Actions used to run, run on this Mac against a real git origin, with a fake gh that records the
 commit statuses it is asked to post."""
 
 import importlib.machinery

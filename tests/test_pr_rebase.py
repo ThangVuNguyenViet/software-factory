@@ -1,4 +1,4 @@
-"""bin/pr-rebase against a real bare remote: GitHub's answers come from a stand-in gh (REST paths only), the gate and AO from stand-ins.
+"""bin/ship pr-rebase against a real bare remote: GitHub's answers come from a stand-in gh (REST paths only), the gate and AO from stand-ins.
 
 Each test builds origin (bare), a checkout of it (the repository's own checkout on this Mac), a PR branch, and moves main so the PR is
 BEHIND or DIRTY. Nothing touches the machine's gate or GitHub.

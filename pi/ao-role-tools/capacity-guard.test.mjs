@@ -6,8 +6,8 @@ import { guardWorkerCall } from './worker-gate.mjs';
 
 const answer = (code, stdout = '') => { const calls = []; return { calls, exec: async (...args) => { calls.push(args); return { code, stdout, stderr: '' }; } }; };
 
-test('the guard calls software-factory bin/capacity in the same checkout', () => {
-  assert.ok(CAPACITY_BIN.endsWith('/bin/capacity'));
+test('the guard calls software-factory bin/machine capacity in the same checkout', () => {
+  assert.ok(CAPACITY_BIN.endsWith('/libexec/capacity'));
   assert.ok(existsSync(CAPACITY_BIN), CAPACITY_BIN);
 });
 
@@ -22,7 +22,7 @@ test('spawnProjects finds every ao spawn and its project', () => {
   assert.deepEqual(spawnProjects('echo ao spawn', env), [], 'only ao spawn as a command, not as an argument of echo');
 });
 
-test('room (exit 0) lets the spawn run; refused (1) and unmeasured (2, error) block it with bin/capacity\'s words', async () => {
+test('room (exit 0) lets the spawn run; refused (1) and unmeasured (2, error) block it with bin/machine capacity\'s words', async () => {
   const room = answer(0, 'capacity: room');
   assert.equal(await capacityBlock('ao spawn --project paino', { exec: room.exec }), undefined);
   assert.deepEqual(room.calls[0].slice(0, 2), [CAPACITY_BIN, ['check', '--project', 'paino']]);
@@ -39,11 +39,13 @@ test('room (exit 0) lets the spawn run; refused (1) and unmeasured (2, error) bl
 });
 
 test('the owner override cannot be run or forged from a session', async () => {
-  for (const command of ['bin/capacity override --minutes 60 --reason x', '/x/software-factory/bin/capacity override --clear',
+  for (const command of ['bin/machine capacity override --minutes 60 --reason x', '/x/software-factory/bin/machine capacity override --clear',
+    'bin/capacity override --minutes 60 --reason x', '/x/software-factory/bin/capacity override --clear',
     'echo {} > ~/.ao/data/capacity-override.json']) {
     assert.ok(overrideAttempt(command), command);
     assert.match((await capacityBlock(command, { exec: answer(0).exec })).reason, /owner's alone/u);
   }
+  assert.equal(overrideAttempt('bin/machine capacity check --project x'), false);
   assert.equal(overrideAttempt('bin/capacity check --project x'), false);
 });
 

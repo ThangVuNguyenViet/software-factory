@@ -94,7 +94,7 @@ class Reactor(unittest.TestCase):
             reactor.drain(reactor.default_actions())
         listed = [json.loads(line) for line in (reactor.state_dir() / 'attention.jsonl').read_text().splitlines()]
         self.assertEqual((listed[0]['state'], listed[0]['pr']), ('conflicting', 7))
-        # The conflicting PR is handed to bin/pr-rebase.
+        # The conflicting PR is handed to bin/ship pr-rebase.
         rebase.assert_called_once_with('one', '--repo', 'o/r', '--pr', '7')
 
     def test_a_failed_handler_stays_in_the_inbox_and_is_tried_again(self):

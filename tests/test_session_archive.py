@@ -1,4 +1,4 @@
-"""bin/session-archive: a session is archived only when its worktree has nothing to lose; otherwise its work is pushed to a rescue
+"""bin/machine session-archive: a session is archived only when its worktree has nothing to lose; otherwise its work is pushed to a rescue
 branch first. Real git repositories with a bare origin; `ao` is a fake that records kills."""
 
 import json
@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / 'bin' / 'session-archive'
+SCRIPT = ROOT / 'libexec' / 'session-archive'
 
 FAKE_AO = """#!/usr/bin/env python3
 import json, os, sys

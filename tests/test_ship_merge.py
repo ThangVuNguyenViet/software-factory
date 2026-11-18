@@ -1,4 +1,4 @@
-"""bin/ship-merge, the terminal ship command (sf#165): pinned to the reviewed head, through the SDLC merge gate, then the loop's merge
+"""bin/ship merge, the terminal ship command (sf#165): pinned to the reviewed head, through the SDLC merge gate, then the loop's merge
 event. GitHub, the gate and the loop are fakes; nothing runs for real."""
 
 import importlib.machinery

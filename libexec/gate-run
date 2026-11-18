@@ -10,10 +10,10 @@ Every entry point that starts a gate goes through here or through `ship gate`, w
 a capture that builds and serves two checkouts, ao-patch's go test and vitest. It
   - refuses at once (exit 3) when a gate already runs or waits for this worktree, naming its pid and command;
   - refuses (exit 4) when the disk has less than SHIP_GATE_MIN_FREE_GIB (6) free, before it queues and again when its turn comes;
-  - takes a ticket in the machine queue (bin/shipgate.py) and prints its place, the holder and the expected wait while it waits;
+  - takes a ticket in the machine queue (libexec/shipgate.py) and prints its place, the holder and the expected wait while it waits;
   - runs the command in its own process group, ends the whole group past --timeout (exit 124) or when stopped, and frees the slot.
 
-Started by a session (not inside a gate), it runs detached and the caller waits for it (bin/shiprun.py): an app restart ends the waiting,
+Started by a session (not inside a gate), it runs detached and the caller waits for it (libexec/shiprun.py): an app restart ends the waiting,
 not the run. Inside a gate that already holds a slot (an ancestor process is a holder: SHIP_GATE_HELD, or a holder file names it) the command runs at
 once: `ship gate` running a project script that itself calls gate-run must not queue behind itself. Exit status is the command's.
 """
@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 
 # shipgate.py and machine.py stay in bin/ beside the scripts that share them.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'bin'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
 import shipgate
 import shiprun
 
@@ -82,7 +82,7 @@ def main():
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     if not command:
         parser.error('give the command after --')
-    # Outside a gate that holds a slot, the run outlives the session that started it (bin/shiprun.py); inside one it runs in place.
+    # Outside a gate that holds a slot, the run outlives the session that started it (libexec/shiprun.py); inside one it runs in place.
     if args.one_per_worktree or not shipgate.held_by_ancestor():
         shiprun.detach('gate-run')
     if args.one_per_worktree:

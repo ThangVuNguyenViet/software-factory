@@ -1,4 +1,4 @@
-"""bin/pr-ready and every producer that shows a PR to the owner: a PR GitHub cannot merge as it is never gets shown.
+"""bin/ship pr-ready and every producer that shows a PR to the owner: a PR GitHub cannot merge as it is never gets shown.
 
 A fake gh serves the PR GitHub would return. It answers one JSON document per call from a queue, so UNKNOWN can turn CLEAN, and it
 logs every argv so the tests can see that only GET requests were made.
@@ -54,7 +54,7 @@ class Fakes:
         self.ao = self.root / 'ao'
         self.ao.write_text(f'#!/bin/sh\necho "$@" >> {self.root / "ao.log"}\n')
         self.ao.chmod(0o755)
-        # A fake bin/review-page: logs its arguments, exits with page-check.txt's first line and prints the rest.
+        # A fake bin/ship review-page: logs its arguments, exits with page-check.txt's first line and prints the rest.
         self.page_check = self.root / 'page-check.txt'
         self.page_check.write_text('0\n1 diagram parses\n')
         self.review_page = self.root / 'review-page'
@@ -101,7 +101,7 @@ def load_pr_ready():
 
 
 class RateAware(unittest.TestCase):
-    """bin/pr-ready reads GitHub through REST with gh api -i, keeps the ETag, and backs off; it never spends quota on an unchanged PR."""
+    """bin/ship pr-ready reads GitHub through REST with gh api -i, keeps the ETag, and backs off; it never spends quota on an unchanged PR."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -333,7 +333,7 @@ class PrReady(unittest.TestCase):
 
 
 class ReportReview(unittest.TestCase):
-    """bin/report-review is the report wrapper for review artifacts: it reports a page only when pr-ready passes."""
+    """bin/ship report-review is the report wrapper for review artifacts: it reports a page only when pr-ready passes."""
 
     def setUp(self):
         self.fake = Fakes(self)

@@ -5,7 +5,7 @@
         record that the review page of PR N shows SHA (the ledger) and print the link the page carries:
         http://127.0.0.1:<port>/merge?repo=..&pr=..&sha=..  (a plain link; the page needs no script)
   merge-button serve [--port 8765]
-        the confirm page and the merge, bound to 127.0.0.1 only; launchd keeps it running (bin/dev.dartdesk.merge-button.plist)
+        the confirm page and the merge, bound to 127.0.0.1 only; launchd keeps it running (launchd/dev.dartdesk.merge-button.plist)
   merge-button merge --repo OWNER/NAME --pr N --sha SHA --checkout DIR
         the same merge from a terminal
   merge-button resolved --repo OWNER/NAME --pr N --from OLD --to NEW --checkout DIR
@@ -14,28 +14,29 @@
         run by the quick agent when it cannot resolve a file: the PR and the confirm page say which file and why
 
 Local first (owner, 2026-11-12): GitHub is the history, not the engine. GitHub Actions may never report, so the merge rests on the LOCAL
-review receipt bin/ship-local writes for the exact head (ledger.receipt: schema ship-local-receipt/1, signed with this Mac's page key,
+review receipt libexec/ship-local writes for the exact head (ledger.receipt: schema ship-local-receipt/1, signed with this Mac's page key,
 gate passed on that commit, page unchanged), not on CI.
 
 What a click does
-  GET /merge shows a confirm page: the PR, the commit (a full 40-hex sha), the receipt (gate result, page link, head) and AO's review
-  of it. The page's form carries a one-time token; only POST /merge with that token acts. Then, holding a per-PR lock:
+  GET /merge shows a confirm page: the PR, the commit (a full 40-hex sha), the receipt (gate result, page link, head) and the code
+  review of it, as the harness in use reports it (loop/scripts/harness.py; `none` when the harness has no reviewer). The page's form carries a one-time token; only POST /merge with that token acts. Then, holding a per-PR lock:
    1. Logs the click (plans/reports/loop/events.jsonl in the checkout) before anything else.
    2. Refuses, in plain words, a missing or invalid receipt, a receipt for another head, a PR that is not open, a branch that
       moved, or a sha the latest page does not show. GitHub is read by REST only, as the owner's gh login: the PR, and the hosted checks
       on the head through loop/scripts/ci_state.py. Hosted checks never hold a merge back unless one really ran and failed: a job
       GitHub never started (billing, no runner, zero steps) is NOT RUN and ignored. The local gate receipt for the exact head is the
       check (owner, 2026-11-13).
-   2b. A conflict with the base is not a refusal. The click starts ONE quick agent for that conflict (`ao spawn`, a short prompt,
-      one session per reviewed head, recorded in the ledger). It resolves the conflict keeping both sides' intent and runs
+   2b. A conflict with the base is not a refusal. The click starts ONE quick agent for that conflict through the harness in use
+      (harness.py start_agent: a session, or a start request its coordinator opens; a short prompt, one per reviewed head, recorded in
+      the ledger). With no harness that can start it, the conflict and the agent's task are recorded and the PR says so. It resolves the conflict keeping both sides' intent and runs
       `merge-button resolved`, which runs the local gate once (`bin/ship gate`, the machine queue gate-run shares), pushes with --force-with-lease pinned to the
       reviewed head, and merges the NEW head by its sha; the merge note names both shas. When the agent cannot resolve a file it runs
       `merge-button unresolved`, and its note and the confirm page say in one line which file and why.
    3. Merges with one pinned REST call: PUT repos/R/pulls/N/merge, sha=<head>, merge_method=squash. GitHub refuses it if the head
-      moved. Never GraphQL and never `ao pr merge` here: AO reads GitHub through GraphQL (SCM_UNAVAILABLE when that quota is spent).
+      moved. Never GraphQL and never a harness's own merge here: one may read GitHub through GraphQL, whose quota runs out.
    4. Claims the merge in the ledger (repo, pr, head); only the winner does the one bookkeeping step: the receipt summary as the PR's
-      note in the ledger (printed, and listed in the loop's needs-review.md), the issues the PR body closes closed by REST, and an
-      `ao send` to the session that wrote the receipt. Nothing is deleted. A second click, the merge event or the merge-watch poller
+      note in the ledger (printed, and listed in the loop's needs-review.md), the issues the PR body closes closed by REST, and one line
+      to the worker through the harness (harness.py tell: the session that wrote the receipt, or the record its coordinator reads). Nothing is deleted. A second click, the merge event or the merge-watch poller
       finds the claim and only acknowledges it.
    5. Fires the ticket loop's merge event (loop/scripts/merge_event.py, detached): the loop lists what can start in needs-review.md.
   No PR or issue comment is ever posted (owner, 2026-11-17): what one used to say goes to the output and ledger.add_note.
@@ -61,11 +62,11 @@ sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
 import ci_state
 import ghcache
+import harness
 import ledger
 import merge_event
 
 PORT = int(os.environ.get('MERGE_BUTTON_PORT', '8765'))
-AO = os.environ.get('MERGE_BUTTON_AO') or 'ao'
 SHIP = os.environ.get('MERGE_BUTTON_SHIP', str(ROOT / 'bin' / 'ship'))
 SELF = str(Path(__file__).resolve())
 TOKEN_TTL = 600
@@ -124,23 +125,20 @@ def pull_state(repo, pr):
     }
 
 
+def adapter():
+    """The harness in use (loop/scripts/harness.py), read on each call: the owner may switch it while the server runs."""
+    return harness.current()
+
+
 def review_state(pr_url, sha, session=None):
-    """AO's own review of exactly this head: up_to_date (finished, no changes asked), changes_requested, running, needs_review,
-    ineligible, or none. Anything but up_to_date counts as unfinished."""
-    listed = run(AO, 'review', 'ls', *([session] if session else []), '--json', timeout=60)
-    try:
-        reviews = json.loads(listed.stdout).get('reviews', []) if listed.returncode == 0 else []
-    except ValueError:
-        reviews = []
-    for review in reviews:
-        if review.get('prUrl') == pr_url and review.get('targetSha') == sha:
-            return review.get('status') or 'none'
-    return 'none'
+    """The harness's code review of exactly this head: up_to_date (finished, no changes asked), changes_requested, running,
+    needs_review, ineligible, or none (also when the harness has no reviewer). Anything but up_to_date counts as unfinished."""
+    return adapter().review_state(pr_url, sha, session)
 
 
 def review_with_waiver(repo, pr, pr_url, sha, session=None):
     """The review state the confirm page and the merge note show: 'waived' when the owner opted out of the review of this head
-    (bin/ship review-gate opt-out), else AO's live state."""
+    (bin/ship review-gate opt-out), else the harness's live state."""
     from after_merge import recorded_review
 
     return 'waived' if recorded_review(repo, pr, sha) == 'waived' else review_state(pr_url, sha, session)
@@ -198,14 +196,14 @@ def checks(repo, pr, sha):
 
 def sdlc_reasons(repo, pr):
     """The stages of sdlc/sdlc.json the PR still lacks (sf#162); the receipt above proves the gate and the reviewed head. Fails closed."""
-    check = os.environ.get('SDLC_CHECK') or str(ROOT / 'bin' / 'sdlc-check')
+    check = os.environ.get('SDLC_CHECK') or str(ROOT / 'libexec' / 'sdlc-check')
     done = subprocess.run(
         [check, '--gate', 'merge', '--repo', repo, '--pr', str(pr), '--skip', 'gate,reviewed'], capture_output=True, text=True, check=False
     )
     if done.returncode == 0:
         return []
     said = (done.stdout + done.stderr).strip().splitlines()
-    return [said[-1] if said else f'bin/sdlc-check exited {done.returncode}']
+    return [said[-1] if said else f'bin/sdlc check exited {done.returncode}']
 
 
 def merge(repo, pr, sha, checkout, session=None):
@@ -247,7 +245,7 @@ def merge_head(repo, pr, reviewed, head, pull, receipt, session=None, resolved=N
 
 
 def project_of(repo):
-    """The AO project a repository works in: its name (as the ticket loop's project_of)."""
+    """The harness project a repository works in: its name (as the ticket loop's project_of)."""
     return repo.split('/')[-1]
 
 
@@ -276,35 +274,30 @@ def resolve_conflict(repo, pr, sha, pull, checkout):
     files = conflict_files(checkout, pull, sha)
     if not ledger.start_resolution(repo, pr, sha, state='spawning', base=pull['baseRefName'], branch=pull['headRefName'], files=files):
         return {'conflict': sha, **(ledger.resolution(repo, pr, sha) or {}), 'handled': 'already handed to a quick agent'}
-    spawned = run(
-        AO,
-        'spawn',
-        '--project',
-        project_of(repo),
-        '--name',
-        f'resolve #{pr} {sha[:9]}',
-        '--prompt',
-        resolver_prompt(repo, pr, sha, pull, checkout),
-        timeout=120,
-    )
-    said = (spawned.stdout or spawned.stderr or '').strip()
-    if spawned.returncode:
-        ledger.update_resolution(repo, pr, sha, state='spawn failed', why=said[-300:])
-        raise NotMerged(
-            f'{pull["headRefName"]} conflicts with {pull["baseRefName"]} in {", ".join(files) or "files git names"}, '
-            f'and the quick agent could not start: {said[-200:]}'
-        )
-    session = next(iter(re.findall(r'\b[a-z][\w.-]*-\d+\b', said)), None)
-    ledger.update_resolution(repo, pr, sha, state='resolving', session=session)
+    where = adapter()
+    try:
+        started = where.start_agent(project_of(repo), f'resolve #{pr} {sha[:9]}', resolver_prompt(repo, pr, sha, pull, checkout), checkout)
+    except harness.Unreachable as failed:
+        started = {'ok': False, 'detail': str(failed), 'session': None}
+    said = started['detail']
+    conflict = f'{pull["headRefName"]} conflicts with {pull["baseRefName"]} in {", ".join(files) or "files git names"}'
+    if not started['ok']:
+        recorded = where.name if not where.keeps_sessions else None
+        ledger.update_resolution(repo, pr, sha, state='no harness' if recorded else 'spawn failed', why=said[-300:], harness=where.name)
+        if recorded:
+            note(repo, pr, f'`{pull["headRefName"]}` conflicts with `{pull["baseRefName"]}` at `{sha}`, and no quick agent started: {said}')
+        raise NotMerged(f'{conflict}, and the quick agent could not start: {said[-200:]}')
+    session = started['session']
+    ledger.update_resolution(repo, pr, sha, state='resolving', session=session, harness=where.name, detail=said[-300:])
     note(
         repo,
         pr,
         f'`{pull["headRefName"]}` conflicts with `{pull["baseRefName"]}` at `{sha}`'
         + (f' ({", ".join(f"`{f}`" for f in files)})' if files else '')
         + f'. A quick agent{" (" + session + ")" if session else ""} resolves it, keeping both sides, and the Merge button '
-        'merges the resolved head by its sha.',
+        'merges the resolved head by its sha.' + ('' if session else f' ({where.name}: {said})'),
     )
-    return {'conflict': sha, 'resolving': session, 'files': files}
+    return {'conflict': sha, 'resolving': session or said, 'files': files}
 
 
 def conflict_files(checkout, pull, sha):
@@ -345,7 +338,7 @@ def resolved(repo, pr, old, new, checkout):
         if pull['headRefOid'] not in (old, new):
             raise Refused(f'the branch moved to {pull["headRefOid"][:9]}, neither the reviewed head nor the resolution')
         ledger.update_resolution(repo, pr, old, state='gating', to=new)
-        # `ship gate` takes the machine queue itself (bin/shipgate.py, the queue bin/ship gate-run uses); wrapping it in gate-run would
+        # `ship gate` takes the machine queue itself (libexec/shipgate.py, the queue bin/ship gate-run uses); wrapping it in gate-run would
         # take this worktree's gate guard twice and refuse itself.
         gate = run(
             SHIP, 'gate', '--report', str(Path(checkout) / 'plans/reports/ship-resolve'), '--pr', str(pr), cwd=checkout, timeout=7200
@@ -458,23 +451,25 @@ def bookkeep(repo, pr, sha, merge_commit, pull, receipt, review, reviewed=None, 
         status, _ = gh('PATCH', f'repos/{repo}/issues/{number}', 'state=closed', 'state_reason=completed', repo=repo)
         (outcome['closed'] if status == 200 else outcome['skipped']).append(number)
     session = receipt.get('session')
-    if session:
-        told = run(
-            AO,
-            'send',
-            '--session',
-            session,
-            '--message',
+    where = adapter()
+    # A harness that keeps sessions is told only by the session that wrote the receipt; one that does not records the line for its
+    # coordinator (or for the owner, with no harness) either way.
+    if session or not where.keeps_sessions:
+        message = (
             f"PR #{pr} merged at {sha[:9]} with the owner's Merge button"
             + (
                 f", the quick agent's resolution of {reviewed[:9]} (the commit your page showed). "
                 if reviewed and reviewed != sha
                 else '. '
             )
-            + 'Report done (ao report --done); this branch takes no more pushes.',
-            timeout=60,
+            + 'Report done; this branch takes no more pushes.'
         )
-        outcome['told'] = {'session': session, 'ok': told.returncode == 0}
+        to = {'repo': repo, 'pr': int(pr), 'branch': pull.get('headRefName'), 'session': session}
+        try:
+            told = where.tell(message, to, who='session' if session else 'worker', by='merge-button')
+        except harness.Unreachable as failed:
+            told = [{'session': session, 'ok': False, 'how': str(failed)}]
+        outcome['told'] = told[0] if told else {'session': session, 'ok': False, 'how': 'nobody to tell'}
     return outcome
 
 
@@ -520,6 +515,8 @@ def confirm_page(repo, pr, sha, checkout):
     known = ledger.resolution(repo, pr, sha)
     if known and known.get('state') == 'unresolved':
         reasons = [*reasons, f'the quick agent could not resolve {known.get("file")} ({known.get("why")})']
+    elif known and known.get('state') in ('no harness', 'spawn failed'):
+        reasons = [*reasons, f'the conflict with {pull["baseRefName"]} waits: no quick agent started ({known.get("why")})']
     elif known:
         reasons = [
             *reasons,

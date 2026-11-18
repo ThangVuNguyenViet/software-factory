@@ -73,7 +73,7 @@ export function pageProblem(page, commit, pr, budget = {}, root = gitTop()) {
   if (!html.includes(commit)) return `the page ${page} does not name ${commit}: build it again for this commit`;
   const prose = proseProblems(page, html, budget);
   if (prose.length) return prose.join('\n');
-  // sf#206: in a repository that keeps a brief ledger, the page shows the Brief coverage block (bin/brief-ledger coverage).
+  // sf#206: in a repository that keeps a brief ledger, the page shows the Brief coverage block (bin/sdlc brief-ledger coverage).
   if (pr && root && existsSync(join(root, 'requirements')) && !html.includes('data-brief-coverage')) {
     return `the page has no Brief coverage block, and this repository keeps a brief ledger: build it again with bin/ship review-page build --pr ${pr} (--covers <rows>)`;
   }

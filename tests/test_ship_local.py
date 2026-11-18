@@ -1,4 +1,4 @@
-"""bin/ship-local: the one command a worker runs at the end. It runs with the network off, writes the signed receipt
+"""libexec/ship-local: the one command a worker runs at the end. It runs with the network off, writes the signed receipt
 software-factory-71's Merge button reads, and posts the page to the thread before the gate and again when it ends."""
 
 import hashlib
@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SHIP_LOCAL = ROOT / 'bin' / 'ship-local'
+SHIP_LOCAL = ROOT / 'libexec' / 'ship-local'
 SANDBOX = shutil.which('sandbox-exec')
 # macOS sandbox profile: everything allowed except the network. A GitHub call would fail, so the command must make none.
 NO_NETWORK = '(version 1)(allow default)(deny network*)(allow network* (local unix))'
@@ -115,6 +115,24 @@ class ShipLocal(unittest.TestCase):
         self.assertEqual(Path(f'{self.page}.receipt.json').read_bytes(), same)
         report = Path(self.git('rev-parse', '--absolute-git-dir')) / 'ship-report-files'
         self.assertEqual((report / 'review-receipt.json').read_bytes(), same)
+
+    def test_under_a_harness_that_is_not_ao_nothing_calls_ao_and_the_receipt_says_so(self):
+        # A Claude Code Project worker (or none): no session to post to and no reviewer, so the page stays where it was built, the
+        # receipt names no session, the review is skipped with its reason, and the stand-in `ao` is never called.
+        self.env.pop('AO_SESSION_ID')
+        self.env['SF_HARNESS'] = 'claude-project'
+        (self.repo / 'b.py').write_text('b = 1\n')  # code, so the review is not skipped for docs only
+        self.git('add', '.')
+        self.git('commit', '-qm', 'code')
+        self.head = self.git('rev-parse', 'HEAD')
+        done = self.run_local(sandbox=False)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertFalse(self.ao_log.exists(), 'ship-local called ao under claude-project')
+        receipt = self.receipt()
+        self.assertEqual((receipt['session'], receipt['reported'], receipt['gate']['state']), (None, None, 'passed'))
+        self.assertEqual(receipt['review']['state'], 'skipped')
+        self.assertIn('the claude-project harness has no code reviewer', receipt['review']['reason'])
+        self.assertIn('has no worker thread to post the page to', done.stderr)
 
     def test_the_page_is_posted_while_the_gate_is_queued_and_again_when_it_ends(self):
         self.assertEqual(self.run_local(sandbox=False).returncode, 0)

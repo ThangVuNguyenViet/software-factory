@@ -1,4 +1,4 @@
-"""The machine's gate queue (bin/shipgate.py), replayed with real processes under a temporary lock path, never the live one.
+"""The machine's gate queue (libexec/shipgate.py), replayed with real processes under a temporary lock path, never the live one.
 
 The first test reproduces what held hackathon's gates for 89 minutes on 12 Nov 2026: software-factory's bin/ship took the lock with a
 blocking flock, so a gate that polls every few seconds lost every hand-over. The rest show the fix: first come, first served; memory
@@ -424,7 +424,7 @@ class GateRoom(QueueCase):
         self.assertEqual(len(runs), 2)
         self.assertTrue(all(run['peakMB'] > 0 for run in runs), runs)
         self.assertIn('waitedSeconds', runs[1])
-        sys.path.insert(0, str(ROOT / 'bin'))
+        sys.path.insert(0, str(ROOT / 'libexec'))
         import shipgate
 
         paths = shipgate.Paths(self.lock)
@@ -456,10 +456,10 @@ class GateRoom(QueueCase):
 
 class Backfill(unittest.TestCase):
     """sf#231: a gate that fits starts past gates ahead that do not, and never takes memory a gate ahead is planned to need (the plan in
-    bin/shipgate.py, conservative backfill as in Slurm's sched/backfill). Pure: the Mac's readings are given, nothing runs."""
+    libexec/shipgate.py, conservative backfill as in Slurm's sched/backfill). Pure: the Mac's readings are given, nothing runs."""
 
     def setUp(self):
-        sys.path.insert(0, str(ROOT / 'bin'))
+        sys.path.insert(0, str(ROOT / 'libexec'))
         import shipgate
 
         self.shipgate = shipgate

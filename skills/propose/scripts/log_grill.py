@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Saves the owner's grill answers in the effort's assets (bin/grill-log), so find-prior-research finds them and nobody asks again.
+"""Saves the owner's grill answers in the effort's assets (bin/sdlc grill-log), so find-prior-research finds them and nobody asks again.
 
 stdin:  {"state": {"effort": str, "idea": str, "answers": list}}
 stdout: {"grill_log": str}

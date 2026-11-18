@@ -20,7 +20,7 @@ def load_tool(name):
     import importlib.machinery
     import importlib.util
 
-    loader = importlib.machinery.SourceFileLoader(name.replace('-', '_'), str(ROOT / 'bin' / name))
+    loader = importlib.machinery.SourceFileLoader(name.replace('-', '_'), str(ROOT / 'libexec' / name))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(module)
     return module
@@ -185,7 +185,7 @@ class UiResearch(unittest.TestCase):
         self.verdicts_reach_the_ticket(Path(written['written']))
 
     def verdicts_reach_the_ticket(self, references):
-        """bin/reference-verdicts writes the page's verdicts into references.json and the ticket's description, never a comment."""
+        """bin/sdlc reference-verdicts writes the page's verdicts into references.json and the ticket's description, never a comment."""
         log = self.base / 'gh-log'
         gh = self.base / 'gh'
         gh.write_text(
@@ -194,7 +194,7 @@ class UiResearch(unittest.TestCase):
         )
         gh.chmod(0o755)
         saved = self.base / 'verdicts.json'
-        tool = [str(ROOT / 'bin' / 'reference-verdicts'), '--references', str(references), '--verdicts', str(saved)]
+        tool = [str(ROOT / 'libexec' / 'reference-verdicts'), '--references', str(references), '--verdicts', str(saved)]
         tool += ['--page', 'https://claude.ai/artifact/refs1', '--repo', 'o/r', '--ticket', '7']
         env = {**self.env, 'SDLC_GH': str(gh)}
         saved.mkdir()  # the folder ArtifactData `list` writes with `out_dir`: verdicts/<id>.json

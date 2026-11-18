@@ -8,7 +8,7 @@ case "$1" in
 esac
 [ "$3" = 1 ] || exit 0
 
-bootstrap="${SOFTWARE_FACTORY:-$(cd "$(dirname "$0")/.." && pwd)}/bin/worktree-bootstrap"
+bootstrap="${SOFTWARE_FACTORY:-$(cd "$(dirname "$0")/.." && pwd)}/libexec/worktree-bootstrap"
 [ -x "$bootstrap" ] || exit 0
 "$bootstrap" "$(pwd)" >&2 || true
 exit 0

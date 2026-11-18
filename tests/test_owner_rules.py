@@ -1,4 +1,4 @@
-"""ao/owner-rules.md lists every rule of the two rules files factory-setup installs, and bin/rule-table --strict accepts it.
+"""ao/owner-rules.md lists every rule of the two rules files factory-setup installs, and bin/sdlc rule-table --strict accepts it.
 
 A rule added to ao/orchestrator-rules.md or ao/worker-rules.md without its row fails here, and so does a row whose enforcer or test
 was removed (through the same --strict check the gate runs).
@@ -45,12 +45,12 @@ class OwnerRules(unittest.TestCase):
 
     def test_the_table_passes_strict(self):
         result = subprocess.run(
-            [sys.executable, str(ROOT / 'bin/rule-table'), '--strict', str(TABLE)], capture_output=True, text=True, check=False
+            [sys.executable, str(ROOT / 'libexec/rule-table'), '--strict', str(TABLE)], capture_output=True, text=True, check=False
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_the_gate_runs_it(self):
-        self.assertIn('bin/rule-table --strict ao/owner-rules.md', (ROOT / 'ship.json').read_text())
+        self.assertIn('bin/sdlc rule-table --strict ao/owner-rules.md', (ROOT / 'ship.json').read_text())
 
 
 if __name__ == '__main__':

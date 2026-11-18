@@ -1,6 +1,10 @@
-#!/bin/sh
-# The shared design check: impeccable's detector, the design-os gate and axe on the UI a change touches. See ui/audit.mjs.
-#   ui-audit [--base REF] [--file PATH]... [--url URL]... [--json]
-here="$(dirname "$0")/../ui"
-[ -d "$here/node_modules" ] || (cd "$here" && pnpm install --frozen-lockfile --silent) >&2 || exit 1
-exec node "$here/audit.mjs" "$@"
+#!/usr/bin/env python3
+"""Old name of a `bin/ship` step, kept for one release (sf#185): prints the new form on stderr, then runs libexec/ui-audit."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'libexec'))
+import ship_steps
+
+ship_steps.alias('ui-audit', sys.argv[1:])

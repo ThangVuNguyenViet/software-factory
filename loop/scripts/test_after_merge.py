@@ -8,6 +8,7 @@ from typing import ClassVar
 from unittest import mock
 
 import after_merge
+import harness
 from after_merge import merge_lines
 
 
@@ -32,8 +33,8 @@ class AfterMerge(unittest.TestCase):
 
     def test_a_worktree_stays_while_anything_in_it_would_be_lost(self):
         self.assertEqual(after_merge.reasons_to_keep(False, False, [], False, False), [])
-        kept = after_merge.reasons_to_keep(True, True, [12], True, True)
-        self.assertEqual(len(kept), 5)
+        kept = after_merge.reasons_to_keep(True, True, [12], True, True, managed='a harness manages it')
+        self.assertEqual(len(kept), 6)
         self.assertIn('its branch still has open PR 12', kept)
 
     def test_the_review_folder_is_the_one_prepare_makes(self):
@@ -152,19 +153,53 @@ class Settle(unittest.TestCase):
 
 
 class CloseOut(unittest.TestCase):
+    """The merged PR's worker is closed out through the harness in use (harness.py close_out), never by a direct AO call here."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.trap = Path(self.tmp.name, 'ao')
+        self.calls = Path(self.tmp.name, 'ao.log')
+        self.trap.write_text(f'#!/bin/sh\necho "$@" >> {self.calls}\nexit 1\n')
+        self.trap.chmod(0o755)
+
+    def env(self, name):
+        return {'SF_HARNESS': name, 'SHIP_LEDGER_DIR': str(Path(self.tmp.name, 'ledger')), 'LOOP_AO': str(self.trap)}
+
     def test_only_the_sessions_on_the_merged_branch_are_touched(self):
         sessions = [
-            {'id': 's1', 'branch': 'ao/x/root'},
+            {'id': 's1', 'branch': 'ao/x/root', 'activity': 'idle', 'prs': [{'number': 7}]},
             {'id': 's2', 'branch': 'ao/y/root'},
             {'id': 's3', 'branch': 'ao/x/root', 'isTerminated': True},
         ]
-        self.assertEqual([s['id'] for s in after_merge.owning_sessions(sessions, 'ao/x/root')], ['s1'])
+        adapter = harness.Ao(binary=str(self.trap))
+        with mock.patch.object(adapter, 'listing', return_value=sessions):
+            done = adapter.close_out('o/r', 7, 'ao/x/root', 'merged')
+        self.assertEqual(done['sessions'], [{'id': 's1', 'how': 'kill', 'ok': False}])
+        self.assertEqual(self.calls.read_text().split(), ['session', 'kill', 's1'])
 
     def test_an_idle_session_with_no_other_pr_is_killed_any_other_is_told(self):
-        self.assertEqual(after_merge.close_out({'activity': 'idle', 'prs': [{'number': 7}]}, 7), 'kill')
-        self.assertEqual(after_merge.close_out({'activity': 'active', 'prs': [{'number': 7}]}, 7), 'tell')
-        self.assertEqual(after_merge.close_out({'activity': 'waiting_input', 'prs': []}, 7), 'tell')
-        self.assertEqual(after_merge.close_out({'activity': 'idle', 'prs': [{'number': 7}, {'number': 8}]}, 7), 'tell')
+        close_how = harness.Ao.close_how
+        self.assertEqual(close_how({'activity': 'idle', 'prs': [{'number': 7}]}, 7), 'kill')
+        self.assertEqual(close_how({'activity': 'active', 'prs': [{'number': 7}]}, 7), 'tell')
+        self.assertEqual(close_how({'activity': 'waiting_input', 'prs': []}, 7), 'tell')
+        self.assertEqual(close_how({'activity': 'idle', 'prs': [{'number': 7}, {'number': 8}]}, 7), 'tell')
+
+    def test_a_claude_project_harness_queues_the_message_for_its_coordinator_and_never_calls_ao(self):
+        with mock.patch.dict(os.environ, self.env('claude-project')), mock.patch.object(after_merge, 'rest_get', return_value=None):
+            done = after_merge.settle_seen('o/r', 7, {'headRefName': 'feat', 'headRefOid': 'a' * 40})
+        self.assertFalse(self.calls.exists(), 'no ao call')
+        self.assertEqual((done['sessions'], done['recorded'][0]['ok']), ([], True))
+        line = json.loads(Path(done['recorded'][0]['recorded']).read_text())
+        self.assertEqual((line['to']['pr'], line['to']['branch'], Path(done['recorded'][0]['recorded']).name), (7, 'feat', 'messages.jsonl'))
+        self.assertIn('queued for the coordinator', '\n'.join(after_merge.merge_lines({'settled': {'verdict': 'seen', 'reviewed': 'a' * 40, **done}})))
+
+    def test_no_harness_records_the_message_and_says_nobody_delivered_it(self):
+        with mock.patch.dict(os.environ, self.env('none')), mock.patch.object(after_merge, 'rest_get', return_value=None):
+            done = after_merge.settle_seen('o/r', 7, {'headRefName': 'feat', 'headRefOid': 'a' * 40})
+        self.assertFalse(self.calls.exists(), 'no ao call')
+        self.assertEqual((done['recorded'][0]['ok'], Path(done['recorded'][0]['recorded']).name), (False, 'held.jsonl'))
+        self.assertIn('the none harness delivers nothing', done['recorded'][0]['how'])
 
     def test_the_notes_say_what_happened_to_the_ticket_and_the_session(self):
         done = {
@@ -177,7 +212,7 @@ class CloseOut(unittest.TestCase):
         body = notes({'settled': done})
         self.assertIn('the commit you reviewed (`aaaaaaaaa`)', body)
         self.assertIn('Closed #9.', body)
-        self.assertIn('AO session `software-factory-3` ended.', body)
+        self.assertIn('Session `software-factory-3` ended.', body)
 
 
 class SharedRules(unittest.TestCase):
@@ -201,7 +236,7 @@ class SharedRules(unittest.TestCase):
         outcome = after_merge.settle_claimed(self.slug, 7, 'b' * 40, 'a' * 40, 'm' * 40, pull={'headRefOid': 'b' * 40})
         self.assertEqual(
             [c[1:] for c in self.ran],
-            [(str(after_merge.ROOT / 'bin' / 'factory-setup'), '--sync-rules'), (str(after_merge.ROOT / 'bin' / 'sdlc-sync'), 'pull')],
+            [(str(after_merge.ROOT / 'bin' / 'loop'), 'factory-setup', '--sync-rules'), (str(after_merge.ROOT / 'bin' / 'sdlc'), 'sync', 'pull')],
         )
         self.assertTrue(outcome['rules_synced']['ok'])
         self.assertTrue(any(line.startswith('SDLC: ') for line in outcome['rules_synced']['lines']))

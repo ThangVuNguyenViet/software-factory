@@ -1,4 +1,4 @@
-"""bin/merge-guard: agents never merge around the ship gate (sf#165). The hook is fed Claude Code's PreToolUse JSON."""
+"""bin/harness merge-guard: agents never merge around the ship gate (sf#165). The hook is fed Claude Code's PreToolUse JSON."""
 
 import importlib.machinery
 import importlib.util
@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def load():
-    loader = importlib.machinery.SourceFileLoader('merge_guard', str(ROOT / 'bin' / 'merge-guard'))
+    loader = importlib.machinery.SourceFileLoader('merge_guard', str(ROOT / 'libexec' / 'merge-guard'))
     spec = importlib.util.spec_from_loader('merge_guard', loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
@@ -41,6 +41,7 @@ class MergeGuard(unittest.TestCase):
             'gh pr merge 156 --repo ThangVuNguyenViet/software-factory --merge --match-head-commit abc',
             '/opt/homebrew/bin/gh pr merge 3',
             'bin/gh-agent pr merge 3 --auto',
+            'bin/harness gh-agent pr merge 3 --auto',
             'ao pr merge 12',
             'cd sf && gh api -X PUT repos/ThangVuNguyenViet/software-factory/pulls/156/merge -f sha=abc',
             'gh api --method PUT repos/o/r/pulls/5/merge',
@@ -61,12 +62,12 @@ class MergeGuard(unittest.TestCase):
             'gh pr view 3 --json state',
             'gh api repos/o/r/pulls/5/merge',
             'gh api -X GET repos/o/r/pulls/5/merge',
-            'bin/ship merge 5 --repo o/r --commit abc',
-            'ship merge 5 --commit abc',
             'bin/ship-merge 5 --repo o/r --commit abc',
+            'ship merge 5 --commit abc',
+            'bin/ship merge 5 --repo o/r --commit abc',
             'node scripts/ship/merge.mjs 5 --repo o/r --commit abc',
-            'bin/ship merge-button merge --repo o/r --pr 5 --sha abc --checkout .',
             'bin/merge-button merge --repo o/r --pr 5 --sha abc --checkout .',
+            'bin/ship merge-button merge --repo o/r --pr 5 --sha abc --checkout .',
             'git push -u origin claude/project-thread-ee3bez',
             'git push --force-with-lease=claude/x:abc origin claude/x',
             'echo "never run gh pr merge"',
@@ -90,7 +91,9 @@ class MergeGuard(unittest.TestCase):
                     {
                         'permissions': {'defaultMode': 'bypassPermissions'},
                         'hooks': {
-                            'PreToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/f/bin/capacity claude-hook'}]}]
+                            'PreToolUse': [
+                                {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/f/bin/machine capacity claude-hook'}]}
+                            ]
                         },
                     }
                 )
@@ -102,15 +105,37 @@ class MergeGuard(unittest.TestCase):
             self.assertEqual(settings['permissions'], {'defaultMode': 'bypassPermissions'})
             commands = [(e['matcher'], h['command']) for e in settings['hooks']['PreToolUse'] for h in e['hooks']]
             self.assertEqual(len(commands), 3)
-            self.assertIn(('Bash', f'{guard.ROOT}/bin/merge-guard claude-hook'), commands)
-            self.assertIn((guard.MCP_MATCHER, f'{guard.ROOT}/bin/merge-guard claude-hook'), commands)
+            self.assertIn(('Bash', f'{guard.ROOT}/bin/harness merge-guard claude-hook'), commands)
+            self.assertIn((guard.MCP_MATCHER, f'{guard.ROOT}/bin/harness merge-guard claude-hook'), commands)
             self.assertTrue(guard.installed(path))
+
+    def test_install_rewrites_the_hook_installed_under_its_old_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'settings.json'
+            old = f'{guard.ROOT}/bin/merge-guard claude-hook'
+            path.write_text(
+                json.dumps(
+                    {
+                        'hooks': {
+                            'PreToolUse': [
+                                {'matcher': m, 'hooks': [{'type': 'command', 'command': old}]} for m in ('Bash', guard.MCP_MATCHER)
+                            ]
+                        }
+                    }
+                )
+            )
+            self.assertTrue(guard.installed(path), 'the old name still runs the guard for one release')
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(guard.install(path), 0)
+            commands = [(e['matcher'], h['command']) for e in json.loads(path.read_text())['hooks']['PreToolUse'] for h in e['hooks']]
+            new = f'{guard.ROOT}/bin/harness merge-guard claude-hook'
+            self.assertEqual(commands, [('Bash', new), (guard.MCP_MATCHER, new)])
 
     def test_the_repository_settings_run_the_hook_for_cloud_sessions(self):
         settings = json.loads((ROOT / '.claude' / 'settings.json').read_text())
         commands = [(e['matcher'], h['command']) for e in settings['hooks']['PreToolUse'] for h in e['hooks']]
-        self.assertIn(('Bash', '"$CLAUDE_PROJECT_DIR"/bin/merge-guard claude-hook'), commands)
-        self.assertIn((guard.MCP_MATCHER, '"$CLAUDE_PROJECT_DIR"/bin/merge-guard claude-hook'), commands)
+        self.assertIn(('Bash', '"$CLAUDE_PROJECT_DIR"/bin/harness merge-guard claude-hook'), commands)
+        self.assertIn((guard.MCP_MATCHER, '"$CLAUDE_PROJECT_DIR"/bin/harness merge-guard claude-hook'), commands)
 
 
 if __name__ == '__main__':

@@ -1,4 +1,4 @@
-"""Ship runs outlive the session that started them (bin/shiprun.py, sf#231).
+"""Ship runs outlive the session that started them (libexec/shiprun.py, sf#231).
 
 18 Nov 2026: the owner restarted the Claude app and every ship run an agent session had started died with it. A run now goes on in a
 session of its own; the caller waits for it and gets its output and exit code, and `ship wait <id>` follows it from anywhere. Each test

@@ -10,7 +10,7 @@ The owner's answers:
 
 {answers}
 
-Write `{folder}/tickets.yaml` for `bin/file-tickets` (its header in the software-factory repository shows the whole format):
+Write `{folder}/tickets.yaml` for `bin/sdlc file-tickets` (its header in the software-factory repository shows the whole format):
 
 ```yaml
 repo: <owner/name where the code lives; the map's notes say which repository code tickets go to>

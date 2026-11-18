@@ -155,7 +155,7 @@ test('workers never merge and never force push without a pinned lease', () => {
   ]) assert.equal(guard(bash(command)), undefined, command);
 });
 
-// bin/ship_review.py starts the one review; this gate refuses a second one.
+// libexec/ship_review.py starts the one review; this gate refuses a second one.
 test('one code review per head: no --rerun and no second reviewer agent (W12)', () => {
   const { guard } = world();
   for (const command of [

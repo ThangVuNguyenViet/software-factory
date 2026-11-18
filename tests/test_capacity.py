@@ -1,5 +1,5 @@
-"""The capacity rules: bin/capacity (sessions counted from a recorded process list, no AO), bin/reap-orphans, bin/retire-idle and the
-disk floor of bin/disk-report, against a fake ao, sysctl, df, ps, lsof and kill in a temporary folder."""
+"""The capacity rules: bin/machine capacity (sessions counted from a recorded process list, no AO), bin/machine reap-orphans, bin/machine retire-idle and the
+disk floor of bin/machine disk-report, against a fake ao, sysctl, df, ps, lsof and kill in a temporary folder."""
 
 import json
 import os
@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'bin'))
+sys.path.insert(0, str(ROOT / 'libexec'))
 import machine
 
 GIB = 1024**3
@@ -83,6 +83,7 @@ class Fixture(unittest.TestCase):
             **os.environ,
             'HOME': str(self.root),
             'AO': str(self.tool('ao', FAKE_AO)),
+            'SF_HARNESS': 'ao',
             'FAKE_AO_STATE': str(self.root / 'ao.json'),
             'AO_DATA_DIR': str(self.root / 'ao-data'),
             'CAPACITY_SYSCTL': str(self.root / 'bin' / 'sysctl'),
@@ -213,7 +214,7 @@ class SessionSource(Processes):
 
 
 class SpawnGuard(Processes):
-    """bin/capacity check: the answer `capacity wait` and the AO adapters act on."""
+    """bin/machine capacity check: the answer `capacity wait` and the AO adapters act on."""
 
     def test_allows_below_every_threshold(self):
         self.procs(self.claude('hackathon', 5))
@@ -284,12 +285,18 @@ class SpawnGuard(Processes):
 
 
 class ClaudeHook(Processes):
-    """`bin/capacity claude-hook`: the same guard for an `ao spawn` a Claude Code session runs (the AO adapter), as a PreToolUse hook."""
+    """`bin/machine capacity claude-hook`: the same guard for an `ao spawn` a Claude Code session runs (the AO adapter), as a PreToolUse hook."""
 
     def hook(self, command, tool='Bash'):
         event = json.dumps({'tool_name': tool, 'tool_input': {'command': command}})
         return subprocess.run(
-            [str(ROOT / 'bin/capacity'), 'claude-hook'], input=event, env=self.env, capture_output=True, text=True, timeout=60, check=False
+            [str(ROOT / 'libexec/capacity'), 'claude-hook'],
+            input=event,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
         )
 
     def test_refuses_ao_spawn_without_room_with_exit_2_and_lets_the_rest_through(self):
@@ -300,7 +307,7 @@ class ClaudeHook(Processes):
         self.assertEqual(self.hook('ao session ls').returncode, 0)
         self.assertEqual(self.hook('echo ao spawn').returncode, 0)
         self.assertEqual(self.hook('ao spawn --project hackathon', tool='Read').returncode, 0)
-        self.assertEqual(self.hook('bin/capacity override --minutes 9 --reason x').returncode, 2)
+        self.assertEqual(self.hook('bin/machine capacity override --minutes 9 --reason x').returncode, 2)
         self.machine(pressure=1, swap=(0, 1024), free_gib=100)
         self.assertEqual(self.hook('ao spawn --project hackathon --prompt go').returncode, 0)
 
@@ -380,15 +387,17 @@ class Reaper(Fixture):
         self.assertFalse(self.kills.exists())
 
     def test_the_launchd_plist_runs_the_dry_run_every_10_minutes_and_logs(self):
-        plist = (ROOT / 'bin' / 'dev.dartdesk.reap-orphans.plist').read_text()
-        self.assertIn('<string>/Users/vietthangvunguyen/Workspace/software-factory/bin/reap-orphans</string>', plist)
+        plist = (ROOT / 'launchd' / 'dev.dartdesk.reap-orphans.plist').read_text()
+        self.assertIn(
+            '<string>/Users/vietthangvunguyen/Workspace/software-factory/bin/machine</string>\n    <string>reap-orphans</string>', plist
+        )
         self.assertNotIn('--apply', plist.split('<plist')[1], 'the scheduled run never stops anything')
         self.assertIn('<key>StartInterval</key><integer>600</integer>', plist)
         self.assertIn('Library/Logs/reap-orphans.log', plist)
 
 
 class PreviewServers(Fixture):
-    """A preview server left by an exited gate, capture or test run: bin/reap-orphans stops it, bin/gate-census lists it."""
+    """A preview server left by an exited gate, capture or test run: bin/machine reap-orphans stops it, bin/ship gate-census lists it."""
 
     def setUp(self):
         super().setUp()
@@ -434,7 +443,7 @@ class PreviewServers(Fixture):
 
 
 class Worktrees(Fixture):
-    """The worktree cap (bin/capacity) and bin/prune-worktrees."""
+    """The worktree cap (bin/machine capacity) and bin/machine prune-worktrees."""
 
     def setUp(self):
         super().setUp()
@@ -597,7 +606,7 @@ class DiskFloor(Fixture):
         first = result.stdout.splitlines()[0]
         self.assertTrue(first.startswith('DISK FLOOR ALERT: 9.5 GiB free'), first)
         self.assertIn('below the 10 GiB floor', first)
-        self.assertIn('bin/worktree-sweep --apply', first)
+        self.assertIn('bin/machine worktree-sweep --apply', first)
 
     def test_quiet_above_the_floor_and_the_floor_comes_from_ship_json_or_the_flag(self):
         self.machine(pressure=1, swap=(0, 1024), free_gib=12)
@@ -610,10 +619,13 @@ class DiskFloor(Fixture):
 
 
 class Cleanup(Fixture):
-    """bin/cleanup: the threshold-driven clean-up of the ship-fixes brief, item 13. One test per rule."""
+    """bin/machine cleanup: the threshold-driven clean-up of the ship-fixes brief, item 13. One test per rule."""
 
     def setUp(self):
         super().setUp()
+        self.cleanup_fixture()
+
+    def cleanup_fixture(self):
         self.env['REAP_ORPHANS'] = str(self.tool('reap', f'#!/bin/sh\necho "$@" >> {self.root / "reaped"}\necho reaped 0\n'))
         self.docker_log = self.root / 'docker-calls'
         self.env['CLEANUP_DOCKER'] = str(
@@ -735,6 +747,36 @@ class Cleanup(Fixture):
         self.machine(pressure=1, swap=(9900, 10000), free_gib=1)
         self.run_bin('cleanup', '--apply', ok=2)
         self.assertFalse((self.root / 'reaped').exists())
+
+
+class OtherHarness(Fixture):
+    """Under a harness that keeps no sessions on this Mac (claude-project, none), the machine scripts list and end none: each says so in
+    one line, exits 0, and never calls AO; cleanup still runs the orphan reaper and its report at a line."""
+
+    cleanup_fixture = Cleanup.cleanup_fixture
+    ao_calls = Cleanup.ao_calls
+
+    def setUp(self):
+        super().setUp()
+        self.cleanup_fixture()
+        self.env['SF_HARNESS'] = 'claude-project'
+
+    def test_cleanup_ends_no_session_and_still_reaps_orphans_at_a_line(self):
+        self.machine(pressure=1, swap=(0, 1024), free_gib=20)
+        result = self.run_bin('cleanup', '--apply', ok=1)
+        self.assertIn('the claude-project harness keeps no sessions on this Mac to end or reclaim; nothing is touched', result.stderr)
+        self.assertEqual(self.ao_calls(), [])
+        self.assertEqual((self.root / 'reaped').read_text().split(), ['--apply'])
+        self.assertIn('0, ended', result.stdout)
+
+    def test_prune_worktrees_and_retire_idle_touch_nothing_and_say_why(self):
+        for name, verb in (('prune-worktrees', 'prune'), ('retire-idle', 'retire')):
+            result = self.run_bin(name, '--apply', ok=0)
+            self.assertIn(f'the claude-project harness keeps no sessions on this Mac to {verb}', result.stdout)
+            self.assertEqual(json.loads(self.run_bin(name, '--json', ok=0).stdout), [])
+        self.env['SF_HARNESS'] = 'none'
+        self.assertIn('the none harness keeps no sessions', self.run_bin('retire-idle', ok=0).stdout)
+        self.assertEqual(self.ao_calls(), [])
 
 
 class Thresholds(unittest.TestCase):

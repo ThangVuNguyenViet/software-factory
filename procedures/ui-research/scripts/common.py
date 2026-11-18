@@ -53,7 +53,7 @@ def slug(text):
 
 
 def reference_id(ref):
-    """One reference's key on the references page and in its `verdicts` collection (page.py, bin/reference-verdicts): its product,
+    """One reference's key on the references page and in its `verdicts` collection (page.py, bin/sdlc reference-verdicts): its product,
     and its job when it has one, since a product gives one reference per job it did best."""
     # The page's database takes ASCII letters, digits and `_ - . ~ : @ +` in a path: "Delirium Café" is `delirium-cafe`.
     key = ' '.join(filter(None, (ref.get('name') or ref.get('url') or '', ref.get('job') or '')))

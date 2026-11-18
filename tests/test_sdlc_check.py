@@ -1,4 +1,4 @@
-"""bin/sdlc-check: the per-PR stage table and the ready/merge gate read the artifacts each stage of sdlc/sdlc.json names."""
+"""bin/sdlc check: the per-PR stage table and the ready/merge gate read the artifacts each stage of sdlc/sdlc.json names."""
 
 import base64
 import json
@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CHECK = ROOT / 'bin' / 'sdlc-check'
+CHECK = ROOT / 'libexec' / 'sdlc-check'
 FAKE = ROOT / 'tests' / 'fixtures' / 'sdlc' / 'fake_gh.py'
 REPO = 'ThangVuNguyenViet/hackathon'
 HEAD = 'a' * 40
@@ -192,7 +192,7 @@ class SdlcCheck(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout)
 
     def test_a_ui_ticket_starts_only_once_the_owner_judged_every_reference(self):
-        # sf#221: the owner judges each UI reference on the references page; bin/reference-verdicts copies the verdicts onto the ticket.
+        # sf#221: the owner judges each UI reference on the references page; bin/sdlc reference-verdicts copies the verdicts onto the ticket.
         page = 'https://claude.ai/artifact/refs1'
         ui = {**TICKET, 'body': 'Do it.\n\nResearch: research/landing.md', 'labels': [{'name': 'ui'}], 'comments': 1}
         answers = self.base_answers(pull(5, GOOD_BODY), ticket=ui)
@@ -269,7 +269,9 @@ class SdlcCheck(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout)
 
     def test_the_unfilled_pr_template_proves_nothing(self):
-        template = subprocess.run([str(ROOT / 'bin' / 'sdlc-sync'), 'template', REPO], capture_output=True, text=True, check=True).stdout
+        template = subprocess.run(
+            [str(ROOT / 'libexec' / 'sdlc-sync'), 'template', REPO], capture_output=True, text=True, check=True
+        ).stdout
         done, _ = self.run_check(
             self.base_answers(pull(5, template.replace('Closes #', 'Closes #10'))), '--gate', 'ready', '--repo', REPO, '--pr', '5'
         )
