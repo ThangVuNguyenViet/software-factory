@@ -7,6 +7,10 @@ restart, a crash or a reboot resumes it at the first unfinished step and never r
   durable-run start SKILL_DIR [--input FILE] [--workdir DIR] [--answers FILE] [--agent-steps a,b] [--env K=V ...] [--no-wait]
                                            start a run (the same skill, worktree, commit and input is the same run), wait for its
                                            first pause or its end, and print it
+  durable-run ticket OWNER/REPO#N --workdir DIR --checkout DIR [--no-wait]
+                                           the ticket run after the owner's `start <n>` (procedures/ticket, sf#251): pinned to the
+                                           software-factory commit it starts on, refused in the main checkout or on another open PR's
+                                           branch; a second start of the ticket attaches to its run
   durable-run answer RUN [--input FILE]    answer the run's pause (a failed step: no input retries it), then print the next pause
   durable-run status [RUN] [--json]        every run with where it is, or one run's steps
   durable-run install | uninstall          load or remove the launchd agent (~/Library/LaunchAgents/dev.dartdesk.durable-run.plist)
@@ -22,18 +26,32 @@ How a step runs, by AIP's runtime contract (aip 0.7.0, format 0.6a1):
   router, end  pure: branch on the state, return the end step's inputs.
 
 State: DBOS's SQLite system database at ${DURABLE_DB:-~/.dsh/state/durable/runs.sqlite}. It runs on uv's Python with dbos pinned;
-run under another interpreter it re-runs itself through `uv run`. Exit codes: 0 paused or done, 1 the run failed or the worker is not
-answering, 2 bad usage.
+run under another interpreter it re-runs itself through `uv run`. Exit codes: 0 paused or done, 1 the run failed or was refused or the
+worker is not answering, 2 bad usage.
+
+Every run writes an outcome record and a static status page, rebuilt at each step transition, to
+${DURABLE_RUNS:-<the database's folder>/runs}/<run>/outcome.json and index.html.
+
+A ticket run (sf#251) is pinned: `ticket` archives software-factory ($SOFTWARE_FACTORY, else this file's repository) at its HEAD into
+<the database's folder>/pins/<commit>/ once, and the run reads its procedure, scripts and agent config only from there, so a newer
+commit never changes a run in flight. This file, the driver, is not pinned: a change to the order of a workflow's DBOS steps raises
+APP_VERSION, and only once the runs in flight have drained. Its agent steps take their argv, model, tool profile and time cap from
+libexec/durable-agents.json at the pin and the step's `agent` block: Pi (`pi -p --mode json`) first, `claude -p` when Pi is not on PATH,
+and DURABLE_AGENT over both. Before every step the driver refuses a working directory that is the main checkout or the branch of an
+open PR that does not close the ticket.
 """
 
 import argparse
 import hashlib
+import html
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 from pathlib import Path
@@ -78,6 +96,19 @@ AGENT_PREAMBLE = (
 
 def db_path():
     return Path(os.environ.get('DURABLE_DB') or Path.home() / '.dsh/state/durable/runs.sqlite')
+
+
+def state_home():
+    return db_path().parent
+
+
+def runs_dir():
+    return Path(os.environ.get('DURABLE_RUNS') or state_home() / 'runs')
+
+
+def sf_root():
+    """The software-factory checkout a ticket run pins: $SOFTWARE_FACTORY, else the repository this file is in."""
+    return Path(os.environ.get('SOFTWARE_FACTORY') or Path(__file__).resolve().parent.parent).resolve()
 
 
 def db_url():
@@ -231,6 +262,7 @@ def run_script(procedure, step, state, spec):
     if step.get('assets'):
         stdin['assets'] = {Path(asset).stem: procedure['assets'].get(Path(asset).stem, '') for asset in step['assets']}
     timeout = step.get('timeout', DEFAULT_TIMEOUT)
+    began = time.time()
     try:
         done = subprocess.run(
             argv,
@@ -253,7 +285,7 @@ def run_script(procedure, step, state, spec):
     lacking = missing(step, outputs)
     if lacking:
         return {'error': f'{step["script"]} did not write {", ".join(lacking)}'}
-    return {'outputs': {key: outputs[key] for key in answer_keys(step)}}
+    return {'outputs': {key: outputs[key] for key in answer_keys(step)}, 'seconds': round(time.time() - began, 1)}
 
 
 def agent_command():
@@ -261,29 +293,125 @@ def agent_command():
     return json.loads(configured) if configured else DEFAULT_AGENT
 
 
-def run_agent(task, keys, spec):
-    """A headless agent does a model step in the run's worktree. Returns its answer, or {'error': ...} when it gives none."""
-    command = agent_command()
-    if not shutil.which(command[0], path=step_env(spec).get('PATH')):
-        return {'error': f'no agent: {command[0]} is not on PATH'}
+def agent_config(spec):
+    """The per-step agent config at the run's pinned commit, or None for a run that is not pinned (the plain `start` path)."""
+    path = Path(spec['pin_root']) / 'libexec' / 'durable-agents.json' if spec.get('pin_root') else None
+    return json.loads(path.read_text()) if path and path.exists() else None
+
+
+def agent_choices(config, step_agent):
+    """The agents a step may run, in the order to try: [{name, argv, model, seconds}]. DURABLE_AGENT, a JSON argv, overrides the config;
+    without a config the step runs DEFAULT_AGENT as it always did."""
+    settings = {**((config or {}).get('default') or {}), **(step_agent or {})}
+    seconds = 60 * float(settings['minutes']) if config and settings.get('minutes') else AGENT_SECONDS
+    if os.environ.get('DURABLE_AGENT') or not config:
+        argv = agent_command()
+        return [{'name': Path(argv[0]).name, 'argv': argv, 'model': None, 'seconds': seconds}]
+    choices = []
+    for name in settings.get('agents') or config['order']:
+        agent = config['agents'][name]
+        argv = list(agent['argv'])
+        if settings.get('model'):
+            argv += [arg.format(model=settings['model']) for arg in agent.get('model') or []]
+        profile = (config.get('tools') or {}).get(settings.get('tools') or '', {}).get(name)
+        if profile:
+            argv += [arg.format(tools=profile) for arg in agent.get('tools') or []]
+        choices.append({'name': name, 'argv': argv, 'model': settings.get('model'), 'seconds': seconds})
+    return choices
+
+
+def reply_of(stdout):
+    """The agent's reply text and usage. `pi --mode json` prints one event per line, its reply in the assistant's message_end events
+    (with usage and cost); any other agent's stdout is its reply."""
+    text, tokens, cost, model = None, 0, 0.0, None
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith('{'):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        message = event.get('message') if isinstance(event, dict) and event.get('type') == 'message_end' else None
+        if not isinstance(message, dict) or message.get('role') != 'assistant':
+            continue
+        parts = [part.get('text', '') for part in message.get('content') or [] if isinstance(part, dict) and part.get('type') == 'text']
+        text = '\n'.join(parts) if parts else text
+        usage = message.get('usage') or {}
+        tokens += int(usage.get('totalTokens') or 0)
+        cost += float((usage.get('cost') or {}).get('total') or 0)
+        model = message.get('model') or model
+    if text is None:
+        return stdout, {}
+    return text, {'tokens': tokens, 'cost': round(cost, 6), 'model': model}
+
+
+def run_agent(task, keys, spec, step_agent=None):
+    """A headless agent does a model step in the run's worktree. Returns its answer, with which agent, model, time and usage, or
+    {'error': ...} when it gives none. The first of the step's agents that is on PATH runs; a failed run is not retried with the
+    next one, so a step is never billed twice."""
+    path = step_env(spec).get('PATH')
+    choices = agent_choices(agent_config(spec), step_agent)
+    chosen = next((choice for choice in choices if shutil.which(choice['argv'][0], path=path)), None)
+    if chosen is None:
+        return {'error': f'no agent: {" or ".join(choice["argv"][0] for choice in choices)} is not on PATH'}
     prompt = AGENT_PREAMBLE.format(keys=', '.join(keys)) + task
+    began = time.time()
     try:
         done = subprocess.run(
-            command,
+            chosen['argv'],
             input=prompt,
             check=False,
             capture_output=True,
             text=True,
             cwd=spec['workdir'],
-            timeout=AGENT_SECONDS,
+            timeout=chosen['seconds'],
             env=step_env(spec),
         )
     except subprocess.TimeoutExpired:
-        return {'error': 'the agent ran past its timeout'}
-    answer = last_json(done.stdout)
+        return {'error': f'the agent ran past its timeout of {chosen["seconds"]:.0f} s', 'agent': chosen['name']}
+    text, usage = reply_of(done.stdout)
+    answer = last_json(text)
     if done.returncode != 0 or answer is None:
-        return {'error': f'the agent exited with {done.returncode} and no JSON answer: {(done.stderr or done.stdout).strip()[-1000:]}'}
-    return {'answer': answer}
+        return {
+            'error': f'the agent exited with {done.returncode} and no JSON answer: {(done.stderr or done.stdout).strip()[-1000:]}',
+            'agent': chosen['name'],
+        }
+    return {
+        'answer': answer,
+        'agent': chosen['name'],
+        'model': usage.get('model') or chosen['model'],
+        'seconds': round(time.time() - began, 1),
+        **{key: usage[key] for key in ('tokens', 'cost') if key in usage},
+    }
+
+
+def git_text(folder, *args):
+    done = subprocess.run(['git', '-C', str(folder), *args], check=False, capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else ''
+
+
+def same(one, two):
+    return bool(one) and bool(two) and os.path.realpath(one) == os.path.realpath(two)
+
+
+def refusal(spec, inflight):
+    """Why a ticket run's step may not run in its working directory, or None: the main checkout (its top level, or any repository's
+    main working tree), or the branch of an open PR that does not close the ticket. A worktree inside the main checkout's folder is
+    not the main checkout."""
+    workdir = spec['workdir']
+    top = git_text(workdir, 'rev-parse', '--show-toplevel')
+    if not top:
+        return f'{workdir} is not a git worktree'
+    git_dir = git_text(workdir, 'rev-parse', '--absolute-git-dir')
+    common = git_text(workdir, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    if same(top, spec.get('checkout')) or same(git_dir, common):
+        return f'{workdir} is the main checkout; a ticket run works only in its own worktree'
+    branch = git_text(workdir, 'branch', '--show-current')
+    for pr in (inflight or {}).get('prs') or []:
+        if branch and pr.get('branch') == branch and not pr.get('own'):
+            return f"{workdir} is on {branch}, the branch of open PR #{pr['number']} ({pr.get('title', '')}), not this ticket's"
+    return None
 
 
 # ---- the workflow ---------------------------------------------------------------------------------------------------------------------
@@ -294,12 +422,16 @@ def register():
     load = DBOS.step(name='load-procedure')(load_procedure)
     script = DBOS.step(name='script')(run_script)
     agent = DBOS.step(name='agent')(run_agent)
+    guard = DBOS.step(name='guard')(refusal)
 
     def publish(run, seq, **pause):
-        """The run's pause (or end) as the `pause` event, numbered so a waiting client sees each new one."""
+        """The run's pause (or end) as the `pause` event, numbered so a waiting client sees each new one; then its outcome record and
+        status page, rebuilt at every transition."""
         DBOS.set_event('pause', {'seq': seq, 'at': time.time(), **pause})
-        run['history'].append({'seq': seq, 'step': pause.get('step'), 'state': pause.get('state')})
+        row = {'seq': seq, 'step': pause.get('step'), 'state': pause.get('state')}
+        run['history'].append({**row, **{key: pause[key] for key in ROW_KEYS if pause.get(key) is not None}})
         DBOS.set_event('history', run['history'])
+        record(DBOS.workflow_id, run, pause)
 
     def wait_answer(run, seq, step, **pause):
         publish(run, seq, step=step['name'], kind=step['kind'], answer_with=answer_keys(step), state='waiting', **pause)
@@ -315,12 +447,21 @@ def register():
         state = dict(spec.get('input') or {})
         answers = spec.get('answers') or {}
         agents = set(spec.get('agent_steps') or [])
-        run = {'history': []}
+        ticket = spec.get('ticket')
+        run = {'history': [], 'spec': spec, 'procedure': proc['name'], 'state': state}
         seq = 0
         name = proc['steps'][0]['name']
         while True:
             step = steps[name]
             kind = step['kind']
+            if ticket and kind not in ('router', 'end'):
+                # A ticket run never works in the main checkout or on another open PR's branch: checked before every step, from the
+                # survey once it ran (a DBOS step, so a resumed run decides as it did).
+                why = guard(spec, state.get('inflight'))
+                if why:
+                    seq += 1
+                    publish(run, seq, step=name, state='refused', error=why)
+                    return {'refused': why}
             if kind == 'end':
                 result = inputs_of(step, state)
                 seq += 1
@@ -342,15 +483,18 @@ def register():
                     outcome = script(proc, step, state, spec)
                 state.update(outcome['outputs'])
                 seq += 1
-                publish(run, seq, step=name, state='finished')
+                publish(run, seq, step=name, state='finished', seconds=outcome.get('seconds'))
                 name = step['inputs_to']
                 continue
             # client_task or decision: an answer given at start, else the headless agent for an agent step, else a wait.
             task = render(proc, step, state)
-            answer, problem = answers.get(name), None
-            if answer is None and name in agents:
-                got = agent(task, answer_keys(step), spec)
+            if ticket:
+                task += handoff(spec, state)
+            answer, problem, used = answers.get(name), None, {}
+            if answer is None and (name in agents or (ticket and step.get('agent'))):
+                got = agent(task, answer_keys(step), spec, step.get('agent'))
                 answer, problem = got.get('answer'), got.get('error')
+                used = {key: got[key] for key in ROW_KEYS if key in got and key != 'error'}
             while answer is None or missing(step, answer):
                 if answer is not None:
                     problem = f'the answer lacks {", ".join(missing(step, answer))}'
@@ -358,10 +502,176 @@ def register():
                 answer = wait_answer(run, seq, step, task=task, problem=problem)
             state.update({key: answer[key] for key in answer_keys(step)})
             seq += 1
-            publish(run, seq, step=name, state='finished')
+            publish(run, seq, step=name, state='finished', **used)
             name = step['inputs_to']
 
     return procedure
+
+
+# ---- the outcome record and the status page -------------------------------------------------------------------------------------------
+
+ROW_KEYS = ('agent', 'model', 'seconds', 'tokens', 'cost', 'error')
+OUTCOMES = {'waiting': 'waiting', 'finished': 'running', 'done': 'done', 'failed': 'failed', 'refused': 'refused'}
+
+
+def handoff(spec, state):
+    """The run's handoff data every agent brief of a ticket run ends with: the ticket, its branch and head, and the in-flight survey, as
+    lines to read and as JSON."""
+    issue = state.get('ticket') or {}
+    lines = [f'\n\n## Run handoff\n\nTicket {spec["ticket"]["key"]}: {issue.get("title", "")} {issue.get("url", "")}'.rstrip()]
+    if issue.get('body'):
+        lines.append('\n' + issue['body'].strip() + '\n')
+    lines.append(f'Branch {spec.get("branch")} at {(spec.get("head") or "")[:12]}, in {spec["workdir"]}.')
+    inflight = state.get('inflight')
+    if inflight:
+        lines.append('\nWork in flight (never edit what another PR or session holds):')
+        for pr in inflight.get('prs') or []:
+            whose = " (this ticket's PR)" if pr.get('own') else ''
+            lines.append(
+                f'- Open PR #{pr["number"]} {pr.get("title", "")}{whose}, branch {pr.get("branch")}: {", ".join(pr.get("files") or [])}'
+            )
+        main = inflight.get('main') or {}
+        lines.append(
+            f'- Main checkout {main.get("path")} on {main.get("branch")}, dirty: {", ".join(main.get("dirty") or []) or "nothing"}'
+        )
+        lines += [f'- Worktree {tree.get("path")} on {tree.get("branch", "(detached)")}' for tree in inflight.get('worktrees') or []]
+        lines += [f'- Pane {pane.get("name") or pane.get("id")} on {pane.get("branch", "")}' for pane in inflight.get('panes') or []]
+        if inflight.get('pane_note'):
+            lines.append(f'- {inflight["pane_note"]}')
+    data = {
+        'ticket': spec['ticket']['key'],
+        'branch': spec.get('branch'),
+        'head': spec.get('head'),
+        'workdir': spec['workdir'],
+        'software_factory_commit': spec.get('sf_commit'),
+        'inflight': state.get('inflight'),
+    }
+    return '\n'.join(lines) + '\n\n```json\n' + json.dumps(data, indent=1, ensure_ascii=False) + '\n```\n'
+
+
+def step_rows(history):
+    """One row per step, at its latest state, in the order the steps first ran; the end row is the outcome, not a step."""
+    rows = {}
+    for row in history:
+        if row.get('state') != 'done':
+            rows[row['step']] = {**rows.get(row['step'], {}), **row}
+    return list(rows.values())
+
+
+def record(rid, run, pause):
+    """Writes the run's outcome record and rebuilds its status page. A disk error is reported, never fails the run."""
+    spec = run['spec']
+    folder = runs_dir() / rid
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / 'outcome.json'
+        previous = json.loads(path.read_text()) if path.exists() else {}
+        outcome = {
+            'run': rid,
+            'procedure': run['procedure'],
+            'ticket': (spec.get('ticket') or {}).get('key'),
+            'sf_commit': spec.get('sf_commit'),
+            'workdir': spec.get('workdir'),
+            'started': previous.get('started') or time.time(),
+            'updated': time.time(),
+            'outcome': OUTCOMES.get(pause.get('state'), pause.get('state')),
+            'step': pause.get('step'),
+            'error': pause.get('error') or pause.get('problem'),
+            'result': pause.get('result'),
+            'steps': step_rows(run['history']),
+            'inflight': run['state'].get('inflight'),
+        }
+        for name, text in (('outcome.json', json.dumps(outcome, indent=1, default=str)), ('index.html', status_page(outcome))):
+            temporary = folder / f'.{name}.tmp'
+            temporary.write_text(text)
+            temporary.replace(folder / name)
+    except (OSError, ValueError) as error:
+        print(f'durable-run: could not write the outcome of run {rid}: {error}', file=sys.stderr)
+
+
+PAGE_STYLE = """
+:root { color-scheme: light dark; }
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 980px; margin: 24px auto; padding: 0 16px; background: Canvas; color: CanvasText; }
+h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 28px 0 8px; } h3 { font-size: 15px; margin: 16px 0 6px; }
+.meta, .muted { color: GrayText; } .meta code { color: CanvasText; }
+.badge { display: inline-block; padding: 1px 10px; border: 1px solid currentColor; border-radius: 999px; font-size: 14px; }
+.error { border-left: 3px solid currentColor; padding: 6px 12px; margin: 12px 0; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid GrayText; vertical-align: top; }
+th { font-weight: 600; } td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; } tfoot td { font-weight: 600; border-bottom: 0; }
+code { font: 13px ui-monospace, monospace; overflow-wrap: anywhere; } ul { margin: 4px 0; padding-left: 20px; }
+@media (max-width: 640px) { .wide { display: none; } }
+"""
+
+
+def esc(value):
+    return html.escape(str(value if value is not None else ''))
+
+
+def fmt_seconds(value):
+    if not value:
+        return ''
+    return f'{value:.1f} s' if value < 90 else f'{value / 60:.1f} min'
+
+
+def status_page(outcome):
+    """The run's static local status page, from its outcome record: what it is, where it is, each step with its agent, time and cost, and
+    the work in flight it found. It follows the reader's light or dark theme with system colours only."""
+    title = outcome.get('ticket') or outcome.get('procedure') or outcome['run']
+    rows, tokens, cost, seconds = [], 0, 0.0, 0.0
+    for row in outcome['steps']:
+        tokens += row.get('tokens') or 0
+        cost += row.get('cost') or 0
+        seconds += row.get('seconds') or 0
+        used = f'{row["tokens"]:,}' if row.get('tokens') else ''
+        paid = f'${row["cost"]:.4f}' if row.get('cost') else ''
+        rows.append(
+            f'<tr><td>{esc(row["step"])}</td><td>{esc(row["state"])}</td><td>{esc(row.get("agent"))}</td>'
+            f'<td class="wide">{esc(row.get("model"))}</td><td class="n">{esc(fmt_seconds(row.get("seconds")))}</td>'
+            f'<td class="n">{esc(used)}</td><td class="n">{esc(paid)}</td></tr>'
+        )
+    total = (
+        f'<tfoot><tr><td colspan="3">Total</td><td class="wide"></td><td class="n">{esc(fmt_seconds(seconds))}</td>'
+        f'<td class="n">{tokens:,}</td><td class="n">${cost:.4f}</td></tr></tfoot>'
+    )
+    commit = outcome.get('sf_commit') or ''
+    meta = [f'run <code>{esc(outcome["run"])}</code>']
+    if commit:
+        meta.append(f'software-factory <code>{esc(commit[:7])}</code>')
+    meta.append(f'in <code>{esc(outcome.get("workdir"))}</code>')
+    meta.append(f'updated {esc(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(outcome["updated"])))}')
+    error = f'<p class="error">{esc(outcome["error"])}</p>' if outcome.get('error') else ''
+    return (
+        '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+        f'<title>{esc(title)}: {esc(outcome["outcome"])}</title><style>{PAGE_STYLE}</style></head><body>'
+        f'<h1>{esc(title)} <span class="badge">{esc(outcome["outcome"])}</span></h1>'
+        f'<p class="meta">{" · ".join(meta)}</p>{error}'
+        '<h2>Steps</h2><table><thead><tr><th>Step</th><th>State</th><th>Agent</th><th class="wide">Model</th><th class="n">Time</th>'
+        f'<th class="n">Tokens</th><th class="n">Cost</th></tr></thead><tbody>{"".join(rows)}</tbody>{total}</table>'
+        f'{inflight_html(outcome.get("inflight"))}</body></html>\n'
+    )
+
+
+def inflight_html(inflight):
+    if not inflight:
+        return '<h2>Work in flight</h2><p class="muted">Not surveyed yet.</p>'
+    prs = ''.join(
+        f'<tr><td>#{esc(pr["number"])}</td><td>{esc(pr.get("title"))}</td><td><code>{esc(pr.get("branch"))}</code></td>'
+        f'<td class="wide">{esc(", ".join(pr.get("files") or [])[:160])}</td><td>{"this ticket" if pr.get("own") else ""}</td></tr>'
+        for pr in inflight.get('prs') or []
+    )
+    main = inflight.get('main') or {}
+    dirty = ', '.join(main.get('dirty') or []) or 'clean'
+    trees = ''.join(f'<li><code>{esc(tree.get("path"))}</code> {esc(tree.get("branch"))}</li>' for tree in inflight.get('worktrees') or [])
+    panes = ''.join(f'<li>{esc(pane.get("name") or pane.get("id"))} {esc(pane.get("branch"))}</li>' for pane in inflight.get('panes') or [])
+    note = f'<p class="muted">{esc(inflight["pane_note"])}</p>' if inflight.get('pane_note') else ''
+    return (
+        f'<h2>Work in flight</h2><h3>Open PRs ({len(inflight.get("prs") or [])})</h3>'
+        '<table><thead><tr><th>PR</th><th>Title</th><th>Branch</th><th class="wide">Files</th><th></th></tr></thead>'
+        f'<tbody>{prs}</tbody></table>'
+        f'<h3>Main checkout</h3><p><code>{esc(main.get("path"))}</code> on {esc(main.get("branch"))}: {esc(dirty)}</p>'
+        f'<h3>Worktrees</h3><ul>{trees}</ul><h3>Pane panes</h3>{note}<ul>{panes}</ul>'
+    )
 
 
 def launch(worker):
@@ -413,7 +723,7 @@ def wait_next(dbos_client, rid, after_seq, deadline):
             final = pause_of(dbos_client, rid)
             return (
                 final
-                if final and final['state'] in ('done', 'failed')
+                if final and final['state'] in ('done', 'failed', 'refused')
                 else {'seq': -1, 'state': 'failed', 'error': f'run {status.status}: {status.error}'}
             )
         if not pause or pause['seq'] <= after_seq or pause['state'] == 'finished':
@@ -432,8 +742,8 @@ def show(rid, pause):
     if pause['state'] == 'done':
         print(json.dumps({'run_id': rid, 'status': 'done', 'result': pause.get('result', {})}, indent=1))
         return 0
-    if pause['state'] == 'failed':
-        print(json.dumps({'run_id': rid, 'status': 'failed', 'error': pause.get('error')}, indent=1))
+    if pause['state'] in ('failed', 'refused'):
+        print(json.dumps({'run_id': rid, 'status': pause['state'], 'error': pause.get('error')}, indent=1))
         return 1
     if pause.get('retry'):
         print(f'Step {pause["step"]} failed:\n{pause["error"]}')
@@ -463,6 +773,76 @@ def start(options):
         'env': kept_env(os.environ, options.env or []),
     }
     dbos_client.enqueue({'queue_name': QUEUE, 'workflow_name': WORKFLOW, 'workflow_id': rid, 'app_version': APP_VERSION}, spec)
+    if options.no_wait:
+        print(rid)
+        return 0
+    return show(rid, wait_next(dbos_client, rid, 0, time.time() + options.wait))
+
+
+def pin_tree(sf, commit):
+    """software-factory's whole tree at the commit, archived once under the state folder and never changed: a ticket run reads its
+    procedure, scripts and agent config only from here."""
+    target = state_home() / 'pins' / commit
+    if target.exists():
+        return target
+    archive = subprocess.run(['git', '-C', str(sf), 'archive', '--format=tar', commit], check=True, capture_output=True).stdout
+    temporary = target.with_name(f'.{commit}.{os.getpid()}')
+    shutil.rmtree(temporary, ignore_errors=True)
+    temporary.mkdir(parents=True)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(temporary, filter='tar')
+    try:
+        temporary.rename(target)
+    except OSError:  # another start pinned the same commit first
+        shutil.rmtree(temporary, ignore_errors=True)
+    return target
+
+
+def live_ticket(dbos_client, key):
+    """The id of the ticket's run that has not ended, or None: a second `start <n>` attaches to it, whatever commit or worktree."""
+    for workflow in dbos_client.list_workflows(name=WORKFLOW, status=['ENQUEUED', 'PENDING']):
+        if (spec_of(workflow).get('ticket') or {}).get('key') == key:
+            return workflow.workflow_id
+    return None
+
+
+def ticket(options):
+    found = re.fullmatch(r'([\w.-]+/[\w.-]+)#(\d+)', options.key)
+    if not found:
+        print(f'durable-run: {options.key!r} is not OWNER/REPO#N.', file=sys.stderr)
+        return 2
+    repo, number = found.group(1), int(found.group(2))
+    workdir = Path(options.workdir).resolve()
+    checkout = Path(options.checkout).resolve()
+    sf = sf_root()
+    commit = git_head(sf)
+    if not commit:
+        print(f'durable-run: {sf} is not a software-factory checkout (set SOFTWARE_FACTORY).', file=sys.stderr)
+        return 2
+    key = f'{repo}#{number}'
+    dbos_client = client()
+    rid = live_ticket(dbos_client, key)
+    if rid is None:
+        pin = pin_tree(sf, commit)
+        skill_dir = pin / 'procedures' / 'ticket'
+        head = git_head(workdir)
+        start_input = {'repo': repo, 'number': number, 'checkout': str(checkout)}
+        rid = run_id(skill_dir, workdir, head, start_input)
+        spec = {
+            'skill_dir': str(skill_dir),
+            'pin_root': str(pin),
+            'sf_commit': commit,
+            'ticket': {'key': key, 'repo': repo, 'number': number},
+            'workdir': str(workdir),
+            'checkout': str(checkout),
+            'branch': git_text(workdir, 'branch', '--show-current'),
+            'head': head,
+            'input': start_input,
+            'answers': {},
+            'agent_steps': [],
+            'env': kept_env(os.environ, options.env or []),
+        }
+        dbos_client.enqueue({'queue_name': QUEUE, 'workflow_name': WORKFLOW, 'workflow_id': rid, 'app_version': APP_VERSION}, spec)
     if options.no_wait:
         print(rid)
         return 0
@@ -505,7 +885,13 @@ def status(options):
         ]
         print(
             json.dumps(
-                {'run': options.run, 'pause': pause_of(dbos_client, options.run), 'history': history or [], 'steps': rows},
+                {
+                    'run': options.run,
+                    'pause': pause_of(dbos_client, options.run),
+                    'history': history or [],
+                    'steps': rows,
+                    'page': str(runs_dir() / options.run / 'index.html'),
+                },
                 indent=1,
                 default=str,
             )
@@ -596,6 +982,14 @@ def main(argv=None):
     p.add_argument('--no-wait', action='store_true')
     p.add_argument('--wait', type=float, default=float(os.environ.get('DURABLE_WAIT', str(4 * 3600))))
     p.set_defaults(handler=start)
+    p = commands.add_parser('ticket')
+    p.add_argument('key', help='OWNER/REPO#N')
+    p.add_argument('--workdir', required=True)
+    p.add_argument('--checkout', required=True, help='the main checkout, which no step may touch')
+    p.add_argument('--env', action='append')
+    p.add_argument('--no-wait', action='store_true')
+    p.add_argument('--wait', type=float, default=float(os.environ.get('DURABLE_WAIT', str(4 * 3600))))
+    p.set_defaults(handler=ticket)
     p = commands.add_parser('answer')
     p.add_argument('run')
     p.add_argument('--input')

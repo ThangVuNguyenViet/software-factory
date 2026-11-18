@@ -1,0 +1,27 @@
+{
+  "_doc": "The per-step agent config of durable runs (libexec/durable-run, sf#251). A step's `agent` block in its SKILL.md picks a tool profile, model and minutes over `default`; the run tries `order` and takes the first agent on PATH. DURABLE_AGENT (a JSON argv) overrides every agent. Read at the run's pinned software-factory commit.",
+  "order": ["pi", "claude"],
+  "default": { "tools": "read", "model": null, "minutes": 20 },
+  "agents": {
+    "pi": {
+      "argv": ["pi", "-p", "--mode", "json", "--no-session"],
+      "model": ["--model", "{model}"],
+      "tools": ["--tools", "{tools}"]
+    },
+    "claude": {
+      "argv": ["claude", "-p", "--permission-mode", "acceptEdits"],
+      "model": ["--model", "{model}"],
+      "tools": ["--allowedTools", "{tools}"]
+    }
+  },
+  "tools": {
+    "read": {
+      "pi": "read,grep,find,ls",
+      "claude": "Read Glob Grep Bash(git rev-parse:*) Bash(git diff:*) Bash(git log:*) Bash(ls:*)"
+    },
+    "build": {
+      "pi": "read,bash,edit,write,grep,find,ls",
+      "claude": "Read Write Edit Glob Grep Bash"
+    }
+  }
+}
