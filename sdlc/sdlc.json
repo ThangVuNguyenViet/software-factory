@@ -75,9 +75,9 @@
     },
     {
       "id": "gate", "title": "Local gate passed on the head", "who": "script", "applies": "pr",
-      "artifact": "Commit status `local/gate` success on the PR's head (`ship local-ci`), or `ship/reviewed` success, which the ship script posts only after the gate passed.",
+      "artifact": "Commit status `local/gate` success on the PR's head: the PR's own gate (`ship local-ci`), or the train gate (`ship train`, sf#239), which gates every waiting PR merged onto main at once and names the train commit. `ship/reviewed` no longer stands in for it, since a PR waiting for the train gets its review page first.",
       "check": "status",
-      "contexts": ["local/gate", "ship/reviewed"]
+      "contexts": ["local/gate"]
     },
     {
       "id": "review", "title": "Linked ship review page for the head", "who": "script", "applies": "pr",
