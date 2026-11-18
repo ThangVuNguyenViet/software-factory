@@ -294,9 +294,10 @@ class Train(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def pr(self, number, files, draft=False, status=None):
-        """Pushes a branch off main changing `files` as refs/pull/<number>/head and lists it in the fake GitHub."""
-        self.git(self.checkout, 'switch', '-qc', f'pr{number}', 'main')
+    def pr(self, number, files, draft=False, status=None, base='main'):
+        """Pushes a branch off `base` changing `files` as refs/pull/<number>/head and lists it in the fake GitHub."""
+        start = base if base == 'main' or base.startswith('pr') else 'main'  # a base with no branch here still lists
+        self.git(self.checkout, 'switch', '-qc', f'pr{number}', start)
         for name, text in files.items():
             self.write(name, text)
         self.git(self.checkout, 'add', '.')
@@ -304,14 +305,16 @@ class Train(unittest.TestCase):
         head = self.git(self.checkout, 'rev-parse', 'HEAD')
         self.git(self.checkout, 'push', '-q', 'origin', f'HEAD:refs/pull/{number}/head')
         self.git(self.checkout, 'switch', '-q', 'main')
-        self.pulls.append({'number': number, 'title': f'PR {number}', 'draft': draft, 'head': {'sha': head, 'ref': f'pr{number}'}})
+        self.pulls.append(
+            {'number': number, 'title': f'PR {number}', 'draft': draft, 'head': {'sha': head, 'ref': f'pr{number}'}, 'base': {'ref': base}}
+        )
         self.answer(status=(head, status))
         return head
 
     def answer(self, status=(None, None), moved=None):
         answers = json.loads(self.answers.read_text()) if self.answers.exists() else {}
         answers['repos/o/r'] = {'default_branch': 'main'}
-        answers['repos/o/r/pulls?state=open&base=main&per_page=100&page=1'] = self.pulls
+        answers['repos/o/r/pulls?state=open&per_page=100&page=1'] = self.pulls
         for pull in self.pulls:
             head = (moved or {}).get(pull['number'], pull['head']['sha'])
             answers[f'repos/o/r/pulls/{pull["number"]}'] = {
@@ -397,6 +400,30 @@ class Train(unittest.TestCase):
         self.assertEqual((code, result['passed'], [p['pr'] for p in result['moved']]), (0, [3], [4]))
         self.assertEqual(self.final(a)['state'], 'success')
         self.assertEqual(self.final(b)['state'], 'pending')
+
+    def test_a_stack_gates_once_from_its_tip_and_every_head_in_the_chain_passes(self):
+        a = self.pr(3, {'a.txt': 'a\n'})
+        b = self.pr(4, {'b.txt': 'b\n'}, base='pr3')
+        c = self.pr(5, {'c.txt': 'c\n'}, base='pr4')
+        self.pr(6, {'d.txt': 'd\n'}, base='gone')
+        self.pr(7, {'e.txt': 'e\n'})
+        code, result = self.train('--pr', '5', '--pr', '6')
+        self.assertEqual((code, result['result']), (0, 'success'), result)
+        self.assertEqual([p['pr'] for p in result['prs']], [3, 4, 5], 'parents first; --pr <tip> brings the chain below it')
+        self.assertEqual({p['pr']: p['why'] for p in result['left']}, {6: 'its base gone has no open PR leading to the default branch'})
+        for head in (a, b, c):
+            last = self.final(head)
+            self.assertEqual(last['state'], 'success')
+            self.assertIn(result['commit'][:9], last['description'])
+        self.assertEqual(self.git(self.checkout, 'show', '-s', '--format=%P', result['commit']).split()[1], c)
+
+    def test_excluding_a_pr_leaves_the_stack_on_it(self):
+        self.pr(3, {'a.txt': 'a\n'})
+        self.pr(4, {'b.txt': 'b\n'}, base='pr3')
+        self.pr(7, {'e.txt': 'e\n'})
+        _code, result = self.train('--dry-run', '--exclude', '3')
+        self.assertEqual([p['pr'] for p in result['would']], [7])
+        self.assertEqual({p['pr']: p['why'] for p in result['left']}, {3: 'excluded', 4: 'stacked on #3, which is excluded'})
 
     def test_a_dry_run_posts_nothing(self):
         self.pr(3, {'a.txt': 'a\n'})

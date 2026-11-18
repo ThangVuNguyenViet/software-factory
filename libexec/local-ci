@@ -388,27 +388,65 @@ def gh_api(path):
 
 
 def open_pulls(repo, default):
-    """Open PRs to the default branch, oldest first, page by page."""
+    """Every open PR, page by page, parents first; see `stacked` for the stacks and the PRs no chain reaches."""
     found, page = [], 1
     while True:
-        batch = gh_api(f'repos/{repo}/pulls?state=open&base={default}&per_page=100&page={page}') or []
+        batch = gh_api(f'repos/{repo}/pulls?state=open&per_page=100&page={page}') or []
         found += batch
         if len(batch) < 100:
             break
         page += 1
-    return sorted(
-        (
+    return stacked(
+        [
             {
                 'pr': p['number'],
                 'title': p.get('title', ''),
                 'draft': p.get('draft', False),
                 'head': p['head']['sha'],
                 'branch': p['head']['ref'],
+                'base': (p.get('base') or {}).get('ref', default),
             }
             for p in found
-        ),
-        key=lambda p: p['pr'],
+        ],
+        default,
     )
+
+
+def stacked(pulls, default):
+    """The PRs whose chain of bases reaches the default branch through open PRs, parents first, each with the PR it
+    stacks on (`parent`). A train merges a parent before its child, so a stack's tip carries the whole chain."""
+    by_branch = {p['branch']: p for p in pulls}
+    depth = {}
+
+    def reach(pull, seen=()):
+        if pull['pr'] in depth:
+            return depth[pull['pr']]
+        if pull['base'] == default:
+            found = 0
+        else:
+            parent = by_branch.get(pull['base'])
+            found = None if parent is None or parent['pr'] in seen else reach(parent, (*seen, pull['pr']))
+            found = None if found is None else found + 1
+        depth[pull['pr']] = found
+        return found
+
+    for pull in pulls:
+        if reach(pull) is None:
+            pull['unreachable'] = True  # its base branch has no open PR leading to the default branch
+        elif pull['base'] != default:
+            pull['parent'] = by_branch[pull['base']]['pr']
+    return sorted(pulls, key=lambda p: (depth[p['pr']] if depth[p['pr']] is not None else len(pulls), p['pr']))
+
+
+def with_stack_below(pulls, only):
+    """The PRs named and every PR each one stacks on, so `--pr <tip>` gates the whole chain."""
+    parent_of = {p['pr']: p.get('parent') for p in pulls}
+    wanted = set()
+    for number in only:
+        while number is not None and number not in wanted:
+            wanted.add(number)
+            number = parent_of.get(number)
+    return wanted
 
 
 def gate_status(repo, sha):
@@ -434,13 +472,18 @@ def gated_heads():
 def train_candidates(repo, pulls, only=(), exclude=(), queued=frozenset(), status_of=None):
     """Splits the open PRs into those the train takes and those it leaves, each left one with why."""
     status_of = status_of or (lambda sha: gate_status(repo, sha))
-    take, leave = [], []
-    for pull in pulls:
+    take, leave, excluded = [], [], set(exclude)
+    for pull in pulls:  # parents first (`stacked`), so a stack on an excluded PR is left with it
         why = None
         if only and pull['pr'] not in only:
             continue
         if pull['pr'] in exclude:
             why = 'excluded'
+        elif pull.get('unreachable'):
+            why = f'its base {pull["base"]} has no open PR leading to the default branch'
+        elif pull.get('parent') in excluded:
+            excluded.add(pull['pr'])
+            why = f'stacked on #{pull["parent"]}, which is excluded'
         elif pull['draft']:
             why = 'draft'
         elif any(pull['head'].startswith(head) or head.startswith(pull['head']) for head in queued):
@@ -494,7 +537,8 @@ def train(repo, only=(), exclude=(), dry_run=False):
 def run_train(repo, only=(), exclude=(), dry_run=False):
     """One gate over every waiting PR merged onto the default branch. Returns a JSON-able report."""
     default = (gh_api(f'repos/{repo}') or {}).get('default_branch', 'main')
-    take, leave = train_candidates(repo, open_pulls(repo, default), set(only), set(exclude), gated_heads())
+    pulls = open_pulls(repo, default)
+    take, leave = train_candidates(repo, pulls, with_stack_below(pulls, only), set(exclude), gated_heads())
     result = {'repo': repo, 'base': default, 'left': leave, 'conflicts': [], 'prs': []}
     if dry_run or not take:
         return {**result, 'result': 'dry-run' if dry_run else 'nothing', 'would': take}
