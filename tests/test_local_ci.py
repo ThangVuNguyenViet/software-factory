@@ -464,6 +464,11 @@ class GateWaitsForTheTrain(unittest.TestCase):
         done, gate = self.gate()
         self.assertEqual((done.returncode, gate['ok'], gate['train']['commit']), (0, True, 'c' * 40), done.stderr)
         self.assertFalse((self.repo / 'ran').exists())
+        # A project without gateMode reuses the train pass too, so a page rebuilt after the train does not gate again.
+        (self.repo / 'ship.json').write_text(json.dumps({'steps': [{'name': 'tests', 'run': 'touch ran'}]}))
+        done, gate = self.gate()
+        self.assertEqual((done.returncode, gate.get('train', {}).get('commit')), (0, 'c' * 40), done.stderr)
+        self.assertFalse((self.repo / 'ran').exists())
         report = self.root / 'waiting'
         report.mkdir()
         (report / 'gate.json').write_text(json.dumps({'ok': False, 'trainWaiting': True, 'commit': self.head, 'steps': []}))
