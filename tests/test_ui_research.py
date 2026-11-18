@@ -61,6 +61,25 @@ class UiResearch(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         return run.stderr
 
+    def walked(self, folder, names):
+        """A walkthrough.json in which each product did the one job past its sign-in, one screen each; returns it and the screens as
+        references for that job."""
+        products, studied, matrix = [], [], []
+        for name in names:
+            slug = name.lower().replace(' ', '-')
+            shot = f'shots/{slug}/02-dashboard.png'
+            (Path(folder) / shot).parent.mkdir(parents=True, exist_ok=True)
+            (Path(folder) / shot).write_bytes(b'png')
+            step = {'action': 'Opened the dashboard', 'url': f'https://{slug}.example/app', 'saw': 'A checklist', 'screenshot': shot}
+            products.append({'name': name, 'flows': [{'flow': 'Set up', 'job': 'setup', 'status': 'done', 'steps': [step]}]})
+            matrix.append({'job': 'setup', 'product': name, 'status': 'done'})
+            studied.append({'name': name, 'job': 'setup', 'url': f'https://{slug}.example/app', 'screenshot': shot})
+        jobs = [{'id': 'setup', 'job': 'Set up', 'done_when': 'It works'}, {'id': 'report', 'job': 'Report', 'done_when': 'A report'}]
+        matrix += [{'job': 'report', 'product': name, 'status': 'blocked'} for name in names]
+        path = Path(folder) / 'walkthrough.json'
+        path.write_text(json.dumps({'jobs': jobs, 'products': products, 'matrix': matrix}))
+        return str(path), studied
+
     def gate(self, path):
         code = (
             f'import {{ guardWorkerCall }} from {json.dumps(str(GATE))};'
@@ -81,23 +100,36 @@ class UiResearch(unittest.TestCase):
         captured = self.step('capture.py', {'folder': prepared['folder'], 'candidates': candidates})['captured']
         self.assertEqual([c['screenshot'] for c in captured[:3]], ['shots/product-0.png', 'shots/product-1.png', 'shots/product-2.png'])
         self.assertIn('error', captured[3])
-        studied = [{**c, 'takeaway': 'Price beside the call to action', 'avoid': 'A carousel hero'} for c in captured[:3]]
-        state = {'folder': prepared['folder'], 'topic': 'CareHub landing page', 'studied': studied, 'minimum': 3}
+        landing = [{**c, 'takeaway': 'Price beside the call to action', 'avoid': 'A carousel hero'} for c in captured[:3]]
+        walkthrough, screens = self.walked(prepared['folder'], [c['name'] for c in captured[:3]])
+        state = {'folder': prepared['folder'], 'topic': 'CareHub landing page', 'walkthrough_file': walkthrough, 'minimum': 3}
+        error = self.step('write_references.py', {**state, 'studied': landing}, ok=False)
+        self.assertIn(
+            'Product 0: shots/product-0.png is not a screen walked past the sign-in for the job None', error, 'a page is no reference'
+        )
+        record = json.loads(Path(walkthrough).read_text())
+        Path(walkthrough).write_text(json.dumps({**record, 'matrix': [{**row, 'status': 'done'} for row in record['matrix']]}))
+        error = self.step('write_references.py', {**state, 'studied': [{**s, 'takeaway': 't', 'avoid': 'a'} for s in screens]}, ok=False)
+        self.assertIn("the job 'report' has no reference; pick the product that does it best", error, 'every job done gets a reference')
+        Path(walkthrough).write_text(json.dumps(record))
+        studied = [{**s, 'takeaway': 'Price beside the call to action', 'avoid': 'A carousel hero'} for s in screens]
+        state['studied'] = studied
         written = self.step('write_references.py', state)
         self.assertEqual(written['complete'], 3)
         self.assertIsNone(self.gate(page), 'the gate lets the page through once research is done')
         drawn = self.step('page.py', {**state, 'references_file': written['written'], 'direction': 'Follow Product 0.'})
         text = Path(drawn['page']).read_text()
-        self.assertIn('https://p1.example/', text)
+        self.assertIn('https://product-1.example/app', text)
         self.assertIn('Price beside the call to action', text)
         self.assertIsNone(self.gate(drawn['page']), 'the references page itself is exempt')
 
     def test_the_write_step_refuses_what_the_gate_would(self):
         prepared = self.step('prepare.py', {'topic': 'Landing', 'screen': 'x', 'minimum': 3})
-        studied = [{'name': 'A', 'url': 'https://a.example/', 'screenshot': 'shots/missing.png', 'takeaway': 't', 'avoid': 'a'}]
-        error = self.step(
-            'write_references.py', {'folder': prepared['folder'], 'topic': 'Landing', 'studied': studied, 'minimum': 3}, ok=False
-        )
+        walkthrough, screens = self.walked(prepared['folder'], ['A'])
+        (Path(prepared['folder']) / screens[0]['screenshot']).unlink()
+        studied = [{**screens[0], 'takeaway': 't', 'avoid': 'a'}]
+        state = {'folder': prepared['folder'], 'topic': 'Landing', 'walkthrough_file': walkthrough, 'studied': studied, 'minimum': 3}
+        error = self.step('write_references.py', state, ok=False)
         self.assertIn('the worker gate would refuse', error)
         self.assertIn('0 complete reference(s); at least 3', error)
 
@@ -134,16 +166,18 @@ class UiResearch(unittest.TestCase):
         self.assertEqual([c.get('error') for c in captured[:3]], [None, None, None])
         self.assertIn('error', captured[3])
         self.assertFalse(calls.exists(), 'outside an AO session the AO adapter is never called')
-        studied = [{**c, 'takeaway': 'Totals above the line items', 'avoid': 'A modal over the list'} for c in captured[:3]]
-        state = {'folder': prepared['folder'], 'topic': 'Order panel', 'studied': studied, 'minimum': 3}
+        walkthrough, screens = self.walked(prepared['folder'], [c['name'] for c in captured[:3]])
+        shot = {c['name']: {'phone': c['phone'], 'fit': c['fit']} for c in captured[:3]}
+        studied = [{**s, **shot[s['name']], 'takeaway': 'Totals above the line items', 'avoid': 'A modal over the list'} for s in screens]
+        state = {'folder': prepared['folder'], 'topic': 'Order panel', 'walkthrough_file': walkthrough, 'studied': studied, 'minimum': 3}
         written = self.step('write_references.py', state)
         self.assertEqual(written['complete'], 3)
         drawn = self.step('page.py', {**state, 'references_file': written['written'], 'direction': 'Follow Product 0.'})
         text = Path(drawn['page']).read_text()
-        self.assertIn('src="shots/product-0.png"', text, 'screenshots stay relative, so the committed page shows them')
+        self.assertIn('src="shots/product-0/02-dashboard.png"', text, 'screenshots stay relative, so the committed page shows them')
         # sf#221: the owner's review page shows desktop and phone shots, best fit first, with a verdict kept in the page's database.
         self.assertIn('src="shots/product-0-phone.png"', text)
-        self.assertLess(text.index('data-id="product-2"'), text.index('data-id="product-0"'), 'the closest fit comes first')
+        self.assertLess(text.index('data-id="product-2-setup"'), text.index('data-id="product-0-setup"'), 'the closest fit comes first')
         self.assertEqual(drawn['files']['shots/product-1-phone.png'], str(Path(prepared['folder']) / 'shots/product-1-phone.png'))
         self.assertIn({'path': 'verdicts', 'read': 'view', 'write': 'owner'}, drawn['capabilities']['db']['rules'])
         self.assertNotIn('localStorage', text, 'verdicts are never kept in browser storage')
@@ -165,15 +199,19 @@ class UiResearch(unittest.TestCase):
         env = {**self.env, 'SDLC_GH': str(gh)}
         saved.mkdir()  # the folder ArtifactData `list` writes with `out_dir`: verdicts/<id>.json
         (saved / 'verdicts').mkdir()
-        (saved / 'verdicts' / 'product-0.json').write_text(json.dumps({'verdict': 'good', 'note': 'the totals'}))
+        (saved / 'verdicts' / 'product-0-setup.json').write_text(json.dumps({'verdict': 'good', 'note': 'the totals'}))
         run = subprocess.run(tool, capture_output=True, text=True, env=env, check=False)
         self.assertEqual(run.returncode, 1, 'two references are still pending')
-        self.assertIn('| pending | [Product 1](https://p1.example/) |', run.stdout)
+        self.assertIn('| pending | [Product 1](https://product-1.example/app) |', run.stdout)
         saved = self.base / 'verdicts-list.json'
         tool[tool.index('--verdicts') + 1] = str(saved)
         saved.write_text(
             json.dumps(
-                {'product-0': {'verdict': 'good'}, 'product-1': {'verdict': 'bad', 'note': 'a modal'}, 'product-2': {'verdict': 'neutral'}}
+                {
+                    'product-0-setup': {'verdict': 'good'},
+                    'product-1-setup': {'verdict': 'bad', 'note': 'a modal'},
+                    'product-2-setup': {'verdict': 'neutral'},
+                }
             )
         )
         run = subprocess.run(tool, capture_output=True, text=True, env=env, check=False)
@@ -196,7 +234,15 @@ class UiResearch(unittest.TestCase):
 
     def test_the_procedure_is_valid_aip_and_needs_no_harness(self):
         text = (PROCEDURE / 'SKILL.md').read_text()
-        for script in ('prepare.py', 'capture.py', 'write_references.py', 'page.py'):
+        for script in (
+            'prepare.py',
+            'capture.py',
+            'crawl.py',
+            'write_walkthrough.py',
+            'write_research.py',
+            'write_references.py',
+            'page.py',
+        ):
             self.assertIn(f'scripts/{script}', text)
         tools = text.split('  tools:\n', 1)[1].split('\n\n', 1)[0]
         self.assertNotIn('- ao', tools, 'the procedure must not require AO')

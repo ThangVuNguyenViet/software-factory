@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Writes references.json from the studied references and checks it with the worker gate's own check.
 
-stdin:  {"state": {"folder": str, "topic": str, "studied": [{"name", "url", "screenshot", "phone"?, "fit"?, "takeaway", "avoid"}],
-         "minimum": int}}
+stdin:  {"state": {"folder": str, "topic": str, "walkthrough_file": str,
+                   "studied": [{"name", "job", "url", "screenshot", "phone"?, "fit"?, "takeaway", "avoid"}], "minimum": int}}
 stdout: {"written": str, "complete": int}
-A file the gate would refuse fails this step, with the gate's reasons.
+A reference is the best screen for one job: its screenshot must be a step of that product's walked flow for that job in walkthrough.json,
+past its sign-in (not a `gate` step), never a marketing page or a login. Every job some product did gets at least one reference. A file
+the gate would refuse fails this step too, with the gate's reasons.
 """
 
 import json
@@ -14,9 +16,32 @@ from pathlib import Path
 from common import check, finish, state
 
 current = state()
+walkthrough = json.loads(Path(current['walkthrough_file']).read_text())
+used = {
+    (walk['name'], flow.get('job'), step['screenshot'])
+    for walk in walkthrough['products']
+    for flow in walk['flows']
+    if flow['status'] in ('done', 'blocked')
+    for step in flow.get('steps') or []
+    if not step.get('gate')
+}
+untried = [
+    f'{ref.get("name")}: {ref.get("screenshot")} is not a screen walked past the sign-in for the job {ref.get("job")!r} in '
+    'walkthrough.json; a reference is the best screen of the product doing a job, not a page or a login'
+    for ref in current['studied']
+    if (ref.get('name'), ref.get('job'), ref.get('screenshot')) not in used
+]
+done = [job['id'] for job in walkthrough['jobs'] if any(r['job'] == job['id'] and r['status'] == 'done' for r in walkthrough['matrix'])]
+untried += [
+    f'the job {job!r} has no reference; pick the product that does it best and its best screen'
+    for job in done
+    if job not in {ref.get('job') for ref in current['studied']}
+]
+if untried:
+    sys.exit('ui-research: references come from trying the product:\n' + '\n'.join(untried))
 path = Path(current['folder']) / 'references.json'
 references = [
-    {key: ref.get(key, '') for key in ('name', 'url', 'screenshot', 'takeaway', 'avoid')}
+    {key: ref.get(key, '') for key in ('name', 'job', 'url', 'screenshot', 'takeaway', 'avoid')}
     | {key: ref[key] for key in ('phone', 'fit') if ref.get(key) not in (None, '')}
     for ref in current['studied']
 ]

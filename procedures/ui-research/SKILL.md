@@ -1,6 +1,6 @@
 ---
 name: ui-research
-description: "Before building any UI screen or page, study real products. Capture each with headless Chrome, write what we take and avoid into references.json in the project's ui.research folder, and publish a references review page where the owner marks each reference good, bad or neutral (bin/sdlc reference-verdicts copies the verdicts onto the ticket, and bin/sdlc-check --gate start refuses a UI ticket until every one is judged). bin/ship ui-references refuses a UI change until it commits this file with three studied references; in an AO session the Pi worker gate also refuses the UI writes."
+description: "Stage 1 of the SDLC, for every ticket and before building any UI screen or page: study real products thoroughly. Crawl every page of each product's site into crawl.json with every visited and unread url and why, screenshot each layout, list the four to six jobs a user does on the screen, try each product for real (the owner doing every sign-in) and do every job in every product with its empty, filled, error and settings screens into walkthrough.json with a job-by-product comparison, write research.md citing the pages read and flows walked, write the best walked screen per job into references.json in the project's ui.research folder, and publish a references page where the owner marks each good, bad or neutral (bin/sdlc reference-verdicts copies the verdicts onto the ticket; bin/sdlc-check --gate start refuses a UI ticket until each is judged). bin/ship ui-references and, in AO, the Pi worker gate refuse UI work until references.json exists."
 metadata:
   aip-version: "0.6a1"
 ---
@@ -27,20 +27,26 @@ The state starts as the start step's `inputs` and flows along `inputs_to`; each 
 
 ```yaml
 purpose: >
-  Design a screen from what real products ship, before any of its files are written. Scripts open the research folder, capture each
-  candidate page with headless Chrome, write references.json through the gate's own check and draw the owner's page; the agent
-  picks the products, studies each screenshot and chooses the direction. It runs the same under any agent harness: the folder is the
+  Research a ticket from what real products ship, reading all of each product rather than its home page, and design a screen from it
+  before any of its files are written. Scripts open the research folder, capture each candidate page with headless Chrome, crawl every
+  page of each product's site into crawl.json (every visited url, every url not read with its reason) with one screenshot per layout,
+  check the main step, the agent's real trial of each product on the same four to six jobs (signed up by the owner, every job done
+  start to finish with its end, empty, filled, error and settings screens in flow order into shots/<product>/, what blocked it and why)
+  into walkthrough.json with its job-by-product matrix, write research.md checking that each claim cites a page the crawl read, write references.json from the best walked screen per job, through the gate's own check and draw
+  the owner's page; the agent picks the products, lists the jobs, tries each product on every job, reads the pages, studies each screenshot and chooses the direction. It runs the same under any agent harness: the folder is the
   project's ship.json ui.research (aip's --workdir is the project), and bin/ship ui-references refuses the PR until it commits that file and
   its description cites the references. In an AO session the folder is the session's, the session browser is a capture adapter, and
   the Pi worker gate (pi/ao-role-tools/worker-gate.mjs) refuses the screen's files until the file exists.
 
 trigger_when:
+  - "A ticket needs its stage 1 research (sdlc/sdlc.json, Research checked and saved): competitors, similar products, how they work."
+  - The owner asks to research a product, a competitor or a market of products.
   - A task builds or redesigns a screen, page, landing page, email or any other UI a person sees.
   - The worker gate blocked a write with "UI is built only after its references are studied".
 
 do_not_use_when:
-  - The change touches no UI a person sees (an API, a test, a type).
-  - The session already has a references.json for this screen that the gate accepts.
+  - "The ticket's research is already saved with its crawl.json and walkthrough.json, or the ticket says `Research: none needed, <why>`."
+  - The session already has a references.json, crawl.json and walkthrough.json for this topic that the gate accepts.
 
 requires:
   interpreter:
@@ -90,6 +96,23 @@ steps:
       - name: candidates
         type: list[*]
         description: Each {name, url}, at least minimum plus one.
+    inputs_to: jobs
+
+  - name: jobs
+    kind: client_task
+    description: List the four to six jobs a user does on the screen, each with what done looks like, to try in every product.
+    inputs:
+      - name: topic
+        type: string
+      - name: screen
+        type: string
+      - name: candidates
+        type: list[*]
+    template: assets/jobs.md
+    outputs:
+      - name: jobs
+        type: list[*]
+        description: Each {id, job, done_when}, at least four.
     inputs_to: capture
 
   - name: capture
@@ -106,11 +129,74 @@ steps:
       - name: captured
         type: list[*]
         description: Each {name, url, screenshot}, with an error when nothing captured it.
+    inputs_to: crawl
+
+  - name: crawl
+    kind: execution
+    description: Crawl every page of each product's site, list what was read and what was not, and screenshot one page per layout.
+    inputs:
+      - name: folder
+        type: string
+      - name: candidates
+        type: list[*]
+    script: scripts/crawl.py
+    timeout: 7200
+    outputs:
+      - name: crawled
+        type: list[*]
+        description: Each {name, url, visited, failed, skipped, layouts}, the counts and one {pattern, url, pages, screenshot} per layout.
+      - name: crawl_file
+        type: string
+        description: crawl.json beside references.json, every visited url and every url not read with its reason.
+    inputs_to: use
+
+  - name: use
+    kind: client_task
+    description: The main step. Sign up for a real trial of every product (the owner signs in) and do every job in each start to finish, a screenshot per distinct screen.
+    inputs:
+      - name: jobs
+        type: list[*]
+      - name: topic
+        type: string
+      - name: screen
+        type: string
+      - name: folder
+        type: string
+      - name: crawl_file
+        type: string
+    template: assets/use.md
+    outputs:
+      - name: walks
+        type: list[*]
+        description: Each {name, flows [{flow, job, status, reason, account, owner, unseen, steps [{action, url, saw, screenshot, gate, state, blocker}]}]}, status done, blocked, needs-account or declined.
+    inputs_to: walkthrough
+
+  - name: walkthrough
+    kind: execution
+    description: Check every product did every job to its end screen with its states, every screen has its screenshot, write the job-by-product matrix, and stop to ask the owner for each account a flow needs.
+    inputs:
+      - name: jobs
+        type: list[*]
+      - name: folder
+        type: string
+      - name: crawl_file
+        type: string
+      - name: walks
+        type: list[*]
+    script: scripts/write_walkthrough.py
+    timeout: 60
+    outputs:
+      - name: walkthrough_file
+        type: string
+        description: walkthrough.json beside crawl.json, the jobs, every flow with each step and its screenshot, and the job-by-product matrix.
+      - name: flows
+        type: integer
+        description: How many flows were walked.
     inputs_to: study
 
   - name: study
     kind: client_task
-    description: Look at each screenshot and write what we take and what we avoid.
+    description: Look at each walked screen and write what we take and what we avoid.
     inputs:
       - name: topic
         type: string
@@ -118,22 +204,72 @@ steps:
         type: string
       - name: captured
         type: list[*]
+      - name: crawled
+        type: list[*]
+      - name: walkthrough_file
+        type: string
       - name: minimum
         type: integer
     template: assets/study.md
     outputs:
       - name: studied
         type: list[*]
-        description: Each {name, url, screenshot, takeaway, avoid}.
-    inputs_to: write
+        description: Each {name, job, url, screenshot, takeaway, avoid}, the best walked screen for that job from walkthrough.json.
+    inputs_to: findings
 
-  - name: write
+  - name: findings
+    kind: client_task
+    description: Read the crawled pages of each product and write what it does, each point citing the page that says so.
+    inputs:
+      - name: topic
+        type: string
+      - name: screen
+        type: string
+      - name: crawl_file
+        type: string
+    template: assets/findings.md
+    outputs:
+      - name: findings
+        type: list[*]
+        description: Each {name, summary, points [{text, source, kind}]}, kind observed or inferred, a source on the product's site being a page the crawl read.
+    inputs_to: research
+
+  - name: research
     kind: execution
-    description: Write references.json and check it with the gate's own check.
+    description: Write research.md from the findings, the crawl and the walkthrough, refusing a claim that cites a page the crawl did not read.
     inputs:
       - name: folder
         type: string
       - name: topic
+        type: string
+      - name: screen
+        type: string
+      - name: crawl_file
+        type: string
+      - name: walkthrough_file
+        type: string
+      - name: findings
+        type: list[*]
+    script: scripts/write_research.py
+    timeout: 60
+    outputs:
+      - name: research_file
+        type: string
+        description: research.md beside crawl.json and references.json.
+      - name: research_line
+        type: string
+        description: The ticket's Research line, naming research.md, its visited-url list crawl.json and walkthrough.json.
+    inputs_to: write
+
+  - name: write
+    kind: execution
+    description: Write references.json from the best walked screen per job and check it with the gate's own check.
+    inputs:
+      - name: folder
+        type: string
+      - name: topic
+        type: string
+      - name: walkthrough_file
         type: string
       - name: studied
         type: list[*]
@@ -203,6 +339,8 @@ steps:
         type: object
       - name: references_file
         type: string
+      - name: research_line
+        type: string
     template: assets/owner.md
     outputs:
       - name: shown
@@ -212,8 +350,10 @@ steps:
 
   - name: end
     kind: end
-    description: The screen may be built; references.json is the record of what it was designed from.
+    description: The research is saved and the screen may be built; research.md, crawl.json, walkthrough.json and references.json are the record.
     inputs:
+      - name: research_file
+        type: string
       - name: written
         type: string
       - name: page
@@ -222,6 +362,14 @@ steps:
         type: boolean
 
 anti_patterns:
+  - Researching a product from its home page alone, or from memory; the crawl reads every page and the write-up cites them.
+  - Dropping a page the crawl could not read without saying so; crawl.json lists it with its reason, and a page that matters is read another way and cited.
+  - Researching a product from its pages, or from a fetch, without trying it; the use step signs up and walks every screen past the login.
+  - A trial that stops at onboarding; every product does every job to its end screen, with its empty, filled, error and settings screens.
+  - Trying each product on different things; the same jobs in every product make them comparable.
+  - A reference that is a marketing page or a login screen; write_references.py takes only the walked screens of a job, past the sign-in.
+  - Skipping a flow that needs an account, or typing a password; sign-ins are the owner's, asked for all products in one message.
+  - Connecting a real shop or channel, paying, or publishing an agent during a trial.
   - Writing the screen's files before the write step has passed; bin/ship ui-references refuses the change anyway.
   - Using a template gallery, a Dribbble shot or our own earlier page as a reference.
   - A takeaway that cannot be checked, such as "clean and modern".
