@@ -14,6 +14,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import node_deps
 
+
+def load_tool(name):
+    """A script in bin/ with no .py suffix, loaded as a module."""
+    import importlib.machinery
+    import importlib.util
+
+    loader = importlib.machinery.SourceFileLoader(name.replace('-', '_'), str(ROOT / 'bin' / name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
 ROOT = Path(__file__).resolve().parent.parent
 PROCEDURE = ROOT / 'procedures' / 'ui-research'
 GATE = ROOT / 'pi' / 'ao-role-tools' / 'worker-gate.mjs'
@@ -173,12 +185,12 @@ class UiResearch(unittest.TestCase):
         self.verdicts_reach_the_ticket(Path(written['written']))
 
     def verdicts_reach_the_ticket(self, references):
-        """bin/reference-verdicts writes the page's verdicts into references.json and one marked comment on the ticket."""
+        """bin/reference-verdicts writes the page's verdicts into references.json and the ticket's description, never a comment."""
         log = self.base / 'gh-log'
         gh = self.base / 'gh'
         gh.write_text(
             f'#!{sys.executable}\nimport json, sys\nopen({str(log)!r}, "a").write(json.dumps(sys.argv[1:]) + "\\n")\n'
-            "print('[]' if 'GET' in sys.argv else '{}')\n"
+            "print(json.dumps({'body': 'Build the order panel.'}) if 'GET' in sys.argv else '{}')\n"
         )
         gh.chmod(0o755)
         saved = self.base / 'verdicts.json'
@@ -209,9 +221,16 @@ class UiResearch(unittest.TestCase):
         self.assertEqual(
             [(r.get('verdict'), r.get('note')) for r in data['references']], [('good', None), ('bad', 'a modal'), ('neutral', None)]
         )
-        posts = [json.loads(line) for line in log.read_text().splitlines() if 'POST' in line]
-        self.assertEqual(len(posts), 2)
-        self.assertEqual(posts[0][3], 'repos/o/r/issues/7/comments')
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertFalse([c for c in calls if 'POST' in c or any('/comments' in w for w in c)], 'no comment is read or posted')
+        edits = [c for c in calls if 'PATCH' in c]
+        self.assertEqual([c[3] for c in edits], ['repos/o/r/issues/7', 'repos/o/r/issues/7'])
+        body = edits[-1][-1].removeprefix('body=')
+        self.assertTrue(body.startswith('Build the order panel.\n\n<!-- ui-reference-verdicts -->\nReferences page:'), body)
+        self.assertTrue(body.endswith('<!-- /ui-reference-verdicts -->\n'), body)
+        verdicts = load_tool('reference-verdicts')
+        again = verdicts.with_block(body, '<!-- ui-reference-verdicts -->\nnew\n')
+        self.assertEqual(again, 'Build the order panel.\n\n<!-- ui-reference-verdicts -->\nnew\n<!-- /ui-reference-verdicts -->\n')
 
     def test_the_procedure_is_valid_aip_and_needs_no_harness(self):
         text = (PROCEDURE / 'SKILL.md').read_text()

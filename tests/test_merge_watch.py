@@ -183,8 +183,6 @@ class ButtonThenPoller(WithWatch):
                 self.assertIn(f'sha={HEAD}', command)
                 pull.update(merged=True, state='closed', merge_commit_sha=MERGE)
                 return answer(200, {'merged': True, 'sha': MERGE})
-            if method == 'POST' and where.endswith('/comments'):
-                return answer(201, {'id': 1})
             if method == 'GET' and '/check-runs?' in where:
                 return answer(200, {'check_runs': []})
             if method == 'GET' and where.endswith('/status'):

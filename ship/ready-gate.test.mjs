@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ghCall } from './github.mjs';
 import { receiptFile, receiptProblem, signature } from './receipt.mjs';
-import { askPrReady, readyVerdict, warnComment } from './ready-gate.mjs';
+import { askPrReady, readyVerdict, warnNote } from './ready-gate.mjs';
 
 const script = fileURLToPath(new URL('./ready-gate.mjs', import.meta.url));
 const head = `2dea83aa1${'0'.repeat(31)}`;
@@ -19,7 +19,7 @@ const clean = () => ({ ok: true, reason: 'CLEAN' });
 const verdict = (overrides) => readyVerdict({ draft: false, head, statuses: [], context, mergeable: clean, ...overrides });
 
 test('the warning names the head and what is missing, and never mentions going back to draft', () => {
-  const text = warnComment(head, 'no `ship/reviewed` on it', context);
+  const text = warnNote(head, 'no `ship/reviewed` on it', context);
   assert.ok(text.includes(head));
   assert.match(text, /no PR is ever a draft/);
   assert.doesNotMatch(text, /back to draft|stays a draft/i);
@@ -92,7 +92,7 @@ test('a rate-limited gh call backs off and tries again; another failure is not r
   assert.throws(() => ghCall(['api', 'x'], { run: () => { throw Object.assign(new Error('404'), { stderr: 'Not Found' }); }, sleep: () => {} }), /404/);
 });
 
-test('end to end with --all: reads through REST, warns the unreviewed PR once, marks the draft ready, and never makes a draft', () => {
+test('end to end with --all: reads through REST, notes what the unreviewed PR lacks without a comment, marks the draft ready, and never makes a draft', () => {
   const root = mkdtempSync(join(tmpdir(), 'ship-ready-gate-'));
   try {
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
@@ -120,18 +120,25 @@ esac
     writeFileSync(prReady, `#!/bin/sh\necho "$*" >> "${join(root, 'pr-ready.log')}"\necho "PR $2 is ready: CLEAN"\n`);
     chmodSync(gh, 0o755);
     chmodSync(prReady, 0o755);
-    const run = spawnSync(process.execPath, [script, '--all'], { cwd: root, encoding: 'utf8', env: { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady, SDLC_CHECK: 'true' } });
+    const env = { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady, SDLC_CHECK: 'true', SHIP_LEDGER_DIR: join(root, 'ledger') };
+    const run = spawnSync(process.execPath, [script, '--all'], { cwd: root, encoding: 'utf8', env });
     assert.equal(run.status, 0, run.stderr);
     const lines = run.stdout.trim().split('\n').map((line) => JSON.parse(line));
     assert.deepEqual(lines.map((line) => [line.pr, line.action]), [[1, 'keep'], [2, 'warn'], [3, 'ready']]);
+    assert.match(lines[1].note, /^Not ready to merge yet: no `acme\/reviewed`/);
+    const notes = readFileSync(join(root, 'ledger', 'notes.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(notes.map((note) => [note.repo, note.pr, note.kind, note.text === null]), [
+      ['acme/widgets', 1, 'ready-gate', true], ['acme/widgets', 2, 'ready-gate', false], ['acme/widgets', 3, 'ready-gate', false],
+    ]);
+    assert.equal(notes[1].head, 'b'.repeat(40));
     const calls = readFileSync(log, 'utf8');
     assert.match(calls, /api -X GET repos\/acme\/widgets\/pulls\?state=open/);
     assert.doesNotMatch(calls, /convertPullRequestToDraft/);
     assert.match(calls, /markPullRequestReadyForReview.*id=PR_3/);
     assert.doesNotMatch(calls, /id=PR_1|id=PR_2/);
-    assert.match(calls, /repos\/acme\/widgets\/issues\/2\/comments -f body=<!-- ship-ready-gate:warn b{40} -->\nNot ready to merge yet: no `acme\/reviewed`/);
+    assert.doesNotMatch(calls, /comments/, 'the gate neither reads nor posts PR comments');
     assert.equal(readFileSync(join(root, 'pr-ready.log'), 'utf8').trim(), 'acme/widgets 1 --timeout 30');
-    const dry = spawnSync(process.execPath, [script, '--pr', '2', '--dry-run'], { cwd: root, encoding: 'utf8', env: { ...process.env, SHIP_GH: gh, SHIP_PR_READY: prReady, SDLC_CHECK: 'true' } });
+    const dry = spawnSync(process.execPath, [script, '--pr', '2', '--dry-run'], { cwd: root, encoding: 'utf8', env });
     assert.equal(dry.status, 0, dry.stderr);
   } finally {
     rmSync(root, { recursive: true, force: true });
