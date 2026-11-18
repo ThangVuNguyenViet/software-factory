@@ -437,14 +437,12 @@ def show(rid, pause):
         return 1
     if pause.get('retry'):
         print(f'Step {pause["step"]} failed:\n{pause["error"]}')
-        print(f'\n---\nFix it, then run: durable-run answer {rid}   (resume {rid})')
+        print(f'\n---\nFix it, then run: skill-run --resume {rid}')
         return 0
     if pause.get('problem'):
         print(f'({pause["problem"]})\n')
     print((pause.get('task') or '').rstrip())
-    print(
-        f'\n---\nAnswer as JSON with {json.dumps(pause["answer_with"])}, then run: durable-run answer {rid} --input <answer.json>   (resume {rid})'
-    )
+    print(f'\n---\nAnswer as JSON with {json.dumps(pause["answer_with"])}, then run: skill-run --resume {rid} --input <answer.json>')
     return 0
 
 

@@ -21,7 +21,8 @@ It wraps `aip run` and `aip resume`, which run every script step themselves and 
 
 When a durable worker runs on this Mac (libexec/durable-run, sf#232), a start and a resume go to it instead: the run is a DBOS workflow
 that an app restart, a crash or a reboot resumes at its first unfinished step, and the same skill, checkout, commit and input is the
-same run. Its pauses print the same way, `resume <id>` included. SKILL_RUN_AGENT_STEPS (comma-separated step names) has a headless agent
+same run. Its pauses print the same way, `skill-run --resume <id>` included. A procedure with a `decision` step stays on aip, whose
+decision model answers it. SKILL_RUN_AGENT_STEPS (comma-separated step names) has a headless agent
 do those model steps in the worker; SKILL_RUN_DURABLE=0 keeps a run on plain aip. With no worker, a run is plain aip and says so once.
 
 Exit codes: 0 paused or done, 1 the run failed, 2 bad usage, 75 skipped. SKILL_RUN_HOME moves runs/ (default: this repository), AIP_BIN replaces aip,
@@ -327,14 +328,23 @@ def durable(arguments):
     return subprocess.run([command, *arguments], check=False).returncode
 
 
+def has_decision(skill_dir):
+    """Whether the procedure has a `decision` step. The durable worker has no decision model (aip's TypeSafe or Fastino), so such a
+    procedure (the loop's eligibility, propose) stays on aip, where the model answers it."""
+    try:
+        return re.search(r'kind:\s*decision\b', (Path(skill_dir) / 'SKILL.md').read_text()) is not None
+    except OSError:
+        return False
+
+
 def start(options):
     skill_dir = Path(options.skill_dir)
     workdir = options.workdir or os.getcwd()
-    if durable_worker():
+    if not has_decision(skill_dir) and durable_worker():
         agents = os.environ.get('SKILL_RUN_AGENT_STEPS', '')
         extra = (['--input', options.input] if options.input else []) + (['--agent-steps', agents] if agents else [])
         return durable(['start', str(skill_dir), '--workdir', str(workdir), *extra])
-    if os.environ.get('SKILL_RUN_DURABLE') != '0':
+    if os.environ.get('SKILL_RUN_DURABLE') != '0' and not has_decision(skill_dir):
         print(
             'skill-run: no durable worker is running, so this run does not survive a restart; `libexec/durable-run install` starts one.',
             file=sys.stderr,
