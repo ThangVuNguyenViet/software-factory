@@ -249,6 +249,15 @@ class SkillRunDurable(unittest.TestCase):
         done = self.run_skill(str(self.root / 'skill'), '--workdir', str(self.root))
         self.assertEqual(done.stdout.strip(), f'durable-run start {self.root / "skill"} --workdir {self.root} --agent-steps ui-review')
 
+    def test_a_procedure_with_a_decision_step_stays_on_aip_beside_a_live_worker(self):
+        # The worker has no decision model; the loop's eligibility and propose need aip's (sf#237).
+        (self.root / 'durable' / 'worker.pid').write_text(str(self.worker.pid))
+        (self.root / 'skill').mkdir()
+        (self.root / 'skill' / 'SKILL.md').write_text('```yaml\nsteps:\n  - {name: verdict, kind: decision}\n```\n')
+        done = self.run_skill(str(self.root / 'skill'), '--workdir', str(self.root))
+        self.assertNotIn('durable-run start', done.stdout)
+        self.assertNotIn('no durable worker', done.stderr)
+
     def test_a_durable_run_id_is_answered_by_the_worker(self):
         done = self.run_skill('--resume', 'ab' * 12)
         self.assertEqual(done.stdout.strip(), f'durable-run answer {"ab" * 12}')

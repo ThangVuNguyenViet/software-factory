@@ -1,4 +1,4 @@
-"""bin/sdlc skill-run's decision steps against the real aip and a stub decision model on localhost, which answers like Fastino's GLiDE."""
+"""bin/skill-run's decision steps against the real aip and a stub decision model on localhost, which answers like Fastino's GLiDE."""
 
 import json
 import os
@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
 
-SKILL_RUN = Path(__file__).resolve().parent.parent / 'libexec' / 'skill-run'
+SKILL_RUN = Path(__file__).resolve().parent.parent / 'bin' / 'skill-run'
 KEY = 'stub-key-must-not-leak'
 PROCEDURE = """```yaml
 purpose: A test procedure.
@@ -97,8 +97,9 @@ class Decisions(unittest.TestCase):
         self.env.update(
             {
                 'SKILL_RUN_HOME': str(self.home),
-                'SKILL_RUN_DURABLE': '0',  # a durable worker on this Mac must not take the test's runs
                 'AIP_HOME': str(self.root / 'aip'),
+                # Plain aip whatever runs on this Mac: a live durable worker (libexec/durable-run) would otherwise take the run.
+                'SKILL_RUN_DURABLE': '0',
                 'SKILL_RUN_ENV_FILE': str(self.root / 'no.env'),
                 'FASTINO_API_KEY': KEY,
                 'TYPESAFE_BASE_URL': f'http://127.0.0.1:{self.server.server_port}',

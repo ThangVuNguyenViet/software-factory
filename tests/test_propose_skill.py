@@ -1,4 +1,4 @@
-"""skills/propose run as a graph by bin/sdlc skill-run and the real aip, with GitHub replaced by recorded responses (tests/fixtures/propose).
+"""skills/propose run as a graph by bin/skill-run and the real aip, with GitHub replaced by recorded responses (tests/fixtures/propose).
 The agent's and the owner's answers are given on resume, so the run goes through every script step: the map read in one call, earlier
 research with the grill answers saved, and the tickets filed once, however often the filing step runs."""
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILL = ROOT / 'skills' / 'propose'
-SKILL_RUN = ROOT / 'libexec' / 'skill-run'
+SKILL_RUN = ROOT / 'bin' / 'skill-run'
 FIXTURES = ROOT / 'tests' / 'fixtures' / 'propose'
 REPO = 'ThangVuNguyenViet/software-factory'
 
@@ -48,9 +48,10 @@ class ProposeSkill(unittest.TestCase):
             'FACTORY_MEMORY_DIRS': str(empty),
             'FACTORY_RESEARCH_DIRS': str(empty),
             'SKILL_RUN_HOME': str(self.dir / 'home'),
-            'SKILL_RUN_DURABLE': '0',  # a durable worker on this Mac must not take the test's runs
             'SKILL_RUN_ENV_FILE': str(self.dir / 'no.env'),
             'AIP_HOME': str(self.dir / 'aip'),
+            # Plain aip whatever runs on this Mac: a live durable worker (libexec/durable-run) would otherwise take the run.
+            'SKILL_RUN_DURABLE': '0',
             'PATH': f'{Path(sys.executable).parent}:{os.environ["PATH"]}',
         }
 
@@ -136,7 +137,7 @@ class ProposeSkill(unittest.TestCase):
 
         # The next proposal finds the owner's answer instead of asking again.
         found = subprocess.run(
-            [str(ROOT / 'libexec' / 'find-prior-research'), 'alert', 'email', '--no-issues'],
+            [str(ROOT / 'bin' / 'find-prior-research'), 'alert', 'email', '--no-issues'],
             capture_output=True,
             text=True,
             env=self.env,
