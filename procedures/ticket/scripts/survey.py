@@ -76,9 +76,22 @@ def panes():
     if done.returncode != 0 or not isinstance(data, (dict, list)) or (isinstance(data, dict) and data.get('ok') is False):
         message = ((data or {}).get('error') or {}).get('message') if isinstance(data, dict) else None
         return {'unreachable': f'Pane unreachable: {message or done.stderr.strip() or "runpane failed"}', 'panes': []}
-    listed = data if isinstance(data, list) else data.get('panes') or (data.get('data') or {}).get('panes') or []
+    listed = listing(data)
+    if listed is None:
+        return {'unreachable': 'Pane answered in a shape the survey does not read; panes not listed', 'panes': []}
     keep = ('id', 'name', 'branch', 'worktree', 'path', 'repo', 'status')
     return {'panes': [{key: pane[key] for key in keep if key in pane} for pane in listed if isinstance(pane, dict)]}
+
+
+def listing(data):
+    """The panes in runpane's answer (a list, or an object holding one under panes, sessions or data), or None."""
+    inner = [data.get(key) for key in ('panes', 'sessions', 'data')] if isinstance(data, dict) else []
+    for value in (data, *inner):
+        if isinstance(value, list):
+            return value
+        if isinstance(value, dict) and isinstance(value.get('panes') or value.get('sessions'), list):
+            return value.get('panes') or value.get('sessions')
+    return None
 
 
 def main():

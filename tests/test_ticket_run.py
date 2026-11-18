@@ -39,6 +39,9 @@ RUNPANE = """\
 import json, os, sys
 from pathlib import Path
 fixture = Path(os.environ['FAKE_DIR'])
+if (fixture / 'pane-odd').exists():
+    print(json.dumps({{'ok': True, 'data': 'three panes'}}))
+    sys.exit(0)
 if (fixture / 'pane-down').exists():
     print(json.dumps({{'ok': False, 'error': {{'code': 'ENOENT', 'message': 'Could not connect to Pane daemon'}}}}))
     sys.exit(1)
@@ -254,6 +257,8 @@ class TicketRunTest(unittest.TestCase):
         own.write_text(AGENT.format(python=sys.executable))
         own.chmod(0o755)
         env = {**self.env, 'DURABLE_AGENT': json.dumps([str(own), '--flag'])}
+        (self.fake / 'pane-down').unlink()
+        (self.fake / 'pane-odd').touch()  # an answer the survey cannot read is a note, never a failed survey
         for worker in self.workers:
             os.killpg(worker.pid, signal.SIGKILL)
             worker.wait()
@@ -264,6 +269,7 @@ class TicketRunTest(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stderr + again.stdout)
         self.assertEqual(json.loads(again.stdout)['result']['summary'], 'widget built by own-agent')
         self.assertEqual(self.argvs()[-1], ['own-agent', '--flag'])
+        self.assertIn('Pane answered in a shape the survey does not read', self.briefs()[-1])
 
     def test_a_pinned_run_resumes_after_its_worker_is_killed_and_a_newer_commit_changes_nothing(self):
         # The worker is killed in the survey, then again in the agent step.
