@@ -50,6 +50,8 @@ class ProposeSkill(unittest.TestCase):
             'SKILL_RUN_HOME': str(self.dir / 'home'),
             'SKILL_RUN_ENV_FILE': str(self.dir / 'no.env'),
             'AIP_HOME': str(self.dir / 'aip'),
+            # Plain aip whatever runs on this Mac: a live durable worker (libexec/durable-run) would otherwise take the run.
+            'SKILL_RUN_DURABLE': '0',
             'PATH': f'{Path(sys.executable).parent}:{os.environ["PATH"]}',
         }
 
