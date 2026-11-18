@@ -97,6 +97,7 @@ class Decisions(unittest.TestCase):
         self.env.update(
             {
                 'SKILL_RUN_HOME': str(self.home),
+                'SKILL_RUN_DURABLE': '0',  # a durable worker on this Mac must not take the test's runs
                 'AIP_HOME': str(self.root / 'aip'),
                 'SKILL_RUN_ENV_FILE': str(self.root / 'no.env'),
                 'FASTINO_API_KEY': KEY,

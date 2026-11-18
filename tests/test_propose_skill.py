@@ -48,6 +48,7 @@ class ProposeSkill(unittest.TestCase):
             'FACTORY_MEMORY_DIRS': str(empty),
             'FACTORY_RESEARCH_DIRS': str(empty),
             'SKILL_RUN_HOME': str(self.dir / 'home'),
+            'SKILL_RUN_DURABLE': '0',  # a durable worker on this Mac must not take the test's runs
             'SKILL_RUN_ENV_FILE': str(self.dir / 'no.env'),
             'AIP_HOME': str(self.dir / 'aip'),
             'PATH': f'{Path(sys.executable).parent}:{os.environ["PATH"]}',
