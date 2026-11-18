@@ -198,7 +198,7 @@ class OnAPullRequest(unittest.TestCase):
 
 class TrainCandidates(unittest.TestCase):
     def test_takes_waiting_unrun_and_unrunnable_heads_and_leaves_the_rest_with_why(self):
-        pulls = [{'pr': n, 'title': '', 'draft': n == 6, 'head': f'{n}' * 40, 'branch': f'b{n}'} for n in range(1, 9)]
+        pulls = [{'pr': n, 'title': '', 'draft': n == 6, 'head': f'{n}' * 40, 'branch': f'b{n}'} for n in range(1, 10)]
         statuses = {
             '1' * 40: None,
             '2' * 40: {'state': 'pending', 'description': local_ci.TRAIN_WAITING + ' (ship train), on the Mac'},
@@ -207,9 +207,10 @@ class TrainCandidates(unittest.TestCase):
             '5' * 40: {'state': 'failure', 'description': 'Ship gate failed on the Mac at tests'},
             '7' * 40: {'state': 'pending', 'description': 'Ship gate running on the Mac'},
             '8' * 40: None,
+            '9' * 40: {'state': 'pending', 'description': local_ci.TRAIN_RUNNING + ' at ccccccccc with #9'},
         }
         take, leave = local_ci.train_candidates('o/r', pulls, queued={'8' * 9}, status_of=statuses.get)
-        self.assertEqual([p['pr'] for p in take], [1, 2, 3])
+        self.assertEqual([p['pr'] for p in take], [1, 2, 3, 9], 'a stopped train leaves its heads to the next one')
         self.assertEqual({p['pr']: p['why'].split(' ')[0] for p in leave}, {4: 'local/gate', 5: 'its', 6: 'draft', 7: 'a', 8: 'its'})
         take, _ = local_ci.train_candidates('o/r', pulls, only={1, 2}, exclude={2}, status_of=statuses.get)
         self.assertEqual([p['pr'] for p in take], [1])

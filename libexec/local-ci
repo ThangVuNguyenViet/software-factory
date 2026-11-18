@@ -50,6 +50,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -426,7 +427,8 @@ def gated_heads():
     except (ImportError, OSError, ValueError, KeyError) as error:  # the queue is advice here; a train still runs without it
         print(f'local-ci train: could not read the machine gate queue: {error}', file=sys.stderr)
         return set()
-    return {str(who.get('head') or '') for who in view.get('holders', []) + view.get('queue', []) if who.get('head')}
+    # Only a ship gate's own place counts; a capture or other gate-run (it has a label) runs no gate for the head.
+    return {str(who['head']) for who in view.get('holders', []) + view.get('queue', []) if who.get('head') and not who.get('label')}
 
 
 def train_candidates(repo, pulls, only=(), exclude=(), queued=frozenset(), status_of=None):
@@ -450,7 +452,8 @@ def train_candidates(repo, pulls, only=(), exclude=(), queued=frozenset(), statu
                 why = 'local/gate already passed on its head'
             elif state == 'failure':
                 why = f'its own gate failed at this head ({text}); push a fix first'
-            elif state == 'pending' and not text.startswith(TRAIN_WAITING):
+            elif state == 'pending' and not text.startswith((TRAIN_WAITING, TRAIN_RUNNING)):
+                # A train running now holds the repository's train lock, so a "Train gate running" seen here is a stopped one.
                 why = f'a gate is running on its head ({text})'
         (leave if why else take).append({**pull, **({'why': why} if why else {})})
     return take, leave
@@ -469,6 +472,26 @@ def suspects(step, config, changes):
 
 
 def train(repo, only=(), exclude=(), dry_run=False):
+    """One train at a time per repository; a stop (SIGTERM, SIGINT) puts the heads it took back to waiting and cleans up."""
+    if dry_run:
+        return run_train(repo, only, exclude, dry_run)
+    path = state_root() / 'locks' / f'{repo.replace("/", "__")}.train.lock'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'w') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return {'repo': repo, 'result': 'busy', 'why': 'another train of this repository is running'}
+
+        def stop(signum, _frame):
+            raise SystemExit(128 + signum)
+
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        return run_train(repo, only, exclude, dry_run)
+
+
+def run_train(repo, only=(), exclude=(), dry_run=False):
     """One gate over every waiting PR merged onto the default branch. Returns a JSON-able report."""
     default = (gh_api(f'repos/{repo}') or {}).get('default_branch', 'main')
     take, leave = train_candidates(repo, open_pulls(repo, default), set(only), set(exclude), gated_heads())
@@ -536,7 +559,17 @@ def train(repo, only=(), exclude=(), dry_run=False):
                 '--pr',
                 'train',
             ]
-            subprocess.run(ship, cwd=where, env=env, check=False)
+            gate_process = subprocess.Popen(ship, cwd=where, env=env)
+            try:
+                gate_process.wait()
+            except SystemExit:
+                # A stopped train stops its gate the way `ship gate` expects (SIGTERM ends its step processes too).
+                gate_process.terminate()
+                try:
+                    gate_process.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    gate_process.kill()
+                raise
             try:
                 gate = json.loads((report / 'gate.json').read_text())
             except (OSError, ValueError):
@@ -568,6 +601,11 @@ def train(repo, only=(), exclude=(), dry_run=False):
             result.update(result='failure', failed=failed, suspects=blamed, steps=gate.get('steps', []))
         (report / 'train.json').write_text(json.dumps(result, indent=1))
         return result
+    except SystemExit:
+        # Stopped mid-train: the heads it marked running wait again, so the next train takes them.
+        for pull in included:
+            post_status(repo, pull['head'], 'pending', CONTEXTS['full'], fit(f'{TRAIN_WAITING} (the last train was stopped)'))
+        raise
     finally:
         sh(['git', 'worktree', 'remove', '--force', str(where)], cwd=checkout)
         sh(['git', 'worktree', 'prune'], cwd=checkout)
@@ -653,7 +691,7 @@ def main(argv=None):
     elif args.command == 'train':
         result = train(args.repo, args.pr, args.exclude, args.dry_run)
         print(json.dumps(result) if args.json else train_text(result))
-        return 0 if result['result'] in ('success', 'dry-run', 'nothing') else 1
+        return 0 if result['result'] in ('success', 'dry-run', 'nothing') else 3 if result['result'] == 'busy' else 1
     elif args.command == 'on-push':
         print(json.dumps(on_push(args.repo, args.pr, args.sha)))
     else:
