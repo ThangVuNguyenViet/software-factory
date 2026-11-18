@@ -29,14 +29,16 @@ What a click does
    2b. A conflict with the base is not a refusal. The click starts ONE quick agent for that conflict (`ao spawn`, a short prompt,
       one session per reviewed head, recorded in the ledger). It resolves the conflict keeping both sides' intent and runs
       `merge-button resolved`, which runs the local gate once (`bin/ship gate`, the machine queue gate-run shares), pushes with --force-with-lease pinned to the
-      reviewed head, and merges the NEW head by its sha; the PR comment names both shas. When the agent cannot resolve a file it runs
-      `merge-button unresolved`, and the PR and the confirm page say in one line which file and why.
+      reviewed head, and merges the NEW head by its sha; the merge note names both shas. When the agent cannot resolve a file it runs
+      `merge-button unresolved`, and its note and the confirm page say in one line which file and why.
    3. Merges with one pinned REST call: PUT repos/R/pulls/N/merge, sha=<head>, merge_method=squash. GitHub refuses it if the head
       moved. Never GraphQL and never `ao pr merge` here: AO reads GitHub through GraphQL (SCM_UNAVAILABLE when that quota is spent).
-   4. Claims the merge in the ledger (repo, pr, head); only the winner does the one bookkeeping step, by REST: a comment on the PR with
-      the receipt summary, the issues the PR body closes closed, and an `ao send` to the session that wrote the receipt. Nothing is
-      deleted. A second click, the merge event or the merge-watch poller finds the claim and only acknowledges it.
-   5. Fires the ticket loop's merge event (loop/scripts/merge_event.py, detached): the loop comments on the PR what can start.
+   4. Claims the merge in the ledger (repo, pr, head); only the winner does the one bookkeeping step: the receipt summary as the PR's
+      note in the ledger (printed, and listed in the loop's needs-review.md), the issues the PR body closes closed by REST, and an
+      `ao send` to the session that wrote the receipt. Nothing is deleted. A second click, the merge event or the merge-watch poller
+      finds the claim and only acknowledges it.
+   5. Fires the ticket loop's merge event (loop/scripts/merge_event.py, detached): the loop lists what can start in needs-review.md.
+  No PR or issue comment is ever posted (owner, 2026-11-17): what one used to say goes to the output and ledger.add_note.
   Nothing here ever reverts a merge.
 Exit codes of `merge` and `resolved`: 0 merged (or handed to the quick agent), 1 refused (nothing changed), 2 not merged (said why).
 """
@@ -137,7 +139,7 @@ def review_state(pr_url, sha, session=None):
 
 
 def review_with_waiver(repo, pr, pr_url, sha, session=None):
-    """The review state the confirm page and the merge comment show: 'waived' when the owner opted out of the review of this head
+    """The review state the confirm page and the merge note show: 'waived' when the owner opted out of the review of this head
     (bin/ship review-gate opt-out), else AO's live state."""
     from after_merge import recorded_review
 
@@ -224,7 +226,7 @@ def merge(repo, pr, sha, checkout, session=None):
 
 def merge_head(repo, pr, reviewed, head, pull, receipt, session=None, resolved=None):
     """Merges `head` by its sha (one REST PUT) and does the bookkeeping once. `reviewed` is the head the page showed; a different
-    `head` is the quick agent's resolution of it, named in the PR comment."""
+    `head` is the quick agent's resolution of it, named in the merge note."""
     review = review_with_waiver(repo, pr, pull['url'], reviewed, session)
     if pull['isDraft']:
         # No PR is ever a draft (owner, 2026-11-15): one left over is marked ready, then merged. REST cannot leave draft.
@@ -239,7 +241,7 @@ def merge_head(repo, pr, reviewed, head, pull, receipt, session=None, resolved=N
         return {'merged': head, **facts, 'handled': 'already, by another path'}
     outcome = bookkeep(repo, pr, head, merge_commit, pull, receipt, review, reviewed=reviewed, resolved=resolved)
     ledger.finish(repo, pr, head, outcome)
-    # The loop's merge event now, not when the reactor next hears of it (sf#165): it comments what can start, once per merge.
+    # The loop's merge event now, not when the reactor next hears of it (sf#165): it lists what can start, once per merge.
     outcome['loop'] = merge_event.fire(repo, pr)
     return {'merged': head, **facts, 'outcome': outcome}
 
@@ -312,8 +314,10 @@ def conflict_files(checkout, pull, sha):
     return [line for line in done.stdout.splitlines()[1:] if line.strip()] if done.returncode == 1 else []
 
 
-def note(repo, pr, body):
-    gh('POST', f'repos/{repo}/issues/{pr}/comments', f'body={body}', repo=repo)
+def note(repo, pr, body, head=None, merged=False):
+    """What the button has to say about the PR: printed and kept in the ledger's notes, never posted on GitHub (owner, 2026-11-17)."""
+    print(f'{repo}#{pr}: {body}', file=sys.stderr)
+    ledger.add_note(repo, pr, 'merge-button', body, head=head, merged=merged)
 
 
 def resolved(repo, pr, old, new, checkout):
@@ -438,19 +442,14 @@ def review_line(review):
 
 
 def bookkeep(repo, pr, sha, merge_commit, pull, receipt, review, reviewed=None, resolved=None):
-    """The one step after the merge, run only by the path that claimed it, all by REST: a comment on the PR with the receipt summary,
-    the issues the PR body names closed, and a note to the session that posted the receipt. Deletes nothing."""
+    """The one step after the merge, run only by the path that claimed it: the receipt summary as the PR's note (no comment), the issues
+    the PR body names closed by REST, and a note to the session that posted the receipt. Deletes nothing."""
     outcome = {'verdict': 'seen', 'reviewed': reviewed or sha, 'merged_head': sha, 'review': review, 'closed': [], 'skipped': []}
     line = review_line(review)
     if line:
         outcome['review_warning'] = line
-    status, _ = gh(
-        'POST',
-        f'repos/{repo}/issues/{pr}/comments',
-        f'body={receipt_summary(repo, pr, sha, merge_commit, receipt, review, resolved)}',
-        repo=repo,
-    )
-    outcome['commented'] = status == 201
+    outcome['summary'] = receipt_summary(repo, pr, sha, merge_commit, receipt, review, resolved)
+    note(repo, pr, outcome['summary'], head=sha, merged=True)
     for number in linked_issues(repo, pull.get('body')):
         status, issue = gh('GET', f'repos/{repo}/issues/{number}', repo=repo)
         if status != 200 or issue.get('pull_request') or issue.get('state') != 'open':

@@ -4,11 +4,13 @@ event. GitHub, the gate and the loop are fakes; nothing runs for real."""
 import importlib.machinery
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
@@ -44,6 +46,21 @@ class FakeGitHub:
 
 
 class ShipMerge(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def notes(self):
+        import ledger
+
+        return {note['kind']: note for note in ledger.notes()}
+
+    def assertNoComment(self, gh):
+        self.assertFalse([c for c in gh.calls if c[1].endswith('/comments')], 'no script posts a PR comment (owner, 2026-11-17)')
+
     def ship(self, gh, notes=(), commit=None, ready=None, update=None):
         self.fired, self.said = [], []
 
@@ -61,14 +78,17 @@ class ShipMerge(unittest.TestCase):
         merge = [c for c in gh.calls if c[1].endswith('/merge')]
         self.assertEqual(merge, [('PUT', 'repos/o/r/pulls/7/merge', {'sha': HEAD, 'merge_method': 'merge'})])
         self.assertEqual(self.fired, [('o/r', 7, False)])
-        self.assertFalse([c for c in gh.calls if c[1].endswith('/comments')], 'a passing gate needs no note')
+        self.assertNoComment(gh)
+        self.assertEqual(
+            self.notes()['ship-merge']['text'], f"Merged at `{HEAD}` with the terminal ship command, on the owner's run of it."
+        )
+        self.assertTrue(self.notes()['ship-merge']['merged'])
 
-    def test_a_missing_stage_is_a_note_on_the_pr_not_a_refusal(self):
+    def test_a_missing_stage_is_a_printed_note_not_a_refusal_or_a_comment(self):
         gh = FakeGitHub()
         self.ship(gh, notes=['missing: research (Research checked and saved)'])
-        comment = [c for c in gh.calls if c[1].endswith('/comments')]
-        self.assertEqual(len(comment), 1)
-        self.assertIn('missing: research', comment[0][2]['body'])
+        self.assertNoComment(gh)
+        self.assertIn('The SDLC merge gate said: missing: research', self.notes()['ship-merge']['text'])
         self.assertIn('Note: missing: research (Research checked and saved)', self.said)
         self.assertEqual(len(self.fired), 1)
 
@@ -113,9 +133,12 @@ class ShipMerge(unittest.TestCase):
         self.assertEqual(asked, [('o/r', 7, 'feature', 'main', HEAD)])
         self.assertEqual((done['merged'], done['reviewed']), (new, HEAD))
         self.assertEqual([c[2] for c in gh.calls if c[1].endswith('/merge')], [{'sha': new, 'merge_method': 'merge'}])
-        comment = next(c[2]['body'] for c in gh.calls if c[1].endswith('/comments'))
-        self.assertIn(f'https://github.com/o/r/compare/{HEAD}...{new}', comment)
-        self.assertIn('`a.py` resolved by the agent', comment)
+        self.assertNoComment(gh)
+        said = self.notes()['ship-merge update']
+        self.assertEqual(said['head'], new)
+        self.assertIn(f'https://github.com/o/r/compare/{HEAD}...{new}', said['text'])
+        self.assertIn('`a.py` resolved by the agent', said['text'])
+        self.assertIn(said['text'], self.said)
         self.assertEqual(len(self.fired), 1)
 
     def test_a_merge_github_refuses_as_not_mergeable_is_updated_and_merged(self):
@@ -124,7 +147,8 @@ class ShipMerge(unittest.TestCase):
         done = self.ship(gh, update=lambda *a: {'head': new, 'files': [], 'log': None, 'rounds': 0, 'clean': True})
         self.assertEqual(done['merged'], new)
         self.assertEqual([c[2]['sha'] for c in gh.calls if c[1].endswith('/merge')], [HEAD, HEAD, HEAD, new])
-        self.assertIn('cleanly', next(c[2]['body'] for c in gh.calls if c[1].endswith('/comments')))
+        self.assertNoComment(gh)
+        self.assertIn('cleanly', self.notes()['ship-merge update']['text'])
 
     def test_the_gate_result_reads_as_notes(self):
         def fake(code, out):
