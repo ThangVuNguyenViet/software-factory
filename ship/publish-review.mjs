@@ -38,6 +38,30 @@ export function readGate(report) {
 }
 
 /**
+ * The gate result for `commit`: the report's gate.json when it ran on this commit, else the Mac's local-ci record for it, which is
+ * where a train gate's pass lands (sf#239). A gate.json that only says the commit waits for the train gives way to a recorded result.
+ */
+export function gateFor(report, repo, commit, recorded = localRecord) {
+  const gate = readGate(report);
+  if (gate && !gate.trainWaiting && (!gate.commit || gate.commit === commit)) return gate;
+  const record = repo && commit ? recorded(repo, commit) : null;
+  return record?.gate ? { ...record.gate, commit } : gate;
+}
+
+/** local-ci's record of the full gate on `commit` (`ship local-ci status`), or null. */
+function localRecord(repo, commit) {
+  try {
+    const out = execFileSync('python3', [join(dirname(fileURLToPath(import.meta.url)), '..', 'libexec', 'local-ci'), 'status', '--repo', repo, '--sha', commit], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return JSON.parse(out);
+  } catch (error) {
+    // Exit 1 is a recorded failure: its JSON is still on stdout.
+    try { return JSON.parse(error.stdout ?? ''); } catch { return null; }
+  }
+}
+
+/**
  * Why `page` cannot be published as the review of `commit`, or null. A page with `pr` must show the terminal command for it.
  * A ship review page is few words, mostly visual (owner, 2026-11-15): review/review-page.mjs's prose rule, with `budget` from
  * ship.json, applies to every page published here.
@@ -92,7 +116,7 @@ export function main(argv, { env = process.env, run, call = gh, root } = {}) {
   if (!repo) throw new Error('name the repository with --repo OWNER/NAME: the origin remote is not on GitHub.');
   const page = value('--page') ? resolve(value('--page')) : null;
   const report = value('--report') ?? (page ? dirname(page) : undefined);
-  const gate = gateLine(readGate(report), commit);
+  const gate = gateLine(gateFor(report, repo, commit), commit);
   const merge = terminalCommand({ top, pr, commit, repo, env });
   const out = { pr: String(pr), commit, publisher: null, link: null, call: null, record: null, merge_command: merge, gate, recorded: false };
   const dry = argv.includes('--dry-run');

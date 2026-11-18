@@ -20,6 +20,8 @@ export const fill = (template, { pr, commit, repo = '', root = '', factory = '' 
 /** One line on the local gate for `commit`, from the gate.json `ship gate` wrote, or null when there is none. */
 export function gateLine(gate, commit) {
   if (!gate) return 'not run for this commit';
+  if (gate.trainWaiting) return 'waits for the train gate (`ship train`)';
+  if (gate.train && gate.ok) return `passed in train \`${String(gate.train.commit).slice(0, 9)}\` (${(gate.train.prs ?? []).map((n) => `#${n}`).join(' ')} merged onto ${gate.train.base ?? 'main'})`;
   if (gate.unrunnable) return `could not run here (${gate.unrunnable})`;
   if (gate.commit && commit && gate.commit !== commit) return `ran on \`${String(gate.commit).slice(0, 9)}\`, not on this commit`;
   if (gate.markdownOnly) return 'only Markdown changed, so no test ran';

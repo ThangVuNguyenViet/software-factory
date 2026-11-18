@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
-import { main } from './publish-review.mjs';
-import { linkedPage, linkProblem, pageBlock, withPageBlock } from './review-link.mjs';
+import { gateFor, main } from './publish-review.mjs';
+import { gateLine, linkedPage, linkProblem, pageBlock, withPageBlock } from './review-link.mjs';
 
 const commit = 'c9680064cd8f84f56f6db1860331d127ce10891a';
 const bare = { HOME: '/nowhere', PATH: process.env.PATH };
@@ -126,3 +126,27 @@ test('a page for a repository with a brief ledger needs the Brief coverage block
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+
+test('the gate line reads the train gate: a waiting head and a train pass (sf#239)', () => {
+  const train = { commit: 'd0fe6e4bea5e173349a1822f2b09f2cb8ac39ac2', main: 'b'.repeat(40), base: 'main', prs: [220, 240] };
+  assert.equal(gateLine({ ok: false, trainWaiting: true, commit, steps: [] }, commit), 'waits for the train gate (`ship train`)');
+  assert.equal(gateLine({ ok: true, commit, train, steps: [] }, commit), 'passed in train `d0fe6e4be` (#220 #240 merged onto main)');
+});
+
+test('with no gate.json for the commit, the gate comes from the Mac record, where a train pass lands (sf#239)', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'gate-for-'));
+  try {
+    const train = { commit: 'd'.repeat(40), main: 'b'.repeat(40), base: 'main', prs: [220] };
+    const recorded = (repo, sha) => (repo === 'o/r' && sha === commit ? { state: 'success', gate: { ok: true, commit: 'x', train, steps: [] } } : null);
+    assert.deepEqual(gateFor(folder, 'o/r', commit, recorded), { ok: true, commit, train, steps: [] });
+    writeFileSync(join(folder, 'gate.json'), JSON.stringify({ ok: false, trainWaiting: true, commit, steps: [] }));
+    assert.equal(gateFor(folder, 'o/r', commit, recorded).train.commit, train.commit, 'a waiting gate.json gives way to the recorded pass');
+    writeFileSync(join(folder, 'gate.json'), JSON.stringify({ ok: true, commit, steps: [] }));
+    assert.equal(gateFor(folder, 'o/r', commit, recorded).train, undefined, 'a gate that ran on this commit stays');
+    assert.equal(gateFor(mkdtempSync(join(tmpdir(), 'gate-for-')), 'o/r', 'e'.repeat(40), recorded), null);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
