@@ -70,6 +70,7 @@ ENTRIES = {
         'reap-orphans': 'reap-orphans',
         'retire-idle': 'retire-idle',
         'session-archive': 'session-archive',
+        'start-context': 'start-context',
     },
     'harness': {
         'ao-patch': 'ao-patch',
