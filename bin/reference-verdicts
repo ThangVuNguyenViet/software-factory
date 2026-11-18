@@ -8,9 +8,10 @@ reference, keyed by the reference's id (`slug(name)`), body {"verdict": "good"|"
 collection to --verdicts: the folder ArtifactData `list` writes with `out_dir` (one <id>.json per reference), or one JSON file holding
 a list of {"id", "data"} or an {id: body} object. This
 script writes each verdict and note into references.json, the record committed with the change, and prints the ticket block that
-bin/sdlc-check reads at `start <n>`. With --repo and --ticket it also writes that block as one marked comment on the ticket, updating
-the comment it wrote before. A reference with no verdict is listed `pending`, and the start gate refuses the ticket until none is.
-Exit 0 when every reference is judged, 1 when some are pending, 2 on bad input or when GitHub refuses the comment.
+bin/sdlc-check reads at `start <n>`. With --repo and --ticket it also writes that block into the ticket's description, between its marks,
+replacing the block it wrote before; it posts no comment (owner, 2026-11-17: no PR or issue comments from scripts). A reference with no
+verdict is listed `pending`, and the start gate refuses the ticket until none is.
+Exit 0 when every reference is judged, 1 when some are pending, 2 on bad input or when GitHub refuses the edit.
 """
 
 import argparse
@@ -24,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'procedures' / '
 from common import reference_id
 
 MARK = '<!-- ui-reference-verdicts -->'
+END = '<!-- /ui-reference-verdicts -->'
 VERDICTS = ('good', 'bad', 'neutral')
 
 
@@ -59,7 +61,19 @@ def block(page, references):
     return '\n'.join(rows) + '\n'
 
 
-def post(repo, ticket, body):
+def with_block(description, block):
+    """The ticket description with `block` between the marks, in place of the one written before, else appended."""
+    description = description or ''
+    start = description.find(MARK)
+    if start != -1:
+        end = description.find(END, start)
+        rest = description[end + len(END) :] if end != -1 else ''
+        return description[:start] + block + END + rest
+    return description.rstrip() + ('\n\n' if description.strip() else '') + block + END + '\n'
+
+
+def write_to_ticket(repo, ticket, block):
+    """Writes the block into the ticket's description (one REST read, one PATCH); no comment."""
     gh = os.environ.get('SDLC_GH', 'gh')
 
     def api(*words):
@@ -68,12 +82,8 @@ def post(repo, ticket, body):
             raise RuntimeError((done.stderr or done.stdout).strip()[:300])
         return json.loads(done.stdout or 'null')
 
-    comments = api('-X', 'GET', f'repos/{repo}/issues/{ticket}/comments?per_page=100') or []
-    mine = next((c for c in reversed(comments) if MARK in (c.get('body') or '')), None)
-    if mine:
-        api('-X', 'PATCH', f'repos/{repo}/issues/comments/{mine["id"]}', '-f', f'body={body}')
-    else:
-        api('-X', 'POST', f'repos/{repo}/issues/{ticket}/comments', '-f', f'body={body}')
+    issue = api('-X', 'GET', f'repos/{repo}/issues/{ticket}') or {}
+    api('-X', 'PATCH', f'repos/{repo}/issues/{ticket}', '-f', f'body={with_block(issue.get("body"), block)}')
 
 
 def main(argv=None):
@@ -107,9 +117,9 @@ def main(argv=None):
     text = block(args.page, references)
     if args.repo:
         try:
-            post(args.repo, args.ticket, text)
+            write_to_ticket(args.repo, args.ticket, text)
         except RuntimeError as error:
-            print(f'reference-verdicts: GitHub refused the comment: {error}', file=sys.stderr)
+            print(f'reference-verdicts: GitHub refused the edit of the ticket: {error}', file=sys.stderr)
             return 2
     print(text, end='')
     pending = [ref.get('name') or ref['url'] for ref in references if not ref.get('verdict')]
