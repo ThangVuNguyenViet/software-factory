@@ -2,7 +2,7 @@
 """Writes references.json from the studied references and checks it with the worker gate's own check.
 
 stdin:  {"state": {"folder": str, "topic": str, "walkthrough_file": str,
-                   "studied": [{"name", "job", "url", "screenshot", "takeaway", "avoid"}], "minimum": int}}
+                   "studied": [{"name", "job", "url", "screenshot", "phone"?, "fit"?, "takeaway", "avoid"}], "minimum": int}}
 stdout: {"written": str, "complete": int}
 A reference is the best screen for one job: its screenshot must be a step of that product's walked flow for that job in walkthrough.json,
 past its sign-in (not a `gate` step), never a marketing page or a login. Every job some product did gets at least one reference. A file
@@ -40,7 +40,11 @@ untried += [
 if untried:
     sys.exit('ui-research: references come from trying the product:\n' + '\n'.join(untried))
 path = Path(current['folder']) / 'references.json'
-references = [{key: ref.get(key, '') for key in ('name', 'url', 'screenshot', 'takeaway', 'avoid')} for ref in current['studied']]
+references = [
+    {key: ref.get(key, '') for key in ('name', 'job', 'url', 'screenshot', 'takeaway', 'avoid')}
+    | {key: ref[key] for key in ('phone', 'fit') if ref.get(key) not in (None, '')}
+    for ref in current['studied']
+]
 path.write_text(json.dumps({'topic': current['topic'], 'references': references}, indent=1, ensure_ascii=False) + '\n')
 result = check(path, current.get('minimum') or 3)
 if result['problems']:

@@ -1,9 +1,14 @@
 """The machine-wide gate slot that every `ship gate` on this Mac takes before it runs a project's checks, in the order the gates asked.
 
-Full test suites that overlap overload the machine, so gates take a run slot (by default one) in first-come order:
+Gates take a run slot in first-come order, with backfill. There is no count of slots (owner, 2026-11-17, sf#223: "all gates are
+computer resource dependent, not depending on the number"): the gate at the front of the queue takes a new slot when the Mac has room
+for it, and a gate behind it that fits starts first when the front one does not fit (sf#231), never taking memory a gate ahead of it is
+planned to need (`plan`: conservative backfill, as Slurm's sched/backfill).
 
-  queue    each gate writes a ticket, ship-gate.lock.queue/<pid>.json, with one atomic create, and takes a free slot only when its
-           ticket is first; it removes the ticket as it takes the slot. A ticket whose pid is dead, or that has not been refreshed for
+  queue    each gate writes a ticket, ship-gate.lock.queue/<pid>.json, with one atomic create, and takes a free slot when its ticket
+           is first and the Mac has room, or when the plan starts it now past gates ahead that wait for room; it removes the ticket as
+           it takes the slot. The decision and the slot are taken under one flock (ship-gate.lock.admit), so two gates never count
+           the same free memory. A ticket whose pid is dead, or that has not been refreshed for
            the stale limit, is removed, so a crashed or frozen gate never blocks the queue. A gate whose ticket was removed while it
            was alive (a Mac that slept) writes it again with its first time, so it keeps its place.
   places   a waiting gate also writes its place, ship-gate.lock.places/<key>.json, keyed on its checkout, head, label and kind, and
@@ -13,19 +18,28 @@ Full test suites that overlap overload the machine, so gates take a run slot (by
            comes back blocks nobody, and an expired place is removed.
   holder   the gate that holds a slot writes who it is beside the lock (ship-gate.lock.holder, ship-gate.lock.slotN.holder) and removes
            it when it ends; `ship status` and the review tooling read it.
-  memory   the gate at the front waits while memory pressure is critical (level 4; SHIP_MEMORY_WAIT_LEVEL) before it takes the slot,
-           for at most SHIP_MEMORY_WAIT_SECONDS (5 min), then runs anyway and says so. It keeps its place and never holds the slot. A
-           warning (level 2) does not wait: with swap full it never clears, and a gate measured at level 2 ran 500 s with no failure.
-  slots    ship-gate.lock is slot 0 and ship-gate.lock.slotN the others. The kernel drops a flock when its process dies, however it
-           dies, and children do not inherit it.
+  room     with no gate running, the gate at the front always starts. With gates running it starts only while the Mac's available
+           memory (vm_stat: free, inactive, speculative and purgeable pages), less what the running gates have still to grow into,
+           holds its own expected peak plus SHIP_GATE_FREE_FLOOR_MB, and the 1-minute load per core is under SHIP_GATE_MAX_LOAD.
+           A gate's expected peak is the 90th percentile of the measured peaks of recent gates of its kind (static or full) in the
+           history, else the default measured on 17 Nov 2026; SHIP_GATE_MEMORY_MB replaces it. Each gate samples its own process
+           tree while it runs and writes its peak (peakMB) and its wait (waitedSeconds) to the history, so the estimate follows the
+           machine.
+  memory   the gate at the front waits while memory pressure is critical (level 4; SHIP_MEMORY_WAIT_LEVEL) before it takes a slot.
+           With no gate running it waits for at most SHIP_MEMORY_WAIT_SECONDS (5 min), then runs anyway and says so; with gates
+           running it waits until they end or the pressure falls, so nothing is forced in beside them. It keeps its place and never
+           holds a slot while it waits. A warning (level 2) does not wait: with swap full it never clears, and a gate measured at
+           level 2 ran 500 s with no failure.
+  slots    ship-gate.lock is slot 0 and ship-gate.lock.slotN the others, as many as run; a gate takes the first free one. The kernel
+           drops a flock when its process dies, however it dies, and children do not inherit it.
   timeout  the caller ends a gate that runs longer than its limit and frees the slot (see `ship gate`).
   disk     a gate refuses to start while the disk holding the queue or the checkout has less than SHIP_GATE_MIN_FREE_GIB (6) free: it
            checks before it queues and again when its turn comes, so it says so plainly instead of failing with ENOSPC halfway.
 
 The files match the queue of the earlier deepseek-stack `ship` (pid, at, checkout, branch; same holder file), so both share one queue.
 
-Settings: SHIP_GATE_LOCK (the lock path; tests point it at a temporary directory), SHIP_GATE_CONCURRENCY or {"maxConcurrency": N} in
-ship-gate.lock.config.json beside the lock, SHIP_GATE_POLL_SECONDS, SHIP_GATE_SAY_SECONDS, SHIP_GATE_STALE_SECONDS, SHIP_SYSCTL,
+Settings: SHIP_GATE_LOCK (the lock path; tests point it at a temporary directory), SHIP_GATE_MEMORY_MB, SHIP_GATE_FREE_FLOOR_MB,
+SHIP_GATE_MAX_LOAD, SHIP_VM_STAT, SHIP_PS, SHIP_GATE_SAMPLE_SECONDS, SHIP_GATE_POLL_SECONDS, SHIP_GATE_SAY_SECONDS, SHIP_GATE_STALE_SECONDS, SHIP_SYSCTL,
 SHIP_MEMORY_POLL_SECONDS, SHIP_MEMORY_WAIT_SECONDS, SHIP_MEMORY_WAIT_LEVEL, SHIP_GATE_MIN_FREE_GIB, SHIP_PROGRESS_FILE, SHIP_GATE_PLACE_SECONDS. No network calls: the queue reads and writes local files only.
 """
 
@@ -51,6 +65,14 @@ UNREADABLE_SECONDS = 60
 # What a gate is guessed to take when nothing on this machine says otherwise.
 DEFAULT_ESTIMATE_SECONDS = 900
 HISTORY_KEEP = 200
+# A gate's peak memory (its whole process tree, MiB) until the history holds three measured peaks of its kind. The full one is a
+# hackathon gate measured on 17 Nov 2026 (docs/research/research-261117-gate-memory-measured.md); the static one (ESLint) was not
+# seen running that day and is a guess that the first three static gates replace.
+DEFAULT_GATE_MB = {'full': 4600, 'static': 2500}
+# Measured peaks of this many recent gates of a kind set the estimate.
+PEAK_SAMPLE = 20
+# A running gate past its expected end is taken to end within this long when the queue plans who starts (see `plan`).
+OVERDUE_SECONDS = 60
 
 
 def poll_seconds():
@@ -77,6 +99,20 @@ def memory_wait_seconds():
 def memory_wait_level():
     """The pressure level a gate waits out before it starts: 4, critical. macOS reports 1 normal, 2 warning, 4 critical."""
     return int(os.environ.get('SHIP_MEMORY_WAIT_LEVEL', '4'))
+
+
+def free_floor_mb():
+    """Memory left free beside the gates' expected peaks, for the agent sessions and apps that share the Mac."""
+    return float(os.environ.get('SHIP_GATE_FREE_FLOOR_MB', '1024'))
+
+
+def max_load():
+    """The 1-minute load per core above which no further gate starts beside a running one."""
+    return float(os.environ.get('SHIP_GATE_MAX_LOAD', '1.5'))
+
+
+def sample_seconds():
+    return float(os.environ.get('SHIP_GATE_SAMPLE_SECONDS', '5'))
 
 
 def min_free_gib():
@@ -125,6 +161,66 @@ def memory_level():
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         return 1
+
+
+def available_mb():
+    """Memory the machine can hand a new gate without swapping, MiB: free, inactive, speculative and purgeable pages from vm_stat
+    (SHIP_VM_STAT replaces it), else MemAvailable from /proc/meminfo on Linux. None when unknown: then no gate starts beside a
+    running one."""
+    out = sh([os.environ.get('SHIP_VM_STAT', 'vm_stat')])
+    size = re.search(r'page size of (\d+) bytes', out)
+    if size:
+        pages = 0
+        for name in ('free', 'inactive', 'speculative', 'purgeable'):
+            found = re.search(rf'^Pages {name}:\s+(\d+)', out, re.MULTILINE)
+            pages += int(found.group(1)) if found else 0
+        return pages * int(size.group(1)) / 1024**2
+    if os.environ.get('SHIP_VM_STAT'):
+        return None
+    try:
+        found = re.search(r'^MemAvailable:\s+(\d+) kB', Path('/proc/meminfo').read_text(), re.MULTILINE)
+    except OSError:
+        return None
+    return int(found.group(1)) / 1024 if found else None
+
+
+def load_per_core():
+    """The 1-minute load average per core, from sysctl (vm.loadavg, hw.ncpu); None when unknown."""
+    sysctl = os.environ.get('SHIP_SYSCTL', 'sysctl')
+    found = re.search(r'([\d.]+)', sh([sysctl, '-n', 'vm.loadavg']))
+    cores = sh([sysctl, '-n', 'hw.ncpu'])
+    try:
+        return float(found.group(1)) / max(1, int(cores)) if found else None
+    except ValueError:
+        return None
+
+
+def process_table():
+    """{pid: (ppid, rss KiB)} from one ps call (SHIP_PS replaces ps)."""
+    table = {}
+    for row in sh([os.environ.get('SHIP_PS', 'ps'), '-axo', 'pid=,ppid=,rss=']).splitlines():
+        parts = row.split()
+        if len(parts) >= 3 and all(part.isdigit() for part in parts[:3]):
+            table[int(parts[0])] = (int(parts[1]), int(parts[2]))
+    return table
+
+
+def tree_mb(pid, table=None):
+    """The resident memory of a process and everything under it, MiB. A server a step started and let go (re-parented to launchd)
+    is not counted."""
+    table = process_table() if table is None else table
+    children = {}
+    for child, (parent, _) in table.items():
+        children.setdefault(parent, []).append(child)
+    total, stack, seen = 0, [int(pid)], set()
+    while stack:
+        current = stack.pop()
+        if current in seen or current not in table:
+            continue
+        seen.add(current)
+        total += table[current][1]
+        stack.extend(children.get(current, []))
+    return total / 1024
 
 
 def say(text):
@@ -183,6 +279,7 @@ class Paths:
         self.config = self.lock.with_name(self.lock.name + '.config.json')
         self.history = self.lock.with_name(self.lock.name + '.history.jsonl')
         self.places = self.lock.with_name(self.lock.name + '.places')
+        self.admit = self.lock.with_name(self.lock.name + '.admit')
 
     def slot(self, index):
         return self.lock if index == 0 else self.lock.with_name(f'{self.lock.name}.slot{index}')
@@ -231,15 +328,6 @@ def remembered_places(paths, reap=True):
     return sorted(found, key=order)
 
 
-def max_concurrency(paths):
-    """How many gates run at once: SHIP_GATE_CONCURRENCY, else maxConcurrency in the config file beside the lock, else 1."""
-    raw = os.environ.get('SHIP_GATE_CONCURRENCY') or (read_json(paths.config) or {}).get('maxConcurrency') or 1
-    try:
-        return max(1, int(raw))
-    except (TypeError, ValueError):
-        return 1
-
-
 def order(ticket):
     return (float(ticket.get('at', 0)), int(ticket.get('pid', 0)))
 
@@ -269,10 +357,20 @@ def live_tickets(paths, reap=True, skip_stale=False):
     return sorted(tickets, key=order)
 
 
-def holders(paths, limit=None, reap=True):
+def slot_indexes(paths):
+    """The slots that have a lock or a holder file: ship-gate.lock[.holder] is 0, ship-gate.lock.slotN[.holder] is N."""
+    found = {0} if paths.lock.exists() or paths.holder(0).exists() else set()
+    for file in paths.lock.parent.glob(paths.lock.name + '.slot*'):
+        match = re.fullmatch(re.escape(paths.lock.name) + r'\.slot(\d+)(\.holder)?', file.name)
+        if match:
+            found.add(int(match.group(1)))
+    return sorted(found)
+
+
+def holders(paths, reap=True):
     """Who holds each slot, from the holder files; a file whose gate died is removed."""
     found = []
-    for index in range(max(limit or max_concurrency(paths), 8)):
+    for index in slot_indexes(paths):
         file = paths.holder(index)
         if not file.exists():
             continue
@@ -321,6 +419,115 @@ def history(paths, static=None):
     return runs
 
 
+def memory_estimate(paths, ticket):
+    """The peak memory a gate is expected to reach, MiB: SHIP_GATE_MEMORY_MB, else the 90th percentile of the measured peaks of recent
+    gates of its kind (static or full, and the same gate-run label), else the measured default."""
+    if os.environ.get('SHIP_GATE_MEMORY_MB'):
+        return float(os.environ['SHIP_GATE_MEMORY_MB'])
+    kind = 'static' if ticket.get('static') else 'full'
+    # A gate-run's label (capture, install) is a kind of its own: a capture peaks far below a full test gate.
+    label = ticket.get('label') or ''
+    runs = [run for run in history(paths, ticket.get('static')) if (run.get('label') or '') == label]
+    peaks = sorted(run['peakMB'] for run in runs[-PEAK_SAMPLE:] if isinstance(run.get('peakMB'), (int, float)))
+    if len(peaks) < 3:
+        return DEFAULT_GATE_MB[kind]
+    return peaks[min(len(peaks) - 1, int(0.9 * len(peaks)))]
+
+
+def machine_view(held):
+    """One reading of the Mac for an admission decision: available memory (MiB), the load per core and each running gate's process
+    tree (MiB), so every waiting gate is judged against the same numbers."""
+    table = process_table() if held else {}
+    return {'available': available_mb(), 'load': load_per_core(), 'trees': {int(h['pid']): tree_mb(h['pid'], table) for h in held}}
+
+
+def needs_mb(paths, ticket):
+    return float(ticket.get('memoryMB') or memory_estimate(paths, ticket))
+
+
+def growth_mb(paths, held, view):
+    """What the running gates may still take: a gate that started recently has not reached its peak, so the rest is kept for it."""
+    return sum(max(0.0, needs_mb(paths, h) - view['trees'].get(int(h['pid']), 0.0)) for h in held)
+
+
+def room(paths, ticket, held, view=None):
+    """None when the Mac has room for this gate beside the gates in `held`, else why not. With none running there is always room."""
+    if not held:
+        return None
+    view = view or machine_view(held)
+    growth = growth_mb(paths, held, view)
+    need = needs_mb(paths, ticket)
+    available = view['available']
+    if available is None:
+        return f'{len(held)} gate(s) running and the free memory is unknown'
+    if available - growth < need + free_floor_mb():
+        return (
+            f'{len(held)} gate(s) running and {available / 1024:.1f} GiB available, {growth / 1024:.1f} GiB of it kept for the running '
+            f'gates to grow; this gate needs {need / 1024:.1f} GiB plus {free_floor_mb() / 1024:.1f} GiB left free'
+        )
+    load = view['load']
+    if load is not None and load >= max_load():
+        return f'{len(held)} gate(s) running and the load is {load:.2f} per core, the limit for another gate is {max_load():.2f}'
+    return None
+
+
+def plan(paths, waiting, held, view, now=None):
+    """When each gate in `waiting` (queue order) is expected to start, in seconds from now: conservative backfill.
+
+    The queue was strictly first come (sf#231): a large gate at the front that did not fit kept a small one behind it waiting, though
+    the small one fitted. This is the rule batch schedulers use for that head-of-line blocking. Slurm's sched/backfill "will start lower
+    priority jobs if doing so does not delay the expected start time of any higher priority job" (slurm.schedmd.com/sched_config.html),
+    the conservative backfill of Mu'alem and Feitelson (IEEE TPDS 12(6), 2001); Kueue's BestEffortFIFO likewise lets "older Workloads
+    that can't be admitted ... not block newer Workloads that fit" (kueue.sigs.k8s.io/docs/concepts/cluster_queue).
+
+    Each gate in turn gets the earliest time at which it fits for its whole expected run: beside the running gates (each frees its
+    expected peak, or what it holds if more, at its expected end) and beside the gates planned before it (each holds its expected peak
+    from its planned start for its expected run). A later gate is planned around the earlier ones' times, so it can start now only
+    where it never takes memory an earlier gate is planned to need: it ends before then, or it fits beside it. Nothing waits behind a
+    gate that fits, and an earlier gate is never pushed back. With nothing running a gate always fits; with the free memory unknown it
+    fits only then; the load limit holds only now, as the future load is not known.
+
+    The expected ends are guesses (the median of recent runs), not Slurm's hard time limits, so a running gate past its expected end is
+    taken to end within OVERDUE_SECONDS: no gate expected to run longer than that starts in front of a gate waiting for its memory."""
+    now = time.time() if now is None else now
+    floor = free_floor_mb()
+    loaded = view['load'] is not None and view['load'] >= max_load()
+    base = None if view['available'] is None else view['available'] - growth_mb(paths, held, view)
+    running = []
+    for h in held:
+        left = float(estimate(paths, h)) - (now - float(h.get('since', h.get('at', now))))
+        frees = max(needs_mb(paths, h), view['trees'].get(int(h['pid']), 0.0))
+        running.append((left if left > 0 else OVERDUE_SECONDS, frees))
+    planned, starts = [], []
+
+    def fits(at, need):
+        busy = any(end > at for end, _ in running) or any(start <= at < end for start, end, _ in planned)
+        if not busy:
+            return True
+        if base is None or (at == 0 and loaded):
+            return False
+        pool = base + sum(frees for end, frees in running if end <= at) - sum(mb for start, end, mb in planned if start <= at < end)
+        return pool >= need + floor
+
+    for ticket in waiting:
+        need, seconds = needs_mb(paths, ticket), max(1.0, float(estimate(paths, ticket)))
+        for at in sorted({0.0, *(end for end, _ in running), *(end for _, end, _ in planned)}):
+            # Memory only falls where a planned gate starts, so the run fits if it fits at its start and at each of those.
+            if all(fits(point, need) for point in [at, *(start for start, _, _ in planned if at < start < at + seconds)]):
+                break
+        planned.append((at, at + seconds, need))
+        starts.append(at)
+    return starts
+
+
+def next_to_start(paths, waiting, held, view):
+    """The first gate in `waiting` that the plan starts now, or None: gates that fit start in the order they asked."""
+    for ticket, at in zip(waiting, plan(paths, waiting, held, view)):
+        if at == 0:
+            return ticket
+    return None
+
+
 def estimate(paths, ticket):
     """Seconds a gate is expected to run: its own last run in the same report (gate.json), else the median of recent runs of the same
     kind on this machine, else 15 minutes."""
@@ -336,23 +543,24 @@ def estimate(paths, ticket):
 def snapshot(paths=None):
     """Who holds the gate and who waits, with each waiting gate's place, the gates ahead of it and a guess at its wait."""
     paths = paths or Paths()
-    limit = max_concurrency(paths)
     now = time.time()
-    held = holders(paths, limit)
+    held = holders(paths)
     holder_pids = {int(holder['pid']) for holder in held}
     # The earlier deepseek-stack `ship` keeps its ticket while it runs.
     waiting = [ticket for ticket in live_tickets(paths) if int(ticket['pid']) not in holder_pids]
     # A slot whose flock is taken with no holder file belongs to an older `ship` that leaves no trace.
-    unknown = [index for index in range(limit) if not any(h['slot'] == index for h in held) and not slot_free(paths, index)]
-    free_at = sorted(
-        [max(0, estimate(paths, holder) - (now - float(holder.get('since', holder.get('at', now))))) for holder in held]
-        + [DEFAULT_ESTIMATE_SECONDS] * len(unknown)
-    )
-    free_at = (free_at + [0] * limit)[:limit]
+    unknown = [index for index in slot_indexes(paths) if not any(h['slot'] == index for h in held) and not slot_free(paths, index)]
+    # Read before the plan, which runs ps and vm_stat: a place is kept for a set window from its stop.
+    places = [
+        {**place, 'stoppedSeconds': round(now - place['stoppedAt'])}
+        for place in remembered_places(paths)
+        if int(place.get('pid', 0)) not in {int(t['pid']) for t in waiting}
+    ]
+    # A slot an older `ship` holds counts as a gate of unknown size, guessed to end in the default time.
+    running = held + [{'pid': -1 - index, 'since': now, 'estimateSeconds': DEFAULT_ESTIMATE_SECONDS, 'memoryMB': 1} for index in unknown]
+    starts = plan(paths, waiting, running, machine_view(held), now) if waiting else []
     queue = []
-    for position, ticket in enumerate(waiting, 1):
-        free_at.sort()
-        wait = free_at[0]
+    for position, (ticket, wait) in enumerate(zip(waiting, starts), 1):
         queue.append(
             {
                 **ticket,
@@ -360,20 +568,17 @@ def snapshot(paths=None):
                 'ahead': position - 1,
                 'waitedSeconds': round(now - float(ticket['at'])),
                 'estimatedWaitSeconds': round(wait),
+                # Starts before a gate that asked earlier: it fits where that one does not (backfill, see `plan`).
+                'passes': sum(1 for earlier in starts[: position - 1] if earlier > wait),
             }
         )
-        free_at[0] = wait + estimate(paths, ticket)
     return {
         'lock': str(paths.lock),
-        'maxConcurrency': limit,
+        'running': len(held) + len(unknown),
         'holders': [{**holder, 'heldSeconds': round(now - float(holder.get('since', holder.get('at', now))))} for holder in held],
         'unknownHolders': unknown,
         'queue': queue,
-        'places': [
-            {**place, 'stoppedSeconds': round(now - place['stoppedAt'])}
-            for place in remembered_places(paths)
-            if int(place.get('pid', 0)) not in {int(t['pid']) for t in waiting}
-        ],
+        'places': places,
     }
 
 
@@ -397,7 +602,7 @@ def describe(who):
 
 
 def status_text(state):
-    lines = [f'gate: {state["maxConcurrency"]} slot(s) at {state["lock"]}']
+    lines = [f'gate: {state["running"]} running at {state["lock"]}; another starts while the Mac has free memory and CPU for it']
     for holder in state['holders']:
         lines.append(f'  held by {describe(holder)} for {minutes(holder["heldSeconds"])}')
     for index in state['unknownHolders']:
@@ -410,6 +615,7 @@ def status_text(state):
         lines.append(
             f'queue {ticket["position"]}: {describe(ticket)}, waited {minutes(ticket["waitedSeconds"])}, {ticket["ahead"]} ahead, '
             f'about {minutes(ticket["estimatedWaitSeconds"])} to wait'
+            + (f'; fits before {ticket["passes"]} gate(s) ahead that wait for more memory' if ticket.get('passes') else '')
         )
     for place in state.get('places', []):
         lines.append(
@@ -448,6 +654,23 @@ def keep_awake():
 def open_slot(paths, index):
     """The slot's lock file, kept open by the gate that holds it for as long as it runs (the flock lives as long as the file)."""
     return paths.slot(index).open('a')
+
+
+class admission:
+    """`with admission(paths):` one gate at a time decides whether it starts and takes its slot, so two waiting gates never both
+    count the same free memory. The flock is held for one reading of the Mac, never while a gate waits."""
+
+    def __init__(self, paths):
+        self.paths = paths
+        self.file = None
+
+    def __enter__(self):
+        self.file = self.paths.admit.open('a')
+        fcntl.flock(self.file, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *_):
+        self.file.close()
 
 
 class _Tick(Exception):
@@ -585,6 +808,10 @@ class machine_gate:
         self.ran_under_pressure = None
         # Set by the gate when a step ran past the time limit; the history line says so.
         self.timed_out = False
+        # The largest resident memory of this gate's process tree while it held its slot, MiB.
+        self.peak_mb = 0.0
+        self.waited = None
+        self.sampler = None
 
     def disk_paths(self):
         return [self.paths.lock.parent, os.getcwd()]
@@ -596,6 +823,7 @@ class machine_gate:
         now = time.time()
         self.ticket = {**checkout_info(), **self.info, 'pid': os.getpid(), 'at': now, 'beat': now}
         self.ticket['estimateSeconds'] = estimate(self.paths, self.ticket)
+        self.ticket['memoryMB'] = round(memory_estimate(self.paths, self.ticket))
         self.last_beat = now
         self.file = self.paths.ticket(os.getpid())
         self.place = self.claim_place()
@@ -658,33 +886,37 @@ class machine_gate:
         record = {key: value for key, value in self.ticket.items() if key != 'beat'}
         return {**record, 'at': self.since, 'since': self.since, 'slot': self.slot}
 
-    def take(self, limit):
-        """A free slot, or None. Slot 0 is also waited on in the kernel for one poll, beside any older `ship` blocked on it."""
-        for index in range(limit):
+    def take(self):
+        """The first free slot, as (index, open lock file). With no count of slots one is always free; a slot an older `ship` holds
+        is skipped like any other held one."""
+        index = 0
+        while True:
             lock = open_slot(self.paths, index)
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return index, lock
             except BlockingIOError:
                 lock.close()
-                continue
-            return index, lock
-        lock = open_slot(self.paths, 0)
-        if lock_or_wait(lock, poll_seconds()):
-            return 0, lock
-        lock.close()
-        return None, None
+                index += 1
 
     def wait_for_turn(self):
-        asked, next_say, memory_waited = time.monotonic(), 0.0, 0.0
+        asked, next_say, memory_waited, said_room = time.monotonic(), 0.0, 0.0, None
         while True:
             frozen = time.time() - self.last_beat > STALE_SECONDS
             self.beat()
-            limit = max_concurrency(self.paths)
             ahead = [t for t in live_tickets(self.paths, skip_stale=frozen) if order(t) < order(self.ticket)]
             if not ahead:
-                # Memory pressure is waited out here, before the slot is taken: this gate keeps its place and holds nothing.
+                held = holders(self.paths)
+                # Memory pressure is waited out here, before a slot is taken: this gate keeps its place and holds nothing.
                 level = memory_level()
                 if level >= memory_wait_level():
+                    if held:
+                        # Never forced in beside running gates: it waits for them to end or the pressure to fall.
+                        if said_room != 'pressure':
+                            say(f'ship: next in the queue; memory pressure is critical with {len(held)} gate(s) running, so waiting')
+                            said_room = 'pressure'
+                        time.sleep(memory_poll_seconds())
+                        continue
                     if memory_waited < memory_wait_seconds():
                         if not memory_waited:
                             say('ship: next in the queue; memory pressure is critical, so waiting for it to fall before taking the gate')
@@ -694,21 +926,64 @@ class machine_gate:
                     if not self.ran_under_pressure:
                         say(f'ship: memory pressure is still critical after {minutes(memory_waited)}; running the gate anyway')
                     self.ran_under_pressure = {'level': level, 'waitedSeconds': round(memory_waited)}
-                index, lock = self.take(limit)
-                if lock:
-                    self.slot, self.lock, self.since = index, lock, time.time()
-                    write_atomic(self.paths.holder(index), self.holder_record())
-                    self.file.unlink(missing_ok=True)
-                    self.drop_place()
-                    if time.monotonic() - asked > 1:
-                        say(f'ship: took the gate after {minutes(time.monotonic() - asked)} in the queue')
-                    return
+                with admission(self.paths):
+                    held = holders(self.paths)
+                    short = room(self.paths, self.ticket, held)
+                    if short is None:
+                        self.start(asked)
+                        return
+                if said_room != short.split(' and ')[0]:
+                    say(f'ship: next in the queue; waiting for room: {short}')
+                    said_room = short.split(' and ')[0]
+            elif memory_level() < memory_wait_level():
+                # Backfill: a gate that fits starts past gates ahead that do not, never taking memory they are planned to need.
+                with admission(self.paths):
+                    held = holders(self.paths)
+                    running = {int(h['pid']) for h in held}
+                    waiting = [t for t in live_tickets(self.paths, skip_stale=frozen) if int(t['pid']) not in running]
+                    if held and (next_to_start(self.paths, waiting, held, machine_view(held)) or {}).get('pid') == os.getpid():
+                        say(f'ship: {len(ahead)} gate(s) ahead wait for more memory than is free; this one fits beside them, so it starts')
+                        self.start(asked)
+                        return
             now = time.monotonic()
             if now >= next_say:
                 say(self.position_line(ahead, now - asked))
                 next_say = now + say_seconds()
-            if ahead:
-                time.sleep(poll_seconds())
+            time.sleep(poll_seconds())
+
+    def start(self, asked):
+        """Takes a free slot; called under the admission lock."""
+        index, lock = self.take()
+        self.slot, self.lock, self.since = index, lock, time.time()
+        self.waited = round(time.monotonic() - asked)
+        # The holder file is written before the ticket goes, so the next gate deciding counts this one.
+        write_atomic(self.paths.holder(index), self.holder_record())
+        self.file.unlink(missing_ok=True)
+        self.drop_place()
+        self.start_sampler()
+        if time.monotonic() - asked > 1:
+            say(f'ship: took the gate after {minutes(time.monotonic() - asked)} in the queue')
+
+    def start_sampler(self):
+        """Samples this gate's process tree while it holds its slot, for the peak the history records."""
+        stop = threading.Event()
+
+        def sample():
+            while True:
+                self.peak_mb = max(self.peak_mb, tree_mb(os.getpid()))
+                if stop.wait(sample_seconds()):
+                    return
+
+        thread = threading.Thread(target=sample, daemon=True)
+        thread.start()
+        self.sampler = (stop, thread)
+
+    def stop_sampler(self):
+        if self.sampler:
+            stop, thread = self.sampler
+            stop.set()
+            thread.join(timeout=10)
+            self.sampler = None
 
     def position_line(self, ahead, waited):
         state = snapshot(self.paths)
@@ -721,6 +996,7 @@ class machine_gate:
 
     def leave(self):
         if self.slot is not None:
+            self.stop_sampler()
             holder = read_json(self.paths.holder(self.slot))
             if holder and int(holder.get('pid', 0)) == os.getpid():
                 self.paths.holder(self.slot).unlink(missing_ok=True)
@@ -748,6 +1024,9 @@ class machine_gate:
             'repo': self.ticket.get('repo'),
             'pr': self.ticket.get('pr'),
             'static': bool(self.ticket.get('static')),
+            **({'label': self.ticket['label']} if self.ticket.get('label') else {}),
+            **({'waitedSeconds': self.waited} if self.waited is not None else {}),
+            **({'peakMB': round(self.peak_mb)} if self.peak_mb else {}),
             **({'timedOut': True} if self.timed_out else {}),
         }
         try:

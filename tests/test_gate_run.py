@@ -30,7 +30,11 @@ class GateRun(unittest.TestCase):
         self.env = {
             **os.environ,
             'SHIP_GATE_LOCK': str(self.lock),
+            # These tests stop a gate by stopping its caller; that a session's gate-run outlives its caller is tests/test_ship_detach.py.
+            'SHIP_DETACH': '0',
             'SHIP_SYSCTL': 'false',
+            # No memory to spare beside a running gate (sf#223 admits by free memory), so gates here run one after the other.
+            'SHIP_VM_STAT': 'true',
             'SHIP_CAFFEINATE': 'true',
             'SHIP_GATE_POLL_SECONDS': '0.1',
             'SHIP_GATE_SAY_SECONDS': '0.2',
@@ -40,7 +44,7 @@ class GateRun(unittest.TestCase):
             'GIT_COMMITTER_NAME': 't',
             'GIT_COMMITTER_EMAIL': 't@t',
         }
-        for key in ('SHIP_GATE_HELD', 'SHIP_GATE_CONCURRENCY', 'AO_SESSION_ID', 'SHIP_PR'):
+        for key in ('SHIP_GATE_HELD', 'SHIP_GATE_MEMORY_MB', 'AO_SESSION_ID', 'SHIP_PR'):
             self.env.pop(key, None)
         self.trees = {name: self.worktree(name) for name in ('one', 'two')}
         self.procs = []
@@ -296,7 +300,6 @@ class GateCensus(unittest.TestCase):
         ps.write_text(f'#!/bin/sh\ncat {self.table}\n')
         ps.chmod(0o755)
         self.env = {**os.environ, 'SHIP_GATE_LOCK': str(self.lock), 'SHIP_PS': str(ps)}
-        self.env.pop('SHIP_GATE_CONCURRENCY', None)
         # Live pids for the holder file: this test process is the gate in the slot.
         self.holder = os.getpid()
 
@@ -340,6 +343,33 @@ class GateCensus(unittest.TestCase):
         outside = sorted(w['pid'] for g in state['running'] if g['state'] == 'OUTSIDE' for w in g['work'])
         # The tsc under the lint script is the lint's own work, not a third gate.
         self.assertEqual(outside, [900021, 900030])
+
+    def test_a_gate_run_waiting_in_the_queue_is_waiting_even_when_it_names_a_heavy_check(self):
+        # 17 Nov 2026: hackathon captures waiting their turn showed as OUTSIDE, because `capture-pairs.mjs` in gate-run's own command
+        # line matched the heavy pattern. These are the rows `ps` showed then.
+        code, state = self.census(
+            [
+                f'{self.holder} 1 24:10 python3 software-factory/bin/ship gate --report plans/reports/ship-656',
+                f'900001 {self.holder} 03:28 node scripts/ship-gate.mjs',
+                '935979 1 14:59 python3 software-factory/libexec/gate-run --one-per-worktree ship-run -- scripts/ship/run.sh A staff answer',
+                '936141 935979 14:54 bash scripts/ship/run.sh A staff answer',
+                '936143 936141 14:54 python3 software-factory/libexec/gate-run --label capture -- node scripts/ship/capture-pairs.mjs r/screens.yaml',
+                '957985 1 07:32 python3 software-factory/libexec/gate-run --label capture -- node scripts/ship/capture-pairs.mjs r2/screens.yaml',
+            ]
+        )
+        self.assertEqual(code, 0, state)
+        self.assertEqual([(g['state'], g['pid']) for g in state['running']], [('in gate', self.holder)])
+        self.assertEqual(sorted(w['pid'] for w in state['waiting']), [935979, 957985])
+
+    def test_a_capture_in_its_slot_is_in_the_gate(self):
+        code, state = self.census(
+            [
+                f'{self.holder} 1 05:00 python3 software-factory/libexec/gate-run --label capture -- node scripts/ship/capture-pairs.mjs s.yaml',
+                f'900001 {self.holder} 04:59 node scripts/ship/capture-pairs.mjs s.yaml',
+            ]
+        )
+        self.assertEqual(code, 0, state)
+        self.assertEqual([(g['state'], [w['pid'] for w in g['work']]) for g in state['running']], [('in gate', [900001])])
 
     def test_two_gates_in_one_worktree_are_a_duplicate(self):
         # Two real ship runs in one temporary worktree, as hackathon-144 and four others had on 12 Nov; the real `ps` lists them.
@@ -411,7 +441,7 @@ class GateCensus(unittest.TestCase):
         )
         self.lock.with_name(self.lock.name + '.holder').write_text(json.dumps({'pid': self.holder, 'checkout': '/w/122'}))
         out = subprocess.run([str(CENSUS)], env=self.env, text=True, capture_output=True, check=False).stdout
-        self.assertIn('1 gate(s) running, 1 allowed', out)
+        self.assertIn('1 gate(s) running\n', out)
         self.assertRegex(out, rf'in gate\s+pid {self.holder}\s+1h50m')
         self.assertIn('node scripts/ship-gate.mjs', out)
 

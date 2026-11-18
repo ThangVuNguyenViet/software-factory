@@ -1,6 +1,6 @@
 ---
 name: ui-research
-description: "Stage 1 of the SDLC (research checked and saved), for every ticket and before building any UI screen or page: study real products thoroughly. Crawl every page of each product's site (nav, footer, body, docs, sitemap) into crawl.json with every visited and every unread url and why, screenshot each layout, list the four to six jobs a user does on the screen, sign up for a real trial of each product and do every job in every product start to finish with its empty, filled, error and settings screens (a screenshot per distinct screen into shots/<product>/, the owner doing every sign-in) into walkthrough.json with a job-by-product comparison, write research.md citing the pages read and the flows walked, write what we take and avoid from the best screen per job into references.json in the project's ui.research folder, and show the owner a references page. bin/ship ui-references and, in AO, the Pi worker gate refuse UI work until references.json exists."
+description: "Stage 1 of the SDLC, for every ticket and before building any UI screen or page: study real products thoroughly. Crawl every page of each product's site into crawl.json with every visited and unread url and why, screenshot each layout, list the four to six jobs a user does on the screen, try each product for real (the owner doing every sign-in) and do every job in every product with its empty, filled, error and settings screens into walkthrough.json with a job-by-product comparison, write research.md citing the pages read and flows walked, write the best walked screen per job into references.json in the project's ui.research folder, and publish a references page where the owner marks each good, bad or neutral (bin/reference-verdicts copies the verdicts onto the ticket; bin/sdlc-check --gate start refuses a UI ticket until each is judged). bin/ship ui-references and, in AO, the Pi worker gate refuse UI work until references.json exists."
 metadata:
   aip-version: "0.6a1"
 ---
@@ -303,7 +303,7 @@ steps:
 
   - name: page
     kind: execution
-    description: Draw the owner's references page beside references.json.
+    description: Draw the owner's references review page beside references.json, with a verdict on each reference.
     inputs:
       - name: folder
         type: string
@@ -319,14 +319,24 @@ steps:
       - name: page
         type: string
         description: references.html.
+      - name: files
+        type: object
+        description: The screenshots to publish with the page, each published path to its file.
+      - name: capabilities
+        type: object
+        description: The artifact capabilities the page needs (its shared database of verdicts).
     inputs_to: owner
 
   - name: owner
     kind: client_task
-    description: Look at the page, show it to the owner and carry the references into the PR.
+    description: Publish the page for the owner's verdicts, put it on the ticket and carry the references into the PR.
     inputs:
       - name: page
         type: string
+      - name: files
+        type: object
+      - name: capabilities
+        type: object
       - name: references_file
         type: string
       - name: research_line
@@ -335,7 +345,7 @@ steps:
     outputs:
       - name: shown
         type: boolean
-        description: True once the owner has the page.
+        description: True once the page is published and linked on the ticket.
     inputs_to: end
 
   - name: end
@@ -364,4 +374,5 @@ anti_patterns:
   - Using a template gallery, a Dribbble shot or our own earlier page as a reference.
   - A takeaway that cannot be checked, such as "clean and modern".
   - Writing references.json by hand instead of through the write step.
+  - Keeping the owner's verdicts in browser storage, or building from a reference the owner marked bad or neutral.
 ```

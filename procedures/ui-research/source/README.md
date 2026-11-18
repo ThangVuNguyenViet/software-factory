@@ -10,6 +10,11 @@ The capture is hackathon-138's own (`/tmp/lp138/shoot.sh`: headless Chrome at 14
 ship procedure; `skills/ui-research` links to it, `.claude/skills/ui-research` makes it visible to Claude Code and `bin/agent-skills`
 to Pi. Run it with
 `bin/skill-run procedures/ui-research --workdir <project checkout> --input start.json`, where `start.json` holds `topic`, `screen` and `minimum`.
+The owner's verdicts (software-factory#221) need a hosted page with a shared database only the page's owner writes. In Claude Code
+that is a claude.ai artifact: publish `references.html` with the Artifact tool, the page step's `files` as its files and its
+`capabilities` as its capabilities; read the verdicts with ArtifactData `list` on collection `verdicts` with an `out_dir`, and pass
+that folder to `bin/reference-verdicts --verdicts`. A harness with no such page adapter cannot take verdicts, and the start gate
+refuses a UI ticket until one does.
 `aip validate procedures/ui-research` checks the format; `tests/test_ui_research.py` runs its script steps.
 
 The crawl and the write-up (software-factory#219) answer the owner's 2026-11-16 complaint that product research was too shallow ("CHECK FOR

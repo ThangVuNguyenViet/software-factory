@@ -58,7 +58,9 @@ def cards(cycle, summary):
             if stuck
             else (('warn', f'{missing} PRs further on lack it') if missing else ('good', 'no PR misses it'))
         )
-        who = {'pr': 'every PR', 'idea': 'ideas only', 'merged': 'after merge'}[stage['applies']]
+        who = {'pr': 'every PR', 'idea': 'ideas only', 'ui': 'UI tickets only', 'merged': 'after merge', 'use_case': 'client use cases'}[
+            stage['applies']
+        ]
         lines = ''.join(f'<div>{e(name)}: <b>{n}</b></div>' for name, n in stuck)
         out.append(
             f'<div class="card"><span class="tag {tone}">{i}. {e(label)}</span><h3>{e(stage["title"])}</h3>'

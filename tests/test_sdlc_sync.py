@@ -27,6 +27,7 @@ class SdlcSync(unittest.TestCase):
             'grill',
             'ticket',
             'wayfinder',
+            'trace',
             'start',
             'build',
             'gate',
@@ -51,9 +52,14 @@ class SdlcSync(unittest.TestCase):
         order = list(stages)
         self.assertLess(order.index('research'), order.index('start'))
         self.assertLess(order.index('review'), order.index('ship'))
-        self.assertEqual(cycle['paths']['idea']['stages'][:6], ['research', 'explainer', 'grill', 'ticket', 'wayfinder', 'start'])
+        self.assertEqual(
+            cycle['paths']['idea']['stages'][:8],
+            ['research', 'references', 'explainer', 'grill', 'ticket', 'wayfinder', 'trace', 'start'],
+        )
+        # The owner's verdicts on a UI ticket's references are given at owner gate 1, not at a third gate (sf#221).
+        self.assertEqual((stages['references']['applies'], stages['references']['who']), ('ui', 'agent'))
         self.assertEqual(cycle['paths']['bug']['stages'][0], 'ticket')
-        self.assertEqual(set(cycle['gate_start']), {'research', 'explainer', 'grill', 'wayfinder'})
+        self.assertEqual(set(cycle['gate_start']), {'research', 'references', 'explainer', 'grill', 'wayfinder', 'trace'})
         for gate in ('gate_ready', 'gate_merge'):
             self.assertFalse(set(cycle[gate]) & set(cycle['gate_start']), f'{gate} never asks for a start item')
         text = (ROOT / 'sdlc' / 'WORKFLOW.md').read_text()

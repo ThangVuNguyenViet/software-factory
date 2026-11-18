@@ -25,11 +25,14 @@ STEPS = {
     'merge-button': 'merge-button',
     'gate-run': 'gate-run',
     'gate-census': 'gate-census',
+    'gate-postgres': 'gate-postgres',
     'ratchet': 'ratchet',
     'ui-references': 'ui-references',
     'check-explainer': 'check-explainer',
 }
-OLD_NAMES = {script: verb for verb, script in STEPS.items()}
+# Steps added after the rename have no old name in bin/.
+NEW_STEPS = {'gate-postgres'}
+OLD_NAMES = {script: verb for verb, script in STEPS.items() if verb not in NEW_STEPS}
 
 
 def command(verb):
@@ -46,8 +49,17 @@ def run(verb, argv):
     os.execv(cmd[0], cmd)
 
 
+# Steps that run detached from the session that starts them, as `bin/ship` runs them (bin/shiprun.py); gate-run detaches itself.
+DETACHED = {'merge', 'publish', 'local-ci'}
+
+
 def alias(old, argv):
     """bin/<old>: says its new form once on stderr, then runs the step."""
     verb = OLD_NAMES[old]
     print(f'{old}: renamed to `ship {verb}` (sf#184); `bin/{old}` goes after one release.', file=sys.stderr, flush=True)
+    if verb in DETACHED:
+        sys.path.insert(0, str(HERE.parent / 'bin'))
+        import shiprun
+
+        shiprun.detach(f'ship {verb}')
     run(verb, argv)

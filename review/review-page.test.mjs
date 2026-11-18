@@ -284,3 +284,37 @@ test('build --ship writes no prose-only page; markdown --ship does the same', ()
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('in a repository with a brief ledger the page shows Brief coverage under the command, with every STUB in red (sf#206)', () => {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'review-coverage-')))
+  try {
+    const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim()
+    git('init', '-q', '-b', 'main')
+    git('remote', 'add', 'origin', 'https://github.com/Braise-Lab/nestle-vn.git')
+    execFileSync('mkdir', ['-p', join(repo, 'requirements')])
+    const lines = [
+      { id: 'SALES-1.L01', quote: 'ranks next best moves by ROI', status: 'built', tickets: [] },
+      { id: 'SALES-1.L02', quote: 'across Traffic, CR and AOV', status: 'part', tickets: [] },
+      { id: 'SALES-1.L09', quote: 'Generative AI', status: 'not', tickets: [] },
+    ]
+    writeFileSync(join(repo, 'requirements', 'SALES-1.json'), JSON.stringify({ case: 'SALES-1', lines }))
+    writeFileSync(join(repo, 'agent.ts'), '// STUB(SALES-1.L09): replies composed in code, #104\nexport const reply = () => "hi"\n')
+    writeFileSync(join(repo, 'body.html'), '<p>The moves rank across Traffic, CR and AOV.</p>')
+    git('add', '.')
+    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'x')
+    const sha = git('rev-parse', 'HEAD')
+    const out = join(repo, 'page.html')
+    const done = spawnSync(process.execPath, [join(HERE, 'review-page.mjs'), 'build', '--title', 'T', '--body', join(repo, 'body.html'), '--pr', '5',
+      '--commit', sha, '--repo', 'Braise-Lab/nestle-vn', '--covers', 'SALES-1.L02', '--out', out], { encoding: 'utf8', cwd: repo })
+    assert.equal(done.status, 0, done.stderr)
+    const html = readFileSync(out, 'utf8')
+    assert.ok(html.indexOf('data-brief-coverage') > html.indexOf('code class="command"'), 'the block sits under the ship command')
+    assert.ok(html.indexOf('data-brief-coverage') < html.indexOf('The moves rank'), 'and above the body')
+    assert.match(html, /SALES-1: 1 of 3 built/)
+    assert.match(html, /<code>SALES-1\.L02<\/code><\/td><td>across Traffic, CR and AOV<\/td><td><span class="tag warn">part/)
+    assert.match(html, /<p class="bad" data-stub="SALES-1\.L09"><b>STUB SALES-1\.L09<\/b>: replies composed in code, #104 <code>agent\.ts:1<\/code>/)
+    assert.equal(check('page.html', html).length, 0, 'the block uses only the shared classes')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
