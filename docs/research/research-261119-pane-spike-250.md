@@ -6,19 +6,20 @@ Ticket: https://github.com/ThangVuNguyenViet/software-factory/issues/250 (parent
 Everything here was run against Pane 2.4.240 on the Mac. `runpane doctor --json` first showed `daemon.reachable: false`.
 I queued for room with `libexec/capacity wait --max-wait 3600`, but the queue gave up after an hour: 16 live sessions against a
 cap of 12, swap at 90%. I then opened Pane anyway (`open -a Pane`) and kept the agent work small: two Pi runs of about 12 s each
-on claude-haiku-5-5, and two Claude tabs that never got past their first screen. Everything else used shell commands only.
+on claude-haiku-5-5, and two Claude tabs that never got past their first screen. Everything else used shell commands only. Pane wasn't running before the
+spike, so I quit it again afterwards (`osascript -e 'quit app "Pane"'`).
 
 Setup: one Pane Session, `TEST spike 250`, holding two Panes on throwaway fixture repos and the two Panes the profile runs opened.
 All four Panes are archived, the Session is archived (`sessions update` with `{"archived":true}`), and the test profiles and fixture
-folders are deleted. The two fixture repos are still in Pane's repo list, `pane-spike-250-fixture` and `pane-spike-250-trusted`;
-runpane has no command to remove a repo, so take them out in the app.
+folders are deleted. The two fixture repos are still in Pane's repo list, `pane-spike-250-fixture` (scratchpad) and `pane-spike-250-trusted` (its folder,
+`software-factory/.claude/worktrees/pane-spike-250-fixture`, is deleted). runpane has no command to remove a repo, so take them out in the app.
 
 ## Summary
 
 | Question | Answer |
 | --- | --- |
 | 1. Does `panels create --tool-command` with a chosen model pass readiness? | **Pi: yes, end to end.** **Claude: detection yes, but a fresh worktree stops at Claude's folder-trust screen.** |
-| 2. Does `notify --resume` get the answer after the caller restarts? | **No.** When the caller dies, by SIGTERM or SIGKILL, Pane expires the card ("the asker stopped waiting") and `--resume` returns `unavailable`. |
+| 2. Does `notify --resume` get the answer after the caller restarts? | **Not for a caller that dies mid-wait.** When the caller is killed (SIGTERM or SIGKILL), Pane expires the card ("the asker stopped waiting") and `--resume` returns `unavailable`. The CLI never returns `{waiting:true,id}`; only `runpane mcp` does, so a clean "waiting, exit, resume later" path isn't open to a CLI driver and wasn't tested. |
 | 3. Can a panel's usage events be joined to it for token cost? | **Claude: yes**, through `resumeId` = `usage_events.agent_session_id` (26 of 26 past Claude tabs join). **Pi: no**, because Pane doesn't index Pi; the cost has to come from Pi's own session file, which `resumeId` names. |
 | 4. Can a profile fan out to several tabs? | **No.** A step has exactly one next step for each outcome; a list or a `parallel:` key fails validation and the profile can't launch. You only get parallel work by launching separate runs, and each one opens its own Pane (worktree). |
 
@@ -90,9 +91,11 @@ runpane notify --resume 4c452a37-54f9-4a20-8203-ace8307f6f90 --json
 I repeated this with a second `TEST:` card and `kill -9` to stand in for a crash. The card expired the same way
 (`expired|the asker stopped waiting`).
 
-- A card lives only as long as the process that posted it. `--resume <id>` only continues a `{waiting:true,id}` result that the call
-  itself returned while the asker was still alive (help text: "call `runpane notify --resume <id>` right away"). It doesn't survive a
-  driver restart.
+- A card lives only as long as the process that posted it. `--resume <id>` only continues a `{waiting:true,id}` result, and the CLI
+  contract says "`runpane mcp` asks for it only for clients whose tool calls time out". A CLI `notify` "waits with no time limit"
+  and never returns `waiting`. So a CLI driver can't use the waiting-then-resume path. The help adds "call `runpane notify --resume <id>`
+  right away" and "After 15 minutes on this loop Pane gives up", which suggests it isn't meant to cover a restart either.
+  I didn't test that path, because the CLI can't reach it.
 - A blocking `notify` prints nothing until it gets an answer or returns `waiting`, so a killed caller never received the id.
 - For the driver: if the process holding a gate restarts, it should post the card again, using the gate's idempotency key so it
   posts one card, not two. The other route is the worker one: `runpane report --state blocked --question ...` from a tab, whose answer
@@ -129,8 +132,10 @@ sqlite3 ... "select count(*) from usage_events where agent_session_id='a6e6b4f1-
 ```
 
 - **Claude:** per-step cost is `sum(usage_events where agent_session_id = panel.resumeId)`, grouped by model. Pane launches Claude
-  with `--session-id <panelId>`, so the id is known as soon as the tab is created. The one catch is that rows show up only after
-  Pane's indexer has read the transcript, so they arrive late.
+  with `--session-id <panelId>` (both spike tabs' launch lines show it), so for a tab the driver creates the id is known as soon as
+  the tab exists. Older tabs in the database don't follow this (`c45fed8c` has `agentSessionId ef3ba731`), so read `resumeId` rather
+  than assume it equals the panel id. The one catch is that rows show up only after Pane's indexer has read the transcript, so they
+  arrive late.
 - **Pi:** Pane only indexes Claude (`~/.claude/projects`) and Codex. To get a Pi step's cost, the driver reads the Pi session file named
   by `resumeId` and adds up `message.usage`. `panes cost` reports 0 for a Pane that ran only Pi.
 
@@ -167,7 +172,13 @@ runpane panels list --pane a900e83f --json
 
 ## Follow-ups for the driver (#248)
 
-- Claude steps under Pane need the folder trust settled for each new worktree before the tab opens. That needs the owner's decision.
-- A gate's card has to be posted again after the driver restarts; `notify --resume` doesn't survive a restart.
-- A Pi step's cost comes from Pi's own session file; Pane reports none.
-- A readiness block under `--wait` returns exit 1, not 4, so check `readiness.blocked` in the output.
+All four are filed as sub-issues of #248:
+
+- Claude steps under Pane need the folder trust settled for each new worktree before the tab opens. That needs the owner's decision:
+  https://github.com/ThangVuNguyenViet/software-factory/issues/268 (`needs-info`)
+- A gate's card has to be posted again after the driver restarts; `notify --resume` doesn't recover it:
+  https://github.com/ThangVuNguyenViet/software-factory/issues/269
+- A Pi step's cost comes from Pi's own session file; Pane reports none:
+  https://github.com/ThangVuNguyenViet/software-factory/issues/270
+- A readiness block under `--wait` returns exit 1, not 4, so check `readiness.blocked` in the output:
+  https://github.com/ThangVuNguyenViet/software-factory/issues/271
