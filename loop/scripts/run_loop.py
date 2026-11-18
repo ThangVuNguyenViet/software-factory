@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 
-from loop import ROOT, SKILL, SOURCES, every_ticket, load_spec, on_github, start_tasks
+from loop import ISSUE_URL, ROOT, SKILL, SOURCES, every_ticket, load_spec, on_github, start_tasks
 
 
 def run_event(event, spec=None, start=None):
@@ -39,7 +39,7 @@ def run_event(event, spec=None, start=None):
     return current
 
 
-def start(wanted, dry_run=False, launch=None):
+def start(wanted, dry_run=False, launch=None, check=None):
     """The owner's `start <n>`: the start tasks for just those tickets, started through the harness now."""
     tasks = start_tasks(wanted, every_ticket(), load_spec()['agent'])
     target = ROOT / 'plans/reports/loop/dispatch.json'
@@ -47,7 +47,24 @@ def start(wanted, dry_run=False, launch=None):
     target.write_text(json.dumps({'tasks': tasks}, indent=2) + '\n')
     if launch is None:
         from launch import launch
-    return {'dispatch': str(target), 'started': [t['ticket']['number'] for t in tasks], 'launch': launch(dry_run=dry_run, owner=True)}
+    return {'dispatch': str(target), 'started': [t['ticket']['number'] for t in tasks], 'left_out': left_out([t['ticket'] for t in tasks], check),
+            'launch': launch(dry_run=dry_run, owner=True)}
+
+
+def left_out(tickets, run=None):
+    """{ticket: the `Left out of <case>` block bin/sdlc-check --gate start prints}: the brief lines of its use case that no open ticket
+    covers and the owner has not parked (sf#205), so the owner sees what starting it leaves out."""
+    run = run or (lambda repo, n: subprocess.run([sys.executable, str(ROOT / 'bin/sdlc-check'), '--gate', 'start', '--repo', repo, '--ticket', n],
+                                                  capture_output=True, text=True, check=False).stdout)
+    out = {}
+    for ticket in tickets:
+        found = ISSUE_URL.search(ticket.get('path') or '') if ticket.get('source') == 'github' else None
+        if found:
+            said = run(found.group(1), found.group(2))
+            block = said[said.index('Left out of '):].rstrip() if 'Left out of ' in said else ''
+            if block:
+                out[f"{ticket.get('repo')}#{ticket.get('number')}"] = block
+    return out
 
 
 def close(wanted, dispatch=None, sources=None, gh=None):

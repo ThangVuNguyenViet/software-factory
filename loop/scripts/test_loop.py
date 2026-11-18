@@ -197,6 +197,13 @@ class Sweep(unittest.TestCase):
         self.assertIn('**Ship?** S (PR 9, abc)', text)
         self.assertIn('a #5: Q (needs-info)', text)
 
+    def test_the_ship_scripts_notes_are_listed_as_pr_links_in_place_of_comments(self):
+        note = {'repo': 'o/r', 'pr': 7, 'kind': 'ready-gate', 'head': 'b' * 40, 'text': 'Not ready to merge yet:\nno `ship/reviewed`.'}
+        text = loop.review_list([], [], notes=[note])
+        self.assertIn('### From the ship scripts', text)
+        self.assertIn('- [o/r#7](https://github.com/o/r/pull/7) (ready-gate, `bbbbbbbbb`): Not ready to merge yet: no `ship/reviewed`.', text)
+        self.assertNotIn('From the ship scripts', loop.review_list([], []))
+
     def test_review_list_leads_with_bluf_and_the_owners_request_and_passes_the_status_check(self):
         text = loop.review_list([{'effort': 'a', 'number': 5, 'title': 'Q', 'status': 'needs-info'}], [{'summary': 'S', 'report': 'r', 'pr': 9, 'commit': 'abc'}])
         lines = text.splitlines()
@@ -261,6 +268,17 @@ class Proposal(unittest.TestCase):
         self.assertIn('Before `start`: research not saved: add a `Research:` line.', text)
         unreadable = loop.start_gaps([issue], run=lambda command, **_: subprocess.CompletedProcess(command, 2, '', 'no network'))
         self.assertEqual(unreadable, {})
+
+    def test_ready_to_start_shows_the_brief_lines_a_ticket_leaves_out(self):
+        # sf#205: before `start <n>` the owner sees what of the use case no open ticket covers; it never blocks the start.
+        issue = {**startable(5), 'source': 'github', 'repo': 'here', 'path': 'https://github.com/o/r/issues/5'}
+        said = ('o/r#5: every start item is on the ticket\n'
+                'Left out of SALES-1: 2 lines no open ticket covers and the owner has not parked\n  · SALES-1.L01: ranks\n  · SALES-1.L02: CR\n')
+        gaps = loop.start_gaps([issue], run=lambda command, **_: subprocess.CompletedProcess(command, 0, said, ''))
+        self.assertEqual(gaps, {loop.label(issue): ['Left out of SALES-1: 2 lines']})
+        text = loop.review_list([], [], [{**issue, 'open_pulls': [], 'pulls_known': True, 'ticket_days': 1}], gaps=gaps)
+        self.assertIn('Left out of SALES-1: 2 lines no open ticket covers.', text)
+        self.assertNotIn('Before `start`', text)
 
 class Autostart(unittest.TestCase):
     AGENT = {'start': {'template': 'assets/start.md'}, 'propose': {'template': 'assets/propose.md'}}

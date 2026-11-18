@@ -20,7 +20,10 @@ apply: the idea-only stages for a ticket that is not a new idea, the UI referenc
 """
 
 import argparse
+import base64
 import datetime as dt
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -115,9 +118,10 @@ def ticket_text(ticket):
     )
 
 
-# The owner's verdicts on a UI ticket's references, as bin/reference-verdicts writes them onto the ticket: a marked block with the
+# The owner's verdicts on a UI ticket's references, as bin/reference-verdicts writes them into the ticket's description: a marked block with the
 # `References page:` link and one table row per reference, `| good | [Name](url) | note |`. The newest marked block counts.
 VERDICT_MARK = '<!-- ui-reference-verdicts -->'
+VERDICT_END = '<!-- /ui-reference-verdicts -->'
 PAGE_LINK = re.compile(r'(?i)references page:\**\s*<?(https://[^\s>)]+)')
 VERDICT_ROW = re.compile(r'^\|\s*(?P<verdict>[^|\n]*?)\s*\|\s*\[(?P<name>[^\]\n]*)\]\((?P<url>[^)\s]+)\)', re.MULTILINE)
 VERDICTS = {'good', 'bad', 'neutral'}
@@ -131,6 +135,8 @@ def verdict_problems(ticket):
     """What a UI ticket lacks of its judged references: the page link, the verdicts, a verdict on every reference."""
     texts = [ticket['issue'].get('body') or ''] + [c.get('body') or '' for c in ticket['comments']]
     block = next((text for text in reversed(texts) if VERDICT_MARK in text), None)
+    if block is not None:  # in the description the block sits between its marks; read only that
+        block = block[block.rindex(VERDICT_MARK) :].split(VERDICT_END, 1)[0]
     if block is None:
         page = any(PAGE_LINK.search(text) for text in texts)
         return [('the verdicts are not on the ticket' if page else 'no `References page:` link') + ' (run `bin/reference-verdicts`)']
@@ -161,6 +167,168 @@ def labels(issue):
 def latest_status(statuses, context):
     """GitHub lists a commit's statuses newest first; the first of a context is its state."""
     return next((s.get('state') for s in statuses if s.get('context') == context), None)
+
+
+# ---------------------------------------------------------------- the brief ledger (sf#205)
+
+COVERS = re.compile(r'(?im)^\s*\**Covers:?\**:?\s*(?P<ids>.+)$')
+ROW = re.compile(r'\b(?P<case>[A-Z][A-Z0-9]*(?:-[A-Z0-9.]*[A-Z0-9])?)\.L(?P<n>\d{2,})\b')
+ACCEPTED = re.compile(r'(?ims)^#+\s*accepted when\b.*?$(?P<body>.*?)(?=^#+\s|\Z)')
+
+
+def brief_ledger():
+    """bin/brief-ledger as a module, for its one way of comparing a quote with text."""
+    loader = importlib.machinery.SourceFileLoader('brief_ledger', str(ROOT / 'bin' / 'brief-ledger'))
+    spec_ = importlib.util.spec_from_loader('brief_ledger', loader)
+    module = importlib.util.module_from_spec(spec_)
+    loader.exec_module(module)
+    return module
+
+
+def ledgers(gh, cycle, repo):
+    """{case id: ledger} from the repository's default branch (`ledger_dir`/<case>.json), {} when it keeps none."""
+    folder = cycle.get('ledger_dir', 'requirements')
+    listing = gh.maybe(f'repos/{repo}/contents/{folder}')
+    found = {}
+    for item in listing if isinstance(listing, list) else []:
+        name = item.get('name') or ''
+        if not name.endswith('.json'):
+            continue
+        blob = gh.maybe(f'repos/{repo}/contents/{folder}/{name}')
+        try:
+            ledger = json.loads(base64.b64decode((blob or {}).get('content') or '').decode())
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(ledger, dict) and ledger.get('case'):
+            found[ledger['case']] = ledger
+    return found
+
+
+def covers(text):
+    """Every row id named on a `Covers:` line, in order."""
+    out = []
+    for m in COVERS.finditer(text or ''):
+        out += [
+            f'{r.group("case")}.L{r.group("n")}' for r in ROW.finditer(m.group('ids')) if f'{r.group("case")}.L{r.group("n")}' not in out
+        ]
+    return out
+
+
+def cases_named(ticket, known, ids):
+    """The ledger cases a ticket is about: named in its title, body or map, or by a row it covers."""
+    text = ' '.join(
+        [
+            ticket['issue'].get('title') or '',
+            ticket['issue'].get('body') or '',
+            (ticket['map'] or {}).get('title') or '',
+            (ticket['map'] or {}).get('body') or '',
+        ]
+    )
+    named = [c for c in known if re.search(r'(?<![\w.-])' + re.escape(c) + r'(?![\w-])', text)]
+    return sorted(set(named) | {i.rsplit('.L', 1)[0] for i in ids})
+
+
+def trace_problems(gh, cycle, repo, ticket):
+    """None when the ticket is not about a client use case with a ledger, else the list of what its trace lacks (empty when whole)."""
+    known = ledgers(gh, cycle, repo)
+    if not known:
+        return None
+    body = ticket['issue'].get('body') or ''
+    ids = covers(body)
+    cases = cases_named(ticket, known, ids)
+    if not cases:
+        return None
+    if not ids:
+        stage = next(s for s in cycle['stages'] if s['id'] == 'trace')
+        return [f'{stage["missing"]} (this ticket is about {", ".join(cases)})']
+    rows = {r['id']: r for c in known.values() for r in c.get('lines') or [] if not r.get('gone')}
+    problems = [f'`Covers:` names {i}, which no ledger has (requirements/{i.rsplit(".L", 1)[0]}.json)' for i in ids if i not in rows]
+    accepted = ACCEPTED.search(body)
+    where = accepted.group('body') if accepted else body
+    ledger = brief_ledger()
+    for i in ids:
+        if i in rows and not ledger.in_brief(rows[i]['quote'], {'parts': [('Accepted', where)]}):
+            problems.append(f'Accepted when does not quote {i} from the brief: "{rows[i]["quote"]}"')
+    return problems
+
+
+def left_out(gh, cycle, repo, ticket):
+    """For each case the ticket is about: the rows no open ticket covers and the owner has not parked, as `ID: quote`."""
+    known = ledgers(gh, cycle, repo)
+    if not known or not ticket:
+        return {}
+    cases = cases_named(ticket, known, covers(ticket['issue'].get('body') or ''))
+    if not cases:
+        return {}
+    covered = set()
+    for issue in gh.maybe(f'repos/{repo}/issues?state=open&per_page=100') or []:
+        if not issue.get('pull_request'):
+            covered |= set(covers(issue.get('body') or ''))
+    return {
+        case: [
+            f'{r["id"]}: {r["quote"]}'
+            for r in known[case].get('lines') or []
+            if not r.get('gone') and r.get('status') not in ('built', 'parked') and r['id'] not in covered
+        ]
+        for case in cases
+    }
+
+
+# ---------------------------------------------------------------- stated gaps and stubs need tickets (sf#206)
+
+GAP_HEAD = re.compile(r'(?i)^\s*(?:#+\s*|\*\*|__)?\s*(?:not done(?: here)?|still missing)\b[^\n]*$')
+OTHER_HEAD = re.compile(r'^\s*(?:#+\s|\*\*[^*]+\*\*\s*:?\s*$|[A-Z][^.\n]{0,60}:\s*$)')
+BULLET = re.compile(r'^\s*(?:[-*+]|\d+[.)])\s+(?P<text>.+)$')
+STUB = re.compile(r'STUB\((?P<row>[A-Z][A-Z0-9]*(?:-[A-Z0-9.]*[A-Z0-9])?\.L\d{2,})\)')
+DETAILS = {}
+
+
+def gap_bullets(body):
+    """The bullets under each `Not done`, `Still missing` or `Not done here` heading of a PR description."""
+    out, inside = [], False
+    for line in (body or '').splitlines():
+        if GAP_HEAD.match(line):
+            inside = True
+            continue
+        bullet = BULLET.match(line)
+        if inside and bullet:
+            out.append(bullet.group('text').strip())
+        elif inside and line.strip() and (OTHER_HEAD.match(line) or not line.startswith((' ', '\t'))):
+            inside = False
+    return out
+
+
+def added_stubs(gh, repo, number):
+    """(file, text) for each line the PR adds that declares a STUB(<row>)."""
+    out = []
+    for item in gh.maybe(f'repos/{repo}/pulls/{number}/files?per_page=100') or []:
+        for line in (item.get('patch') or '').splitlines():
+            if line.startswith('+') and not line.startswith('+++') and STUB.search(line):
+                out.append((item.get('filename') or '?', line[1:].strip()))
+    return out
+
+
+def gap_problems(gh, repo, pull):
+    """Each stated gap or new STUB with no link to an open ticket other than the ones the PR closes."""
+    body = pull.get('body') or ''
+    closing = {(r or repo).lower() + f'#{n}' for r, n in ((m.group('repo'), m.group('n')) for m in CLOSES.finditer(body))}
+
+    def open_ticket(text):
+        for ref_repo, n in refs(text, repo):
+            if f'{ref_repo.lower()}#{n}' in closing or (ref_repo.lower() == repo.lower() and n == pull['number']):
+                continue
+            issue = gh.maybe(f'repos/{ref_repo}/issues/{n}')
+            if issue and not issue.get('pull_request') and issue.get('state') == 'open':
+                return True
+        return False
+
+    problems = [f'"{b[:120]}" (under Not done or Still missing) links no open ticket' for b in gap_bullets(body) if not open_ticket(b)]
+    problems += [
+        f'{name}: `{text[:120]}` declares a stub with no open ticket on its line'
+        for name, text in added_stubs(gh, repo, pull['number'])
+        if not open_ticket(text)
+    ]
+    return problems
 
 
 LOCAL_PAGE = re.compile(r'\*\*Review page:\*\*\s+file://(?P<path>\S+)')
@@ -206,6 +374,15 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
             result[stage['id']] = 'n/a'
             continue
         kind = stage['check']
+        if kind == 'gaps':
+            found = gap_problems(gh, repo, pull)
+            DETAILS[(repo.lower(), pull['number'], stage['id'])] = found
+            result[stage['id']] = 'missing' if found else 'ok'
+            continue
+        if kind == 'trace':
+            traced = trace_problems(gh, cycle, repo, ticket) if ticket else None
+            result[stage['id']] = 'n/a' if traced is None else ('missing' if traced else 'ok')
+            continue
         ok = False
         bad = False
         if kind == 'ticket':
@@ -296,7 +473,13 @@ def gate(gh, cycle, repo, number, which, skip=()):
     stages, _, _ = check_pr(gh, cycle, repo, pull, {p['head']['ref'] for p in pulls}, entry.get('default', 'main'))
     titles = {s['id']: s for s in cycle['stages']}
     need = cycle['gate_ready'] if which == 'ready' else cycle['gate_merge']
-    return [f'{titles[s]["title"]}: {titles[s]["artifact"]}' for s in need if s not in skip and stages.get(s) in ('missing', 'bad')]
+    out = []
+    for s in need:
+        if s in skip or stages.get(s) not in ('missing', 'bad'):
+            continue
+        detail = DETAILS.get((repo.lower(), number, s))
+        out.append(f'{titles[s]["title"]}: ' + ('; '.join(detail) if detail else titles[s]['artifact']))
+    return out
 
 
 def start_gate(gh, cycle, repo, number):
@@ -313,6 +496,9 @@ def start_gate(gh, cycle, repo, number):
             found = verdict_problems(ticket)
             if found:
                 problems.append(f'{missing} ({"; ".join(found)})')
+            continue
+        if stage['check'] == 'trace':
+            problems += trace_problems(gh, cycle, repo, ticket) or []
             continue
         ok = on_map(ticket, text) if stage['check'] == 'map' else bool(re.search(stage['pattern'], text))
         if not ok:
@@ -382,9 +568,16 @@ def main(argv=None):
             return 2
         if problems:
             print(f'{args.repo[0]}#{args.ticket} may not start yet:\n' + '\n'.join(f'- {p}' for p in problems))
-            return 1
-        print(f'{args.repo[0]}#{args.ticket}: every start item is on the ticket')
-        return 0
+        else:
+            print(f'{args.repo[0]}#{args.ticket}: every start item is on the ticket')
+        # What starting this leaves out of its case (sf#205), so the owner sees it before `start <n>`. Never a `- ` line: it blocks nothing.
+        ticket = ticket_at(gh, args.repo[0], args.ticket)
+        for case, rows in left_out(gh, cycle, args.repo[0], ticket).items():
+            print(
+                f'Left out of {case}: {len(rows)} line{"s" * (len(rows) != 1)} no open ticket covers and the owner has not parked'
+                + ''.join(f'\n  · {r}' for r in rows)
+            )
+        return 1 if problems else 0
     if args.gate:
         if not args.repo or not args.pr:
             parser.error('--gate needs --repo and --pr')

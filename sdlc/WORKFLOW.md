@@ -12,8 +12,10 @@ stateDiagram-v2
   grill: Ask pinned down (grill)
   ticket: Ticket filed
   wayfinder: Ticket placed on the map (wayfinder)
+  trace: Ticket names the brief lines it covers
   start: Owner gate 1, Owner starts the ticket
   build: Built as stacked PRs
+  gaps: Every stated gap and stub has a ticket
   gate: Local gate passed on the head
   review: Linked ship review page for the head
   ship_command: Terminal ship command on the page
@@ -32,10 +34,14 @@ stateDiagram-v2
   research --> wayfinder: bug
   references --> wayfinder: bug
   ticket --> wayfinder: idea
+  wayfinder --> trace: a client use case
   wayfinder --> start
+  trace --> start
   start --> research: start refused, a start item is missing
   start --> build: owner replies start n
-  build --> gate
+  build --> gaps
+  gaps --> build: a gap has no ticket
+  gaps --> gate
   gate --> build: gate failed
   gate --> review
   review --> ship_command
@@ -57,19 +63,21 @@ stateDiagram-v2
 | 4 | Ask pinned down (grill) (`grill`) | agent | a new idea (labels: `needs-explainer`, `use-case`, `idea`, or its map) | The grill's answers, the agent's recommended answer where nobody replied: a `grill-log.jsonl` link or a Decisions section on the ticket or its map. |
 | 5 | Ticket filed (`ticket`) | agent | every PR | A GitHub issue the PR closes or names (`Closes #n`, `Ticket: n`, `owner/repo#n`). For an idea the grill files the tickets; for a plain bug the ticket comes first. |
 | 6 | Ticket placed on the map (wayfinder) (`wayfinder`) | agent | every PR | The ticket is a sub-issue of a `wayfinder:map` issue, or names its map (`Map: #n`). |
-| 7 | Owner starts the ticket (`start`) | owner | every PR | The owner's `start <n>`, which `bin/sdlc-check --gate start --repo R --ticket N` lets through only when the ticket has every `gate_start` artifact. The started worker claims the ticket (an assignee, loop/assets/start.md), which the PR table reads. |
-| 8 | Built as stacked PRs (`build`) | agent | every PR | The PR's base is the default branch or the head branch of another open PR (a stack). |
-| 9 | Local gate passed on the head (`gate`) | script | every PR | Commit status `local/gate` success on the PR's head (`ship local-ci`), or `ship/reviewed` success, which the ship script posts only after the gate passed. |
-| 10 | Linked ship review page for the head (`review`) | script | every PR | The PR description links the published review page and names the head commit (7+ characters). The page is few words, mostly visual (owner, 2026-11-15): it leads with a Mermaid diagram of what changed and shows the system diff and the workflow diff as visuals (the before and after statechart, graphs), screenshots or before/after images, and the terminal ship command; prose is captions and a short summary; numbers go in tables. bin/ship review-page check fails a ship page with no visual, over ship.json review.leadWords (60) words before its first visual, or over review.proseWords (300) words of prose. |
-| 11 | Terminal ship command on the page (`ship_command`) | script | every PR | The published page shows the terminal command that merges this PR at the reviewed head (the PR description counts only when the page is not readable from the machine that checks), e.g. `ship merge <n> --commit <sha>`, `node scripts/ship/merge.mjs <n>` or `bin/ship --pr <n>`. |
-| 12 | Reviewed head marked (ready) (`reviewed`) | script | every PR | Commit status `ship/reviewed` success on the head. No PR is ever a draft (owner, 2026-11-15); the ready gate marks any draft ready. |
-| 13 | Owner ships the reviewed head (`ship`) | owner | after the merge | The owner runs the terminal ship command (or presses Merge). The ticket loop's record of the merge (ledger `loop-ran`, written by on_github.py; nothing is posted on GitHub) says it merged the commit the owner reviewed. |
-| 14 | Unlocked tickets proposed (`startable`) | script | after the merge | The loop wrote what the merge unlocked to plans/reports/loop/needs-review.md (its ledger `loop-ran` record counts it), each ticket as its GitHub link with any start item it lacks; the agent proposes them and nothing starts without `start <n>`. |
+| 7 | Ticket names the brief lines it covers (`trace`) | agent | a client use case with a brief ledger (`requirements/<case>.json`) | A ticket for a client use case that has a brief ledger (`requirements/<case>.json`, bin/brief-ledger) carries `Covers: SALES-1.L03, SALES-1.L09`, naming rows the ledger has, and its Accepted when quotes each covered line from the brief. `start <n>` also lists the case's lines that no open ticket covers and the owner has not parked. |
+| 8 | Owner starts the ticket (`start`) | owner | every PR | The owner's `start <n>`, which `bin/sdlc-check --gate start --repo R --ticket N` lets through only when the ticket has every `gate_start` artifact. The started worker claims the ticket (an assignee, loop/assets/start.md), which the PR table reads. |
+| 9 | Built as stacked PRs (`build`) | agent | every PR | The PR's base is the default branch or the head branch of another open PR (a stack). |
+| 10 | Every stated gap and stub has a ticket (`gaps`) | agent | every PR | Each bullet under a `Not done`, `Still missing` or `Not done here` heading in the PR description, and each `STUB(<CASE>.L<nn>)` the PR adds to the code (a brief line the build fakes, such as replies composed in code), links an open ticket other than the one the PR closes. The review page shows every STUB in red under Brief coverage (bin/brief-ledger coverage). |
+| 11 | Local gate passed on the head (`gate`) | script | every PR | Commit status `local/gate` success on the PR's head (`ship local-ci`), or `ship/reviewed` success, which the ship script posts only after the gate passed. |
+| 12 | Linked ship review page for the head (`review`) | script | every PR | The PR description links the published review page and names the head commit (7+ characters). The page is few words, mostly visual (owner, 2026-11-15): it leads with a Mermaid diagram of what changed and shows the system diff and the workflow diff as visuals (the before and after statechart, graphs), screenshots or before/after images, and the terminal ship command; prose is captions and a short summary; numbers go in tables. bin/ship review-page check fails a ship page with no visual, over ship.json review.leadWords (60) words before its first visual, or over review.proseWords (300) words of prose. |
+| 13 | Terminal ship command on the page (`ship_command`) | script | every PR | The published page shows the terminal command that merges this PR at the reviewed head (the PR description counts only when the page is not readable from the machine that checks), e.g. `ship merge <n> --commit <sha>`, `node scripts/ship/merge.mjs <n>` or `bin/ship --pr <n>`. |
+| 14 | Reviewed head marked (ready) (`reviewed`) | script | every PR | Commit status `ship/reviewed` success on the head. No PR is ever a draft (owner, 2026-11-15); the ready gate marks any draft ready. |
+| 15 | Owner ships the reviewed head (`ship`) | owner | after the merge | The owner runs the terminal ship command (or presses Merge). The ticket loop's record of the merge (ledger `loop-ran`, written by on_github.py; nothing is posted on GitHub) says it merged the commit the owner reviewed. |
+| 16 | Unlocked tickets proposed (`startable`) | script | after the merge | The loop wrote what the merge unlocked to plans/reports/loop/needs-review.md (its ledger `loop-ran` record counts it), each ticket as its GitHub link with any start item it lacks; the agent proposes them and nothing starts without `start <n>`. |
 
 ## Paths
 
-- A new idea: `research` → `references` → `explainer` → `grill` → `ticket` → `wayfinder` → `start` → `build` → `gate` → `review` → `ship_command` → `reviewed` → `ship` → `startable`.
-- A plain bug: the ticket comes first: `ticket` → `research` → `references` → `wayfinder` → `start` → `build` → `gate` → `review` → `ship_command` → `reviewed` → `ship` → `startable`.
+- A new idea: `research` → `references` → `explainer` → `grill` → `ticket` → `wayfinder` → `trace` → `start` → `build` → `gaps` → `gate` → `review` → `ship_command` → `reviewed` → `ship` → `startable`.
+- A plain bug: the ticket comes first: `ticket` → `research` → `references` → `wayfinder` → `trace` → `start` → `build` → `gaps` → `gate` → `review` → `ship_command` → `reviewed` → `ship` → `startable`.
 
 ## The owner's two gates
 
@@ -80,9 +88,9 @@ The cycle stops for the owner at 2 stages and nowhere else (bold in the chart); 
 
 ## Checks
 
-- Start (owner gate 1), checked on the ticket (its body, comments and its map), never on the PR: `start <n>` goes ahead only when Research checked and saved, UI references judged by the owner, Use-case explainer, Ask pinned down (grill), Ticket placed on the map (wayfinder) have their artifacts (`bin/sdlc-check --gate start --repo <owner/name> --ticket <n>`, which names each missing item; the explainer and grill only for an idea, the judged UI references only for a ticket that builds UI).
-- Ready for review (no PR is ever a draft): a PR is up for review only when Ticket filed, Built as stacked PRs, Local gate passed on the head, Linked ship review page for the head, Terminal ship command on the page have their artifacts (`bin/sdlc-check --gate ready`, run by `ship/ready-gate.mjs`).
-- Ship (owner gate 2): the Merge button and the terminal ship command merge only when Ticket filed, Built as stacked PRs, Local gate passed on the head, Linked ship review page for the head, Terminal ship command on the page, Reviewed head marked (ready) have theirs (`bin/sdlc-check --gate merge`). The start items show in the PR table but never block ready or merge.
+- Start (owner gate 1), checked on the ticket (its body, comments and its map), never on the PR: `start <n>` goes ahead only when Research checked and saved, UI references judged by the owner, Use-case explainer, Ask pinned down (grill), Ticket placed on the map (wayfinder), Ticket names the brief lines it covers have their artifacts (`bin/sdlc-check --gate start --repo <owner/name> --ticket <n>`, which names each missing item; the explainer and grill only for an idea, the judged UI references only for a ticket that builds UI, the brief lines only for a client use case).
+- Ready for review (no PR is ever a draft): a PR is up for review only when Ticket filed, Built as stacked PRs, Every stated gap and stub has a ticket, Local gate passed on the head, Linked ship review page for the head, Terminal ship command on the page have their artifacts (`bin/sdlc-check --gate ready`, run by `ship/ready-gate.mjs`).
+- Ship (owner gate 2): the Merge button and the terminal ship command merge only when Ticket filed, Built as stacked PRs, Every stated gap and stub has a ticket, Local gate passed on the head, Linked ship review page for the head, Terminal ship command on the page, Reviewed head marked (ready) have theirs (`bin/sdlc-check --gate merge`). The start items show in the PR table but never block ready or merge.
 - A PR whose head branch matches `^wip/` is not in the cycle: preserved local work from 2026-11-11, not a change in the cycle; close it or give it a ticket.
 
 ## Rules every stage keeps

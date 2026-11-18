@@ -16,7 +16,14 @@
   brief-ledger report [ID ...] [--dir requirements] [--json]
         the coverage count per case, for example `SALES-1: 7 of 62 built (30 part, 25 not, 0 parked)`.
   brief-ledger set <ROW-ID> [--status S] [--ticket N ...] [--decision-by WHO --decision-date D --decision-link URL] [--dir requirements]
-        changes one row, so no agent edits the JSON by hand.
+        changes one row, so no agent edits the JSON by hand. `--status built` needs `--pr N --repo OWNER/NAME`: a merged PR whose
+        description or ticket covers the row (`Covers:`), and no STUB in the checkout may name it.
+  brief-ledger stubs [--json]
+        every `STUB(<ROW-ID>)` declared in the checkout's code: a line the build fakes (for example replies composed in code), which
+        the review page shows in red and which keeps that row from `built`.
+  brief-ledger coverage [--covers ID,...] [--base REF] [--html]
+        the Brief coverage block for a review page: each ledger line this change covers (--covers, and every row whose status moved
+        since REF) with its status, the case's whole count, and every STUB in red. review/review-page.mjs build puts it at the top.
   brief-ledger handoff <transcript ...> [--dir requirements] [--out FILE] [--since ISO]
         when work moves between harnesses, pulls every message a person wrote from the transcripts (Claude Code and Pi .jsonl, AO's
         Pi sessions, or a plain {"role","text","ts"} .jsonl), not only one kind, into one checklist. Every message that names a case,
@@ -36,6 +43,7 @@ import html
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.request
 from pathlib import Path
@@ -217,6 +225,8 @@ def init(args):
                 continue
             if quote == '@source' or quote.startswith('@source '):
                 source = quote[len('@source') :].strip() or None
+                if source and not re.match(r'https?://', source) and not Path(source).exists():
+                    source = os.path.relpath(Path(args.quotes).parent / source)  # beside the quotes file
                 continue
             where = read_case(source, args.case) if source else case
             if not in_brief(quote, where):
@@ -387,6 +397,11 @@ def set_row(args):
     entry = next((e for e in ledger['lines'] if e['id'] == args.row), None)
     if not entry:
         raise SystemExit(f'brief-ledger: {m.group(1)} has no row {args.row}')
+    if args.status == 'built':
+        why = built_problem(args.row, args.pr, args.repo, args.dir)
+        if why:
+            print(why)
+            return 1
     if args.status:
         entry['status'] = args.status
     if args.ticket:
@@ -400,6 +415,153 @@ def set_row(args):
     save(args.dir, ledger)
     print(f'{args.row}: {entry["status"]}' + (f', tickets {", ".join(map(str, entry["tickets"]))}' if entry['tickets'] else ''))
     return 0
+
+
+# ---------------------------------------------------------------- stubs and coverage (sf#206)
+
+STUB = re.compile(r'STUB\((?P<row>[A-Z][A-Z0-9]*(?:-[A-Z0-9.]*[A-Z0-9])?\.L\d{2,})\)\s*:?\s*(?P<why>.*)')
+COVERS = re.compile(r'(?im)^\s*\**Covers:?\**:?\s*(?P<ids>.+)$')
+
+
+def git(*args, check=True):
+    done = subprocess.run(['git', *args], capture_output=True, text=True, check=False)
+    if check and done.returncode:
+        raise SystemExit(f'brief-ledger: git {" ".join(args)}: {done.stderr.strip()}')
+    return done.stdout
+
+
+def find_stubs(folder='requirements'):
+    """[{file, line, row, why}] for every STUB(<row>) in the tracked files, the ledger itself left out."""
+    said = git('grep', '-nIE', r'STUB\([A-Z][A-Z0-9.-]*\.L[0-9]{2,}\)', '--', '.', f':!{folder}', ':!*.quotes', check=False)
+    out = []
+    for raw in said.splitlines():
+        path, _, rest = raw.partition(':')
+        number, _, text = rest.partition(':')
+        for m in STUB.finditer(text):
+            out.append(
+                {
+                    'file': path,
+                    'line': int(number),
+                    'row': m.group('row'),
+                    'why': re.sub(r'\s*(\*/|-->|#}|%>)\s*$', '', m.group('why')).strip(),
+                }
+            )
+    return out
+
+
+def stubs(args):
+    found = find_stubs(args.dir)
+    if args.json:
+        print(json.dumps(found, indent=1))
+    else:
+        print('\n'.join(f'{s["file"]}:{s["line"]}: STUB({s["row"]}) {s["why"]}' for s in found) or 'no STUB in this checkout')
+    return 0
+
+
+def covered_ids(text):
+    out = []
+    for m in COVERS.finditer(text or ''):
+        out += [f'{r.group(1)}.L{r.group(2)}' for r in ROW_ID.finditer(m.group('ids'))]
+    return list(dict.fromkeys(out))
+
+
+def at_base(base, folder, case):
+    text = git('show', f'{base}:{Path(folder).as_posix()}/{case}.json', check=False)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return None
+
+
+def coverage_rows(args):
+    """[(ledger, counts, [(row, old status or None)], stubs of the case)] for each case this change touches."""
+    wanted = set(covered_ids('Covers: ' + (args.covers or '')))
+    found = find_stubs(args.dir)
+    out = []
+    for case in all_cases(args.dir):
+        ledger = load(args.dir, case)
+        before = {r['id']: r['status'] for r in (at_base(args.base, args.dir, case) or {}).get('lines') or []} if args.base else {}
+        rows = []
+        for entry in ledger['lines']:
+            if entry.get('gone'):
+                continue
+            moved = before.get(entry['id']) if args.base and before.get(entry['id']) != entry['status'] else None
+            if entry['id'] in wanted or moved or (args.base and entry['id'] not in before and before):
+                rows.append((entry, moved))
+        case_stubs = [s for s in found if s['row'].rsplit('.L', 1)[0] == case]
+        if rows or case_stubs or not wanted:
+            out.append((ledger, counts(ledger), rows, case_stubs))
+    return out
+
+
+def esc(text):
+    return html.escape(str(text), quote=True)
+
+
+TAG = {'built': 'good', 'part': 'warn', 'not': 'bad', 'parked': 'mid'}
+
+
+def coverage(args):
+    data = coverage_rows(args)
+    if not args.html:
+        for ledger, c, rows, case_stubs in data:
+            print(f'{c["case"]}: {c["built"]} of {c["lines"]} built ({c["part"]} part, {c["not"]} not, {c["parked"]} parked)')
+            for entry, moved in rows:
+                print(f'  {entry["id"]} {entry["status"]}{f" (was {moved})" if moved else ""}: {entry["quote"]}')
+            for stub in case_stubs:
+                print(f'  STUB {stub["row"]} {stub["file"]}:{stub["line"]}: {stub["why"]}')
+        return 0
+    parts = ['<section data-brief-coverage>', '<h2>Brief coverage</h2>']
+    if not data:
+        parts.append('<p class="small">No brief ledger in this repository.</p>')
+    for ledger, c, rows, case_stubs in data:
+        parts.append(
+            f'<p data-case="{esc(c["case"])}"><b>{esc(c["case"])}: {c["built"]} of {c["lines"]} built</b> '
+            f'<span class="small">({c["part"]} part, {c["not"]} not, {c["parked"]} parked)</span></p>'
+        )
+        if rows:
+            parts.append('<table><thead><tr><th>Line</th><th>The brief says</th><th>Status</th></tr></thead><tbody>')
+            for entry, moved in rows:
+                mark = f' <span class="small" data-moved="{esc(moved)}">was {esc(moved)}</span>' if moved else ''
+                parts.append(
+                    f'<tr><td><code>{esc(entry["id"])}</code></td><td>{esc(entry["quote"])}</td>'
+                    f'<td><span class="tag {TAG.get(entry["status"], "mid")}">{esc(entry["status"])}</span>{mark}</td></tr>'
+                )
+            parts.append('</tbody></table>')
+        for stub in case_stubs:
+            parts.append(
+                f'<p class="bad" data-stub="{esc(stub["row"])}"><b>STUB {esc(stub["row"])}</b>: {esc(stub["why"]) or "faked in code"} '
+                f'<code>{esc(stub["file"])}:{stub["line"]}</code></p>'
+            )
+    parts.append('</section>')
+    print('\n'.join(parts))
+    return 0
+
+
+def gh_get(path):
+    done = subprocess.run([os.environ.get('SDLC_GH', 'gh'), 'api', '-X', 'GET', path], capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise SystemExit(f'brief-ledger: GitHub could not be read: {path}: {(done.stderr or done.stdout).strip()[:200]}')
+    return json.loads(done.stdout or 'null')
+
+
+def built_problem(row_id, pr, repo, folder):
+    """Why row_id may not be set to built on the strength of PR pr, or None: the PR merged, it covers the row, and no STUB names it."""
+    if not pr or not repo:
+        return f'{row_id}: `built` needs --pr N --repo OWNER/NAME, the merged PR that covers it'
+    named = [s for s in find_stubs(folder) if s['row'] == row_id]
+    if named:
+        return f'{row_id}: a STUB still names it ({named[0]["file"]}:{named[0]["line"]}): it is part built until the stub goes'
+    pull = gh_get(f'repos/{repo}/pulls/{pr}')
+    if not pull.get('merged_at'):
+        return f'{row_id}: PR {pr} has not merged'
+    texts = [pull.get('body') or '']
+    for m in re.finditer(r'(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)|\bTicket:\s*#?(\d+)', pull.get('body') or ''):
+        issue = gh_get(f'repos/{repo}/issues/{m.group(1) or m.group(2)}')
+        texts.append((issue or {}).get('body') or '')
+    if row_id not in covered_ids('\n'.join(texts)):
+        return f'{row_id}: PR {pr} and its ticket do not cover it (no `Covers: {row_id}`)'
+    return None
 
 
 # ---------------------------------------------------------------- handoff
@@ -499,6 +661,14 @@ def main(argv=None):
     p.add_argument('--decision-by')
     p.add_argument('--decision-date')
     p.add_argument('--decision-link')
+    p.add_argument('--pr', help='with --status built: the merged PR that covers the row')
+    p.add_argument('--repo', help='with --pr: OWNER/NAME')
+    p = sub.add_parser('stubs')
+    p.add_argument('--json', action='store_true')
+    p = sub.add_parser('coverage')
+    p.add_argument('--covers', default='', help='the row ids this change covers, comma-separated')
+    p.add_argument('--base', help='the commit to compare statuses with (marks the rows that moved)')
+    p.add_argument('--html', action='store_true')
     p = sub.add_parser('handoff')
     p.add_argument('transcripts', nargs='+')
     p.add_argument('--out')
@@ -506,7 +676,17 @@ def main(argv=None):
     for p in sub.choices.values():
         p.add_argument('--dir', default=os.environ.get('BRIEF_LEDGER_DIR', 'requirements'))
     args = parser.parse_args(argv)
-    return {'init': init, 'diff': diff, 'check': check, 'report': report, 'set': set_row, 'handoff': handoff}[args.command](args)
+    commands = {
+        'init': init,
+        'diff': diff,
+        'check': check,
+        'report': report,
+        'set': set_row,
+        'handoff': handoff,
+        'stubs': stubs,
+        'coverage': coverage,
+    }
+    return commands[args.command](args)
 
 
 if __name__ == '__main__':
