@@ -1,4 +1,4 @@
-"""bin/review-gate: the `ao-review` status on a PR's exact head, the ledger record the merge reaction reads, and the owner's opt-out.
+"""bin/ship review-gate: the `ao-review` status on a PR's exact head, the ledger record the merge reaction reads, and the owner's opt-out.
 AO and GitHub are fakes; nothing is posted for real."""
 
 import importlib.machinery

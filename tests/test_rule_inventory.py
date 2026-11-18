@@ -1,4 +1,4 @@
-"""bin/rule-inventory: per project, where the owner's rules live, which have a rule table, and whether AO points at the rules files."""
+"""bin/sdlc rule-inventory: per project, where the owner's rules live, which have a rule table, and whether AO points at the rules files."""
 
 import json
 import os
@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-INVENTORY = Path(__file__).resolve().parent.parent / 'bin' / 'rule-inventory'
+INVENTORY = Path(__file__).resolve().parent.parent / 'libexec' / 'rule-inventory'
 
 
 class RuleInventory(unittest.TestCase):

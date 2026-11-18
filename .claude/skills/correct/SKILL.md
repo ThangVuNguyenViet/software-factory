@@ -33,7 +33,7 @@ Fix the most frequent class now, one commit each, with the repository's ticket t
 
 ## Keep the rule table
 
-Each AGENTS.md has a table under "Rules and what enforces them" with the columns `Rule | Enforced by`. The enforcer is the script, lint, hook or test in backticks, or `none`. `bin/rule-table --check` (software-factory) lists the rules enforced by none and fails when an enforcer path no longer exists.
+Each AGENTS.md has a table under "Rules and what enforces them" with the columns `Rule | Enforced by`. The enforcer is the script, lint, hook or test in backticks, or `none`. `bin/sdlc rule-table --check` (software-factory) lists the rules enforced by none and fails when an enforcer path no longer exists.
 
 When the owner corrects you, fix the mistake and add the rule. If the rule was already in the table with `none`, that is a repeat: fix it at the highest layer in the same change and name the enforcer. Drop a rule once its mistake cannot happen.
 

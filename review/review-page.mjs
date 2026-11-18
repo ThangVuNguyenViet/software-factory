@@ -359,7 +359,7 @@ export function shipFromArgs(args, { cwd = process.cwd(), env = process.env } = 
 }
 
 /**
- * The Brief coverage block (sf#206) for a page in a repository that keeps a brief ledger (requirements/<case>.json): bin/brief-ledger
+ * The Brief coverage block (sf#206) for a page in a repository that keeps a brief ledger (requirements/<case>.json): libexec/brief-ledger
  * coverage's HTML for --covers and --base, or null when the repository keeps none. It goes at the top, next to the ship command.
  */
 export function coverageFromArgs(args, { cwd = process.cwd(), run = execFileSync } = {}) {
@@ -370,7 +370,7 @@ export function coverageFromArgs(args, { cwd = process.cwd(), run = execFileSync
     return null
   }
   if (!existsSync(join(top, 'requirements'))) return null
-  const ledger = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'brief-ledger')
+  const ledger = join(dirname(fileURLToPath(import.meta.url)), '..', 'libexec', 'brief-ledger')
   const extra = [...(option(args, '--covers') ? ['--covers', option(args, '--covers')] : []), ...(option(args, '--base') ? ['--base', option(args, '--base')] : [])]
   return run('python3', [ledger, 'coverage', '--html', '--dir', 'requirements', ...extra], { cwd: top, encoding: 'utf8' })
 }

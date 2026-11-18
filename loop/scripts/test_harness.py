@@ -38,6 +38,7 @@ def setUpModule():
     folder = tempfile.TemporaryDirectory()
     os.environ['SHIP_LEDGER_DIR'] = str(Path(folder.name, 'ledger'))
     os.environ['LOOP_AO'] = '/nonexistent/ao'
+    os.environ['SDLC_CHECK'] = 'true'  # every ticket here passes `bin/sdlc check --gate start`; the gate's own tests say otherwise
     os.environ['PATH'] = os.pathsep.join(d for d in os.environ['PATH'].split(os.pathsep) if not Path(d, 'ao').exists())
     os.environ.pop('SF_HARNESS', None)
 
@@ -283,6 +284,32 @@ class Unreachable(Base):
         self.assertEqual(recorded, [('o/r', 38)])
         self.assertNotIn('loop_failed', done)
         self.assertTrue(done['launched']['propose_only'])
+
+
+
+class OutsideTheLoop(unittest.TestCase):
+    """The merge, ship and machine scripts read the same harness, without PyYAML on macOS's /usr/bin/python3, and a worker's own
+    session decides for the ship steps it runs."""
+
+    def test_loop_yaml_is_read_without_pyyaml(self):
+        use = launch.load_spec()['harness']['use']
+        with mock.patch.dict(sys.modules, {'yaml': None}):
+            self.assertEqual(harness.light_spec(), {'harness': {'use': use}})
+
+    def test_a_worker_session_decides_for_the_ship_steps_else_the_harness_in_use(self):
+        here = harness.here({'AO_SESSION_ID': 'acme-4', 'SF_HARNESS': 'none'})
+        self.assertEqual((here.name, here.session), ('ao', 'acme-4'))
+        self.assertEqual(harness.here({'SF_HARNESS': 'claude-project'}).name, 'claude-project')
+        unknown = harness.current({'SF_HARNESS': 'tmux'})
+        self.assertEqual((unknown.name, unknown.keeps_sessions), ('none', False))
+        self.assertIn("unknown harness 'tmux'", unknown.unreachable)
+
+    def test_a_harness_without_sessions_reviews_and_merges_nothing_and_lists_the_sdlc_repositories(self):
+        adapter = harness.chosen(spec_with('claude-project'), {'SHIP_LEDGER_DIR': str(Path(folder.name, 'cp'))})
+        self.assertEqual((adapter.review_state('u', 'a' * 40), adapter.listing(), adapter.reviewer), ('none', [], False))
+        with self.assertRaises(harness.Unreachable):
+            adapter.merge_pr(7, 'u', 'a' * 40)
+        self.assertIn('ThangVuNguyenViet/software-factory', adapter.projects())
 
 
 if __name__ == '__main__':

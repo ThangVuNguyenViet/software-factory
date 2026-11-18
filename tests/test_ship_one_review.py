@@ -1,4 +1,4 @@
-"""One code review per head (owner, 2026-11-12; bin/ship_review.py, with pi/ao-role-tools/worker-gate.mjs refusing --rerun).
+"""One code review per head (owner, 2026-11-12; libexec/ship_review.py, with pi/ao-role-tools/worker-gate.mjs refusing --rerun).
 `bin/ship --pr N --page FILE` starts AO's native review once a head's gate passed,
 records it in the signed receipt and shows it on the page. Each rule has its test:
   - a second run on the same head makes no `ao review trigger` call;

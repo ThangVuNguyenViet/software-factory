@@ -2,10 +2,11 @@
 // No PR is ever a draft (owner, 2026-11-15: "I NEVER WANT ANY PR TO BE IN DRAFT"). On every push this gate marks a draft PR ready and
 // checks whether a ready PR may merge as it is:
 //   1. the review status (ship.json review.context, default ship/reviewed) is success on its current head; the publish step posts it
-//      only after it checked the review page stamped for that head. With --local, a valid local receipt from bin/ship-local for that
+//      only after it checked the review page stamped for that head. With --local, a valid local receipt from libexec/ship-local for that
 //      head (gate passed, signed on this machine, page unchanged; ship/receipt.mjs) counts the same, so GitHub need not be reachable;
-//   2. every SDLC stage before review has its artifact (bin/sdlc-check --gate ready);
-//   3. with --local (on the reviewing machine), the PR's review page is registered and stamped for the head (ship/check-local-review.mjs);
+//   2. every SDLC stage before review has its artifact (bin/sdlc check --gate ready);
+//   3. with --local (on the reviewing machine), the PR's review page is registered and stamped for the head in the page registry of the
+//      harness in use (ship/publishers/index.mjs pageRegistry; a harness without one fails closed);
 //   4. bin/ship pr-ready says GitHub can merge it as it is (open, CLEAN). This gate calls it and never re-checks mergeability itself.
 // What a PR that fails one lacks is printed and kept as its note in the ship ledger (ship/notes.mjs), which the loop's needs-review.md
 // lists; nothing is posted on the PR (owner, 2026-11-17: no PR or issue comments from scripts). It never changes draft state except to
@@ -16,13 +17,13 @@
 // The Mac runs it without --local on every opened, pushed, reopened and ready_for_review PR: the reactor's bin/ship local-ci on-push, from the
 // default branch's copy (ship.json localCi.onPush); no GitHub Actions since 2026-11-13. --all checks every open PR. Prints one
 // {"pr","head","action","reason"} JSON line per PR; action is keep, warn (something is missing) or ready (a draft marked ready).
-// SHIP_GH replaces gh, SHIP_PR_READY bin/ship pr-ready, SHIP_AO the ao binary.
+// SHIP_GH replaces gh, SHIP_PR_READY bin/ship pr-ready.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { aoJson, registeredPage } from './check-local-review.mjs';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
+import { pageRegistry } from './publishers/index.mjs';
 import { receiptProblem } from './receipt.mjs';
 import { sdlcProblem } from './sdlc.mjs';
 import { getJson, setDraft } from './github.mjs';
@@ -43,7 +44,7 @@ export function readyVerdict({ draft, head, statuses, context, mergeable, local 
   const latest = statuses.find((status) => status.context === context);
   let problem = null;
   let page = null;
-  // The local receipt (bin/ship-local) stands in for the GitHub status, so a billing-blocked Actions or an API outage never blocks a PR.
+  // The local receipt (libexec/ship-local) stands in for the GitHub status, so a billing-blocked Actions or an API outage never blocks a PR.
   const localWhy = receipt ? receipt() : 'no local receipt checked';
   if (latest?.state !== 'success' && localWhy) {
     problem = latest ? `\`${context}\` is ${latest.state} on ${head}, not success` : `no \`${context}\` on ${head}`;
@@ -78,7 +79,7 @@ function gate(repo, pull, options, config) {
   const head = pull.head.sha;
   if (pull.state !== 'open') return { pr: pull.number, head, action: 'keep', reason: pull.merged_at ? 'merged' : pull.state };
   const statuses = getJson(`repos/${repo}/commits/${head}/statuses?per_page=100`);
-  const local = options.local ? () => registeredPage({ repo, project: options.project, number: pull.number, head, ao: options.ao }) : null;
+  const local = options.local ? () => options.registered({ repo, number: pull.number, head }) : null;
   const verdict = readyVerdict({
     draft: pull.draft, head, statuses, context: config.context, local,
     receipt: options.local ? () => receiptProblem(repo, pull.number, head) : null,
@@ -105,11 +106,9 @@ function main(argv) {
   const config = shipConfig(root);
   const repo = value('--repo') ?? repoSlug(execFileSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8' }));
   if (!repo) throw new Error('name the repository with --repo OWNER/NAME: the origin remote is not on GitHub.');
-  let listing;
   const options = {
     local: argv.includes('--local'), dry: argv.includes('--dry-run'),
-    project: value('--project') ?? process.env.AO_PROJECT_ID ?? config.project,
-    ao: (args) => (args[1] === 'ls' ? (listing ??= aoJson(args)) : aoJson(args)),
+    registered: pageRegistry({ project: value('--project') ?? config.project ?? null }),
   };
   const pulls = argv.includes('--all') ? getJson(`repos/${repo}/pulls?state=open&per_page=100`) : [getJson(`repos/${repo}/pulls/${value('--pr')}`)];
   for (const pull of pulls) console.log(JSON.stringify(gate(repo, pull, options, config)));

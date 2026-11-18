@@ -1,4 +1,4 @@
-"""bin/worktree-sweep's idle, stale and cap rules with real git repositories in a temporary folder. HOME moves there too."""
+"""bin/machine worktree-sweep's idle, stale and cap rules with real git repositories in a temporary folder. HOME moves there too."""
 
 import os
 import shutil
@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SWEEP = ROOT / 'bin' / 'worktree-sweep'
+SWEEP = ROOT / 'libexec' / 'worktree-sweep'
 DAY = 86400
 
 

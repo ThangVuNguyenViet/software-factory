@@ -14,9 +14,9 @@
 // made on first use with mode 0600, outside every repository, never committed; a key file inside a git checkout is refused). With no
 // key, every page fails the check with a message saying so: nothing passes unverified), in <meta name="ship-review" content="commit=SHA sig=HEX">. So a hand-written page, or a page edited after it was
 // stamped, fails pageProblem. It refuses to stamp when the gate did not pass on that sha or there is no Merge link.
-// --gate-state queued|running|failed (bin/ship-local, before and after the gate) stamps the page with that state and, when queued, its
+// --gate-state queued|running|failed (libexec/ship-local, before and after the gate) stamps the page with that state and, when queued, its
 // place in the machine queue, so the owner has the page while the gate waits; such a page never passes pageProblem until the gate
-// passes and the page is stamped again. The Merge link comes from merge-link.txt (bin/ship-local) or approval.md (request-approval). Only this
+// passes and the page is stamped again. The Merge link comes from merge-link.txt (libexec/ship-local) or approval.md (request-approval). Only this
 // repository's bin/ship request-approval writes that link, so a page made with an older copy of ship cannot be stamped.
 // It asks the Merge link's address whether the merge-button server answers (bin/ship merge-button serve, kept running by launchd). When it
 // does not, the page says so in a loud line above the link, rather than linking to a dead address in silence; the server is the owner's
@@ -124,7 +124,7 @@ export function reportProblem(file, head) {
   return null;
 }
 
-/** The states of the one code review a head gets (bin/ship_review.py), as the receipt and the page name them. */
+/** The states of the one code review a head gets (libexec/ship_review.py), as the receipt and the page name them. */
 export const REVIEW_STATES = ['skipped', 'started', 'running', 'approved', 'changes_requested', 'failed'];
 
 /** The facts block the page carries. */

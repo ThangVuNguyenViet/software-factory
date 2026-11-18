@@ -1,4 +1,4 @@
-"""bin/worktree-bootstrap and hooks/post-checkout with real git repositories in a temporary folder."""
+"""bin/machine worktree-bootstrap and hooks/post-checkout with real git repositories in a temporary folder."""
 
 import os
 import shutil
@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BOOTSTRAP = ROOT / 'bin' / 'worktree-bootstrap'
+BOOTSTRAP = ROOT / 'libexec' / 'worktree-bootstrap'
 
 
 class WorktreeBootstrap(unittest.TestCase):

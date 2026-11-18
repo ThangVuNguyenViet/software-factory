@@ -419,7 +419,7 @@ def gate_status(repo, sha):
 
 def gated_heads():
     """Heads that hold or wait for a place in the machine gate: a gate already runs or will run for them."""
-    sys.path.insert(0, str(ROOT / 'bin'))
+    sys.path.insert(0, str(ROOT / 'libexec'))
     try:
         import shipgate
 

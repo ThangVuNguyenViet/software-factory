@@ -73,7 +73,7 @@ def handle(event, repo=None, pr=None):
             dispatched = json.loads((LOOP / 'dispatch.json').read_text())
         except (OSError, ValueError):
             dispatched = {}
-        # bin/sdlc-check reads this record for the merge and startable stages, in place of the old PR comment.
+        # bin/sdlc check reads this record for the merge and startable stages, in place of the old PR comment.
         ledger.record_loop_ran(
             repo,
             pr,

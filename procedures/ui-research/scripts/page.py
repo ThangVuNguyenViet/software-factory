@@ -8,7 +8,7 @@ stdout: {"page": str, "files": {published path: source path}, "capabilities": {.
 
 Published as a hosted page (`files` maps each screenshot, `capabilities` grants the shared database), the owner's verdicts
 are saved in the page's database, collection `verdicts`, one document per reference id (common.reference_id), never in browser
-storage; only the artifact's owner writes them. Opened as a plain file it shows the references read-only. bin/reference-verdicts
+storage; only the artifact's owner writes them. Opened as a plain file it shows the references read-only. bin/sdlc reference-verdicts
 copies the verdicts onto references.json and the ticket, where bin/sdlc-check reads them at `start <n>`.
 Screenshots are linked relative to the page, so it still shows them once committed with its shots/ folder.
 """

@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Archives (kills) an AO session only when nothing in its worktree can be lost (owner, 2026-11-12: 24 sessions were archived on commit
+counts alone and unsaved work turned up afterwards).
+
+  session-archive [--apply] [--json] SESSION_ID ...
+  session-archive --pre-remove [--worktree DIR]
+
+--pre-remove is the hook bin/loop factory-setup installs as every project's AO preRemove step, so AO's own workspace removal (cleanup,
+retirement) cannot lose work either: AO runs it in the worktree (AO_WORKTREE_PATH) before deleting it, and keeps the worktree when it
+exits non-zero. It saves an at-risk worktree to rescue/<session>-<topic> (the session is the worktree's folder name) and exits 0 once
+origin has it; it exits 3 when the push fails, so AO keeps the worktree.
+
+Dry run is the default: it says what it would do and changes nothing. With --apply, for each session:
+  - a session that is active, or an orchestrator, is refused and left alone;
+  - a worktree with uncommitted changes (untracked files included, ignored files not) or commits that no remote branch has is first
+    saved: one commit of the whole tree (built from a temporary index, so the worktree, its index and its branch are untouched), on
+    top of HEAD, pushed to origin as rescue/<session-id>-<topic> (topic: the last part of the session's branch). The push is read back
+    with `git ls-remote`; only when origin has that exact commit is the session killed;
+  - a clean, pushed worktree (or one that no longer exists) is killed directly.
+`ao session kill` stops the agent and keeps the worktree; AO's cleanup skips dirty worktrees too.
+
+Exit: 0 archived (or, in a dry run, would archive), 3 refused and left alone (the reason on stderr and in --json), 2 AO or git could
+not be read. With several sessions the highest code wins. --json prints one object per session: {session, action, reason,
+rescue_branch, rescue_commit, worktree}; action is archived, rescued-and-archived, would-archive, would-rescue or refused.
+
+Environment: AO names the ao binary; AO_DATA_DIR AO's data folder (default ~/.ao/data), whose ao.db is read only.
+"""
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ARCHIVED, REFUSED, UNREADABLE = 0, 3, 2
+
+
+class Unreadable(Exception):
+    pass
+
+
+class Refused(Exception):
+    pass
+
+
+def data_dir():
+    return Path(os.environ.get('AO_DATA_DIR') or Path.home() / '.ao' / 'data')
+
+
+def ao(*args):
+    done = subprocess.run([os.environ.get('AO', 'ao'), *args], text=True, capture_output=True, check=False)
+    if done.returncode != 0:
+        raise Unreadable(f'ao {" ".join(args)} failed: {(done.stderr or done.stdout).strip()[:300]}')
+    return done.stdout
+
+
+def session(session_id):
+    found = json.loads(ao('session', 'get', session_id, '--json'))
+    return found.get('session', found)
+
+
+def worktree(info):
+    """The session's worktree: AO's workspace_path (ao.db, read only), else AO's usual worktrees/<project>/<id>."""
+    db = data_dir() / 'ao.db'
+    if db.exists():
+        try:
+            with sqlite3.connect(f'file:{db}?mode=ro', uri=True) as conn:
+                row = conn.execute('select workspace_path from sessions where id = ?', (info['id'],)).fetchone()
+            if row and row[0]:
+                return Path(row[0])
+        except sqlite3.Error:
+            pass
+    return data_dir() / 'worktrees' / (info.get('projectId') or '') / info['id']
+
+
+def git(tree, *args, env=None, check=True):
+    done = subprocess.run(['git', '-C', str(tree), *args], text=True, capture_output=True, check=False, env=env)
+    if check and done.returncode != 0:
+        raise Unreadable(f'git {" ".join(args)} in {tree} failed: {(done.stderr or done.stdout).strip()[:300]}')
+    return done.stdout.strip()
+
+
+def at_risk(tree):
+    """(dirty paths, commits no remote branch has) of the worktree."""
+    dirty = git(tree, 'status', '--porcelain', '--untracked-files=all').splitlines()
+    head = git(tree, 'rev-parse', '--verify', '--quiet', 'HEAD', check=False)
+    unpushed = git(tree, 'rev-list', 'HEAD', '--not', '--remotes').splitlines() if head else []
+    return dirty, unpushed
+
+
+def rescue_branch(info):
+    topic = re.sub(r'[^A-Za-z0-9._-]+', '-', (info.get('branch') or 'work').rstrip('/').split('/')[-1]).strip('-.') or 'work'
+    return f'rescue/{info["id"]}-{topic}'
+
+
+def snapshot(tree, info):
+    """One commit of the whole worktree on top of HEAD, made with a temporary index: the worktree, its index and branch are untouched."""
+    git_dir = Path(git(tree, 'rev-parse', '--absolute-git-dir'))
+    with tempfile.TemporaryDirectory() as scratch:
+        env = {**os.environ, 'GIT_INDEX_FILE': str(Path(scratch) / 'index')}
+        if (git_dir / 'index').exists():
+            Path(env['GIT_INDEX_FILE']).write_bytes((git_dir / 'index').read_bytes())
+        git(tree, 'add', '-A', env=env)
+        tree_id = git(tree, 'write-tree', env=env)
+    head = git(tree, 'rev-parse', '--verify', '--quiet', 'HEAD', check=False)
+    message = f'rescue: {info["id"]} work saved before archiving\n\nBranch: {info.get("branch") or "-"}\n'
+    return git(tree, 'commit-tree', tree_id, *(['-p', head] if head else []), '-m', message)
+
+
+def push_rescue(tree, commit, branch):
+    pushed = subprocess.run(
+        ['git', '-C', str(tree), 'push', '--no-verify', 'origin', f'{commit}:refs/heads/{branch}'],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if pushed.returncode != 0:
+        raise Refused(f'the rescue push to origin {branch} failed, so nothing was archived: {pushed.stderr.strip()[:300]}')
+    remote = git(tree, 'ls-remote', 'origin', f'refs/heads/{branch}').split()
+    if not remote or remote[0] != commit:
+        raise Refused(f'origin does not show {branch} at {commit} after the push, so nothing was archived')
+
+
+def archive(session_id, apply):
+    result = {'session': session_id, 'action': None, 'reason': '', 'rescue_branch': None, 'rescue_commit': None, 'worktree': None}
+    info = session(session_id)
+    if info.get('role') == 'orchestrator' or info.get('kind') == 'orchestrator':
+        raise Refused(f'{session_id} is an orchestrator session')
+    if info.get('activity') == 'active':
+        raise Refused(f'{session_id} is active (status {info.get("status")}); archive it once it is idle')
+    tree = worktree(info)
+    result['worktree'] = str(tree)
+    dirty, unpushed = at_risk(tree) if (tree / '.git').exists() else ([], [])
+    if dirty or unpushed:
+        branch = rescue_branch(info)
+        result['rescue_branch'] = branch
+        result['reason'] = f'{len(dirty)} uncommitted path(s), {len(unpushed)} commit(s) on no remote branch'
+        if not apply:
+            result['action'] = 'would-rescue'
+            return result
+        commit = snapshot(tree, info)
+        push_rescue(tree, commit, branch)
+        result['rescue_commit'] = commit
+        result['action'] = 'rescued-and-archived'
+    else:
+        result['reason'] = 'clean and pushed' if (tree / '.git').exists() else 'no worktree left'
+        if not apply:
+            result['action'] = 'would-archive'
+            return result
+        result['action'] = 'archived'
+    if info.get('isTerminated'):
+        result['reason'] += '; already terminated'
+    else:
+        ao('session', 'kill', session_id)
+    return result
+
+
+def pre_remove(tree):
+    """AO's preRemove hook: rescue an at-risk worktree before AO deletes it. 0 when nothing can be lost, 3 to make AO keep it."""
+    tree = Path(tree).resolve()
+    if not (tree / '.git').exists():
+        return ARCHIVED
+    try:
+        dirty, unpushed = at_risk(tree)
+        if not dirty and not unpushed:
+            return ARCHIVED
+        info = {'id': tree.name, 'branch': git(tree, 'branch', '--show-current', check=False) or tree.name}
+        branch = rescue_branch(info)
+        commit = snapshot(tree, info)
+        push_rescue(tree, commit, branch)
+    except (Refused, Unreadable) as error:
+        print(f'session-archive: keeping {tree}: {error}', file=sys.stderr)
+        return REFUSED
+    print(
+        f'session-archive: {len(dirty)} uncommitted path(s) and {len(unpushed)} unpushed commit(s) of {tree} saved to origin {branch} at {commit}'
+    )
+    return ARCHIVED
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('session_id', nargs='*')
+    parser.add_argument('--pre-remove', action='store_true', help="AO's preRemove hook: rescue the worktree before AO deletes it")
+    parser.add_argument(
+        '--worktree', default=os.environ.get('AO_WORKTREE_PATH') or '.', help='with --pre-remove (default: AO_WORKTREE_PATH)'
+    )
+    parser.add_argument('--apply', action='store_true', help='rescue and archive; without it nothing changes')
+    parser.add_argument('--json', action='store_true', help='one JSON object per session')
+    args = parser.parse_args(argv)
+    if args.pre_remove:
+        return pre_remove(args.worktree)
+    if not args.session_id:
+        parser.error('name at least one session')
+    worst = ARCHIVED
+    for session_id in args.session_id:
+        try:
+            result, code = archive(session_id, args.apply), ARCHIVED
+        except Refused as error:
+            result, code = {'session': session_id, 'action': 'refused', 'reason': str(error)}, REFUSED
+        except (Unreadable, ValueError, KeyError) as error:
+            result, code = {'session': session_id, 'action': 'refused', 'reason': f'could not be read: {error}'}, UNREADABLE
+        if code != ARCHIVED:
+            print(f'session-archive: {session_id}: {result["reason"]}', file=sys.stderr)
+        if args.json:
+            print(json.dumps(result))
+        elif code == ARCHIVED:
+            rescue = f' (saved to origin {result["rescue_branch"]})' if result.get('rescue_branch') else ''
+            print(f'{session_id}: {result["action"]}{rescue}: {result["reason"]}')
+        worst = max(worst, code)
+    return worst
+
+
+if __name__ == '__main__':
+    sys.exit(main())

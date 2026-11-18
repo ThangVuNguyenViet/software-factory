@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes the owner's single list: review pages to approve, what the ship scripts said about each PR (the ledger's notes, in place of PR
-comments), tickets waiting on them, what is running, what starts next, what the loop proposes to close and what is parked. Each ticket ready to start is its GitHub link, with what it lacks before `start <n>` (bin/sdlc-check
+comments), tickets waiting on them, what is running, what starts next, what the loop proposes to close and what is parked. Each ticket ready to start is its GitHub link, with what it lacks before `start <n>` (bin/sdlc check
 --gate start). Every open PR whose ticket is closed, or was carried by another merged PR, is listed to close instead of rebase.
 
 stdin:  {"state": {"proposal": str, "stale": str, "parked": str, "running": str, "to_close": str, "not_checked": str}}

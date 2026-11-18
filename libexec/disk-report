@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Shows what fills the disk, by category. Reads only: it deletes, prunes and changes nothing.
+
+  AO worktrees     each project folder under $AO_DATA_DIR/worktrees (~/.ao/data/worktrees), and how much of it is caches
+  AO data          the rest of $AO_DATA_DIR, by top-level folder (artifacts, harnesses, ao.db …)
+  Caches           node_modules, .dart_tool and build folders in repositories and worktrees under --root (~/Workspace), outside AO
+  Docker           the Docker Desktop disk image as it sits on disk, and `docker system df` when the engine answers
+  pnpm store       the folder `pnpm store path` names
+
+Sizes are the blocks a folder uses (`du -sk`), so a sparse disk image counts what it holds, not what it may grow to.
+`bin/machine worktree-sweep` is what frees caches in non-AO worktrees and prunes the Docker builder and the pnpm store; AO frees its own worktrees.
+
+  disk-report [--root DIR] [--json] [--top N] [--floor GIB] [--project ID]
+
+The first line is the free space and the floor: below --floor GiB free (default: the project's ship.json capacity.diskFloorGiB,
+else 10, libexec/machine.py) it prints DISK FLOOR ALERT with what to free first, and exits 3. The spawn guard (bin/machine capacity) refuses
+new sessions below the same floor.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import machine
+
+HOME = Path.home()
+CACHES = {'node_modules', '.dart_tool', 'build'}
+DOCKER_IMAGE = HOME / 'Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw'
+
+
+def ao_data():
+    return Path(os.environ.get('AO_DATA_DIR') or HOME / '.ao/data')
+
+
+def size(path):
+    """Kilobytes used on disk, 0 when the path is missing or unreadable."""
+    if not path.exists():
+        return 0
+    result = subprocess.run(['du', '-sk', str(path)], text=True, capture_output=True, check=False)
+    try:
+        return int(result.stdout.split()[0]) * 1024
+    except (IndexError, ValueError):
+        return 0
+
+
+def cache_folders(root):
+    """Every node_modules, .dart_tool or build folder under root, without looking inside one (nested node_modules count once) or inside .git."""
+    found = []
+    for directory, names, _ in os.walk(root):
+        for name in list(names):
+            if name in CACHES:
+                found.append(Path(directory) / name)
+                names.remove(name)
+            elif name == '.git' or Path(directory, name).is_symlink():
+                names.remove(name)
+    return found
+
+
+def ao_worktrees(data):
+    rows = []
+    worktrees = data / 'worktrees'
+    for project in sorted(p for p in worktrees.iterdir() if p.is_dir()) if worktrees.is_dir() else []:
+        caches = sum(size(folder) for folder in cache_folders(project))
+        sessions = sum(1 for item in project.iterdir() if item.is_dir())
+        rows.append({'name': project.name, 'bytes': size(project), 'caches': caches, 'worktrees': sessions})
+    return rows
+
+
+def ao_rest(data):
+    if not data.is_dir():
+        return []
+    return [{'name': item.name, 'bytes': size(item)} for item in sorted(data.iterdir()) if item.name != 'worktrees']
+
+
+def workspace_caches(root, data):
+    """Cache folders under root grouped by repository folder (root's direct child); AO's own worktrees are left to the AO rows."""
+    groups = {}
+    if not root.is_dir():
+        return []
+    for folder in cache_folders(root):
+        if data in folder.parents:
+            continue
+        repo = folder.relative_to(root).parts[0]
+        group = groups.setdefault(repo, {'name': repo, 'bytes': 0, 'folders': 0})
+        group['bytes'] += size(folder)
+        group['folders'] += 1
+    return list(groups.values())
+
+
+def docker():
+    rows = [{'name': 'Docker Desktop disk image', 'bytes': size(DOCKER_IMAGE)}] if DOCKER_IMAGE.exists() else []
+    if shutil.which('docker'):
+        try:
+            result = subprocess.run(
+                ['docker', 'system', 'df', '--format', '{{json .}}'], text=True, capture_output=True, timeout=20, check=False
+            )
+        except subprocess.TimeoutExpired:
+            result = None
+        if result and not result.returncode:
+            for line in result.stdout.splitlines():
+                item = json.loads(line)
+                rows.append({'name': f'docker {item.get("Type", "?")}', 'size': item.get('Size'), 'reclaimable': item.get('Reclaimable')})
+    return rows
+
+
+def pnpm_store():
+    if not shutil.which('pnpm'):
+        return []
+    result = subprocess.run(['pnpm', 'store', 'path'], text=True, capture_output=True, check=False)
+    path = Path(result.stdout.strip()) if not result.returncode and result.stdout.strip() else None
+    return [{'name': str(path), 'bytes': size(path)}] if path else []
+
+
+def human(count):
+    for unit in ('B', 'K', 'M', 'G', 'T'):
+        if count < 1024 or unit == 'T':
+            return f'{count:.0f}{unit}' if unit in ('B', 'K') else f'{count:.1f}{unit}'
+        count /= 1024
+    return str(count)
+
+
+def report(root, data):
+    return {
+        'ao_worktrees': ao_worktrees(data),
+        'ao_data': ao_rest(data),
+        'caches': workspace_caches(root, data.resolve()),
+        'docker': docker(),
+        'pnpm_store': pnpm_store(),
+    }
+
+
+def print_report(found, top):
+    def section(title, rows, extra=None):
+        rows = sorted(rows, key=lambda row: -row.get('bytes', 0))
+        total = sum(row.get('bytes', 0) for row in rows)
+        print(f'{title:<18}{human(total):>9}')
+        for row in rows[:top]:
+            note = extra(row) if extra else ''
+            print(f'  {row["name"]:<40}{human(row["bytes"]):>9}{note}')
+        if len(rows) > top:
+            print(f'  … {len(rows) - top} more')
+
+    section('AO worktrees', found['ao_worktrees'], lambda row: f'  {row["worktrees"]} worktrees, caches {human(row["caches"])}')
+    section('AO data', found['ao_data'])
+    section('Caches', found['caches'], lambda row: f'  {row["folders"]} folders')
+    print('Docker')
+    for row in found['docker']:
+        if 'bytes' in row:
+            print(f'  {row["name"]:<40}{human(row["bytes"]):>9}')
+        else:
+            print(f'  {row["name"]:<40}{row["size"]:>9}  reclaimable {row["reclaimable"]}')
+    section('pnpm store', found['pnpm_store'])
+
+
+FLOOR_EXIT = 3
+
+
+def floor_status(floor_gib):
+    """{free, floor, path, below, message} for the volume HOME is on (CAPACITY_DISK_PATH)."""
+    free, path = machine.disk_free()
+    below = free < floor_gib * machine.GIB
+    if below:
+        message = (
+            f'DISK FLOOR ALERT: {free / machine.GIB:.1f} GiB free on {path}, below the {floor_gib:g} GiB floor. New agent sessions are '
+            'refused until it is back above. Free the largest rows below first: bin/machine worktree-sweep --apply clears caches, '
+            'stale worktrees, the Docker builder and the pnpm store; bin/machine retire-idle and bin/machine reap-orphans stop idle and orphaned sessions.'
+        )
+    else:
+        message = f'Free disk: {free / machine.GIB:.1f} GiB on {path} (floor {floor_gib:g} GiB)'
+    return {'free': free, 'floor': floor_gib, 'path': path, 'below': below, 'message': message}
+
+
+def floor_for(project_id, given):
+    if given is not None:
+        return given
+    try:
+        return machine.limits(project_id)['diskFloorGiB']
+    except (machine.Unavailable, ValueError, OSError):
+        return machine.DEFAULTS['diskFloorGiB']
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--root', default=str(HOME / 'Workspace'))
+    parser.add_argument('--json', action='store_true')
+    parser.add_argument('--top', type=int, default=10)
+    parser.add_argument('--floor', type=float, help='alert below this many GiB free (default: ship.json capacity.diskFloorGiB, else 10)')
+    parser.add_argument('--project', help="read the floor from this AO project's ship.json")
+    args = parser.parse_args()
+    floor = floor_status(floor_for(args.project, args.floor))
+    print(floor['message'], file=sys.stderr if args.json else sys.stdout, flush=True)
+    found = report(Path(args.root), ao_data())
+    if args.json:
+        print(json.dumps({**found, 'floor': floor}, indent=1))
+    else:
+        print_report(found, args.top)
+    return FLOOR_EXIT if floor['below'] else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -13,7 +13,7 @@ to Pi. Run it with
 The owner's verdicts (software-factory#221) need a hosted page with a shared database only the page's owner writes. In Claude Code
 that is a claude.ai artifact: publish `references.html` with the Artifact tool, the page step's `files` as its files and its
 `capabilities` as its capabilities; read the verdicts with ArtifactData `list` on collection `verdicts` with an `out_dir`, and pass
-that folder to `bin/reference-verdicts --verdicts`. A harness with no such page adapter cannot take verdicts, and the start gate
+that folder to `bin/sdlc reference-verdicts --verdicts`. A harness with no such page adapter cannot take verdicts, and the start gate
 refuses a UI ticket until one does.
 `aip validate procedures/ui-research` checks the format; `tests/test_ui_research.py` runs its script steps.
 

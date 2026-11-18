@@ -3,13 +3,13 @@ import shellQuote from 'shell-quote';
 
 /**
  * The spawn guard: an `ao spawn` from any session, orchestrator or worker, in any project that loads this package, runs only when
- * software-factory's bin/capacity says this Mac has room. bin/capacity holds the limits (live workers per project, memory
+ * software-factory's bin/machine capacity says this Mac has room. bin/machine capacity holds the limits (live workers per project, memory
  * pressure, swap, free disk; per-project values from ship.json `capacity`) and names the cheapest sessions to retire. The owner
- * lets spawns through with `bin/capacity override`, which refuses to run inside an AO session.
+ * lets spawns through with `bin/machine capacity override`, which refuses to run inside an AO session.
  */
 
-/** software-factory's bin/capacity, beside this package in the same checkout. */
-export const CAPACITY_BIN = fileURLToPath(new URL('../../bin/capacity', import.meta.url));
+/** software-factory's capacity step (`bin/machine capacity`), beside this package in the same checkout. */
+export const CAPACITY_BIN = fileURLToPath(new URL('../../libexec/capacity', import.meta.url));
 
 const PREFIXES = new Set(['env', 'command', 'exec', 'nohup', 'time', 'sudo']);
 
@@ -70,7 +70,7 @@ export async function capacityBlock(command, { exec, env = process.env, bin = CA
     return {
       block: true,
       reason: `Blocked: ao spawn${project ? ` in ${project}` : ''}: ${what}.\n${text}\nRetire one of the sessions named above ` +
-        '(exited ones first), then spawn again. Only the owner can override (bin/capacity override).',
+        '(exited ones first), then spawn again. Only the owner can override (bin/machine capacity override).',
     };
   }
   return undefined;

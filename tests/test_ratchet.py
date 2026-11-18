@@ -1,4 +1,4 @@
-"""bin/ratchet: its parsers on output recorded from the real linters, and the ratchet itself run on a temporary folder."""
+"""bin/ship ratchet: its parsers on output recorded from the real linters, and the ratchet itself run on a temporary folder."""
 
 import json
 import os

@@ -1,4 +1,4 @@
-"""The ticket loop runs on the Mac under macOS's /usr/bin/python3 (3.9; the reactor, bin/dev.dartdesk.reactor.plist), not the gate's
+"""The ticket loop runs on the Mac under macOS's /usr/bin/python3 (3.9; the reactor, launchd/dev.dartdesk.reactor.plist), not the gate's
 Python. PR 70 used `datetime.UTC` (3.11+), so on_github.py stopped importing and every loop run failed. This imports
 each loop script with the runner's Python."""
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / 'loop' / 'scripts'
-PLIST = ROOT / 'bin' / 'dev.dartdesk.reactor.plist'
+PLIST = ROOT / 'launchd' / 'dev.dartdesk.reactor.plist'
 RUNNER_PYTHON = '/usr/bin/python3'
 # Modules that run their step on import; they are only compiled.
 STEPS = {'sweep', 'dispatch', 'needs_review', 'housekeep'}

@@ -9,8 +9,10 @@ loop event, with no timer and no retry loop.
 Nothing starts twice: the harness says what runs first, and a task whose ticket or lane already runs is skipped. A harness that cannot
 be read or cannot start anything starts nothing: the run degrades to propose-only, says so in one line (`note`, also on stderr) and
 exits 0, so the merge event and the proposal go on. With the harness `none` the loop only proposes.
-A harness that starts sessions on this Mac sends every start through the Mac's start queue (`bin/capacity wait`,
+A harness that starts sessions on this Mac sends every start through the Mac's start queue (`bin/machine capacity wait`,
 harness.through_queue): it waits for room instead of being refused.
+A ticket starts only when `bin/sdlc check --gate start` lets it (loop.start_refusal): the owner's `start <n>` and the loop's own start
+alike. One it refuses is listed under `refused` with what it lacks and logged to events.jsonl; a check that cannot answer refuses too.
 Nothing starts without the owner's `start <n>` while loop.yaml says `autostart.launch: false`; when it is true, the loop starts tickets by
 itself within `autostart.max_running`, counting the loop's running work.
 """
@@ -22,7 +24,7 @@ import sys
 import time
 
 import harness as harnesses
-from loop import ROOT, SKILL, SOURCES, label, load_spec, max_running
+from loop import ROOT, SKILL, SOURCES, label, load_spec, max_running, start_refusal
 
 LOOP = ROOT / 'plans/reports/loop'
 NAME_LIMIT = 100  # a session's display name holds at most 100 characters
@@ -42,9 +44,9 @@ def ui_research_first(ticket):
         return ''
     return (
         f'This ticket builds UI. Start with the ui-research procedure, before any UI file: '
-        f'`{ROOT}/bin/skill-run {ROOT}/procedures/ui-research --workdir <the project checkout> --input start.json` with topic, screen '
+        f'`{ROOT}/bin/sdlc skill-run {ROOT}/procedures/ui-research --workdir <the project checkout> --input start.json` with topic, screen '
         'and minimum. bin/ship ui-references fails the PR unless it commits the references.json with the studied references and its '
-        'description cites them, and bin/ui-audit fails the UI it touches on design findings.\n\n'
+        'description cites them, and bin/ship ui-audit fails the UI it touches on design findings.\n\n'
     )
 
 
@@ -85,11 +87,12 @@ def session_name(task):
 
 
 def todo(dispatch, running, autostart, owner):
-    """The tasks to start now: none a live session already runs; for the loop's own start, only what the room leaves (eligibility takes none)."""
+    """The tasks to start now: none a live session already runs; for the loop's own start, only what the room leaves (eligibility and a
+    merge conflict's short agent take none)."""
     waiting = [task for task in dispatch.get('tasks', []) if key(task) not in running]
     if owner:
         return waiting
-    room = max(0, max_running(autostart) - len([r for r in running if r != 'eligibility']))
+    room = max(0, max_running(autostart) - len([r for r in running if r != 'eligibility' and not str(r).startswith('agent:')]))
     picked = []
     for task in waiting:
         if task['step'] == 'eligibility' or room > 0:
@@ -110,9 +113,28 @@ QUEUE_MAX_WAIT = harnesses.QUEUE_MAX_WAIT
 through_queue = harnesses.through_queue
 
 
-def launch(dry_run=False, owner=False, harness=None, sources=None, spec=None):
+def log(entry):
+    LOOP.mkdir(parents=True, exist_ok=True)
+    with open(LOOP / 'events.jsonl', 'a') as events:
+        events.write(json.dumps({**entry, 'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}) + '\n')
+
+
+def gated(tasks, gate, owner):
+    """(the tasks that may start, {key: what each refused ticket lacks}). Only a ticket's start is gated; a lane's proposal is not."""
+    allowed, refused = [], {}
+    for task in tasks:
+        missing = gate(task['ticket']) if task['step'] == 'start' else []
+        if missing:
+            refused[key(task)] = missing
+        else:
+            allowed.append(task)
+    return allowed, refused
+
+
+def launch(dry_run=False, owner=False, harness=None, sources=None, spec=None, gate=start_refusal):
     """Starts each task that may start now through the harness. The owner's `start <n>` (owner=True) starts its tickets at once; the loop
-    starts tasks by itself only when loop.yaml `autostart.launch` is true. Every start is logged to events.jsonl."""
+    starts tasks by itself only when loop.yaml `autostart.launch` is true. A ticket `gate` refuses (bin/sdlc check --gate start) does
+    not start. Every start and refusal is logged to events.jsonl."""
     dispatch = json.loads((LOOP / 'dispatch.json').read_text()) if (LOOP / 'dispatch.json').exists() else {}
     spec = spec or load_spec()
     autostart = spec.get('autostart', {})
@@ -134,8 +156,9 @@ def launch(dry_run=False, owner=False, harness=None, sources=None, spec=None):
         running = harness.taken(sources, strict=True)
     except harnesses.Unreachable as failed:
         return propose_only(harness.name, failed, every)
-    tasks = todo(dispatch, running, autostart, owner)
+    tasks, refused = gated(todo(dispatch, running, autostart, owner), gate, owner)
     skipped = [key(t) for t in dispatch.get('tasks', []) if key(t) in running]
+    gate_said = {'refused': refused} if refused else {}
     if dry_run:
         return {
             'launched': [],
@@ -143,7 +166,10 @@ def launch(dry_run=False, owner=False, harness=None, sources=None, spec=None):
             'already_running': skipped,
             'harness': harness.name,
             'commands': [harness.preview(t, session_name(t), sources) for t in tasks],
+            **gate_said,
         }
+    for name, missing in refused.items():
+        log({'refused': name, 'by': 'owner' if owner else 'loop', 'missing': missing})
     LOOP.mkdir(parents=True, exist_ok=True)
     started, failed = [], {}
     for task in tasks:
@@ -151,25 +177,19 @@ def launch(dry_run=False, owner=False, harness=None, sources=None, spec=None):
             ok, detail = harness.start(task, session_name(task), prompt(task), sources, owner)
         except harnesses.Unreachable as why:
             outcome = propose_only(harness.name, why, [key(t) for t in tasks if key(t) not in started])
-            return {**outcome, 'launched': started}
+            return {**outcome, 'launched': started, **gate_said}
         if not ok:
             failed[key(task)] = detail
             continue
         started.append(key(task))
-        with open(LOOP / 'events.jsonl', 'a') as events:
-            events.write(
-                json.dumps(
-                    {
-                        'launched': key(task),
-                        'by': 'owner' if owner else 'loop',
-                        'harness': harness.name,
-                        'session': detail,
-                        'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
-                    }
-                )
-                + '\n'
-            )
-    return {'launched': started, 'already_running': skipped, 'harness': harness.name, **({'failed': failed} if failed else {})}
+        log({'launched': key(task), 'by': 'owner' if owner else 'loop', 'harness': harness.name, 'session': detail})
+    return {
+        'launched': started,
+        'already_running': skipped,
+        'harness': harness.name,
+        **({'failed': failed} if failed else {}),
+        **gate_said,
+    }
 
 
 if __name__ == '__main__':

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Files the tickets (bin/file-tickets): labels, sub-issues of the map, blockers. A re-run files nothing new.
+"""Files the tickets (bin/sdlc file-tickets): labels, sub-issues of the map, blockers. A re-run files nothing new.
 
 stdin:  {"state": {"tickets": str, "folder": str}}
 stdout: {"filed": object}
