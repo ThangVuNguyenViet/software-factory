@@ -357,6 +357,7 @@ class Train(unittest.TestCase):
         self.assertEqual([(p['pr'], p['files']) for p in result['conflicts']], [(5, ['shared.txt'])])
         self.assertEqual({p['pr'] for p in result['left']}, {9, 10})
         self.assertEqual(result['passed'], [3, 8])
+        self.assertEqual(result['clashes'], [], '#9 passed before and merges cleanly with this train')
         for head in (a, c):
             last = self.final(head)
             self.assertEqual((last['state'], last['context']), ('success', 'local/gate'))
@@ -400,6 +401,15 @@ class Train(unittest.TestCase):
         self.assertEqual((code, result['passed'], [p['pr'] for p in result['moved']]), (0, [3], [4]))
         self.assertEqual(self.final(a)['state'], 'success')
         self.assertEqual(self.final(b)['state'], 'pending')
+
+    def test_a_pr_another_train_passed_that_conflicts_with_this_one_is_named(self):
+        earlier = self.pr(9, {'shared.txt': 'nine\n'}, status={'state': 'success', 'description': 'Train gate passed'})
+        self.pr(3, {'shared.txt': 'three\n'})
+        code, result = self.train()
+        self.assertEqual((code, result['result'], result['passed']), (0, 'success', [3]), result)
+        self.assertEqual([(c['pr'], c['head'], c['files']) for c in result['clashes']], [(9, earlier, ['shared.txt'])])
+        self.assertEqual(self.git(self.checkout, 'for-each-ref', 'refs/train'), '', 'the clash check leaves no ref behind')
+        self.assertIn('WARNING: #9', local_ci.train_text(result))
 
     def test_a_stack_gates_once_from_its_tip_and_every_head_in_the_chain_passes(self):
         a = self.pr(3, {'a.txt': 'a\n'})

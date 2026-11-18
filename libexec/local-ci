@@ -502,6 +502,29 @@ def train_candidates(repo, pulls, only=(), exclude=(), queued=frozenset(), statu
     return take, leave
 
 
+def clashes_with_passed(repo, checkout, commit, pulls, included, status_of=None):
+    """Open PRs outside this train whose local/gate passed (another train or their own gate) and whose head does not
+    merge cleanly with the train commit: each passed on its own, but the two cannot both land as they are."""
+    status_of = status_of or (lambda sha: gate_status(repo, sha))
+    mine = {p['pr'] for p in included}
+    passed = [p for p in pulls if p['pr'] not in mine and not p['draft'] and (status_of(p['head']) or {}).get('state') == 'success']
+    if not passed:
+        return []
+    refs = [f'refs/train/{p["pr"]}' for p in passed]
+    sh(['git', 'fetch', '-q', 'origin', *(f'+refs/pull/{p["pr"]}/head:{ref}' for p, ref in zip(passed, refs))], cwd=checkout)
+    found = []
+    try:
+        for pull in passed:
+            merged = sh(['git', 'merge-tree', '--write-tree', '--name-only', '--no-messages', commit, pull['head']], cwd=checkout)
+            if merged.returncode == 1:  # 1 is a conflict; anything else (an unknown head) says nothing about a clash
+                files = [line for line in merged.stdout.splitlines()[1:] if line]
+                found.append({'pr': pull['pr'], 'head': pull['head'], 'title': pull['title'], 'files': files})
+    finally:
+        for ref in refs:
+            sh(['git', 'update-ref', '-d', ref], cwd=checkout)
+    return found
+
+
 def changed_paths(cwd, base, sha):
     return [line for line in sh(['git', 'diff', '--name-only', f'{base}...{sha}'], cwd=cwd).stdout.splitlines() if line]
 
@@ -630,7 +653,8 @@ def run_train(repo, only=(), exclude=(), dry_run=False):
                 posted = post_status(repo, pull['head'], 'success', CONTEXTS['full'], describe(record_gate))
                 write_record(repo, record_gate, posted)
                 passed.append(pull['pr'])
-            result.update(result='success', passed=passed, moved=moved, description=train_description(train_info))
+            clashes = clashes_with_passed(repo, checkout, commit, pulls, included)
+            result.update(result='success', passed=passed, moved=moved, clashes=clashes, description=train_description(train_info))
         else:
             steps = [s for s in gate.get('steps', []) if s.get('exitCode')]
             failed = gate.get('unrunnable') or (steps[0]['step'] if steps else 'a step')
@@ -675,6 +699,12 @@ def train_text(result):
         lines.append(f'  local/gate success posted on #{" #".join(map(str, result["passed"]))}')
         for pull in result.get('moved', []):
             lines.append(f'  #{pull["pr"]} moved to {pull["now"][:9]} during the train: nothing posted; the next train takes it')
+        for pull in result.get('clashes', []):
+            lines.append(
+                f'  WARNING: #{pull["pr"]} ({pull["head"][:9]}) passed its own gate but conflicts with this train at '
+                f'{", ".join(pull["files"][:5]) or "the merge"}: the two cannot both merge as they are; '
+                'merge one, then the other merges main in and gates again'
+            )
     elif result['result'] == 'failure':
         blamed = result.get('suspects') or []
         who = f'#{blamed[0]} is the only PR touching its paths' if len(blamed) == 1 else 'the train cannot tell which PR broke it'
