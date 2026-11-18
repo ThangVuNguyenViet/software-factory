@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ghcache  # noqa: E402
+import pr_tickets  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILL = Path(__file__).resolve().parents[1]
@@ -340,7 +341,7 @@ def pull_requests(root=ROOT, sources=None):
             return None
         found += [
             {'number': p['number'], 'state': 'MERGED' if p.get('merged_at') else p['state'].upper(), 'title': p['title'],
-             'body': p.get('body') or '', 'headRefName': p['head']['ref'], 'repo': repo}
+             'body': p.get('body') or '', 'headRefName': p['head']['ref'], 'repo': repo, 'url': p.get('html_url') or ''}
             for p in pulls
         ]
     return found
@@ -348,17 +349,16 @@ def pull_requests(root=ROOT, sources=None):
 
 def mentions(pull, ticket):
     """Whether a PR names this ticket. Numbers repeat between repositories and efforts, so a bare number never counts."""
-    text = ' '.join(str(pull.get(key) or '') for key in ('title', 'body', 'headRefName'))
     number = ticket['number']
-    names = [rf'{ticket["repo"]}#{number}\b', rf'loop/{ticket["repo"]}/{number}\b']
     if ticket.get('source') == 'github':
-        # A PR in the ticket's own repository names it by its bare number. A PR without a `repo` tag is this repository's.
-        if pull.get('repo', ticket['repo'] if ticket['own'] else None) == ticket['repo']:
-            names += [rf'\b(?:[Cc]lose[sd]?|[Ff]ix(?:e[sd])?|[Rr]esolve[sd]?) #{number}\b', rf'\b[Tt]icket:? #?{number}\b']
-    else:
-        names.append(re.escape(Path(ticket['path']).stem))
-        if not Path(ticket['path']).is_absolute():
-            names.append(rf'\b[Tt]icket:? {number}\b')
+        # Read as bin/sdlc-check reads it (pr_tickets.py). A PR in the ticket's own repository names it by `Closes #n` or `Ticket: n`;
+        # one elsewhere only by `<repo>#n` or its loop branch. A PR without a `repo` tag is this repository's.
+        home = pull.get('repo', ticket['repo'] if ticket['own'] else '\0')
+        return pr_tickets.key(ticket['repo'], number) in pr_tickets.named(pull.get('title'), pull.get('body'), pull.get('headRefName'), home)
+    text = ' '.join(str(pull.get(key) or '') for key in ('title', 'body', 'headRefName'))
+    names = [rf'{ticket["repo"]}#{number}\b', rf'loop/{ticket["repo"]}/{number}\b', re.escape(Path(ticket['path']).stem)]
+    if not Path(ticket['path']).is_absolute():
+        names.append(rf'\b[Tt]icket:? {number}\b')
     return any(re.search(name, text) for name in names)
 
 
@@ -366,7 +366,60 @@ def with_signals(ticket, pulls, ticket_days, effort_days):
     """A startable ticket with what the owner needs to judge it: its age, its effort's age and any PR that names it."""
     named = [p for p in pulls or [] if mentions(p, ticket)]
     return {**ticket, 'ticket_days': ticket_days, 'effort_days': effort_days, 'pulls_known': pulls is not None,
-            'open_pulls': [p['number'] for p in named if p['state'] == 'OPEN'], 'merged_pulls': [p['number'] for p in named if p['state'] == 'MERGED']}
+            'open_pulls': [p['number'] for p in named if p['state'] == 'OPEN'], 'merged_pulls': [p['number'] for p in named if p['state'] == 'MERGED'],
+            **continuation(ticket, named)}
+
+
+def continuation(ticket, pulls):
+    """{'continue_pr': ...} when an open PR already carries the ticket: its start works on that PR's branch, never a new one
+    (software-factory#228). The oldest open PR wins; {} when none does."""
+    carriers = sorted((p for p in pulls or [] if p['state'] == 'OPEN' and mentions(p, ticket)), key=lambda p: p['number'])
+    if not carriers:
+        return {}
+    pull = carriers[0]
+    return {'continue_pr': {'number': pull['number'], 'repo': pull.get('repo', ticket['repo']), 'branch': pull['headRefName'], 'url': pull.get('url', '')}}
+
+
+def superseded(pulls, issue_of):
+    """The open PRs whose work already landed or is no longer wanted, each with why, for needs-review.md: their ticket was carried by
+    another, merged PR, or their ticket is closed. Such a PR is closed, never rebased (software-factory#228). `issue_of(repo, n)` is the
+    issue as REST shows it, or None when it cannot be read; a PR that names no ticket by name falls back to its first bare `#n`."""
+    found = []
+    merged = [p for p in pulls or [] if p['state'] == 'MERGED']
+    for pull in (p for p in pulls or [] if p['state'] == 'OPEN'):
+        home = pull['repo']
+        tickets = pr_tickets.named(pull['title'], pull['body'], pull['headRefName'], home)
+        tickets = tickets or [t for t in [pr_tickets.first_bare(pull['title'], pull['body'], home)] if t]
+        reason = None
+        for repo, number in tickets:
+            by = [p for p in merged if (repo, number) in pr_tickets.named(p['title'], p['body'], p['headRefName'], p['repo'])]
+            if by:
+                reason = f"its ticket {repo}#{number} was carried by merged PR {by[0]['url'] or by[0]['number']}"
+                break
+            issue = issue_of(repo, number)
+            if issue and not issue.get('pull_request') and issue.get('state') == 'closed':
+                reason = f"its ticket {repo}#{number} is closed ({issue.get('state_reason') or 'closed'})"
+                break
+        if reason:
+            found.append({'number': pull['number'], 'repo': home, 'url': pull.get('url', ''), 'title': pull['title'], 'reason': reason})
+    return found
+
+
+def issue_reader(sources, root=ROOT):
+    """issue_of(repo, n) for superseded(): the issue through ghcache, None for a repository off GitHub or a read that failed."""
+    slugs = {name.lower(): on_github(source) for name, source in sources.items()}
+
+    def issue_of(repo, number):
+        owner_name = slugs.get(repo)
+        if not owner_name:
+            return None
+        slug = repo_slug(owner_name, root)
+        try:
+            return ghcache.get_json(slug, f'repos/{slug}/issues/{number}', max_age=600)[0]
+        except (ghcache.RateLimited, RuntimeError, ValueError):
+            return None
+
+    return issue_of
 
 
 def stale_reasons(ticket):
@@ -405,8 +458,9 @@ def signal_text(ticket):
     return f"File changed {ticket['ticket_days']} days ago, effort {ticket['effort_days']} days ago, {pulls}, {branch}."
 
 
-def start_tasks(wanted, every, agent):
-    """The `start` tasks for what the owner named: `469`, or `software-factory#469` where the number repeats. Anything that cannot start now is refused."""
+def start_tasks(wanted, every, agent, pulls=None):
+    """The `start` tasks for what the owner named: `469`, or `software-factory#469` where the number repeats. Anything that cannot start now is refused.
+    A ticket an open PR in `pulls` already carries starts on that PR's branch (`continue_pr`)."""
     startable = sweep(every, 0)['startable']
     picked = []
     for name in wanted:
@@ -417,7 +471,7 @@ def start_tasks(wanted, every, agent):
         found = issues if len(issues) == 1 else found
         if len(found) != 1:
             raise SystemExit(f"run_loop: {name} cannot start: {'more than one ticket has that number; name it as <repo>#<number>' if found else 'it is not a ticket that can start now'}")
-        picked.append(found[0])
+        picked.append({**found[0], **continuation(found[0], pulls)})
     return tasks_for(picked, agent)
 
 
@@ -549,7 +603,7 @@ def script_notes(notes):
 
 
 def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=None, to_close=(), not_checked=(), with_agent=0, gaps=None,
-                notes=()):  # fmt: skip
+                notes=(), superseded_pulls=()):  # fmt: skip
     """The one list the owner reads, as a status: a BLUF line and the owner's request first, then the State (pages to approve,
     tickets that wait on the owner, what is running) and Next (what could start or close). scripts/check-update.mjs --kind status passes it."""
     waiting = [t for t in every if t['status'] in OWNER]
@@ -566,6 +620,9 @@ def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=N
         lines += ['', '### Not ready to ship', '', 'bin/ship pr-rebase brings these up to date; each comes back here once GitHub says it merges cleanly.', '']
         lines += [f"- {p['summary'] or p['report']} (PR {p['pr']}): {p['blocked']}" for p in held_back]
     lines += script_notes(notes)
+    if superseded_pulls:
+        lines += ['', '### Superseded PRs', '', 'Their work landed through another PR or is no longer wanted: close each one, never rebase it.', '']
+        lines += [f"- [{p['repo']}#{p['number']}]({p['url']}): {p['title']}. {p['reason'][0].upper()}{p['reason'][1:]}." for p in superseded_pulls]
     if waiting or to_close:
         lines += ['', '### Waiting on you', '']
         lines += [f"- {t['effort']} #{t['number']}: {t['title']} ({t['status']})" for t in waiting]
