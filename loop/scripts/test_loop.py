@@ -262,6 +262,17 @@ class Proposal(unittest.TestCase):
         unreadable = loop.start_gaps([issue], run=lambda command, **_: subprocess.CompletedProcess(command, 2, '', 'no network'))
         self.assertEqual(unreadable, {})
 
+    def test_ready_to_start_shows_the_brief_lines_a_ticket_leaves_out(self):
+        # sf#205: before `start <n>` the owner sees what of the use case no open ticket covers; it never blocks the start.
+        issue = {**startable(5), 'source': 'github', 'repo': 'here', 'path': 'https://github.com/o/r/issues/5'}
+        said = ('o/r#5: every start item is on the ticket\n'
+                'Left out of SALES-1: 2 lines no open ticket covers and the owner has not parked\n  · SALES-1.L01: ranks\n  · SALES-1.L02: CR\n')
+        gaps = loop.start_gaps([issue], run=lambda command, **_: subprocess.CompletedProcess(command, 0, said, ''))
+        self.assertEqual(gaps, {loop.label(issue): ['Left out of SALES-1: 2 lines']})
+        text = loop.review_list([], [], [{**issue, 'open_pulls': [], 'pulls_known': True, 'ticket_days': 1}], gaps=gaps)
+        self.assertIn('Left out of SALES-1: 2 lines no open ticket covers.', text)
+        self.assertNotIn('Before `start`', text)
+
 class Autostart(unittest.TestCase):
     AGENT = {'start': {'template': 'assets/start.md'}, 'propose': {'template': 'assets/propose.md'}}
     LANES = {'kfc': r'(?i)\bkfc\b', 'carehub': '(?i)carehub', 'factory': '^software-factory'}

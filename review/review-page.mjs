@@ -2,6 +2,7 @@
 // Builds review pages that follow the reader's light or dark theme, and fails any page or template that writes colours down.
 //
 //   node review/review-page.mjs build --title T --body body.html --pr N [--commit SHA] [--repo OWNER/NAME] [--out page.html] [--ship]
+//       [--covers SALES-1.L03,...] [--base REF]   in a repository with a brief ledger, the Brief coverage block goes under the command
 //       Wraps an HTML body fragment in the shared stylesheet (review-page.css) and Mermaid theme (review-theme.js), with the
 //       terminal command that merges PR N at SHA (default HEAD) at the top and again at the foot, each with a copy button: the
 //       same command `bin/ship publish --record` writes into the PR (ship/terminal-command.mjs). --no-ship-command leaves it out,
@@ -256,7 +257,7 @@ function shipBox({ pr, commit, command }, end) {
  * `ship` marks it a ship review page, which `check` holds to the prose budget. `command` ({pr, commit, command}) puts the
  * terminal merge command at the top and foot of the page.
  */
-export function build({ title, body, ship = false, command = null }) {
+export function build({ title, body, ship = false, command = null, coverage = null }) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -272,7 +273,7 @@ ${SHARED_CSS.trim()}
 </head>
 <body>
 <main>
-${command ? `${shipBox(command)}\n` : ''}${body.trim()}${command ? `\n${shipBox(command, true)}` : ''}
+${command ? `${shipBox(command)}\n` : ''}${coverage ? `${coverage.trim()}\n` : ''}${body.trim()}${command ? `\n${shipBox(command, true)}` : ''}
 </main>${command ? `\n<script data-review-copy>\n${COPY_SCRIPT}\n</script>` : ''}
 <script data-review-theme>
 ${THEME_JS.trim()}
@@ -357,6 +358,23 @@ export function shipFromArgs(args, { cwd = process.cwd(), env = process.env } = 
   return { pr, commit, command: terminalCommand({ top, pr, commit, repo, env }) }
 }
 
+/**
+ * The Brief coverage block (sf#206) for a page in a repository that keeps a brief ledger (requirements/<case>.json): bin/brief-ledger
+ * coverage's HTML for --covers and --base, or null when the repository keeps none. It goes at the top, next to the ship command.
+ */
+export function coverageFromArgs(args, { cwd = process.cwd(), run = execFileSync } = {}) {
+  let top
+  try {
+    top = gitOut(['rev-parse', '--show-toplevel'], cwd)
+  } catch {
+    return null
+  }
+  if (!existsSync(join(top, 'requirements'))) return null
+  const ledger = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'brief-ledger')
+  const extra = [...(option(args, '--covers') ? ['--covers', option(args, '--covers')] : []), ...(option(args, '--base') ? ['--base', option(args, '--base')] : [])]
+  return run('python3', [ledger, 'coverage', '--html', '--dir', 'requirements', ...extra], { cwd: top, encoding: 'utf8' })
+}
+
 async function main(argv) {
   try {
     return await run(argv)
@@ -389,7 +407,8 @@ async function run(argv) {
       console.error('Usage: review-page.mjs build --title TITLE --body BODY.html --pr N [--commit SHA] [--repo OWNER/NAME] [--out PAGE.html] [--ship]')
       return 2
     }
-    return write(build({ title, body: readFileSync(body, 'utf8'), ship: args.includes('--ship'), command: shipFromArgs(args) }))
+    const command = shipFromArgs(args)
+    return write(build({ title, body: readFileSync(body, 'utf8'), ship: args.includes('--ship'), command, coverage: command ? coverageFromArgs(args) : null }))
   }
   if (command === 'restyle') {
     const input = args.find((arg, at) => !arg.startsWith('--') && !['--out', '--pr', '--commit', '--repo'].includes(args[at - 1]))
