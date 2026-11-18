@@ -50,6 +50,7 @@ class SkillRun(unittest.TestCase):
             'SKILL_RUN_HOME': str(self.home),
             'AIP_HOME': str(self.root / 'aip'),
             'SKILL_RUN_ENV_FILE': str(self.root / 'no.env'),
+            'DURABLE_DB': str(self.root / 'durable' / 'runs.sqlite'),
         }
         self.input = self.root / 'input.json'
         self.input.write_text('{"x": "hi"}')
@@ -212,3 +213,51 @@ class SkillRun(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SkillRunDurable(unittest.TestCase):
+    """With a durable worker running, a start and a resume go to libexec/durable-run (here a stand-in that prints its arguments)."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix='skill-run-durable-'))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        (self.root / 'durable').mkdir()
+        fake = self.root / 'durable-run'
+        fake.write_text('#!/bin/sh\necho "durable-run $*"\n')
+        fake.chmod(0o755)
+        # A live process whose command names durable-run stands in for the worker; the pid check reads its command.
+        sleeper = self.root / 'durable-run-worker'
+        sleeper.write_text('#!/bin/sh\nsleep 120\n')
+        sleeper.chmod(0o755)
+        self.worker = subprocess.Popen([str(sleeper)])
+        self.addCleanup(self.worker.wait)
+        self.addCleanup(self.worker.kill)
+        self.env = {
+            **os.environ,
+            'SKILL_RUN_HOME': str(self.root / 'home'),
+            'AIP_HOME': str(self.root / 'aip'),
+            'DURABLE_DB': str(self.root / 'durable' / 'runs.sqlite'),
+            'SKILL_RUN_DURABLE_BIN': str(fake),
+            'SKILL_RUN_AGENT_STEPS': 'ui-review',
+        }
+
+    def run_skill(self, *args, **env):
+        return subprocess.run([str(SKILL_RUN), *args], capture_output=True, text=True, env={**self.env, **env}, check=False)
+
+    def test_a_start_goes_to_the_durable_worker_when_one_runs(self):
+        (self.root / 'durable' / 'worker.pid').write_text(str(self.worker.pid))
+        done = self.run_skill(str(self.root / 'skill'), '--workdir', str(self.root))
+        self.assertEqual(done.stdout.strip(), f'durable-run start {self.root / "skill"} --workdir {self.root} --agent-steps ui-review')
+
+    def test_a_durable_run_id_is_answered_by_the_worker(self):
+        done = self.run_skill('--resume', 'ab' * 12)
+        self.assertEqual(done.stdout.strip(), f'durable-run answer {"ab" * 12}')
+
+    def test_without_a_live_worker_or_with_durable_off_a_run_stays_on_aip(self):
+        (self.root / 'durable' / 'worker.pid').write_text('999999')
+        self.assertNotIn('durable-run start', self.run_skill(str(self.root / 'skill')).stdout)
+        # A pid macOS gave to another process is not the worker.
+        (self.root / 'durable' / 'worker.pid').write_text(str(os.getpid()))
+        self.assertNotIn('durable-run start', self.run_skill(str(self.root / 'skill')).stdout)
+        (self.root / 'durable' / 'worker.pid').write_text(str(self.worker.pid))
+        self.assertNotIn('durable-run start', self.run_skill(str(self.root / 'skill'), SKILL_RUN_DURABLE='0').stdout)
