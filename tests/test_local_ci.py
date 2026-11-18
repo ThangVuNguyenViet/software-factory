@@ -196,5 +196,281 @@ class OnAPullRequest(unittest.TestCase):
         self.assertEqual((result['gate'], started), ('started', [('o/r', 7)]))
 
 
+class TrainCandidates(unittest.TestCase):
+    def test_takes_waiting_unrun_and_unrunnable_heads_and_leaves_the_rest_with_why(self):
+        pulls = [{'pr': n, 'title': '', 'draft': n == 6, 'head': f'{n}' * 40, 'branch': f'b{n}'} for n in range(1, 10)]
+        statuses = {
+            '1' * 40: None,
+            '2' * 40: {'state': 'pending', 'description': local_ci.TRAIN_WAITING + ' (ship train), on the Mac'},
+            '3' * 40: {'state': 'error', 'description': 'Could not check out this commit on the Mac'},
+            '4' * 40: {'state': 'success', 'description': 'Ship gate passed on the Mac: tests'},
+            '5' * 40: {'state': 'failure', 'description': 'Ship gate failed on the Mac at tests'},
+            '7' * 40: {'state': 'pending', 'description': 'Ship gate running on the Mac'},
+            '8' * 40: None,
+            '9' * 40: {'state': 'pending', 'description': local_ci.TRAIN_RUNNING + ' at ccccccccc with #9'},
+        }
+        take, leave = local_ci.train_candidates('o/r', pulls, queued={'8' * 9}, status_of=statuses.get)
+        self.assertEqual([p['pr'] for p in take], [1, 2, 3, 9], 'a stopped train leaves its heads to the next one')
+        self.assertEqual({p['pr']: p['why'].split(' ')[0] for p in leave}, {4: 'local/gate', 5: 'its', 6: 'draft', 7: 'a', 8: 'its'})
+        take, _ = local_ci.train_candidates('o/r', pulls, only={1, 2}, exclude={2}, status_of=statuses.get)
+        self.assertEqual([p['pr'] for p in take], [1])
+
+    def test_a_failed_step_names_a_pr_only_when_its_paths_say_so(self):
+        config = {'steps': [{'name': 'web', 'run': 'x', 'paths': ['apps/web/']}, {'name': 'tests', 'run': 'y'}]}
+        changes = {3: ['apps/web/a.ts'], 8: ['docs/b.md']}
+        self.assertEqual(local_ci.suspects('web', config, changes), [3])
+        self.assertEqual(local_ci.suspects('tests', config, changes), [])
+
+    def test_the_status_names_the_train_commit_and_fits(self):
+        text = local_ci.train_description({'commit': 'a' * 40, 'main': 'b' * 40, 'base': 'main', 'prs': list(range(100, 160))})
+        self.assertTrue(text.startswith(f'Train gate passed on the Mac at {"a" * 9} (main {"b" * 9} + #100 #101'))
+        self.assertLessEqual(len(text), 140)
+
+
+class Train(unittest.TestCase):
+    """`local-ci train` against a real git origin with PR heads under refs/pull/N/head and a fake gh."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.root, self.origin, self.checkout = root, root / 'origin.git', root / 'checkout'
+        self.statuses, self.answers = root / 'statuses.jsonl', root / 'answers.json'
+        gh = root / 'bin' / 'gh'
+        gh.parent.mkdir()
+        # Answers GET paths from answers.json (a commit with no entry has no statuses) and records every status POST.
+        gh.write_text(
+            '#!/usr/bin/env python3\n'
+            'import json, sys\n'
+            'args = sys.argv[1:]\n'
+            'if "POST" in args:\n'
+            '    fields = dict(a.split("=", 1) for a in args if "=" in a)\n'
+            f'    open({str(self.statuses)!r}, "a").write(json.dumps({{"path": args[3], **fields}}) + "\\n")\n'
+            '    sys.exit(0)\n'
+            f'answers = json.load(open({str(self.answers)!r}))\n'
+            'path = args[1]\n'
+            'print(json.dumps(answers.get(path, {"statuses": []} if path.endswith("/status") else None)))\n'
+        )
+        gh.chmod(0o755)
+        self.env = {
+            **os.environ,
+            **GIT_ENV,
+            'LOCAL_CI_GH': str(gh),
+            'LOCAL_CI_DIR': str(root / 'state'),
+            'LOCAL_CI_CHECKOUTS': json.dumps({'o/r': str(self.checkout)}),
+            'SHIP_GATE_LOCK': str(root / 'gate.lock'),
+            'SHIP_LEDGER_DIR': str(root / 'ledger'),
+            'SHIP_DETACH': '0',
+            'SHIP_GATE_CACHE': 'off',
+        }
+        self.env.pop('SHIP_GATE_NOW', None)
+        self.git(root, 'init', '-q', '--bare', str(self.origin))
+        self.git(root, 'clone', '-q', str(self.origin), str(self.checkout))
+        self.git(self.checkout, 'switch', '-qc', 'main')
+        self.write(
+            'ship.json',
+            json.dumps(
+                {
+                    'gateMode': 'train',
+                    'steps': [
+                        {'name': 'lint', 'run': 'true', 'static': True},
+                        {'name': 'web', 'run': 'test ! -e web/broken', 'paths': ['web/']},
+                        {'name': 'tests', 'run': 'true'},
+                    ],
+                }
+            ),
+        )
+        self.write('shared.txt', 'main\n')
+        self.git(self.checkout, 'add', '.')
+        self.git(self.checkout, 'commit', '-qm', 'base')
+        self.git(self.checkout, 'push', '-q', 'origin', 'main')
+        self.pulls = []
+
+    def git(self, cwd, *args):
+        return subprocess.run(['git', *args], cwd=cwd, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def write(self, name, text):
+        path = self.checkout / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def pr(self, number, files, draft=False, status=None):
+        """Pushes a branch off main changing `files` as refs/pull/<number>/head and lists it in the fake GitHub."""
+        self.git(self.checkout, 'switch', '-qc', f'pr{number}', 'main')
+        for name, text in files.items():
+            self.write(name, text)
+        self.git(self.checkout, 'add', '.')
+        self.git(self.checkout, 'commit', '-qm', f'pr {number}')
+        head = self.git(self.checkout, 'rev-parse', 'HEAD')
+        self.git(self.checkout, 'push', '-q', 'origin', f'HEAD:refs/pull/{number}/head')
+        self.git(self.checkout, 'switch', '-q', 'main')
+        self.pulls.append({'number': number, 'title': f'PR {number}', 'draft': draft, 'head': {'sha': head, 'ref': f'pr{number}'}})
+        self.answer(status=(head, status))
+        return head
+
+    def answer(self, status=(None, None), moved=None):
+        answers = json.loads(self.answers.read_text()) if self.answers.exists() else {}
+        answers['repos/o/r'] = {'default_branch': 'main'}
+        answers['repos/o/r/pulls?state=open&base=main&per_page=100&page=1'] = self.pulls
+        for pull in self.pulls:
+            head = (moved or {}).get(pull['number'], pull['head']['sha'])
+            answers[f'repos/o/r/pulls/{pull["number"]}'] = {
+                'state': 'open',
+                'draft': pull['draft'],
+                'head': {'sha': head},
+                'base': {'ref': 'main', 'repo': {'default_branch': 'main'}},
+            }
+        sha, state = status
+        if sha and state:
+            answers[f'repos/o/r/commits/{sha}/status'] = {'statuses': [{'context': 'local/gate', **state}]}
+        self.answers.write_text(json.dumps(answers))
+
+    def train(self, *args):
+        done = subprocess.run(
+            [sys.executable, str(LOCAL_CI), 'train', '--repo', 'o/r', '--json', *args],
+            cwd=self.root,
+            env=self.env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        return done.returncode, json.loads(done.stdout.strip().splitlines()[-1]) if done.stdout.strip() else done.stderr
+
+    def posted(self):
+        return [json.loads(line) for line in self.statuses.read_text().splitlines()] if self.statuses.exists() else []
+
+    def final(self, head):
+        return [p for p in self.posted() if p['path'].endswith(head)][-1]
+
+    def test_one_gate_passes_every_mergeable_pr_and_names_the_train_commit(self):
+        a = self.pr(3, {'shared.txt': 'three\n', 'a.txt': 'a\n'})
+        conflict = self.pr(5, {'shared.txt': 'five\n'})
+        c = self.pr(8, {'web/c.txt': 'c\n'})
+        done = self.pr(9, {'d.txt': 'd\n'}, status={'state': 'success', 'description': 'Ship gate passed on the Mac: tests'})
+        draft = self.pr(10, {'e.txt': 'e\n'}, draft=True)
+        code, result = self.train()
+        self.assertEqual((code, result['result']), (0, 'success'), result)
+        self.assertEqual([p['pr'] for p in result['prs']], [3, 8])
+        self.assertEqual([(p['pr'], p['files']) for p in result['conflicts']], [(5, ['shared.txt'])])
+        self.assertEqual({p['pr'] for p in result['left']}, {9, 10})
+        self.assertEqual(result['passed'], [3, 8])
+        for head in (a, c):
+            last = self.final(head)
+            self.assertEqual((last['state'], last['context']), ('success', 'local/gate'))
+            self.assertIn(result['commit'][:9], last['description'])
+            status = subprocess.run(
+                [sys.executable, str(LOCAL_CI), 'status', '--repo', 'o/r', '--sha', head],
+                env=self.env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(status.returncode, 0, 'merge scripts trust the Mac record, so the train writes one per head')
+            self.assertEqual(json.loads(status.stdout)['gate']['train']['commit'], result['commit'])
+        self.assertFalse([p for p in self.posted() if p['path'].endswith((conflict, done, draft))])
+        self.assertEqual(len(self.git(self.checkout, 'worktree', 'list').splitlines()), 1)
+        self.assertEqual(self.git(self.checkout, 'for-each-ref', 'refs/train'), '')
+        gate = json.loads(Path(result['report'], 'gate.json').read_text())
+        self.assertEqual((gate['ok'], gate['commit']), (True, result['commit']), 'the train gate runs now, not waiting for itself')
+
+    def test_a_failure_blames_no_head_and_names_the_pr_whose_paths_failed(self):
+        a = self.pr(3, {'a.txt': 'a\n'})
+        c = self.pr(8, {'web/broken': 'x\n'})
+        code, result = self.train()
+        self.assertEqual((code, result['result'], result['failed'], result['suspects']), (1, 'failure', 'web', [8]))
+        for head in (a, c):
+            last = self.final(head)
+            self.assertEqual(last['state'], 'pending')
+            self.assertTrue(last['description'].startswith(local_ci.TRAIN_WAITING), last)
+            self.assertIn('#8', last['description'])
+        self.assertFalse([p for p in self.posted() if p['state'] in ('success', 'failure')])
+        # The next train takes them again: they wait, they did not fail.
+        self.answer(status=(a, {'state': 'pending', 'description': self.final(a)['description']}))
+        code, again = self.train('--dry-run')
+        self.assertEqual([p['pr'] for p in again['would']], [3, 8])
+
+    def test_a_head_that_moved_during_the_train_gets_nothing(self):
+        a = self.pr(3, {'a.txt': 'a\n'})
+        b = self.pr(4, {'b.txt': 'b\n'})
+        self.answer(moved={4: 'f' * 40})
+        code, result = self.train()
+        self.assertEqual((code, result['passed'], [p['pr'] for p in result['moved']]), (0, [3], [4]))
+        self.assertEqual(self.final(a)['state'], 'success')
+        self.assertEqual(self.final(b)['state'], 'pending')
+
+    def test_a_dry_run_posts_nothing(self):
+        self.pr(3, {'a.txt': 'a\n'})
+        code, result = self.train('--dry-run')
+        self.assertEqual((code, result['result'], [p['pr'] for p in result['would']]), (0, 'dry-run', [3]))
+        self.assertEqual(self.posted(), [])
+
+
+class GateWaitsForTheTrain(unittest.TestCase):
+    """ship.json "gateMode": "train": `ship gate` records the head as waiting, and local-ci post shows it pending."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.repo = self.root / 'repo'
+        self.env = {
+            **os.environ,
+            **GIT_ENV,
+            'SHIP_DETACH': '0',
+            'SHIP_GATE_CACHE': 'off',
+            'SHIP_GATE_LOCK': str(self.root / 'gate.lock'),
+            'LOCAL_CI_DIR': str(self.root / 'state'),
+            'SHIP_REPO': 'o/r',
+        }
+        self.env.pop('SHIP_GATE_NOW', None)
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=self.repo, env=self.env, check=True)
+        (self.repo / 'ship.json').write_text(json.dumps({'gateMode': 'train', 'steps': [{'name': 'tests', 'run': 'touch ran'}]}))
+        (self.repo / 'a.py').write_text('a = 1\n')
+        subprocess.run(['git', 'add', '.'], cwd=self.repo, env=self.env, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'base'], cwd=self.repo, env=self.env, check=True)
+        (self.repo / 'a.py').write_text('a = 2\n')
+        subprocess.run(['git', 'commit', '-qam', 'change'], cwd=self.repo, env=self.env, check=True)
+        self.head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, text=True, capture_output=True, check=True).stdout.strip()
+
+    def gate(self, *args):
+        report = self.root / 'report'
+        done = subprocess.run(
+            [sys.executable, str(ROOT / 'bin' / 'ship'), 'gate', '--report', str(report), '--base', 'HEAD~1', *args],
+            cwd=self.repo,
+            env=self.env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        return done, json.loads((report / 'gate.json').read_text())
+
+    def test_the_full_gate_waits_and_now_runs_it(self):
+        done, gate = self.gate()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((gate['ok'], gate['trainWaiting'], gate['commit']), (False, True, self.head))
+        self.assertFalse((self.repo / 'ran').exists())
+        self.assertEqual(
+            (local_ci.state_of(gate), local_ci.describe(gate)[: len(local_ci.TRAIN_WAITING)]), ('pending', local_ci.TRAIN_WAITING)
+        )
+        done, gate = self.gate('--now')
+        self.assertEqual((done.returncode, gate['ok']), (0, True), done.stderr)
+        self.assertTrue((self.repo / 'ran').exists())
+
+    def test_a_head_the_train_passed_passes_without_running_and_post_keeps_the_pass(self):
+        train = {'commit': 'c' * 40, 'main': 'm' * 40, 'base': 'main', 'prs': [3]}
+        with mock.patch.dict(os.environ, self.env):
+            local_ci.write_record('o/r', {'ok': True, 'commit': self.head, 'steps': [], 'train': train}, True)
+        done, gate = self.gate()
+        self.assertEqual((done.returncode, gate['ok'], gate['train']['commit']), (0, True, 'c' * 40), done.stderr)
+        self.assertFalse((self.repo / 'ran').exists())
+        report = self.root / 'waiting'
+        report.mkdir()
+        (report / 'gate.json').write_text(json.dumps({'ok': False, 'trainWaiting': True, 'commit': self.head, 'steps': []}))
+        with mock.patch.dict(os.environ, {**self.env, 'LOCAL_CI_GH': '/bin/false'}):
+            kept = local_ci.post(str(report), 'o/r')
+        self.assertEqual(kept['state'], 'success')
+
+
 if __name__ == '__main__':
     unittest.main()

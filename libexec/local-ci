@@ -14,6 +14,15 @@ and should not rely on github actions & things at all. Issues and PRs are meant 
         of the files they need (localCi.onPushPaths), never the PR's, so a PR cannot change the rule that judges it; then `run` in the
         background for any open PR whose head has no local result yet (no PR is ever a draft, owner 2026-11-15).
         software-factory's reactor calls it for every new head.
+  local-ci train --repo OWNER/NAME [--pr N ...] [--exclude N ...] [--dry-run] [--json]     (also `ship train`)
+        One full gate for every open PR to the default branch whose head has no passing local/gate (owner, 2026-11-18, sf#239). Takes
+        each non-draft PR whose head has no local/gate, or one that waits for the train or could not run; leaves out a head that passed,
+        failed its own gate, or is running or queued in the machine gate. Merges the heads in PR order onto the default branch in a
+        throwaway worktree (a PR that conflicts is left out and named), runs `ship gate --now` there once through the machine queue,
+        and on a pass posts local/gate success, naming the train commit, on each head that has not moved, and records it as that head's
+        full result. On a failure no head is blamed: each goes back to waiting, and the output names the failed step and, when only one
+        PR touches that step's paths, that PR. --dry-run lists what it would take and stops. The report stays in
+        ${LOCAL_CI_DIR}/trains/<owner>__<name>/<time>/ (train.json, gate.json).
   local-ci status --repo OWNER/NAME --sha SHA [--context local/gate]
         The recorded result as JSON. Exit 0 passed, 1 failed, 3 none recorded.
   local-ci no-actions [--root DIR]
@@ -41,6 +50,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -49,6 +59,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CONTEXTS = {'full': 'local/gate', 'static': 'local/static'}
+# The local/gate description of a head that waits for `ship train` (ship.json "gateMode": "train"); the train takes these heads.
+TRAIN_WAITING = 'Waiting for the train gate'
+TRAIN_RUNNING = 'Train gate running on the Mac'
 DEFAULT_ON_PUSH_PATHS = ['ship.json', 'scripts']
 # GitHub cuts a status description at 140 characters.
 DESCRIPTION_LIMIT = 140
@@ -80,8 +93,16 @@ def kind_of(gate):
     return 'static' if gate.get('staticOnly') else 'full'
 
 
+def fit(text):
+    return text if len(text) <= DESCRIPTION_LIMIT else text[: DESCRIPTION_LIMIT - 1] + '…'
+
+
 def describe(gate):
     """The status line for one gate.json: what passed or where it failed, on the Mac, fitting GitHub's 140 characters."""
+    if gate.get('trainWaiting'):
+        return fit(f'{TRAIN_WAITING} ({gate["trainFailed"]})' if gate.get('trainFailed') else f'{TRAIN_WAITING} (ship train), on the Mac')
+    if gate.get('train'):
+        return train_description(gate['train'])
     what = 'Static checks' if gate.get('staticOnly') else 'Ship gate'
     if gate.get('markdownOnly'):
         return f'{what}: only Markdown changed, nothing to run (run on the Mac)'
@@ -93,10 +114,12 @@ def describe(gate):
     else:
         failed = next((step['step'] for step in steps if step.get('exitCode')), 'a step')
         text = f'{what} failed on the Mac at {failed}'
-    return text if len(text) <= DESCRIPTION_LIMIT else text[: DESCRIPTION_LIMIT - 1] + '…'
+    return fit(text)
 
 
 def state_of(gate):
+    if gate.get('trainWaiting'):
+        return 'pending'
     return 'success' if gate.get('ok') else 'failure'
 
 
@@ -174,6 +197,11 @@ def post(report, repo=None):
     if not gate.get('commit'):
         sys.exit(f'local-ci: {gate_file} names no commit')
     repo = repo or repo_of(os.getcwd())
+    if gate.get('trainWaiting'):
+        # A train already passed this head: waiting again would hide that pass.
+        recorded = read_record(repo, gate['commit'], 'full')
+        if recorded and recorded.get('state') == 'success':
+            return recorded
     context = CONTEXTS[kind_of(gate)]
     posted = post_status(repo, gate['commit'], state_of(gate), context, describe(gate))
     return write_record(repo, gate, posted)
@@ -346,6 +374,272 @@ def start_background(repo, pr):
     return 'started'
 
 
+# The train ----------------------------------------------------------------------------------------------------------------------------
+
+
+def train_description(train):
+    """local/gate on a head the train passed: names the train commit, main's commit under it and the PRs in it."""
+    prs = ' '.join(f'#{n}' for n in train['prs'])
+    return fit(f'Train gate passed on the Mac at {train["commit"][:9]} ({train["base"]} {train["main"][:9]} + {prs})')
+
+
+def gh_api(path):
+    return gh_json('api', path)
+
+
+def open_pulls(repo, default):
+    """Open PRs to the default branch, oldest first, page by page."""
+    found, page = [], 1
+    while True:
+        batch = gh_api(f'repos/{repo}/pulls?state=open&base={default}&per_page=100&page={page}') or []
+        found += batch
+        if len(batch) < 100:
+            break
+        page += 1
+    return sorted(
+        (
+            {
+                'pr': p['number'],
+                'title': p.get('title', ''),
+                'draft': p.get('draft', False),
+                'head': p['head']['sha'],
+                'branch': p['head']['ref'],
+            }
+            for p in found
+        ),
+        key=lambda p: p['pr'],
+    )
+
+
+def gate_status(repo, sha):
+    """The latest local/gate status on a commit, or None."""
+    combined = gh_api(f'repos/{repo}/commits/{sha}/status') or {}
+    return next((s for s in combined.get('statuses', []) if s.get('context') == CONTEXTS['full']), None)
+
+
+def gated_heads():
+    """Heads that hold or wait for a place in the machine gate: a gate already runs or will run for them."""
+    sys.path.insert(0, str(ROOT / 'bin'))
+    try:
+        import shipgate
+
+        view = shipgate.snapshot()
+    except (ImportError, OSError, ValueError, KeyError) as error:  # the queue is advice here; a train still runs without it
+        print(f'local-ci train: could not read the machine gate queue: {error}', file=sys.stderr)
+        return set()
+    # Only a ship gate's own place counts; a capture or other gate-run (it has a label) runs no gate for the head.
+    return {str(who['head']) for who in view.get('holders', []) + view.get('queue', []) if who.get('head') and not who.get('label')}
+
+
+def train_candidates(repo, pulls, only=(), exclude=(), queued=frozenset(), status_of=None):
+    """Splits the open PRs into those the train takes and those it leaves, each left one with why."""
+    status_of = status_of or (lambda sha: gate_status(repo, sha))
+    take, leave = [], []
+    for pull in pulls:
+        why = None
+        if only and pull['pr'] not in only:
+            continue
+        if pull['pr'] in exclude:
+            why = 'excluded'
+        elif pull['draft']:
+            why = 'draft'
+        elif any(pull['head'].startswith(head) or head.startswith(pull['head']) for head in queued):
+            why = 'its own gate is running or queued on the Mac'
+        else:
+            status = status_of(pull['head'])
+            state, text = (status or {}).get('state'), (status or {}).get('description') or ''
+            if state == 'success':
+                why = 'local/gate already passed on its head'
+            elif state == 'failure':
+                why = f'its own gate failed at this head ({text}); push a fix first'
+            elif state == 'pending' and not text.startswith((TRAIN_WAITING, TRAIN_RUNNING)):
+                # A train running now holds the repository's train lock, so a "Train gate running" seen here is a stopped one.
+                why = f'a gate is running on its head ({text})'
+        (leave if why else take).append({**pull, **({'why': why} if why else {})})
+    return take, leave
+
+
+def changed_paths(cwd, base, sha):
+    return [line for line in sh(['git', 'diff', '--name-only', f'{base}...{sha}'], cwd=cwd).stdout.splitlines() if line]
+
+
+def suspects(step, config, changes):
+    """The PRs whose changes touch the failed step's paths. Empty when the step has no paths: then the train cannot tell."""
+    paths = next((list(s.get('paths') or []) for s in (config.get('steps') or []) if s.get('name') == step), [])
+    if not paths:
+        return []
+    return [pr for pr, files in changes.items() if any(f.startswith(p) for f in files for p in paths)]
+
+
+def train(repo, only=(), exclude=(), dry_run=False):
+    """One train at a time per repository; a stop (SIGTERM, SIGINT) puts the heads it took back to waiting and cleans up."""
+    if dry_run:
+        return run_train(repo, only, exclude, dry_run)
+    path = state_root() / 'locks' / f'{repo.replace("/", "__")}.train.lock'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'w') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return {'repo': repo, 'result': 'busy', 'why': 'another train of this repository is running'}
+
+        def stop(signum, _frame):
+            raise SystemExit(128 + signum)
+
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        return run_train(repo, only, exclude, dry_run)
+
+
+def run_train(repo, only=(), exclude=(), dry_run=False):
+    """One gate over every waiting PR merged onto the default branch. Returns a JSON-able report."""
+    default = (gh_api(f'repos/{repo}') or {}).get('default_branch', 'main')
+    take, leave = train_candidates(repo, open_pulls(repo, default), set(only), set(exclude), gated_heads())
+    result = {'repo': repo, 'base': default, 'left': leave, 'conflicts': [], 'prs': []}
+    if dry_run or not take:
+        return {**result, 'result': 'dry-run' if dry_run else 'nothing', 'would': take}
+    checkout = checkout_for(repo)
+    refs = [f'+refs/heads/{default}:refs/remotes/origin/{default}'] + [f'+refs/pull/{p["pr"]}/head:refs/train/{p["pr"]}' for p in take]
+    fetched = sh(['git', 'fetch', '-q', 'origin', *refs], cwd=checkout)
+    if fetched.returncode:
+        return {**result, 'result': 'error', 'why': f'git fetch failed: {fetched.stderr.strip()[-200:]}'}
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    report = state_root() / 'trains' / repo.replace('/', '__') / stamp
+    report.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f'local-ci-train-{repo.split("/")[-1]}-'))
+    where = work / 'tree'
+    identity = ['-c', 'user.name=ship train', '-c', 'user.email=ship-train@localhost']
+    included = []
+    try:
+        added = sh(['git', 'worktree', 'add', '-q', '--detach', str(where), f'origin/{default}'], cwd=checkout)
+        if added.returncode:
+            return {**result, 'result': 'error', 'why': f'could not check out {default}: {added.stderr.strip()[-200:]}'}
+        main_sha = sh(['git', 'rev-parse', 'HEAD'], cwd=where).stdout.strip()
+        for pull in take:
+            merged = sh(
+                ['git', *identity, 'merge', '--no-ff', '--no-edit', '-m', f'Train: #{pull["pr"]} {pull["title"]}'[:200], pull['head']],
+                cwd=where,
+            )
+            if merged.returncode:
+                files = sh(['git', 'diff', '--name-only', '--diff-filter=U'], cwd=where).stdout.split()
+                sh(['git', 'merge', '--abort'], cwd=where)
+                result['conflicts'].append({**pull, 'files': files})
+            else:
+                included.append(pull)
+        result['prs'] = included
+        if not included:
+            return {**result, 'result': 'nothing', 'why': 'every PR it took conflicts with the default branch or the PRs before it'}
+        commit = sh(['git', 'rev-parse', 'HEAD'], cwd=where).stdout.strip()
+        numbers = [p['pr'] for p in included]
+        result.update(commit=commit, main=main_sha, report=str(report))
+        (report / 'train.json').write_text(json.dumps(result, indent=1))
+        for pull in included:
+            post_status(
+                repo,
+                pull['head'],
+                'pending',
+                CONTEXTS['full'],
+                fit(f'{TRAIN_RUNNING} at {commit[:9]} with ' + ' '.join(f'#{n}' for n in numbers)),
+            )
+        env = {**os.environ, 'SOFTWARE_FACTORY': os.environ.get('SOFTWARE_FACTORY') or str(ROOT), 'SHIP_GATE_NOW': '1'}
+        prepare = (ship_config(where).get('localCi') or {}).get('prepare') or os.environ.get('LOCAL_CI_PREPARE')
+        gate = None
+        if prepare and subprocess.run(prepare, shell=True, cwd=where, env=env, check=False).returncode:
+            gate = {'ok': False, 'commit': commit, 'unrunnable': 'the install before the gate failed', 'steps': []}
+        else:
+            ship = [
+                sys.executable,
+                str(ROOT / 'bin' / 'ship'),
+                'gate',
+                '--now',
+                '--report',
+                str(report),
+                '--base',
+                f'origin/{default}',
+                '--pr',
+                'train',
+            ]
+            gate_process = subprocess.Popen(ship, cwd=where, env=env)
+            try:
+                gate_process.wait()
+            except SystemExit:
+                # A stopped train stops its gate the way `ship gate` expects (SIGTERM ends its step processes too).
+                gate_process.terminate()
+                try:
+                    gate_process.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    gate_process.kill()
+                raise
+            try:
+                gate = json.loads((report / 'gate.json').read_text())
+            except (OSError, ValueError):
+                gate = {'ok': False, 'commit': commit, 'unrunnable': 'the gate did not finish (queue, disk or stop)', 'steps': []}
+        train_info = {'commit': commit, 'main': main_sha, 'base': default, 'prs': numbers, 'report': str(report)}
+        if gate.get('ok'):
+            passed, moved = [], []
+            for pull in included:
+                now_head = pull_of(repo, pull['pr'])['head']
+                if now_head != pull['head']:
+                    moved.append({**pull, 'now': now_head})
+                    continue
+                record_gate = {**gate, 'commit': pull['head'], 'train': train_info}
+                posted = post_status(repo, pull['head'], 'success', CONTEXTS['full'], describe(record_gate))
+                write_record(repo, record_gate, posted)
+                passed.append(pull['pr'])
+            result.update(result='success', passed=passed, moved=moved, description=train_description(train_info))
+        else:
+            steps = [s for s in gate.get('steps', []) if s.get('exitCode')]
+            failed = gate.get('unrunnable') or (steps[0]['step'] if steps else 'a step')
+            changes = {p['pr']: changed_paths(where, f'origin/{default}', p['head']) for p in included}
+            blamed = suspects(failed, ship_config(where), changes)
+            why = f'train {commit[:9]} failed at {failed}' + (f'; it touches #{blamed[0]}' if len(blamed) == 1 else '')
+            for pull in included:
+                # No head is blamed for a train's failure: each goes back to waiting, the next train takes it again.
+                waiting = {'trainWaiting': True, 'trainFailed': why, 'ok': False, 'commit': pull['head'], 'steps': []}
+                posted = post_status(repo, pull['head'], 'pending', CONTEXTS['full'], describe(waiting))
+                write_record(repo, waiting, posted)
+            result.update(result='failure', failed=failed, suspects=blamed, steps=gate.get('steps', []))
+        (report / 'train.json').write_text(json.dumps(result, indent=1))
+        return result
+    except SystemExit:
+        # Stopped mid-train: the heads it marked running wait again, so the next train takes them.
+        for pull in included:
+            post_status(repo, pull['head'], 'pending', CONTEXTS['full'], fit(f'{TRAIN_WAITING} (the last train was stopped)'))
+        raise
+    finally:
+        sh(['git', 'worktree', 'remove', '--force', str(where)], cwd=checkout)
+        sh(['git', 'worktree', 'prune'], cwd=checkout)
+        for pull in take:
+            sh(['git', 'update-ref', '-d', f'refs/train/{pull["pr"]}'], cwd=checkout)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def train_text(result):
+    """The train's report for a person: what it took, what it left and why, and the result."""
+    lines = [f'train over {result["repo"]} ({result["base"]}): {result["result"]}']
+    for pull in result.get('would', []):
+        lines.append(f'  would take #{pull["pr"]} {pull["head"][:9]} {pull["title"][:70]}')
+    for pull in result.get('prs', []):
+        lines.append(f'  took #{pull["pr"]} {pull["head"][:9]} {pull["title"][:70]}')
+    for pull in result.get('conflicts', []):
+        lines.append(f'  left out #{pull["pr"]}: conflicts at {", ".join(pull["files"][:5]) or "the merge"}')
+    for pull in result.get('left', []):
+        lines.append(f'  left #{pull["pr"]}: {pull["why"]}')
+    if result.get('commit'):
+        lines.append(f'  train commit {result["commit"]} on {result["base"]} {result["main"][:9]}; report {result.get("report")}')
+    if result['result'] == 'success':
+        lines.append(f'  local/gate success posted on #{" #".join(map(str, result["passed"]))}')
+        for pull in result.get('moved', []):
+            lines.append(f'  #{pull["pr"]} moved to {pull["now"][:9]} during the train: nothing posted; the next train takes it')
+    elif result['result'] == 'failure':
+        blamed = result.get('suspects') or []
+        who = f'#{blamed[0]} is the only PR touching its paths' if len(blamed) == 1 else 'the train cannot tell which PR broke it'
+        lines.append(f'  FAILED at {result["failed"]}; {who}. Every head waits again; rerun with --exclude N to leave one out.')
+    elif result.get('why'):
+        lines.append(f'  {result["why"]}')
+    return '\n'.join(lines)
+
+
 def workflows_in(root):
     folder = Path(root) / '.github' / 'workflows'
     return sorted(str(path.relative_to(root)) for path in folder.glob('*') if path.suffix in ('.yml', '.yaml')) if folder.is_dir() else []
@@ -366,6 +660,12 @@ def main(argv=None):
     p.add_argument('--repo', required=True)
     p.add_argument('--pr', required=True, type=int)
     p.add_argument('--sha')
+    p = commands.add_parser('train')
+    p.add_argument('--repo', required=True)
+    p.add_argument('--pr', type=int, action='append', default=[], help='only these PRs (repeat)')
+    p.add_argument('--exclude', type=int, action='append', default=[], help='leave these PRs out (repeat)')
+    p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--json', action='store_true')
     p = commands.add_parser('status')
     p.add_argument('--repo', required=True)
     p.add_argument('--sha', required=True)
@@ -388,6 +688,10 @@ def main(argv=None):
         result = run(args.repo, args.pr, args.full, args.force)
         print(json.dumps(result))
         return 0 if result['result'] in ('success', 'skipped') else 1
+    elif args.command == 'train':
+        result = train(args.repo, args.pr, args.exclude, args.dry_run)
+        print(json.dumps(result) if args.json else train_text(result))
+        return 0 if result['result'] in ('success', 'dry-run', 'nothing') else 3 if result['result'] == 'busy' else 1
     elif args.command == 'on-push':
         print(json.dumps(on_push(args.repo, args.pr, args.sha)))
     else:

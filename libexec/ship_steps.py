@@ -29,9 +29,10 @@ STEPS = {
     'ratchet': 'ratchet',
     'ui-references': 'ui-references',
     'check-explainer': 'check-explainer',
+    'train': 'ship-train',
 }
 # Steps added after the rename have no old name in bin/.
-NEW_STEPS = {'gate-postgres'}
+NEW_STEPS = {'gate-postgres', 'train'}
 OLD_NAMES = {script: verb for verb, script in STEPS.items() if verb not in NEW_STEPS}
 
 
@@ -50,7 +51,7 @@ def run(verb, argv):
 
 
 # Steps that run detached from the session that starts them, as `bin/ship` runs them (bin/shiprun.py); gate-run detaches itself.
-DETACHED = {'merge', 'publish', 'local-ci'}
+DETACHED = {'merge', 'publish', 'local-ci', 'train'}
 
 
 def alias(old, argv):
