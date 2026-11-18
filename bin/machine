@@ -10,6 +10,7 @@
   machine reap-orphans [--apply]                    end processes whose session is gone
   machine retire-idle [--apply]                     retire sessions idle past their limit
   machine session-archive [--pre-remove] [--apply] ID  save a session's unsaved work before its worktree goes
+  machine start-context [--runs N] [--json F]       the tokens a new Claude Code session loads, per setup (sf#249)
 
 `machine <step> --help` explains each step. Old names (bin/capacity, bin/cleanup, ...) still run for one release and say the
 new form on stderr.
