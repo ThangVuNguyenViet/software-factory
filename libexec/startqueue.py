@@ -2,11 +2,11 @@
 and two starts are at least CAPACITY_LAUNCH_GAP_SECONDS (10) apart. No fixed "one at a time": as many start as there is room for.
 
 Reused, not invented:
-  queue    bin/shipgate.py's ticket queue: one ticket file per waiter (<state>/capacity-start.lock.queue/<pid>.json, one atomic
+  queue    libexec/shipgate.py's ticket queue: one ticket file per waiter (<state>/capacity-start.lock.queue/<pid>.json, one atomic
            create), oldest first, a dead or unrefreshed waiter removed (shipgate.live_tickets).
   wait     each waiter holds a kernel flock on its own <pid>.lock while it waits; the one behind it blocks on that flock, so it
            wakes the moment the waiter ahead starts, gives up or dies (the kernel drops a flock with its process). No polling.
-  room     bin/capacity's checks (decide): memory pressure, swap, free disk, live sessions per project and on the Mac. Sessions
+  room     bin/machine capacity's checks (decide): memory pressure, swap, free disk, live sessions per project and on the Mac. Sessions
            still queued are not counted: they have not started work.
   wake     the front waiter without room sleeps on the exit of any live session (kqueue NOTE_EXIT on macOS). Memory freeing with
            no session exiting has no event, so it also rechecks every CAPACITY_RECHECK_SECONDS (60) while it waits: the one

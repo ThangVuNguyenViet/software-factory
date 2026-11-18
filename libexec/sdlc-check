@@ -1,0 +1,685 @@
+#!/usr/bin/env python3
+"""Checks that every open PR (and every PR merged in the last week) in every factory repository went through the whole SDLC.
+
+  sdlc-check [--repo OWNER/NAME ...] [--json FILE] [--md FILE] [--open] the per-repo, per-PR table (--open: open PRs only)
+  sdlc-check --gate ready|merge --repo OWNER/NAME --pr N [--skip a,b]  exit 1, naming each missing stage, when the PR may not go
+                                                                       ready (ready) or be merged (merge); --skip leaves out stages
+                                                                       the caller proves itself (the merge button's local receipt
+                                                                       proves gate and reviewed); ready also refuses a PR when
+                                                                       another open PR outside its stack names the same ticket
+  sdlc-check --gate start --repo OWNER/NAME --ticket N                 exit 1, one `- <what is missing>` line per item, when the
+                                                                       ticket may not start: the owner's first gate, checked on the
+                                                                       ticket (its body, comments and map), never on a PR; a
+                                                                       `continue:` line names each open PR that already carries it
+
+The cycle is sdlc/sdlc.json, one statechart: each stage names the artifact that proves it and the check below that looks for it.
+Everything is read from GitHub over REST (`gh api -X GET`), never GraphQL, and nothing is written. Exit 2 means GitHub could not be
+read. SDLC_GH replaces the gh binary (the tests use a fake); SDLC_SPEC replaces sdlc/sdlc.json.
+
+A stage is ok, missing, bad (its artifact says the cycle was broken, such as a merge with no review on record) or n/a (it does not
+apply: the idea-only stages for a ticket that is not a new idea, the UI references for a ticket that builds no UI, the merge stages for an open PR). A PR whose head branch matches
+`not_in_cycle` is listed apart, with the reason, and is never gated.
+"""
+
+import argparse
+import base64
+import datetime as dt
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import unquote
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
+import pr_tickets
+
+REF = re.compile(r'(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#|(?:\bTicket:\s*#?|#))(?P<n>\d+)\b')
+URL = re.compile(r'github\.com/(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<n>\d+)\b')
+CLOSES = re.compile(r'(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#|#)(?P<n>\d+)\b')
+SHA = re.compile(r'\b[0-9a-f]{7,40}\b')
+# A line of the PR template (bin/sdlc sync) still holding its placeholder proves nothing: `Research: <link ...>` is not research.
+PLACEHOLDER = re.compile(r'^.*<(?:link|#n|this PR number|head)\b[^>\n]*>.*$', re.MULTILINE)
+
+
+def filled(text):
+    return PLACEHOLDER.sub('', text or '')
+
+
+class Unreadable(Exception):
+    pass
+
+
+def spec(path=None):
+    return json.loads(Path(path or os.environ.get('SDLC_SPEC') or ROOT / 'sdlc' / 'sdlc.json').read_text())
+
+
+class GitHub:
+    """One REST read per path per run."""
+
+    def __init__(self):
+        self.gh = os.environ.get('SDLC_GH', 'gh')
+        self.memo = {}
+
+    def get(self, path):
+        if path not in self.memo:
+            done = subprocess.run([self.gh, 'api', '-X', 'GET', path], capture_output=True, text=True, check=False)
+            if done.returncode != 0:
+                raise Unreadable(f'{path}: {(done.stderr or done.stdout).strip()[:200]}')
+            self.memo[path] = json.loads(done.stdout or 'null')
+        return self.memo[path]
+
+    def maybe(self, path):
+        try:
+            return self.get(path)
+        except Unreadable:
+            return None
+
+
+def refs(text, repo):
+    """Issue references in a PR's title and body, `Closes` ones first, as (repo, number)."""
+    found = []
+    for pattern in (CLOSES, URL, REF):
+        for m in pattern.finditer(text or ''):
+            ref = ((m.group('repo') or repo), int(m.group('n')))
+            if ref not in found:
+                found.append(ref)
+    return found
+
+
+def ticket_at(gh, repo, n, issue=None):
+    """Issue repo#n with its map and comments; None when it is not an issue (a PR, or unreadable)."""
+    issue = issue or gh.maybe(f'repos/{repo}/issues/{n}')
+    if not issue or issue.get('pull_request'):
+        return None
+    parent = None
+    if issue.get('parent_issue_url'):
+        parent = gh.maybe(issue['parent_issue_url'].split('api.github.com/', 1)[-1])
+    comments = gh.maybe(f'repos/{repo}/issues/{n}/comments?per_page=100') or [] if issue.get('comments') else []
+    return {'repo': repo, 'number': n, 'issue': issue, 'map': parent, 'comments': comments}
+
+
+def ticket_of(gh, pull, repo):
+    """The first referenced number that is an issue (not a PR), with its map and comments; None when the PR names none."""
+    for ref_repo, n in refs(f'{pull.get("title") or ""}\n{pull.get("body") or ""}', repo):
+        if ref_repo.lower() == repo.lower() and n == pull['number']:
+            continue
+        ticket = ticket_at(gh, ref_repo, n)
+        if ticket:
+            return ticket
+    return None
+
+
+def ticket_text(ticket):
+    """The ticket's body, its map's body and its comments: where the start items live."""
+    if not ticket:
+        return ''
+    return '\n'.join(
+        [ticket['issue'].get('body') or '', (ticket['map'] or {}).get('body') or ''] + [c.get('body') or '' for c in ticket['comments']]
+    )
+
+
+# The owner's verdicts on a UI ticket's references, as bin/sdlc reference-verdicts writes them into the ticket's description: a marked block with the
+# `References page:` link and one table row per reference, `| good | [Name](url) | note |`. The newest marked block counts.
+VERDICT_MARK = '<!-- ui-reference-verdicts -->'
+VERDICT_END = '<!-- /ui-reference-verdicts -->'
+PAGE_LINK = re.compile(r'(?i)references page:\**\s*<?(https://[^\s>)]+)')
+VERDICT_ROW = re.compile(r'^\|\s*(?P<verdict>[^|\n]*?)\s*\|\s*\[(?P<name>[^\]\n]*)\]\((?P<url>[^)\s]+)\)', re.MULTILINE)
+VERDICTS = {'good', 'bad', 'neutral'}
+
+
+def is_ui(cycle, ticket):
+    return bool(ticket) and bool(labels(ticket['issue']) & {x.lower() for x in cycle.get('ui_labels', [])})
+
+
+def verdict_problems(ticket):
+    """What a UI ticket lacks of its judged references: the page link, the verdicts, a verdict on every reference."""
+    texts = [ticket['issue'].get('body') or ''] + [c.get('body') or '' for c in ticket['comments']]
+    block = next((text for text in reversed(texts) if VERDICT_MARK in text), None)
+    if block is not None:  # in the description the block sits between its marks; read only that
+        block = block[block.rindex(VERDICT_MARK) :].split(VERDICT_END, 1)[0]
+    if block is None:
+        page = any(PAGE_LINK.search(text) for text in texts)
+        return [('the verdicts are not on the ticket' if page else 'no `References page:` link') + ' (run `bin/sdlc reference-verdicts`)']
+    problems = [] if PAGE_LINK.search(block) else ['the verdicts name no `References page:` link (the published page)']
+    rows = list(VERDICT_ROW.finditer(block))
+    if not rows:
+        problems.append('the verdicts list no reference')
+    pending = [row['name'] or row['url'] for row in rows if row['verdict'].strip('*_` ').lower() not in VERDICTS]
+    if pending:
+        problems.append(f'the owner has not judged {len(pending)} of {len(rows)} references: ' + ', '.join(pending[:8]))
+    return problems
+
+
+def is_idea(cycle, ticket):
+    return bool(ticket) and bool((labels(ticket['issue']) | labels(ticket['map'])) & {x.lower() for x in cycle['idea_labels']})
+
+
+def on_map(ticket, text):
+    return bool(ticket) and (
+        bool(ticket['map']) or bool(re.search(r'(?i)\bmap:\s*\S+|wayfinder:map', text)) or 'wayfinder:map' in labels(ticket['issue'])
+    )
+
+
+def labels(issue):
+    return {(label.get('name') or '').lower() for label in (issue or {}).get('labels') or []}
+
+
+def latest_status(statuses, context):
+    """GitHub lists a commit's statuses newest first; the first of a context is its state."""
+    return next((s.get('state') for s in statuses if s.get('context') == context), None)
+
+
+# ---------------------------------------------------------------- the brief ledger (sf#205)
+
+COVERS = re.compile(r'(?im)^\s*\**Covers:?\**:?\s*(?P<ids>.+)$')
+ROW = re.compile(r'\b(?P<case>[A-Z][A-Z0-9]*(?:-[A-Z0-9.]*[A-Z0-9])?)\.L(?P<n>\d{2,})\b')
+ACCEPTED = re.compile(r'(?ims)^#+\s*accepted when\b.*?$(?P<body>.*?)(?=^#+\s|\Z)')
+
+
+def brief_ledger():
+    """libexec/brief-ledger as a module, for its one way of comparing a quote with text."""
+    loader = importlib.machinery.SourceFileLoader('brief_ledger', str(ROOT / 'libexec' / 'brief-ledger'))
+    spec_ = importlib.util.spec_from_loader('brief_ledger', loader)
+    module = importlib.util.module_from_spec(spec_)
+    loader.exec_module(module)
+    return module
+
+
+def ledgers(gh, cycle, repo):
+    """{case id: ledger} from the repository's default branch (`ledger_dir`/<case>.json), {} when it keeps none."""
+    folder = cycle.get('ledger_dir', 'requirements')
+    listing = gh.maybe(f'repos/{repo}/contents/{folder}')
+    found = {}
+    for item in listing if isinstance(listing, list) else []:
+        name = item.get('name') or ''
+        if not name.endswith('.json'):
+            continue
+        blob = gh.maybe(f'repos/{repo}/contents/{folder}/{name}')
+        try:
+            ledger = json.loads(base64.b64decode((blob or {}).get('content') or '').decode())
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(ledger, dict) and ledger.get('case'):
+            found[ledger['case']] = ledger
+    return found
+
+
+def covers(text):
+    """Every row id named on a `Covers:` line, in order."""
+    out = []
+    for m in COVERS.finditer(text or ''):
+        out += [
+            f'{r.group("case")}.L{r.group("n")}' for r in ROW.finditer(m.group('ids')) if f'{r.group("case")}.L{r.group("n")}' not in out
+        ]
+    return out
+
+
+def cases_named(ticket, known, ids):
+    """The ledger cases a ticket is about: named in its title, body or map, or by a row it covers."""
+    text = ' '.join(
+        [
+            ticket['issue'].get('title') or '',
+            ticket['issue'].get('body') or '',
+            (ticket['map'] or {}).get('title') or '',
+            (ticket['map'] or {}).get('body') or '',
+        ]
+    )
+    named = [c for c in known if re.search(r'(?<![\w.-])' + re.escape(c) + r'(?![\w-])', text)]
+    return sorted(set(named) | {i.rsplit('.L', 1)[0] for i in ids})
+
+
+def trace_problems(gh, cycle, repo, ticket):
+    """None when the ticket is not about a client use case with a ledger, else the list of what its trace lacks (empty when whole)."""
+    known = ledgers(gh, cycle, repo)
+    if not known:
+        return None
+    body = ticket['issue'].get('body') or ''
+    ids = covers(body)
+    cases = cases_named(ticket, known, ids)
+    if not cases:
+        return None
+    if not ids:
+        stage = next(s for s in cycle['stages'] if s['id'] == 'trace')
+        return [f'{stage["missing"]} (this ticket is about {", ".join(cases)})']
+    rows = {r['id']: r for c in known.values() for r in c.get('lines') or [] if not r.get('gone')}
+    problems = [f'`Covers:` names {i}, which no ledger has (requirements/{i.rsplit(".L", 1)[0]}.json)' for i in ids if i not in rows]
+    accepted = ACCEPTED.search(body)
+    where = accepted.group('body') if accepted else body
+    ledger = brief_ledger()
+    for i in ids:
+        if i in rows and not ledger.in_brief(rows[i]['quote'], {'parts': [('Accepted', where)]}):
+            problems.append(f'Accepted when does not quote {i} from the brief: "{rows[i]["quote"]}"')
+    return problems
+
+
+def left_out(gh, cycle, repo, ticket):
+    """For each case the ticket is about: the rows no open ticket covers and the owner has not parked, as `ID: quote`."""
+    known = ledgers(gh, cycle, repo)
+    if not known or not ticket:
+        return {}
+    cases = cases_named(ticket, known, covers(ticket['issue'].get('body') or ''))
+    if not cases:
+        return {}
+    covered = set()
+    for issue in gh.maybe(f'repos/{repo}/issues?state=open&per_page=100') or []:
+        if not issue.get('pull_request'):
+            covered |= set(covers(issue.get('body') or ''))
+    return {
+        case: [
+            f'{r["id"]}: {r["quote"]}'
+            for r in known[case].get('lines') or []
+            if not r.get('gone') and r.get('status') not in ('built', 'parked') and r['id'] not in covered
+        ]
+        for case in cases
+    }
+
+
+# ---------------------------------------------------------------- stated gaps and stubs need tickets (sf#206)
+
+GAP_HEAD = re.compile(r'(?i)^\s*(?:#+\s*|\*\*|__)?\s*(?:not done(?: here)?|still missing)\b[^\n]*$')
+OTHER_HEAD = re.compile(r'^\s*(?:#+\s|\*\*[^*]+\*\*\s*:?\s*$|[A-Z][^.\n]{0,60}:\s*$)')
+BULLET = re.compile(r'^\s*(?:[-*+]|\d+[.)])\s+(?P<text>.+)$')
+STUB = re.compile(r'STUB\((?P<row>[A-Z][A-Z0-9]*(?:-[A-Z0-9.]*[A-Z0-9])?\.L\d{2,})\)')
+DETAILS = {}
+
+
+def gap_bullets(body):
+    """The bullets under each `Not done`, `Still missing` or `Not done here` heading of a PR description."""
+    out, inside = [], False
+    for line in (body or '').splitlines():
+        if GAP_HEAD.match(line):
+            inside = True
+            continue
+        bullet = BULLET.match(line)
+        if inside and bullet:
+            out.append(bullet.group('text').strip())
+        elif inside and line.strip() and (OTHER_HEAD.match(line) or not line.startswith((' ', '\t'))):
+            inside = False
+    return out
+
+
+def added_stubs(gh, repo, number):
+    """(file, text) for each line the PR adds that declares a STUB(<row>)."""
+    out = []
+    for item in gh.maybe(f'repos/{repo}/pulls/{number}/files?per_page=100') or []:
+        for line in (item.get('patch') or '').splitlines():
+            if line.startswith('+') and not line.startswith('+++') and STUB.search(line):
+                out.append((item.get('filename') or '?', line[1:].strip()))
+    return out
+
+
+def gap_problems(gh, repo, pull):
+    """Each stated gap or new STUB with no link to an open ticket other than the ones the PR closes."""
+    body = pull.get('body') or ''
+    closing = {(r or repo).lower() + f'#{n}' for r, n in ((m.group('repo'), m.group('n')) for m in CLOSES.finditer(body))}
+
+    def open_ticket(text):
+        for ref_repo, n in refs(text, repo):
+            if f'{ref_repo.lower()}#{n}' in closing or (ref_repo.lower() == repo.lower() and n == pull['number']):
+                continue
+            issue = gh.maybe(f'repos/{ref_repo}/issues/{n}')
+            if issue and not issue.get('pull_request') and issue.get('state') == 'open':
+                return True
+        return False
+
+    problems = [f'"{b[:120]}" (under Not done or Still missing) links no open ticket' for b in gap_bullets(body) if not open_ticket(b)]
+    problems += [
+        f'{name}: `{text[:120]}` declares a stub with no open ticket on its line'
+        for name, text in added_stubs(gh, repo, pull['number'])
+        if not open_ticket(text)
+    ]
+    return problems
+
+
+LOCAL_PAGE = re.compile(r'\*\*Review page:\*\*\s+file://(?P<path>\S+)')
+
+
+def local_page(text):
+    """The text of the published review page when the PR links it as a file on this machine, else None (a claude.ai artifact is not readable here)."""
+    m = LOCAL_PAGE.search(text or '')
+    if not m:
+        return None
+    try:
+        return Path(unquote(m.group('path'))).read_text()
+    except OSError:
+        return None
+
+
+def loop_ran(repo, number):
+    """The ticket loop's ledger record of the merge of repo#number (loop/scripts/on_github.py), or None."""
+    import ledger
+
+    return ledger.loop_ran(repo, number)
+
+
+def lacks(stage, text):
+    """A text stage's `needs`: when its `when` matches, its `pattern` must too (research.md is linked with its visited-url list, the
+    crawl.json the research procedure writes beside it). Text that never matches `when`, such as older research links, is never held to it."""
+    needs = stage.get('needs')
+    return bool(needs) and bool(re.search(needs['when'], text)) and not re.search(needs['pattern'], text)
+
+
+def check_pr(gh, cycle, repo, pull, open_heads, default):
+    """{stage id: ok|missing|bad|n/a} for one PR, with the texts each check read."""
+    merged = bool(pull.get('merged_at'))
+    head = pull['head']['sha']
+    ticket = ticket_of(gh, pull, repo)
+    idea = is_idea(cycle, ticket)
+    ui = is_ui(cycle, ticket)
+    pr_comments = (gh.maybe(f'repos/{repo}/issues/{pull["number"]}/comments?per_page=100') or []) if pull.get('comments', 1) else []
+    pr_text = filled('\n'.join([pull.get('title') or '', pull.get('body') or ''] + [c.get('body') or '' for c in pr_comments]))
+    text_of_ticket = ticket_text(ticket)
+    statuses = gh.maybe(f'repos/{repo}/commits/{head}/statuses?per_page=100') or []
+    result = {}
+    for stage in cycle['stages']:
+        applies = stage['applies']
+        if applies == 'merged' and not merged:
+            result[stage['id']] = 'n/a'
+            continue
+        if (applies == 'idea' and not idea) or (applies == 'ui' and not ui):
+            result[stage['id']] = 'n/a'
+            continue
+        kind = stage['check']
+        if kind == 'gaps':
+            found = gap_problems(gh, repo, pull)
+            DETAILS[(repo.lower(), pull['number'], stage['id'])] = found
+            result[stage['id']] = 'missing' if found else 'ok'
+            continue
+        if kind == 'trace':
+            traced = trace_problems(gh, cycle, repo, ticket) if ticket else None
+            result[stage['id']] = 'n/a' if traced is None else ('missing' if traced else 'ok')
+            continue
+        ok = False
+        bad = False
+        if kind == 'ticket':
+            ok = ticket is not None
+        elif kind == 'text':
+            ok = bool(re.search(stage['pattern'], f'{pr_text}\n{text_of_ticket}'))
+            bad = ok and lacks(stage, f'{pr_text}\n{text_of_ticket}')
+        elif kind == 'text_comments':
+            ok = any(re.search(stage['pattern'], c.get('body') or '') for c in pr_comments)
+        elif kind == 'map':
+            ok = on_map(ticket, text_of_ticket)
+        elif kind == 'verdicts':
+            ok = bool(ticket) and not verdict_problems(ticket)
+        elif kind == 'claimed':
+            # The started worker claims its ticket (loop/assets/start.md): an assignee is the start's trace on GitHub.
+            ok = bool(ticket) and bool(ticket['issue'].get('assignees') or ticket['issue'].get('assignee'))
+        elif kind == 'stack':
+            base = pull['base']['ref']
+            ok = base == default or base in open_heads or merged
+        elif kind == 'status':
+            states = [latest_status(statuses, c) for c in stage['contexts']]
+            ok = 'success' in states
+        elif kind == 'review_link':
+            linked = re.search(stage['pattern'], pr_text)
+            named = any(head.startswith(s) for s in SHA.findall(pr_text))
+            ok = bool(linked) and named
+        elif kind == 'ship_command':
+            # The command counts where the owner reads it: on the page, when the PR links one this machine can read.
+            page = local_page(pr_text)
+            ok = bool(re.search(stage['pattern'].replace('{pr}', str(pull['number'])), pr_text if page is None else page))
+        elif kind == 'loop_record':
+            # The loop posts nothing on GitHub (owner, 2026-11-14): its ledger record on the Mac is the artifact. A merge from before
+            # that still counts by its old comment (`pattern`).
+            record = loop_ran(repo, pull['number']) if merged else None
+            if record and stage['field'] in record:
+                texts = ['\n'.join(record.get('notes') or [])]
+            else:
+                texts = [c.get('body') or '' for c in pr_comments if re.search(stage['pattern'], c.get('body') or '')]
+            ok = bool(texts)
+            bad = bool(stage.get('bad')) and any(re.search(stage['bad'], t) for t in texts)
+        result[stage['id']] = 'bad' if bad else ('ok' if ok else 'missing')
+    return result, ticket, idea
+
+
+def repo_rows(gh, cycle, entry, now=None, merged_too=True):
+    repo, default = entry['slug'], entry.get('default', 'main')
+    now = now or dt.datetime.now(dt.UTC)
+    pulls = gh.get(f'repos/{repo}/pulls?state=open&per_page=100')
+    since = now - dt.timedelta(days=cycle.get('merged_window_days', 7))
+    closed = (gh.maybe(f'repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50') or []) if merged_too else []
+    merged = [p for p in closed if p.get('merged_at') and dt.datetime.fromisoformat(p['merged_at']) >= since]
+    open_heads = {p['head']['ref'] for p in pulls}
+    skip = re.compile(cycle['not_in_cycle']['head_ref'])
+    rows = []
+    for pull in pulls + merged:
+        row = {
+            'repo': repo,
+            'pr': pull['number'],
+            'url': pull.get('html_url'),
+            'title': pull.get('title') or '',
+            'state': 'merged' if pull.get('merged_at') else ('draft' if pull.get('draft') else 'ready'),
+            'head': pull['head']['sha'],
+            'base': pull['base']['ref'],
+        }
+        if skip.search(pull['head']['ref']):
+            row.update(not_in_cycle=cycle['not_in_cycle']['why'], stages={}, missing=[], next=None)
+            rows.append(row)
+            continue
+        stages, ticket, idea = check_pr(gh, cycle, repo, pull, open_heads, default)
+        order = [s['id'] for s in cycle['stages']]
+        missing = [s for s in order if stages[s] in ('missing', 'bad')]
+        row.update(
+            stages=stages,
+            ticket=f'{ticket["repo"]}#{ticket["number"]}' if ticket else None,
+            idea=idea,
+            missing=missing,
+            next=missing[0] if missing else None,
+        )
+        rows.append(row)
+    return rows
+
+
+def is_issue(gh, repo, number):
+    issue = gh.maybe(f'repos/{repo}/issues/{number}')
+    return bool(issue) and not issue.get('pull_request')
+
+
+def names(pull, repo):
+    return pr_tickets.named(pull.get('title'), pull.get('body'), pull['head']['ref'], repo)
+
+
+def carried(gh, pull, repo):
+    """The tickets this PR names (loop/scripts/pr_tickets.py) that are issues of its own repository, as numbers."""
+    own = pr_tickets.key(repo, 0)[0]
+    return [n for name, n in names(pull, repo) if name == own and n != pull['number'] and is_issue(gh, repo, n)]
+
+
+def duplicates(gh, repo, pull, pulls):
+    """Problems for each other open PR that names one of this PR's tickets, outside this PR's stack (software-factory#228)."""
+    mine = carried(gh, pull, repo)
+    by_head = {p['head']['ref']: (p['head']['ref'], p['base']['ref']) for p in pulls + [pull]}
+    me = (pull['head']['ref'], pull['base']['ref'])
+    problems = []
+    for other in pulls:
+        if other['number'] == pull['number'] or pr_tickets.stacked(me, (other['head']['ref'], other['base']['ref']), by_head):
+            continue
+        for number in mine:
+            if pr_tickets.key(repo, number) in names(other, repo):
+                problems.append(
+                    f'another open PR carries {repo}#{number}: {other.get("html_url") or other["number"]} and '
+                    f'{pull.get("html_url") or pull["number"]}; continue the one that carries the work and close the other'
+                )
+    return problems
+
+
+def continuing(gh, repo, number):
+    """The open PRs that already carry ticket repo#number: a start continues on one of their branches instead of a new one."""
+    pulls = gh.maybe(f'repos/{repo}/pulls?state=open&per_page=100') or []
+    return [p for p in pulls if pr_tickets.key(repo, number) in names(p, repo)]
+
+
+def gate(gh, cycle, repo, number, which, skip=()):
+    entry = next((r for r in cycle['repos'] if r['slug'].lower() == repo.lower()), {'slug': repo, 'default': 'main'})
+    pull = gh.get(f'repos/{repo}/pulls/{number}')
+    if re.search(cycle['not_in_cycle']['head_ref'], pull['head']['ref']):
+        return [f'head branch {pull["head"]["ref"]} is not in the cycle ({cycle["not_in_cycle"]["why"]})']
+    pulls = gh.maybe(f'repos/{repo}/pulls?state=open&per_page=100') or []
+    stages, _, _ = check_pr(gh, cycle, repo, pull, {p['head']['ref'] for p in pulls}, entry.get('default', 'main'))
+    titles = {s['id']: s for s in cycle['stages']}
+    need = cycle['gate_ready'] if which == 'ready' else cycle['gate_merge']
+    out = []
+    for s in need:
+        if s in skip or stages.get(s) not in ('missing', 'bad'):
+            continue
+        detail = DETAILS.get((repo.lower(), number, s))
+        out.append(f'{titles[s]["title"]}: ' + ('; '.join(detail) if detail else titles[s]['artifact']))
+    # A second open PR for one ticket is duplicated work: it is refused before review, naming both PRs.
+    return out + (duplicates(gh, repo, pull, pulls) if which == 'ready' else [])
+
+
+def start_gate(gh, cycle, repo, number):
+    """What ticket repo#number lacks before the owner's `start <n>` (gate_start), each in plain words; checked on the ticket alone."""
+    ticket = ticket_at(gh, repo, number, gh.get(f'repos/{repo}/issues/{number}'))
+    if not ticket:
+        return [f'{repo}#{number} is a pull request, not a ticket: start the issue it closes']
+    text, idea, ui, problems = ticket_text(ticket), is_idea(cycle, ticket), is_ui(cycle, ticket), []
+    for stage in (s for s in cycle['stages'] if s['id'] in cycle['gate_start']):
+        if (stage['applies'] == 'idea' and not idea) or (stage['applies'] == 'ui' and not ui):
+            continue
+        missing = stage.get('missing') or f'{stage["title"]}: {stage["artifact"]}'
+        if stage['check'] == 'verdicts':
+            found = verdict_problems(ticket)
+            if found:
+                problems.append(f'{missing} ({"; ".join(found)})')
+            continue
+        if stage['check'] == 'trace':
+            problems += trace_problems(gh, cycle, repo, ticket) or []
+            continue
+        ok = on_map(ticket, text) if stage['check'] == 'map' else bool(re.search(stage['pattern'], text))
+        if not ok:
+            problems.append(missing)
+        elif stage['check'] == 'text' and lacks(stage, text):
+            problems.append(stage['needs']['missing'])
+    return problems
+
+
+MARK = {'ok': '✓', 'missing': '✗', 'bad': '!', 'n/a': '·'}
+
+
+def markdown(cycle, rows, unreadable):
+    ids = [s['id'] for s in cycle['stages']]
+    out = ['| Repo | PR | State | ' + ' | '.join(ids) + ' | Next missing |', '|' + ' --- |' * (len(ids) + 4)]
+    for row in rows:
+        name = row['repo'].split('/')[-1]
+        link = f'[#{row["pr"]}]({row["url"]})'
+        if row.get('not_in_cycle'):
+            out.append(f'| {name} | {link} | {row["state"]} | ' + ' | '.join('' for _ in ids) + f' | not in cycle: {row["not_in_cycle"]} |')
+            continue
+        cells = ' | '.join(MARK[row['stages'][i]] for i in ids)
+        out.append(f'| {name} | {link} | {row["state"]} | {cells} | {row["next"] or "none"} |')
+    for repo, why in unreadable.items():
+        out.append(f'| {repo.split("/")[-1]} | could not be read | | ' + ' | '.join('' for _ in ids) + f' | {why} |')
+    return '\n'.join(out) + '\n'
+
+
+def summary(cycle, rows, unreadable):
+    """Per repo: PRs checked, conforming, not in cycle, and how many PRs miss each stage."""
+    out = {}
+    for row in rows:
+        s = out.setdefault(row['repo'], {'prs': 0, 'conforming': 0, 'not_in_cycle': 0, 'missing': {}, 'at': {}})
+        s['prs'] += 1
+        if row.get('not_in_cycle'):
+            s['not_in_cycle'] += 1
+            continue
+        if not row['missing']:
+            s['conforming'] += 1
+        for stage in row['missing']:
+            s['missing'][stage] = s['missing'].get(stage, 0) + 1
+        at = row['next'] or ('done' if row['state'] == 'merged' else 'ship')
+        s['at'][at] = s['at'].get(at, 0) + 1
+    for repo, why in unreadable.items():
+        out[repo] = {'unreadable': why}
+    return out
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--repo', action='append', help='OWNER/NAME; repeat. Default: every repo in sdlc.json')
+    parser.add_argument('--pr', type=int)
+    parser.add_argument('--ticket', type=int, help='the issue number (with --gate start)')
+    parser.add_argument('--gate', choices=['start', 'ready', 'merge'])
+    parser.add_argument('--skip', default='', help='comma-separated stage ids the caller checks itself (with --gate)')
+    parser.add_argument('--json', dest='json_out')
+    parser.add_argument('--md', dest='md_out')
+    parser.add_argument('--open', action='store_true', help='open PRs only, not those merged in the last week (`ship status`)')
+    args = parser.parse_args(argv)
+    cycle = spec()
+    gh = GitHub()
+    if args.gate == 'start':
+        if not args.repo or not args.ticket:
+            parser.error('--gate start needs --repo and --ticket')
+        try:
+            problems = start_gate(gh, cycle, args.repo[0], args.ticket)
+        except Unreadable as error:
+            print(f'sdlc-check: GitHub could not be read: {error}', file=sys.stderr)
+            return 2
+        try:
+            carriers = continuing(gh, args.repo[0], args.ticket)
+        except Unreadable:
+            carriers = []
+        # An open PR already carries the ticket: the start continues on its branch, never on a new one (software-factory#228).
+        carry = ''.join(
+            f'\ncontinue: {p.get("html_url") or p["number"]} carries it; work on its branch {p["head"]["ref"]}, open no new branch or PR'
+            for p in carriers
+        )
+        if problems:
+            print(f'{args.repo[0]}#{args.ticket} may not start yet:\n' + '\n'.join(f'- {p}' for p in problems) + carry)
+        else:
+            print(f'{args.repo[0]}#{args.ticket}: every start item is on the ticket' + carry)
+        # What starting this leaves out of its case (sf#205), so the owner sees it before `start <n>`. Never a `- ` line: it blocks nothing.
+        ticket = ticket_at(gh, args.repo[0], args.ticket)
+        for case, rows in left_out(gh, cycle, args.repo[0], ticket).items():
+            print(
+                f'Left out of {case}: {len(rows)} line{"s" * (len(rows) != 1)} no open ticket covers and the owner has not parked'
+                + ''.join(f'\n  · {r}' for r in rows)
+            )
+        return 1 if problems else 0
+    if args.gate:
+        if not args.repo or not args.pr:
+            parser.error('--gate needs --repo and --pr')
+        try:
+            problems = gate(gh, cycle, args.repo[0], args.pr, args.gate, {x for x in args.skip.split(',') if x})
+        except Unreadable as error:
+            print(f'sdlc-check: GitHub could not be read: {error}', file=sys.stderr)
+            return 2
+        if problems:
+            print(f'PR {args.pr} may not go {args.gate}: missing ' + '; '.join(problems))
+            return 1
+        print(f'PR {args.pr}: every stage before {args.gate} has its artifact')
+        return 0
+    wanted = [r for r in cycle['repos'] if not args.repo or r['slug'].lower() in {x.lower() for x in args.repo}]
+    if args.open:
+        # `ship status` asks for the repository it runs in, which may be one sdlc.json does not list (or lists by another slug).
+        known = {name.lower() for r in wanted for name in [r['slug'], *r.get('aliases', [])]}
+        wanted += [{'slug': x, 'default': 'main'} for x in args.repo or [] if x.lower() not in known]
+    rows, unreadable = [], {}
+    for entry in wanted:
+        try:
+            rows += repo_rows(gh, cycle, entry, merged_too=not args.open)
+        except Unreadable as error:
+            unreadable[entry['slug']] = str(error)
+    report = {
+        'checked_at': dt.datetime.now(dt.UTC).isoformat(timespec='seconds'),
+        'rows': rows,
+        'summary': summary(cycle, rows, unreadable),
+        'unreadable': unreadable,
+    }
+    if args.json_out:
+        Path(args.json_out).write_text(json.dumps(report, indent=1) + '\n')
+    table = markdown(cycle, rows, unreadable)
+    if args.md_out:
+        Path(args.md_out).write_text(table)
+    else:
+        print(table, end='')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

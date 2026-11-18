@@ -55,7 +55,7 @@ class ShipDesignDiff(unittest.TestCase):
             f'    open({str(self.graphql)!r}, "a").write(" ".join(args) + "\\n")\n'
         )
         gh.chmod(0o755)
-        # A stand-in bin/pr-ready: prints and exits with what the test writes to ready.txt (first line the exit code).
+        # A stand-in bin/ship pr-ready: prints and exits with what the test writes to ready.txt (first line the exit code).
         self.ready = root / 'ready.txt'
         self.ready.write_text('0\nPR 7 is ready: CLEAN\n')
         ready = root / 'pr-ready'
@@ -123,7 +123,7 @@ class ShipDesignDiff(unittest.TestCase):
         self.assertIn(':::added', body)
 
     def test_a_pr_that_conflicts_with_its_base_gets_no_page(self):
-        self.ready.write_text('1\nPR 7 is DIRTY: it conflicts with its base; bin/pr-rebase rebases it\n')
+        self.ready.write_text('1\nPR 7 is DIRTY: it conflicts with its base; bin/ship pr-rebase rebases it\n')
         done = self.request('--pr', '7')
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('PR 7 is DIRTY', done.stderr)

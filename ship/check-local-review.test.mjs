@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { fromRest, linkedVerdict, owners, registeredPage, verdicts } from './check-local-review.mjs';
+import { fromRest, linkedVerdict, verdicts } from './check-local-review.mjs';
 import { repoSlug, shipConfig } from './config.mjs';
+import { owners, registeredPage } from './publishers/ao.mjs';
+import { harnessName, pageRegistry } from './publishers/index.mjs';
 import { factsBlock, receiptPath, stamped, writeReceipt } from './stamp.mjs';
 import { pageBlock } from './review-link.mjs';
 
@@ -93,7 +95,7 @@ test('end to end: one REST list, the page found among the session\'s registered 
   *) echo '${JSON.stringify({ session: { artifactFiles: files['acme-5'] } })}' ;;
 esac
 `);
-    const env = { ...process.env, SHIP_GH: gh, SHIP_AO: aoBin, AO_DATA_DIR: join(root, 'data'), AO_PROJECT_ID: 'acme', SHIP_PAGE_KEY: join(root, 'key') };
+    const env = { ...process.env, SF_HARNESS: 'ao', SHIP_GH: gh, SHIP_AO: aoBin, AO_DATA_DIR: join(root, 'data'), AO_PROJECT_ID: 'acme', SHIP_PAGE_KEY: join(root, 'key') };
     // Registered and stamped but never reported to the session: it fails, naming the missing report.
     const unreported = spawnSync(process.execPath, [script], { cwd: repo, encoding: 'utf8', env });
     assert.match(unreported.stdout, /#7 c9680064c MISSING: .*was not reported to its session/);
@@ -126,4 +128,48 @@ test('a ready PR is judged by the published review page its description links fo
   assert.match(stale.problem, /the linked review page shows c9680064c, not the head 000000000 \(run bin\/ship publish --pr 7/);
   assert.match(linkedVerdict({ number: 7, head: sha, body: '' }, () => ({ page: null, problem: 'no session' })).problem, /links no published review page; no session/);
   assert.deepEqual(linkedVerdict({ number: 7, head: sha, body: '' }, () => ({ page: '/receipt', problem: null }), false), { page: '/receipt', problem: null });
+});
+
+test('the harness in use is read as loop/scripts/harness.py reads it: SF_HARNESS, the machine\'s choice, loop.yaml, else none', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ship-harness-'));
+  try {
+    const factory = join(root, 'factory');
+    mkdirSync(join(factory, 'loop'), { recursive: true });
+    writeFileSync(join(factory, 'loop', 'loop.yaml'), 'autostart:\n  launch: false\nharness:\n  # which one\n  use: claude-project   # today\n  ao:\n    agent:\n');
+    const ledger = join(root, 'ledger');
+    assert.equal(harnessName({ SHIP_LEDGER_DIR: ledger }, factory), 'claude-project');
+    mkdirSync(join(ledger, 'loop'), { recursive: true });
+    writeFileSync(join(ledger, 'loop', 'harness'), 'ao\n');
+    assert.equal(harnessName({ SHIP_LEDGER_DIR: ledger }, factory), 'ao');
+    assert.equal(harnessName({ SHIP_LEDGER_DIR: ledger, SF_HARNESS: 'none' }, factory), 'none');
+    assert.equal(harnessName({ SHIP_LEDGER_DIR: join(root, 'absent') }, join(root, 'nowhere')), 'none');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('under a harness that is not AO the page registry fails closed and AO is never asked', () => {
+  for (const harness of ['claude-project', 'none']) {
+    const registered = pageRegistry({ env: { SHIP_AO: '/nowhere/ao' }, project: 'acme', harness });
+    assert.deepEqual(registered({ repo: 'acme/widgets', number: 7, head: sha }), { page: null, problem: `the ${harness} harness keeps no page registry` });
+  }
+});
+
+test('end to end under claude-project: the PR without a linked page fails, naming the missing registry, and ao is never run', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ship-local-review-cp-'));
+  try {
+    const repo = join(root, 'repo');
+    mkdirSync(repo);
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/widgets.git'], { cwd: repo });
+    const pulls = [{ number: 7, node_id: 'N7', draft: false, head: { ref: 'a', sha } }];
+    const bin = (name, body) => { writeFileSync(join(root, name), `#!/bin/sh\necho "$*" >> "${join(root, `${name}.log`)}"\n${body}`); chmodSync(join(root, name), 0o755); return join(root, name); };
+    const env = { ...process.env, SF_HARNESS: 'claude-project', SHIP_GH: bin('gh', `echo '${JSON.stringify(pulls)}'\n`), SHIP_AO: bin('ao', 'exit 1\n'), SHIP_LEDGER_DIR: join(root, 'ledger') };
+    const run = spawnSync(process.execPath, [script], { cwd: repo, encoding: 'utf8', env });
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stdout, /#7 c9680064c MISSING: the description links no published review page; the claude-project harness keeps no page registry/);
+    assert.throws(() => readFileSync(join(root, 'ao.log'), 'utf8'), /ENOENT/, 'ao was run under claude-project');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

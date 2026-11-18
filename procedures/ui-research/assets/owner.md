@@ -16,7 +16,7 @@ the page keeps the verdicts in its shared database (collection `verdicts`), neve
 
 Put the page on the ticket now, every reference still pending: save the page's `verdicts` collection (to a folder of
 <id>.json files, or one JSON file; empty before the owner has looked) and run
-`$SOFTWARE_FACTORY/bin/reference-verdicts --references {references_file} --verdicts <out_dir> --page <page link> --repo <owner/name> --ticket <n>`.
+`$SOFTWARE_FACTORY/bin/sdlc reference-verdicts --references {references_file} --verdicts <out_dir> --page <page link> --repo <owner/name> --ticket <n>`.
 Do not wait for the verdicts: the owner gives them before `start <n>`, and `bin/sdlc-check --gate start` refuses a UI ticket until
 every reference is judged. Once they are in, run the same command again; it writes each verdict into {references_file} and onto the
 ticket. From then on build only from the references marked good, avoid what the bad ones do, and ignore the neutral ones.

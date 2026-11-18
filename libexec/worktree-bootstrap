@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Makes a new git worktree ready to work in, without installing anything up front.
+
+  worktree-bootstrap WORKTREE           copies the gitignored files the project lists, and notes the installs still to do
+  worktree-bootstrap --run WORKTREE     runs the noted installs, then deletes the note
+
+Copies: every path listed in `.worktreeinclude` (one path or glob per line, relative to the root, `#` for comments; the worktree's own copy of the file
+wins over the main checkout's) is copied from the main checkout when it exists there, is gitignored, and is missing in the worktree. A file git tracks
+is never copied, since checkout already made it. A path is only ever copied, never overwritten.
+
+Installs: for each tracked pnpm-lock.yaml, `<worktree>/.bootstrap-pending` gets the line `cd <folder> && pnpm install --offline`. Nothing runs until
+`--run`, because most worktrees never need their packages, and pnpm's global virtual store makes the install near instant when it does. Flutter needs
+nothing, since the pub cache is global. The note is excluded through the repository's info/exclude so it never makes a worktree look dirty.
+
+The git hook hooks/post-checkout calls this when `git worktree add` creates a worktree; the ticket loop's launch.py may call it directly. It is safe to
+run twice.
+"""
+
+import glob
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+PENDING = '.bootstrap-pending'
+INCLUDE = '.worktreeinclude'
+
+
+def git(cwd, *args):
+    return subprocess.run(['git', '-C', str(cwd), *args], text=True, capture_output=True, check=False)
+
+
+def main_checkout(worktree):
+    first = git(worktree, 'worktree', 'list', '--porcelain').stdout.split('\n', 1)[0]
+    return Path(first.removeprefix('worktree ').strip())
+
+
+def listed_paths(worktree, main):
+    for source in (worktree, main):
+        if (source / INCLUDE).is_file():
+            lines = (source / INCLUDE).read_text().splitlines()
+            return [line.strip() for line in lines if line.strip() and not line.lstrip().startswith('#')]
+    return []
+
+
+def is_ignored(root, relative):
+    return git(root, 'check-ignore', '-q', '--no-index', relative).returncode == 0
+
+
+def copy_included(worktree, main):
+    copied = []
+    for pattern in listed_paths(worktree, main):
+        for match in sorted(glob.glob(pattern, root_dir=main, recursive=True)):
+            source, target = main / match, worktree / match
+            if target.exists() or target.is_symlink() or not is_ignored(main, match):
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir():
+                shutil.copytree(source, target, symlinks=True)
+            else:
+                shutil.copy2(source, target, follow_symlinks=False)
+            copied.append(match)
+    return copied
+
+
+def exclude_note(worktree):
+    common = Path(git(worktree, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip())
+    exclude = common / 'info' / 'exclude'
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    lines = exclude.read_text().splitlines() if exclude.exists() else []
+    if PENDING not in lines:
+        exclude.write_text('\n'.join([*lines, PENDING]) + '\n')
+
+
+def write_pending(worktree):
+    lock_files = git(worktree, 'ls-files', '--', 'pnpm-lock.yaml', '*/pnpm-lock.yaml').stdout.split()
+    folders = sorted(str(Path(name).parent) for name in lock_files)
+    pending = worktree / PENDING
+    if not folders:
+        pending.unlink(missing_ok=True)
+        return []
+    lines = [f'cd {shlex.quote(folder)} && pnpm install --offline' for folder in folders]
+    pending.write_text('\n'.join(lines) + '\n')
+    exclude_note(worktree)
+    return lines
+
+
+def run_pending(worktree):
+    pending = worktree / PENDING
+    if not pending.exists():
+        return 0
+    for line in pending.read_text().splitlines():
+        print(line, flush=True)
+        status = subprocess.run(['sh', '-c', line], cwd=worktree, check=False).returncode
+        if status:
+            return status
+    pending.unlink()
+    return 0
+
+
+def main():
+    arguments = sys.argv[1:]
+    running = '--run' in arguments
+    folders = [argument for argument in arguments if not argument.startswith('--')]
+    if len(folders) != 1:
+        sys.exit(__doc__)
+    worktree = Path(folders[0]).resolve()
+    if running:
+        sys.exit(run_pending(worktree))
+    source = main_checkout(worktree)
+    if source == worktree:
+        return
+    copied = copy_included(worktree, source)
+    lines = write_pending(worktree)
+    print(f'worktree-bootstrap: copied {len(copied)} path(s), noted {len(lines)} install(s) in {worktree.name}')
+
+
+if __name__ == '__main__':
+    main()

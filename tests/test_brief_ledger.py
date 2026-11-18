@@ -1,4 +1,4 @@
-"""bin/brief-ledger: every brief line is a row, the live brief diffs against the saved copy, and only the owner parks a line (sf#204)."""
+"""bin/sdlc brief-ledger: every brief line is a row, the live brief diffs against the saved copy, and only the owner parks a line (sf#204)."""
 
 import json
 import os
@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-LEDGER = ROOT / 'bin' / 'brief-ledger'
+LEDGER = ROOT / 'libexec' / 'brief-ledger'
 BRIEFS = ROOT / 'tests' / 'fixtures' / 'briefs'
 NOV12 = BRIEFS / 'nestle-2026-11-12.md'
 OCT30 = BRIEFS / 'nestle-2026-10-30.json'

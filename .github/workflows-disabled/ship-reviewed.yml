@@ -16,7 +16,7 @@
 # The status name comes from the project's ship.json (review.context, default ship/reviewed).
 #
 # 1. A commit pushed after the review was not reviewed, so it gets `pending`; a success that landed first is never overwritten.
-# 2. ship/ready-gate.mjs turns a ready PR whose head has no review status success, or that bin/pr-ready says cannot merge as it is,
+# 2. ship/ready-gate.mjs turns a ready PR whose head has no review status success, or that bin/ship pr-ready says cannot merge as it is,
 #    back into a draft with a comment saying why. A manual run checks every open PR. The page itself is on the reviewing machine, which
 #    CI cannot see: ship/check-local-review.mjs --to-draft does that half there.
 # The scripts come from software-factory's default branch, never the PR's, so a PR cannot change the rule that judges it.
@@ -56,7 +56,7 @@ jobs:
           path: .software-factory
           sparse-checkout: |
             ship
-            bin/pr-ready
+            bin/ship pr-ready
       - name: Read the review status name from ship.json
         id: config
         run: |
@@ -80,7 +80,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-          SHIP_PR_READY: ${{ github.workspace }}/.software-factory/bin/pr-ready
+          SHIP_PR_READY: ${{ github.workspace }}/.software-factory/bin/ship pr-ready
         run: |
           if [ ! -f .software-factory/ship/ready-gate.mjs ]; then echo "software-factory has no ready gate on main yet"; exit 0; fi
           if [ -n "$PR" ]; then node .software-factory/ship/ready-gate.mjs --repo "$REPO" --pr "$PR"; else node .software-factory/ship/ready-gate.mjs --repo "$REPO" --all; fi

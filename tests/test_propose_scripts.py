@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import ClassVar
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / 'bin'
+BIN = ROOT / 'libexec'
 FIXTURES = ROOT / 'tests' / 'fixtures' / 'propose'
 REPO = 'ThangVuNguyenViet/software-factory'
 

@@ -1,4 +1,4 @@
-"""bin/sdlc-sync: one generated SDLC page, and a managed AGENTS.md block in every repository that points at it and cannot drift."""
+"""bin/sdlc sync: one generated SDLC page, and a managed AGENTS.md block in every repository that points at it and cannot drift."""
 
 import json
 import subprocess
@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SYNC = ROOT / 'bin' / 'sdlc-sync'
+SYNC = ROOT / 'libexec' / 'sdlc-sync'
 
 
 def sync(*args, cwd=None):
@@ -121,7 +121,7 @@ class SdlcPage(unittest.TestCase):
             src = Path(tmp) / 'r.json'
             src.write_text(__import__('json').dumps(report))
             done = subprocess.run(
-                [str(ROOT / 'bin' / 'sdlc-page'), str(src), str(Path(tmp) / 'b.html')], capture_output=True, text=True, check=False
+                [str(ROOT / 'libexec' / 'sdlc-page'), str(src), str(Path(tmp) / 'b.html')], capture_output=True, text=True, check=False
             )
             self.assertEqual(done.returncode, 0, done.stderr)
             text = (Path(tmp) / 'b.html').read_text()

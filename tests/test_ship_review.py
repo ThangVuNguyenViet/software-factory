@@ -42,6 +42,7 @@ class ShipThroughAO(unittest.TestCase):
         self.env = {
             **os.environ,
             'SHIP_AO': str(self.stubs / 'ao'),
+            'SF_HARNESS': 'ao',
             'SHIP_RUNS_DIR': str(self.stubs.parent / 'ship-runs'),
             'SHIP_GH': str(self.stubs / 'gh'),
             'STUB_LOG': str(self.log),
@@ -87,7 +88,7 @@ class ShipThroughAO(unittest.TestCase):
     def test_ship_review_is_removed_and_says_what_replaced_it(self):
         done = self.ship('review', 'trigger', '--report', str(self.report), '--pr', '7')
         self.assertEqual(done.returncode, 1)
-        self.assertIn("the one code review is AO's native review, started at most once per head", done.stderr)
+        self.assertIn("the one code review is the harness's own, started at most once per head", done.stderr)
         self.assertEqual(self.calls('ao'), [], 'a removed step reaches AO')
 
     def approve(self, commit=None):
@@ -106,6 +107,16 @@ class ShipThroughAO(unittest.TestCase):
         self.assertFalse([c for c in self.calls('gh') if c[:2] == ['pr', 'merge']], 'gh never merges')
         self.assertTrue(all(c[:3] == ['api', '-X', 'GET'] for c in self.calls('gh')), 'only REST reads, no GraphQL')
         self.assertEqual(json.loads((self.report / 'merged.json').read_text())['commit'], approved)
+
+    def test_the_old_merge_under_another_harness_merges_nothing_and_never_calls_ao(self):
+        self.approve()
+        self.pull('main')
+        self.env['SF_HARNESS'] = 'claude-project'
+        done = self.ship('merge', '--report', str(self.report), '--pr', URL)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('nothing merged: the claude-project harness merges nothing', done.stderr)
+        self.assertEqual(self.calls('ao'), [])
+        self.assertFalse((self.report / 'merged.json').exists())
 
     def test_merge_refuses_without_the_owners_ship_or_on_a_moved_branch(self):
         self.approve()
@@ -166,13 +177,28 @@ if __name__ == '__main__':
 class NoAO(unittest.TestCase):
     """AO was dropped on 2026-11-13: a Mac without `ao` ships with the review skipped, never a crash after a passed gate."""
 
+    def test_a_harness_without_a_reviewer_skips_the_review_and_says_which(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            'ship_review_other', Path(__file__).resolve().parent.parent / 'libexec' / 'ship_review.py'
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with mock.patch.dict(os.environ, {'SHIP_AO': '/nowhere/ao', 'SF_HARNESS': 'none', 'AO_SESSION_ID': ''}):
+            block = module.start('o/r', 7, 'a' * 40)
+        self.assertEqual((block['state'], block['reason']), ('skipped', 'the none harness has no code reviewer'))
+        self.assertIsNone(module.existing_run('https://github.com/o/r/pull/7', 'a' * 40))
+
     def test_a_machine_without_ao_skips_the_review(self):
         import importlib.util
 
-        spec = importlib.util.spec_from_file_location('ship_review_noao', Path(__file__).resolve().parent.parent / 'bin' / 'ship_review.py')
+        spec = importlib.util.spec_from_file_location(
+            'ship_review_noao', Path(__file__).resolve().parent.parent / 'libexec' / 'ship_review.py'
+        )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        with mock.patch.dict(os.environ, {'SHIP_AO': '/nowhere/ao'}):
+        with mock.patch.dict(os.environ, {'SHIP_AO': '/nowhere/ao', 'SF_HARNESS': 'ao', 'LOOP_AO': ''}):
             block = module.start('o/r', 7, 'a' * 40)
             self.assertEqual(block['state'], 'skipped')
             self.assertIn('no `/nowhere/ao` on this machine', block['reason'])

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opens the run's folder and reads the effort's map in one call (bin/wayfinder-frontier).
+"""Opens the run's folder and reads the effort's map in one call (bin/sdlc wayfinder-frontier).
 
 stdin:  {"state": {"signal": str, "map": str}}
 stdout: {"folder": str, "frontier": object}

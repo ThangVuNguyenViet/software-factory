@@ -1,5 +1,5 @@
 """bin/ship gate does only the work a change needs: a step whose `paths` the change leaves alone is not run, a passed gate is reused
-for the same files on the same base files from any worktree, ship.json gateEnv reaches the steps (sf#150), and bin/ship-local runs a
+for the same files on the same base files from any worktree, ship.json gateEnv reaches the steps (sf#150), and libexec/ship-local runs a
 failed gate again (sf#149)."""
 
 import json
@@ -11,8 +11,9 @@ import unittest
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent.parent / 'bin'
+LIBEXEC = BIN.parent / 'libexec'
 SHIP = BIN / 'ship'
-sys.path.insert(0, str(BIN))
+sys.path.insert(0, str(LIBEXEC))
 
 
 class GateReuse(unittest.TestCase):
@@ -154,7 +155,7 @@ class ShipLocalReruns(unittest.TestCase):
         import importlib.machinery
         import importlib.util
 
-        loader = importlib.machinery.SourceFileLoader('ship_local', str(BIN / 'ship-local'))
+        loader = importlib.machinery.SourceFileLoader('ship_local', str(LIBEXEC / 'ship-local'))
         spec = importlib.util.spec_from_loader('ship_local', loader)
         module = importlib.util.module_from_spec(spec)
         loader.exec_module(module)

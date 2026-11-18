@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { coreFindings, findings } from './check-ship-provider-neutral.mjs';
+import { CORE, coreFindings, findings, NOT_YET_NEUTRAL } from './check-ship-provider-neutral.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const script = fileURLToPath(new URL('./check-ship-provider-neutral.mjs', import.meta.url));
@@ -101,16 +101,41 @@ test('the loop calls no harness directly: only its adapter, loop/scripts/harness
     'loop/scripts/harness.py': "# Agent Orchestrator and a Claude Code Project\nrun([ao_command(), 'session', 'ls', '--json'])\n",
     'loop/scripts/test_harness.py': "os.environ['LOOP_AO'] = '/nonexistent/ao'\n",
     'loop/scripts/after_merge.py': "ao('send', '--session', s)  # AO session close-out\n",
+    'loop/scripts/reactor.py': '# reads the Orchestrator event stream\n',
   });
   try {
     const found = coreFindings(root);
-    for (const file of ['loop/scripts/launch.py:1: a direct AO call', 'loop/scripts/sweep.py:1: a direct AO call', 'loop/scripts/loop.py:1:']) {
+    for (const file of ['loop/scripts/launch.py:1: a direct AO call', 'loop/scripts/sweep.py:1: a direct AO call', 'loop/scripts/loop.py:1:', 'loop/scripts/after_merge.py:1:']) {
       assert.ok(found.some((line) => line.startsWith(file)), `${file} should fail:\n${found.join('\n')}`);
     }
-    for (const file of ['loop/scripts/dispatch.py', 'loop/loop.yaml', 'loop/scripts/harness.py', 'loop/scripts/test_harness.py', 'loop/scripts/after_merge.py']) {
+    for (const file of ['loop/scripts/dispatch.py', 'loop/loop.yaml', 'loop/scripts/harness.py', 'loop/scripts/test_harness.py', 'loop/scripts/reactor.py']) {
       assert.ok(!found.some((line) => line.startsWith(file)), `${file} should pass:\n${found.join('\n')}`);
     }
     assert.ok(!findings(root).some((line) => line.startsWith('loop/scripts/harness.py')), 'the adapter may name a provider');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the core covers ship/, the ship command and its steps, the merge scripts and loop/, and this checkout\'s core is clean', () => {
+  for (const path of ['ship', 'loop', 'bin/ship', 'libexec/ship-local', 'libexec/ship_review.py', 'libexec/shipgate.py', 'libexec/merge-button', 'libexec/merge-watch', 'bin/merge-button', 'bin/merge-watch']) {
+    assert.ok(CORE.includes(path), `${path} is not in CORE`);
+  }
+  for (const [path, why] of Object.entries(NOT_YET_NEUTRAL)) assert.ok(why.length > 20, `${path} stays listed without a reason`);
+  assert.deepEqual(coreFindings(repo), []);
+});
+
+test('the merge scripts in the core may not call AO directly', () => {
+  const root = tree({
+    'libexec/merge-button': "AO = os.environ.get('MERGE_BUTTON_AO') or 'ao'\nrun(AO, 'spawn', '--project', p)\n",
+    'libexec/merge-watch': "def sessions():\n    return ao('session', 'ls', '--all', '--json')\n",
+    'bin/ship': "result = ao('pr', 'merge', str(number))\n",
+  });
+  try {
+    const found = coreFindings(root);
+    for (const file of ['libexec/merge-button:1:', 'libexec/merge-button:2:', 'libexec/merge-watch:2:', 'bin/ship:1:']) {
+      assert.ok(found.some((line) => line.startsWith(file)), `${file} should fail:\n${found.join('\n')}`);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

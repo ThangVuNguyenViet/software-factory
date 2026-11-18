@@ -1,4 +1,4 @@
-"""bin/factory-setup against a fake `ao` and `gh` and real git repositories in a temporary folder."""
+"""bin/loop factory-setup against a fake `ao` and `gh` and real git repositories in a temporary folder."""
 
 import json
 import os
@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / 'bin' / 'factory-setup'
+SCRIPT = ROOT / 'libexec' / 'factory-setup'
 
 # A stand-in for the AO CLI. It keeps projects and automations in a JSON file, logs every call, and implements set-config
 # field flags the way AO documents them: a named field changes, every other field stays, a repeatable flag replaces its list.
@@ -244,7 +244,7 @@ class Fixture(unittest.TestCase):
             (self.repo / 'ao').mkdir(exist_ok=True)
             path = f'ao/{name}'
             (self.repo / path).write_text(
-                f'<!-- managed by software-factory bin/factory-setup. Edit {path} in software-factory -->\n\n'
+                f'<!-- managed by software-factory bin/loop factory-setup. Edit {path} in software-factory -->\n\n'
                 + factory_text(self.factory_ref(), path)
                 + extra
             )
@@ -309,7 +309,7 @@ class FactorySetup(Fixture):
         for key, value in FULL_CONFIG.items():
             if key != 'postCreate':
                 self.assertEqual(config[key], value, key)
-        self.assertEqual(config['postCreate'], ['make deps', '/factory/bin/worktree-bootstrap .'])
+        self.assertEqual(config['postCreate'], ['make deps', '/factory/bin/machine worktree-bootstrap .'])
 
     def test_a_field_lost_on_write_fails_the_run(self):
         self.install_rules()
@@ -324,7 +324,7 @@ class FactorySetup(Fixture):
         (self.repo / '.worktreeinclude').write_text('.env\n')
         self.commit('.worktreeinclude')
         self.setup()
-        self.assertIn('/factory/bin/worktree-bootstrap .', self.state()['projects']['app']['config']['postCreate'])
+        self.assertIn('/factory/bin/machine worktree-bootstrap .', self.state()['projects']['app']['config']['postCreate'])
 
     def test_second_run_changes_nothing(self):
         self.install_rules()
@@ -370,7 +370,7 @@ class FactorySetup(Fixture):
         result = self.setup('--dry-run')
         self.assertEqual(self.writes(), [])
         self.assertFalse([c for c in self.gh_calls() if c[:2] == ['pr', 'create']])
-        self.assertIn('+    "/factory/bin/worktree-bootstrap ."', result.stdout)
+        self.assertIn('+    "/factory/bin/machine worktree-bootstrap ."', result.stdout)
         self.assertIn('+ automation "Weekly research scan"', result.stdout)
 
     def test_stale_rules_files_get_a_pr_but_keep_the_config(self):
@@ -511,7 +511,7 @@ class FactorySetupCheck(Fixture):
         return {
             'orchestratorRulesFile': 'ao/orchestrator-rules.md',
             'agentRulesFile': 'ao/worker-rules.md',
-            'preRemove': ['/factory/bin/session-archive --pre-remove'],
+            'preRemove': ['/factory/bin/machine session-archive --pre-remove'],
             **self.shared(),
         }
 
@@ -545,14 +545,20 @@ class FactorySetupCheck(Fixture):
         self.state_config({'worker': {'agent': 'claude-code'}, 'orchestrator': {'agent': 'claude-code'}})
         result = self.check('app')
         self.assertEqual(result.returncode, 1)
-        self.assertIn('.claude/settings.json on origin/main does not run bin/capacity claude-hook', result.stdout)
+        self.assertIn('.claude/settings.json on origin/main does not run bin/machine capacity claude-hook', result.stdout)
         dry = subprocess.run([str(SCRIPT), '--dry-run', 'app'], env=self.env, capture_output=True, text=True, check=False)
         self.assertIn('+++ b/app:.claude/settings.json', dry.stdout, 'the rules PR adds the hook')
-        self.assertIn('/factory/bin/capacity claude-hook', dry.stdout)
+        self.assertIn('/factory/bin/machine capacity claude-hook', dry.stdout)
         (self.repo / '.claude').mkdir()
         (self.repo / '.claude' / 'settings.json').write_text(
             json.dumps(
-                {'hooks': {'PreToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/f/bin/capacity claude-hook'}]}]}}
+                {
+                    'hooks': {
+                        'PreToolUse': [
+                            {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/f/bin/machine capacity claude-hook'}]}
+                        ]
+                    }
+                }
             )
         )
         self.commit('.claude')
@@ -571,7 +577,7 @@ class FactorySetupCheck(Fixture):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('app: lacks 1', result.stdout)
         self.assertIn('agentRules differs from software-factory', result.stdout)
-        self.assertIn('bin/factory-setup --sync-rules app', result.stdout)
+        self.assertIn('bin/loop factory-setup --sync-rules app', result.stdout)
 
     def test_missing_inline_rules_fail(self):
         self.install_rules()
@@ -612,7 +618,7 @@ class FactorySetupCheck(Fixture):
         (self.root / 'ao.json').write_text(json.dumps(state))
         result = self.check('app')
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn('bin/factory-status cannot read its PRs', result.stdout)
+        self.assertIn('bin/loop factory-status cannot read its PRs', result.stdout)
 
     def test_a_caller_without_write_permissions_fails(self):
         self.install_rules()
@@ -636,8 +642,19 @@ class FactorySetupCheck(Fixture):
         self.state_config({'preRemove': ['make clean']})
         self.setup()
         self.assertEqual(
-            self.state()['projects']['app']['config']['preRemove'], ['make clean', '/factory/bin/session-archive --pre-remove']
+            self.state()['projects']['app']['config']['preRemove'], ['make clean', '/factory/bin/machine session-archive --pre-remove']
         )
+        self.assertNotIn('rescue hook', self.check('app').stdout)
+
+    def test_hooks_installed_under_the_old_names_count_as_installed(self):
+        self.install_rules()
+        (self.repo / '.worktreeinclude').write_text('.env\n')
+        self.commit('.worktreeinclude')
+        old = {'postCreate': ['make deps', '/factory/bin/worktree-bootstrap .'], 'preRemove': ['/factory/bin/session-archive --pre-remove']}
+        self.state_config(old)
+        self.setup()
+        config = self.state()['projects']['app']['config']
+        self.assertEqual((config['postCreate'], config['preRemove']), (old['postCreate'], old['preRemove']))
         self.assertNotIn('rescue hook', self.check('app').stdout)
 
     def state_config(self, fields):

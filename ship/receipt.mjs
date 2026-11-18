@@ -1,4 +1,4 @@
-// The local review receipt bin/ship-local writes (ship-local-receipt/1, agreed with software-factory-71's Merge button). It stands in
+// The local review receipt libexec/ship-local writes (ship-local-receipt/1, agreed with software-factory-71's Merge button). It stands in
 // for GitHub's ship/reviewed status and its Actions run, so a PR is judged on this machine even when GitHub Actions or its API cannot run.
 //
 //   ${SHIP_LEDGER_DIR:-~/.dsh/state/ship-ledger}/receipts/<owner>__<name>#<pr>@<head>.json
@@ -35,7 +35,7 @@ export const signature = (key, receipt) => {
  * the schema, the key, the signature, repo/pr/head, gate.state passed on head, and the page bytes against pageSha256.
  */
 export function receiptProblem(repo, pr, head, file = receiptFile(repo, pr, head)) {
-  if (!existsSync(file)) return `no local receipt for ${String(head).slice(0, 9)} (${file}); run bin/ship-local --pr ${pr}`;
+  if (!existsSync(file)) return `no local receipt for ${String(head).slice(0, 9)} (${file}); run bin/ship --pr ${pr} --page FILE`;
   let receipt;
   try {
     receipt = JSON.parse(readFileSync(file, 'utf8'));

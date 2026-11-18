@@ -552,14 +552,14 @@ def blocking(gaps):
 
 
 def start_gaps(tickets, run=subprocess.run):
-    """{label: [what the ticket lacks before `start <n>`]} from `bin/sdlc-check --gate start`, read on the ticket on GitHub. A ticket
+    """{label: [what the ticket lacks before `start <n>`]} from `bin/sdlc check --gate start`, read on the ticket on GitHub. A ticket
     with nothing missing, a legacy file, or an answer GitHub could not give (exit 2) gets no entry."""
     gaps = {}
     for ticket in tickets:
         found = ISSUE_URL.search(ticket.get('path') or '') if ticket.get('source') == 'github' else None
         if not found:
             continue
-        done = run([sys.executable, str(ROOT / 'bin/sdlc-check'), '--gate', 'start', '--repo', found.group(1), '--ticket', found.group(2)],
+        done = run([sys.executable, str(ROOT / 'bin/sdlc'), 'check', '--gate', 'start', '--repo', found.group(1), '--ticket', found.group(2)],
                    capture_output=True, text=True, check=False)
         missing = [line[2:].strip() for line in done.stdout.splitlines() if line.startswith('- ')] if done.returncode == 1 else []
         # sf#205: the brief lines of the ticket's use case that no open ticket covers. A note for the owner; it blocks nothing.
@@ -567,6 +567,26 @@ def start_gaps(tickets, run=subprocess.run):
         if missing:
             gaps[label(ticket)] = missing
     return gaps
+
+
+def start_refusal(ticket, run=subprocess.run):
+    """What an issue lacks before it may start, from `bin/sdlc check --gate start` (SDLC_CHECK replaces the check); [] when it may, or for
+    a legacy file, which has no such gate. A check that cannot answer refuses too: nothing starts on an unchecked ticket."""
+    if ticket.get('source') != 'github':
+        return []
+    found = ISSUE_URL.search(ticket.get('path') or '')
+    repo, number = (found.group(1), found.group(2)) if found else (ticket['repo'], str(ticket['number']))
+    check = os.environ.get('SDLC_CHECK') or str(ROOT / 'libexec' / 'sdlc-check')
+    try:
+        done = run([check, '--gate', 'start', '--repo', repo, '--ticket', number], capture_output=True, text=True, check=False)
+    except OSError as failed:
+        return [f'bin/sdlc check could not run ({failed})']
+    if done.returncode == 0:
+        return []
+    missing = [line[2:].strip() for line in done.stdout.splitlines() if line.startswith('- ')]
+    said = (done.stderr or done.stdout).strip().splitlines()
+    return missing or [said[-1] if said else f'bin/sdlc check --gate start exited {done.returncode}']
+
 
 
 def script_notes(notes):

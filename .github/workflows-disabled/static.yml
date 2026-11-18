@@ -6,7 +6,7 @@
 #   "ci": {"toolchains": {"node": "26", "python": "3.12", "uv": "latest", "pnpm": "10", "flutter": "3.47.6", "rust": "toolchain-file"},
 #          "install": "<what the static steps need installed first>"}
 # Every toolchain is optional. rust uses the project's rust-toolchain.toml through the runner's rustup.
-# SOFTWARE_FACTORY_READ_TOKEN reads this private repository for bin/ship and bin/ratchet.
+# SOFTWARE_FACTORY_READ_TOKEN reads this private repository for bin/ship and bin/ship ratchet.
 # Braise-Lab/nestle-vn keeps a copy for the Braise-Lab repositories, which cannot call a private workflow of another owner:
 # change both. tests/test_static_workflow.py runs the ship.json reading step on a sample.
 name: static checks
@@ -77,7 +77,7 @@ jobs:
       - name: ship gate --static
         env:
           SOFTWARE_FACTORY: ${{ github.workspace }}/.software-factory
-          RATCHET: ${{ github.workspace }}/.software-factory/bin/ratchet
+          RATCHET: ${{ github.workspace }}/.software-factory/bin/ship ratchet
           BASE: origin/${{ github.base_ref || github.event.repository.default_branch }}
         run: python3 .software-factory/bin/ship gate --static --report "$RUNNER_TEMP/ship" --base "$BASE"
       - name: Record the minutes this run took

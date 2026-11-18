@@ -11,9 +11,9 @@ export const ORCHESTRATOR_TOOLS = Object.freeze(['bash']);
 
 /** software-factory's own scripts, beside this package. The orchestrator types the bare name; the guard runs this copy. */
 export const FACTORY_BIN = Object.freeze({
-  'orchestrator-status': fileURLToPath(new URL('../../bin/orchestrator-status', import.meta.url)),
-  'factory-status': fileURLToPath(new URL('../../bin/factory-status', import.meta.url)),
-  'session-archive': fileURLToPath(new URL('../../bin/session-archive', import.meta.url)),
+  'orchestrator-status': fileURLToPath(new URL('../../libexec/orchestrator-status', import.meta.url)),
+  'factory-status': fileURLToPath(new URL('../../libexec/factory-status', import.meta.url)),
+  'session-archive': fileURLToPath(new URL('../../libexec/session-archive', import.meta.url)),
 });
 
 /** `ao` commands the orchestrator may run, with their allowed subcommands (`null` = any arguments). */

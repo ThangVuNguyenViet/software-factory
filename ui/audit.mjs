@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// bin/ui-audit runs this. The design check every project shares (software-factory#176): the deterministic checks of the design skills
+// bin/ship ui-audit runs this. The design check every project shares (software-factory#176): the deterministic checks of the design skills
 // the owner installed, run on the UI a change touches, with no model and under any agent harness.
 //
 //   ui-audit [--base REF] [--file PATH]... [--url URL]... [--json]

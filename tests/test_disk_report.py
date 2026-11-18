@@ -1,4 +1,4 @@
-"""bin/disk-report sizes AO worktrees, AO data, caches, Docker and the pnpm store, and changes nothing. HOME and AO_DATA_DIR move to a temporary folder."""
+"""bin/machine disk-report sizes AO worktrees, AO data, caches, Docker and the pnpm store, and changes nothing. HOME and AO_DATA_DIR move to a temporary folder."""
 
 import json
 import os
@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REPORT = ROOT / 'bin' / 'disk-report'
+REPORT = ROOT / 'libexec' / 'disk-report'
 
 
 class DiskReport(unittest.TestCase):

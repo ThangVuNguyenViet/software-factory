@@ -12,7 +12,7 @@ const factoryStatus = existsSync(FACTORY_BIN['factory-status']);
 const needsFactoryStatus = (command) => /^factory-status\b/u.test(command) && !factoryStatus;
 
 for (const command of allowed) {
-  test(`ALLOW ${JSON.stringify(command)}`, { skip: needsFactoryStatus(command) && 'bin/factory-status (PR 111) not in this checkout' }, () => {
+  test(`ALLOW ${JSON.stringify(command)}`, { skip: needsFactoryStatus(command) && 'libexec/factory-status (PR 111) not in this checkout' }, () => {
     assert.equal(commandBlockReason(command), undefined);
   });
 }
@@ -57,7 +57,7 @@ test('orchestrator-status and factory-status run software-factory\'s own copies'
   assert.ok(existsSync(FACTORY_BIN['orchestrator-status']), FACTORY_BIN['orchestrator-status']);
   accessSync(FACTORY_BIN['orchestrator-status'], constants.X_OK);
   assert.equal(resolveFactoryCommand('orchestrator-status --project hackathon 2>&1'), `${FACTORY_BIN['orchestrator-status']} --project hackathon 2>&1`);
-  assert.equal(resolveFactoryCommand('factory-status', { 'factory-status': '/x/bin/factory-status' }), '/x/bin/factory-status');
+  assert.equal(resolveFactoryCommand('factory-status', { 'factory-status': '/x/libexec/factory-status' }), '/x/libexec/factory-status');
   assert.equal(resolveFactoryCommand('ao session ls'), 'ao session ls');
 });
 

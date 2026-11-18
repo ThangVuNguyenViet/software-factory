@@ -54,6 +54,7 @@ def setUpModule():
     os.environ['LOOP_DRY'] = '1'  # an event in a test never closes an issue or removes a worktree
     os.environ['SKILL_RUN'] = '/nonexistent/skill-run'  # an event in a test never asks the decision model
     os.environ['LOOP_AO'] = '/nonexistent/ao'  # an event in a test never reads or starts an AO session
+    os.environ['SDLC_CHECK'] = 'true'  # every ticket here passes `bin/sdlc check --gate start`
     stub = tempfile.TemporaryDirectory()
     gh = Path(stub.name, 'gh')
     gh.write_text(STUB_GH)
@@ -497,7 +498,7 @@ class Launch(unittest.TestCase):
         import launch
         command = ['ao', 'spawn', '--project', 'hackathon', '--issue', '433', '--prompt', 'go']
         queued = launch.through_queue(command)
-        self.assertEqual(queued[1:5], [str(launch.ROOT / 'bin/capacity'), 'wait', '--project', 'hackathon'])
+        self.assertEqual(queued[1:6], [str(launch.ROOT / 'bin/machine'), 'capacity', 'wait', '--project', 'hackathon'])
         self.assertEqual(queued[queued.index('--') + 1:], command)
         self.dispatch([self.ticket(433)])
         full = SimpleNamespace(returncode=3, stdout='', stderr='capacity: gave up after 600 s in the start queue: swap is 95% used')
@@ -603,7 +604,7 @@ class Launch(unittest.TestCase):
         text = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 433}})
         self.assertIn('"number": 433', text)
         self.assertIn('unattended', text)
-        self.assertIn('ao review trigger', text)
+        self.assertIn('starts the one code review of the head', text)
         self.assertIn('Never merge', text)
         self.assertNotIn('{queue}', text)
         text = launch.prompt({'step': 'propose', 'template': 'assets/propose.md', 'lane': 'kfc', 'project': 'hackathon'})
