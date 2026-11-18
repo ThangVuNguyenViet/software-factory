@@ -5,10 +5,12 @@
   sdlc-check --gate ready|merge --repo OWNER/NAME --pr N [--skip a,b]  exit 1, naming each missing stage, when the PR may not go
                                                                        ready (ready) or be merged (merge); --skip leaves out stages
                                                                        the caller proves itself (the merge button's local receipt
-                                                                       proves gate and reviewed)
+                                                                       proves gate and reviewed); ready also refuses a PR when
+                                                                       another open PR outside its stack names the same ticket
   sdlc-check --gate start --repo OWNER/NAME --ticket N                 exit 1, one `- <what is missing>` line per item, when the
                                                                        ticket may not start: the owner's first gate, checked on the
-                                                                       ticket (its body, comments and map), never on a PR
+                                                                       ticket (its body, comments and map), never on a PR; a
+                                                                       `continue:` line names each open PR that already carries it
 
 The cycle is sdlc/sdlc.json, one statechart: each stage names the artifact that proves it and the check below that looks for it.
 Everything is read from GitHub over REST (`gh api -X GET`), never GraphQL, and nothing is written. Exit 2 means GitHub could not be
@@ -33,6 +35,9 @@ from pathlib import Path
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
+import pr_tickets
+
 REF = re.compile(r'(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#|(?:\bTicket:\s*#?|#))(?P<n>\d+)\b')
 URL = re.compile(r'github\.com/(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<n>\d+)\b')
 CLOSES = re.compile(r'(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#|#)(?P<n>\d+)\b')
@@ -347,7 +352,6 @@ def local_page(text):
 
 def loop_ran(repo, number):
     """The ticket loop's ledger record of the merge of repo#number (loop/scripts/on_github.py), or None."""
-    sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
     import ledger
 
     return ledger.loop_ran(repo, number)
@@ -472,6 +476,45 @@ def repo_rows(gh, cycle, entry, now=None, merged_too=True):
     return rows
 
 
+def is_issue(gh, repo, number):
+    issue = gh.maybe(f'repos/{repo}/issues/{number}')
+    return bool(issue) and not issue.get('pull_request')
+
+
+def names(pull, repo):
+    return pr_tickets.named(pull.get('title'), pull.get('body'), pull['head']['ref'], repo)
+
+
+def carried(gh, pull, repo):
+    """The tickets this PR names (loop/scripts/pr_tickets.py) that are issues of its own repository, as numbers."""
+    own = pr_tickets.key(repo, 0)[0]
+    return [n for name, n in names(pull, repo) if name == own and n != pull['number'] and is_issue(gh, repo, n)]
+
+
+def duplicates(gh, repo, pull, pulls):
+    """Problems for each other open PR that names one of this PR's tickets, outside this PR's stack (software-factory#228)."""
+    mine = carried(gh, pull, repo)
+    by_head = {p['head']['ref']: (p['head']['ref'], p['base']['ref']) for p in pulls + [pull]}
+    me = (pull['head']['ref'], pull['base']['ref'])
+    problems = []
+    for other in pulls:
+        if other['number'] == pull['number'] or pr_tickets.stacked(me, (other['head']['ref'], other['base']['ref']), by_head):
+            continue
+        for number in mine:
+            if pr_tickets.key(repo, number) in names(other, repo):
+                problems.append(
+                    f'another open PR carries {repo}#{number}: {other.get("html_url") or other["number"]} and '
+                    f'{pull.get("html_url") or pull["number"]}; continue the one that carries the work and close the other'
+                )
+    return problems
+
+
+def continuing(gh, repo, number):
+    """The open PRs that already carry ticket repo#number: a start continues on one of their branches instead of a new one."""
+    pulls = gh.maybe(f'repos/{repo}/pulls?state=open&per_page=100') or []
+    return [p for p in pulls if pr_tickets.key(repo, number) in names(p, repo)]
+
+
 def gate(gh, cycle, repo, number, which, skip=()):
     entry = next((r for r in cycle['repos'] if r['slug'].lower() == repo.lower()), {'slug': repo, 'default': 'main'})
     pull = gh.get(f'repos/{repo}/pulls/{number}')
@@ -487,7 +530,8 @@ def gate(gh, cycle, repo, number, which, skip=()):
             continue
         detail = DETAILS.get((repo.lower(), number, s))
         out.append(f'{titles[s]["title"]}: ' + ('; '.join(detail) if detail else titles[s]['artifact']))
-    return out
+    # A second open PR for one ticket is duplicated work: it is refused before review, naming both PRs.
+    return out + (duplicates(gh, repo, pull, pulls) if which == 'ready' else [])
 
 
 def start_gate(gh, cycle, repo, number):
@@ -576,10 +620,19 @@ def main(argv=None):
         except Unreadable as error:
             print(f'sdlc-check: GitHub could not be read: {error}', file=sys.stderr)
             return 2
+        try:
+            carriers = continuing(gh, args.repo[0], args.ticket)
+        except Unreadable:
+            carriers = []
+        # An open PR already carries the ticket: the start continues on its branch, never on a new one (software-factory#228).
+        carry = ''.join(
+            f'\ncontinue: {p.get("html_url") or p["number"]} carries it; work on its branch {p["head"]["ref"]}, open no new branch or PR'
+            for p in carriers
+        )
         if problems:
-            print(f'{args.repo[0]}#{args.ticket} may not start yet:\n' + '\n'.join(f'- {p}' for p in problems))
+            print(f'{args.repo[0]}#{args.ticket} may not start yet:\n' + '\n'.join(f'- {p}' for p in problems) + carry)
         else:
-            print(f'{args.repo[0]}#{args.ticket}: every start item is on the ticket')
+            print(f'{args.repo[0]}#{args.ticket}: every start item is on the ticket' + carry)
         # What starting this leaves out of its case (sf#205), so the owner sees it before `start <n>`. Never a `- ` line: it blocks nothing.
         ticket = ticket_at(gh, args.repo[0], args.ticket)
         for case, rows in left_out(gh, cycle, args.repo[0], ticket).items():
