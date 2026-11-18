@@ -363,12 +363,13 @@ def gate(args):
         print(f'only Markdown changed, so no suite ran; report {report}')
         return
     config = read_json('ship.json')
+    # A train already passed this commit (sf#239): the full gate would only repeat it, whatever the project's gateMode.
+    passed = None if (args.static or args.now or os.environ.get('SHIP_GATE_NOW') == '1') else train_passed(head())
+    if passed:
+        (report / 'gate.json').write_text(json.dumps({**passed, 'commit': head()}, indent=1))
+        print(f'the train gate already passed {head()[:9]} (train {passed["train"]["commit"][:9]}); report {report}')
+        return
     if waits_for_train(config, args):
-        passed = train_passed(head())
-        if passed:
-            (report / 'gate.json').write_text(json.dumps({**passed, 'commit': head()}, indent=1))
-            print(f'the train gate already passed {head()[:9]} (train {passed["train"]["commit"][:9]}); report {report}')
-            return
         # The project gates its open PRs together (owner, 2026-11-18, sf#239): this commit waits for `ship train`, which runs the full
         # gate once over every waiting PR merged onto main and posts local/gate on each head. Not a pass: ok stays false.
         (report / 'gate.json').write_text(
