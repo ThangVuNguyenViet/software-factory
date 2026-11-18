@@ -2,8 +2,9 @@
 """start-context: measure the tokens a new Claude Code session loads before it does anything (sf#249).
 
 Runs `claude -p` with haiku and a one-word reply in each setup below and sums the prompt's input, cache-write and cache-read
-tokens: that is everything the session sent before the reply. Each setup removes one more piece, so the drop between two rows
-is that piece's cost. `--bare` cannot be used: it skips OAuth and returns no usage.
+tokens: that is everything the session sent before the reply. The last four setups share one empty folder and remove MCP servers,
+then the skill list, then user settings; `project-only` also drops the user's CLAUDE.md and rules, so it can come out above
+`no-skills` once those are small. `--bare` cannot be used: it skips OAuth and returns no usage.
 
   start-context [--runs N] [--json FILE] [--label TEXT] [--setup NAME ...]
 
