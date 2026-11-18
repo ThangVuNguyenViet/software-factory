@@ -99,11 +99,20 @@ def run(entry, verb, argv):
     os.execv(cmd[0], cmd)
 
 
+# Steps that run detached from the session that starts them (libexec/shiprun.py, sf#231), whether started by their new or old name;
+# gate-run detaches itself.
+DETACHED = {'ship': {'merge', 'publish', 'local-ci'}}
+
+
 def alias(old, argv):
     """bin/<old>: says its new form once on stderr, then runs the step."""
     entry, verb = OLD_NAMES[old]
     ticket = 'sf#184' if old in RENAMED_IN_184 else 'sf#185'
     print(f'{old}: renamed to `{entry} {verb}` ({ticket}); `bin/{old}` goes after one release.', file=sys.stderr, flush=True)
+    if verb in DETACHED.get(entry, ()):
+        import shiprun
+
+        shiprun.detach(f'{entry} {verb}')
     run(entry, verb, argv)
 
 

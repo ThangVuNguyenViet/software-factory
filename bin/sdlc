@@ -11,7 +11,7 @@
   sdlc file-tickets                                        file the proposal's tickets on GitHub
   sdlc wayfinder-frontier                                  the map's tickets whose blockers are all done
   sdlc skill-run SKILL ...                                 run a skill headless, as the loop does
-  sdlc brief-ledger init|diff|check|report|handoff ...     every line of a client's brief as a ledger row (sf#204)
+  sdlc brief-ledger init|diff|check|stubs|coverage ...     every line of a client's brief as a ledger row (sf#204)
   sdlc reference-verdicts --references F --verdicts DIR    copy the owner's UI reference verdicts onto the ticket (sf#221)
 
 `sdlc <step> --help` explains each step. Old names (bin/sdlc-check, bin/rule-table, ...) still run for one release and say

@@ -14,6 +14,11 @@ Layout under SHIP_LEDGER_DIR (default ~/.dsh/state/ship-ledger):
   locks/<owner>__<name>#<pr>.lock         held while the merge button works on a PR, so two clicks never merge twice
   receipts/<owner>__<name>#<pr>@<sha>.json  the local review receipt libexec/ship-local writes for that exact head (below)
   resolving/<owner>__<name>#<pr>@<sha>.json one quick agent per conflict of that reviewed head with its base: who, which files, the outcome
+  notes.jsonl                             what a ship, merge or ready-gate script has to say about a PR, one JSON line each (below)
+
+No script posts a PR or issue comment (owner, 2026-11-17: "I'm the solo dev, only me here").
+What a comment used to say is printed by the run and appended to notes.jsonl ({at, repo, pr, kind, head, text}; text null clears the
+kind's note for that PR); the loop's needs-review.md lists the latest note per PR and kind (loop/scripts/needs_review.py).
 
 The local review receipt (schema ship-local-receipt/1, agreed with software-factory-35 on 2026-11-12) is what the Merge button merges on,
 instead of GitHub CI: {schema, repo, pr, head, base, page, pageSha256, merge, gate: {state, position, commit, steps}, session, reported,
@@ -130,6 +135,51 @@ def record_loop_ran(repo, pr, **facts):
     """Notes that the loop ran for this merge, so a second merge event (the reactor's sweep after the ship command fired it) only
     acknowledges it instead of running the loop twice."""
     _write_atomic(loop_ran_path(repo, pr), {'at': now(), **facts})
+
+
+def notes_path():
+    return root() / 'notes.jsonl'
+
+
+def add_note(repo, pr, kind, text, head=None, merged=False):
+    """Appends one note about `repo#pr` from the script `kind` (ready-gate, merge-button, ship-merge); text None clears that kind's note.
+    `merged` marks the note a merge wrote."""
+    path = notes_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = {'at': now(), 'repo': repo, 'pr': int(pr), 'kind': kind, 'head': head, 'text': text, **({'merged': True} if merged else {})}
+    with path.open('a') as out:
+        out.write(json.dumps(line) + '\n')
+    return line
+
+
+NOTE_DAYS = 14
+
+
+def notes(days=NOTE_DAYS, at=None):
+    """The latest note per (repo, pr, kind) from the last `days` days, oldest first, without cleared ones. A merge note (merge-button,
+    ship-merge, `merged`) ends the ready gate's note for that PR: once merged, what it lacked is history."""
+    try:
+        lines = notes_path().read_text().splitlines()
+    except OSError:
+        return []
+    latest = {}
+    for raw in lines:
+        try:
+            note = json.loads(raw)
+            latest[(note['repo'], int(note['pr']), note['kind'])] = note
+        except (ValueError, KeyError, TypeError):
+            continue
+    cutoff = (at or datetime.now(UTC)).timestamp() - days * 86400
+    merged = {(repo, pr) for (repo, pr, _), note in latest.items() if note.get('merged')}
+    kept = []
+    for (repo, pr, kind), note in latest.items():
+        try:
+            when = datetime.fromisoformat(note['at']).timestamp()
+        except (ValueError, KeyError, TypeError):
+            continue
+        if note.get('text') and when >= cutoff and not (kind == 'ready-gate' and (repo, pr) in merged):
+            kept.append(note)
+    return sorted(kept, key=lambda note: note['at'])
 
 
 RECEIPT_SCHEMA = 'ship-local-receipt/1'

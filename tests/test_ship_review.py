@@ -43,6 +43,7 @@ class ShipThroughAO(unittest.TestCase):
             **os.environ,
             'SHIP_AO': str(self.stubs / 'ao'),
             'SF_HARNESS': 'ao',
+            'SHIP_RUNS_DIR': str(self.stubs.parent / 'ship-runs'),
             'SHIP_GH': str(self.stubs / 'gh'),
             'STUB_LOG': str(self.log),
             'SHIP_REPO': 'o/r',

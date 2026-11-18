@@ -9,6 +9,10 @@ An agent's:
                                                     (also `ship --pr N --page FILE`)
   ship status [--repo OWNER/NAME] [--json]          open PRs and their next SDLC stage, then who holds the machine's gate and who waits
   ship publish --pr N --commit SHA --page FILE      publish the page and link it, with the merge command, at the top of the PR
+  ship wait [ID]  |  ship runs [--json]             follow a detached run (the latest from this folder) to its exit code; list runs
+
+A finish, a gate, a merge, a publish, local-ci and gate-run run detached from the session that starts them, which waits for them and
+gets their output and exit code; an app restart ends only the waiting (libexec/shiprun.py; SHIP_DETACH=0 runs in place).
 
 Steps the scripts run (`ship <step> --help` for each):
   path | diff | gate [--static]                     report folder, diff files, the project's checks (ship.json) in the machine queue
@@ -43,6 +47,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent / 'loop' / 'scripts')
 import harness
 import ship_steps
 import shipgate
+import shiprun
 
 MAX_REWORKS = 2
 # The design diff generator lives beside this script, so every project that ships through it draws its design diff the same way.
@@ -880,6 +885,8 @@ DEPRECATED = {
     'merge': "`ship merge --report DIR` is the old path through the harness's merge; the owner merges with `ship merge <pr> --commit SHA` or the Merge button",
 }
 SUBCOMMANDS = ('path', 'diff', 'gate', 'status', 'request-approval', 'record', 'merge')
+# Commands that run long enough for the session that started them to go first: they run detached (libexec/shiprun.py, sf#231).
+DETACHED = ('gate', 'merge', 'publish', 'local-ci', 'gate-run')
 # Removed: `ship review trigger|status` ran the harness's reviewer in rounds of up to three per PR, a second path beside the one review.
 REMOVED = {
     'review': "removed: the one code review is the harness's own, started at most once per head by `bin/ship --pr N --page FILE`",
@@ -905,6 +912,10 @@ def main():
         sys.exit(0 if argv else 2)
     if argv[0] in REMOVED:
         sys.exit(f'ship: `ship {argv[0]}` is {REMOVED[argv[0]]}.')
+    if argv[0] in ('wait', 'runs'):
+        sys.exit(shiprun.main(argv))
+    if argv[0] in DETACHED or argv[0].isdigit() or (argv[0] not in SUBCOMMANDS and argv[0] not in ship_steps.STEPS):
+        shiprun.detach(f'ship {argv[0]}')
     if argv[0].isdigit():
         sys.exit(default_path(['--pr', *argv]))
     if argv[0] in ship_steps.STEPS and not (argv[0] == 'merge' and '--report' in argv):

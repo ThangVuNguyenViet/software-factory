@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -451,6 +452,137 @@ class GateRoom(QueueCase):
         self.assertNotIn('maxConcurrency', state)
         self.assertEqual(sorted(h['slot'] for h in state['holders']), [0, 1])
         self.finish()
+
+
+class Backfill(unittest.TestCase):
+    """sf#231: a gate that fits starts past gates ahead that do not, and never takes memory a gate ahead is planned to need (the plan in
+    libexec/shipgate.py, conservative backfill as in Slurm's sched/backfill). Pure: the Mac's readings are given, nothing runs."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / 'libexec'))
+        import shipgate
+
+        self.shipgate = shipgate
+        self.tmp = tempfile.TemporaryDirectory()
+        self.paths = shipgate.Paths(Path(self.tmp.name) / 'ship-gate.lock')
+        env = {key: value for key, value in os.environ.items() if not key.startswith('SHIP_GATE_')}
+        self.env = unittest.mock.patch.dict(os.environ, env, clear=True)
+        self.env.start()
+        self.now = 1_000_000.0
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def gate(self, pid, mb, seconds, ran=None, **extra):
+        found = {'pid': pid, 'at': self.now - 60, 'memoryMB': mb, 'estimateSeconds': seconds, **extra}
+        if ran is not None:
+            found['since'] = self.now - ran
+        return found
+
+    def plan(self, waiting, held, view):
+        return self.shipgate.plan(self.paths, waiting, held, view, self.now)
+
+    def test_issue_231_the_small_gate_starts_past_two_full_gates_that_do_not_fit(self):
+        # 18 Nov 2026 01:08: one hackathon full gate running, two more waiting at the front (4.6 GB each), a 1.8 GB gate third.
+        running = [self.gate(1, 4600, 900, ran=300)]
+        view = {'available': 5530, 'load': 0.5, 'trees': {1: 4600 - 1843}}
+        full_a, full_b, small = self.gate(2, 4600, 900), self.gate(3, 4600, 900), self.gate(4, 1800, 600)
+        self.assertEqual(
+            self.shipgate.room(self.paths, full_a, running, view),
+            '1 gate(s) running and 5.4 GiB available, 1.8 GiB of it kept for the running gates to grow; this gate needs 4.5 GiB plus '
+            '1.0 GiB left free',
+        )
+        self.assertIsNone(self.shipgate.room(self.paths, small, running, view))
+        # The first full gate starts when the running one ends (600 s), the second after it; the small one now, beside both plans.
+        self.assertEqual(self.plan([full_a, full_b, small], running, view), [600, 1500, 0])
+        self.assertIs(self.shipgate.next_to_start(self.paths, [full_a, full_b, small], running, view), small)
+
+    def test_a_gate_ahead_that_fits_goes_first(self):
+        running = [self.gate(1, 1000, 900, ran=0)]
+        view = {'available': 100_000, 'load': 0.5, 'trees': {1: 1000}}
+        first, second = self.gate(2, 4600, 900), self.gate(3, 1000, 900)
+        self.assertEqual(self.plan([first, second], running, view), [0, 0])
+        self.assertIs(self.shipgate.next_to_start(self.paths, [first, second], running, view), first)
+
+    def test_a_gate_that_would_take_memory_planned_for_a_gate_ahead_starts_only_if_it_ends_first(self):
+        # 4 GiB free beside a 3 GiB gate that ends in 100 s; the 5 GiB gate at the front is planned for then and leaves 2 GiB.
+        running = [self.gate(1, 3000, 900, ran=800)]
+        view = {'available': 4000, 'load': 0.5, 'trees': {1: 3000}}
+        front = self.gate(2, 5000, 900)
+        # 1.5 GiB plus the 1 GiB floor fits now, not beside the front gate: it may start only if it ends before 100 s.
+        self.assertEqual(self.plan([front, self.gate(3, 1500, 50)], running, view), [100, 0])
+        self.assertEqual(self.plan([front, self.gate(3, 1500, 300)], running, view), [100, 1000])
+
+    def test_a_running_gate_past_its_expected_end_holds_back_any_long_gate(self):
+        # The running gate's guess (900 s) ran out 100 s ago: it is taken to end within a minute, so only a shorter gate goes first.
+        running = [self.gate(1, 3000, 900, ran=1000)]
+        view = {'available': 4000, 'load': 0.5, 'trees': {1: 3000}}
+        front = self.gate(2, 5000, 900)
+        overdue = self.shipgate.OVERDUE_SECONDS
+        self.assertEqual(self.plan([front, self.gate(3, 1500, overdue - 10)], running, view), [overdue, 0])
+        self.assertNotEqual(self.plan([front, self.gate(3, 1500, overdue + 10)], running, view)[1], 0)
+
+    def test_with_the_free_memory_unknown_or_the_cpu_loaded_nothing_starts_beside_a_running_gate(self):
+        running = [self.gate(1, 1000, 900, ran=0)]
+        small = self.gate(2, 100, 10)
+        self.assertEqual(self.plan([small], running, {'available': None, 'load': 0.5, 'trees': {1: 1000}}), [900])
+        self.assertEqual(self.plan([small], running, {'available': 100_000, 'load': 9.0, 'trees': {1: 1000}}), [900])
+        self.assertEqual(self.plan([small], [], {'available': None, 'load': 9.0, 'trees': {}}), [0])
+
+    def test_status_names_a_gate_that_fits_before_the_gates_ahead(self):
+        state = {'running': 1, 'lock': 'L', 'holders': [], 'unknownHolders': [], 'places': []}
+        state['queue'] = [
+            {'pid': 2, 'pr': 'F1', 'position': 1, 'ahead': 0, 'waitedSeconds': 60, 'estimatedWaitSeconds': 600, 'passes': 0},
+            {'pid': 4, 'pr': 'S', 'position': 2, 'ahead': 1, 'waitedSeconds': 60, 'estimatedWaitSeconds': 0, 'passes': 1},
+        ]
+        text = self.shipgate.status_text(state)
+        self.assertIn('queue 2: a gate (PR S, pid 4), waited 1 min, 1 ahead, about 0 min to wait; fits before 1 gate(s) ahead', text)
+        self.assertNotIn('fits before', text.splitlines()[2])
+
+
+class BackfillQueue(QueueCase):
+    """The same with real gate processes under a temporary lock: gates that asked later start first only where they fit."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.update({'SHIP_GATE_FREE_FLOOR_MB': '1024', 'SHIP_GATE_SAMPLE_SECONDS': '0.1'})
+
+    times, held, release, said = GateRoom.times, GateRoom.held, GateRoom.release, GateRoom.said
+
+    def test_issue_231_a_small_gate_starts_while_two_full_gates_wait_and_they_keep_their_places(self):
+        # A full gate takes nearly all of its 4.6 GB later, so 8.3 GB free leaves 3.6 GB: under a full gate's 5.6, over the small's 2.8.
+        self.free.write_text('8280')
+        self.held()
+        self.start('A', 0.1, SHIP_GATE_MEMORY_MB='4600')
+        self.wait_for('A took')
+        self.start('F1', 0.1, SHIP_GATE_MEMORY_MB='4600')
+        self.start('F2', 0.1, SHIP_GATE_MEMORY_MB='4600')
+        small = self.start('S', 0.1, SHIP_GATE_MEMORY_MB='1800')
+        self.said(small, 'this one fits beside them, so it starts')
+        self.wait_for('S took')
+        queue = self.status()['queue']
+        self.assertEqual([t['pr'] for t in queue], ['F1', 'F2'])
+        self.release()
+        self.finish()
+        self.assertEqual(self.took_order(), ['A', 'S', 'F1', 'F2'])
+        self.assertGreaterEqual(self.times('took')['F1'], self.times('left')['A'])
+
+    def test_the_gate_ahead_is_never_starved_by_smaller_gates_that_keep_arriving(self):
+        # 6 GB free beside a 3 GB gate: a 1.5 GB gate fits now but not beside the 5 GB gate planned for when the first ends.
+        self.free.write_text('6000')
+        self.held()
+        self.start('A', 0.1, SHIP_GATE_MEMORY_MB='3000')
+        self.wait_for('A took')
+        self.start('B', 0.1, SHIP_GATE_MEMORY_MB='5000')
+        self.start('S1', 0.1, SHIP_GATE_MEMORY_MB='1500')
+        self.start('S2', 0.1, SHIP_GATE_MEMORY_MB='1500')
+        time.sleep(1.0)
+        self.assertEqual(self.took_order(), ['A'])
+        self.release()
+        self.start('S3', 0.1, SHIP_GATE_MEMORY_MB='1500')
+        self.finish()
+        self.assertEqual(self.took_order(), ['A', 'B', 'S1', 'S2', 'S3'])
 
 
 class RerunKeepsItsPlace(QueueCase):

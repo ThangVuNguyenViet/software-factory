@@ -55,6 +55,10 @@ def through_run(adapter, *args, timeout=60, stdin=None):
 
 
 class WithLedger(unittest.TestCase):
+    def notes(self):
+        """Every note the button kept, oldest first: what a PR comment used to say (no script posts one, owner 2026-11-17)."""
+        return [json.loads(line)['text'] for line in ledger.notes_path().read_text().splitlines()]
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -252,7 +256,7 @@ class FakeGitHub:
         }
         self.issues = {9: {'number': 9, 'state': 'open'}}
         self.refuse_merge = None
-        self.check_runs, self.annotations, self.comments = [], {}, []
+        self.check_runs, self.annotations = [], {}
 
     def answer(self, status, body):
         raw = f'HTTP/2.0 {status} X\nX-Ratelimit-Remaining: 4000\nX-Ratelimit-Reset: 9999999999\n\n{json.dumps(body)}'
@@ -283,9 +287,6 @@ class FakeGitHub:
                 return self.answer(409, {'message': 'Head branch was modified. Review and try the merge again.'})
             self.pull.update(merged=True, state='closed', merge_commit_sha=M)
             return self.answer(200, {'merged': True, 'sha': M})
-        if (method, path) == ('POST', 'repos/o/r/issues/7/comments'):
-            self.comments.append(fields['body'])
-            return self.answer(201, {'id': 1})
         if method == 'GET' and '/check-runs?' in path:
             return self.answer(200, {'check_runs': self.check_runs})
         if method == 'GET' and path.startswith('repos/o/r/check-runs/') and path.endswith('/annotations'):
@@ -409,7 +410,8 @@ class Button(WithReceipt):
         self.assertEqual(done['mergeCommit'], M)
         self.assertEqual(gh.merges(), [('PUT', 'repos/o/r/pulls/7/merge', {'sha': A, 'merge_method': 'squash'})])
         self.assertEqual([c for c in gh.calls if c[1] == 'repos/o/r/pulls/7'], [('GET', 'repos/o/r/pulls/7', {})])  # one PR read
-        comment = next(c for c in gh.calls if c[0] == 'POST')[2]['body']
+        self.assertFalse([c for c in gh.calls if c[1].endswith('/comments')], 'no script posts a PR comment (owner, 2026-11-17)')
+        comment = self.notes()[-1]
         self.assertIn(f'Merged `{A}`', comment)
         self.assertIn(f'Gate: passed on `{A}` (tests ok)', comment)
         self.assertIn(str(self.page), comment)
@@ -615,7 +617,7 @@ class Conflict(WithReceipt):
         self.assertIn("keeping BOTH sides' intent", prompt)
         self.assertIn(f'resolved --repo o/r --pr 7 --from {A} --to $(git rev-parse HEAD)', prompt)
         self.assertEqual(self.gh.merges(), [])
-        self.assertIn('A quick agent (software-fac-91) resolves it', self.gh.comments[0])
+        self.assertIn('A quick agent (software-fac-91) resolves it', self.notes()[0])
         again = self.click()
         self.assertEqual(again['handled'], 'already handed to a quick agent')
         self.assertEqual(len(self.spawned), 1)
@@ -631,7 +633,7 @@ class Conflict(WithReceipt):
         self.assertIn(f'--force-with-lease=feature:{A}', push)
         self.assertIn(f'{B}:refs/heads/feature', push)
         self.assertEqual(self.gh.merges(), [('PUT', 'repos/o/r/pulls/7/merge', {'sha': B, 'merge_method': 'squash'})])
-        comment = self.gh.comments[-1]
+        comment = self.notes()[-1]
         self.assertIn(f'The review page showed `{A}`', comment)
         self.assertIn(f'resolved it keeping both sides as `{B}`', comment)
         self.assertIn('`bin/ship`, `README.md`', comment)
@@ -655,7 +657,7 @@ class Conflict(WithReceipt):
             line = button.unresolved('o/r', 7, A, 'bin/ship', 'both sides rewrote gate() differently')
             body = button.confirm_page('o/r', 7, A, '/c').decode()
         self.assertEqual(line, 'Not merged: the quick agent could not resolve `bin/ship` (both sides rewrote gate() differently).')
-        self.assertIn(line, self.gh.comments[-1])
+        self.assertIn(line, self.notes()[-1])
         self.assertIn('the quick agent could not resolve bin/ship (both sides rewrote gate() differently)', body)
         self.assertNotIn('<form', body)
 
@@ -747,7 +749,7 @@ class OtherHarness(WithReceipt):
         held = self.lines('held.jsonl')
         self.assertEqual((held[0]['kind'], held[0]['name']), ('agent', f'resolve #7 {A[:9]}'))
         self.assertEqual(ledger.resolution('o/r', 7, A)['state'], 'no harness')
-        self.assertIn('no quick agent started', self.gh.comments[-1])
+        self.assertIn('no quick agent started', self.notes()[-1])
         with mock.patch.object(button, 'run', self.fake_run):
             body = button.confirm_page('o/r', 7, A, '/c').decode()
         self.assertIn('no quick agent started', body)

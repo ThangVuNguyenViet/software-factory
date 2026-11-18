@@ -8,7 +8,9 @@
 //   3. with --local (on the reviewing machine), the PR's review page is registered and stamped for the head in the page registry of the
 //      harness in use (ship/publishers/index.mjs pageRegistry; a harness without one fails closed);
 //   4. bin/ship pr-ready says GitHub can merge it as it is (open, CLEAN). This gate calls it and never re-checks mergeability itself.
-// A PR that fails one gets one comment per head naming what is missing; it never changes draft state except to leave draft.
+// What a PR that fails one lacks is printed and kept as its note in the ship ledger (ship/notes.mjs), which the loop's needs-review.md
+// lists; nothing is posted on the PR (owner, 2026-11-17: no PR or issue comments from scripts). It never changes draft state except to
+// leave draft.
 //
 //   node ship/ready-gate.mjs (--pr N | --all) [--repo OWNER/NAME] [--local [--project ID]] [--dry-run]
 //
@@ -24,11 +26,11 @@ import { isMain, repoSlug, shipConfig } from './config.mjs';
 import { pageRegistry } from './publishers/index.mjs';
 import { receiptProblem } from './receipt.mjs';
 import { sdlcProblem } from './sdlc.mjs';
-import { getJson, ghCall, setDraft } from './github.mjs';
+import { getJson, setDraft } from './github.mjs';
+import { addNote } from './notes.mjs';
 
-const warnMarker = (head) => `<!-- ship-ready-gate:warn ${head} -->`;
-/** The one comment a PR that still lacks something gets per head. */
-export const warnComment = (head, reason, context) => `${warnMarker(head)}\nNot ready to merge yet: ${reason}. `
+/** The note a PR that still lacks something gets: printed, and listed in the loop's needs-review.md. */
+export const warnNote = (head, reason, context) => `Not ready to merge yet: ${reason}. `
   + `It stays open for review (no PR is ever a draft); publishing its review posts \`${context}\` on the head \`${head}\`.`;
 
 const prReadyPath = () => process.env.SHIP_PR_READY || join(dirname(fileURLToPath(import.meta.url)), '..', 'libexec', 'pr-ready');
@@ -88,14 +90,10 @@ function gate(repo, pull, options, config) {
   if (options.dry) return { pr: pull.number, head, ...verdict };
   if (verdict.action === 'ready') setDraft(pull.node_id, false);
   const problem = verdict.action === 'warn' ? verdict.reason : verdict.missing;
-  if (problem) {
-    // One comment per head naming what is missing; the PR stays open for review.
-    const comments = getJson(`repos/${repo}/issues/${pull.number}/comments?per_page=100`) ?? [];
-    if (!comments.some((comment) => String(comment.body).includes(warnMarker(head)))) {
-      ghCall(['api', '-X', 'POST', `repos/${repo}/issues/${pull.number}/comments`, '-f', `body=${warnComment(head, problem, config.context)}`]);
-    }
-  }
-  return { pr: pull.number, head, ...verdict };
+  // What is missing goes to the run's output and the ledger's notes; a PR with nothing missing clears its note.
+  const note = problem ? warnNote(head, problem, config.context) : null;
+  addNote({ repo, pr: pull.number, kind: 'ready-gate', head, text: note });
+  return { pr: pull.number, head, ...verdict, ...(note ? { note } : {}) };
 }
 
 function main(argv) {

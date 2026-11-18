@@ -109,3 +109,20 @@ test('the default terminal command names the repository, so it runs from any fol
   assert.match(out.merge_command, /\/bin\/ship merge 7 --repo acme\/widgets --commit /);
   assert.doesNotMatch(out.merge_command, /gh pr merge/);
 });
+
+test('a page for a repository with a brief ledger needs the Brief coverage block (sf#206)', async () => {
+  const { pageProblem } = await import('./publish-review.mjs');
+  const repo = mkdtempSync(join(tmpdir(), 'publish-coverage-'));
+  try {
+    const file = join(repo, 'page.html');
+    const visual = '<pre class="mermaid">graph LR\n  a --> b</pre><img src="x.png" alt="after">';
+    writeFileSync(file, `${visual}<p>${commit}</p><code class="command">bin/ship merge 5 --commit ${commit}</code>`);
+    assert.equal(pageProblem(file, commit, '5', {}, repo), null, 'no ledger, no block needed');
+    mkdirSync(join(repo, 'requirements'));
+    assert.match(pageProblem(file, commit, '5', {}, repo), /no Brief coverage block/);
+    writeFileSync(file, `${visual}<section data-brief-coverage></section><p>${commit}</p><code class="command">bin/ship merge 5 --commit ${commit}</code>`);
+    assert.equal(pageProblem(file, commit, '5', {}, repo), null);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});

@@ -9,6 +9,7 @@
     { "slug": "ThangVuNguyenViet/software-factory", "path": "~/Workspace/software-factory", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr" }
   ],
   "idea_labels": ["needs-explainer", "use-case", "idea"],
+  "ledger_dir": "requirements",
   "ui_labels": ["ui", "frontend", "needs-ui-references"],
   "not_in_cycle": { "head_ref": "^wip/", "why": "preserved local work from 2026-11-11, not a change in the cycle; close it or give it a ticket" },
   "merged_window_days": 7,
@@ -52,6 +53,12 @@
       "missing": "the ticket is on no map: make it a sub-issue of a `wayfinder:map` issue or add a `Map: #n` line"
     },
     {
+      "id": "trace", "title": "Ticket names the brief lines it covers", "who": "agent", "applies": "use_case",
+      "artifact": "A ticket for a client use case that has a brief ledger (`requirements/<case>.json`, bin/brief-ledger) carries `Covers: SALES-1.L03, SALES-1.L09`, naming rows the ledger has, and its Accepted when quotes each covered line from the brief. `start <n>` also lists the case's lines that no open ticket covers and the owner has not parked.",
+      "check": "trace",
+      "missing": "the use-case ticket names no brief lines: add `Covers: <CASE>.L<nn>, ...` (rows of requirements/<case>.json) and quote each covered line in Accepted when"
+    },
+    {
       "id": "start", "title": "Owner starts the ticket", "who": "owner", "gate": "owner", "applies": "pr",
       "artifact": "The owner's `start <n>`, which `bin/sdlc check --gate start --repo R --ticket N` lets through only when the ticket has every `gate_start` artifact. The started worker claims the ticket (an assignee, loop/assets/start.md), which the PR table reads.",
       "check": "claimed"
@@ -60,6 +67,11 @@
       "id": "build", "title": "Built as stacked PRs", "who": "agent", "applies": "pr",
       "artifact": "The PR's base is the default branch or the head branch of another open PR (a stack).",
       "check": "stack"
+    },
+    {
+      "id": "gaps", "title": "Every stated gap and stub has a ticket", "who": "agent", "applies": "pr",
+      "artifact": "Each bullet under a `Not done`, `Still missing` or `Not done here` heading in the PR description, and each `STUB(<CASE>.L<nn>)` the PR adds to the code (a brief line the build fakes, such as replies composed in code), links an open ticket other than the one the PR closes. The review page shows every STUB in red under Brief coverage (bin/brief-ledger coverage).",
+      "check": "gaps"
     },
     {
       "id": "gate", "title": "Local gate passed on the head", "who": "script", "applies": "pr",
@@ -101,19 +113,19 @@
     }
   ],
   "paths": {
-    "idea": { "title": "A new idea", "stages": ["research", "references", "explainer", "grill", "ticket", "wayfinder", "start", "build", "gate", "review", "ship_command", "reviewed", "ship", "startable"] },
-    "bug": { "title": "A plain bug: the ticket comes first", "stages": ["ticket", "research", "references", "wayfinder", "start", "build", "gate", "review", "ship_command", "reviewed", "ship", "startable"] }
+    "idea": { "title": "A new idea", "stages": ["research", "references", "explainer", "grill", "ticket", "wayfinder", "trace", "start", "build", "gaps", "gate", "review", "ship_command", "reviewed", "ship", "startable"] },
+    "bug": { "title": "A plain bug: the ticket comes first", "stages": ["ticket", "research", "references", "wayfinder", "trace", "start", "build", "gaps", "gate", "review", "ship_command", "reviewed", "ship", "startable"] }
   },
   "transitions": [
     ["idea", "research", "new idea"], ["idea", "ticket", "plain bug, ticket first"], ["research", "references", "UI ticket"], ["research", "explainer", "idea"], ["references", "explainer", "idea"], ["explainer", "grill"],
     ["grill", "ticket", "tickets filed"], ["ticket", "research", "bug"], ["research", "wayfinder", "bug"], ["references", "wayfinder", "bug"], ["ticket", "wayfinder", "idea"],
-    ["wayfinder", "start"], ["start", "research", "start refused, a start item is missing"], ["start", "build", "owner replies start n"], ["build", "gate"],
+    ["wayfinder", "trace", "a client use case"], ["wayfinder", "start"], ["trace", "start"], ["start", "research", "start refused, a start item is missing"], ["start", "build", "owner replies start n"], ["build", "gaps"], ["gaps", "build", "a gap has no ticket"], ["gaps", "gate"],
     ["gate", "build", "gate failed"], ["gate", "review"], ["review", "ship_command"], ["ship_command", "reviewed"],
     ["reviewed", "ship"], ["ship", "build", "owner asks for changes"], ["ship", "startable", "owner runs the ship command"], ["startable", "start", "agent proposes the unlocked tickets"]
   ],
-  "gate_start": ["research", "references", "explainer", "grill", "wayfinder"],
-  "gate_ready": ["ticket", "build", "gate", "review", "ship_command"],
-  "gate_merge": ["ticket", "build", "gate", "review", "ship_command", "reviewed"],
+  "gate_start": ["research", "references", "explainer", "grill", "wayfinder", "trace"],
+  "gate_ready": ["ticket", "build", "gaps", "gate", "review", "ship_command"],
+  "gate_merge": ["ticket", "build", "gaps", "gate", "review", "ship_command", "reviewed"],
   "rules": [
     "Two owner gates only: the owner's `start <n>` and the ship command. Agents and scripts run every other stage and never wait on the owner in between; where a step would ask, the agent takes its recommended answer and writes it where the owner reads it.",
     "Every ticket or PR an agent mentions is its GitHub link (`[#187](https://github.com/<owner>/<repo>/issues/187)`), never a bare number, so the owner sees what it is about.",

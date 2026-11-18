@@ -1,6 +1,7 @@
 """bin/sdlc brief-ledger: every brief line is a row, the live brief diffs against the saved copy, and only the owner parks a line (sf#204)."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -193,3 +194,75 @@ class BriefLedger(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StubsAndBuilt(unittest.TestCase):
+    """sf#206: a STUB is declared in code, shows on the review page, and keeps its line from `built`; built needs a merged PR covering it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', str(self.repo)], check=True)
+        done = subprocess.run(
+            [sys.executable, str(LEDGER), 'init', str(NOV12), '--case', 'SALES-1', '--quotes', str(BRIEFS / 'SALES-1.quotes')],
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (self.repo / 'agent.ts').write_text('// STUB(SALES-1.L11): replies composed in code, #104\nexport const x = 1\n')
+        subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'x'], check=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_ledger(self, *args, answers=None):
+        env = dict(os.environ)
+        if answers is not None:
+            fake = self.repo / '.answers.json'
+            fake.write_text(json.dumps(answers))
+            env.update(
+                SDLC_GH=str(ROOT / 'tests' / 'fixtures' / 'sdlc' / 'fake_gh.py'), SDLC_FAKE=str(fake), SDLC_FAKE_LOG=str(self.repo / '.log')
+            )
+        return subprocess.run([sys.executable, str(LEDGER), *args], cwd=self.repo, capture_output=True, text=True, env=env, check=False)
+
+    def test_stubs_lists_every_stub_in_the_checkout(self):
+        done = self.run_ledger('stubs')
+        self.assertEqual(done.stdout.strip(), 'agent.ts:1: STUB(SALES-1.L11) replies composed in code, #104')
+
+    def test_coverage_names_the_covered_lines_the_count_the_moves_and_the_stubs(self):
+        base = subprocess.run(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(self.run_ledger('set', 'SALES-1.L03', '--status', 'part').returncode, 0)
+        done = self.run_ledger('coverage', '--covers', 'SALES-1.L04', '--base', base)
+        self.assertIn('SALES-1: 0 of 12 built (1 part, 11 not, 0 parked)', done.stdout)
+        self.assertIn('SALES-1.L03 part (was not): ranks next best moves by ROI', done.stdout)
+        self.assertIn('SALES-1.L04 not: across Traffic, CR and AOV', done.stdout)
+        self.assertIn('STUB SALES-1.L11 agent.ts:1: replies composed in code, #104', done.stdout)
+        html = self.run_ledger('coverage', '--covers', 'SALES-1.L04', '--html').stdout
+        self.assertIn('<section data-brief-coverage>', html)
+        self.assertIn('<p class="bad" data-stub="SALES-1.L11">', html)
+
+    def test_built_needs_a_merged_pr_that_covers_the_line_and_no_stub(self):
+        repo = 'Braise-Lab/nestle-vn'
+        open_pr = {'merged_at': None, 'body': 'Covers: SALES-1.L01'}
+        merged = {'merged_at': '2026-11-16T00:00:00Z', 'body': 'Closes #90'}
+        answers = {
+            f'repos/{repo}/pulls/7': open_pr,
+            f'repos/{repo}/pulls/8': merged,
+            f'repos/{repo}/issues/90': {'body': 'Covers: SALES-1.L01, SALES-1.L11'},
+        }
+        done = self.run_ledger('set', 'SALES-1.L01', '--status', 'built')
+        self.assertIn('needs --pr N --repo OWNER/NAME', done.stdout)
+        self.assertIn(
+            'PR 7 has not merged',
+            self.run_ledger('set', 'SALES-1.L01', '--status', 'built', '--pr', '7', '--repo', repo, answers=answers).stdout,
+        )
+        done = self.run_ledger('set', 'SALES-1.L02', '--status', 'built', '--pr', '8', '--repo', repo, answers=answers)
+        self.assertIn('do not cover it', done.stdout)
+        done = self.run_ledger('set', 'SALES-1.L11', '--status', 'built', '--pr', '8', '--repo', repo, answers=answers)
+        self.assertIn('a STUB still names it (agent.ts:1)', done.stdout)
+        done = self.run_ledger('set', 'SALES-1.L01', '--status', 'built', '--pr', '8', '--repo', repo, answers=answers)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn('SALES-1.L01: built', done.stdout)

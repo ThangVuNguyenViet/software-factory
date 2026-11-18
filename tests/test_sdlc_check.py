@@ -1,5 +1,6 @@
 """bin/sdlc check: the per-PR stage table and the ready/merge gate read the artifacts each stage of sdlc/sdlc.json names."""
 
+import base64
 import json
 import os
 import subprocess
@@ -326,6 +327,135 @@ class SdlcCheck(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn(REPO, report['unreadable'])
         self.assertIn('could not be read', done.stdout)
+
+
+LEDGER = {
+    'case': 'SALES-1',
+    'lines': [
+        {'id': 'SALES-1.L01', 'quote': 'ranks next best moves by ROI', 'status': 'part', 'tickets': []},
+        {'id': 'SALES-1.L02', 'quote': 'across Traffic, CR and AOV', 'status': 'not', 'tickets': []},
+        {'id': 'SALES-1.L03', 'quote': 'Creator portfolios rebalanced monthly', 'status': 'not', 'tickets': []},
+        {'id': 'SALES-1.L04', 'quote': 'Pilot: TikTok Shop', 'status': 'parked', 'tickets': [], 'decision': {'by': 'owner'}},
+        {'id': 'SALES-1.L05', 'quote': 'Investment tracked to contribution', 'status': 'built', 'tickets': [3]},
+    ],
+}
+
+
+def with_ledger(answers, ledger=LEDGER, open_issues=()):
+    """The repository keeps requirements/<case>.json on its default branch (bin/brief-ledger), read over the contents API."""
+    answers[f'repos/{REPO}/contents/requirements'] = [{'name': f'{ledger["case"]}.json', 'type': 'file'}]
+    answers[f'repos/{REPO}/contents/requirements/{ledger["case"]}.json'] = {
+        'content': base64.b64encode(json.dumps(ledger).encode()).decode()
+    }
+    answers[f'repos/{REPO}/issues?state=open&per_page=100'] = list(open_issues)
+    return answers
+
+
+def use_case_ticket(body):
+    return {**TICKET, 'title': 'SALES-1: rank moves across Traffic, CR and AOV', 'body': f'Research: research/x.md\n\n{body}'}
+
+
+class Trace(unittest.TestCase):
+    """sf#205: a use-case ticket names the brief lines it covers and its acceptance quotes them (the nestle-vn #76 mistake, 14 Nov)."""
+
+    run_check = SdlcCheck.run_check
+    base_answers = SdlcCheck.base_answers
+
+    def start(self, ticket, open_issues=()):
+        answers = with_ledger(self.base_answers(pull(5, GOOD_BODY), ticket=ticket), open_issues=open_issues)
+        done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10')
+        return done
+
+    def test_a_use_case_ticket_with_no_covers_line_may_not_start(self):
+        # nestle-vn #76: the acceptance tested cards and roles, not the brief, and the build met it with template replies.
+        done = self.start(use_case_ticket('## Accepted when\n- The cards render for each role.'))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('- the use-case ticket names no brief lines: add `Covers:', done.stdout)
+        self.assertIn('this ticket is about SALES-1', done.stdout)
+
+    def test_a_valid_covers_line_quoted_in_accepted_when_passes(self):
+        done = self.start(use_case_ticket('Covers: SALES-1.L02\n\n## Accepted when\n- Moves rank "across Traffic, CR and AOV".'))
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn('every start item is on the ticket', done.stdout)
+
+    def test_an_unknown_line_id_fails(self):
+        done = self.start(use_case_ticket('Covers: SALES-1.L02, SALES-1.L99\n\n## Accepted when\n- across Traffic, CR and AOV'))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('`Covers:` names SALES-1.L99, which no ledger has', done.stdout)
+
+    def test_a_covered_line_missing_from_accepted_when_fails(self):
+        done = self.start(use_case_ticket('Covers: SALES-1.L02\n\nacross Traffic, CR and AOV\n\n## Accepted when\n- Cards render.'))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('Accepted when does not quote SALES-1.L02 from the brief: "across Traffic, CR and AOV"', done.stdout)
+
+    def test_start_lists_the_lines_no_open_ticket_covers(self):
+        other = {'number': 11, 'body': 'Covers: SALES-1.L03'}
+        done = self.start(use_case_ticket('Covers: SALES-1.L02\n\n## Accepted when\n- across Traffic, CR and AOV'), open_issues=[other])
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn('Left out of SALES-1: 2 lines no open ticket covers and the owner has not parked', done.stdout)
+        self.assertIn('  · SALES-1.L01: ranks next best moves by ROI', done.stdout)
+        self.assertIn('  · SALES-1.L02: across Traffic, CR and AOV', done.stdout)
+        self.assertNotIn('SALES-1.L03', done.stdout.split('Left out')[1], 'ticket 11 covers it')
+        self.assertNotIn('SALES-1.L04', done.stdout, 'the owner parked it')
+
+    def test_a_ticket_about_no_case_or_a_repo_with_no_ledger_needs_no_trace(self):
+        done = self.start({**TICKET, 'body': 'Research: none needed, a typo'})
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertNotIn('Left out', done.stdout)
+        answers = self.base_answers(pull(5, GOOD_BODY), ticket=use_case_ticket('no covers'))
+        done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10')
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def test_the_pr_table_shows_the_trace_but_ready_never_asks_for_it(self):
+        answers = with_ledger(self.base_answers(pull(5, GOOD_BODY), ticket=use_case_ticket('no covers')))
+        done, report = self.run_check(answers, '--json', 'report.json')
+        self.assertEqual(report['rows'][0]['stages']['trace'], 'missing')
+        done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '5')
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+
+class Gaps(unittest.TestCase):
+    """sf#206: nestle-vn PR #83 said "not yet written by the model" with no ticket, and merged; a stated gap or a stub needs one."""
+
+    run_check = SdlcCheck.run_check
+    base_answers = SdlcCheck.base_answers
+
+    def ready(self, body, files=(), issues=None):
+        answers = self.base_answers(pull(5, GOOD_BODY + body))
+        answers[f'repos/{REPO}/pulls/5/files?per_page=100'] = list(files)
+        for n, state in (issues or {}).items():
+            answers[f'repos/{REPO}/issues/{n}'] = {'number': n, 'state': state, 'body': '', 'labels': []}
+        done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '5')
+        return done
+
+    def test_a_still_missing_bullet_with_no_ticket_link_fails_the_ready_gate(self):
+        done = self.ready('\n## Still missing\n\n- Replies are not yet written by the model.\n')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('Every stated gap and stub has a ticket: "Replies are not yet written by the model." (under Not done', done.stdout)
+
+    def test_with_a_link_to_an_open_ticket_it_passes(self):
+        done = self.ready('\n## Still missing\n\n- Replies are not yet written by the model (#104).\n', issues={104: 'open'})
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def test_a_closed_ticket_or_the_one_this_pr_closes_does_not_count(self):
+        for body in ('\n**Not done here**\n- model replies, #104\n', '\nNot done:\n- model replies, see #10\n'):
+            with self.subTest(body=body):
+                done = self.ready(body, issues={104: 'closed'})
+                self.assertEqual(done.returncode, 1, done.stdout)
+
+    def test_bullets_after_the_gap_section_are_not_gaps(self):
+        done = self.ready('\n## Not done\n\n- model replies (#104)\n\n## Tests\n\n- 12 pass\n', issues={104: 'open'})
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def test_a_stub_the_pr_adds_needs_an_open_ticket_on_its_line(self):
+        stub = {'filename': 'agent.ts', 'patch': '@@ -1 +1,2 @@\n+// STUB(SALES-1.L09): replies composed in code\n context'}
+        done = self.ready('', files=[stub])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('agent.ts: `// STUB(SALES-1.L09): replies composed in code` declares a stub with no open ticket', done.stdout)
+        stub['patch'] = stub['patch'].replace('in code', 'in code, #104')
+        self.assertEqual(self.ready('', files=[stub], issues={104: 'open'}).returncode, 0)
+        removed = {'filename': 'agent.ts', 'patch': '-// STUB(SALES-1.L09): replies composed in code'}
+        self.assertEqual(self.ready('', files=[removed]).returncode, 0, 'a stub the PR removes is not a new gap')
 
 
 if __name__ == '__main__':
