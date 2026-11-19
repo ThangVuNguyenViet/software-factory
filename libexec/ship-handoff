@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""ship handoff: a builder's one call when its branch is done (sf#254). It runs `ship preflight`, and when that passes starts the ticket's
+durable run (libexec/durable-run ticket, procedures/ticket) from the preflight on, with the builder's summary as the build's answer, and
+returns at once. Scripts then run the gate, the captures and the page; fresh headless agents write the review, the graphs and the UI
+review; the builder's turn ends here.
+
+  ship handoff --ticket OWNER/REPO#N | N --summary "<what was built and how it was tested>" [--base REF]
+
+Exits 0 printing the run id and its status page; 1 when the preflight fails (fix it in this tab and hand off again; nothing started).
+Run it in the ticket's worktree, never the main checkout. SHIP_DURABLE_RUN replaces libexec/durable-run.
+"""
+
+import argparse
+import importlib.machinery
+import importlib.util
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def preflight_module():
+    loader = importlib.machinery.SourceFileLoader('ship_preflight', str(HERE / 'ship-preflight'))
+    spec = importlib.util.spec_from_loader('ship_preflight', loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def main_checkout():
+    """The repository's main working tree: the first `git worktree list` entry."""
+    out = subprocess.run(['git', 'worktree', 'list', '--porcelain'], check=False, capture_output=True, text=True).stdout
+    return next((line.split(' ', 1)[1] for line in out.splitlines() if line.startswith('worktree ')), '')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='ship handoff', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--ticket', required=True, help='OWNER/REPO#N, or N in the repository of origin')
+    parser.add_argument('--summary', required=True, help='what was built and how it was tested, for the reviewers')
+    parser.add_argument('--base')
+    options = parser.parse_args(argv)
+    preflight = preflight_module()
+    code = preflight.preflight(options.ticket, options.base)
+    if code:
+        print('ship handoff: nothing started. Fix it here, commit, and hand off again.', file=sys.stderr)
+        return code
+    workdir = subprocess.run(['git', 'rev-parse', '--show-toplevel'], check=True, capture_output=True, text=True).stdout.strip()
+    durable = os.environ.get('SHIP_DURABLE_RUN') or str(HERE / 'durable-run')
+    argv = [
+        'ticket', preflight.ticket_key(options.ticket), '--workdir', workdir, '--checkout', main_checkout(),
+        '--summary', options.summary, '--no-wait',
+    ]  # fmt: skip
+    done = subprocess.run([durable, *argv], check=False, capture_output=True, text=True)
+    if done.returncode != 0:
+        print(f'ship handoff: the ticket run did not start:\n{(done.stderr or done.stdout).strip()}', file=sys.stderr)
+        return 1
+    run = done.stdout.strip().splitlines()[-1]
+    db = Path(os.environ.get('DURABLE_DB') or Path.home() / '.dsh/state/durable/runs.sqlite')
+    page = Path(os.environ.get('DURABLE_RUNS') or db.parent / 'runs') / run / 'index.html'
+    print(f'ticket run {run} started: gate, captures, review, graphs and page run without you.')
+    print(f'status page: {page}')
+    print('Your turn ends here. The owner gets the review page and its merge command; their changes start a new round.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

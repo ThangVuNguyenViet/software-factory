@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""ship preflight: the builder's check before it hands a branch off (sf#254), in its own tab and before anything ships, so a cheap failure
+is fixed where it was made instead of inside a ship round. The static gate failed 27% of ship runs and was found only inside a round.
+
+  ship preflight --ticket OWNER/REPO#N | N [--base REF]
+
+Checks, cheapest first, and stops at the first failure with what to fix:
+  1. the working tree is clean (everything is committed);
+  2. the branch is not the default branch, and has at least one commit over its base (origin's default branch);
+  3. a commit over the base names the ticket: `Ticket: N`, `#N`, `OWNER/REPO#N` or `.../issues/N` (a project's own static steps, such as
+     hackathon's ticket-trailer check, may ask for more);
+  4. the project's static gate steps (`ship gate --static`: lint, types, rule tables; ship.json "static": true).
+Exits 0 with one line per check and the seconds it took; 1 naming the failed check. `ship handoff` runs it first. The static gate waits
+in the machine's gate queue like any gate, so on a full Mac the wait, not the checks, sets the time; the queue's progress goes to stderr.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+SHIP = Path(__file__).resolve().parent.parent / 'bin' / 'ship'
+
+
+def git(*args):
+    done = subprocess.run(['git', *args], check=False, capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else ''
+
+
+def origin_repo():
+    """OWNER/NAME of origin on GitHub, or ''."""
+    found = re.search(r'github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$', git('remote', 'get-url', 'origin'))
+    return found.group(1) if found else ''
+
+
+def ticket_key(given):
+    """OWNER/REPO#N from `OWNER/REPO#N`, `#N` or `N` (the repository of origin), or None."""
+    found = re.fullmatch(r'(?:([\w.-]+/[\w.-]+))?#?(\d+)', given.strip())
+    if not found:
+        return None
+    repo = found.group(1) or origin_repo()
+    return f'{repo}#{found.group(2)}' if repo else None
+
+
+def default_base():
+    """origin's default branch as a remote ref (origin/HEAD, else origin/main), else the local main."""
+    named = git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD')
+    if named:
+        return named
+    return 'origin/main' if git('rev-parse', '--verify', '-q', 'origin/main') else 'main'
+
+
+def names_ticket(message, key):
+    repo, number = key.split('#')
+    patterns = (
+        rf'(?im)^Ticket:\s*(?:{re.escape(repo)})?#?{number}\b',
+        rf'(?<![\w/])(?:{re.escape(repo)})?#{number}\b',
+        rf'{re.escape(repo)}/issues/{number}\b',
+    )
+    return any(re.search(pattern, message) for pattern in patterns)
+
+
+def checks(key, base):
+    """Yields (name, problem or None, detail) for each check in order; the caller stops at the first problem."""
+    dirty = git('status', '--porcelain')
+    yield 'clean tree', (f'uncommitted changes: {", ".join(line[3:] for line in dirty.splitlines()[:8])}' if dirty else None), ''
+    branch = git('branch', '--show-current')
+    default = base.split('/', 1)[-1]
+    on_default = not branch or branch == default
+    yield (
+        'branch',
+        (f'on {branch or "a detached HEAD"}, the main branch: build the ticket on its own branch' if on_default else None),
+        branch,
+    )
+    messages = git('log', '--no-merges', '--format=%B%x00', f'{base}..HEAD').split('\x00')
+    messages = [message for message in messages if message.strip()]
+    yield 'commits', (f'no commit over {base}: commit the work first' if not messages else None), f'{len(messages)} over {base}'
+    named = sum(names_ticket(message, key) for message in messages)
+    problem = None if named else f'no commit names {key}: add `Closes <issue url>` or `Ticket: {key.split("#")[1]}` to the commit message'
+    yield 'ticket', problem, f'{named} commit(s) name {key}'
+    # The static gate waits its turn in the machine's gate queue like every gate (sf#223); its progress (who holds the machine, its place)
+    # goes to stderr as it comes, so a queued preflight is never silence.
+    config = json.loads(Path('ship.json').read_text()) if Path('ship.json').exists() else {}
+    if not any(step.get('static') for step in config.get('steps') or []):
+        # A project whose ship.json has only a "gate" command, or no static step, has nothing to check in seconds: said, not failed.
+        yield 'static gate', None, 'none: ship.json marks no step "static": true, so the full gate in the round is the first check'
+        return
+    with tempfile.TemporaryDirectory(prefix='ship-preflight-') as report:
+        done = subprocess.run(
+            [sys.executable, str(SHIP), 'gate', '--static', '--report', report, '--base', base],
+            check=False,
+            stdout=subprocess.PIPE,
+            text=True,
+            env={**os.environ, 'SHIP_DETACH': '0'},
+        )
+        gate = Path(report) / 'gate.json'
+        steps = json.loads(gate.read_text()).get('steps', []) if gate.exists() else []
+        detail = ', '.join(step['step'] for step in steps if not step.get('skipped')) or 'static steps'
+        problem = None if done.returncode == 0 else f'the static gate failed:\n{done.stdout.strip()[-3000:]}'
+        yield 'static gate', problem, detail
+
+
+def preflight(ticket, base=None):
+    """Runs the checks; prints each and returns 0, or prints the failed one to stderr and returns 1."""
+    key = ticket_key(ticket)
+    if not key:
+        print(f'ship preflight: {ticket!r} is not OWNER/REPO#N, and origin is not a GitHub repository to take it from.', file=sys.stderr)
+        return 2
+    began = time.time()
+    lines = []
+    for name, problem, detail in checks(key, base or default_base()):
+        if problem:
+            print('\n'.join(lines), flush=True)
+            print(f'ship preflight: {name}: {problem}', file=sys.stderr)
+            return 1
+        lines.append(f'  ok  {name}{": " + detail if detail else ""}')
+    print('\n'.join(lines))
+    print(f'preflight passed in {time.time() - began:.1f} s for {key}')
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='ship preflight', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--ticket', required=True, help='OWNER/REPO#N, or N in the repository of origin')
+    parser.add_argument('--base', help="the branch the work is compared with (default: origin's default branch)")
+    options = parser.parse_args(argv)
+    return preflight(options.ticket, options.base)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

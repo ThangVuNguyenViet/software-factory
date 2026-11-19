@@ -97,7 +97,7 @@ def listing(data):
 def main():
     state = json.load(sys.stdin)['state']
     repo, number, checkout = state['repo'], int(state['number']), state['checkout']
-    issue = run('gh', 'issue', 'view', str(number), '--repo', repo, '--json', 'title,body,url')
+    issue = run('gh', 'issue', 'view', str(number), '--repo', repo, '--json', 'title,body,url,labels')
     if issue.returncode != 0:
         sys.exit(f'survey: could not read {repo}#{number}: {issue.stderr.strip()}')
     pane = panes()

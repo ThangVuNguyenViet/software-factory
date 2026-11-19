@@ -5,6 +5,7 @@ The owner's command:
   ship merge <pr> --commit SHA [--repo OWNER/NAME]  merge the reviewed head; it always merges (base merged in, a real conflict
                                                     resolved by one bounded agent, the gate rerun). Repo from the cwd or --repo.
 An agent's:
+  ship handoff --ticket OWNER/REPO#N --summary T    a finished branch's one call: `ship preflight`, then the ticket's run; returns
   ship <pr> --page FILE [--summary T] [--base B] [--no-gate]   finish a PR: gate, stamped page, Merge link, signed receipt
                                                     (also `ship --pr N --page FILE`)
   ship status [--repo OWNER/NAME] [--json]          open PRs and their next SDLC stage, then who holds the machine's gate and who waits
@@ -19,7 +20,7 @@ gets their output and exit code; an app restart ends only the waiting (libexec/s
 Steps the scripts run (`ship <step> --help` for each):
   path | diff | gate [--static] [--now]             report folder, diff files, the project's checks (ship.json) in the machine queue
   pr-ready  pr-rebase  report-review  review-gate  review-page  local-ci  ci-state
-  merge-button  gate-run  gate-census  gate-postgres  ratchet  ui-references  ui-audit  check-explainer
+  merge-button  gate-run  gate-census  gate-postgres  ratchet  ui-references  ui-audit  check-explainer  preflight
 Old names (bin/ship-merge, bin/pr-ready, ...) still run their step for one release and say the new form on stderr.
 Old GitHub path, deprecated: request-approval, record, merge --report DIR --pr N.
 

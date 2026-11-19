@@ -246,10 +246,14 @@ def crawl(start, robots):
     while linked or listed:
         url, source = (linked or listed).popleft()
         if len(visited) >= MAX_PAGES:
-            failed.append({'url': url, 'reason': f'not read: the cap of {MAX_PAGES} pages was reached (UI_RESEARCH_MAX_PAGES)', 'from': source})
+            failed.append(
+                {'url': url, 'reason': f'not read: the cap of {MAX_PAGES} pages was reached (UI_RESEARCH_MAX_PAGES)', 'from': source}
+            )
             continue
         if time.monotonic() > deadline:
-            failed.append({'url': url, 'reason': f'not read: {MINUTES:g} minutes of crawling were up (UI_RESEARCH_MAX_MINUTES)', 'from': source})
+            failed.append(
+                {'url': url, 'reason': f'not read: {MINUTES:g} minutes of crawling were up (UI_RESEARCH_MAX_MINUTES)', 'from': source}
+            )
             continue
         if not robots.allows(url):
             failed.append({'url': url, 'reason': 'robots.txt disallows it', 'from': source})
@@ -283,7 +287,11 @@ def crawl(start, robots):
                 page = parse(again)
         visited.append({'url': final, 'title': ' '.join(page.title.split()), 'layout': pattern(final), 'from': source})
         if len(visited) % 25 == 0:
-            print(f'crawl {site}: {len(visited)} read, {len(linked) + len(listed)} queued, {len(failed)} not read', file=sys.stderr, flush=True)
+            print(
+                f'crawl {site}: {len(visited)} read, {len(linked) + len(listed)} queued, {len(failed)} not read',
+                file=sys.stderr,
+                flush=True,
+            )
         for href in page.links:
             if not href.startswith(('mailto:', 'tel:', 'javascript:', '#')):
                 add(urljoin(final, href), final)
@@ -326,7 +334,9 @@ def main():
         summary.append({'name': candidate['name'], 'url': candidate['url'], 'visited': len(visited), 'failed': len(failed),
                         'skipped': len(skipped), 'layouts': groups})  # fmt: skip
     path = folder / 'crawl.json'
-    path.write_text(json.dumps({'limits': {'pages': MAX_PAGES, 'shots': MAX_SHOTS}, 'products': products}, indent=1, ensure_ascii=False) + '\n')
+    path.write_text(
+        json.dumps({'limits': {'pages': MAX_PAGES, 'shots': MAX_SHOTS}, 'products': products}, indent=1, ensure_ascii=False) + '\n'
+    )
     finish(crawled=summary, crawl_file=str(path))
 
 

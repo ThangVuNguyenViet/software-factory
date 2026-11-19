@@ -113,7 +113,11 @@ def problems_of(jobs, walks, products, folder):
         if declined(walk):
             covered |= {job.get('id') for job in jobs}
         problems += [f'{name}: no flow for the job {job["job"]!r} ({job["id"]})' for job in jobs if job.get('id') not in covered]
-        problems += [f'{name}: flow {f.get("flow")!r} names the job {f["job"]!r}, which is not a job' for f in flows if f.get('job') and f['job'] not in ids]
+        problems += [
+            f'{name}: flow {f.get("flow")!r} names the job {f["job"]!r}, which is not a job'
+            for f in flows
+            if f.get('job') and f['job'] not in ids
+        ]
         past = [step for flow in flows if flow.get('status') == 'done' for step in flow.get('steps') or [] if not step.get('gate')]
         if any(flow.get('status') == 'done' for flow in flows) and not past:
             problems.append(f'{name}: only sign-in screens were walked; walk the product past its login')

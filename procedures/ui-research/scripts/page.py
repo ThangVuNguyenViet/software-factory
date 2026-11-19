@@ -106,7 +106,9 @@ def esc(text):
 
 def card(ref):
     phone = ref.get('phone')
-    phone_html = f'<img class="phone" src="{esc(phone)}" alt="" loading="lazy">' if phone else '<div class="phone nophone">no phone shot</div>'
+    phone_html = (
+        f'<img class="phone" src="{esc(phone)}" alt="" loading="lazy">' if phone else '<div class="phone nophone">no phone shot</div>'
+    )
     fit = f'<span class="fit">fit {esc(ref["fit"])}</span>' if ref.get('fit') not in (None, '') else ''
     buttons = ''.join(f'<button type="button" data-v="{v}" aria-pressed="false">{v}</button>' for v in ('good', 'bad', 'neutral'))
     return (
