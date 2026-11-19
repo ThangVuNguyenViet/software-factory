@@ -3,7 +3,7 @@
 Ticket: https://github.com/ThangVuNguyenViet/software-factory/issues/286 (parent #248, sections "Engine: Pane profiles" and
 "Unknowns the profiles spike must settle"). Earlier spike: [research-261119-pane-spike-250.md](research-261119-pane-spike-250.md).
 
-All of this ran on Pane 2.4.243 (Agent Farm 0.2.34, greenfield 0.0.46). Every run used its own headless daemon, with its own
+All of this ran on Pane 2.4.243 (Agent Farm 0.2.34, greenfield 0.0.46); the harness records the version it ran on. Every run used its own headless daemon, with its own
 `PANE_DIR` and `HOME` in a throwaway folder. None of it touched the owner's Pane data, Sessions or approvals: `~/.pane/sessions.db`
 and `~/.pane/config.json` kept the same mtimes before and after (`1795071553`, `1795070794`), and nothing was written to `~/.pane/profiles`.
 The owner's Pane app stayed open throughout. The isolated daemons ran beside it, because the daemon's socket is keyed by `PANE_DIR`
@@ -17,13 +17,13 @@ One unplanned call also happened, covered under question 6.
 | Unknown | Answer |
 | --- | --- |
 | Overlay replaces greenfield's whole flow and still validates | **Yes.** `null` every greenfield step, keep its agents. Any step id you reuse keeps greenfield's place in the file, and that place decides which edges count as loops, so give every step a new id. |
-| Run continues under the headless daemon with the app closed | **Yes.** The isolated daemon has no app for its `PANE_DIR`. A run lives in `<PANE_DIR>/sessions/<id>/profile-runs/<run>.json` and resumes after the daemon is stopped (SIGTERM) or killed (SIGKILL). A waiting card is re-posted with a **new id**. |
+| Run continues under the headless daemon with the app closed | **Yes, for a `PANE_DIR` that only a headless daemon serves.** Its runs live in `<PANE_DIR>/sessions/<id>/profile-runs/<run>.json` and resume after the daemon is stopped (SIGTERM) or killed (SIGKILL); a waiting card is re-posted with a **new id**. Not tested: the owner's own `~/.pane` handed from the quit app to `runpane install daemon` ([#287](https://github.com/ThangVuNguyenViet/software-factory/issues/287) sets that up). |
 | Run pinned to the version it started with | **No.** The run stores `profileVersion: 1.0.0`, but its next step ran v2's command once the file was replaced. Pane reads the file live. |
 | `ask` with `next` takes a long typed reply | **Yes.** A 60-line, 5,801-character reply is stored whole in the run's `history[].answer` and reaches the next brief in full, but **with its newlines turned into spaces**. |
 | Loop limit per edge | **No.** `loop_limit` is profile-wide. On a step it fails validation (`UNKNOWN_KEY`). Pane counts each edge separately against the one limit, and "Go again" sets that edge's count back to 1. |
 | Parallel `runpane ask` inside one `run:` step | **Yes.** Three asks overlap and each answer comes back. An ask is read-only (`--tools=Read,Grep,Glob`), so the *step* writes each answer to a file; the reviewer can't. |
 | `run:` output reaches the next agent's brief | **No.** The brief gets only "`<title>` exited with `<code>`." A command step can't `runpane report` (refused). Agent and command tabs share `PANE_SCRATCH_DIR`, so a step writes its output there and the next goal names the file. An agent's `--summary-file` does reach the next brief. |
-| `runpane lock` holds across Panes | **Only within one Session.** A run step's lock is Session-scoped, so two Panes in one Session exclude each other, but two Sessions don't. A lock taken outside any Pane is global and doesn't exclude a Session's lock of the same name. |
+| `runpane lock` holds across Panes | **Only within one Session.** A lock taken inside a `run:` step is Session-scoped: it holds against the Session's other Panes while the step runs and is released when the step's tab exits. Two Sessions don't exclude each other. A lock taken outside any Pane is global and doesn't exclude a Session's lock of the same name. |
 | Launch into an existing Session on a named branch | **Session: yes** (`--session <id>`), but every launch opens a **new Pane**. **Branch: no flag.** The worktree branch is named `<profile>-<prompt slug>`. A first `run:` step can `git checkout -B <branch>`. |
 
 Every question is answered below with the commands I ran and their output. `$ROOT` stands for the throwaway folder.
@@ -289,10 +289,23 @@ $ runpane lock acquire --name sf-machine-gate --ttl 2m --wait 1500 --pane <b3> -
 {"ok": true, "acquired": true, "lock": {"scope": "session", …}}                                       # no contention
 ```
 
-- A run's Pane always belongs to its Session, so a `runpane lock` taken in a run step only excludes the Session's other Panes.
+The same from inside a real `run:` step (`spike-lock`: the step runs `"$PANE_RUNPANE_BIN" lock acquire --name sf-gate --ttl 5m`,
+then sleeps 20 s), with a second run launched into its Session:
+
+```text
+### the gate step took                     acquired true, scope session, owner {pane 12f1c9d3, panel e9f575f8 (the step's tab)}
+### run 1 while its step sleeps            step gate, running
+### second Pane, same Session, meanwhile   acquired false, timedOut true, heldBy {pane 12f1c9d3, panel e9f575f8}
+### run 1 after its step exited            step hold, history [gate › done]
+### second Pane after the step exited      acquired true, owner {pane 230d7e12}          # released with the tab, not by the 5 m TTL
+```
+
+- A run's Pane always belongs to its Session, so a `runpane lock` taken in a run step only excludes the Session's other Panes, and only
+  while the step's tab runs.
   - With one Session per ticket, it can't serve as the machine-wide gate queue. Our `shipgate` queue stays for that.
-  - `runpane lock` fits resources inside one ticket's Session.
-  - A lock taken in a `run:` step is released when that step's tab exits.
+  - Even one shared Session, or a global lock, would only give a mutex: one gate at a time. That is the count of gates the owner ruled
+    out in sf#223, where the queue admits gates by free memory and load instead.
+  - `runpane lock` fits resources inside one ticket's Session, such as its throwaway test database.
 - `--session` puts the run in an existing Session, but always in a **new** Pane and worktree. Pane names the branch
   `<profile>-<prompt slug>` (`sf-ticket-ticket-7-add-a-greeting`, `spike-branch-branch-one`).
 - There is no flag for a branch or an existing Pane. To continue an open PR, sf-ticket's survey step runs

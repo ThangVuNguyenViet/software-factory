@@ -46,6 +46,8 @@ class IsolatedPane:
     def __init__(self, env=None, ask_seconds=1):
         # A short root: Pane's sockets live under PANE_DIR, and a unix socket path has ~104 bytes.
         base = os.environ.get('PANE_SCRATCH_DIR') or None
+        if base and len(base) > 40:
+            base = None
         self.root = Path(tempfile.mkdtemp(prefix='sfp-', dir=base)).resolve()
         self.pane_dir = self.root / 'p'
         self.home = self.root / 'h'
@@ -105,6 +107,13 @@ class IsolatedPane:
         log.close()
         self._until(lambda: READY_LINE in self.log_file.read_text(errors='replace')[offset:], timeout, 'the daemon to be ready')
         self._until(self._greenfield_ready, timeout, "greenfield's Agent Farm files")
+        self.version = self.pane_version()
+
+    @staticmethod
+    def pane_version():
+        """The Pane build the tests run on (Pane prints it for --version)."""
+        done = subprocess.run([str(PANE_APP), '--version'], capture_output=True, text=True, timeout=60, check=False)
+        return done.stdout.strip()
 
     def _greenfield_ready(self):
         listed = self.runpane('profiles', 'list', check=False)

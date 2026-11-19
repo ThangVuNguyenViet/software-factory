@@ -20,6 +20,7 @@ class SfTicketRun(unittest.TestCase):
         self.pane = IsolatedPane()
         self.addCleanup(self.pane.close)
         self.pane.start()
+        print(f'\nisolated Pane {self.pane.version} at {self.pane.root}', file=sys.stderr)
         self.pane.install_profile(PROFILES / 'sf-ticket.profile.yaml')
         self.repo = self.pane.fixture_repo('fixture')
 
