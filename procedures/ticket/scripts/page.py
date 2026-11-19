@@ -43,16 +43,26 @@ figures = ''.join(
     f'<img src="pairs/{html.escape(pair)}-after.png" alt="{html.escape(pair)} after"></figure>'
     for pair in given['pairs']
 )
-body_html = (
-    f'<p>{html.escape(given["summary"])}</p><p>{html.escape(gate_line)}</p>'
-    + ''.join(f'<pre class="mermaid">{html.escape(diagram)}</pre>' for diagram in diagrams)
-    + figures
-    + f'<details><summary>Code review (standards and spec)</summary><pre>{html.escape(given["review"])}</pre></details>'
-)
-(report / 'body.html').write_text(body_html)
+review = f'<details><summary>Code review (standards and spec)</summary><pre>{html.escape(given["review"])}</pre></details>'
+facts = f'<section data-ship-facts><p>{html.escape(gate_line)}</p></section>'
+summary = f'<p>{html.escape(given["summary"])}</p>'
 page = report / 'page.html'
 title = f'#{pr} {given["ticket"].get("title") or branch}'
-ship('review-page', 'build', '--title', title, '--body', str(report / 'body.html'), '--pr', str(pr), '--commit', head, '--repo', repo,
-     '--out', str(page), '--ship')  # fmt: skip
+
+
+def build(graphs_html):
+    """The page, pictures first (a ship page allows 60 words before its first picture), or the builder's refusal."""
+    (report / 'body.html').write_text(facts + graphs_html + figures + summary + review)
+    return ship('review-page', 'build', '--title', title, '--body', str(report / 'body.html'), '--pr', str(pr), '--commit', head,
+                '--repo', repo, '--out', str(page), '--ship', check=False)  # fmt: skip
+
+
+done = build(''.join(f'<pre class="mermaid">{html.escape(diagram)}</pre>' for diagram in diagrams))
+if done.returncode != 0 and diagrams:
+    # A reviewer's Mermaid that does not parse must not stop the round: show its source as code, say so, and build again.
+    note = '<p>The graphs did not parse as Mermaid, so their source is shown as written.</p>'
+    done = build(note + ''.join(f'<pre><code>{html.escape(diagram)}</code></pre>' for diagram in diagrams))
+if done.returncode != 0:
+    sys.exit(f'review-page build refused the page:\n{(done.stdout + done.stderr).strip()[-3000:]}')
 published = json.loads(ship('publish', '--pr', str(pr), '--commit', head, '--page', str(page), '--report', str(report)).stdout)
 answer(pr=pr, page=str(page), merge_command=published.get('merge_command') or '')

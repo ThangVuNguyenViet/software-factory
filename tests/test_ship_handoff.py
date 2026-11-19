@@ -86,6 +86,13 @@ class ShipHandoff(unittest.TestCase):
         self.assertEqual(self.ship('preflight', '--ticket', '7').returncode, 0)
         self.assertNotEqual(self.ship('preflight', '--ticket', '70').returncode, 0)
 
+    def test_preflight_says_so_when_the_project_marks_no_static_step(self):
+        self.config({'gate': 'exit 9'}, folder=self.work)
+        self.git(self.work, 'commit', '-qam', 'gate only\n\nCloses #7')
+        done = self.ship('preflight', '--ticket', 'o/r#7')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('marks no step', done.stdout)
+
     def test_preflight_names_each_cheap_failure(self):
         cases = []
         (self.work / 'scratch.py').write_text('x\n')

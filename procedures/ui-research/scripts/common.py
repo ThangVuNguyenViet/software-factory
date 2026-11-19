@@ -65,6 +65,7 @@ def check(path, minimum):
     run = subprocess.run(['node', str(CHECK), str(path), str(minimum)], capture_output=True, text=True, check=False)
     return json.loads(run.stdout) if run.stdout.strip() else {'problems': [run.stderr.strip() or 'the check failed']}
 
+
 def chrome_binary():
     """Headless Chrome: UI_RESEARCH_CHROME, else the macOS Google Chrome, else chromium or google-chrome on PATH."""
     if os.environ.get('UI_RESEARCH_CHROME'):

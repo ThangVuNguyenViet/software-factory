@@ -81,6 +81,8 @@ while (fixture / 'hold').exists():
 git = lambda *a: subprocess.run(['git', '-c', 'user.email=a@a', '-c', 'user.name=a', *a], capture_output=True, text=True).stdout.strip()
 started = git('rev-parse', 'HEAD')
 Path(f'by-{{name}}-{{count}}.txt').write_text('agent work\\n')
+if (fixture / 'escape').exists() and 'exactly these keys: review.' in brief:
+    git('-C', os.environ['FAKE_WORK'], 'commit', '-q', '--allow-empty', '-m', 'a reviewer reaching the branch')
 git('add', '.')
 git('commit', '-qm', 'agent work\\n\\nCloses #7')
 keys = re.search(r'exactly these keys: ([^.]+)\\.', brief).group(1).split(', ')
@@ -130,6 +132,8 @@ elif verb == 'diff':
     (report / 'commits.txt').write_text('abc1234 widget\\n')
     print('diff written to', report)
 elif verb == 'gate':
+    if (fixture / 'gate-broken').exists():
+        sys.exit('ship: the machine queue is not answering')
     while (fixture / 'gate-hold').exists():
         time.sleep(0.1)
     report = Path(flag('--report'))
@@ -238,6 +242,7 @@ class TicketFixture(unittest.TestCase):
             'DURABLE_WAIT': '60',
             'FAKE_DIR': str(self.fake),
             'SOFTWARE_FACTORY': str(self.sf),
+            'FAKE_WORK': str(self.work),
         }
         self.workers = []
 
@@ -353,6 +358,9 @@ class TicketRunTest(TicketFixture):
         run = json.loads(done.stdout)['run_id']
         self.assertEqual(json.loads(done.stdout)['result']['summary'], 'widget built by claude')
         self.assertEqual(self.argvs()[0][:2], ['claude', '-p'])
+        review = self.argvs()[1]  # claude's review profile: an allowlist without Write or Edit, and both denied
+        self.assertNotIn('Write', review[review.index('--allowedTools') + 1])
+        self.assertIn('Write Edit', review[review.index('--disallowedTools') + 1])
         # Pane down never stops the survey: the brief says so.
         self.assertIn('Pane unreachable', self.briefs()[0])
         build = [row for row in self.outcome(run)['steps'] if row['step'] == 'build']

@@ -99,6 +99,26 @@ class OneRoundTest(TicketFixture):
         self.assertNotIn('publish', self.ship_calls())
         self.assertEqual(self.outcome(shown['run_id'])['outcome'], 'gate-failed')
 
+    def test_a_gate_that_could_not_run_pauses_for_a_retry_instead_of_failing_the_round(self):
+        (self.fake / 'gate-broken').touch()
+        self.worker()
+        done = self.ticket()
+        self.assertIn('Step gate failed', done.stdout)
+        self.assertIn('machine queue is not answering', done.stdout)
+        run = re.search(r'--resume (\w+)', done.stdout).group(1)
+        (self.fake / 'gate-broken').unlink()
+        self.assertEqual(json.loads(self.answer(run).stdout)['result']['outcome'], 'reviewed')
+
+    def test_a_reviewer_is_told_only_its_own_checkout_and_one_that_reaches_the_branch_is_refused(self):
+        (self.fake / 'escape').touch()
+        self.worker()
+        done = self.ticket()
+        self.assertIn('the reviewer changed the branch', done.stdout)
+        review = self.briefs()[1]
+        self.assertNotIn(f'in {self.work}.', review)
+        self.assertIn('review-checkouts', review)
+        self.assertNotIn('publish', self.ship_calls())
+
     def test_a_head_waiting_for_the_train_still_gets_its_page(self):
         (self.fake / 'gate-train').touch()
         self.worker()
@@ -141,6 +161,20 @@ class OneRoundTest(TicketFixture):
         self.assertEqual(shown['result']['outcome'], 'ui-fix')
         self.assertIn('ui-review.md', shown['result']['next'])
         self.assertNotIn('publish', self.ship_calls())
+
+    def test_a_handoff_of_a_new_head_supersedes_a_stopped_round_as_stale(self):
+        (self.fake / 'preflight-fails').touch()
+        self.worker()
+        stopped = re.search(r'--resume (\w+)', self.ticket().stdout).group(1)
+        (self.fake / 'preflight-fails').unlink()
+        (self.work / 'widget.py').write_text('widget = 1\n')
+        git(self.work, 'add', '.')
+        git(self.work, 'commit', '-qm', 'fixed\n\nCloses #7')
+        fresh = self.shown(self.ticket('--summary', 'fixed in my tab'))
+        self.assertNotEqual(fresh['run_id'], stopped)
+        self.assertEqual(fresh['result']['outcome'], 'reviewed')
+        self.assertEqual(self.outcome(stopped)['outcome'], 'stale')
+        self.assertIn('stale', self.page(stopped))
 
     def test_a_bug_is_diagnosed_before_it_is_built(self):
         (self.fake / 'labels.json').write_text(json.dumps(['bug']))

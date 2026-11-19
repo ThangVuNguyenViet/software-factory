@@ -8,6 +8,8 @@ report, head = given['report'], git('rev-parse', 'HEAD')[:12]
 if given.get('gate_result') == 'failed':
     answer(outcome='gate-failed', next=f'The gate failed on {head}: {report}/gate.json. A fix and a new round start on your go.')
 elif given.get('ui_review') in ('fix', 'recapture'):
-    answer(outcome='ui-fix', next=f'The UI review asks to {given["ui_review"]}: {report}/ui-review.md. A fix and a new round start on your go.')
+    answer(
+        outcome='ui-fix', next=f'The UI review asks to {given["ui_review"]}: {report}/ui-review.md. A fix and a new round start on your go.'
+    )
 else:
     answer(outcome='reviewed', next=f'Review {given["page"]} and run its merge command, or ask for changes: they start a new round.')

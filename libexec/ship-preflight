@@ -85,6 +85,11 @@ def checks(key, base):
     yield 'ticket', problem, f'{named} commit(s) name {key}'
     # The static gate waits its turn in the machine's gate queue like every gate (sf#223); its progress (who holds the machine, its place)
     # goes to stderr as it comes, so a queued preflight is never silence.
+    config = json.loads(Path('ship.json').read_text()) if Path('ship.json').exists() else {}
+    if not any(step.get('static') for step in config.get('steps') or []):
+        # A project whose ship.json has only a "gate" command, or no static step, has nothing to check in seconds: said, not failed.
+        yield 'static gate', None, 'none: ship.json marks no step "static": true, so the full gate in the round is the first check'
+        return
     with tempfile.TemporaryDirectory(prefix='ship-preflight-') as report:
         done = subprocess.run(
             [sys.executable, str(SHIP), 'gate', '--static', '--report', report, '--base', base],
