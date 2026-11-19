@@ -3,7 +3,7 @@
   "title": "Explainer page",
   "description": "What the model writes for a domain or feature explainer; render-explainer.mjs draws the page from it and check-explainer.mjs checks it. Text fields take **bold**, [label](https://link), {ok:label}, {q:label#ref} and {?#ref}, where ref is a question id or `ours` for what we made up.",
   "type": "object",
-  "required": ["case", "title", "slip", "headline", "lead", "cases_label", "cases", "source", "example", "actors", "questions", "sections"],
+  "required": ["case", "title", "slip", "headline", "lead", "cases_label", "cases", "source", "example", "actors", "questions", "value", "journey", "success", "system", "dataflow", "claims", "today", "sections"],
   "additionalProperties": false,
   "properties": {
     "case": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "description": "The folder name, e.g. sc-4." },
@@ -47,9 +47,141 @@
       "description": "For the domain expert, about past, specific behaviour, ordered by how much the answer would change the build.",
       "items": { "type": "object", "required": ["id", "text"], "additionalProperties": false, "properties": { "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" }, "text": { "type": "string" } } }
     },
+    "success": {
+      "type": "object",
+      "required": ["measures", "guards"],
+      "additionalProperties": false,
+      "description": "What the client will judge the work by, and the code that computes it. Every measure has a validator or a ticket.",
+      "properties": {
+        "measures": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["id", "words", "source", "name", "formula", "unit", "baseline", "target", "data", "data_from", "owner", "cadence", "steps", "validator"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+              "words": { "type": "string", "minLength": 1, "description": "The client's own words, quoted." },
+              "source": { "type": "string", "minLength": 1, "description": "Where they said it: a link or a document and line." },
+              "name": { "type": "string", "minLength": 1 },
+              "formula": { "type": "string", "minLength": 1 },
+              "unit": { "type": "string", "minLength": 1 },
+              "baseline": { "type": "string", "minLength": 1 },
+              "target": { "type": "string", "minLength": 1 },
+              "data": { "type": "string", "minLength": 1, "description": "The data it needs and where that comes from." },
+              "data_from": { "enum": ["client", "our capture", "third party", "generated"] },
+              "owner": { "type": "string", "minLength": 1, "description": "Who on the client side owns the number." },
+              "cadence": { "type": "string", "minLength": 1, "description": "When and how often it is measured." },
+              "steps": { "$ref": "#/$defs/stepRefs", "description": "The journey steps that produce this measure's data." },
+              "validator": { "$ref": "#/$defs/evidence" }
+            }
+          }
+        },
+        "guards": {
+          "type": "array",
+          "description": "The checks that keep the output honest: a quote checked word for word, numbers checked against cited lines, a holdout, a rules filter.",
+          "items": { "type": "object", "required": ["name", "what", "steps", "evidence"], "additionalProperties": false, "properties": { "name": { "type": "string", "minLength": 1 }, "what": { "type": "string", "minLength": 1 }, "steps": { "$ref": "#/$defs/stepRefs", "description": "The journey steps it guards." }, "evidence": { "$ref": "#/$defs/evidence" } } }
+        }
+      }
+    },
+    "system": {
+      "type": "object",
+      "required": ["context", "containers", "services", "third_parties"],
+      "additionalProperties": false,
+      "properties": {
+        "context": { "$ref": "#/$defs/diagram", "description": "C4 Context: people, our system as one box, the client's systems, third parties." },
+        "containers": { "$ref": "#/$defs/diagram", "description": "C4 Container: our services, storage and the model, with port or endpoint." },
+        "components": { "$ref": "#/$defs/diagram", "description": "C4 Component, only when it adds something the container diagram cannot show." },
+        "deployment": { "$ref": "#/$defs/diagram", "description": "C4 Deployment, only when where it runs matters." },
+        "services": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["name", "does", "kind", "where", "steps", "evidence"], "additionalProperties": false, "properties": { "name": { "type": "string", "minLength": 1 }, "does": { "type": "string", "minLength": 1 }, "kind": { "enum": ["code", "model", "storage"] }, "where": { "type": "string", "minLength": 1, "description": "Port or endpoint, or the file store." }, "steps": { "$ref": "#/$defs/stepRefs", "description": "The journey steps this component serves." }, "evidence": { "$ref": "#/$defs/evidence" } } } },
+        "third_parties": { "type": "array", "items": { "type": "object", "required": ["name", "gives", "pays", "price"], "additionalProperties": false, "properties": { "name": { "type": "string", "minLength": 1 }, "gives": { "type": "string", "minLength": 1 }, "pays": { "type": "string", "minLength": 1, "description": "Who pays." }, "price": { "type": "string", "minLength": 1, "description": "The projected price." } } } }
+      }
+    },
+    "dataflow": {
+      "type": "object",
+      "required": ["diagrams", "inventory", "models"],
+      "additionalProperties": false,
+      "properties": {
+        "diagrams": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/diagram" } },
+        "inventory": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["data", "shape", "from", "format", "status", "steps", "pilot"],
+            "additionalProperties": false,
+            "properties": {
+              "data": { "type": "string", "minLength": 1 }, "shape": { "type": "string", "minLength": 1, "description": "Fields or shape." },
+              "from": { "enum": ["client", "our capture", "third party", "generated"] },
+              "format": { "type": "string", "minLength": 1, "description": "Format and how often it arrives." },
+              "status": { "enum": ["real", "generated", "mixed"], "description": "Real or generated today." },
+              "steps": { "$ref": "#/$defs/stepRefs", "description": "The journey steps that read or write it." },
+              "pilot": { "type": "string", "minLength": 1, "description": "What the pilot needs in its place." }
+            }
+          }
+        },
+        "models": {
+          "type": "array",
+          "description": "Every model call, empty when the system calls none.",
+          "items": { "type": "object", "required": ["call", "purpose", "input", "schema", "check", "steps", "evaluator", "evidence"], "additionalProperties": false, "properties": { "call": { "type": "string", "minLength": 1 }, "purpose": { "type": "string", "minLength": 1 }, "input": { "type": "string", "minLength": 1 }, "schema": { "type": "string", "minLength": 1, "description": "The output schema." }, "check": { "type": "string", "minLength": 1, "description": "The check that refuses a bad answer." }, "steps": { "$ref": "#/$defs/stepRefs" }, "evaluator": { "type": "object", "required": ["method", "evidence"], "additionalProperties": false, "description": "How this model call is judged, picked with the llm-evaluation skill: precision@K or recall, an LLM judge with a rubric, human rating, A/B. Its evidence is the file that runs it, or not built with a ticket.", "properties": { "method": { "type": "string", "minLength": 1 }, "evidence": { "$ref": "#/$defs/evidence" } } }, "evidence": { "$ref": "#/$defs/evidence" } } }
+        }
+      }
+    },
+    "value": {
+      "type": "object",
+      "required": ["problem", "source", "who", "pain", "why_now", "mvp", "anti_goal", "metric"],
+      "additionalProperties": false,
+      "description": "Lens 1, brief to value: the problem in the client's words, who has it and the value in their own metric.",
+      "properties": { "problem": { "type": "string", "minLength": 1 }, "source": { "type": "string", "minLength": 1 }, "who": { "type": "string", "minLength": 1, "description": "Who exactly." }, "pain": { "type": "string", "minLength": 1, "description": "The pain, quantified." }, "why_now": { "type": "string", "minLength": 1 }, "ten_star": { "type": "string", "description": "The 10-star version." }, "mvp": { "type": "string", "minLength": 1 }, "anti_goal": { "type": "string", "minLength": 1, "description": "What we will not do." }, "metric": { "type": "string", "minLength": 1, "description": "The id of the success measure that is the client's own metric." } }
+    },
+    "journey": {
+      "type": "array",
+      "minItems": 1,
+      "description": "The one step table of the worked example. Every lens refers to these ids.",
+      "items": { "type": "object", "required": ["id", "who", "what"], "additionalProperties": false, "properties": { "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" }, "who": { "type": "string", "minLength": 1 }, "what": { "type": "string", "minLength": 1 }, "screen": { "type": "string", "description": "The id of the preview screen the actor sees at this step." } } }
+    },
+    "claims": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Every claim made to the client (application, deck, proposal, screen copy) against the evidence for it. In feature mode: the ticket's own promises.",
+      "items": { "type": "object", "required": ["claim", "said_in", "evidence"], "additionalProperties": false, "properties": { "claim": { "type": "string", "minLength": 1 }, "said_in": { "type": "string", "minLength": 1 }, "evidence": { "$ref": "#/$defs/evidence" } } }
+    },
+    "today": {
+      "type": "object",
+      "required": ["real", "generated", "pilot"],
+      "additionalProperties": false,
+      "properties": {
+        "real": { "type": "array", "items": { "type": "string" } },
+        "generated": { "type": "array", "items": { "type": "string" } },
+        "pilot": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["need", "from"], "additionalProperties": false, "properties": { "need": { "type": "string", "minLength": 1 }, "from": { "enum": ["client", "third party"] }, "price": { "type": "string", "description": "The projected price; required when it comes from a third party." } } } }
+      }
+    },
     "sections": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/section" } }
   },
   "$defs": {
+    "stepRefs": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Ids from `journey`." },
+    "evidence": {
+      "type": "object",
+      "required": ["ref"],
+      "additionalProperties": false,
+      "description": "What backs a claim, a measure or a check: `path:line`, `test: <file>` or `live: <what was run>`; or `not built` with a ticket.",
+      "properties": {
+        "ref": { "type": "string", "minLength": 1 },
+        "ticket": { "type": "string", "description": "A GitHub issue URL, or `to file` while the explainer is still before the ticket stage (`check-explainer --strict` refuses it)." }
+      }
+    },
+    "diagram": {
+      "type": "object",
+      "required": ["title", "po", "mermaid"],
+      "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string", "minLength": 1 },
+        "po": { "type": "string", "minLength": 1, "description": "One line for the product owner: what this picture shows in the client's terms. The diagram is the technical manager's reading." },
+        "mermaid": { "type": "string", "minLength": 1, "description": "A Mermaid flowchart. Classes: model (green), code (teal), people (gray), third (amber), unbuilt (dashed, not built or not wired); never classDef." },
+        "caption": { "type": "string" }
+      }
+    },
     "text": { "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
     "does": { "enum": ["waste", "ai", "code", "people", "risk"], "description": "Picks the colour: waste red, ai green, code teal, people gray, risk (or still by hand) amber." },
     "section": {

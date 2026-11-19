@@ -152,3 +152,101 @@ test('the command line checks and renders a file', () => {
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+const design = (edit) => { const page = sc4(); edit(page); return problems(page); };
+
+test('a success measure with no validator and no ticket fails', () => {
+  assert.match(design((page) => { page.success.measures[0].validator = { ref: 'not built' }; }), /\$\.success\.measures\[0\]\.validator: not built, and no ticket/);
+  assert.match(design((page) => { delete page.success.measures[0].validator; }), /validator is missing/);
+  assert.match(design((page) => { page.success.measures[0].validator = { ref: 'the scorer' }; }), /validator\.ref: "the scorer" is neither path:line/);
+  assert.equal(design((page) => { page.success.measures[0].validator = { ref: 'not built', ticket: 'https://github.com/o/r/issues/9' }; }), '');
+  assert.match(design((page) => { page.success.measures[0].validator = { ref: 'not built', ticket: 'soon' }; }), /"soon" is not a GitHub issue URL or "to file"/);
+});
+
+test('a measure carries the client\'s words, its definition and its owner', () => {
+  for (const field of ['words', 'source', 'formula', 'baseline', 'target', 'owner', 'cadence']) {
+    assert.match(design((page) => { delete page.success.measures[0][field]; }), new RegExp(`success\\.measures\\[0\\]\\.${field} is missing`));
+  }
+  assert.match(design((page) => { page.success.measures[1].id = page.success.measures[0].id; }), /the id hours-saved is used twice/);
+});
+
+test('a guard check, service, model call and claim each need a file or a ticket', () => {
+  assert.match(design((page) => { page.success.guards[0].evidence = { ref: 'not built' }; }), /success\.guards\[0\]\.evidence: not built, and no ticket/);
+  assert.match(design((page) => { page.system.services[0].evidence = { ref: 'somewhere' }; }), /system\.services\[0\]\.evidence\.ref: "somewhere"/);
+  assert.match(design((page) => { page.dataflow.models[0].evidence = { ref: 'not built' }; }), /dataflow\.models\[0\]\.evidence: not built, and no ticket/);
+  assert.match(design((page) => { page.claims[0].evidence = { ref: 'not built' }; }), /\$\.claims\[0\]\.evidence: not built, and no ticket/);
+  assert.match(design((page) => { page.claims = []; }), /\$\.claims needs at least 1 item/);
+  assert.equal(design((page) => { page.claims[0].evidence = { ref: 'test: apps/sc-4/desk.test.ts' }; }), '');
+});
+
+test('--strict refuses a ticket that is still "to file"', () => {
+  assert.deepEqual(check(sc4(), { strict: true }).filter((line) => /to file/.test(line)).length > 0, true);
+  const page = sc4();
+  const fix = (item) => { if (item.ticket === 'to file') item.ticket = 'https://github.com/o/r/issues/1'; };
+  [...page.success.measures.map((each) => each.validator), ...page.success.guards.map((each) => each.evidence), ...page.dataflow.models.map((each) => each.evidence), ...page.dataflow.models.map((each) => each.evaluator.evidence), ...page.claims.map((each) => each.evidence)].forEach(fix);
+  assert.deepEqual(check(page, { strict: true }), []);
+});
+
+test('the system context and every data-flow diagram are flowcharts in the page\'s colours', () => {
+  assert.match(design((page) => { page.system.context.mermaid = 'sequenceDiagram\n A->>B: hi'; }), /must be a Mermaid flowchart/);
+  assert.match(design((page) => { page.system.context.mermaid += '\n  classDef x fill:#fff'; }), /leave classDef to review\/review-theme\.js/);
+  assert.match(design((page) => { page.system.context.mermaid += '\n  Z["Z"]:::purple'; }), /":::purple" is not a colour class/);
+  assert.match(design((page) => { page.system.context.mermaid = page.system.context.mermaid.replaceAll(':::model', ':::code'); }), /shows no model node/);
+  assert.match(design((page) => { page.system.context.mermaid = page.system.context.mermaid.replaceAll(':::third', ':::code'); }), /shows no third node/);
+  assert.match(design((page) => { page.dataflow.diagrams[0].mermaid = 'flowchart LR\n A["a"]:::people --> B["b"]:::people'; }), /labels no step as code or model/);
+  assert.match(design((page) => { page.dataflow.diagrams[0].mermaid = page.dataflow.diagrams[0].mermaid.replaceAll(':::model', ':::code'); }), /no diagram shows a model step/);
+  assert.match(design((page) => { page.dataflow.diagrams[0].mermaid += '\n  X["AI check"]:::code'; }), /the label says AI on a plain-code step/);
+});
+
+test('a data input says where it comes from and whether it is real or generated', () => {
+  assert.match(design((page) => { delete page.dataflow.inventory[0].from; }), /inventory\[0\]\.from is missing/);
+  assert.match(design((page) => { delete page.dataflow.inventory[0].status; }), /inventory\[0\]\.status is missing/);
+  assert.match(design((page) => { page.dataflow.inventory[0].status = 'maybe'; }), /status must be one of real, generated, mixed/);
+  assert.match(design((page) => { page.dataflow.inventory[0].status = 'real'; }), /comes from our generator, so it cannot be real today/);
+  assert.match(design((page) => { page.dataflow.inventory = []; }), /inventory needs at least 1/);
+});
+
+test('a page with no system design or data flow fails', () => {
+  for (const key of ['success', 'system', 'dataflow', 'claims', 'today']) assert.match(design((page) => { delete page[key]; }), new RegExp(`\\$\\.${key} is missing`));
+  assert.match(design((page) => { page.dataflow.diagrams = []; }), /diagrams needs at least 1/);
+});
+
+test('what comes from a third party in the pilot has a projected price', () => {
+  assert.match(design((page) => { delete page.today.pilot[4].price; }), /today\.pilot\[4\]: "Language model calls on Azure" comes from a third party but has no projected price/);
+  assert.match(design((page) => { page.system.third_parties[0].price = ''; }), /third_parties\[0\]\.price must not be empty/);
+});
+
+test('the page draws the five blocks, with zoomable diagrams and the theme', () => {
+  const html = renderPage(sc4());
+  for (const heading of ['Success measures and what computes them', 'System design', 'Data flow, end to end', 'Claims against evidence', 'Today versus the pilot']) assert.match(html, new RegExp(`<h2>${heading}</h2>`));
+  assert.equal((html.slice(html.indexOf('<main>')).split('<script data-review-theme>')[0].match(/<pre class="mermaid">/g) ?? []).length, 3);
+  assert.match(html, /<script data-review-theme>/);
+  assert.match(html, /<span class="gap">not built<\/span> ticket to file/);
+  assert.ok(html.indexOf('System design') < html.indexOf("Questions for Nestlé's expert"));
+});
+
+test('one step table, many lenses: every reference names a real step and every step is served and fed', () => {
+  assert.match(design((page) => { page.success.measures[0].steps = ['nope']; }), /measures\[0\]\.steps: names step nope, which is not in \$\.journey/);
+  assert.match(design((page) => { page.system.services[0].steps = ['ask', 'ghost']; }), /services\[0\]\.steps: names step ghost/);
+  assert.match(design((page) => { page.dataflow.models[0].steps = ['ghost']; }), /models\[0\]\.steps: names step ghost/);
+  assert.match(design((page) => { page.success.guards[0].steps = []; }), /guards\[0\]\.steps needs at least 1/);
+  assert.match(design((page) => { page.journey.push({ id: 'archive', who: 'Finance', what: 'Files the order' }); }), /step archive is served by no component/);
+  assert.match(design((page) => { page.journey.push({ id: 'archive', who: 'Finance', what: 'Files the order' }); }), /step archive reads or writes no data/);
+  assert.match(design((page) => { page.journey[1].id = 'ask'; }), /the id ask is used twice/);
+  assert.match(design((page) => { page.value.metric = 'speed'; }), /\$\.value\.metric: "speed" is not the id of a success measure/);
+  assert.match(design((page) => { page.journey[0].screen = 'nowhere'; }), /journey\[0\]\.screen: the preview has no screen nowhere/);
+  assert.match(design((page) => { delete page.system.context.po; }), /context\.po is missing/);
+});
+
+test('every model call names how it is judged, and the container diagram is required', () => {
+  assert.match(design((page) => { delete page.dataflow.models[0].evaluator; }), /models\[0\]\.evaluator is missing/);
+  assert.match(design((page) => { page.dataflow.models[1].evaluator.evidence = { ref: 'not built' }; }), /models\[1\]\.evaluator\.evidence: not built, and no ticket/);
+  assert.match(design((page) => { page.dataflow.models[1].evaluator.evidence = { ref: 'judge' }; }), /evaluator\.evidence\.ref: "judge" is neither/);
+  assert.match(design((page) => { delete page.system.containers; }), /system\.containers is missing/);
+  assert.match(design((page) => { page.system.containers.mermaid = 'flowchart LR\n A["a"]:::people'; }), /containers\.mermaid: shows no code node/);
+  assert.match(design((page) => { page.system.deployment = { title: 'Where', po: 'x', mermaid: 'flowchart LR\n A["a"]:::pink' }; }), /deployment\.mermaid: ":::pink" is not a colour class/);
+});
+
+test('the brief-to-value block answers who, the pain, why now, the first version and the anti-goal', () => {
+  for (const field of ['who', 'pain', 'why_now', 'mvp', 'anti_goal', 'metric']) assert.match(design((page) => { delete page.value[field]; }), new RegExp(`\\$\\.value\\.${field} is missing`));
+});

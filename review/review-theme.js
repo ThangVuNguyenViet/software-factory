@@ -99,8 +99,9 @@
   });
 
   // The classes a diagram may name, drawn in the theme: good/bad/warn/context for hand-written diagrams (review-page.mjs restyle
-  // turns `style X fill:#...` into them) and added/removed/changed/context for design/graph.mjs, whose own classDefs are replaced.
-  const CLASSES = ['good', 'bad', 'warn', 'context', 'added', 'removed', 'changed']
+  // turns `style X fill:#...` into them) and added/removed/changed/context for design/graph.mjs, whose own classDefs are replaced,
+  // and model/code/people/third/unbuilt for the explainer's diagrams.
+  const CLASSES = ['good', 'bad', 'warn', 'context', 'added', 'removed', 'changed', 'model', 'code', 'people', 'third', 'unbuilt']
   const classDefs = (p) => {
     const fg = `color:${p['--rp-fg']}`
     const defs = {
@@ -110,6 +111,13 @@
       context: `fill:${p['--rp-card']},stroke:${p['--rp-muted-fg']},stroke-dasharray:4 3,${fg}`,
     }
     defs.added = defs.good
+    // The explainer's system and data-flow diagrams: model green, our plain code teal, people and client gray, third party amber,
+    // not built or not wired dashed.
+    defs.model = defs.good
+    defs.code = `fill:${p['--rp-card']},stroke:${p['--rp-chart-2']},stroke-width:2.5px,${fg}`
+    defs.people = `fill:${p['--rp-muted']},stroke:${p['--rp-muted-fg']},${fg}`
+    defs.third = defs.warn
+    defs.unbuilt = defs.context
     defs.removed = `${defs.bad},stroke-dasharray:4 3`
     defs.changed = `${defs.warn},stroke-width:3px`
     return defs
