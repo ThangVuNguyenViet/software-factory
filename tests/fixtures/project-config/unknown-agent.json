@@ -1,0 +1,5 @@
+{
+  "gate": "npm run check",
+  "ui": { "globs": [] },
+  "agents": { "build": { "agents": ["codex"] } }
+}

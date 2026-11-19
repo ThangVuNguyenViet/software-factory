@@ -10,7 +10,9 @@
   sdlc-check --gate start --repo OWNER/NAME --ticket N                 exit 1, one `- <what is missing>` line per item, when the
                                                                        ticket may not start: the owner's first gate, checked on the
                                                                        ticket (its body, comments and map), never on a PR; a
-                                                                       `continue:` line names each open PR that already carries it
+                                                                       `continue:` line names each open PR that already carries it;
+                                                                       for a repo sdlc.json marks "driven", its ship.json on the
+                                                                       default branch must be a valid project config (sf#257)
 
 The cycle is sdlc/sdlc.json, one statechart: each stage names the artifact that proves it and the check below that looks for it.
 Everything is read from GitHub over REST (`gh api -X GET`), never GraphQL, and nothing is written. Exit 2 means GitHub could not be
@@ -36,7 +38,9 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
+sys.path.insert(0, str(ROOT / 'libexec'))
 import pr_tickets
+import project_config
 
 REF = re.compile(r'(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#|(?:\bTicket:\s*#?|#))(?P<n>\d+)\b')
 URL = re.compile(r'github\.com/(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<n>\d+)\b')
@@ -557,7 +561,24 @@ def start_gate(gh, cycle, repo, number):
             problems.append(missing)
         elif stage['check'] == 'text' and lacks(stage, text):
             problems.append(stage['needs']['missing'])
-    return problems
+    entry = next((r for r in cycle['repos'] if r['slug'].lower() == repo.lower()), {})
+    return problems + (config_problems(gh, repo) if entry.get('driven') else [])
+
+
+def config_problems(gh, repo):
+    """What a driven repository's one config, ship.json on its default branch, lacks before a run (sf#257): checked against this
+    software-factory checkout's procedures and agent config, the ones a run started now is pinned to."""
+    try:
+        blob = gh.get(f'repos/{repo}/contents/ship.json')
+    except Unreadable as error:
+        if '404' in str(error):
+            return ['no ship.json on the default branch: add the project config (libexec/project_config.py names its keys)']
+        raise
+    try:
+        config = json.loads(base64.b64decode((blob or {}).get('content') or '').decode())
+    except (ValueError, UnicodeDecodeError):
+        return ['ship.json on the default branch is not JSON']
+    return project_config.problems(config, ROOT)
 
 
 MARK = {'ok': '✓', 'missing': '✗', 'bad': '!', 'n/a': '·'}

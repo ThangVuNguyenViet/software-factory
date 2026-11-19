@@ -6,7 +6,7 @@
     { "slug": "Braise-Lab/paino", "aliases": ["ThangVuNguyenViet/paino"], "path": "~/Workspace/paino", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr" },
     { "slug": "ThangVuNguyenViet/braise", "path": "~/Workspace/braise", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr" },
     { "slug": "Braise-Lab/nestle-vn", "path": "~/Workspace/nestle-vn", "default": "master", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr" },
-    { "slug": "ThangVuNguyenViet/software-factory", "path": "~/Workspace/software-factory", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr" }
+    { "slug": "ThangVuNguyenViet/software-factory", "path": "~/Workspace/software-factory", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr", "driven": true }
   ],
   "idea_labels": ["needs-explainer", "use-case", "idea"],
   "ledger_dir": "requirements",
