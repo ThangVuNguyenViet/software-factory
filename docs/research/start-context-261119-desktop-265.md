@@ -8,7 +8,7 @@ The desktop app already starts about 10k lighter than the 100,656 measured befor
 
 | Desktop-only load | Where it is switched | Measured | State |
 |---|---|---:|---|
-| 9 claude.ai plugins (cargo, remotion, data, design, product-management, engineering, mattpocock-skills, pdf-viewer, cowork-plugin-management) | the owner's claude.ai account plugins (Customize → Plugins, or the desktop app's plugin list) | **1,125** together | **ready-for-human**: an account setting |
+| 9 claude.ai plugins (cargo, remotion, data, design, product-management, engineering, mattpocock-skills, pdf-viewer, cowork-plugin-management) | the owner's claude.ai account plugins (Customize → Plugins, or the desktop app's plugin list) | **1,125** together | **ready-for-human**: an account setting, [software-factory#295](https://github.com/ThangVuNguyenViet/software-factory/issues/295) |
 | Wispr Flow and Claude Docs connectors (24 deferred tools) | `deniedMcpServers` in `~/.claude/settings.json`, under the desktop's names | not yet: needs a new desktop session | done here, the same cut wave 1 approved |
 
 The remaining ~39k over the CLI's 51,690 is the desktop app's own prompt and tools (Code tab, browser, session, artifact and computer-use guidance), which no setting removes.
@@ -27,8 +27,7 @@ The desktop's first-turn numbers move about ±1k with the length of the opening 
 
 ## Not done here
 
-- Turning off the nine claude.ai plugins is the owner's (an account setting), labelled `ready-for-human` on [software-factory#265](https://github.com/ThangVuNguyenViet/software-factory/issues/265) with the exact step.
-- The after number: the first desktop session started after both cuts, read with `bin/machine start-context --transcript`, compared with 100,656 and 90,846. Written on the same ticket.
+- Turning off the nine claude.ai plugins is the owner's (an account setting), and the after number comes from the first desktop session started after it, read with `bin/machine start-context --transcript` and compared with 100,656 and 90,846: [software-factory#295](https://github.com/ThangVuNguyenViet/software-factory/issues/295), `ready-for-human` with the exact steps.
 
 ## How to undo
 
