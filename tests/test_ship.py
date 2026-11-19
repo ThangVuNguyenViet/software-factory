@@ -133,6 +133,73 @@ class ShipGateSteps(unittest.TestCase):
         step = self.gate_json()['steps'][0]
         self.assertTrue(step['stoppedForMemory'])
         self.assertIn('not a failure of the code', done.stdout)
+        self.assertIn('not a failure of the code', step['tail'])
+
+    def test_a_failed_step_keeps_its_output_in_a_log_that_gate_json_names_and_the_run_prints_its_tail(self):
+        self.config(
+            {
+                'steps': [
+                    {'name': 'lint', 'run': 'echo lint is clean', 'static': True},
+                    {'name': 'unit tests', 'run': 'echo "FAIL src/widget.test.ts > renders"; echo "boom on stderr" >&2; exit 3'},
+                ]
+            }
+        )
+        done = self.gate()
+        self.assertEqual(done.returncode, 3, done.stderr)
+        result = self.gate_json()
+        lint, tests = result['steps']
+        self.assertEqual((result['step'], result['log']), ('unit tests', tests['log']))
+        log = Path(tests['log'])
+        self.assertEqual(log.parent, (self.report / 'gate-logs').resolve())
+        self.assertIn('FAIL src/widget.test.ts > renders', log.read_text())
+        self.assertIn('boom on stderr', log.read_text())
+        self.assertIn('lint is clean', Path(lint['log']).read_text())
+        self.assertNotIn('tail', lint)
+        self.assertIn('FAIL src/widget.test.ts > renders', tests['tail'])
+        self.assertIn('boom on stderr', tests['tail'])
+        # The ship run's output: the step's lines as they came, then the failure line with the log and the tail.
+        failure = done.stdout[done.stdout.index('gate FAILED') :]
+        self.assertIn(f'gate FAILED at unit tests (exit 3); log {log}', failure)
+        self.assertIn('boom on stderr', failure)
+
+    def test_a_long_log_keeps_only_its_last_lines_in_the_tail(self):
+        self.config({'steps': [{'name': 'tests', 'run': 'for n in $(seq 1 500); do echo line $n; done; exit 1'}]})
+        self.assertEqual(self.gate().returncode, 1)
+        step = self.gate_json()['steps'][0]
+        self.assertIn('line 1\n', Path(step['log']).read_text())
+        self.assertTrue(step['tail'].endswith('line 500'))
+        self.assertNotIn('line 400\n', step['tail'])
+
+    def test_secrets_in_a_steps_output_are_blanked_in_the_log_tail_and_stdout(self):
+        token = 'tok-' + 'x7' * 12
+        password = 'hunter2hunter2'
+        self.env['API_TOKEN'] = token
+        self.config(
+            {
+                'gateEnv': {'DB_PASSWORD': password},
+                'steps': [
+                    {'name': 'tests', 'run': f'echo "$API_TOKEN $DB_PASSWORD postgres://app:{password}x@db/x ghp_{"a" * 36}"; exit 1'}
+                ],
+            }
+        )
+        done = self.gate()
+        self.assertEqual(done.returncode, 1)
+        step = self.gate_json()['steps'][0]
+        for text in (Path(step['log']).read_text(), step['tail'], done.stdout):
+            self.assertNotIn(token, text)
+            self.assertNotIn(password, text)
+            self.assertNotIn('ghp_aaaa', text)
+            self.assertIn('[redacted]', text)
+
+    def test_a_step_that_runs_past_the_time_limit_still_leaves_its_log_and_tail(self):
+        self.env['SHIP_GATE_TIMEOUT_SECONDS'] = '1'
+        self.config({'steps': [{'name': 'tests', 'run': 'echo started the hung suite; sleep 30'}]})
+        done = self.gate()
+        self.assertEqual(done.returncode, 124)
+        step = self.gate_json()['steps'][0]
+        self.assertTrue(step['timedOut'])
+        self.assertIn('started the hung suite', step['tail'])
+        self.assertIn('ran past its time limit', Path(step['log']).read_text())
 
 
 if __name__ == '__main__':

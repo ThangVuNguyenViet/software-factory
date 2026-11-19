@@ -142,7 +142,13 @@ elif verb == 'gate':
         gate = {{'ok': False, 'trainWaiting': True, 'commit': head, 'steps': []}}
     else:
         ok = not (fixture / 'gate-fails').exists()
-        gate = {{'ok': ok, 'commit': head, 'steps': [{{'step': 'tests', 'static': False, 'exitCode': 0 if ok else 1}}]}}
+        log = report / 'gate-logs' / '01-tests.log'
+        log.parent.mkdir(exist_ok=True)
+        log.write_text('' if ok else 'FAIL src/widget.test.py::test_renders\\n')
+        step = {{'step': 'tests', 'static': False, 'exitCode': 0 if ok else 1, 'log': str(log)}}
+        if not ok:
+            step['tail'] = 'FAIL src/widget.test.py::test_renders'
+        gate = {{'ok': ok, 'commit': head, 'steps': [step]}}
     (report / 'gate.json').write_text(json.dumps(gate))
     sys.exit(0 if gate['ok'] or gate.get('trainWaiting') else 1)
 elif verb == 'review-page' and args[1] == 'build':

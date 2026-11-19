@@ -112,8 +112,11 @@ def describe(gate):
     if gate.get('ok'):
         text = f'{what} passed on the Mac: ' + ', '.join(step['step'] for step in steps)
     else:
-        failed = next((step['step'] for step in steps if step.get('exitCode')), 'a step')
-        text = f'{what} failed on the Mac at {failed}'
+        failed = next((step for step in steps if step.get('exitCode')), {})
+        text = f'{what} failed on the Mac at {failed.get("step", "a step")}'
+        # The step's log after its name, so GitHub's limit cuts the path, never the step (sf#274).
+        if failed.get('log'):
+            text += f'; log {failed["log"]}'
     return fit(text)
 
 
@@ -125,6 +128,25 @@ def state_of(gate):
 
 def record_path(repo, sha, kind):
     return state_root() / repo.replace('/', '__') / f'{sha}.{kind}.json'
+
+
+def keep_logs(gate, folder):
+    """Copies each step's log into `folder` beside the record and points gate.json's paths there: a PR's own gate runs in a throwaway
+    worktree whose report is removed after it, and a failed step's log must outlive it (sf#274)."""
+    moved = {}
+    for step in gate.get('steps', []):
+        source = step.get('log')
+        if not source or not Path(source).is_file():
+            continue
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / Path(source).name
+        if Path(source).resolve() != target.resolve():
+            shutil.copyfile(source, target)
+        moved[source] = str(target)
+    if not moved:
+        return gate
+    steps = [{**step, 'log': moved.get(step.get('log'), step.get('log'))} for step in gate['steps']]
+    return {**gate, 'steps': steps, **({'log': moved.get(gate['log'], gate['log'])} if gate.get('log') else {})}
 
 
 def write_record(repo, gate, posted):
@@ -202,6 +224,7 @@ def post(report, repo=None):
         recorded = read_record(repo, gate['commit'], 'full')
         if recorded and recorded.get('state') == 'success':
             return recorded
+    gate = keep_logs(gate, record_path(repo, gate['commit'], kind_of(gate)).with_suffix('.logs'))
     context = CONTEXTS[kind_of(gate)]
     posted = post_status(repo, gate['commit'], state_of(gate), context, describe(gate))
     return write_record(repo, gate, posted)
@@ -590,9 +613,16 @@ def run_train(repo, only=(), exclude=(), dry_run=False):
         else:
             steps = [s for s in gate.get('steps', []) if s.get('exitCode')]
             failed = gate.get('unrunnable') or (steps[0]['step'] if steps else 'a step')
+            # The train's report folder outlives its worktree, so the failed step's log stays where gate.json names it (sf#274).
+            if steps and steps[0].get('log'):
+                result.update(log=steps[0]['log'], tail=steps[0].get('tail', ''))
             changes = {p['pr']: changed_paths(where, f'origin/{default}', p['head']) for p in included}
             blamed = suspects(failed, ship_config(where), changes)
-            why = f'train {commit[:9]} failed at {failed}' + (f'; it touches #{blamed[0]}' if len(blamed) == 1 else '')
+            why = (
+                f'train {commit[:9]} failed at {failed}'
+                + (f'; it touches #{blamed[0]}' if len(blamed) == 1 else '')
+                + (f'; log {result["log"]}' if result.get('log') else '')
+            )
             for pull in included:
                 # No head is blamed for a train's failure: each goes back to waiting, the next train takes it again.
                 waiting = {'trainWaiting': True, 'trainFailed': why, 'ok': False, 'commit': pull['head'], 'steps': []}
@@ -635,6 +665,10 @@ def train_text(result):
         blamed = result.get('suspects') or []
         who = f'#{blamed[0]} is the only PR touching its paths' if len(blamed) == 1 else 'the train cannot tell which PR broke it'
         lines.append(f'  FAILED at {result["failed"]}; {who}. Every head waits again; rerun with --exclude N to leave one out.')
+        if result.get('log'):
+            lines.append(f'  log {result["log"]}')
+        if result.get('tail'):
+            lines += ['  last lines:'] + [f'    {line}' for line in result['tail'].split('\n')]
     elif result.get('why'):
         lines.append(f'  {result["why"]}')
     return '\n'.join(lines)

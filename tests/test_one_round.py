@@ -94,6 +94,10 @@ class OneRoundTest(TicketFixture):
         shown = self.shown(self.ticket())
         self.assertEqual(shown['result']['outcome'], 'gate-failed')
         self.assertIn('gate.json', shown['result']['next'])
+        # The round's outcome names the failed step, its log and its last lines, so nobody reruns the gate by hand to see them.
+        self.assertIn('It failed at tests (exit 1); log ', shown['result']['next'])
+        self.assertIn('01-tests.log', shown['result']['next'])
+        self.assertIn('FAIL src/widget.test.py::test_renders', shown['result']['next'])
         self.assertNotIn('page', shown['result'])
         self.assertEqual(self.agents_ran(shown['run_id']), ['build'])
         self.assertNotIn('publish', self.ship_calls())

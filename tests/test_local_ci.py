@@ -35,6 +35,12 @@ class Describe(unittest.TestCase):
         self.assertEqual(local_ci.describe({'ok': False, 'steps': steps}), 'Ship gate failed on the Mac at tests')
         self.assertTrue(local_ci.describe({'ok': True, 'staticOnly': True, 'steps': []}).startswith('Static checks passed'))
 
+    def test_a_failure_names_its_log_after_the_step_so_the_limit_cuts_the_path(self):
+        log = '/Users/me/.dsh/state/local-ci/o__r/' + 'd' * 40 + '.full.logs/02-tests.log'
+        text = local_ci.describe({'ok': False, 'steps': [{'step': 'tests', 'exitCode': 1, 'log': log}]})
+        self.assertTrue(text.startswith('Ship gate failed on the Mac at tests; log /Users/me/'), text)
+        self.assertLessEqual(len(text), 140)
+
     def test_a_long_list_fits_githubs_140_characters(self):
         steps = [{'step': f'step number {n}', 'exitCode': 0} for n in range(30)]
         self.assertLessEqual(len(local_ci.describe({'ok': True, 'steps': steps})), 140)
@@ -148,6 +154,18 @@ class OnAPullRequest(unittest.TestCase):
         self.assertEqual(self.posted()[-1]['state'], 'failure')
         self.assertIn('at lint', self.posted()[-1]['description'])
         self.assertEqual(self.local_ci('status', '--repo', 'o/r', '--sha', head, '--context', 'local/static').returncode, 1)
+
+    def test_a_failed_checks_log_outlives_the_throwaway_worktree(self):
+        head = self.open_pr(lint='echo "lint: 3 problems in src/a.ts"; exit 4')
+        self.local_ci('run', '--repo', 'o/r', '--pr', '7')
+        done = self.local_ci('status', '--repo', 'o/r', '--sha', head, '--context', 'local/static')
+        gate = json.loads(done.stdout)['gate']
+        log = Path(gate['steps'][0]['log'])
+        self.assertEqual(gate['log'], str(log))
+        self.assertTrue(str(log).startswith(str(self.root / 'state')), log)
+        self.assertIn('lint: 3 problems in src/a.ts', log.read_text())
+        self.assertIn('lint: 3 problems', gate['steps'][0]['tail'])
+        self.assertIn(f'; log {self.root}', self.posted()[-1]['description'])
 
     def test_the_full_gate_is_local_gate(self):
         head = self.open_pr()
@@ -274,7 +292,7 @@ class Train(unittest.TestCase):
                     'gateMode': 'train',
                     'steps': [
                         {'name': 'lint', 'run': 'true', 'static': True},
-                        {'name': 'web', 'run': 'test ! -e web/broken', 'paths': ['web/']},
+                        {'name': 'web', 'run': 'if test -e web/broken; then echo "web/broken is here"; exit 1; fi', 'paths': ['web/']},
                         {'name': 'tests', 'run': 'true'},
                     ],
                 }
@@ -378,6 +396,13 @@ class Train(unittest.TestCase):
         c = self.pr(8, {'web/broken': 'x\n'})
         code, result = self.train()
         self.assertEqual((code, result['result'], result['failed'], result['suspects']), (1, 'failure', 'web', [8]))
+        # The failed step's log stays in the train's report folder, and the train's report names it with its last lines.
+        self.assertEqual(Path(result['log']).parent.parent, Path(result['report']).resolve())
+        self.assertIn('web/broken is here', Path(result['log']).read_text())
+        self.assertIn('web/broken is here', result['tail'])
+        text = local_ci.train_text(result)
+        self.assertIn(f'log {result["log"]}', text)
+        self.assertIn('    web/broken is here', text)
         for head in (a, c):
             last = self.final(head)
             self.assertEqual(last['state'], 'pending')
