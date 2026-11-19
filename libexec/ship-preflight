@@ -10,7 +10,8 @@ Checks, cheapest first, and stops at the first failure with what to fix:
   3. a commit over the base names the ticket: `Ticket: N`, `#N`, `OWNER/REPO#N` or `.../issues/N` (a project's own static steps, such as
      hackathon's ticket-trailer check, may ask for more);
   4. the project's static gate steps (`ship gate --static`: lint, types, rule tables; ship.json "static": true).
-Exits 0 with one line per check and the seconds it took; 1 naming the failed check. `ship handoff` runs it first.
+Exits 0 with one line per check and the seconds it took; 1 naming the failed check. `ship handoff` runs it first. The static gate waits
+in the machine's gate queue like any gate, so on a full Mac the wait, not the checks, sets the time; the queue's progress goes to stderr.
 """
 
 import argparse
@@ -82,18 +83,20 @@ def checks(key, base):
     named = sum(names_ticket(message, key) for message in messages)
     problem = None if named else f'no commit names {key}: add `Closes <issue url>` or `Ticket: {key.split("#")[1]}` to the commit message'
     yield 'ticket', problem, f'{named} commit(s) name {key}'
+    # The static gate waits its turn in the machine's gate queue like every gate (sf#223); its progress (who holds the machine, its place)
+    # goes to stderr as it comes, so a queued preflight is never silence.
     with tempfile.TemporaryDirectory(prefix='ship-preflight-') as report:
         done = subprocess.run(
             [sys.executable, str(SHIP), 'gate', '--static', '--report', report, '--base', base],
             check=False,
-            capture_output=True,
+            stdout=subprocess.PIPE,
             text=True,
             env={**os.environ, 'SHIP_DETACH': '0'},
         )
         gate = Path(report) / 'gate.json'
         steps = json.loads(gate.read_text()).get('steps', []) if gate.exists() else []
         detail = ', '.join(step['step'] for step in steps if not step.get('skipped')) or 'static steps'
-        problem = None if done.returncode == 0 else f'the static gate failed:\n{(done.stdout + done.stderr).strip()[-3000:]}'
+        problem = None if done.returncode == 0 else f'the static gate failed:\n{done.stdout.strip()[-3000:]}'
         yield 'static gate', problem, detail
 
 
