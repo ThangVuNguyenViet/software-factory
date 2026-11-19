@@ -80,8 +80,13 @@ class StartContext(unittest.TestCase):
         lines = [
             {'type': 'user', 'message': {'role': 'user', 'content': 'Reply with one word: ok'}},
             {'type': 'assistant', 'message': {'model': '<synthetic>', 'usage': {'input_tokens': 0}}},
-            {'type': 'assistant', 'message': {'model': 'claude-opus-5-5', 'usage': {
-                'input_tokens': 2, 'cache_creation_input_tokens': 35335, 'cache_read_input_tokens': 55509}}},
+            {
+                'type': 'assistant',
+                'message': {
+                    'model': 'claude-opus-5-5',
+                    'usage': {'input_tokens': 2, 'cache_creation_input_tokens': 35335, 'cache_read_input_tokens': 55509},
+                },
+            },
             {'type': 'assistant', 'message': {'model': 'claude-opus-5-5', 'usage': {'input_tokens': 99999}}},
         ]
         transcript.write_text('\n'.join(json.dumps(line) for line in lines) + '\n')
