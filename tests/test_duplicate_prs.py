@@ -271,6 +271,13 @@ class GapLinksAreNotDuplicates(GhCheck):
                     self.assertNotIn('another open PR carries', done.stdout)
                     self.assertNotIn('links no open ticket', done.stdout)
 
+    def test_the_gaps_stage_still_reads_those_links(self):
+        answers = self.answers(282, 283)
+        answers[f'repos/{REPO}/issues/257']['state'] = 'closed'
+        done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '283')
+        self.assertIn("A driven project's ship.json checked at start", done.stdout)
+        self.assertIn('links no open ticket', done.stdout)
+
     def test_a_real_duplicate_beside_a_gap_link_is_still_refused(self):
         answers = self.answers(282, 283)
         dup = answers[f'repos/{REPO}/pulls/283']
