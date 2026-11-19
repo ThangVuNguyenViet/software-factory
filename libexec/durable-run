@@ -23,6 +23,12 @@ How a step runs, by AIP's runtime contract (aip 0.7.0, format 0.6a1):
   decision     session. An answer given at start (--answers {"step": {...}}) is used at once. A step named in --agent-steps first runs a
                headless agent (DURABLE_AGENT, a JSON argv, default `claude -p`) as a DBOS step: a fresh agent that did not build the
                change, which the UI review asks for. Only when it gives no valid answer does the run wait.
+  pane         a ticket run's client_task marked `pane: true` (sf#252) opens as a tab in the ticket's one Pane (its worktree adopted at
+               the first Pane step) with the brief as initial input, and the driver blocks on its report with `runpane panels create
+               --wait --timeout` (an event, never a poll). Exit 0 with a done report is the answer; 3 or 5 pauses the run as failed with a
+               note, 4 as paused for the owner, 124 or 6 as indeterminate; `answer RUN` with no input opens a fresh tab. A tab of the step
+               already open when a restarted worker reaches it pauses as indeterminate instead of opening a second one. When Pane is
+               unreachable the step runs headless with the same brief.
   router, end  pure: branch on the state, return the end step's inputs.
 
 State: DBOS's SQLite system database at ${DURABLE_DB:-~/.dsh/state/durable/runs.sqlite}. It runs on uv's Python with dbos pinned;
@@ -48,6 +54,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -306,17 +313,18 @@ def agent_choices(config, step_agent):
     seconds = 60 * float(settings['minutes']) if config and settings.get('minutes') else AGENT_SECONDS
     if os.environ.get('DURABLE_AGENT') or not config:
         argv = agent_command()
-        return [{'name': Path(argv[0]).name, 'argv': argv, 'model': None, 'seconds': seconds}]
+        return [{'name': Path(argv[0]).name, 'argv': argv, 'pane': argv, 'model': None, 'seconds': seconds}]
     choices = []
     for name in settings.get('agents') or config['order']:
         agent = config['agents'][name]
-        argv = list(agent['argv'])
+        extra = []
         if settings.get('model'):
-            argv += [arg.format(model=settings['model']) for arg in agent.get('model') or []]
+            extra += [arg.format(model=settings['model']) for arg in agent.get('model') or []]
         profile = (config.get('tools') or {}).get(settings.get('tools') or '', {}).get(name)
         if profile:
-            argv += [arg.format(tools=profile) for arg in agent.get('tools') or []]
-        choices.append({'name': name, 'argv': argv, 'model': settings.get('model'), 'seconds': seconds})
+            extra += [arg.format(tools=profile) for arg in agent.get('tools') or []]
+        argv, pane = list(agent['argv']) + extra, list(agent.get('pane') or agent['argv'][:1]) + extra
+        choices.append({'name': name, 'argv': argv, 'pane': pane, 'model': settings.get('model'), 'seconds': seconds})
     return choices
 
 
@@ -386,6 +394,134 @@ def run_agent(task, keys, spec, step_agent=None):
     }
 
 
+# ---- Pane steps (sf#252): a step marked `pane` runs as a watched tab in the ticket's own Pane ------------------------------------------
+
+# `runpane panels create --wait` exits 0 on a report, 3 when the agent ended without one, 4 when it waits on a prompt, 5 when the tab
+# exited, 124 on the timeout; 6 is mapped with 124 as indeterminate.
+PANE_EXITS = {3: 'failed', 5: 'failed', 4: 'owner', 124: 'indeterminate', 6: 'indeterminate'}
+PANE_OUTCOMES = {'failed': 'failed', 'owner': 'paused', 'indeterminate': 'indeterminate'}
+PANE_SAYS = {'failed': 'failed', 'owner': 'is paused for the owner', 'indeterminate': 'is paused as indeterminate'}
+PANE_REPORT = (
+    '\n\n## When you are done\n\nWrite that JSON object, alone, to {path}, then run `runpane report --state done --summary-file {path}`. '
+    'If you cannot finish, run `runpane report --state failed --summary "<why>"`; if you need the owner, '
+    '`runpane report --state blocked --question "<what you need>"`.\n'
+)
+
+
+def runpane(*args, timeout=120):
+    """runpane's exit code and its JSON answer (the first JSON object it prints), or (None, None, why) when it is not on PATH."""
+    try:
+        done = subprocess.run(['runpane', *args], check=False, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        return None, None, 'runpane is not on PATH'
+    except subprocess.TimeoutExpired:
+        return None, None, f'runpane {" ".join(args[:2])} did not answer within {timeout:.0f} s'
+    try:
+        data = json.JSONDecoder().raw_decode(done.stdout.lstrip())[0]
+    except ValueError:
+        data = None
+    return done.returncode, data if isinstance(data, dict) else None, (done.stderr or done.stdout).strip()[-1000:]
+
+
+def pane_error(code, data, text):
+    """Why runpane did not do what was asked, or None. Pane not running reads as `Pane unreachable`."""
+    if code == 0 and data is not None and data.get('ok') is not False:
+        return None
+    error = (data or {}).get('error') or {}
+    message = error.get('message') if isinstance(error, dict) else str(error)
+    if code is None or (isinstance(error, dict) and error.get('code') in ('ENOENT', 'ECONNREFUSED')):
+        return f'Pane unreachable: {message or text}'
+    return message or text or f'runpane exited with {code}'
+
+
+def listed(data, key):
+    """The list runpane answered under `key` (or the answer itself when it is a list), or None."""
+    value = data.get(key) if isinstance(data, dict) else data
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else None
+
+
+def ticket_pane(spec):
+    """The ticket's one Pane: the Pane already on the run's worktree, else that worktree adopted as one (the project registered with Pane
+    when it is not yet). Returns {'pane': id} or {'unreachable': why}; any failure leaves the run's Pane steps headless."""
+    workdir = os.path.realpath(spec['workdir'])
+    code, data, text = runpane('panes', 'list', '--json')
+    why = pane_error(code, data, text)
+    panes = listed(data, 'panes') if not why else None
+    if why or panes is None:
+        return {'unreachable': why or 'Pane answered `panes list` in a shape the driver does not read'}
+    for pane in panes:
+        where = pane.get('worktreePath') or pane.get('worktree') or pane.get('path')
+        if where and os.path.realpath(where) == workdir and pane.get('id'):
+            return {'pane': pane['id']}
+    adopt = ['panes', 'adopt', '--repo', spec['checkout'], '--path', workdir, '--name', spec['ticket']['key'], '--agent', 'pi', '--json']
+    code, data, text = runpane(*adopt)
+    if pane_error(code, data, text) and not pane_error(code, data, text).startswith('Pane unreachable'):
+        runpane('repos', 'add', '--path', spec['checkout'], '--yes', '--json')
+        code, data, text = runpane(*adopt)
+    why = pane_error(code, data, text)
+    pane = (data or {}).get('pane') if not why else None
+    pane_id = (pane or {}).get('id') if isinstance(pane, dict) else None
+    pane_id = pane_id or (data or {}).get('paneId') or (data or {}).get('id') if not why else None
+    return {'pane': pane_id} if pane_id else {'unreachable': why or 'Pane adopted the worktree but named no Pane id'}
+
+
+def run_tab(rid, task, keys, spec, step_agent, pane, title):
+    """One Pane step: the brief opens as a tab titled `title` in the ticket's Pane, and the driver blocks on its report (`--wait` with the
+    step's time cap: an event, never a poll). Returns {'answer', 'agent', 'panel', 'seconds'} on a done report with the step's JSON,
+    {'unreachable': why} when Pane cannot open the tab, or {'result': failed|owner|indeterminate, 'note', 'exit', 'panel'}. A tab of that
+    title already in the Pane was opened before the worker restarted: it may still be working, so no second tab is opened."""
+    code, data, text = runpane('panels', 'list', '--pane', pane, '--json')
+    for tab in (listed(data, 'panels') or []) if not pane_error(code, data, text) else []:
+        if tab.get('title') == title:
+            return {
+                'result': 'indeterminate',
+                'panel': tab.get('id'),
+                'note': f'tab {title!r} ({tab.get("id")}) was opened before the worker restarted and may still be working; its report '
+                'is not read again',
+            }
+    path = step_env(spec).get('PATH')
+    choices = agent_choices(agent_config(spec), step_agent)
+    chosen = next((choice for choice in choices if shutil.which(choice['pane'][0], path=path)), choices[0])
+    folder = runs_dir() / rid
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = re.sub(r'[^\w.-]+', '-', title)
+    answer_path = folder / f'{stem}.json'
+    brief = folder / f'{stem}.md'
+    brief.write_text(AGENT_PREAMBLE.format(keys=', '.join(keys)) + task + PANE_REPORT.format(path=answer_path))
+    minutes = max(1, round(chosen['seconds'] / 60))
+    command = ['panels', 'create', '--pane', pane, '--title', title, '--tool-command', shlex.join(chosen['pane'])]
+    if chosen['name'] in ('codex', 'claude', 'cursor', 'opencode', 'pi'):
+        command += ['--agent', chosen['name']]
+    command += ['--initial-input-file', str(brief), '--source', 'agent', '--no-focus', '--wait-ready', '--wait', '--timeout']
+    began = time.time()
+    code, data, text = runpane(*command, f'{minutes}m', '--yes', '--json', timeout=minutes * 60 + 300)
+    data = data or {}
+    panel = data.get('panelId')
+    done = {'agent': chosen['name'], 'panel': panel, 'seconds': round(time.time() - began, 1), 'exit': code}
+    if code != 0 and not panel and (pane_error(code, data, text) or '').startswith('Pane unreachable'):
+        return {'unreachable': pane_error(code, data, text)}
+    note = data.get('message') or ((data.get('error') or {}).get('message') if isinstance(data.get('error'), dict) else None) or text
+    if code == 0:
+        report = data.get('report') or {}
+        state = report.get('state')
+        if state in ('failed', 'blocked'):
+            result = 'failed' if state == 'failed' else 'owner'
+            return {**done, 'result': result, 'note': f'the tab reported {state}: {report.get("question") or report.get("summary") or ""}'}
+        summary = report.get('summary') or ''
+        answer = last_json(summary)
+        for written in (report.get('summaryPath'), answer_path):
+            if answer is None and written and Path(written).is_file():
+                answer = last_json(Path(written).read_text())
+        if answer is None:
+            return {**done, 'result': 'failed', 'note': f'the tab reported {state or "nothing"} with no JSON answer: {summary[:500]}'}
+        return {**done, 'answer': answer}
+    return {
+        **done,
+        'result': PANE_EXITS.get(code, 'failed'),
+        'note': f'the tab {PANE_SAYS[PANE_EXITS.get(code, "failed")]} (exit {code}): {note}',
+    }
+
+
 def git_text(folder, *args):
     done = subprocess.run(['git', '-C', str(folder), *args], check=False, capture_output=True, text=True)
     return done.stdout.strip() if done.returncode == 0 else ''
@@ -423,6 +559,8 @@ def register():
     script = DBOS.step(name='script')(run_script)
     agent = DBOS.step(name='agent')(run_agent)
     guard = DBOS.step(name='guard')(refusal)
+    open_pane = DBOS.step(name='pane')(ticket_pane)
+    tab = DBOS.step(name='pane-tab')(run_tab)
 
     def publish(run, seq, **pause):
         """The run's pause (or end) as the `pause` event, numbered so a waiting client sees each new one; then its outcome record and
@@ -439,6 +577,40 @@ def register():
             answer = DBOS.recv('answer', timeout_seconds=WAIT_SECONDS)
             if answer is not None:
                 return answer
+
+    def pane_step(run, seq, step, task):
+        """A step marked `pane`: a tab in the ticket's Pane (made at its first Pane step), its exit mapped to the step's result. A failed,
+        paused or indeterminate tab pauses the run: no answer opens a fresh tab, an answer with the step's keys is used. Pane unreachable
+        returns no answer, so the step runs headless with the same brief. Returns (answer or None, the step's row, seq)."""
+        spec = run['spec']
+        if 'pane' not in run:
+            run['pane'] = open_pane(spec)
+        pane = run['pane'].get('pane')
+        if not pane:
+            return None, {'via': 'headless', 'pane_note': run['pane'].get('unreachable')}, seq
+        attempt = 0
+        while True:
+            attempt += 1
+            got = tab(
+                DBOS.workflow_id,
+                task,
+                answer_keys(step),
+                spec,
+                step.get('agent'),
+                pane,
+                f'{DBOS.workflow_id[:8]} {step["name"]} #{attempt}',
+            )
+            if 'unreachable' in got:
+                return None, {'via': 'headless', 'pane_note': got['unreachable']}, seq
+            row = {'via': 'pane', **{key: got[key] for key in ('agent', 'panel', 'seconds') if got.get(key) is not None}}
+            if 'answer' in got and not missing(step, got['answer']):
+                return got['answer'], row, seq
+            if 'answer' in got:
+                got = {**got, 'result': 'failed', 'note': f"the tab's answer lacks {', '.join(missing(step, got['answer']))}"}
+            seq += 1
+            reply = wait_answer(run, seq, step, task=task, error=got['note'], pane=got['result'], exit=got.get('exit'), **row)
+            if reply and not missing(step, reply):
+                return reply, {'via': 'owner', 'panel': got.get('panel')}, seq
 
     @DBOS.workflow(name=WORKFLOW)
     def procedure(spec):
@@ -491,10 +663,12 @@ def register():
             if ticket:
                 task += handoff(spec, state)
             answer, problem, used = answers.get(name), None, {}
-            if answer is None and (name in agents or (ticket and step.get('agent'))):
+            if answer is None and ticket and step.get('pane'):
+                answer, used, seq = pane_step(run, seq, step, task)
+            if answer is None and used.get('via', 'headless') == 'headless' and (name in agents or (ticket and step.get('agent'))):
                 got = agent(task, answer_keys(step), spec, step.get('agent'))
                 answer, problem = got.get('answer'), got.get('error')
-                used = {key: got[key] for key in ROW_KEYS if key in got and key != 'error'}
+                used = {**used, **{key: got[key] for key in ROW_KEYS if key in got and key != 'error'}}
             while answer is None or missing(step, answer):
                 if answer is not None:
                     problem = f'the answer lacks {", ".join(missing(step, answer))}'
@@ -510,7 +684,7 @@ def register():
 
 # ---- the outcome record and the status page -------------------------------------------------------------------------------------------
 
-ROW_KEYS = ('agent', 'model', 'seconds', 'tokens', 'cost', 'error')
+ROW_KEYS = ('agent', 'model', 'seconds', 'tokens', 'cost', 'error', 'via', 'pane', 'pane_note', 'panel', 'exit')
 OUTCOMES = {'waiting': 'waiting', 'finished': 'running', 'done': 'done', 'failed': 'failed', 'refused': 'refused'}
 
 
@@ -574,7 +748,8 @@ def record(rid, run, pause):
             'workdir': spec.get('workdir'),
             'started': previous.get('started') or time.time(),
             'updated': time.time(),
-            'outcome': OUTCOMES.get(pause.get('state'), pause.get('state')),
+            'outcome': PANE_OUTCOMES.get(pause.get('pane')) or OUTCOMES.get(pause.get('state'), pause.get('state')),
+            'pane': (run.get('pane') or {}).get('pane'),
             'step': pause.get('step'),
             'error': pause.get('error') or pause.get('problem'),
             'result': pause.get('result'),
@@ -624,9 +799,15 @@ def status_page(outcome):
         cost += row.get('cost') or 0
         seconds += row.get('seconds') or 0
         used = f'{row["tokens"]:,}' if row.get('tokens') else ''
+        state = row['state'] if not row.get('pane') or row['state'] != 'waiting' else f'{row["state"]}: {PANE_OUTCOMES[row["pane"]]}'
+        how = {'pane': f'Pane tab {row.get("panel") or ""}'.strip(), 'headless': 'headless', 'owner': 'answered by the owner'}.get(
+            row.get('via'), ''
+        )
+        how = f'{how}: {row["pane_note"]}' if row.get('pane_note') else how
         paid = f'${row["cost"]:.4f}' if row.get('cost') else ''
         rows.append(
-            f'<tr><td>{esc(row["step"])}</td><td>{esc(row["state"])}</td><td>{esc(row.get("agent"))}</td>'
+            f'<tr><td>{esc(row["step"])}</td><td>{esc(state)}</td><td>{esc(row.get("agent"))}'
+            f'{"<br><span class=muted>" + esc(how) + "</span>" if how else ""}</td>'
             f'<td class="wide">{esc(row.get("model"))}</td><td class="n">{esc(fmt_seconds(row.get("seconds")))}</td>'
             f'<td class="n">{esc(used)}</td><td class="n">{esc(paid)}</td></tr>'
         )
@@ -639,6 +820,8 @@ def status_page(outcome):
     if commit:
         meta.append(f'software-factory <code>{esc(commit[:7])}</code>')
     meta.append(f'in <code>{esc(outcome.get("workdir"))}</code>')
+    if outcome.get('pane'):
+        meta.append(f'Pane <code>{esc(outcome["pane"])}</code>')
     meta.append(f'updated {esc(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(outcome["updated"])))}')
     error = f'<p class="error">{esc(outcome["error"])}</p>' if outcome.get('error') else ''
     return (
@@ -745,6 +928,13 @@ def show(rid, pause):
     if pause['state'] in ('failed', 'refused'):
         print(json.dumps({'run_id': rid, 'status': pause['state'], 'error': pause.get('error')}, indent=1))
         return 1
+    if pause.get('pane'):
+        print(f'Step {pause["step"]} {PANE_SAYS[pause["pane"]]} in its Pane tab {pause.get("panel") or ""}: {pause["error"]}')
+        print(
+            f'\n---\nOpen a fresh tab: durable-run answer {rid}\nOr answer it yourself as JSON with {json.dumps(pause["answer_with"])}: '
+            f'durable-run answer {rid} --input <answer.json>'
+        )
+        return 0
     if pause.get('retry'):
         print(f'Step {pause["step"]} failed:\n{pause["error"]}')
         print(f'\n---\nFix it, then run: skill-run --resume {rid}')

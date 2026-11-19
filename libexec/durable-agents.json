@@ -1,15 +1,17 @@
 {
-  "_doc": "The per-step agent config of durable runs (libexec/durable-run, sf#251). A step's `agent` block in its SKILL.md picks a tool profile, model and minutes over `default`; the run tries `order` and takes the first agent on PATH. DURABLE_AGENT (a JSON argv) overrides every agent. Read at the run's pinned software-factory commit.",
+  "_doc": "The per-step agent config of durable runs (libexec/durable-run, sf#251). A step's `agent` block in its SKILL.md picks a tool profile, model and minutes over `default`; the run tries `order` and takes the first agent on PATH. DURABLE_AGENT (a JSON argv) overrides every agent. A step marked `pane` runs an agent's `pane` argv (interactive, Pi with --no-approve so no trust prompt) as a tab in the ticket's Pane. Read at the run's pinned software-factory commit.",
   "order": ["pi", "claude"],
   "default": { "tools": "read", "model": null, "minutes": 20 },
   "agents": {
     "pi": {
       "argv": ["pi", "-p", "--mode", "json", "--no-session"],
+      "pane": ["pi", "--no-approve"],
       "model": ["--model", "{model}"],
       "tools": ["--tools", "{tools}"]
     },
     "claude": {
       "argv": ["claude", "-p", "--permission-mode", "acceptEdits"],
+      "pane": ["claude", "--permission-mode", "acceptEdits"],
       "model": ["--model", "{model}"],
       "tools": ["--allowedTools", "{tools}"]
     }

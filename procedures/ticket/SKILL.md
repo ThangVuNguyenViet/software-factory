@@ -42,8 +42,9 @@ steps:
     inputs_to: build
   - name: build
     kind: client_task
-    description: One fresh headless agent builds the ticket test-first in the run's worktree.
+    description: One fresh agent builds the ticket test-first in the run's worktree, as a watched tab in the ticket's Pane (headless when Pane is unreachable).
     agent: {tools: build, minutes: 60}
+    pane: true
     inputs:
       - {name: ticket, type: dict}
       - {name: inflight, type: dict}
