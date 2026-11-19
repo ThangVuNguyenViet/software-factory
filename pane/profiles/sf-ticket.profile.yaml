@@ -1,0 +1,101 @@
+# sf-ticket, the skeleton (sf#286): software-factory's ticket run as an overlay on Pane's greenfield.
+# It keeps greenfield's implementer and qa-lead, adds Agent Farm's claude-pr-reviewer as the code
+# reviewer, and replaces greenfield's whole flow with ours (spec #248, "Engine: Pane profiles").
+# The `run:` steps are placeholders (pane/steps/stub) until the sf-ticket profile ticket wires in
+# the real survey, preflight, gate, page and merge scripts. SOFTWARE_FACTORY is the checkout whose
+# pane/steps the commands run; the daemon (or app) that runs the profile must have it set.
+format: pane-profile/1
+name: sf-ticket
+version: 0.1.0
+extends: greenfield@^1.0
+title: Build a ticket, review it, and wait for the owner's Merge
+description: The survey checks the run's worktree, the builder builds test-first, the scripts run preflight and the gate, the reviewers read the head, QA tries it, and the owner merges from the review page.
+
+agents:
+  planner: null
+  reviewer: null
+  orchestrator: null
+  code-reviewer:
+    runs: claude/claude-opus-5-5
+    effort: high
+    reads: [agents/claude-pr-reviewer]
+    skills: [principled-review, review]
+
+# Every step id is our own: an overlay keeps a reused base id at the base's place in the file, and
+# that place decides which edges count as loops (docs/research/research-261119-profiles-spike-286.md).
+flow:
+  start: survey
+  plan: null
+  answer: null
+  approve: null
+  checks: null
+  triage: null
+  merge: null
+  merged: null
+  build: null
+  unblock: null
+  review: null
+  qa: null
+  survey:    { run: '"$SOFTWARE_FACTORY/pane/steps/stub" survey', title: In-flight survey,
+               outcomes: { clear: implement, blocked: end } }
+  implement: { agent: implementer, goal: Build the ticket test-first and push the branch,
+               outcomes: { pushed: preflight, needs you: unblock-builder } }
+  unblock-builder: { ask: Unblock the builder, next: implement }
+  preflight: { run: '"$SOFTWARE_FACTORY/pane/steps/stub" preflight', title: Preflight,
+               outcomes: { green: gate, red: implement } }
+  gate:      { run: '"$SOFTWARE_FACTORY/pane/steps/stub" gate', title: "Gate, captures and page",
+               outcomes: { green: code-review, red: end } }
+  code-review: { agent: code-reviewer, goal: Review the head and decide what must change,
+               outcomes: { approved: asks, findings: implement } }
+  asks:      { run: '"$SOFTWARE_FACTORY/pane/steps/review-asks"', title: Graphs and UI review,
+               outcomes: { done: try-it, failed: end } }
+  try-it:    { agent: qa-lead, goal: Try the change end to end; push any fix before the review page,
+               outcomes: { passed: page, issues: implement } }
+  page:      { run: '"$SOFTWARE_FACTORY/pane/steps/stub" page', title: Review page,
+               outcomes: { built: visual, failed: end } }
+  visual:    { ask: Visual review of the page, choices: { Merge: ship, Request changes: changes } }
+  changes:   { ask: What should change?, next: implement }
+  ship:      { run: '"$SOFTWARE_FACTORY/pane/steps/stub" merge', title: Merge at the reviewed head }
+
+samples:
+  plan: null
+  triage: null
+  build: null
+  review: null
+  qa: null
+  implement:
+    pushed:
+      - "Pushed 4be21c0: retry soft declines twice\n+142 −18 · tests first"
+      - "Pushed 9a01f3e: export invoices as CSV\n+96 −4 · tests first"
+    needs you:
+      - "Blocked: the staging card sandbox key is missing."
+      - "Blocked: two invoice tables exist; which one is current?"
+  code-review:
+    approved:
+      - "Approved. No Must-Fix findings."
+      - "Approved after fixes. F-1 resolved at 4be21c0."
+    findings:
+      - "F-1 Must-Fix: a late timeout can charge the card twice."
+      - "F-1 Must-Fix: CSV totals ignore each invoice's currency."
+  try-it:
+    passed:
+      - "QA passed: a declined card retried twice. 4 screenshots."
+      - "QA passed: exported 120 invoices; totals match. 3 screenshots."
+    issues:
+      - "QA issue: the retry banner stays after the payment succeeds."
+      - "QA issue: Excel shows broken accents."
+
+runs:
+  A: null
+  B: null
+  smooth:
+    - survey: clear
+    - implement: "pushed #1"
+    - preflight: green
+    - gate: green
+    - code-review: "approved #1"
+    - asks: done
+    - try-it: "passed #1"
+    - page: built
+    - visual: Merge
+    - ship
