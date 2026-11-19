@@ -23,6 +23,8 @@ Each fact becomes an inbox line with an idempotency key; a key already done is s
   ticket changed  an issue of a factory repository was opened, labelled, closed or reopened since the last sweep: run the loop
                   (`--event ticket`), which reads blockers and the queue again. This is what ticket-loop.yml's `issues` trigger did on the
                   self-hosted runner; the sweep needs neither GitHub Actions nor the runner (owner, 2026-11-13)
+  idea filed      an open issue opened or labelled `idea` or `bug`, from the webhook: `libexec/durable-run idea OWNER/REPO#N`
+                  starts its idea run (sf#253); the run is one per issue, so a later event for it attaches and starts nothing
 
   3. GitHub's own webhook deliveries, forwarded to this Mac by `gh webhook forward` (one per repository, the owner's gh login, no
      public address, no GitHub Actions): pull_request and issues events reach a local port and become the same facts the moment they
@@ -63,6 +65,8 @@ SWEEP_SECONDS = int(os.environ.get('REACTOR_SWEEP_SECONDS', '300'))
 FALLBACK_SWEEP_SECONDS = int(os.environ.get('REACTOR_FALLBACK_SWEEP_SECONDS', '1800'))
 WEBHOOK_PORT = int(os.environ.get('REACTOR_WEBHOOK_PORT', '8787'))
 WEBHOOK_EVENTS = 'pull_request,issues'
+# An issue the owner files with one of these labels starts an idea run (procedures/idea, sf#253).
+IDEA_LABELS = {'idea', 'bug'}
 # The inbox is appended by the webhook server's threads and drained by the main one.
 INBOX_LOCK = threading.RLock()
 WAKE = threading.Event()
@@ -138,6 +142,9 @@ def facts_from_webhook(event, payload):
                 f'ticket:{repo}#{number}@{issue.get("updated_at")}',
                 {'repo': repo, 'issue': number, 'state': issue.get('state')},
             )
+        labels = {label.get('name') for label in issue.get('labels') or []}
+        if payload.get('action') in ('opened', 'labeled') and issue.get('state') == 'open' and labels & IDEA_LABELS:
+            yield 'idea', f'idea:{repo}#{number}', {'repo': repo, 'issue': number}
 
 
 class WebhookHandler(http.server.BaseHTTPRequestHandler):
@@ -399,7 +406,9 @@ def pr_rebase(*args):
     log = state_dir() / 'pr-rebase.log'
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, 'a') as out:
-        subprocess.Popen([sys.executable, str(ROOT / 'libexec' / 'pr-rebase'), *args], stdout=out, stderr=out, start_new_session=True, cwd=ROOT)
+        subprocess.Popen(
+            [sys.executable, str(ROOT / 'libexec' / 'pr-rebase'), *args], stdout=out, stderr=out, start_new_session=True, cwd=ROOT
+        )
     return 'started'
 
 
@@ -458,8 +467,18 @@ def default_actions():
         )
         return {'loop': done.returncode == 0 or done.stderr.strip()[-300:]}
 
+    def idea(item):
+        done = subprocess.run(
+            [str(ROOT / 'libexec' / 'durable-run'), 'idea', f'{item["repo"]}#{item["issue"]}', '--no-wait'],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        return {'idea_run': done.stdout.strip()} if done.returncode == 0 else {'error': (done.stderr or done.stdout).strip()[-300:]}
+
     return {
         'merged': merged,
+        'idea': idea,
         'head': head,
         'review': review,
         'conflicting': conflicting,

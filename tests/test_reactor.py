@@ -175,6 +175,40 @@ class Reactor(unittest.TestCase):
             [('merged', 'merged:o/r#7'), ('head', f'head:o/r#8@{"b" * 40}'), ('ticket', 'ticket:o/r#5@t1')],
         )
 
+    def test_an_issue_filed_as_an_idea_or_a_bug_starts_one_idea_run(self):
+        repo = {'full_name': 'o/r'}
+
+        def issue(action, number, labels, state='open'):
+            names = [{'name': name} for name in labels]
+            return {'action': action, 'repository': repo, 'issue': {'number': number, 'state': state, 'updated_at': 't', 'labels': names}}
+
+        payloads = (
+            issue('opened', 1, ['idea']),
+            issue('labeled', 2, ['bug', 'ready-for-agent']),
+            issue('labeled', 2, ['bug', 'wayfinder:task']),  # a second event for the same issue: the same fact
+            issue('opened', 3, ['enhancement']),
+            issue('closed', 4, ['bug'], state='closed'),
+        )
+        ideas = [(key, facts) for p in payloads for kind, key, facts in reactor.facts_from_webhook('issues', p) if kind == 'idea']
+        self.assertEqual(
+            ideas,
+            [
+                ('idea:o/r#1', {'repo': 'o/r', 'issue': 1}),
+                ('idea:o/r#2', {'repo': 'o/r', 'issue': 2}),
+                ('idea:o/r#2', {'repo': 'o/r', 'issue': 2}),
+            ],
+        )
+        for key, facts in ideas:
+            reactor.enqueue('idea', key, **facts)
+        self.assertEqual([item['key'] for item in reactor.read_lines(reactor.inbox_path())], ['idea:o/r#1', 'idea:o/r#2'])
+
+        # The fact runs `durable-run idea`, which attaches a later event to the issue's one run.
+        with mock.patch.object(reactor.subprocess, 'run', return_value=mock.Mock(returncode=0, stdout='abc123\n', stderr='')) as run:
+            self.assertEqual(reactor.default_actions()['idea']({'repo': 'o/r', 'issue': 2}), {'idea_run': 'abc123'})
+        argv = run.call_args.args[0]
+        self.assertTrue(argv[0].endswith('libexec/durable-run'))
+        self.assertEqual(argv[1:], ['idea', 'o/r#2', '--no-wait'])
+
     def test_a_forwarded_delivery_is_handled_once_even_when_the_sweep_sees_it_too(self):
         server = reactor.serve_webhooks(port=0)
         self.addCleanup(server.server_close)

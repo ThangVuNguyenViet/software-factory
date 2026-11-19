@@ -11,6 +11,10 @@ restart, a crash or a reboot resumes it at the first unfinished step and never r
                                            the ticket run after the owner's `start <n>` (procedures/ticket, sf#251): pinned to the
                                            software-factory commit it starts on, refused in the main checkout or on another open PR's
                                            branch; a second start of the ticket attaches to its run
+  durable-run idea OWNER/REPO#N [--workdir DIR] [--no-wait]
+                                           the idea run for an issue the owner filed as `idea` or `bug` (procedures/idea, sf#253),
+                                           started by the reactor's issues webhook: pinned like a ticket run, one run per issue, so
+                                           every later event for it attaches to that run
   durable-run answer RUN [--input FILE]    answer the run's pause (a failed step: no input retries it), then print the next pause
   durable-run status [RUN] [--json]        every run with where it is, or one run's steps
   durable-run install | uninstall          load or remove the launchd agent (~/Library/LaunchAgents/dev.dartdesk.durable-run.plist)
@@ -24,6 +28,10 @@ How a step runs, by AIP's runtime contract (aip 0.7.0, format 0.6a1):
                headless agent (DURABLE_AGENT, a JSON argv, default `claude -p`) as a DBOS step: a fresh agent that did not build the
                change, which the UI review asks for. Only when it gives no valid answer does the run wait.
   router, end  pure: branch on the state, return the end step's inputs.
+  notify       a client_task with a `notify` block is the driver's own approval card: the driver posts it with `runpane notify` as a
+               DBOS step and maps the owner's pick to the step's answer (a typed reply fills its `note` and is never an approval). A
+               restart while the card waits posts it again, since Pane expires a card whose asker died; Pane down or an answer that
+               maps to nothing waits for `answer RUN` instead.
 
 State: DBOS's SQLite system database at ${DURABLE_DB:-~/.dsh/state/durable/runs.sqlite}. It runs on uv's Python with dbos pinned;
 run under another interpreter it re-runs itself through `uv run`. Exit codes: 0 paused or done, 1 the run failed or was refused or the
@@ -386,6 +394,69 @@ def run_agent(task, keys, spec, step_agent=None):
     }
 
 
+def notify_card(notify, state):
+    """The `runpane notify` argv for a step's `notify` block over the run's state: its title (one line, at most 160 characters, as Pane
+    asks), context, links that render to something, and choices without their answers."""
+    mapping = SafeMap(state)
+
+    def fill(text):
+        try:
+            return str(text).format_map(mapping)
+        except (ValueError, IndexError, AttributeError, KeyError):
+            return str(text)
+
+    title = ' '.join(fill(notify['title']).split())
+    title = title if len(title) <= 160 else title[:159].rstrip() + '…'
+    argv = ['notify', '--ui', notify.get('ui', 'options'), '--title', title]
+    if notify.get('context'):
+        argv += ['--context', fill(notify['context'])]
+    if notify.get('choices'):
+        choices = [{key: value for key, value in choice.items() if key != 'answer'} for choice in notify['choices']]
+        argv += ['--choices', json.dumps(choices, ensure_ascii=False)]
+    links = []
+    for link in notify.get('links') or []:
+        filled = {key: fill(value) for key, value in link.items()}
+        if (filled.get('path') or filled.get('url') or '').strip():
+            links.append(filled)
+    if links:
+        argv += ['--links', json.dumps(links, ensure_ascii=False)]
+    return argv + ['--json']
+
+
+def notify_answer(notify, result):
+    """The step's answer for the owner's answer on the card, or None to wait for `answer RUN`: a pick is its choice's answer with the
+    note filled in; a typed reply is the block's `reply` answer with the reply as the note, never an approval."""
+    if not isinstance(result, dict):
+        return None
+    note_key = notify.get('note')
+    if result.get('reply') is not None and notify.get('reply'):
+        return {**notify['reply'], **({note_key: str(result['reply'])} if note_key else {})}
+    chosen = next((choice for choice in notify.get('choices') or [] if choice.get('label') == result.get('answer')), None)
+    if chosen is None:
+        return None
+    answer = dict(chosen.get('answer') or {})
+    if note_key:
+        answer[note_key] = str(result.get('note') or answer.get(note_key) or '')
+    return answer
+
+
+def ask_owner(argv, spec):
+    """Posts the card with `runpane notify` in the run's environment and waits for the owner. Returns Pane's result, or
+    {'unavailable': why} when Pane cannot ask (not on PATH, down, an answer that is not JSON)."""
+    env = step_env(spec)
+    runpane = shutil.which('runpane', path=env.get('PATH'))
+    if runpane is None:
+        return {'unavailable': 'runpane is not on PATH'}
+    done = subprocess.run([runpane, *argv], check=False, capture_output=True, text=True, cwd=spec['workdir'], env=env)
+    try:
+        result = json.JSONDecoder().raw_decode(done.stdout.lstrip())[0]
+    except ValueError:
+        result = None
+    if done.returncode != 0 or not isinstance(result, dict):
+        return {'unavailable': (done.stderr or done.stdout).strip()[-500:] or f'runpane exited with {done.returncode}'}
+    return result
+
+
 def git_text(folder, *args):
     done = subprocess.run(['git', '-C', str(folder), *args], check=False, capture_output=True, text=True)
     return done.stdout.strip() if done.returncode == 0 else ''
@@ -423,6 +494,7 @@ def register():
     script = DBOS.step(name='script')(run_script)
     agent = DBOS.step(name='agent')(run_agent)
     guard = DBOS.step(name='guard')(refusal)
+    ask = DBOS.step(name='notify')(ask_owner)
 
     def publish(run, seq, **pause):
         """The run's pause (or end) as the `pause` event, numbered so a waiting client sees each new one; then its outcome record and
@@ -491,7 +563,13 @@ def register():
             if ticket:
                 task += handoff(spec, state)
             answer, problem, used = answers.get(name), None, {}
-            if answer is None and (name in agents or (ticket and step.get('agent'))):
+            if answer is None and step.get('notify'):
+                # The driver's own card (sf#253): its answer is a DBOS step, so a restart while it waits posts the card again and a
+                # finished one is never asked twice.
+                seq += 1
+                publish(run, seq, step=name, kind=kind, answer_with=answer_keys(step), state='asking', task=task)
+                answer = notify_answer(step['notify'], ask(notify_card(step['notify'], state), spec))
+            if answer is None and (name in agents or (spec.get('pin_root') and step.get('agent'))):
                 got = agent(task, answer_keys(step), spec, step.get('agent'))
                 answer, problem = got.get('answer'), got.get('error')
                 used = {key: got[key] for key in ROW_KEYS if key in got and key != 'error'}
@@ -511,7 +589,7 @@ def register():
 # ---- the outcome record and the status page -------------------------------------------------------------------------------------------
 
 ROW_KEYS = ('agent', 'model', 'seconds', 'tokens', 'cost', 'error')
-OUTCOMES = {'waiting': 'waiting', 'finished': 'running', 'done': 'done', 'failed': 'failed', 'refused': 'refused'}
+OUTCOMES = {'waiting': 'waiting', 'asking': 'waiting', 'finished': 'running', 'done': 'done', 'failed': 'failed', 'refused': 'refused'}
 
 
 def handoff(spec, state):
@@ -569,7 +647,7 @@ def record(rid, run, pause):
         outcome = {
             'run': rid,
             'procedure': run['procedure'],
-            'ticket': (spec.get('ticket') or {}).get('key'),
+            'ticket': (spec.get('ticket') or spec.get('idea') or {}).get('key'),
             'sf_commit': spec.get('sf_commit'),
             'workdir': spec.get('workdir'),
             'started': previous.get('started') or time.time(),
@@ -714,9 +792,11 @@ def pause_of(handle_client, rid, timeout=0.0):
 
 def wait_next(dbos_client, rid, after_seq, deadline):
     """The run's next pause or end after `after_seq`, or None when the worker has not answered by the deadline."""
+    # A card the driver posted (`asking`) is answered in Pane, so the client waits through it for what follows; at the deadline it shows
+    # the card's pause.
     while time.time() < deadline:
         pause = pause_of(dbos_client, rid, timeout=min(5.0, max(0.1, deadline - time.time())))
-        if pause and pause['seq'] > after_seq and pause['state'] != 'finished':
+        if pause and pause['seq'] > after_seq and pause['state'] not in ('finished', 'asking'):
             return pause
         status = dbos_client.retrieve_workflow(rid).get_status()
         if status.status in ('SUCCESS', 'ERROR', 'CANCELLED', 'MAX_RECOVERY_ATTEMPTS_EXCEEDED'):
@@ -726,9 +806,10 @@ def wait_next(dbos_client, rid, after_seq, deadline):
                 if final and final['state'] in ('done', 'failed', 'refused')
                 else {'seq': -1, 'state': 'failed', 'error': f'run {status.status}: {status.error}'}
             )
-        if not pause or pause['seq'] <= after_seq or pause['state'] == 'finished':
+        if not pause or pause['seq'] <= after_seq or pause['state'] in ('finished', 'asking'):
             time.sleep(0.5)
-    return None
+    pause = pause_of(dbos_client, rid)
+    return pause if pause and pause['seq'] > after_seq and pause['state'] == 'asking' else None
 
 
 def show(rid, pause):
@@ -745,6 +826,10 @@ def show(rid, pause):
     if pause['state'] in ('failed', 'refused'):
         print(json.dumps({'run_id': rid, 'status': pause['state'], 'error': pause.get('error')}, indent=1))
         return 1
+    if pause['state'] == 'asking':
+        print((pause.get('task') or '').rstrip())
+        print(f'\n---\nThe run asks the owner on its card in Pane (run {rid}); it goes on from the answer there.')
+        return 0
     if pause.get('retry'):
         print(f'Step {pause["step"]} failed:\n{pause["error"]}')
         print(f'\n---\nFix it, then run: skill-run --resume {rid}')
@@ -841,6 +926,46 @@ def ticket(options):
             'answers': {},
             'agent_steps': [],
             'env': kept_env(os.environ, options.env or []),
+        }
+        dbos_client.enqueue({'queue_name': QUEUE, 'workflow_name': WORKFLOW, 'workflow_id': rid, 'app_version': APP_VERSION}, spec)
+    if options.no_wait:
+        print(rid)
+        return 0
+    return show(rid, wait_next(dbos_client, rid, 0, time.time() + options.wait))
+
+
+def idea(options):
+    found = re.fullmatch(r'([\w.-]+/[\w.-]+)#(\d+)', options.key)
+    if not found:
+        print(f'durable-run: {options.key!r} is not OWNER/REPO#N.', file=sys.stderr)
+        return 2
+    repo, number = found.group(1), int(found.group(2))
+    key = f'{repo}#{number}'
+    # One run per issue, whatever commit or event: every later event for the issue (a second label, a webhook and the sweep) attaches.
+    rid = hashlib.sha256(f'idea {key}'.encode()).hexdigest()[:24]
+    dbos_client = client()
+    if not dbos_client.list_workflows(workflow_ids=[rid]):
+        sf = sf_root()
+        commit = git_head(sf)
+        if not commit:
+            print(f'durable-run: {sf} is not a software-factory checkout (set SOFTWARE_FACTORY).', file=sys.stderr)
+            return 2
+        pin = pin_tree(sf, commit)
+        workdir = Path(options.workdir or state_home() / 'ideas' / f'{repo.replace("/", "__")}-{number}').resolve()
+        workdir.mkdir(parents=True, exist_ok=True)
+        env = kept_env(os.environ, options.env or [])
+        # The research procedure runs from the pin and writes into the run's own folder, never a project checkout.
+        env.update({'SOFTWARE_FACTORY': str(pin), 'UI_RESEARCH_HOME': str(workdir / 'research')})
+        spec = {
+            'skill_dir': str(pin / 'procedures' / 'idea'),
+            'pin_root': str(pin),
+            'sf_commit': commit,
+            'idea': {'key': key, 'repo': repo, 'number': number},
+            'workdir': str(workdir),
+            'input': {'repo': repo, 'number': number, 'note': '', 'software_factory': str(pin)},
+            'answers': {},
+            'agent_steps': [],
+            'env': env,
         }
         dbos_client.enqueue({'queue_name': QUEUE, 'workflow_name': WORKFLOW, 'workflow_id': rid, 'app_version': APP_VERSION}, spec)
     if options.no_wait:
@@ -990,6 +1115,13 @@ def main(argv=None):
     p.add_argument('--no-wait', action='store_true')
     p.add_argument('--wait', type=float, default=float(os.environ.get('DURABLE_WAIT', str(4 * 3600))))
     p.set_defaults(handler=ticket)
+    p = commands.add_parser('idea')
+    p.add_argument('key', help='OWNER/REPO#N')
+    p.add_argument('--workdir', help="the run's own folder (default <state>/ideas/<owner>__<repo>-<n>)")
+    p.add_argument('--env', action='append')
+    p.add_argument('--no-wait', action='store_true')
+    p.add_argument('--wait', type=float, default=float(os.environ.get('DURABLE_WAIT', str(4 * 3600))))
+    p.set_defaults(handler=idea)
     p = commands.add_parser('answer')
     p.add_argument('run')
     p.add_argument('--input')
