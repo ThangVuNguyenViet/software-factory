@@ -52,7 +52,7 @@ MAP = {
 
 
 class SdlcCheck(unittest.TestCase):
-    def run_check(self, answers, *args, loop_ran=None):
+    def run_check(self, answers, *args, loop_ran=None, driven=False):
         with tempfile.TemporaryDirectory() as tmp:
             for slug, record in (loop_ran or {}).items():  # the ticket loop's ledger records on the Mac (on_github.py)
                 (Path(tmp) / 'ledger' / 'loop-ran').mkdir(parents=True, exist_ok=True)
@@ -60,7 +60,7 @@ class SdlcCheck(unittest.TestCase):
             fake = Path(tmp) / 'answers.json'
             fake.write_text(json.dumps(answers))
             spec = json.loads((ROOT / 'sdlc' / 'sdlc.json').read_text())
-            spec['repos'] = [r for r in spec['repos'] if r['slug'] == REPO]
+            spec['repos'] = [{**r, 'driven': driven} for r in spec['repos'] if r['slug'] == REPO]
             spec_path = Path(tmp) / 'sdlc.json'
             spec_path.write_text(json.dumps(spec))
             log = Path(tmp) / 'log'
@@ -373,6 +373,59 @@ def with_ledger(answers, ledger=LEDGER, open_issues=()):
 
 def use_case_ticket(body):
     return {**TICKET, 'title': 'SALES-1: rank moves across Traffic, CR and AOV', 'body': f'Research: research/x.md\n\n{body}'}
+
+
+CONFIGS = ROOT / 'tests' / 'fixtures' / 'project-config'
+
+
+class ProjectConfig(unittest.TestCase):
+    """sf#257: a driven project's one config, its ship.json read from its default branch, is checked by the start gate, so a
+    misconfigured project fails at `start <n>`, not mid-run. The step order is software-factory's; a project overrides agents and
+    models only."""
+
+    run_check = SdlcCheck.run_check
+    base_answers = SdlcCheck.base_answers
+
+    def start(self, config, driven=True):
+        answers = self.base_answers(ticket={**TICKET, 'body': 'Do it.\n\nResearch: research/x.md'})
+        if config is not None:
+            text = (CONFIGS / config).read_text()
+            answers[f'repos/{REPO}/contents/ship.json'] = {'content': base64.b64encode(text.encode()).decode()}
+        done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10', driven=driven)
+        return done
+
+    def test_a_valid_config_starts(self):
+        done = self.start('valid.json')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('every start item is on the ticket', done.stdout)
+
+    def test_missing_ui_globs_may_not_start(self):
+        done = self.start('missing-ui-globs.json')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('- ship.json has no ui.globs', done.stdout)
+
+    def test_an_unknown_agent_may_not_start(self):
+        done = self.start('unknown-agent.json')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('- ship.json agents.build names agent codex', done.stdout)
+        self.assertIn('pi, claude', done.stdout)
+
+    def test_a_project_overrides_only_agents_and_models_never_the_steps_or_their_order(self):
+        done = self.start('step-order.json')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('- ship.json gateMode is "nightly"', done.stdout)
+        self.assertIn('- ship.json agents.deploy is not an agent step', done.stdout)
+        for key in ('after', 'minutes', 'tools'):
+            self.assertIn(f'- ship.json agents.build.{key}: a project sets only agents and model', done.stdout)
+
+    def test_a_driven_project_with_no_config_may_not_start(self):
+        done = self.start(None)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('- no ship.json on the default branch', done.stdout)
+
+    def test_a_project_not_yet_driven_is_not_checked(self):
+        done = self.start(None, driven=False)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
 class Trace(unittest.TestCase):

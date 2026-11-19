@@ -21,6 +21,7 @@
     { "name": "provider-neutral ship", "run": "node lint/check-ship-provider-neutral.mjs && node --test lint/*.test.mjs", "static": true },
     { "name": "AO role tools", "run": "cd review && pnpm install --frozen-lockfile --silent && cd ../pi/ao-role-tools && npm ci --ignore-scripts --legacy-peer-deps && node --test *.test.mjs", "static": true }
   ],
+  "ui": { "globs": [] },
   "design": {
     "layers": [
       { "name": "Procedures", "kind": "procedure", "files": ["*.procedure.yaml"], "watch": ["procedures/", "skills/"] },

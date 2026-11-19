@@ -111,6 +111,8 @@ class TicketRunTest(unittest.TestCase):
         self.checkout.mkdir()
         git(self.checkout, 'init', '-q', '-b', 'main')
         (self.checkout / 'README.md').write_text('project\n')
+        # The project's one config (sf#257): the gate and the UI globs, no agent overrides.
+        (self.checkout / 'ship.json').write_text(json.dumps({'gate': 'true', 'ui': {'globs': ['src/**']}}))
         git(self.checkout, 'add', '.')
         git(self.checkout, 'commit', '-q', '-m', 'one')
         (self.checkout / 'wip.txt').write_text('owner WIP\n')
@@ -308,6 +310,33 @@ class TicketRunTest(unittest.TestCase):
             self.assertNotIn('commit B', brief)
             self.assertNotIn('NEW TEMPLATE', brief)
         self.assertEqual(self.outcome(run)['sf_commit'], self.commit_a)
+
+    def test_the_projects_config_picks_the_agent_and_model_of_a_step_and_keeps_its_tools(self):
+        (self.work / 'ship.json').write_text(
+            json.dumps({'gate': 'true', 'ui': {'globs': []}, 'agents': {'build': {'agents': ['claude'], 'model': 'model-7'}}})
+        )
+        self.worker()
+        done = self.ticket()
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        self.assertEqual(json.loads(done.stdout)['result']['summary'], 'widget built by claude')
+        [argv] = self.argvs()
+        self.assertEqual(argv[:2], ['claude', '-p'])
+        self.assertEqual(argv[argv.index('--model') + 1], 'model-7')
+        self.assertIn('Write', argv[argv.index('--allowedTools') + 1], 'the build step keeps its own tool profile')
+        run = json.loads(done.stdout)['run_id']
+        self.assertEqual(self.outcome(run)['steps'][-1]['model'], 'model-7')
+
+    def test_a_misconfigured_project_fails_at_start_and_no_run_begins(self):
+        (self.work / 'ship.json').write_text(json.dumps({'gate': 'true', 'agents': {'build': {'agents': ['codex'], 'tools': 'build'}}}))
+        self.worker()
+        done = self.ticket()
+        self.assertEqual(done.returncode, 1, done.stderr + done.stdout)
+        for said in ('ship.json has no ui.globs', 'agents.build names agent codex', 'agents.build.tools'):
+            self.assertIn(said, done.stderr)
+        self.assertEqual(done.stdout, '')
+        self.assertEqual(self.gh_calls('pr list'), [])
+        self.assertEqual(self.briefs(), [])
+        self.assertFalse((self.tmp / 'state' / 'runs').exists())
 
     def test_a_step_in_the_main_checkout_or_on_another_open_prs_branch_is_refused(self):
         self.worker()

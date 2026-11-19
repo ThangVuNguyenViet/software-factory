@@ -1,0 +1,6 @@
+{
+  "steps": [{ "name": "check", "run": "npm run check", "static": true }],
+  "gateMode": "train",
+  "ui": { "globs": ["src/**/*.tsx", "src/**/*.css"] },
+  "agents": { "build": { "agents": ["claude"], "model": "claude-sonnet-5-5" } }
+}
