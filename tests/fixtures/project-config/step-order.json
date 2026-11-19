@@ -1,0 +1,6 @@
+{
+  "steps": [{ "name": "check", "run": "npm run check" }],
+  "ui": { "globs": ["src/**"] },
+  "gateMode": "nightly",
+  "agents": { "deploy": { "model": "x" }, "build": { "tools": "build", "minutes": 600, "after": "survey" } }
+}

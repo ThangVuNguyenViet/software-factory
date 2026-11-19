@@ -132,7 +132,7 @@ class OneRoundTest(TicketFixture):
             "python3 -c \"import os, pathlib; d = pathlib.Path(os.environ['SHIP_REPORT']) / 'pairs'; d.mkdir(parents=True, exist_ok=True); "
             "[(d / f'home-{side}.png').write_bytes(b'png') for side in ('before', 'after')]\""
         )
-        (self.work / 'ship.json').write_text(json.dumps({'ui': {'globs': ['*.txt'], 'capture': make}}))
+        (self.work / 'ship.json').write_text(json.dumps({'gate': 'true', 'ui': {'globs': ['*.txt'], 'capture': make}}))
         git(self.work, 'add', 'ship.json')
         git(self.work, 'commit', '-qm', 'capture config')
         blocking = '- home: the save button overlaps the title' if verdict == 'fix' else '- None.'

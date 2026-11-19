@@ -38,8 +38,9 @@ A ticket run (sf#251) is pinned: `ticket` archives software-factory ($SOFTWARE_F
 <the database's folder>/pins/<commit>/ once, and the run reads its procedure, scripts and agent config only from there, so a newer
 commit never changes a run in flight. This file, the driver, is not pinned: a change to the order of a workflow's DBOS steps raises
 APP_VERSION, and only once the runs in flight have drained. Its agent steps take their argv, model, tool profile and time cap from
-libexec/durable-agents.json at the pin and the step's `agent` block: Pi (`pi -p --mode json`) first, `claude -p` when Pi is not on PATH,
-and DURABLE_AGENT over both. Before every step the driver refuses a working directory that is the main checkout or the branch of an
+libexec/durable-agents.json at the pin and the step's `agent` block, with the project's ship.json `agents` override (which agents, which
+model; checked at start by libexec/project_config.py, sf#257) over that: Pi (`pi -p --mode json`) first, `claude -p` when Pi is not on
+PATH, and DURABLE_AGENT over all of them. Before every step the driver refuses a working directory that is the main checkout or the branch of an
 open PR that does not close the ticket. A step whose `agent` block sets `detached` (the reviewers, sf#254) runs in a throwaway detached
 clone of the head (its own refs, no remote), told only that folder; a step that still changed the branch or the worktree is refused.
 Its tool profile's `deny` list is passed too.
@@ -75,6 +76,9 @@ except ImportError:
     uv = shutil.which('uv') or str(Path.home() / '.local/bin/uv')
     args = [uv, 'run', '-q', '--no-project', '--python', PYTHON, '--with', DBOS_PIN, '--with', YAML_PIN, 'python', __file__]
     os.execv(uv, args + sys.argv[1:])
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import project_config
 
 APP = 'software-factory-durable'
 # Pinned: DBOS recovers only runs of the worker's own version, and an unpinned version is a hash of the source, so any edit would strand
@@ -545,7 +549,10 @@ def register():
                 task += handoff(spec, state)
             answer, problem, used = answers.get(name), None, {}
             if answer is None and (name in agents or (ticket and step.get('agent'))):
-                got = agent(task, answer_keys(step), spec, step.get('agent'))
+                # The project's override (ship.json agents: which agents, which model) over the step's own block; the step keeps its
+                # tool profile and time cap.
+                step_agent = {**(step.get('agent') or {}), **(spec.get('project_agents') or {}).get(name, {})}
+                got = agent(task, answer_keys(step), spec, step_agent)
                 answer, problem = got.get('answer'), got.get('error')
                 used = {key: got[key] for key in ROW_KEYS if key in got and key != 'error'}
             while answer is None or missing(step, answer):
@@ -909,6 +916,19 @@ def ticket(options):
         rid = None
     if rid is None:
         pin = pin_tree(sf, commit)
+        # The project's one config, ship.json in the run's worktree, is checked against the pin before a run is queued, so a
+        # misconfigured project fails here and never mid-run; its agent overrides are kept in the spec, so a resumed run, or a step
+        # that edits ship.json, runs every step as it was configured at start (sf#257).
+        config_file = workdir / 'ship.json'
+        try:
+            config = json.loads(config_file.read_text()) if config_file.exists() else None
+        except ValueError:
+            config = 'not JSON'
+        problems = ['no ship.json in the worktree'] if config is None else project_config.problems(config, pin)
+        if problems:
+            print(f'durable-run: {key} may not start, its project config is wrong:', file=sys.stderr)
+            print('\n'.join(f'- {problem}' for problem in problems), file=sys.stderr)
+            return 1
         skill_dir = pin / 'procedures' / 'ticket'
         head = git_head(workdir)
         start_input = {'repo': repo, 'number': number, 'checkout': str(checkout)}
@@ -926,6 +946,7 @@ def ticket(options):
             # A handed-off build (`ship handoff`): the builder's summary and the worktree's head are the build's answer.
             'answers': {'build': {'summary': options.summary, 'head': head}} if options.summary else {},
             'agent_steps': [],
+            'project_agents': project_config.overrides(config),
             'env': kept_env({**os.environ, 'SOFTWARE_FACTORY': str(sf)}, options.env or []),
         }
         dbos_client.enqueue({'queue_name': QUEUE, 'workflow_name': WORKFLOW, 'workflow_id': rid, 'app_version': APP_VERSION}, spec)
