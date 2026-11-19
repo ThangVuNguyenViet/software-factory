@@ -22,16 +22,29 @@ GH = """\
 import json, os, sys, time
 from pathlib import Path
 fixture = Path(os.environ['FAKE_DIR'])
+args = sys.argv[1:]
 with open(fixture / 'gh.log', 'a') as log:
-    log.write(' '.join(sys.argv[1:]) + '\\n')
-if sys.argv[1:3] == ['pr', 'list']:
+    log.write(' '.join(args) + '\\n')
+def flag(name):
+    return args[args.index(name) + 1] if name in args else None
+if args[:2] == ['pr', 'list']:
     while (fixture / 'gh-hold').exists():
         time.sleep(0.1)
-    print((fixture / 'prs.json').read_text())
-elif sys.argv[1:3] == ['issue', 'view']:
-    print(json.dumps({{'title': 'Make the widget', 'body': 'Build the widget, test first.', 'url': 'https://github.com/o/r/issues/7'}}))
+    prs = json.loads((fixture / 'prs.json').read_text())
+    if flag('--head'):
+        prs = [pr for pr in prs if pr['headRefName'] == flag('--head')]
+    print(json.dumps(prs))
+elif args[:2] == ['pr', 'create']:
+    prs = json.loads((fixture / 'prs.json').read_text())
+    prs.append({{'number': 21, 'title': flag('--title'), 'headRefName': flag('--head'), 'body': flag('--body'), 'files': []}})
+    (fixture / 'prs.json').write_text(json.dumps(prs))
+    print('https://github.com/o/r/pull/21')
+elif args[:2] == ['issue', 'view']:
+    labels = json.loads((fixture / 'labels.json').read_text()) if (fixture / 'labels.json').exists() else []
+    print(json.dumps({{'title': 'Make the widget', 'body': 'Build the widget, test first.', 'url': 'https://github.com/o/r/issues/7',
+                      'labels': [{{'name': name}} for name in labels]}}))
 else:
-    sys.exit('fake gh: ' + ' '.join(sys.argv[1:]))
+    sys.exit('fake gh: ' + ' '.join(args))
 """
 
 RUNPANE = """\
@@ -48,11 +61,13 @@ if (fixture / 'pane-down').exists():
 print(json.dumps({{'ok': True, 'panes': [{{'id': 'p-1', 'name': 'nestle graph', 'branch': 'graph-124'}}]}}))
 """
 
-# A fake agent: it writes the brief and argv it got, waits while a hold file exists, and answers. `pi` answers as `pi -p --mode json`
-# does (one JSON event per line, the reply in message_end), `claude` as `claude -p` does (plain text, the answer on its last line).
+# A fake agent: it writes the brief and argv it got, waits while a hold file exists, then works as any agent might: it writes a file and
+# commits it where it runs (the builder's commit is the change; a reviewer's must never reach the branch), and answers every key the
+# preamble asks for, from answers.json when the test gave one (HEADSHA there becomes the commit it was started on). `pi` answers as
+# `pi -p --mode json` does (one JSON event per line, the reply in message_end), anything else as `claude -p` does (the answer last).
 AGENT = """\
 #!{python}
-import json, os, sys, time
+import json, os, re, subprocess, sys, time
 from pathlib import Path
 fixture = Path(os.environ['FAKE_DIR'])
 brief = sys.stdin.read()
@@ -63,7 +78,21 @@ with open(fixture / 'argv.jsonl', 'a') as log:
     log.write(json.dumps([name] + sys.argv[1:]) + '\\n')
 while (fixture / 'hold').exists():
     time.sleep(0.1)
-reply = 'Built it.\\n' + json.dumps({{'summary': 'widget built by ' + name, 'head': 'abc1234'}})
+git = lambda *a: subprocess.run(['git', '-c', 'user.email=a@a', '-c', 'user.name=a', *a], capture_output=True, text=True).stdout.strip()
+started = git('rev-parse', 'HEAD')
+Path(f'by-{{name}}-{{count}}.txt').write_text('agent work\\n')
+git('add', '.')
+git('commit', '-qm', 'agent work\\n\\nCloses #7')
+keys = re.search(r'exactly these keys: ([^.]+)\\.', brief).group(1).split(', ')
+canned = json.loads((fixture / 'answers.json').read_text()) if (fixture / 'answers.json').exists() else {{}}
+values = {{
+    'summary': 'widget built by ' + name,
+    'head': git('rev-parse', 'HEAD'),
+    'review': '## Standards\\n\\n- None.\\n\\n## Spec\\n\\n- None.\\n\\nNo findings on either axis.',
+    'graphs': 'flowchart LR\\n  ticket --> widget',
+}}
+answer = {{key: str(canned.get(key, values.get(key, 'x'))).replace('HEADSHA', started) for key in keys}}
+reply = 'Done.\\n' + json.dumps(answer)
 if name == 'pi':
     usage = {{'input': 1200, 'output': 300, 'cacheRead': 0, 'cacheWrite': 0, 'totalTokens': 1500, 'cost': {{'total': 0.0125}}}}
     message = {{'role': 'assistant', 'content': [{{'type': 'text', 'text': reply}}], 'model': 'fake-model', 'usage': usage}}
@@ -74,6 +103,55 @@ else:
     print(reply)
 """
 
+# software-factory's `bin/ship` in the fixture's software-factory tree: it logs each call and does what the ticket run's scripts read.
+# Flag files make the preflight or the gate fail, the gate wait for the train, or the gate hold.
+SHIP = """\
+#!{python}
+import json, os, subprocess, sys, time
+from pathlib import Path
+fixture = Path(os.environ['FAKE_DIR'])
+args = sys.argv[1:]
+with open(fixture / 'ship.log', 'a') as log:
+    log.write(' '.join(args) + '\\n')
+def flag(name):
+    return args[args.index(name) + 1] if name in args else None
+verb = args[0]
+head = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+if verb == 'preflight':
+    if (fixture / 'preflight-fails').exists():
+        sys.exit('preflight: ruff check failed: widget.py:1 E501 line too long')
+    print('preflight passed in 2.1 s: clean tree, 1 commit names o/r#7, 3 static steps')
+elif verb == 'path':
+    print(fixture / 'reports')
+elif verb == 'diff':
+    report = Path(flag('--report'))
+    report.mkdir(parents=True, exist_ok=True)
+    (report / 'diffstat.txt').write_text(' src/widget.py | 3 +++\\n 1 file changed, 3 insertions(+)\\n')
+    (report / 'commits.txt').write_text('abc1234 widget\\n')
+    print('diff written to', report)
+elif verb == 'gate':
+    while (fixture / 'gate-hold').exists():
+        time.sleep(0.1)
+    report = Path(flag('--report'))
+    report.mkdir(parents=True, exist_ok=True)
+    if (fixture / 'gate-train').exists():
+        gate = {{'ok': False, 'trainWaiting': True, 'commit': head, 'steps': []}}
+    else:
+        ok = not (fixture / 'gate-fails').exists()
+        gate = {{'ok': ok, 'commit': head, 'steps': [{{'step': 'tests', 'static': False, 'exitCode': 0 if ok else 1}}]}}
+    (report / 'gate.json').write_text(json.dumps(gate))
+    sys.exit(0 if gate['ok'] or gate.get('trainWaiting') else 1)
+elif verb == 'review-page' and args[1] == 'build':
+    body = Path(flag('--body')).read_text()
+    Path(flag('--out')).write_text(f'<html><h1>{{flag("--title")}}</h1>ship merge {{flag("--pr")}} --commit {{flag("--commit")}}{{body}}</html>')
+elif verb == 'publish':
+    pr, commit = flag('--pr'), flag('--commit')
+    print(json.dumps({{'pr': int(pr), 'commit': commit, 'publisher': 'local', 'link': flag('--page'), 'call': None, 'recorded': True,
+                      'merge_command': f'ship merge {{pr}} --repo o/r --commit {{commit}}'}}))
+else:
+    sys.exit('fake ship: ' + ' '.join(args))
+"""
+
 
 def git(folder, *args):
     return subprocess.run(
@@ -82,7 +160,10 @@ def git(folder, *args):
 
 
 @unittest.skipUnless(Path(UV).exists(), 'durable-run runs on uv')
-class TicketRunTest(unittest.TestCase):
+class TicketFixture(unittest.TestCase):
+    """A fixture software-factory (the real procedures/ticket, the agent config, review/ui-review.mjs and a fake bin/ship) and a
+    project with its main checkout, a ticket worktree and an origin, with fakes on a PATH that holds nothing else."""
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.fake = self.tmp / 'fake'
@@ -90,7 +171,7 @@ class TicketRunTest(unittest.TestCase):
         self.bin = self.tmp / 'bin'
         self.bin.mkdir()
         # Only the fakes and the tools a run needs: the real gh, pi, claude and runpane must never be reached.
-        for tool, source in (('git', shutil.which('git')), ('python3', sys.executable), ('uv', UV)):
+        for tool, source in (('git', shutil.which('git')), ('python3', sys.executable), ('uv', UV), ('node', shutil.which('node'))):
             (self.bin / tool).symlink_to(source)
         for tool, text in (('gh', GH), ('runpane', RUNPANE), ('pi', AGENT), ('claude', AGENT)):
             self.tool(tool, text)
@@ -101,6 +182,12 @@ class TicketRunTest(unittest.TestCase):
         (self.sf / 'libexec').mkdir()
         shutil.copytree(ROOT / 'procedures' / 'ticket', self.sf / 'procedures' / 'ticket')
         shutil.copy(ROOT / 'libexec' / 'durable-agents.json', self.sf / 'libexec' / 'durable-agents.json')
+        (self.sf / 'review').mkdir()
+        shutil.copy(ROOT / 'review' / 'ui-review.mjs', self.sf / 'review' / 'ui-review.mjs')
+        shutil.copy(ROOT / 'review' / 'ui-review-brief.md', self.sf / 'review' / 'ui-review-brief.md')
+        (self.sf / 'bin').mkdir()
+        (self.sf / 'bin' / 'ship').write_text(SHIP.format(python=sys.executable))
+        (self.sf / 'bin' / 'ship').chmod(0o755)
         git(self.sf, 'init', '-q')
         git(self.sf, 'add', '.')
         git(self.sf, 'commit', '-q', '-m', 'A')
@@ -113,6 +200,10 @@ class TicketRunTest(unittest.TestCase):
         (self.checkout / 'README.md').write_text('project\n')
         git(self.checkout, 'add', '.')
         git(self.checkout, 'commit', '-q', '-m', 'one')
+        self.origin = self.tmp / 'origin.git'
+        git(self.tmp, 'init', '-q', '--bare', str(self.origin))
+        git(self.checkout, 'remote', 'add', 'origin', str(self.origin))
+        git(self.checkout, 'push', '-q', 'origin', 'main')
         (self.checkout / 'wip.txt').write_text('owner WIP\n')
         self.work = self.tmp / 'project-ticket-7'
         git(self.checkout, 'worktree', 'add', '-q', '-b', 'ticket-7', str(self.work))
@@ -176,7 +267,8 @@ class TicketRunTest(unittest.TestCase):
         return subprocess.run([str(DURABLE), *args], check=False, capture_output=True, text=True, env=env or self.env, timeout=120)
 
     def briefs(self):
-        return [path.read_text() for path in sorted(self.fake.glob('brief-*.txt'))]
+        found = sorted(self.fake.glob('brief-*.txt'), key=lambda path: int(path.stem.split('-')[1]))
+        return [path.read_text() for path in found]
 
     def argvs(self):
         path = self.fake / 'argv.jsonl'
@@ -203,6 +295,16 @@ class TicketRunTest(unittest.TestCase):
             time.sleep(0.2)
         self.fail('timed out')
 
+    def ship_calls(self):
+        path = self.fake / 'ship.log'
+        return [line.split(' ')[0] for line in path.read_text().splitlines()] if path.exists() else []
+
+    def shown(self, done):
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        return json.loads(done.stdout)
+
+
+class TicketRunTest(TicketFixture):
     def test_a_ticket_run_surveys_the_work_in_flight_and_briefs_one_headless_pi_agent(self):
         self.worker()
         done = self.ticket()
@@ -210,33 +312,36 @@ class TicketRunTest(unittest.TestCase):
         shown = json.loads(done.stdout)
         self.assertEqual(shown['status'], 'done')
         self.assertEqual(shown['result']['summary'], 'widget built by pi')
+        self.assertEqual(shown['result']['outcome'], 'reviewed')
         run = shown['run_id']
 
         # Pi is the shipped default, run as `pi -p --mode json` with the build step's tool profile.
-        [argv] = self.argvs()
+        argv = self.argvs()[0]
         self.assertEqual(argv[:4], ['pi', '-p', '--mode', 'json'])
         self.assertIn('--tools', argv)
         self.assertIn('edit', argv[argv.index('--tools') + 1])
 
         # The brief carries the ticket and the whole survey: open PRs and their files, the main checkout's branch and dirty files,
         # the worktrees and the Pane panes.
-        [brief] = self.briefs()
+        brief = self.briefs()[0]
         for seen in ('Make the widget', '#12', 'graph-124', 'src/graph.py', 'wip.txt', 'main', str(self.work), 'nestle graph'):
             self.assertIn(seen, brief)
 
         outcome = self.outcome(run)
-        self.assertEqual(outcome['outcome'], 'done')
+        self.assertEqual(outcome['outcome'], 'reviewed')
         self.assertEqual(outcome['ticket'], 'o/r#7')
         self.assertEqual(outcome['sf_commit'], self.commit_a)
         steps = {row['step']: row for row in outcome['steps'] if row['state'] == 'finished'}
-        self.assertEqual(list(steps), ['survey', 'build'])
+        self.assertEqual(
+            list(steps), ['survey', 'method', 'build', 'preflight', 'diff', 'gate', 'capture', 'review', 'graphs', 'page', 'close']
+        )
         self.assertEqual(steps['build']['agent'], 'pi')
         self.assertEqual(steps['build']['tokens'], 1500)
         self.assertAlmostEqual(steps['build']['cost'], 0.0125)
         self.assertEqual(outcome['inflight']['prs'][0]['number'], 12)
 
         page = self.page(run)
-        for seen in ('o/r#7', self.commit_a[:7], 'survey', 'build', 'pi', '1,500', 'graph-124', 'done'):
+        for seen in ('o/r#7', self.commit_a[:7], 'survey', 'build', 'pi', '1,500', 'graph-124', 'reviewed'):
             self.assertIn(seen, page)
 
     def test_claude_is_the_fallback_when_pi_is_missing_and_DURABLE_AGENT_still_wins(self):
@@ -250,7 +355,8 @@ class TicketRunTest(unittest.TestCase):
         self.assertEqual(self.argvs()[0][:2], ['claude', '-p'])
         # Pane down never stops the survey: the brief says so.
         self.assertIn('Pane unreachable', self.briefs()[0])
-        self.assertEqual(self.outcome(run)['steps'][-1]['agent'], 'claude')
+        build = [row for row in self.outcome(run)['steps'] if row['step'] == 'build']
+        self.assertEqual(build[0]['agent'], 'claude')
 
         # DURABLE_AGENT, a JSON argv, overrides the config for every agent step.
         own = self.tmp / 'own-agent'
@@ -299,11 +405,12 @@ class TicketRunTest(unittest.TestCase):
         second.wait()
         (self.fake / 'hold').unlink()
         self.worker()
-        self.wait_for(lambda: (self.run_dir(run) / 'outcome.json').exists() and self.outcome(run)['outcome'] == 'done')
+        self.wait_for(lambda: (self.run_dir(run) / 'outcome.json').exists() and self.outcome(run)['outcome'] == 'reviewed')
 
         briefs = self.briefs()
-        self.assertEqual(len(briefs), 2)  # the cut-off agent step ran again
-        self.assertEqual(len(self.gh_calls('pr list')), 2)  # the cut-off survey ran again, the finished one never
+        self.assertEqual(len([brief for brief in briefs if 'Build the ticket' in brief]), 2)  # the cut-off agent step ran again
+        surveys = [call for call in self.gh_calls('pr list') if '--head' not in call]  # the page step finds the PR with --head
+        self.assertEqual(len(surveys), 2)  # the cut-off survey ran again, the finished one never
         for brief in briefs:
             self.assertNotIn('commit B', brief)
             self.assertNotIn('NEW TEMPLATE', brief)

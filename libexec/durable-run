@@ -7,10 +7,11 @@ restart, a crash or a reboot resumes it at the first unfinished step and never r
   durable-run start SKILL_DIR [--input FILE] [--workdir DIR] [--answers FILE] [--agent-steps a,b] [--env K=V ...] [--no-wait]
                                            start a run (the same skill, worktree, commit and input is the same run), wait for its
                                            first pause or its end, and print it
-  durable-run ticket OWNER/REPO#N --workdir DIR --checkout DIR [--no-wait]
+  durable-run ticket OWNER/REPO#N --workdir DIR --checkout DIR [--summary TEXT] [--no-wait]
                                            the ticket run after the owner's `start <n>` (procedures/ticket, sf#251): pinned to the
                                            software-factory commit it starts on, refused in the main checkout or on another open PR's
-                                           branch; a second start of the ticket attaches to its run
+                                           branch; a second start of the ticket attaches to its run. --summary: the build is done
+                                           (`ship handoff`, sf#254), so the run starts its round at the preflight with no build agent
   durable-run answer RUN [--input FILE]    answer the run's pause (a failed step: no input retries it), then print the next pause
   durable-run status [RUN] [--json]        every run with where it is, or one run's steps
   durable-run install | uninstall          load or remove the launchd agent (~/Library/LaunchAgents/dev.dartdesk.durable-run.plist)
@@ -38,7 +39,9 @@ commit never changes a run in flight. This file, the driver, is not pinned: a ch
 APP_VERSION, and only once the runs in flight have drained. Its agent steps take their argv, model, tool profile and time cap from
 libexec/durable-agents.json at the pin and the step's `agent` block: Pi (`pi -p --mode json`) first, `claude -p` when Pi is not on PATH,
 and DURABLE_AGENT over both. Before every step the driver refuses a working directory that is the main checkout or the branch of an
-open PR that does not close the ticket.
+open PR that does not close the ticket. A step whose `agent` block sets `detached` (the reviewers, sf#254) runs in a throwaway detached
+checkout of the head, removed after it, so nothing it writes or commits reaches the branch; its tool profile's `deny` list is passed too.
+A run whose end result carries an `outcome` (reviewed, gate-failed, ui-fix) records that as its outcome.
 """
 
 import argparse
@@ -52,6 +55,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -316,6 +320,9 @@ def agent_choices(config, step_agent):
         profile = (config.get('tools') or {}).get(settings.get('tools') or '', {}).get(name)
         if profile:
             argv += [arg.format(tools=profile) for arg in agent.get('tools') or []]
+        denied = (config.get('deny') or {}).get(settings.get('tools') or '', {}).get(name)
+        if denied:
+            argv += [arg.format(deny=denied) for arg in agent.get('deny') or []]
         choices.append({'name': name, 'argv': argv, 'model': settings.get('model'), 'seconds': seconds})
     return choices
 
@@ -357,6 +364,7 @@ def run_agent(task, keys, spec, step_agent=None):
         return {'error': f'no agent: {" or ".join(choice["argv"][0] for choice in choices)} is not on PATH'}
     prompt = AGENT_PREAMBLE.format(keys=', '.join(keys)) + task
     began = time.time()
+    folder = scratch_checkout(spec['workdir']) if (step_agent or {}).get('detached') else None
     try:
         done = subprocess.run(
             chosen['argv'],
@@ -364,12 +372,16 @@ def run_agent(task, keys, spec, step_agent=None):
             check=False,
             capture_output=True,
             text=True,
-            cwd=spec['workdir'],
+            cwd=folder or spec['workdir'],
             timeout=chosen['seconds'],
             env=step_env(spec),
         )
     except subprocess.TimeoutExpired:
         return {'error': f'the agent ran past its timeout of {chosen["seconds"]:.0f} s', 'agent': chosen['name']}
+    finally:
+        if folder:
+            subprocess.run(['git', '-C', spec['workdir'], 'worktree', 'remove', '--force', folder], check=False, capture_output=True)
+            shutil.rmtree(folder, ignore_errors=True)
     text, usage = reply_of(done.stdout)
     answer = last_json(text)
     if done.returncode != 0 or answer is None:
@@ -384,6 +396,13 @@ def run_agent(task, keys, spec, step_agent=None):
         'seconds': round(time.time() - began, 1),
         **{key: usage[key] for key in ('tokens', 'cost') if key in usage},
     }
+
+
+def scratch_checkout(workdir):
+    """A throwaway detached checkout of the worktree's head, for a reviewer: what it writes or commits never reaches the branch."""
+    folder = Path(tempfile.mkdtemp(prefix='review-', dir=state_home())) / 'checkout'
+    subprocess.run(['git', '-C', str(workdir), 'worktree', 'add', '-q', '--detach', str(folder), 'HEAD'], check=True, capture_output=True)
+    return str(folder)
 
 
 def git_text(folder, *args):
@@ -521,7 +540,8 @@ def handoff(spec, state):
     lines = [f'\n\n## Run handoff\n\nTicket {spec["ticket"]["key"]}: {issue.get("title", "")} {issue.get("url", "")}'.rstrip()]
     if issue.get('body'):
         lines.append('\n' + issue['body'].strip() + '\n')
-    lines.append(f'Branch {spec.get("branch")} at {(spec.get("head") or "")[:12]}, in {spec["workdir"]}.')
+    head = state.get('head') or spec.get('head') or ''
+    lines.append(f'Branch {spec.get("branch")} at {head}, in {spec["workdir"]}.')
     inflight = state.get('inflight')
     if inflight:
         lines.append('\nWork in flight (never edit what another PR or session holds):')
@@ -541,12 +561,18 @@ def handoff(spec, state):
     data = {
         'ticket': spec['ticket']['key'],
         'branch': spec.get('branch'),
-        'head': spec.get('head'),
+        'head': head,
         'workdir': spec['workdir'],
         'software_factory_commit': spec.get('sf_commit'),
         'inflight': state.get('inflight'),
     }
     return '\n'.join(lines) + '\n\n```json\n' + json.dumps(data, indent=1, ensure_ascii=False) + '\n```\n'
+
+
+def round_outcome(pause):
+    """The round's own outcome a ticket run ends with (reviewed, gate-failed, ui-fix), or None."""
+    result = pause.get('result') if pause.get('state') == 'done' else None
+    return result.get('outcome') if isinstance(result, dict) and isinstance(result.get('outcome'), str) else None
 
 
 def step_rows(history):
@@ -574,7 +600,7 @@ def record(rid, run, pause):
             'workdir': spec.get('workdir'),
             'started': previous.get('started') or time.time(),
             'updated': time.time(),
-            'outcome': OUTCOMES.get(pause.get('state'), pause.get('state')),
+            'outcome': round_outcome(pause) or OUTCOMES.get(pause.get('state'), pause.get('state')),
             'step': pause.get('step'),
             'error': pause.get('error') or pause.get('problem'),
             'result': pause.get('result'),
@@ -838,9 +864,10 @@ def ticket(options):
             'branch': git_text(workdir, 'branch', '--show-current'),
             'head': head,
             'input': start_input,
-            'answers': {},
+            # A handed-off build (`ship handoff`): the builder's summary and the worktree's head are the build's answer.
+            'answers': {'build': {'summary': options.summary, 'head': head}} if options.summary else {},
             'agent_steps': [],
-            'env': kept_env(os.environ, options.env or []),
+            'env': kept_env({**os.environ, 'SOFTWARE_FACTORY': str(sf)}, options.env or []),
         }
         dbos_client.enqueue({'queue_name': QUEUE, 'workflow_name': WORKFLOW, 'workflow_id': rid, 'app_version': APP_VERSION}, spec)
     if options.no_wait:
@@ -986,6 +1013,7 @@ def main(argv=None):
     p.add_argument('key', help='OWNER/REPO#N')
     p.add_argument('--workdir', required=True)
     p.add_argument('--checkout', required=True, help='the main checkout, which no step may touch')
+    p.add_argument('--summary', help='the build is done (ship handoff): its summary, for the reviewers')
     p.add_argument('--env', action='append')
     p.add_argument('--no-wait', action='store_true')
     p.add_argument('--wait', type=float, default=float(os.environ.get('DURABLE_WAIT', str(4 * 3600))))
