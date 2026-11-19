@@ -36,10 +36,12 @@ class Describe(unittest.TestCase):
         self.assertTrue(local_ci.describe({'ok': True, 'staticOnly': True, 'steps': []}).startswith('Static checks passed'))
 
     def test_a_failure_names_its_log_after_the_step_so_the_limit_cuts_the_path(self):
-        log = '/Users/me/.dsh/state/local-ci/o__r/' + 'd' * 40 + '.full.logs/02-tests.log'
+        log = str(Path.home() / '.dsh/state/local-ci/o__r' / ('d' * 40 + '.full.logs') / '02-tests.log')
         text = local_ci.describe({'ok': False, 'steps': [{'step': 'tests', 'exitCode': 1, 'log': log}]})
-        self.assertTrue(text.startswith('Ship gate failed on the Mac at tests; log /Users/me/'), text)
+        self.assertTrue(text.startswith('Ship gate failed on the Mac at tests; log ~/.dsh/state/local-ci/o__r/'), text)
+        self.assertNotIn(str(Path.home()), text)
         self.assertLessEqual(len(text), 140)
+        self.assertEqual(local_ci.short_path('/srv/logs/x.log'), '/srv/logs/x.log')
 
     def test_a_long_list_fits_githubs_140_characters(self):
         steps = [{'step': f'step number {n}', 'exitCode': 0} for n in range(30)]

@@ -115,8 +115,14 @@ TAIL_CHARACTERS = 4000
 # An environment variable whose name says it holds a secret, and token shapes that need no name, never reach a step's log.
 SECRET_NAME = re.compile(r'TOKEN|SECRET|PASSW|KEY|CREDENTIAL|PRIVATE|AUTH|COOKIE|DSN|DATABASE_URL', re.IGNORECASE)
 SECRET_SHAPES = re.compile(
-    r'gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}'
-    r'|(?:A3T[A-Z0-9]|AKIA|ASIA)[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+'
+    r'gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}'
+    r'|xox[abprs]-[A-Za-z0-9-]{10,}|(?:A3T[A-Z0-9]|AKIA|ASIA)[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+'
+)
+# A secret the step loaded itself (a .env read inside the test process) and printed as NAME=value or "name": "value".
+SECRET_ASSIGNMENT = re.compile(
+    r'([A-Za-z0-9_.-]*(?:TOKEN|SECRET|PASSW|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL|COOKIE|DSN)[A-Za-z0-9_.-]*'
+    r'["\']?\s*[:=]\s*["\']?)([^\s"\',;]{8,})',
+    re.IGNORECASE,
 )
 # The password in a URL's user:password@ part.
 URL_PASSWORD = re.compile(r'(?<=://)([^/\s:@]+):[^/\s@]+@')
@@ -227,6 +233,7 @@ def redactor(env):
         for value in values:
             line = line.replace(value, REDACTED)
         line = SECRET_SHAPES.sub(REDACTED, line)
+        line = SECRET_ASSIGNMENT.sub(lambda match: match.group(1) + REDACTED, line)
         return URL_PASSWORD.sub(lambda match: f'{match.group(1)}:{REDACTED}@', line)
 
     return redact
@@ -245,15 +252,26 @@ class StepLog:
             # Open for the step's whole run and closed by close(), after the reader thread is done with it.
             self.file = open(path, 'w', encoding='utf-8')  # noqa: SIM115
         self.reader = None
+        self.shown = True
 
     def write(self, text):
         text = self.redact(text)
         with self.lock:
-            sys.stdout.write(text)
-            sys.stdout.flush()
             if self.file is not None:
                 self.file.write(text)
                 self.file.flush()
+            # The log comes first and a stdout that cannot take a line never stops the reading: a reader that died would leave the
+            # step blocked on a full pipe, holding the machine's gate until its time limit.
+            if self.shown:
+                try:
+                    try:
+                        sys.stdout.write(text)
+                    except UnicodeEncodeError:
+                        encoding = sys.stdout.encoding or 'ascii'
+                        sys.stdout.write(text.encode(encoding, errors='replace').decode(encoding))
+                    sys.stdout.flush()
+                except (OSError, ValueError):
+                    self.shown = False
 
     def note(self, text):
         """A line of ship's own about the step, such as why it was stopped, in the log as well."""

@@ -97,6 +97,12 @@ def fit(text):
     return text if len(text) <= DESCRIPTION_LIMIT else text[: DESCRIPTION_LIMIT - 1] + '…'
 
 
+def short_path(path):
+    """A path under the home folder as ~/..., so a commit status carries more of it and no account name."""
+    home = str(Path.home())
+    return '~' + path[len(home) :] if path == home or path.startswith(home + os.sep) else path
+
+
 def describe(gate):
     """The status line for one gate.json: what passed or where it failed, on the Mac, fitting GitHub's 140 characters."""
     if gate.get('trainWaiting'):
@@ -116,7 +122,7 @@ def describe(gate):
         text = f'{what} failed on the Mac at {failed.get("step", "a step")}'
         # The step's log after its name, so GitHub's limit cuts the path, never the step (sf#274).
         if failed.get('log'):
-            text += f'; log {failed["log"]}'
+            text += f'; log {short_path(failed["log"])}'
     return fit(text)
 
 

@@ -178,7 +178,13 @@ class ShipGateSteps(unittest.TestCase):
             {
                 'gateEnv': {'DB_PASSWORD': password},
                 'steps': [
-                    {'name': 'tests', 'run': f'echo "$API_TOKEN $DB_PASSWORD postgres://app:{password}x@db/x ghp_{"a" * 36}"; exit 1'}
+                    {
+                        'name': 'tests',
+                        'run': f'echo "$API_TOKEN $DB_PASSWORD postgres://app:{password}x@db/x ghp_{"a" * 36}";'
+                        # Secrets the step loaded itself, which ship's environment never held.
+                        ' echo "STRIPE_SECRET_KEY=loaded-from-dotenv-1 {\\"apiKey\\": \\"loaded-from-dotenv-2\\"} sk_live_0123456789abcdef";'
+                        ' exit 1',
+                    }
                 ],
             }
         )
@@ -189,7 +195,19 @@ class ShipGateSteps(unittest.TestCase):
             self.assertNotIn(token, text)
             self.assertNotIn(password, text)
             self.assertNotIn('ghp_aaaa', text)
-            self.assertIn('[redacted]', text)
+            self.assertNotIn('loaded-from-dotenv', text)
+            self.assertNotIn('sk_live_0123', text)
+            self.assertIn('STRIPE_SECRET_KEY=[redacted]', text)
+
+    def test_a_stdout_that_cannot_encode_a_line_does_not_stop_the_step_or_its_log(self):
+        # A test runner's check marks on an ASCII stdout: the step still finishes on its own exit code and its log keeps the line.
+        self.env['PYTHONIOENCODING'] = 'ascii'
+        self.config({'steps': [{'name': 'tests', 'run': 'echo "✓ passed × failed"; exit 1'}]})
+        done = self.gate()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        step = self.gate_json()['steps'][0]
+        self.assertIn('✓ passed × failed', Path(step['log']).read_text(encoding='utf-8'))
+        self.assertIn('? passed ? failed', done.stdout)
 
     def test_a_step_that_runs_past_the_time_limit_still_leaves_its_log_and_tail(self):
         self.env['SHIP_GATE_TIMEOUT_SECONDS'] = '1'
