@@ -300,7 +300,7 @@ const smallNote = (text, margin = 'margin-top:10px') => (text ? `<p class="small
 const table = (head, rows, className = '') => `<table${className ? ` class="${className}"` : ''}>
       <thead><tr>${head.map((name) => `<th>${inline(name)}</th>`).join('')}</tr></thead>
       <tbody>
-        ${rows.map((row) => `<tr>${row.map((value) => `<td>${inline(value)}</td>`).join('')}</tr>`).join('\n        ')}
+        ${rows.map((row) => `<tr>${row.map((value) => `<td>${value.html !== undefined ? value.html : inline(value)}</td>`).join('')}</tr>`).join('\n        ')}
       </tbody>
     </table>`;
 
@@ -370,11 +370,89 @@ const SECTIONS = {
 </section>`,
 };
 
+/** What backs a claim: its reference, or `not built` with its ticket. */
+export function evidence(item) {
+  const ticket = item.ticket && item.ticket !== 'to file' ? `<a href="${escape(item.ticket)}">#${escape(item.ticket.split('/').pop())}</a>` : item.ticket ? 'ticket to file' : '';
+  return /^not built$/i.test(item.ref.trim())
+    ? `<span class="gap">not built</span> ${ticket}`
+    : `<code>${escape(item.ref)}</code>${ticket ? ` ${ticket}` : ''}`;
+}
+
+const diagram = (item) => `<figure class="design-figure"><figcaption>${inline(item.title)}</figcaption>
+  <p class="po"><b>Product owner:</b> ${inline(item.po)}</p>
+  <pre class="mermaid">${escape(item.mermaid)}</pre>
+  ${item.caption ? `<p class="small soft">${inline(item.caption)}</p>` : ''}</figure>`;
+
+const sheetTable = (head, rows) => `<div class="sheet scroll">${table(head, rows, 'actors')}</div>`;
+
+/** The five blocks every explainer carries: success measures, system design, data flow, claims against evidence, today versus the pilot. */
+export function designSections(page) {
+  const { value, journey, success, system, dataflow, claims, today } = page;
+  const refs = (list) => list.map((id) => `<code>${escape(id)}</code>`).join(' ');
+  const dl = (pairs) => `<dl class="gloss">${pairs.map(([term, text]) => `<div><dt>${escape(term)}</dt><dd>${inline(text)}</dd></div>`).join('')}</dl>`;
+  return [
+    `<section>
+  <h2>Brief to value</h2>
+  ${dl([['Problem', `“${value.problem}” — ${value.source}`], ['Who has it', value.who], ['The pain', value.pain], ['Why now', value.why_now], ...(value.ten_star ? [['10-star version', value.ten_star]] : []), ['First version', value.mvp], ['Not doing', value.anti_goal], ['Value, in their metric', success.measures.find((measure) => measure.id === value.metric).name]])}
+</section>`,
+    `<section>
+  <h2>The journey, step by step</h2>
+  <p>One worked example. Every block below names these steps by id.</p>
+  ${sheetTable(['Step', 'Who', 'What happens', 'Screen'], journey.map((step) => [step.id, step.who, step.what, step.screen ?? '']))}
+</section>`,
+    `<section>
+  <h2>Success measures and what computes them</h2>
+  <p>Each measure is the client's own words, a definition and the code that computes it. A measure with nothing that computes it says so and names its ticket.</p>
+  ${success.measures.map((measure) => `<div class="sheet measure"><h3>${inline(measure.name)}</h3>
+    <p class="small soft">“${inline(measure.words)}” — ${inline(measure.source)}</p>
+    ${dl([['Formula', measure.formula], ['Unit', measure.unit], ['Baseline', measure.baseline], ['Target', measure.target], ['Data it needs', `${measure.data} (from ${measure.data_from})`], ['Client owner', measure.owner], ['Measured', measure.cadence], ['Journey steps', measure.steps.join(', ')]])}
+    <p><b>Validator:</b> ${evidence(measure.validator)}</p></div>`).join('\n  ')}
+  ${success.guards.length ? `<h3>Checks that keep the output honest</h3>
+  ${sheetTable(['Check', 'What it refuses', 'Steps', 'Where'], success.guards.map((guard) => [guard.name, guard.what, { html: refs(guard.steps) }, { html: evidence(guard.evidence) }]))}` : ''}
+</section>`,
+    `<section>
+  <h2>System design</h2>
+  <p>People by role, the client's systems, third parties and our services. Green is the model, teal our plain code, gray people and the client, amber a third party; dashed is not built or not wired.</p>
+  ${[system.context, system.containers, system.components, system.deployment].filter(Boolean).map(diagram).join('\n  ')}
+  <h3>Our services</h3>
+  ${sheetTable(['Service', 'What it does', 'Kind', 'Port or endpoint', 'Steps', 'Evidence'], system.services.map((service) => [service.name, service.does, service.kind, service.where, { html: refs(service.steps) }, { html: evidence(service.evidence) }]))}
+  <h3>Third parties</h3>
+  ${system.third_parties.length ? sheetTable(['Third party', 'Gives us', 'Who pays', 'Projected price'], system.third_parties.map((party) => [party.name, party.gives, party.pays, party.price])) : '<p class="small soft">None: the system calls no third party.</p>'}
+</section>`,
+    `<section>
+  <h2>Data flow, end to end</h2>
+  <p>Every input, how it is read, where it is stored, each step as code or model, the outputs and the screen that shows them.</p>
+  ${dataflow.diagrams.map(diagram).join('\n  ')}
+  <h3>Data inventory</h3>
+  ${sheetTable(['Data', 'Fields or shape', 'Comes from', 'Format and frequency', 'Today', 'Steps', 'The pilot needs'], dataflow.inventory.map((row) => [row.data, row.shape, row.from, row.format, row.status, { html: refs(row.steps) }, row.pilot]))}
+  <h3>Models and their checks</h3>
+  ${dataflow.models.length ? sheetTable(['Model call', 'Purpose and input', 'Output schema', 'Check that refuses a bad answer', 'Judged by', 'Steps', 'Evidence'], dataflow.models.map((model) => [model.call, `${model.purpose} Input: ${model.input}`, model.schema, model.check, { html: `${inline(model.evaluator.method)}<br>${evidence(model.evaluator.evidence)}` }, { html: refs(model.steps) }, { html: evidence(model.evidence) }])) : '<p class="small soft">No model call: every step is plain code.</p>'}
+</section>`,
+    `<section>
+  <h2>Claims against evidence</h2>
+  <p>Everything we have told the client, and what backs it.</p>
+  ${sheetTable(['Claim', 'Said in', 'Evidence'], claims.map((claim) => [claim.claim, claim.said_in, { html: evidence(claim.evidence) }]))}
+</section>`,
+    `<section>
+  <h2>Today versus the pilot</h2>
+  <div class="real">
+    <div class="sheet"><h3>Real today</h3><ul>${today.real.map((item) => `<li>${inline(item)}</li>`).join('')}</ul></div>
+    <div class="sheet"><h3>Generated by us today</h3><ul>${today.generated.map((item) => `<li>${inline(item)}</li>`).join('')}</ul></div>
+    <div class="sheet"><h3>Needed for the pilot</h3><ul>${today.pilot.map((item) => `<li>${inline(item.need)} <span class="small soft">(${escape(item.from)}${item.price ? `, ${escape(item.price)}` : ''})</span></li>`).join('')}</ul></div>
+  </div>
+</section>`,
+  ];
+}
+
 export function renderPage(page) {
   const legend = page.source.legend.map((item) => `<span class="${item.kind}">${item.kind === 'ok' ? '✅' : '❓'} ${escape(item.label)}</span> means ${inline(item.means)}.`).join(' ');
   const css = readFileSync(join(HERE, 'explainer.css'), 'utf8');
   const shared = readFileSync(join(HERE, '..', 'review', 'review-page.css'), 'utf8');
   const sections = page.sections.map((section) => SECTIONS[section.type](section, page).split(SCRIPT_MARK));
+  // The design blocks sit before the questions, or last when the page has none.
+  const designAt = page.sections.findIndex((section) => section.type === 'questions');
+  sections.splice(designAt === -1 ? sections.length : designAt, 0, ...designSections(page).map((html) => [html]));
+  const theme = readFileSync(join(HERE, '..', 'review', 'review-theme.js'), 'utf8');
   return `<!doctype html>
 <meta charset="utf-8">
 <title>${escape(page.title)}</title>
@@ -399,6 +477,9 @@ ${css}</style>
 ${sections.map(([html]) => html).join('\n\n')}
 </main>
 ${sections.map(([, script]) => script).filter(Boolean).join('\n')}
+<script data-review-theme>
+${theme.trim()}
+</script>
 `;
 }
 
