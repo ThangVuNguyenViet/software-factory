@@ -178,14 +178,20 @@ class Reactor(unittest.TestCase):
     def test_an_issue_filed_as_an_idea_or_a_bug_starts_one_idea_run(self):
         repo = {'full_name': 'o/r'}
 
-        def issue(action, number, labels, state='open'):
+        def issue(action, number, labels, added=None, state='open'):
             names = [{'name': name} for name in labels]
-            return {'action': action, 'repository': repo, 'issue': {'number': number, 'state': state, 'updated_at': 't', 'labels': names}}
+            payload = {
+                'action': action,
+                'repository': repo,
+                'issue': {'number': number, 'state': state, 'updated_at': 't', 'labels': names},
+            }
+            return {**payload, 'label': {'name': added}} if added else payload
 
         payloads = (
             issue('opened', 1, ['idea']),
-            issue('labeled', 2, ['bug', 'ready-for-agent']),
-            issue('labeled', 2, ['bug', 'wayfinder:task']),  # a second event for the same issue: the same fact
+            issue('labeled', 2, ['bug', 'ready-for-agent'], added='bug'),
+            issue('labeled', 2, ['bug'], added='bug'),  # a second event for the same issue: the same fact
+            issue('labeled', 5, ['bug', 'in-review'], added='in-review'),  # another label on an old bug starts nothing
             issue('opened', 3, ['enhancement']),
             issue('closed', 4, ['bug'], state='closed'),
         )

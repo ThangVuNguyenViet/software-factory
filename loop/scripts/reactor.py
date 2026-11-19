@@ -142,8 +142,11 @@ def facts_from_webhook(event, payload):
                 f'ticket:{repo}#{number}@{issue.get("updated_at")}',
                 {'repo': repo, 'issue': number, 'state': issue.get('state')},
             )
+        # Filed as an idea or a bug: opened with the label, or the label itself just added; any other label on an old bug starts nothing.
         labels = {label.get('name') for label in issue.get('labels') or []}
-        if payload.get('action') in ('opened', 'labeled') and issue.get('state') == 'open' and labels & IDEA_LABELS:
+        added = (payload.get('label') or {}).get('name')
+        filed = labels & IDEA_LABELS if payload.get('action') == 'opened' else payload.get('action') == 'labeled' and added in IDEA_LABELS
+        if issue.get('state') == 'open' and filed:
             yield 'idea', f'idea:{repo}#{number}', {'repo': repo, 'issue': number}
 
 
