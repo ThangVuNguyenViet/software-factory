@@ -241,6 +241,11 @@ class ApprovalWhileWaitingForTheTrain(unittest.TestCase):
         refused = self.ship('merge', '--report', str(self.report), '--pr', '7')
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn('waits for the train gate', refused.stderr)
+        # A gate rerun with --now that failed, or a gate.json gone, merges nothing either: only a pass does.
+        (self.report / 'gate.json').write_text(json.dumps({'ok': False, 'commit': self.head, 'steps': [{'step': 'tests', 'exitCode': 1}]}))
+        self.assertIn('has no passed full gate', self.ship('merge', '--report', str(self.report), '--pr', '7').stderr)
+        (self.report / 'gate.json').unlink()
+        self.assertIn('has no passed full gate', self.ship('merge', '--report', str(self.report), '--pr', '7').stderr)
 
 
 if __name__ == '__main__':

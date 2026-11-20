@@ -526,7 +526,7 @@ def train(repo, only=(), exclude=(), dry_run=False):
             if not any(pull['head'] not in tried for pull in take):
                 break
             earlier.append(result)
-            result = run_train(repo, only, exclude, dry_run)
+            result = run_train(repo, only, [*exclude, *(pull['pr'] for pull in take if pull['head'] in tried)], dry_run)
         return {**result, 'earlier': earlier} if earlier else result
 
 

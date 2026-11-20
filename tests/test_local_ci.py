@@ -515,12 +515,14 @@ class TheTrainStartsItself(unittest.TestCase):
             'conflicts': [{**pull(2, 'h2'), 'files': ['x']}],
             'left': [],
         }
-        second = {'repo': 'o/r', 'result': 'success', 'prs': [pull(1, 'h1'), pull(3, 'h3')], 'conflicts': [], 'left': [], 'passed': [1, 3]}
+        second = {'repo': 'o/r', 'result': 'success', 'prs': [pull(3, 'h3')], 'conflicts': [], 'left': [], 'passed': [3]}
         waiting = [[pull(1, 'h1'), pull(2, 'h2'), pull(3, 'h3')], [pull(1, 'h1'), pull(2, 'h2')]]
         with mock.patch.dict(os.environ, self.env), mock.patch.object(local_ci, 'run_train', side_effect=[first, second]) as runs, \
                 mock.patch.object(local_ci, 'waiting_pulls', side_effect=lambda *a: (waiting.pop(0), [], 'main')):  # fmt: skip
             result = local_ci.train('o/r')
         self.assertEqual(runs.call_count, 2)
+        # The second train leaves out the PRs the first tried at the same heads: only the new head is gated again.
+        self.assertEqual(sorted(runs.call_args_list[1].args[2]), [1, 2])
         self.assertEqual((result['result'], [r['result'] for r in result['earlier']]), ('success', ['failure']))
         self.assertIn('earlier train', local_ci.train_text(result))
         # Asked for named PRs, it runs once.

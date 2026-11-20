@@ -669,7 +669,7 @@ def approval_document(report, summary, commit, gate_result, since, documents):
     lines = [f'# {summary}', '', f'Commit `{commit[:9]}`', '']
     if gate_result.get('trainWaiting'):
         lines += [
-            '**Gate:** waits for the train gate (`ship train`); local/gate on the PR gives its result, and nothing merges before it passes.',
+            '**Gate:** waits for the train gate (`ship train`); local/gate on the PR gives its result. Merge once it shows success.',
             '',
         ]
     if gate_result.get('unrunnable'):
@@ -913,8 +913,10 @@ def merge(args):
     approved = history[-1]['commit']
     if head() != approved or approved != request['commit']:
         sys.exit('ship: the branch is not at the commit the owner approved; nothing merges.')
-    if (read_json(report / 'gate.json') or {}).get('trainWaiting') and not train_passed(approved):
-        sys.exit(f'ship: {approved[:9]} still waits for the train gate (`ship train`); nothing merges before local/gate passes on it.')
+    gated = read_json(report / 'gate.json') or {}
+    if not ((gated.get('ok') and not gated.get('staticOnly') and gated.get('commit') == approved) or train_passed(approved)):
+        waiting = 'still waits for the train gate (`ship train`)' if gated.get('trainWaiting') else 'has no passed full gate'
+        sys.exit(f'ship: {approved[:9]} {waiting}; nothing merges here before local/gate passes on it.')
     url = pr_url(args.pr)
     number = pr_number(url)
     # Asked of GitHub, not of the report: the base changes when the PR below merges.
