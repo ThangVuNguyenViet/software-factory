@@ -32,6 +32,7 @@ ENTRIES = {
         'merge-button': 'merge-button',
         'gate-run': 'gate-run',
         'gate-census': 'gate-census',
+        'gate-report': 'gate-report',
         'gate-postgres': 'gate-postgres',
         'ratchet': 'ratchet',
         'ui-references': 'ui-references',
@@ -82,7 +83,7 @@ ENTRIES = {
     },
 }
 # Steps added after the rename have no old name in bin/.
-NEW_STEPS = {'start-context', 'gate-postgres', 'train', 'brief-ledger', 'reference-verdicts', 'preflight', 'handoff'}
+NEW_STEPS = {'start-context', 'gate-postgres', 'train', 'brief-ledger', 'reference-verdicts', 'preflight', 'handoff', 'gate-report'}
 # Old bin/ name -> (entry, verb).
 OLD_NAMES = {script: (entry, verb) for entry, verbs in ENTRIES.items() for verb, script in verbs.items() if verb not in NEW_STEPS}
 # The ship steps sf#184 renamed; every other old name was renamed by sf#185. The alias's one line names the ticket.
