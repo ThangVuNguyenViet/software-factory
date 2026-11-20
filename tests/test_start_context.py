@@ -75,6 +75,33 @@ class StartContext(unittest.TestCase):
         self.assertEqual(done.returncode, 2)
         self.assertIn('unknown setup', done.stderr)
 
+    def test_a_transcript_reports_its_first_turn_tokens(self):
+        transcript = self.root / 'session.jsonl'
+        lines = [
+            {'type': 'user', 'message': {'role': 'user', 'content': 'Reply with one word: ok'}},
+            {'type': 'assistant', 'message': {'model': '<synthetic>', 'usage': {'input_tokens': 0}}},
+            {
+                'type': 'assistant',
+                'message': {
+                    'model': 'claude-opus-5-5',
+                    'usage': {'input_tokens': 2, 'cache_creation_input_tokens': 35335, 'cache_read_input_tokens': 55509},
+                },
+            },
+            {'type': 'assistant', 'message': {'model': 'claude-opus-5-5', 'usage': {'input_tokens': 99999}}},
+        ]
+        transcript.write_text('\n'.join(json.dumps(line) for line in lines) + '\n')
+        done = self.run_it('--transcript', str(transcript))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('90,846', done.stdout)
+        self.assertFalse(self.calls.exists(), 'reading a transcript starts no claude')
+
+    def test_a_transcript_without_usage_is_an_error(self):
+        transcript = self.root / 'empty.jsonl'
+        transcript.write_text(json.dumps({'type': 'user', 'message': {'content': 'hi'}}) + '\n')
+        done = self.run_it('--transcript', str(transcript))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('no model reply', done.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()
