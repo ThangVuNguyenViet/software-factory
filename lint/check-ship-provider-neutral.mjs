@@ -9,12 +9,20 @@
 // loop: one adapter per harness for what runs and what starts, with propose-only when none can be reached. Tests are not scanned, and neither are
 // skills/*/source/, the verbatim copies a skill was compiled from, kept as they were for provenance. Only files git tracks or would
 // track are read (lint/listed-files.mjs): an ignored .pyc a test run left behind is not source.
+//
+// Pane is not a harness here (owner, 2026-11-19, sf#248 option B+): it is the factory floor every run needs, the way every run needs git
+// and GitHub, and its Profiles run Pi, Claude Code or any other agent CLI in its steps. So the ship procedure may depend on Pane and name
+// it; it still names no single agent harness or provider. Which files may call Pane itself (runpane) is the sf-pane binding's boundary,
+// a check of its own (sf#288).
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listedFiles } from './listed-files.mjs';
 
 export const SCANNED = ['ship', 'loop', 'skills', 'ao/worker-rules.md', 'ao/orchestrator-rules.md', 'ao/owner-rules.md'];
+
+/** The workbench every run needs (sf#287): never a finding, in the core or anywhere scanned. */
+export const WORKBENCH = 'Pane';
 
 /** Where provider names are allowed: the publishers, one per harness. */
 export const PUBLISHERS = 'ship/publishers/';
@@ -104,8 +112,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const root = process.argv[2] ?? process.cwd();
   const found = [...findings(root), ...coreFindings(root)];
   if (found.length) {
-    console.error(`Shipping and the loop must run from any harness. Name a provider only in ship/publishers/ or loop/scripts/harness.py. Remove:\n${found.join('\n')}`);
+    console.error(`Shipping and the loop may depend on ${WORKBENCH} but on no single agent harness. Name a provider only in ship/publishers/ or loop/scripts/harness.py. Remove:\n${found.join('\n')}`);
     process.exit(1);
   }
-  console.log('Outside ship/publishers/ and loop/scripts/harness.py, the ship scripts, loop, skills and rules name no provider.');
+  console.log(`Outside ship/publishers/ and loop/scripts/harness.py, the ship scripts, loop, skills and rules name no provider; ${WORKBENCH} is the one dependency they may name.`);
 }
