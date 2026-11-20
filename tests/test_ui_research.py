@@ -4,6 +4,8 @@ session browser is a fallback adapter. Fake `chrome` and `ao` binaries write the
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -247,6 +249,44 @@ class UiResearch(unittest.TestCase):
         tools = text.split('  tools:\n', 1)[1].split('\n\n', 1)[0]
         self.assertNotIn('- ao', tools, 'the procedure must not require AO')
         self.assertTrue((ROOT / '.claude' / 'skills' / 'ui-research' / 'SKILL.md').exists(), 'Claude Code sees the skill')
+
+
+class Templates(unittest.TestCase):
+    """aip renders a client_task's template with str.format over the run's state, so a literal brace in an asset must be doubled
+    (sf#146). With the durable worker unloaded every run is plain aip, and a single brace stopped every run at its candidates step."""
+
+    def test_every_template_renders_over_its_step_inputs(self):
+        text = (PROCEDURE / 'SKILL.md').read_text()
+        for asset in sorted((PROCEDURE / 'assets').glob('*.md')):
+            names = set(re.findall(r'(?<!\{)\{(\w+)\}(?!\})', asset.read_text()))
+            rendered = asset.read_text().format(**{name: f'<{name}>' for name in names})
+            self.assertNotIn('{{', rendered, asset.name)
+            self.assertIn(f'template: assets/{asset.name}', text)
+
+    @unittest.skipUnless(shutil.which('aip'), 'aip is not installed')
+    def test_a_plain_aip_run_reaches_the_candidates_and_jobs_steps(self):
+        base = Path(tempfile.mkdtemp())
+        project = base / 'project'
+        project.mkdir()
+        subprocess.run(['git', 'init', '-q', str(project)], check=True)
+        env = {**os.environ, 'AIP_HOME': str(base / 'aip')}
+
+        def aip(*args):
+            run = subprocess.run(['aip', *args], capture_output=True, text=True, env=env, cwd=project, check=False)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            return json.loads(run.stdout)
+
+        start = base / 'start.json'
+        start.write_text(json.dumps({'topic': 'Order panel', 'screen': 'Where a seller sees a new order.', 'minimum': 3}))
+        paused = aip('run', str(PROCEDURE), '--input', str(start), '--workdir', str(project))
+        self.assertEqual((paused.get('paused'), paused.get('step')), ('client_task', 'candidates'), paused)
+        self.assertIn('{"name": "<product>", "url": "<https page>"', paused['task'])
+
+        answer = base / 'candidates.json'
+        answer.write_text(json.dumps({'candidates': [{'name': 'Shopify', 'url': 'https://admin.shopify.com/orders', 'fit': 1}]}))
+        paused = aip('resume', paused['run_id'], '--input', str(answer))
+        self.assertEqual((paused.get('paused'), paused.get('step')), ('client_task', 'jobs'), paused)
+        self.assertIn('{"id": "<short kebab-case id>"', paused['task'])
 
 
 if __name__ == '__main__':

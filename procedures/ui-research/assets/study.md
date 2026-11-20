@@ -29,5 +29,5 @@ For each reference you keep, write two single lines in plain words:
 
 Look at the phone shot too when the product's capture has one (`phone`): a reference carries its product's capture `phone` and `fit`.
 
-Keep at least {minimum}. Return JSON with `studied`: a list of {"name", "job", "url", "screenshot", "phone", "fit", "takeaway", "avoid"}
+Keep at least {minimum}. Return JSON with `studied`: a list of {{"name", "job", "url", "screenshot", "phone", "fit", "takeaway", "avoid"}}
 (job and screenshot as walkthrough.json gives them, phone and fit as the capture gives them; leave phone out when it has none).

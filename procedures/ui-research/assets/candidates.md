@@ -15,4 +15,4 @@ Weigh each by its fit to our product's style, as the ticket or the project names
 first, then US): `fit` 1 is the closest, 2 near, 3 far. Most candidates should be fit 1 or 2; a far one only when nothing close does
 the job.
 
-Return JSON with `candidates`: a list of {"name": "<product>", "url": "<https page>", "fit": 1|2|3}.
+Return JSON with `candidates`: a list of {{"name": "<product>", "url": "<https page>", "fit": 1|2|3}}.
