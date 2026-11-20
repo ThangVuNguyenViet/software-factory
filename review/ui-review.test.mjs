@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { carryUiReview, derivedDisposition, parseUiReview, uiReviewFor } from './ui-review.mjs';
+import { carryUiReview, derivedDisposition, parseUiReview, uiPath, uiReviewFor } from './ui-review.mjs';
 
 const SHA = 'f1f8da6c9909179d78fa6765bf8d8ed07252ef3e';
 const script = fileURLToPath(new URL('./ui-review.mjs', import.meta.url));
@@ -181,4 +181,9 @@ test('a carry to HEAD writes the full sha, never the moving name', () => {
   assert.equal(carryUiReview(dir, 'HEAD', repo).carried, true);
   assert.match(readFileSync(join(dir, 'ui-review.md'), 'utf8'), new RegExp(`^commit: ${head}$`, 'm'));
   assert.equal(git('rev-parse', 'HEAD'), head);
+});
+
+test('a glob that does not read counts every path as UI rather than throwing', () => {
+  assert.equal(uiPath('api/b.py', 'web/{a,b'), true);
+  assert.equal(uiPath('api/b.py', 'web/[z-a].tsx'), true);
 });

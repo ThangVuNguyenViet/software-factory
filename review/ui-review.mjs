@@ -125,7 +125,11 @@ function looseGlob(glob) {
       }
     } else out += c.replace(/[.+^$()|{}\\/]/g, '\\$&');
   }
-  return new RegExp(`^${out}$`, 'i');
+  try {
+    return new RegExp(`^${out}$`, 'i');
+  } catch {
+    return /^/; // a glob that does not read (an unclosed brace, a reversed range) counts every path as UI: nothing carries
+  }
 }
 
 /** Whether any matcher a project's tooling uses would count `path` as UI under `glob` (Node's glob, fnmatch, a bare file-name pattern). */
