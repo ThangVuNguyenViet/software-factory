@@ -55,6 +55,7 @@ ENTRIES = {
         'skill-run': 'skill-run',
         'brief-ledger': 'brief-ledger',
         'reference-verdicts': 'reference-verdicts',
+        'retro-check': 'retro-check',
     },
     'loop': {
         'merge-watch': 'merge-watch',
@@ -94,6 +95,7 @@ NEW_STEPS = {
     'handoff',
     'pi-cost',
     'gate-report',
+    'retro-check',
 }
 # Old bin/ name -> (entry, verb).
 OLD_NAMES = {script: (entry, verb) for entry, verbs in ENTRIES.items() for verb, script in verbs.items() if verb not in NEW_STEPS}
