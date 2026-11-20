@@ -1,0 +1,172 @@
+"""pane/steps/matt-batch (sf#336) joins Matt Pocock's flow across Pane runs: a batch launches its tickets 3 at a time, the last
+ticket to finish launches exactly one batch review, the merge pins each PR to the head the batch recorded and stops at the first
+refusal, and the next batch carries the PRs sent back. runpane and gh are fakes on PATH that log what they were asked."""
+
+import json
+import os
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+STEP = ROOT / 'pane' / 'steps' / 'matt-batch'
+
+FAKE_RUNPANE = textwrap.dedent('''\
+    #!/usr/bin/env python3
+    import json, os, sys
+    state_path = os.environ['FAKE_STATE']
+    state = json.load(open(state_path))
+    args = [a for a in sys.argv[1:] if a != '--json']
+    if args[:2] == ['profiles', 'runs']:
+        print(json.dumps({'ok': True, 'runs': state['runs']}))
+    elif args[:2] == ['profiles', 'launch']:
+        profile, prompt = args[2], args[args.index('--prompt') + 1]
+        run = {'id': f'run-{len(state["runs"]) + 1}', 'profile': profile, 'prompt': prompt, 'state': 'running',
+               'paneId': f'pane-{len(state["runs"]) + 1}', 'sessionId': args[args.index('--session') + 1] if '--session' in args else None,
+               'history': [], 'updatedAt': '2026-11-20T00:00:00Z'}
+        state['runs'].append(run)
+        state['launched'].append({'profile': profile, 'prompt': prompt, 'args': args})
+        json.dump(state, open(state_path, 'w'))
+        print(json.dumps({'ok': True, 'run': run}))
+    else:
+        sys.exit(f'fake runpane: {args}')
+''')
+
+FAKE_GH = textwrap.dedent('''\
+    #!/usr/bin/env python3
+    import json, os, sys
+    state_path = os.environ['FAKE_STATE']
+    state = json.load(open(state_path))
+    args = sys.argv[1:]
+    if args[:2] == ['pr', 'view']:
+        print(json.dumps(state['pr']))
+    elif args[:2] == ['pr', 'merge']:
+        state['merges'].append(args[2:])
+        json.dump(state, open(state_path, 'w'))
+        if args[2] in state.get('refuse', []):
+            sys.exit('head moved')
+    else:
+        sys.exit(f'fake gh: {args}')
+''')
+
+
+class MattBatch(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        bin_dir = self.root / 'bin'
+        bin_dir.mkdir()
+        for name, text in (('runpane', FAKE_RUNPANE), ('gh', FAKE_GH)):
+            (bin_dir / name).write_text(text)
+            (bin_dir / name).chmod(0o755)
+        self.state_path = self.root / 'state.json'
+        self.session = self.root / 'session'
+        self.save({'runs': [], 'launched': [], 'merges': [], 'pr': {}})
+        self.bin = bin_dir
+
+    def save(self, state):
+        self.state_path.write_text(json.dumps(state))
+
+    def state(self):
+        return json.loads(self.state_path.read_text())
+
+    def add_run(self, pane, prompt, history=()):
+        state = self.state()
+        state['runs'].append({'id': f'own-{pane}', 'paneId': pane, 'prompt': prompt, 'state': 'running', 'repoId': 4,
+                              'sessionId': 'session-1', 'history': list(history), 'updatedAt': '2026-11-20T00:00:00Z'})  # fmt: skip
+        self.save(state)
+
+    def step(self, name, pane, scratch=None, **files):
+        scratch = scratch or self.root / f'scratch-{pane}'
+        scratch.mkdir(exist_ok=True)
+        for file, content in files.items():
+            (scratch / f'{file}.json').write_text(json.dumps(content))
+        env = {**os.environ, 'FAKE_STATE': str(self.state_path), 'SF_PANE_PATH_PREFIX': str(self.bin),
+               'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'PANE_SESSION_ID': pane, 'PANE_SCRATCH_DIR': str(scratch),
+               'PANE_SESSION_DIR': str(self.session), 'PANE_WORKSPACE_PATH': str(self.root)}  # fmt: skip
+        return subprocess.run([str(STEP), name], env=env, capture_output=True, text=True, check=False)
+
+    def batch(self):
+        (path,) = (self.session / 'matt-batches').glob('*.json')
+        return json.loads(path.read_text())
+
+    def launch_four(self):
+        self.add_run('entry', 'Build the map in #401')
+        members = [{'ref': f'o/r#{n}', 'kind': 'build', 'note': ''} for n in (402, 403, 404, 405)]
+        done = self.step('launch', 'entry', batch={'map': '#401', 'members': members})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return self.batch()
+
+    def finish(self, ref, pr, head):
+        state = self.state()
+        run = next(r for r in state['runs'] if f'Member: {ref}' in r['prompt'])
+        run['history'] = [{'step': 'review', 'took': 'approved', 'summary': f'## Spec\n\n- None for {ref}.'}]
+        state['pr'] = {'number': pr, 'url': f'https://github.com/o/r/pull/{pr}', 'headRefOid': head, 'title': ref}
+        self.save(state)
+        return self.step('done', run['paneId'])
+
+    def test_a_batch_builds_three_tickets_at_a_time(self):
+        batch = self.launch_four()
+        launched = self.state()['launched']
+        self.assertEqual([l['profile'] for l in launched], ['sf-matt-ticket'] * 3)
+        self.assertIn(f'Batch: {batch["id"]}\nMember: o/r#402', launched[0]['prompt'])
+        self.assertIn('session-1', launched[0]['args'])
+        self.assertEqual([m['status'] for m in batch['members']], ['building', 'building', 'building', 'queued'])
+
+    def test_the_last_ticket_launches_one_review_and_a_finished_one_frees_a_slot(self):
+        self.launch_four()
+        self.assertEqual(self.finish('o/r#402', 10, 'a' * 40).returncode, 0)
+        self.assertEqual([l['profile'] for l in self.state()['launched']], ['sf-matt-ticket'] * 4)
+        for ref, pr in (('o/r#403', 11), ('o/r#404', 12)):
+            self.assertEqual(self.finish(ref, pr, 'b' * 40).returncode, 0)
+        self.assertNotIn('sf-matt-batch-review', [l['profile'] for l in self.state()['launched']])
+        self.assertEqual(self.finish('o/r#405', 13, 'c' * 40).returncode, 0)
+        reviews = [l for l in self.state()['launched'] if l['profile'] == 'sf-matt-batch-review']
+        self.assertEqual(len(reviews), 1)
+        batch = self.batch()
+        self.assertEqual({m['status'] for m in batch['members']}, {'ready'})
+        self.assertEqual(batch['members'][0]['review'], '## Spec\n\n- None for o/r#402.')
+        self.assertEqual(self.finish('o/r#405', 13, 'c' * 40).returncode, 0)
+        self.assertEqual(len([l for l in self.state()['launched'] if l['profile'] == 'sf-matt-batch-review']), 1)
+
+    def reviewed_batch(self):
+        self.launch_four()
+        for ref, pr, head in (('o/r#402', 10, 'a' * 40), ('o/r#403', 11, 'b' * 40), ('o/r#404', 12, 'c' * 40), ('o/r#405', 13, 'd' * 40)):
+            self.finish(ref, pr, head)
+        review = next(r for r in self.state()['runs'] if r.get('profile') == 'sf-matt-batch-review')
+        return review['paneId']
+
+    def test_merge_pins_each_pr_to_its_reviewed_head(self):
+        pane = self.reviewed_batch()
+        done = self.step('merge', pane, merge={'merge': [10, 12], 'fixes': []})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.state()['merges'], [['10', '--merge', '--match-head-commit', 'a' * 40], ['12', '--merge', '--match-head-commit', 'c' * 40]])
+        self.assertEqual([m['status'] for m in self.batch()['members']], ['merged', 'ready', 'merged', 'ready'])
+
+    def test_merge_stops_at_the_first_refusal_and_says_which(self):
+        pane = self.reviewed_batch()
+        state = self.state()
+        state['refuse'] = ['11']
+        self.save(state)
+        done = self.step('merge', pane, merge={'merge': [10, 11, 12], 'fixes': []})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual([m[0] for m in self.state()['merges']], ['10', '11'])
+        self.assertIn('#11 did not merge', self.batch()['stopped'])
+
+    def test_next_batch_carries_the_prs_sent_back(self):
+        pane = self.reviewed_batch()
+        scratch = self.root / 'scratch-review'
+        self.step('merge', pane, scratch=scratch, merge={'merge': [10], 'fixes': [{'pr': 11, 'ref': 'o/r#403', 'note': 'handle the timeout'}]})
+        done = self.step('next', pane, scratch=scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        last = self.state()['launched'][-1]
+        self.assertEqual(last['profile'], 'sf-matt-pocock')
+        self.assertIn('on map #401', last['prompt'])
+        self.assertIn('fix PR #11 (o/r#403): handle the timeout', last['prompt'])
+
+
+if __name__ == '__main__':
+    unittest.main()

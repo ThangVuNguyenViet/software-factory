@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""The `run:` steps that join Matt Pocock's flow across Pane runs (sf#336): one profile run is one Pane and one branch, so a
+batch of tickets is one sf-matt-ticket run per ticket, and this script is the join.
+
+    matt-batch launch | done | merge | next
+
+launch  (sf-matt-pocock)        reads $PANE_SCRATCH_DIR/batch.json, which the planner wrote, saves the batch to
+                                $PANE_SESSION_DIR/matt-batches/<id>.json, and launches sf-matt-ticket runs, CAP at a time.
+done    (sf-matt-ticket)        records this run's PR, head sha and two-axis review in the batch, launches the next queued
+                                ticket, and when no ticket is left launches sf-matt-batch-review: the batch is reviewed once.
+merge   (sf-matt-batch-review)  merges each PR in $PANE_SCRATCH_DIR/merge.json at the head the batch recorded
+                                (gh pr merge --match-head-commit), one at a time, and stops at the first that refuses.
+next    (sf-matt-batch-review)  launches sf-matt-pocock for the next batch of the map, carrying the PRs sent back for changes.
+
+Every step is pushed by the run that finishes it, never by a wait: Pane has no event for a profile run's end. A command step
+gets no input but its environment, so this reads its own run from `runpane profiles runs`; batch files are locked while written,
+since two tickets can finish together. Exit 0 takes a step's first outcome, anything else its second.
+"""
+
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+if os.environ.get('SF_PANE_PATH_PREFIX'):
+    os.environ['PATH'] = f'{os.environ["SF_PANE_PATH_PREFIX"]}:{os.environ.get("PATH", "")}'
+
+WORKTREE = Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()).resolve()
+SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scratch')
+RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
+CAP = int(os.environ.get('MATT_BATCH_CAP') or 3)
+BATCH_LINE = re.compile(r'^Batch: (\S+)$', re.MULTILINE)
+MEMBER_LINE = re.compile(r'^Member: (\S+)$', re.MULTILINE)
+
+
+class Stop(Exception):
+    pass
+
+
+def runpane(*args):
+    done = subprocess.run([RUNPANE, *args, '--json'], capture_output=True, text=True, check=False, timeout=300)
+    try:
+        return json.JSONDecoder().raw_decode(done.stdout.lstrip())[0], done
+    except ValueError:
+        return {}, done
+
+
+def current_run():
+    """This tab's run: the live run of this Pane (PANE_SESSION_ID is the Pane's id; each launch opens a new Pane)."""
+    listed, done = runpane('profiles', 'runs')
+    pane = os.environ.get('PANE_SESSION_ID')
+    mine = [run for run in listed.get('runs') or [] if run.get('paneId') == pane and run.get('state') not in ('ended', 'failed')]
+    if not mine:
+        raise Stop(f'no live profile run for Pane {pane}: {done.stderr.strip() or done.stdout.strip()[:500]}')
+    return max(mine, key=lambda run: run.get('updatedAt') or '')
+
+
+def latest_summary(run, step):
+    found = [entry.get('summary') for entry in run.get('history') or [] if entry.get('step') == step and entry.get('summary')]
+    return found[-1] if found else ''
+
+
+def batches():
+    return Path(os.environ.get('PANE_SESSION_DIR') or SCRATCH) / 'matt-batches'
+
+
+def batch_path(batch_id):
+    return batches() / f'{batch_id}.json'
+
+
+@contextmanager
+def locked(batch_id):
+    """The batch, read and written under a lock: two ticket runs can finish at the same moment."""
+    path = batch_path(batch_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_suffix('.lock'), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        batch = json.loads(path.read_text()) if path.exists() else None
+        holder = {'batch': batch}
+        try:
+            yield holder
+        finally:
+            if holder['batch'] is not None:
+                path.write_text(json.dumps(holder['batch'], indent=1))
+
+
+def named(run, pattern, what):
+    found = pattern.search(run.get('prompt') or '')
+    if not found:
+        raise Stop(f'the run\'s request names no {what}: {run.get("prompt", "")[:300]}')
+    return found.group(1)
+
+
+def launch_run(batch, profile, prompt):
+    """A new run of `profile` in the batch's repo and Session, on the CLIs the batch was started with."""
+    args = ['profiles', 'launch', profile, '--prompt', prompt, '--yes']
+    if batch.get('repoId') is not None:
+        args += ['--repo', str(batch['repoId'])]
+    if batch.get('sessionId'):
+        args += ['--session', batch['sessionId']]
+    for cli, command in (batch.get('commands') or {}).items():
+        args += ['--command', f'{cli}={command}']
+    launched, done = runpane(*args)
+    if done.returncode != 0 or not (launched.get('run') or {}).get('id'):
+        raise Stop(f'{profile} did not launch: {(done.stderr or done.stdout).strip()[-600:]}')
+    return launched['run']['id']
+
+
+def start_queued(batch):
+    """Launch queued tickets while fewer than CAP of this batch are building."""
+    building = sum(1 for member in batch['members'] if member['status'] == 'building')
+    for member in batch['members']:
+        if building >= CAP:
+            break
+        if member['status'] != 'queued':
+            continue
+        note = f'\nWhat must change: {member["note"]}' if member.get('note') else ''
+        prompt = f'{member["ref"]}: {member["kind"]} it.{note}\nBatch: {batch["id"]}\nMember: {member["ref"]}'
+        member['run'] = launch_run(batch, 'sf-matt-ticket', prompt)
+        member['status'] = 'building'
+        building += 1
+        print(f'launched {member["ref"]} as run {member["run"]}')
+
+
+def launch():
+    run = current_run()
+    planned = SCRATCH / 'batch.json'
+    if not planned.is_file():
+        raise Stop(f'the planner wrote no {planned}')
+    plan = json.loads(planned.read_text())
+    members = [
+        {'ref': m['ref'], 'kind': m.get('kind') or 'build', 'note': m.get('note') or '', 'status': 'queued'}
+        for m in plan.get('members') or []
+    ]
+    if not members:
+        raise Stop(f'{planned} has no members')
+    batch_id = f'{time.strftime("%y%m%d-%H%M")}-{run["id"][:8]}'
+    with locked(batch_id) as held:
+        held['batch'] = {
+            'id': batch_id,
+            'map': plan.get('map') or '',
+            'repoId': run.get('repoId'),
+            'sessionId': run.get('sessionId'),
+            'commands': run.get('commands') or {},
+            'from_run': run['id'],
+            'members': members,
+        }
+        start_queued(held['batch'])
+    print(f'batch {batch_id}: {len(members)} tickets, {CAP} at a time; {batch_path(batch_id)}')
+
+
+def pull_request():
+    done = subprocess.run(
+        ['gh', 'pr', 'view', '--json', 'number,url,headRefOid,title'], cwd=WORKTREE, capture_output=True, text=True, check=False
+    )
+    if done.returncode != 0:
+        raise Stop(f'no PR for this branch: {(done.stderr or done.stdout).strip()[-400:]}')
+    return json.loads(done.stdout)
+
+
+def finish():
+    run = current_run()
+    batch_id, ref = named(run, BATCH_LINE, 'Batch'), named(run, MEMBER_LINE, 'Member')
+    pr = pull_request()
+    with locked(batch_id) as held:
+        batch = held['batch']
+        if batch is None:
+            raise Stop(f'no batch file {batch_path(batch_id)}')
+        member = next((m for m in batch['members'] if m['ref'] == ref), None)
+        if member is None:
+            raise Stop(f'{ref} is not in batch {batch_id}')
+        member.update(status='ready', run=run['id'], pr=pr['number'], url=pr['url'], title=pr['title'], head=pr['headRefOid'])
+        member['review'] = latest_summary(run, 'review')
+        start_queued(batch)
+        waiting = [m['ref'] for m in batch['members'] if m['status'] in ('queued', 'building')]
+        if waiting:
+            print(f'{ref} is ready as PR #{pr["number"]}; batch {batch_id} still waits on {", ".join(waiting)}')
+            return
+        if batch.get('review_run'):
+            return
+        ready = [m for m in batch['members'] if m['status'] == 'ready']
+        prompt = f'Review batch {batch_id}: {len(ready)} PRs.\nBatch: {batch_id}\nBatch file: {batch_path(batch_id)}'
+        batch['review_run'] = launch_run(batch, 'sf-matt-batch-review', prompt)
+        print(f'batch {batch_id} is ready: review run {batch["review_run"]}')
+
+
+def decided():
+    path = SCRATCH / 'merge.json'
+    if not path.is_file():
+        raise Stop(f'no {path}: the apply step writes it')
+    return json.loads(path.read_text())
+
+
+def merge():
+    run = current_run()
+    batch_id = named(run, BATCH_LINE, 'Batch')
+    wanted = [int(n) for n in decided().get('merge') or []]
+    with locked(batch_id) as held:
+        batch = held['batch']
+        by_pr = {m.get('pr'): m for m in batch['members'] if m.get('pr')}
+        for number in wanted:
+            member = by_pr.get(number)
+            if member is None:
+                batch['stopped'] = f'#{number} is not a PR of batch {batch_id}'
+                raise Stop(batch['stopped'])
+            if member['status'] == 'merged':
+                continue
+            done = subprocess.run(
+                ['gh', 'pr', 'merge', str(number), '--merge', '--match-head-commit', member['head']],
+                cwd=WORKTREE, capture_output=True, text=True, check=False,
+            )  # fmt: skip
+            if done.returncode != 0:
+                batch['stopped'] = f'#{number} did not merge at {member["head"][:12]}: {(done.stderr or done.stdout).strip()[-400:]}'
+                raise Stop(batch['stopped'])
+            member['status'] = 'merged'
+            print(f'merged #{number} at {member["head"][:12]}')
+
+
+def next_batch():
+    run = current_run()
+    batch_id = named(run, BATCH_LINE, 'Batch')
+    fixes = (decided().get('fixes') or []) if (SCRATCH / 'merge.json').is_file() else []
+    with locked(batch_id) as held:
+        batch = held['batch']
+        carried = '\n'.join(f'- fix PR #{f["pr"]} ({f.get("ref", "")}): {f["note"]}' for f in fixes)
+        prompt = f'The next batch after batch {batch_id}, on map {batch.get("map") or "(none)"}.'
+        if carried:
+            prompt += f'\nCarry these PR fixes from your review:\n{carried}'
+        batch['next_run'] = launch_run(batch, 'sf-matt-pocock', prompt)
+        print(f'next batch planning run {batch["next_run"]}')
+
+
+STEPS = {'launch': launch, 'done': finish, 'merge': merge, 'next': next_batch}
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in STEPS:
+        sys.exit(f'usage: matt-batch {" | ".join(STEPS)}')
+    try:
+        STEPS[sys.argv[1]]()
+    except Stop as stop:
+        print(f'matt-batch {sys.argv[1]}: {stop}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

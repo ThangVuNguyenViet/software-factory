@@ -1,0 +1,62 @@
+# sf-matt-ticket (sf#336): one ticket of a batch, launched by pane/steps/matt-batch, in its own Pane and branch.
+# Build test-first (diagnose first for a bug), a fresh agent reviews the diff on two axes, and the last step tells the batch
+# this PR is ready. There is no merge card here: the batch review page is where you review and merge it.
+format: pane-profile/1
+name: sf-matt-ticket
+version: 0.1.0
+title: Build one ticket of a batch, test-first, with a two-axis review
+description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR joins its batch's review page.
+loop_limit: 3
+
+agents:
+  implementer:
+    runs: claude/claude-sonnet-5-5
+    effort: medium
+    skills: [implement, tdd, diagnosing-bugs, codebase-design]
+  reviewer:
+    runs: claude/claude-opus-5-5
+    effort: high
+    skills: [code-review]
+
+flow:
+  start: build
+  build:
+    agent: implementer
+    goal: "Build the ticket in the request with the implement skill (~/.pane/profiles/skills/implement/SKILL.md, user-invoked): test-first with tdd at agreed seams, typecheck and run single test files as you go and the full suite once at the end. A bug: diagnosing-bugs first, a loop that goes red on it, then the fix with a regression test. A fix: check out that PR's branch with gh pr checkout and change what the note asks. When the reviewer sent findings, fix those first. Skip implement's closing code-review: a fresh reviewer runs it next. Commit, push, and open or update a ready (not draft) PR naming the ticket. Report PR ready with its link"
+    outcomes: { PR ready: review, needs you: unblock }
+  unblock:
+    ask: Unblock the implementer
+    next: build
+  review:
+    agent: reviewer
+    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request). Change nothing. Your summary file is this PR's review on the batch page: Must-Fix items first"
+    outcomes: { approved: ready, findings: build }
+  ready:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" done'
+    title: Join the batch review
+
+samples:
+  build:
+    PR ready:
+      - "PR #474 ready: +142 −18, tests first"
+      - "PR #482 ready: export invoices as CSV, tests first"
+    needs you:
+      - "Blocked: the staging sandbox key is missing"
+      - "Blocked: two invoice tables exist; which one is current?"
+  review:
+    approved:
+      - "## Standards\n\n- None.\n\n## Spec\n\n- Every acceptance criterion holds."
+      - "## Standards\n\n- None.\n\n## Spec\n\n- None."
+    findings:
+      - "## Spec\n\n- Must-Fix: a late timeout can answer twice."
+      - "## Standards\n\n- Must-Fix: the new module leaks its HTTP client."
+
+runs:
+  smooth:
+    - build: "PR ready #1"
+    - review: "approved #1"
+  findings:
+    - build: "PR ready #1"
+    - review: "findings #1"
+    - build: "PR ready #2"
+    - review: "approved #2"
