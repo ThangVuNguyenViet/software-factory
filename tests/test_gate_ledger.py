@@ -122,7 +122,6 @@ class GateCauses(unittest.TestCase):
         self.assertEqual(data['rows'][0]['executed'], 2)
         self.assertEqual(data['warnings'], ['o/r PR 7: 2 gate runs, over 1'])
 
-
     def test_a_heavy_gate_run_is_recorded_apart_from_the_gate(self):
         self.commit('a.py', 'a = 2\n')
         self.gate()
