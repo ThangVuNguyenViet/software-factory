@@ -4,6 +4,7 @@ fakes for runpane and the Pane executable; profiles installed, missing and inval
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -20,7 +21,19 @@ sys.path.insert(0, str(ROOT / 'pane' / 'testing'))
 from isolated_pane import PROFILES, IsolatedPane, pane_installed
 
 AGREED = {'profilesEnabled': True, 'missionControlEnabled': True, 'autopilotEnabled': False}
-VALID = {'ok': True, 'profiles': [{'name': 'greenfield', 'valid': True, 'errors': []}, {'name': 'sf-ticket', 'valid': True, 'errors': []}]}
+OURS = sorted(
+    re.search(r'^name:\s*(\S+)\s*$', f.read_text(), re.MULTILINE).group(1) for f in (ROOT / 'pane' / 'profiles').glob('*.profile.yaml')
+)
+VALID = {'ok': True, 'profiles': [{'name': name, 'valid': True, 'errors': []} for name in ['greenfield', *OURS]]}
+NAMED_SKILLS = sorted(
+    {
+        s.strip()
+        for f in (ROOT / 'pane' / 'profiles').glob('*.profile.yaml')
+        for group in re.findall(r'^\s*skills:\s*\[([^\]]*)\]', f.read_text(), re.MULTILINE)
+        for s in group.split(',')
+        if s.strip()
+    }
+)
 
 
 def daemon_plist(arguments, environment=None):
@@ -166,9 +179,16 @@ class InstallInIsolatedPane(unittest.TestCase):
         self.pane = IsolatedPane()
         self.addCleanup(self.pane.close)
         self.pane.start()
+        # The person's agent skills folder (Matt Pocock's skills), as stand-ins, so the test reads nothing from this Mac's home.
+        skills = tempfile.TemporaryDirectory()
+        self.addCleanup(skills.cleanup)
+        self.agent_skills = Path(skills.name)
+        for skill in NAMED_SKILLS:
+            (self.agent_skills / skill).mkdir()
+            (self.agent_skills / skill / 'SKILL.md').write_text(f'---\nname: {skill}\ndescription: stand-in\n---\n')
 
     def setup(self, *args):
-        env = {**self.pane.env(), 'SF_RUNPANE': self.pane.runpane_bin()}
+        env = {**self.pane.env(), 'SF_RUNPANE': self.pane.runpane_bin(), 'AGENT_SKILLS_DIR': str(self.agent_skills)}
         return subprocess.run([str(SETUP), *args], capture_output=True, text=True, env=env, timeout=180, check=False)
 
     def test_install_puts_every_profile_in_pane_and_the_start_check_passes(self):

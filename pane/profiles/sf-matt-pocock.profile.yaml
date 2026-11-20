@@ -1,0 +1,96 @@
+# sf-matt-pocock (sf#336): the entry of Matt Pocock's main flow (the ask-matt skill) as a Pane profile, with no ship gate.
+# Pane starts every run at flow.start, so the first step routes the request: an idea is grilled in rounds and turned into a
+# spec and tickets; tickets (or bugs, or PRs to fix) go straight to planning a batch. A batch is the tickets that are
+# unblocked now: pane/steps/matt-batch launches one sf-matt-ticket run per ticket (3 at a time), and when the last one has
+# an approved PR it launches one sf-matt-batch-review run, which builds one review page for the whole batch and merges what
+# you approve. Each PR is reviewed for you once, in its batch. The skills are Matt Pocock's, installed by pane/setup.
+format: pane-profile/1
+name: sf-matt-pocock
+version: 0.1.0
+title: Matt Pocock's flow, from an idea to a batch of tickets
+description: A route step picks the entry; ideas are grilled in rounds you answer on cards, written up as a spec and tickets, and every unblocked ticket starts building in its own Pane, reviewed together on one page.
+loop_limit: 3
+
+agents:
+  router:
+    runs: claude/claude-opus-5-5
+    effort: medium
+    skills: [ask-matt]
+  griller:
+    runs: claude/claude-opus-5-5
+    effort: high
+    skills: [grill-with-docs, batch-grill-me, grilling, domain-modeling]
+  planner:
+    runs: claude/claude-opus-5-5
+    effort: high
+    skills: [to-spec, to-tickets, wayfinder]
+
+flow:
+  start: route
+  route:
+    agent: router
+    goal: "Decide where this request enters Matt Pocock's flow and change nothing: read the ask-matt skill (~/.pane/profiles/skills/ask-matt/SKILL.md), the request, the repo's CONTEXT.md and the issues and PRs it names. idea: something to sharpen before anything is built; tickets: agent-ready tickets, bugs or PR fixes to build now, or the next batch of a ticket map. Say in one line why"
+    outcomes: { idea: grill, tickets: plan-batch }
+  grill:
+    agent: griller
+    goal: "Run the grill-with-docs skill as batch rounds (batch-grill-me; read both SKILL.md files in ~/.pane/profiles/skills, they are user-invoked). Read $PANE_SCRATCH_DIR/grill.md first when it exists. Ask the whole frontier, each question numbered with your recommended answer, and keep the questions, answers and settled decisions in $PANE_SCRATCH_DIR/grill.md and in CONTEXT.md and ADRs. Report round ready with the round as your summary file. When the frontier is empty and the person has confirmed the shared understanding, report understood"
+    outcomes: { round ready: answer-round, understood: spec }
+  answer-round:
+    ask: "Answer this grilling round in one reply, for example: agree all, 3: use the order id"
+    next: grill
+  spec:
+    agent: planner
+    goal: "Turn $PANE_SCRATCH_DIR/grill.md and CONTEXT.md into work: for a multi-session build write a spec with to-spec, then tracer-bullet tickets with their blocking edges with to-tickets (wayfinder's map when the idea is huge); for one session's work, one ticket. Read the skills in ~/.pane/profiles/skills, they are user-invoked. File them on the repo's issue tracker. Report tickets filed with the spec and ticket links"
+    outcomes: { tickets filed: plan-batch, needs you: answer-planner }
+  answer-planner:
+    ask: Answer the planner's question
+    next: spec
+  plan-batch:
+    agent: planner
+    goal: "Plan the next batch: every ticket in the request, or on its map, that is open and has no open blocker, plus any PR fix the request carries. Change no code. Write $PANE_SCRATCH_DIR/batch.json as {\"map\": \"<map or spec link>\", \"members\": [{\"ref\": \"<owner/repo#n>\", \"kind\": \"build|bug|fix\", \"note\": \"<what a fix must change, else empty>\"}]} and report batch ready, or report none left when nothing is unblocked"
+    outcomes: { batch ready: launch, none left: end }
+  launch:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" launch'
+    title: Start the batch, 3 at a time
+
+samples:
+  route:
+    idea:
+      - "idea: 'let brands answer where-is-my-order' has no agreed shape yet"
+      - "idea: a new onboarding screen with open questions about who sees it"
+    tickets:
+      - "tickets: #389 and #390 are agent-ready with acceptance criteria"
+      - "tickets: the next batch of the map in #401"
+  grill:
+    round ready:
+      - "Round 1: 1. Who owns the order source? (rec: the brand's backend) 2. Timeout? (rec: 5s)"
+      - "Round 2: 1. Show 'could not load' or stay silent? (rec: say it)"
+    understood:
+      - "Shared understanding confirmed: four tickets, two blocked on the API"
+      - "Shared understanding confirmed: one endpoint and its test"
+  spec:
+    tickets filed:
+      - "Spec #401, tickets #402-#405 with blocking links"
+      - "One ticket, #411, from the grilling"
+    needs you:
+      - "Q: one spec for both stores, or one each?"
+      - "Q: which tracker, GitHub or the local .scratch folder?"
+  plan-batch:
+    batch ready:
+      - "Batch: #402, #403 (unblocked), and a fix on PR #480"
+      - "Batch: #411"
+    none left:
+      - "Every ticket on map #401 is merged or closed"
+      - "#404 and #405 still wait on #403"
+
+runs:
+  idea:
+    - route: "idea #1"
+    - grill: "round ready #1"
+    - answer-round: answered
+    - grill: "understood #1"
+    - spec: "tickets filed #1"
+    - plan-batch: "batch ready #1"
+  tickets:
+    - route: "tickets #1"
+    - plan-batch: "batch ready #1"

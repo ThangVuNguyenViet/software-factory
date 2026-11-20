@@ -6,7 +6,9 @@
                                         reachable, and every profile in pane/profiles installed and valid (sdlc-check's start gate
                                         runs this for a driven repository)
   pane/setup install [--replace]        copies pane/profiles/*.profile.yaml into <PANE_DIR>/profiles/, and each skill a profile
-                                        names that software-factory keeps (skills/<name>/SKILL.md) into <PANE_DIR>/profiles/skills/.
+                                        names that software-factory keeps (skills/<name>/SKILL.md), else that the person's agent
+                                        skills folder has ($AGENT_SKILLS_DIR, by default ~/.agents/skills, where Matt Pocock's skills
+                                        live), into <PANE_DIR>/profiles/skills/.
                                         An installed profile that differs is left as it is unless --replace: Pane reads the file
                                         live, so a swap changes runs already under way (sf#297)
 
@@ -37,6 +39,7 @@ PROFILES = ROOT / 'pane' / 'profiles'
 SKILLS = ROOT / 'skills'
 TESTED = ROOT / 'pane' / 'pane.json'
 NAME = re.compile(r'^name:\s*(\S+)\s*$', re.MULTILINE)
+AGENT_SKILLS = Path(os.environ.get('AGENT_SKILLS_DIR') or Path.home() / '.agents' / 'skills').expanduser()
 SKILL_LIST = re.compile(r'^\s*skills:\s*\[([^\]]*)\]', re.MULTILINE)
 
 
@@ -223,9 +226,10 @@ def install(replace):
             shutil.copyfile(source, installed)
             print(f'installed {name} into {installed}')
         for skill in sorted(named_skills(source.read_text())):
-            if (SKILLS / skill / 'SKILL.md').is_file():
-                shutil.copytree(SKILLS / skill, target / 'skills' / skill, dirs_exist_ok=True)
-                print(f'installed skill {skill} for {name}')
+            home = next((folder for folder in (SKILLS, AGENT_SKILLS) if (folder / skill / 'SKILL.md').is_file()), None)
+            if home:
+                shutil.copytree(home / skill, target / 'skills' / skill, dirs_exist_ok=True)
+                print(f'installed skill {skill} for {name} from {home}')
     for line in kept:
         print(line)
     return 0
