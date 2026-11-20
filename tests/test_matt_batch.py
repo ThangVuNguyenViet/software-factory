@@ -21,6 +21,10 @@ FAKE_RUNPANE = textwrap.dedent('''\
     args = [a for a in sys.argv[1:] if a != '--json']
     if args[:2] == ['profiles', 'runs']:
         print(json.dumps({'ok': True, 'runs': state['runs']}))
+    elif args[:2] == ['panels', 'open']:
+        state['opened'] = args[3]
+        json.dump(state, open(state_path, 'w'))
+        print(json.dumps({'ok': True}))
     elif args[:2] == ['profiles', 'launch']:
         profile, prompt = args[2], args[args.index('--prompt') + 1]
         run = {'id': f'run-{len(state["runs"]) + 1}', 'profile': profile, 'prompt': prompt, 'state': 'running',
@@ -40,7 +44,13 @@ FAKE_GH = textwrap.dedent('''\
     state_path = os.environ['FAKE_STATE']
     state = json.load(open(state_path))
     args = sys.argv[1:]
-    if args[:2] == ['pr', 'view']:
+    if args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit():
+        n = args[2]
+        print(json.dumps({'additions': 30, 'deletions': 4, 'files': [
+            {'path': f'services/inbox/src/f{n}.ts', 'additions': 20, 'deletions': 4},
+            {'path': 'README.md', 'additions': 10, 'deletions': 0}],
+            'commits': [{'oid': 'abcdef1234', 'messageHeadline': f'feat: change {n}'}]}))
+    elif args[:2] == ['pr', 'view']:
         print(json.dumps(state['pr']))
     elif args[:2] == ['pr', 'merge']:
         state['merges'].append(args[2:])
@@ -103,7 +113,8 @@ class MattBatch(unittest.TestCase):
     def finish(self, ref, pr, head):
         state = self.state()
         run = next(r for r in state['runs'] if f'Member: {ref}' in r['prompt'])
-        run['history'] = [{'step': 'review', 'took': 'approved', 'summary': f'## Spec\n\n- None for {ref}.'}]
+        run['history'] = [{'step': 'build', 'took': 'PR ready', 'summary': f'Built {ref} test-first'},
+                          {'step': 'review', 'took': 'approved', 'summary': f'## Spec\n\n- None for {ref}.'}]
         state['pr'] = {'number': pr, 'url': f'https://github.com/o/r/pull/{pr}', 'headRefOid': head, 'title': ref}
         self.save(state)
         return self.step('done', run['paneId'])
@@ -138,6 +149,43 @@ class MattBatch(unittest.TestCase):
             self.finish(ref, pr, head)
         review = next(r for r in self.state()['runs'] if r.get('profile') == 'sf-matt-batch-review')
         return review['paneId']
+
+    def answer(self, pane, reply):
+        state = self.state()
+        run = next(r for r in state['runs'] if r['paneId'] == pane)
+        run['history'].append({'step': 'decide', 'took': 'answered', 'answer': reply})
+        self.save(state)
+
+    def test_the_page_is_built_by_code_and_opened_beside_the_run(self):
+        pane = self.reviewed_batch()
+        scratch = self.root / 'scratch-page'
+        done = self.step('page', pane, scratch=scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        source = (scratch / 'batch-review.md').read_text()
+        for expected in ('## 1. [#10]', '## 4. [#13]', 'Built o/r#402 test-first', '- None for o/r#403.', '"services" : 24', '`aaaaaaaaaaaa`'):
+            self.assertIn(expected, source)
+        self.assertTrue((scratch / 'batch-review.html').is_file())
+        self.assertEqual(self.state()['opened'], str(scratch / 'batch-review.html'))
+
+    def test_the_reply_is_read_by_code_into_merges_and_fixes(self):
+        pane = self.reviewed_batch()
+        scratch = self.root / 'scratch-reply'
+        self.answer(pane, 'merge 1,3; 2: handle the timeout')
+        done = self.step('apply', pane, scratch=scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads((scratch / 'merge.json').read_text()),
+                         {'merge': [10, 12], 'fixes': [{'pr': 11, 'ref': 'o/r#403', 'note': 'handle the timeout'}]})  # fmt: skip
+        self.answer(pane, 'merge all')
+        self.step('apply', pane, scratch=scratch)
+        self.assertEqual(json.loads((scratch / 'merge.json').read_text())['merge'], [10, 11, 12, 13])
+
+    def test_a_reply_it_cannot_read_is_refused_never_guessed(self):
+        pane = self.reviewed_batch()
+        for reply, says in (('looks good', 'could not read'), ('merge 7', 'not 7'), ('merge 2; 2: redo', 'both merge and go back')):
+            self.answer(pane, reply)
+            done = self.step('apply', pane, scratch=self.root / 'scratch-bad')
+            self.assertNotEqual(done.returncode, 0, reply)
+            self.assertIn(says, done.stderr)
 
     def test_merge_pins_each_pr_to_its_reviewed_head(self):
         pane = self.reviewed_batch()

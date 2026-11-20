@@ -2,12 +2,17 @@
 """The `run:` steps that join Matt Pocock's flow across Pane runs (sf#336): one profile run is one Pane and one branch, so a
 batch of tickets is one sf-matt-ticket run per ticket, and this script is the join.
 
-    matt-batch launch | done | merge | next
+    matt-batch launch | done | page | apply | merge | next
 
 launch  (sf-matt-pocock)        reads $PANE_SCRATCH_DIR/batch.json, which the planner wrote, saves the batch to
                                 $PANE_SESSION_DIR/matt-batches/<id>.json, and launches sf-matt-ticket runs, CAP at a time.
 done    (sf-matt-ticket)        records this run's PR, head sha and two-axis review in the batch, launches the next queued
                                 ticket, and when no ticket is left launches sf-matt-batch-review: the batch is reviewed once.
+page    (sf-matt-batch-review)  builds one page for the batch from GitHub and what the ticket runs reported (what changed,
+                                the two-axis review), with a graph of where the lines changed, through software-factory's
+                                review-page.mjs, and opens it beside the run. No agent writes it.
+apply   (sf-matt-batch-review)  reads your one reply (`merge all`, `merge 1,3; 2: fix X`, `hold`) into
+                                $PANE_SCRATCH_DIR/merge.json; a reply it can't read fails, and the card asks again.
 merge   (sf-matt-batch-review)  merges each PR in $PANE_SCRATCH_DIR/merge.json at the head the batch recorded
                                 (gh pr merge --match-head-commit), one at a time, and stops at the first that refuses.
 next    (sf-matt-batch-review)  launches sf-matt-pocock for the next batch of the map, carrying the PRs sent back for changes.
@@ -33,6 +38,7 @@ if os.environ.get('SF_PANE_PATH_PREFIX'):
 WORKTREE = Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()).resolve()
 SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scratch')
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
+SF = Path(__file__).resolve().parent.parent.parent
 CAP = int(os.environ.get('MATT_BATCH_CAP') or 3)
 BATCH_LINE = re.compile(r'^Batch: (\S+)$', re.MULTILINE)
 MEMBER_LINE = re.compile(r'^Member: (\S+)$', re.MULTILINE)
@@ -176,6 +182,7 @@ def finish():
             raise Stop(f'{ref} is not in batch {batch_id}')
         member.update(status='ready', run=run['id'], pr=pr['number'], url=pr['url'], title=pr['title'], head=pr['headRefOid'])
         member['review'] = latest_summary(run, 'review')
+        member['summary'] = latest_summary(run, 'build')
         start_queued(batch)
         waiting = [m['ref'] for m in batch['members'] if m['status'] in ('queued', 'building')]
         if waiting:
@@ -187,6 +194,133 @@ def finish():
         prompt = f'Review batch {batch_id}: {len(ready)} PRs.\nBatch: {batch_id}\nBatch file: {batch_path(batch_id)}'
         batch['review_run'] = launch_run(batch, 'sf-matt-batch-review', prompt)
         print(f'batch {batch_id} is ready: review run {batch["review_run"]}')
+
+
+def ready_members(batch):
+    """The batch's PRs in page order: the numbers on the page and in your reply."""
+    return [m for m in batch['members'] if m.get('pr')]
+
+
+def pr_facts(number):
+    done = subprocess.run(
+        ['gh', 'pr', 'view', str(number), '--json', 'files,additions,deletions,commits'],
+        cwd=WORKTREE, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    if done.returncode != 0:
+        raise Stop(f'gh could not read PR #{number}: {(done.stderr or done.stdout).strip()[-400:]}')
+    return json.loads(done.stdout)
+
+
+def by_folder(files):
+    """Lines changed per top folder, largest first: the graph is the diff's shape, computed, not described."""
+    folders = {}
+    for file in files:
+        top = file['path'].split('/')[0] if '/' in file['path'] else '(root)'
+        folders[top] = folders.get(top, 0) + file.get('additions', 0) + file.get('deletions', 0)
+    return sorted(folders.items(), key=lambda item: -item[1])
+
+
+def section(index, member):
+    facts = pr_facts(member['pr'])
+    files = facts.get('files') or []
+    lines = [
+        f'## {index}. [#{member["pr"]}]({member["url"]}) {member.get("title", "")}',
+        '',
+        f'Ticket {member["ref"]} · head `{member["head"][:12]}` · +{facts.get("additions", 0)} −{facts.get("deletions", 0)} in {len(files)} files',
+        '',
+        '### What changed',
+        '',
+        member.get('summary') or '(the builder reported no summary)',
+        '',
+    ]
+    folders = [(name, count) for name, count in by_folder(files) if count]
+    if folders:
+        lines += ['### Where the lines changed', '', '```mermaid', 'pie showData', *[f'  "{name}" : {count}' for name, count in folders], '```', '']
+    lines += ['### Files', '', '| File | + | − |', '| --- | --- | --- |']
+    lines += [f'| `{f["path"]}` | {f.get("additions", 0)} | {f.get("deletions", 0)} |' for f in files]
+    lines += ['', '### Commits', '']
+    lines += [f'- `{c.get("oid", "")[:7]}` {c.get("messageHeadline", "")}' for c in facts.get('commits') or []]
+    lines += ['', '### Review (Standards and Spec)', '', member.get('review') or '(no review recorded)', '']
+    return '\n'.join(lines)
+
+
+def page():
+    """One page for the whole batch, built by code from GitHub and what the ticket runs reported; no agent writes it."""
+    run = current_run()
+    batch_id = named(run, BATCH_LINE, 'Batch')
+    with locked(batch_id) as held:
+        batch = held['batch']
+        members = ready_members(batch)
+        if not members:
+            raise Stop(f'batch {batch_id} has no PRs')
+        intro = [
+            f'# Batch {batch_id}: {len(members)} PRs',
+            '',
+            f'Map: {batch.get("map") or "(none)"}. Each PR merges only at the head shown here.',
+            '',
+            'Reply once on the card: `merge all`, or for example `merge 1,3; 2: handle the timeout`. A number with a note goes back to the next batch.',
+            '',
+        ]
+        markdown = '\n'.join(intro + [section(i, m) for i, m in enumerate(members, 1)])
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        source, out = SCRATCH / 'batch-review.md', SCRATCH / 'batch-review.html'
+        source.write_text(markdown)
+        built = subprocess.run(
+            ['node', str(SF / 'review' / 'review-page.mjs'), 'markdown', '--in', str(source), '--out', str(out), '--title', f'Batch {batch_id}'],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        if built.returncode != 0:
+            raise Stop(f'the page did not build: {(built.stderr or built.stdout).strip()[-400:]}')
+        batch['page'] = str(out)
+    runpane('panels', 'open', '--file', str(out), '--source', 'agent', '--yes')
+    print(f'batch page: {out}')
+
+
+REPLY_MERGE = re.compile(r'^merge\s+(all|[\d\s,and]+)$', re.IGNORECASE)
+REPLY_FIX = re.compile(r'^(\d+)\s*:\s*(.+)$', re.DOTALL)
+REPLY_HOLD = re.compile(r'^(hold|none|merge none)$', re.IGNORECASE)
+
+
+def parse_reply(reply, count):
+    """`merge all`, `merge 1,3`, `2: what to change`, `hold`, joined by `;`. Anything else is refused, never guessed."""
+    merge, fixes = set(), {}
+    for part in [p.strip() for p in (reply or '').split(';') if p.strip()]:
+        if REPLY_HOLD.match(part):
+            continue
+        if found := REPLY_MERGE.match(part):
+            numbers = range(1, count + 1) if found.group(1).lower() == 'all' else [int(n) for n in re.findall(r'\d+', found.group(1))]
+            merge.update(numbers)
+            continue
+        if found := REPLY_FIX.match(part):
+            fixes[int(found.group(1))] = found.group(2).strip()
+            continue
+        raise Stop(f'could not read "{part}": reply with merge all, merge 1,3, a number and a note such as 2: fix X, or hold')
+    wrong = sorted(n for n in merge | set(fixes) if not 1 <= n <= count)
+    if wrong:
+        raise Stop(f'the page has PRs 1 to {count}, not {", ".join(map(str, wrong))}')
+    both = sorted(merge & set(fixes))
+    if both:
+        raise Stop(f'{", ".join(map(str, both))} both merge and go back: say one')
+    if not merge and not fixes and not REPLY_HOLD.match((reply or '').strip()):
+        raise Stop('the reply named nothing to merge or send back')
+    return sorted(merge), fixes
+
+
+def apply():
+    """Your one reply on the card, read by code into what merges and what goes back."""
+    run = current_run()
+    batch_id = named(run, BATCH_LINE, 'Batch')
+    answers = [e.get('answer') for e in run.get('history') or [] if e.get('step') in ('decide', 'reread') and e.get('answer')]
+    with locked(batch_id) as held:
+        members = ready_members(held['batch'])
+        merge_at, fixes = parse_reply(answers[-1] if answers else '', len(members))
+    plan = {
+        'merge': [members[n - 1]['pr'] for n in merge_at],
+        'fixes': [{'pr': members[n - 1]['pr'], 'ref': members[n - 1]['ref'], 'note': note} for n, note in sorted(fixes.items())],
+    }
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    (SCRATCH / 'merge.json').write_text(json.dumps(plan, indent=1))
+    print(f'merge {plan["merge"] or "nothing"}; back to the next batch: {[f["pr"] for f in plan["fixes"]] or "nothing"}')
 
 
 def decided():
@@ -235,7 +369,7 @@ def next_batch():
         print(f'next batch planning run {batch["next_run"]}')
 
 
-STEPS = {'launch': launch, 'done': finish, 'merge': merge, 'next': next_batch}
+STEPS = {'launch': launch, 'done': finish, 'page': page, 'apply': apply, 'merge': merge, 'next': next_batch}
 
 
 def main():

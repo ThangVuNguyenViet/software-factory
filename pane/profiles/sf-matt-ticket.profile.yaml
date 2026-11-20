@@ -6,7 +6,7 @@ name: sf-matt-ticket
 version: 0.1.0
 title: Build one ticket of a batch, test-first, with a two-axis review
 description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR joins its batch's review page.
-loop_limit: 3
+loop_limit: 2
 
 agents:
   implementer:

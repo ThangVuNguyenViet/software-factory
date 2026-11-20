@@ -1,62 +1,46 @@
 # sf-matt-batch-review (sf#336): one review page for a whole batch, launched by pane/steps/matt-batch when the batch's last
-# ticket run has an approved PR. You review once per batch, so each PR gets one ship review; the merge pins each PR to the
-# head the page shows (gh pr merge --match-head-commit) and stops at the first that moved. What you send back for changes
-# joins the next batch, which this run starts.
+# ticket run has an approved PR. Every step is code: the page is built from GitHub and what the ticket runs reported, your
+# one reply is read by a parser, the merge pins each PR to the head the page shows (gh pr merge --match-head-commit) and stops
+# at the first that moved, and what you send back joins the next batch, which the last step starts. No agent runs here.
 format: pane-profile/1
 name: sf-matt-batch-review
-version: 0.1.0
+version: 0.2.0
 title: Review a batch of PRs on one page, then merge what you approve
-description: One review page for every PR in the batch, your one reply decides what merges and what goes back, and the next batch of unblocked tickets starts.
-
-agents:
-  reviewer:
-    runs: claude/claude-opus-5-5
-    effort: high
-    skills: [archify]
-  planner:
-    runs: claude/claude-opus-5-5
-    effort: medium
+description: Scripts build one page for every PR of the batch, read your one reply, merge at the reviewed heads, and start the next batch with what you sent back.
 
 flow:
   start: page
   page:
-    agent: reviewer
-    goal: "Build one review page for the batch named in the request: read its batch file (the path is in the request), and for every PR give its number, link and head sha as the batch file records them, what it changed and why, its two-axis review as the batch file records it, graphs of the change, and before and after screens for any UI change. Number the PRs. Publish it as an Artifact when your tools can, else save review.html in $PANE_SCRATCH_DIR. Report page ready with the page's link or path"
-    outcomes: { page ready: decide }
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" page'
+    title: Build the batch page
+    outcomes: { built: decide, failed: page-failed }
+  page-failed:
+    ask: "The batch page did not build; its tab says why"
+    choices: { try again: page, end: end }
   decide:
-    ask: "Review the batch page and reply once, for example: merge all, or: merge 1,3; 2: handle the timeout"
+    ask: "Review the batch page beside this run and reply once: merge all, merge 1,3; 2: handle the timeout, or hold"
     next: apply
   apply:
-    agent: planner
-    goal: "Turn the person's reply (the previous step) into $PANE_SCRATCH_DIR/merge.json: {\"merge\": [<PR numbers to merge>], \"fixes\": [{\"pr\": <n>, \"ref\": \"<owner/repo#ticket>\", \"note\": \"<what must change>\"}]}, matching the numbers on the page in the batch file. Change nothing else. Report merge when anything merges, else report none to merge"
-    outcomes: { merge: merge, none to merge: next }
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" apply'
+    title: Read your reply
+    outcomes: { read: merge, unreadable: reread }
+  reread:
+    ask: "Your reply could not be read; its tab says why. Reply again: merge all, merge 1,3; 2: a note, or hold"
+    next: apply
   merge:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" merge'
     title: Merge at the reviewed heads
     outcomes: { merged: next, stopped: stopped }
   stopped:
-    ask: "The merge stopped at a PR that moved or conflicts; the batch file says which. Merge it yourself, or end and let the next batch carry it"
-    choices: { end: next }
+    ask: "The merge stopped at a PR that moved or conflicts; its tab says which. Merge it yourself, or go on and let the next batch carry it"
+    choices: { go on: next }
   next:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" next'
     title: Start the next batch
 
-samples:
-  page:
-    page ready:
-      - "Batch page: 3 PRs, 2 with UI screens"
-      - "Batch page: 1 PR, graphs only"
-  apply:
-    merge:
-      - "Merge #474, #482; fix #480: handle the timeout"
-      - "Merge all 3"
-    none to merge:
-      - "Fix #480 and #481; nothing merges"
-      - "Hold the whole batch: the API changed"
-
 runs:
   smooth:
-    - page: "page ready #1"
+    - page: built
     - decide: answered
-    - apply: "merge #2"
+    - apply: read
     - merge: merged
