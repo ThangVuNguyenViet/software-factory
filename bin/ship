@@ -24,7 +24,7 @@ Steps the scripts run (`ship <step> --help` for each):
 Old names (bin/ship-merge, bin/pr-ready, ...) still run their step for one release and say the new form on stderr.
 Old GitHub path, deprecated: request-approval, record, merge --report DIR --pr N.
 
-Gate: ship.json "gateMode": "train" makes the full gate wait for `ship train` (gate.json trainWaiting; --now runs it alone); a step with "paths" runs only when the change touches them; ship.json "gateEnv" is set for the steps; a passed gate is
+Gate: ship.json "gateMode": "train" makes the full gate wait for `ship train` (gate.json trainWaiting; --now runs it alone; posting it starts the train, and request-approval accepts it); a step with "paths" runs only when the change touches them; ship.json "gateEnv" is set for the steps; a passed gate is
 reused for the same HEAD and merge-base trees (SHIP_GATE_CACHE, "off" to turn off; SHIP_GATE_TIMEOUT_SECONDS ends a stuck one).
 Environment: SHIP_GH, SHIP_PR_READY, SHIP_REPO replace gh, pr-ready and the repo. The worker's session, its code review and the old
 merge path go through the harness adapter (loop/scripts/harness.py: the session's own harness, else SF_HARNESS or the Mac's choice).
@@ -667,6 +667,11 @@ def put_in_pr(pr, section):
 def approval_document(report, summary, commit, gate_result, since, documents):
     """The one Markdown document the owner reads and reviews: what changes, what they asked last time, the evidence, the findings."""
     lines = [f'# {summary}', '', f'Commit `{commit[:9]}`', '']
+    if gate_result.get('trainWaiting'):
+        lines += [
+            '**Gate:** waits for the train gate (`ship train`); local/gate on the PR gives its result. Merge once it shows success.',
+            '',
+        ]
     if gate_result.get('unrunnable'):
         lines += [f'**Checks not run here:** {gate_result["unrunnable"]}', '']
     pressure = gate_result.get('ranUnderMemoryPressure')
@@ -746,10 +751,29 @@ def not_ready(pr, page=None):
     return said[-1] if said else f'pr-ready exited {checked.returncode}'
 
 
+def train_gate(report, gate):
+    """gate.json of a head that waits for the train, once the train passed that head: the train's pass, written back so the page and the
+    merge read it (sf#262). Any other gate.json as it is."""
+    if not gate or not gate.get('trainWaiting') or gate.get('commit') != head():
+        return gate
+    passed = train_passed(head())
+    if not passed:
+        return gate
+    gate = {**passed, 'commit': head()}
+    (report / 'gate.json').write_text(json.dumps(gate, indent=1))
+    return gate
+
+
+def waits_in_train_mode(gate):
+    """A full gate that waits for `ship train` in a project that gates its PRs together (ship.json "gateMode": "train"): its review page
+    comes before its gate (sf#239, sf#262), and nothing merges until local/gate passes on its head."""
+    return bool(gate.get('trainWaiting')) and not gate.get('staticOnly') and (read_json('ship.json') or {}).get('gateMode') == 'train'
+
+
 def request_approval(args):
     report = Path(args.report)
-    gate_result = read_json(report / 'gate.json')
-    if not gate_result or not gate_result.get('ok'):
+    gate_result = train_gate(report, read_json(report / 'gate.json'))
+    if not gate_result or not (gate_result.get('ok') or waits_in_train_mode(gate_result)):
         sys.exit('ship: the gate has not passed; run `ship gate` and fix what it reports first.')
     if gate_result.get('staticOnly'):
         sys.exit('ship: only the static checks ran; run the full `ship gate` before asking for approval.')
@@ -889,6 +913,10 @@ def merge(args):
     approved = history[-1]['commit']
     if head() != approved or approved != request['commit']:
         sys.exit('ship: the branch is not at the commit the owner approved; nothing merges.')
+    gated = read_json(report / 'gate.json') or {}
+    if not ((gated.get('ok') and not gated.get('staticOnly') and gated.get('commit') == approved) or train_passed(approved)):
+        waiting = 'still waits for the train gate (`ship train`)' if gated.get('trainWaiting') else 'has no passed full gate'
+        sys.exit(f'ship: {approved[:9]} {waiting}; nothing merges here before local/gate passes on it.')
     url = pr_url(args.pr)
     number = pr_number(url)
     # Asked of GitHub, not of the report: the base changes when the PR below merges.
