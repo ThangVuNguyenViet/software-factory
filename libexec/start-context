@@ -7,6 +7,8 @@ then the skill list, then user settings; `project-only` also drops the user's CL
 `no-skills` once those are small. `--bare` cannot be used: it skips OAuth and returns no usage.
 
   start-context [--runs N] [--json FILE] [--label TEXT] [--setup NAME ...]
+  start-context --transcript FILE ...   the first turn's prompt tokens of sessions already run, read from their transcripts
+                                        (~/.claude/projects/<folder>/<session id>.jsonl): how the desktop app is measured (sf#265)
 
 Setups (cwd and extra flags):
   hackathon        ~/Workspace/hackathon, everything loaded
@@ -62,13 +64,37 @@ def start_tokens(cwd, extra):
     return total if total else 'usage was zero'
 
 
+def first_turn(path):
+    """The prompt tokens of a transcript's first model reply, or an error string."""
+    try:
+        with open(path) as lines:
+            for line in lines:
+                try:
+                    message = json.loads(line).get('message')
+                except ValueError:
+                    continue
+                if not isinstance(message, dict) or not str(message.get('model', '')).startswith('claude'):
+                    continue
+                usage = message.get('usage') or {}
+                return sum(int(usage.get(key) or 0) for key in ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'))
+    except OSError as error:
+        return f'cannot read it: {error}'
+    return 'no model reply in it'
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--runs', type=int, default=1, help='runs per setup; the median is reported')
     parser.add_argument('--json', help='also append the result to this JSON-lines file')
     parser.add_argument('--label', default='', help='what this measurement is, e.g. "before" or the cut just applied')
     parser.add_argument('--setup', action='append', help='only these setups (default: all)')
+    parser.add_argument('--transcript', action='append', help='read the first turn of this session transcript instead of running claude')
     args = parser.parse_args(argv)
+    if args.transcript:
+        results = {path: first_turn(path) for path in args.transcript}
+        for path, value in results.items():
+            print(f'{value:>7,}  {path}' if isinstance(value, int) else f'error: {value}  {path}')
+        return 0 if all(isinstance(value, int) for value in results.values()) else 1
     with tempfile.TemporaryDirectory(prefix='start-context-') as empty:
         table = setups(empty)
         names = args.setup or list(table)

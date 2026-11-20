@@ -140,6 +140,417 @@
    "text": "On that last order, which budget code paid for it, and who in Finance saw the charge?"
   }
  ],
+ "success": {
+  "measures": [
+   {
+    "id": "hours-saved",
+    "words": "checking, waiting and rework hours a month",
+    "source": "[BeyondPilot use case SC-4](https://beyondpilot.ai/use-cases/108cc28b-e2f5-4e9b-873e-b9ece2d7b44a), the metric",
+    "name": "Checking, waiting and rework hours a month",
+    "formula": "Sum over Customer Service and Supply Chain staff of hours spent on checking a free-goods order, waiting for an answer, and redoing a returned order, per month.",
+    "unit": "hours per month",
+    "baseline": "Unknown. Nestlé has not given a figure {?#last-order}",
+    "target": "Set with Nestlé at the pilot start",
+    "data": "Time logs or a two-week time study from both teams; Zendesk ticket timestamps; the SAP change log for returned orders",
+    "data_from": "client",
+    "owner": "Head of Customer Service and head of Supply Chain (named by Nestlé at the pilot start)",
+    "cadence": "Monthly, from the first full month of the pilot",
+    "validator": {
+     "ref": "not built",
+     "ticket": "to file"
+    },
+    "steps": [
+     "ask",
+     "decide",
+     "draft"
+    ]
+   },
+   {
+    "id": "rule-safe-top-3",
+    "words": "the right SKU, batch and WBS for free-goods (FGR) orders",
+    "source": "[BeyondPilot use case SC-4](https://beyondpilot.ai/use-cases/108cc28b-e2f5-4e9b-873e-b9ece2d7b44a), the problem",
+    "name": "Accepted option in the top 3, with no hard-rule break",
+    "formula": "Requests in the held-out months whose accepted SKU is among the 3 offered, divided by all requests; and offered options that break a hard rule, counted.",
+    "unit": "share of requests; count of options",
+    "baseline": "Repeating the last approved SKU: 59% right first time",
+    "target": "More than 59% in the top 3, and 0 options that break a hard rule",
+    "data": "Order history with outcomes, held out from 1 Sep 2026",
+    "data_from": "generated",
+    "owner": "Supply Chain programme owners",
+    "cadence": "On every retraining, and once on Nestlé's real history at the pilot start",
+    "validator": {
+     "ref": "scripts/sc-4/rank.ts:207 (nestle-vn 8fb856e), tested in scripts/sc-4/rank.test.ts"
+    },
+    "steps": [
+     "rules",
+     "rank"
+    ]
+   }
+  ],
+  "guards": [
+   {
+    "name": "Hard-rules filter",
+    "what": "Removes any option that breaks the recipient cap, WBS validity or budget, shelf life, quality hold or stock rule, and names the rule that removed it.",
+    "evidence": {
+     "ref": "scripts/sc-4/rules.ts:240 (nestle-vn 8fb856e)"
+    },
+    "steps": [
+     "rules"
+    ]
+   },
+   {
+    "name": "Ids checked against the files",
+    "what": "Drops any programme or recipient id the model read from a message that the files do not hold, and asks back when a needed field is empty.",
+    "evidence": {
+     "ref": "scripts/sc-4/intake.ts:76 (nestle-vn 8fb856e), tested in scripts/sc-4/intake.test.ts"
+    },
+    "steps": [
+     "read"
+    ]
+   },
+   {
+    "name": "Held-out months",
+    "what": "Scores the ranker on 1 Sep to 31 Oct 2026, months it was never trained or tuned on.",
+    "evidence": {
+     "ref": "scripts/sc-4/rank.ts:30 (nestle-vn 8fb856e)"
+    },
+    "steps": [
+     "rank",
+     "learn"
+    ]
+   },
+   {
+    "name": "Reasons use only given facts",
+    "what": "Refuses a one-line reason that states a number the code did not work out.",
+    "evidence": {
+     "ref": "not built",
+     "ticket": "to file"
+    },
+    "steps": [
+     "rank"
+    ]
+   }
+  ]
+ },
+ "system": {
+  "context": {
+   "title": "Who and what touches the free-goods assistant",
+   "mermaid": "flowchart LR\n  CS[\"Customer Service agent\"]:::people\n  SC[\"Supply Chain planner\"]:::people\n  FAC[\"Factory\"]:::people\n  ZD[\"Zendesk tickets\"]:::unbuilt\n  SCP[\"SCP upload\"]:::people\n  SAP[\"SAP master data and change log\"]:::unbuilt\n  DOOR[\"Front door :4796 /sc-4\"]:::code\n  DESK[\"Desk: intake, rules, ranker, SCP draft\"]:::code\n  MODEL[\"Language model: reads a message, writes reasons\"]:::model\n  FILES[\"Tenant files: orders, materials, batches, WBS\"]:::code\n  DEC[\"Decisions file, one line each\"]:::code\n  AZ[\"Azure OpenAI\"]:::third\n  CS --> DOOR\n  SC --> DOOR\n  DOOR --> DESK\n  DESK --> MODEL\n  MODEL --> AZ\n  DESK --> FILES\n  DESK --> DEC\n  DESK --> SCP\n  SCP --> FAC\n  ZD -.-> DOOR\n  SAP -.-> FILES\n",
+   "caption": "Dashed links are not wired: no Zendesk feed and no SAP extract reach the screen today.",
+   "po": "Customer Service asks, Supply Chain decides, and one screen in between does the checking."
+  },
+  "services": [
+   {
+    "name": "Front door",
+    "does": "Serves /sc-4 and its JSON routes",
+    "kind": "code",
+    "where": ":4796, /sc-4/data.json, /sc-4/suggestion.json, /sc-4/read, /sc-4/voice",
+    "evidence": {
+     "ref": "apps/home/serve.mjs:12 (nestle-vn 8fb856e)"
+    },
+    "steps": [
+     "ask",
+     "rank",
+     "decide"
+    ]
+   },
+   {
+    "name": "Desk",
+    "does": "Reads a request, applies the hard rules, ranks, drafts the SCP file, keeps the decision",
+    "kind": "code",
+    "where": "in the front door process",
+    "evidence": {
+     "ref": "apps/sc-4/desk.ts:202 (nestle-vn 8fb856e)"
+    },
+    "steps": [
+     "rules",
+     "rank",
+     "draft"
+    ]
+   },
+   {
+    "name": "Message reader and reason writer",
+    "does": "Reads a Zendesk message or voice note into fields; puts the code's facts into one line per option",
+    "kind": "model",
+    "where": "Responses API call from the desk",
+    "evidence": {
+     "ref": "scripts/sc-4/intake.ts:93 (nestle-vn 8fb856e)"
+    },
+    "steps": [
+     "read",
+     "rank"
+    ]
+   },
+   {
+    "name": "Decisions file",
+    "does": "Keeps each approval or rejection with its reason, read back at retraining",
+    "kind": "storage",
+    "where": "~/.local/share/nestle-vn/sc-4-decisions.jsonl",
+    "evidence": {
+     "ref": "scripts/sc-4/decisions.ts:45 (nestle-vn 8fb856e)"
+    },
+    "steps": [
+     "decide",
+     "learn"
+    ]
+   }
+  ],
+  "third_parties": [
+   {
+    "name": "Azure OpenAI (Nestlé runs Azure)",
+    "gives": "The language model that reads messages and writes reasons",
+    "pays": "Nestlé, on its own Azure subscription",
+    "price": "Our estimate: under 10 USD a month at about 100 programmes a year"
+   }
+  ],
+  "containers": {
+   "title": "Containers: what runs where",
+   "po": "Behind the one screen there is one service, one model call and one file of decisions.",
+   "mermaid": "flowchart LR\n  BROWSER[\"Browser: /sc-4 form and options\"]:::people\n  DOOR[\"Front door :4796: routes /sc-4/*\"]:::code\n  DESK[\"Desk: rules, ranker, SCP draft\"]:::code\n  READER[\"Message reader and reason writer\"]:::model\n  FILES[\"Tenant CSV files\"]:::code\n  DEC[\"Decisions file\"]:::code\n  BROWSER --> DOOR --> DESK\n  DESK --> READER\n  DESK --> FILES\n  DESK --> DEC\n"
+  }
+ },
+ "dataflow": {
+  "diagrams": [
+   {
+    "title": "One free-goods request, from message to SCP file",
+    "mermaid": "flowchart TD\n  MSG[\"Zendesk message or voice note\"]:::people\n  READ[\"Read into fields: programme, recipient, product, quantity\"]:::model\n  CHK[\"Check every id against the files\"]:::code\n  RULES[\"Hard rules: cap, WBS, shelf life, hold, stock\"]:::code\n  RANK[\"Rank the survivors, keep the top 3\"]:::code\n  WHY[\"One-line reason per option\"]:::model\n  SCREEN[\"Screen /sc-4: top 3 and the rule that removed the rest\"]:::code\n  SC[\"Supply Chain approves or rejects\"]:::people\n  DEC[\"Decision with reason, stored\"]:::code\n  DRAFT[\"Draft SCP file\"]:::code\n  RETRAIN[\"Retrain by hand after a batch\"]:::code\n  MSG --> READ --> CHK --> RULES --> RANK --> WHY --> SCREEN --> SC\n  SC --> DEC --> DRAFT\n  DEC -.-> RETRAIN\n  RETRAIN -.-> RANK\n",
+    "caption": "Retraining runs by hand; nothing schedules it.",
+    "po": "The same seven steps as the journey, as the data moves: the model only reads and words, plain code checks and chooses."
+   }
+  ],
+  "inventory": [
+   {
+    "data": "Order history",
+    "shape": "request, programme, recipient, SKU, batch, WBS, outcome, reason",
+    "from": "generated",
+    "format": "CSV, about 3,000 orders, written when the generator reruns",
+    "status": "generated",
+    "pilot": "Nestlé's approved and rejected free-goods orders, same fields; the SAP change log",
+    "steps": [
+     "rules",
+     "rank",
+     "learn"
+    ]
+   },
+   {
+    "data": "Materials, batches, BOM",
+    "shape": "material number, pack kind, shelf life, plant, batch stock, bill of materials",
+    "from": "generated",
+    "format": "CSV, static",
+    "status": "generated",
+    "pilot": "The SAP product master and stock, refreshed daily",
+    "steps": [
+     "rules",
+     "draft"
+    ]
+   },
+   {
+    "data": "Programmes, recipients, WBS elements",
+    "shape": "programme brief, cap per recipient and its changes, WBS budget by type",
+    "from": "generated",
+    "format": "CSV and short briefs, static",
+    "status": "generated",
+    "pilot": "Programme info and budget from Supply Chain, monthly",
+    "steps": [
+     "rules"
+    ]
+   },
+   {
+    "data": "Free-goods requests as written",
+    "shape": "free text or a voice note in Vietnamese",
+    "from": "client",
+    "format": "Zendesk ticket, per request, about two a month {?#last-order}",
+    "status": "generated",
+    "pilot": "A Zendesk export of real requests, and read access to new ones",
+    "steps": [
+     "ask",
+     "read"
+    ]
+   },
+   {
+    "data": "Supply Chain decisions",
+    "shape": "option chosen, approve or reject, reason from a short list",
+    "from": "our capture",
+    "format": "One JSON line per decision",
+    "status": "real",
+    "pilot": "The same, from real Supply Chain use",
+    "steps": [
+     "decide",
+     "learn"
+    ]
+   }
+  ],
+  "models": [
+   {
+    "call": "Message reader",
+    "purpose": "Turn a request message into fields and ask back when one is missing.",
+    "input": "The message and the lists of programmes and recipients open on the date.",
+    "schema": "ReadRequest: programme id, recipient id, product, quantity, unit, follow-up question",
+    "check": "Every id is checked against the files; an unknown id is dropped and a missing field becomes a question.",
+    "evaluator": {
+     "method": "Share of real requests read into the right programme, recipient, product and quantity, scored against a person's reading",
+     "evidence": {
+      "ref": "test: scripts/sc-4/intake.test.ts (nestle-vn 8fb856e), fake model only"
+     }
+    },
+    "evidence": {
+     "ref": "scripts/sc-4/intake.ts:76 (nestle-vn 8fb856e), tested in scripts/sc-4/intake.test.ts"
+    },
+    "steps": [
+     "read"
+    ]
+   },
+   {
+    "call": "Reason writer",
+    "purpose": "Put the facts code worked out into one line under each option.",
+    "input": "Rule results, source of the goods, history counts, approval chance.",
+    "schema": "{ reasons: [{ rank, text }] }",
+    "check": "No check that the reason states only the given facts.",
+    "evaluator": {
+     "method": "LLM judge with a rubric: every number in the reason is one of the given facts; plus Supply Chain rating",
+     "evidence": {
+      "ref": "not built",
+      "ticket": "to file"
+     }
+    },
+    "evidence": {
+     "ref": "not built",
+     "ticket": "to file"
+    },
+    "steps": [
+     "rank"
+    ]
+   }
+  ]
+ },
+ "claims": [
+  {
+   "claim": "Options that break a hard rule are never offered",
+   "said_in": "SC-4 screen copy and the application",
+   "evidence": {
+    "ref": "scripts/sc-4/rules.ts:240 (nestle-vn 8fb856e), tested in apps/sc-4/desk.test.ts"
+   }
+  },
+  {
+   "claim": "The top 3 beats repeating the last approved SKU (59%)",
+   "said_in": "Application, held-out months only",
+   "evidence": {
+    "ref": "live: npx tsx scripts/sc-4/rank.ts, 192 of 281 (68%) in the top 3 (nestle-vn 8fb856e)"
+   }
+  },
+  {
+   "claim": "The first suggestion is right as often as repeating the last approved SKU (59%)",
+   "said_in": "Application, stated as no gain on the first pick",
+   "evidence": {
+    "ref": "live: npx tsx scripts/sc-4/rank.ts, 166 of 281 both (nestle-vn 8fb856e)"
+   }
+  },
+  {
+   "claim": "Each decision trains the next suggestion",
+   "said_in": "SC-4 screen copy",
+   "evidence": {
+    "ref": "scripts/sc-4/retrain.ts:1 (nestle-vn 8fb856e); runs by hand, not scheduled"
+   }
+  },
+  {
+   "claim": "Checking, waiting and rework hours fall",
+   "said_in": "Application, success measure",
+   "evidence": {
+    "ref": "not built",
+    "ticket": "to file"
+   }
+  },
+  {
+   "claim": "Zendesk requests arrive on the screen by themselves",
+   "said_in": "Proposal workflow",
+   "evidence": {
+    "ref": "not built",
+    "ticket": "to file"
+   }
+  }
+ ],
+ "today": {
+  "real": [
+   "The hard rules, the ranker, the approval model and the SCP draft, working code with tests",
+   "The decisions Supply Chain makes on the screen, kept one line each"
+  ],
+  "generated": [
+   "All orders, materials, batches, programmes, recipients and WBS budgets",
+   "Every figure on the screens, and the held-out scores, which describe the generated history only"
+  ],
+  "pilot": [
+   {
+    "need": "Approved and rejected free-goods orders with outcomes and reasons",
+    "from": "client"
+   },
+   {
+    "need": "SAP product master, stock, batches and the condition change log",
+    "from": "client"
+   },
+   {
+    "need": "A Zendesk export of real requests",
+    "from": "client"
+   },
+   {
+    "need": "A time baseline for checking, waiting and rework hours",
+    "from": "client"
+   },
+   {
+    "need": "Language model calls on Azure",
+    "from": "third party",
+    "price": "our estimate, under 10 USD a month, paid by Nestlé"
+   }
+  ]
+ },
+ "value": {
+  "problem": "Customer Service and Supply Chain lose hours checking, waiting on and redoing free-goods orders",
+  "source": "[BeyondPilot use case SC-4](https://beyondpilot.ai/use-cases/108cc28b-e2f5-4e9b-873e-b9ece2d7b44a)",
+  "who": "Customer Service and Supply Chain",
+  "metric": "hours-saved",
+  "pain": "Hours a month checking, waiting and redoing; Nestlé has not given the figure {?#last-order}",
+  "why_now": "The use case is open for the BeyondPilot round",
+  "mvp": "One screen: the request, the top 3 options that pass every hard rule, approve or reject with a reason, and the SCP draft",
+  "anti_goal": "No write into SAP, SCP or any order system; suggestions only, a person decides"
+ },
+ "journey": [
+  {
+   "id": "ask",
+   "who": "Customer Service agent",
+   "what": "Types or says the request: 1,000 boxes of MILO for Programme 1, Bệnh viện Hòa Bình",
+   "screen": "lan-chat"
+  },
+  {
+   "id": "read",
+   "who": "Message reader (model)",
+   "what": "Turns the message into programme, recipient, product and quantity, and asks back for what is missing"
+  },
+  {
+   "id": "rules",
+   "who": "Hard rules (code)",
+   "what": "Drops every option that breaks the recipient cap, WBS budget, shelf life, quality hold or stock rule"
+  },
+  {
+   "id": "rank",
+   "who": "Ranker (code)",
+   "what": "Keeps the top 3 options, each with a one-line reason",
+   "screen": "lan-options"
+  },
+  {
+   "id": "decide",
+   "who": "Supply Chain planner",
+   "what": "Approves or rejects an option with a reason from a short list"
+  },
+  {
+   "id": "draft",
+   "who": "SCP draft (code)",
+   "what": "Writes the draft file the planner uploads to SCP for the factory"
+  },
+  {
+   "id": "learn",
+   "who": "Retraining (code)",
+   "what": "Reads every decision back into the next training"
+  }
+ ],
  "sections": [
   {
    "type": "workflow",
