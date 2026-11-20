@@ -7,10 +7,12 @@
 // ship/publishers/ is the one place a provider may be named: each publisher adapts the publish step to one harness, and
 // ship/publishers/index.mjs falls back to the local one, so no step depends on it. loop/scripts/harness.py is the same for the ticket
 // loop: one adapter per harness for what runs and what starts, with propose-only when none can be reached. Tests are not scanned, and neither are
-// skills/*/source/, the verbatim copies a skill was compiled from, kept as they were for provenance.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+// skills/*/source/, the verbatim copies a skill was compiled from, kept as they were for provenance. Only files git tracks or would
+// track are read (lint/listed-files.mjs): an ignored .pyc a test run left behind is not source.
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { listedFiles } from './listed-files.mjs';
 
 export const SCANNED = ['ship', 'loop', 'skills', 'ao/worker-rules.md', 'ao/orchestrator-rules.md', 'ao/owner-rules.md'];
 
@@ -73,7 +75,7 @@ export const HARNESSES = [
 /** Every line of the core that names a harness, as "file:line: why: text". */
 export function coreFindings(root) {
   const found = [];
-  const core = CORE.flatMap((path) => files(join(root, path))).map((file) => relative(root, file));
+  const core = listedFiles(root, CORE);
   for (const path of core.filter((file) => !adapter(file) && !(file in NOT_YET_NEUTRAL) && !SKIPPED.some((skip) => skip.test(file)))) {
     readFileSync(join(root, path), 'utf8').split('\n').forEach((text, index) => {
       for (const { pattern, why } of [...FORBIDDEN, ...HARNESSES]) {
@@ -84,19 +86,12 @@ export function coreFindings(root) {
   return found;
 }
 
-function files(path) {
-  if (!existsSync(path)) return [];
-  if (!statSync(path).isDirectory()) return [path];
-  return readdirSync(path).flatMap((name) => files(join(path, name)));
-}
-
 /** Every line outside ship/publishers/ that names a provider, as "file:line: why: text". */
 export function findings(root) {
   const found = [];
-  for (const file of SCANNED.flatMap((path) => files(join(root, path)))) {
-    const path = relative(root, file);
+  for (const path of listedFiles(root, SCANNED)) {
     if (adapter(path) || SKIPPED.some((skip) => skip.test(path))) continue;
-    readFileSync(file, 'utf8').split('\n').forEach((text, index) => {
+    readFileSync(join(root, path), 'utf8').split('\n').forEach((text, index) => {
       for (const { pattern, why } of FORBIDDEN) {
         if (pattern.test(text)) found.push(`${path}:${index + 1}: ${why}: ${text.trim()}`);
       }
