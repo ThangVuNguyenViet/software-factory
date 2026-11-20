@@ -7,6 +7,7 @@ import subprocess
 import sys
 import unicodedata
 from pathlib import Path
+from urllib.parse import urlparse
 
 # procedures/ui-research/scripts/ -> the software-factory repository.
 REPO = Path(__file__).resolve().parents[3]
@@ -58,6 +59,35 @@ def reference_id(ref):
     # The page's database takes ASCII letters, digits and `_ - . ~ : @ +` in a path: "Delirium Café" is `delirium-cafe`.
     key = ' '.join(filter(None, (ref.get('name') or ref.get('url') or '', ref.get('job') or '')))
     return slug(unicodedata.normalize('NFKD', key).encode('ascii', 'ignore').decode())
+
+
+# A docs, help or support page explains a product; it is not the product's screen (sf#307). Hosts and path segments that mark one.
+DOCS_HOSTS = ('docs.', 'doc.', 'help.', 'support.', 'developer.', 'developers.', 'learn.', 'kb.', 'knowledge.', 'guides.', 'community.')
+DOCS_PATHS = {'docs', 'doc', 'documentation', 'help', 'support', 'answer', 'hc', 'kb', 'knowledge-base', 'guides', 'guide', 'articles',
+              'manual', 'tutorials', 'tutorial', 'learn'}  # fmt: skip
+PRODUCT_HOSTS = {'docs.google.com'}  # products whose own name starts like a docs host
+
+
+def docs_page(url):
+    """True when url is a docs, help or support page rather than a screen of the product."""
+    parts = urlparse(url or '')
+    host = (parts.hostname or '').removeprefix('www.')
+    if not host or host in PRODUCT_HOSTS:
+        return False
+    return host.startswith(DOCS_HOSTS) or any(segment.lower() in DOCS_PATHS for segment in parts.path.split('/') if segment)
+
+
+def screen_kind(ref, step_url=None):
+    """`product` when the reference shows the product's own screen, `docs` when it shows a docs or help page. A `screenshot_source` (the
+    app url, or the url of the product screenshot a docs page embeds, which the screenshot is cropped to) makes it the product's screen."""
+    source = ref.get('screenshot_source')
+    if source:
+        return 'docs' if docs_page(source) and not is_image(source) else 'product'
+    return 'docs' if any(docs_page(url) for url in (ref.get('url'), step_url) if url) else 'product'
+
+
+def is_image(url):
+    return Path(urlparse(url).path).suffix.lower() in {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.svg'}
 
 
 def check(path, minimum):

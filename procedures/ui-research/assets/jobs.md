@@ -21,4 +21,4 @@ that someone else could tell from a screenshot. For CareHub's chatbot, for examp
 chat answers a product question from the shop), "Answer a customer's first chat", "Hand a chat to a person", "See what the AI answered",
 "Change what the AI may say".
 
-Return JSON with `jobs`: a list of {"id": "<short kebab-case id>", "job": "...", "done_when": "..."}.
+Return JSON with `jobs`: a list of {{"id": "<short kebab-case id>", "job": "...", "done_when": "..."}}.

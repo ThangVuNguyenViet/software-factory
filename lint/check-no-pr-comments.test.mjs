@@ -62,3 +62,19 @@ test('reading comments, statuses, the PR body, tests, fixtures and docs pass', (
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a file git ignores is not read; an untracked one it does not ignore is', () => {
+  const root = tree({
+    '.gitignore': 'build/\n',
+    'ship/build/post.mjs': "gh('pr', 'comment', pr, '--body', text);\n",
+    'ship/post.mjs': "gh('pr', 'comment', pr, '--body', text);\n",
+  });
+  try {
+    assert.equal(spawnSync('git', ['init', '-q', root]).status, 0);
+    const found = findings(root);
+    assert.ok(!found.some((line) => line.startsWith('ship/build/')), found.join('\n'));
+    assert.ok(found.some((line) => line.startsWith('ship/post.mjs:1:')), found.join('\n'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

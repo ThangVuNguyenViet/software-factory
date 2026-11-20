@@ -2,7 +2,7 @@
 
   ship     finish and merge a PR (sf#184; bin/ship has its own subcommands too)
   sdlc     the SDLC cycle: its check, page, AGENTS.md block, rule tables and the propose skill's helpers
-  loop     the ticket loop's merge watch and the factory's status and setup
+  loop     the ticket loop's merge watch, the factory's status and setup, and a Pi step's token cost
   machine  this Mac: capacity, disk, worktrees and sessions
   harness  adapters per agent harness: AO patches, Pi skills, the agent's gh, the merge guard hook
 
@@ -32,6 +32,7 @@ ENTRIES = {
         'merge-button': 'merge-button',
         'gate-run': 'gate-run',
         'gate-census': 'gate-census',
+        'gate-report': 'gate-report',
         'gate-postgres': 'gate-postgres',
         'ratchet': 'ratchet',
         'ui-references': 'ui-references',
@@ -61,6 +62,7 @@ ENTRIES = {
         'factory-status': 'factory-status',
         'orchestrator-status': 'orchestrator-status',
         'factory-setup': 'factory-setup',
+        'pi-cost': 'pi-cost',
     },
     'machine': {
         'capacity': 'capacity',
@@ -82,7 +84,7 @@ ENTRIES = {
     },
 }
 # Steps added after the rename have no old name in bin/.
-NEW_STEPS = {'start-context', 'gate-postgres', 'train', 'brief-ledger', 'reference-verdicts', 'preflight', 'handoff'}
+NEW_STEPS = {'start-context', 'gate-postgres', 'train', 'brief-ledger', 'reference-verdicts', 'preflight', 'handoff', 'pi-cost', 'gate-report'}
 # Old bin/ name -> (entry, verb).
 OLD_NAMES = {script: (entry, verb) for entry, verbs in ENTRIES.items() for verb, script in verbs.items() if verb not in NEW_STEPS}
 # The ship steps sf#184 renamed; every other old name was renamed by sf#185. The alias's one line names the ticket.

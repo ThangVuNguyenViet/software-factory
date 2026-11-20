@@ -4,6 +4,8 @@ session browser is a fallback adapter. Fake `chrome` and `ao` binaries write the
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -122,6 +124,65 @@ class UiResearch(unittest.TestCase):
         self.assertIn('https://product-1.example/app', text)
         self.assertIn('Price beside the call to action', text)
         self.assertIsNone(self.gate(drawn['page']), 'the references page itself is exempt')
+
+    def test_each_reference_is_labelled_a_product_screen_or_a_docs_page(self):
+        """sf#307: the four references of hackathon PR #950 were docs and help pages. The write step labels them `docs`, a walked
+        app screen `product`, and a docs page cropped to the product screenshot it embeds `product` by its screenshot_source."""
+        prepared = self.step('prepare.py', {'topic': 'Undo one change', 'screen': 'x', 'minimum': 3})
+        folder = Path(prepared['folder'])
+        pages = {
+            'Langfuse': 'https://langfuse.com/docs/prompt-management/features/prompt-version-control',
+            'Vercel': 'https://vercel.com/docs/instant-rollback',
+            'GitHub': 'https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/'
+            'incorporating-changes-from-a-pull-request/reverting-a-pull-request',
+            'Google Docs': 'https://support.google.com/docs/answer/190843',
+            'Linear': 'https://linear.app/acme/issue/ENG-12/history',
+            'Notion': 'https://www.notion.so/help/duplicate-delete-and-restore-content',
+        }
+        products, studied = [], []
+        for name, url in pages.items():
+            shot = f'shots/{name.lower()}/01-screen.png'
+            (folder / shot).parent.mkdir(parents=True, exist_ok=True)
+            (folder / shot).write_bytes(b'png')
+            step = {'action': 'Opened the version history', 'url': url, 'saw': 'Versions', 'screenshot': shot}
+            products.append({'name': name, 'flows': [{'flow': 'Undo', 'job': 'undo', 'status': 'done', 'steps': [step]}]})
+            studied.append({'name': name, 'job': 'undo', 'url': url, 'screenshot': shot, 'takeaway': 't', 'avoid': 'a'})
+        studied[-1]['screenshot_source'] = 'https://www.notion.so/images/help/page-history.png'
+        walkthrough = folder / 'walkthrough.json'
+        walkthrough.write_text(json.dumps({
+            'jobs': [{'id': 'undo', 'job': 'Undo one change', 'done_when': 'It is undone'}], 'products': products,
+            'matrix': [{'job': 'undo', 'product': name, 'status': 'done'} for name in pages],
+        }))  # fmt: skip
+        state = {'folder': str(folder), 'topic': 'Undo one change', 'walkthrough_file': str(walkthrough), 'studied': studied, 'minimum': 3}
+        run = subprocess.run(
+            [sys.executable, str(PROCEDURE / 'scripts' / 'write_references.py')], input=json.dumps({'state': state}),
+            capture_output=True, text=True, cwd=PROCEDURE / 'scripts', env=self.env, check=False,
+        )  # fmt: skip
+        self.assertEqual(run.returncode, 0, run.stderr)
+        written = json.loads(run.stdout)['written']
+        kinds = {ref['name']: ref['kind'] for ref in json.loads(Path(written).read_text())['references']}
+        self.assertEqual(
+            kinds,
+            {'Langfuse': 'docs', 'Vercel': 'docs', 'GitHub': 'docs', 'Google Docs': 'docs', 'Linear': 'product', 'Notion': 'product'},
+        )
+        for name in ('Langfuse', 'Vercel', 'GitHub', 'Google Docs'):
+            self.assertIn(f'{name} (undo): {pages[name]}', run.stderr, 'each docs page is named for the study step to replace')
+        self.assertNotIn('Linear (undo)', run.stderr)
+
+        drawn = self.step('page.py', {**state, 'references_file': written, 'direction': 'Follow Linear.'})
+        text = Path(drawn['page']).read_text()
+        self.assertEqual(text.count('docs page, not a product screen'), 4)
+        self.assertEqual(text.count('>product screen<'), 2)
+        self.assertLess(text.index('linear.app'), text.index('langfuse.com'), 'product screens come first')
+
+    def test_a_docs_host_or_path_marks_a_docs_page(self):
+        sys.path.insert(0, str(PROCEDURE / 'scripts'))
+        import common
+
+        self.assertEqual(common.screen_kind({'url': 'https://docs.google.com/document/d/abc/edit'}), 'product')
+        self.assertEqual(common.screen_kind({'url': 'https://help.shopify.com/en/manual/orders'}), 'docs')
+        self.assertEqual(common.screen_kind({'url': 'https://admin.shopify.com/store/x/orders'}), 'product')
+        self.assertEqual(common.screen_kind({'url': 'https://admin.shopify.com/x'}, 'https://shopify.dev/docs/apps'), 'docs')
 
     def test_the_write_step_refuses_what_the_gate_would(self):
         prepared = self.step('prepare.py', {'topic': 'Landing', 'screen': 'x', 'minimum': 3})
@@ -249,7 +310,6 @@ class UiResearch(unittest.TestCase):
         self.assertTrue((ROOT / '.claude' / 'skills' / 'ui-research' / 'SKILL.md').exists(), 'Claude Code sees the skill')
 
 
-
 class ChromeTimeout(unittest.TestCase):
     def test_a_screenshot_that_times_out_is_a_page_not_captured_not_a_crash(self):
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'procedures' / 'ui-research' / 'scripts'))
@@ -270,6 +330,45 @@ class ChromeTimeout(unittest.TestCase):
                 else:
                     os.environ['UI_RESEARCH_CHROME'] = old[0]
         self.assertIn('longer than 1 seconds', why)
+
+
+class Templates(unittest.TestCase):
+    """aip renders a client_task's template with str.format over the run's state, so a literal brace in an asset must be doubled
+    (sf#146). With the durable worker unloaded every run is plain aip, and a single brace stopped every run at its candidates step."""
+
+    def test_every_template_renders_over_its_step_inputs(self):
+        text = (PROCEDURE / 'SKILL.md').read_text()
+        for asset in sorted((PROCEDURE / 'assets').glob('*.md')):
+            names = set(re.findall(r'(?<!\{)\{(\w+)\}(?!\})', asset.read_text()))
+            rendered = asset.read_text().format(**{name: f'<{name}>' for name in names})
+            self.assertNotIn('{{', rendered, asset.name)
+            self.assertIn(f'template: assets/{asset.name}', text)
+
+    @unittest.skipUnless(shutil.which('aip'), 'aip is not installed')
+    def test_a_plain_aip_run_reaches_the_candidates_and_jobs_steps(self):
+        base = Path(tempfile.mkdtemp())
+        project = base / 'project'
+        project.mkdir()
+        subprocess.run(['git', 'init', '-q', str(project)], check=True)
+        env = {**os.environ, 'AIP_HOME': str(base / 'aip')}
+
+        def aip(*args):
+            run = subprocess.run(['aip', *args], capture_output=True, text=True, env=env, cwd=project, check=False)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            return json.loads(run.stdout)
+
+        start = base / 'start.json'
+        start.write_text(json.dumps({'topic': 'Order panel', 'screen': 'Where a seller sees a new order.', 'minimum': 3}))
+        paused = aip('run', str(PROCEDURE), '--input', str(start), '--workdir', str(project))
+        self.assertEqual((paused.get('paused'), paused.get('step')), ('client_task', 'candidates'), paused)
+        self.assertIn('{"name": "<product>", "url": "<https page>"', paused['task'])
+
+        answer = base / 'candidates.json'
+        answer.write_text(json.dumps({'candidates': [{'name': 'Shopify', 'url': 'https://admin.shopify.com/orders', 'fit': 1}]}))
+        paused = aip('resume', paused['run_id'], '--input', str(answer))
+        self.assertEqual((paused.get('paused'), paused.get('step')), ('client_task', 'jobs'), paused)
+        self.assertIn('{"id": "<short kebab-case id>"', paused['task'])
+
 
 if __name__ == '__main__':
     unittest.main()

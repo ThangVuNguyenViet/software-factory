@@ -1,0 +1,3 @@
+#!/bin/sh
+# A fake `pane/setup check` for sdlc-check's start gate (SDLC_PANE_CHECK): prints {"problems": SF_FAKE_PANE_PROBLEMS}.
+printf '{"problems": %s, "notes": []}\n' "${SF_FAKE_PANE_PROBLEMS:-[]}"

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { CORE, coreFindings, findings, NOT_YET_NEUTRAL } from './check-ship-provider-neutral.mjs';
+import { CORE, coreFindings, findings, NOT_YET_NEUTRAL, WORKBENCH } from './check-ship-provider-neutral.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const script = fileURLToPath(new URL('./check-ship-provider-neutral.mjs', import.meta.url));
@@ -136,6 +136,62 @@ test('the merge scripts in the core may not call AO directly', () => {
     for (const file of ['libexec/merge-button:1:', 'libexec/merge-button:2:', 'libexec/merge-watch:2:', 'bin/ship:1:']) {
       assert.ok(found.some((line) => line.startsWith(file)), `${file} should fail:\n${found.join('\n')}`);
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Python's bytecode cache is not source: a .pyc a test run left behind fails neither check", () => {
+  const root = tree({
+    'loop/scripts/__pycache__/harness.cpython-312.pyc': 'ao spawn --project x; a Claude Code Project\n',
+    'loop/scripts/__pycache__/step.cpython-312.pyc': '# hand this to Claude\n',
+  });
+  try {
+    assert.deepEqual(findings(root), []);
+    assert.deepEqual(coreFindings(root), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Pane may be a dependency of the ship procedure and the loop; a single agent harness still may not (sf#287)', () => {
+  assert.equal(WORKBENCH, 'Pane');
+  const root = tree({
+    'ship/run-step.mjs': "// Pane runs this step; a run needs Pane or its headless daemon.\nrun('runpane', ['profiles', 'launch', 'sf-ticket']);\n",
+    'loop/scripts/launch.py': "# Pane's sf-ticket profile runs the ticket\nrun(['runpane', 'profiles', 'runs', '--json'])\n",
+    'skills/propose/SKILL.md': 'Open the review card in Pane Approvals.\n',
+    'ship/claude-step.mjs': '// Claude Code runs this step\n',
+    'loop/scripts/ao-step.py': "run(['ao', 'session', 'ls', '--json'])\n",
+    'ship/pi-step.mjs': 'if (env.PI_SESSION_ID) {}\n',
+  });
+  try {
+    const found = [...findings(root), ...coreFindings(root)];
+    for (const file of ['ship/run-step.mjs', 'loop/scripts/launch.py', 'skills/propose/SKILL.md']) {
+      assert.ok(!found.some((line) => line.startsWith(file)), `${file} names only Pane and should pass:\n${found.join('\n')}`);
+    }
+    for (const file of ['ship/claude-step.mjs:1: one agent provider named', 'loop/scripts/ao-step.py:1: a direct AO call', 'ship/pi-step.mjs:1: one harness (Pi)']) {
+      assert.ok(found.some((line) => line.startsWith(file)), `${file} should still fail:\n${found.join('\n')}`);
+    }
+    const run = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /may depend on Pane but on no single agent harness/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a file git ignores is not source: only tracked and unignored files are read, wherever the ignored one sits', () => {
+  const root = tree({
+    '.gitignore': '*.pyc\nbuild/\n',
+    'loop/scripts/harness.cpython-312.pyc': 'ao spawn --project x; a Claude Code Project\n',
+    'ship/build/notes.txt': '# hand this to Claude\n',
+    'loop/scripts/new.py': '# hand this to Claude\n',
+  });
+  try {
+    assert.equal(spawnSync('git', ['init', '-q', root]).status, 0);
+    const found = [...findings(root), ...coreFindings(root)];
+    assert.ok(!found.some((line) => line.includes('.pyc') || line.includes('/build/')), found.join('\n'));
+    assert.ok(found.some((line) => line.startsWith('loop/scripts/new.py:1:')), `an untracked file git does not ignore is read:\n${found.join('\n')}`);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

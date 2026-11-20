@@ -1,0 +1,228 @@
+"""sf-ticket runs in an isolated Pane (sf#254): Pane's headless daemon with its own PANE_DIR and HOME, the sf-ticket profile installed,
+fake agents in every agent step, fake `claude` behind `runpane ask`, and a fixture software-factory whose `bin/ship` and `gh` are the
+fakes of tests/test_ticket_run.py, so nothing reaches GitHub. The `run:` steps are the real pane/steps/sf-step and the real ticket-run
+scripts. It asserts only what the owner sees: the run's steps, the cards it raised and their answers, the outcome record, and which
+ship commands ran.
+
+It needs the Pane app (`SF_PANE_APP`, default /Applications/Pane.app); without it the test is skipped, since the run is Pane's to make."""
+
+import json
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'pane' / 'testing'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from isolated_pane import FAKEBIN, PROFILES, IsolatedPane, pane_installed
+from test_ticket_run import GH, SHIP
+
+PROMPT = 'o/r#7: make the widget'
+OWN_PR = {
+    'number': 13,
+    'title': 'The widget, first try',
+    'headRefName': 'ticket-7',
+    'body': 'Closes https://github.com/o/r/issues/7',
+    'closingIssuesReferences': [],
+    'files': [{'path': 'src/widget.py'}],
+}
+OTHER_PR = {
+    'number': 12,
+    'title': 'Nestle graph',
+    'headRefName': 'graph-124',
+    'body': 'Closes #3',
+    'closingIssuesReferences': [{'number': 3}],
+    'files': [{'path': 'src/graph.py'}],
+}
+
+
+def git(folder, *args):
+    return subprocess.run(['git', '-C', str(folder), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+@unittest.skipUnless(pane_installed(), 'needs the Pane app (set SF_PANE_APP)')
+class SfTicketRun(unittest.TestCase):
+    def setUp(self):
+        self.pane = IsolatedPane()
+        self.addCleanup(self.pane.close)
+        root = self.pane.root
+        self.fake = root / 'fake'
+        self.fake.mkdir()
+        (self.fake / 'prs.json').write_text(json.dumps([OTHER_PR, OWN_PR]))
+        bin_dir = root / 'fakes'
+        bin_dir.mkdir()
+        (bin_dir / 'gh').write_text(GH.format(python=sys.executable))
+        (bin_dir / 'gh').chmod(0o755)
+
+        # A fixture software-factory: the real profile steps, ticket-run scripts and UI-review check, and the fake bin/ship.
+        self.sf = root / 'sf'
+        shutil.copytree(ROOT / 'pane', self.sf / 'pane', ignore=shutil.ignore_patterns('__pycache__'))
+        shutil.copytree(ROOT / 'procedures' / 'ticket', self.sf / 'procedures' / 'ticket', ignore=shutil.ignore_patterns('__pycache__'))
+        (self.sf / 'review').mkdir()
+        for name in ('ui-review.mjs', 'ui-review-brief.md'):
+            shutil.copy(ROOT / 'review' / name, self.sf / 'review' / name)
+        (self.sf / 'bin').mkdir()
+        (self.sf / 'bin' / 'ship').write_text(SHIP.format(python=sys.executable))
+        (self.sf / 'bin' / 'ship').chmod(0o755)
+        for args in (['init', '-q'], ['add', '-A'], ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'sf']):
+            git(self.sf, *args)
+
+        self.pane.extra_env.update(
+            SOFTWARE_FACTORY=str(self.sf),
+            FAKE_DIR=str(self.fake),
+            SF_PANE_PATH_PREFIX=f'{bin_dir}:{FAKEBIN}',
+            SF_FAKE_AGENT_COMMITS='implement,try-it',
+        )
+        self.pane.start()
+        print(f'\nisolated Pane {self.pane.version} at {root}', file=sys.stderr)
+        self.pane.install_profile(PROFILES / 'sf-ticket.profile.yaml')
+        self.repo = self.pane.fixture_repo('fixture', branches=['ticket-7'])
+        self.origin = root / 'fixture-origin.git'
+
+    # What the owner sees ------------------------------------------------------------------------------------------------------------
+
+    def launch(self, script):
+        return self.pane.launch('sf-ticket', PROMPT, self.repo, script=script)
+
+    def outcome(self, run):
+        return json.loads((self.pane.session_dir(run) / 'sf-runs' / run['id'] / 'outcome.json').read_text())
+
+    def ship_calls(self):
+        path = self.fake / 'ship.log'
+        return path.read_text().splitlines() if path.exists() else []
+
+    def gh_calls(self):
+        path = self.fake / 'gh.log'
+        return path.read_text().splitlines() if path.exists() else []
+
+    def cards(self, run):
+        return [(entry['step'], entry['took']) for entry in run['history'] if entry['by'] == 'you']
+
+    def scratch(self):
+        """The run's scratch folder: the one worktree Pane made for it."""
+        (scratch,) = (self.pane.root / 'fixture' / 'worktrees').glob('*/.pane/scratch/sf-round.json')
+        return scratch.parent
+
+    def ended(self, run):
+        return self.pane.wait(run['id'], lambda r: r['state'] in ('ended', 'failed'), timeout=120)
+
+    # The cases ----------------------------------------------------------------------------------------------------------------------
+
+    def test_a_ticket_goes_from_build_to_the_merge_card_and_merge_runs_our_script_at_the_reviewed_head(self):
+        run = self.launch({'implement': ['pushed'], 'code-review': ['findings'], 'try-it': ['issues']})
+        run = self.pane.waiting_on(run['id'], 'visual', timeout=240)
+
+        # Scripts did the deterministic part with no agent: only the three agent steps got a brief.
+        self.assertEqual(sorted(name.split('-', 1)[1] for name in self.pane.briefs()), [
+            'code-review.brief.txt', 'implement.brief.txt', 'try-it.brief.txt',
+        ])  # fmt: skip
+        record = self.outcome(run)
+        self.assertEqual(record['outcome'], 'reviewed')
+        reviewed = record['reviewed_head']
+        self.assertEqual(record['pr'], 13)  # the ticket's own open PR, continued on its branch
+        self.assertEqual(record['merge_command'], f'ship merge 13 --repo o/r --commit {reviewed}')
+        self.assertEqual(git(self.origin, 'rev-parse', 'refs/heads/ticket-7'), reviewed)
+
+        # QA committed a fix after the gate, so the page step gated QA's head before building the page on it.
+        verbs = [line.split(' ')[0] for line in self.ship_calls()]
+        self.assertEqual(verbs, ['preflight', 'path', 'diff', 'gate', 'path', 'diff', 'gate', 'review-page', 'publish'])
+        page = Path(record['page']).read_text()
+        self.assertIn(f'ship merge 13 --commit {reviewed}', page)  # the terminal merge command stays on the page
+        self.assertIn('fake code-review reported findings', page)  # findings go to the page, not back to the build
+        self.assertIn('fake try-it reported issues', page)
+        self.assertIn(reviewed, (self.scratch() / 'page.md').read_text())
+
+        # The build brief carries the ticket, the work in flight and tdd; review and graphs never saw the builder's conversation.
+        survey = (self.scratch() / 'survey.md').read_text()
+        for seen in ('Make the widget', 'graph-124', 'src/graph.py', 'Rules of the loop'):
+            self.assertIn(seen, survey)
+        self.assertIn('.pane/scratch/survey.md', next(text for name, text in self.pane.briefs().items() if 'implement' in name))
+        asked = [json.loads(line) for line in self.pane.ask_log.read_text().splitlines()]
+        self.assertEqual(len(asked), 1)
+        self.assertIn('Mermaid', asked[0]['question'])
+
+        self.pane.answer(run, choice='Merge')
+        run = self.ended(run)
+        self.assertEqual(run['state'], 'ended', run.get('error'))
+        self.assertEqual(self.pane.steps(run), [
+            ('survey', 'clear'), ('implement', 'pushed'), ('preflight', 'green'), ('gate', 'green'), ('code-review', 'findings'),
+            ('asks', 'done'), ('try-it', 'issues'), ('page', 'built'), ('visual', 'Merge'), ('ship', 'merged'),
+        ])  # fmt: skip
+        self.assertEqual(self.cards(run), [('visual', 'Merge')])
+        self.assertEqual(self.ship_calls()[-1], f'merge 13 --repo o/r --commit {reviewed}')
+        self.assertEqual(self.outcome(run)['merged'], reviewed)
+        self.assertFalse([call for call in self.gh_calls() if call.startswith('pr merge')])  # never greenfield's gh pr merge
+
+    def test_a_red_preflight_goes_back_to_the_build_and_a_red_gate_ends_the_round_on_one_card(self):
+        (self.fake / 'preflight-fails-once').touch()
+        (self.fake / 'gate-fails').touch()
+        run = self.launch({'implement': ['pushed', 'pushed']})
+        run = self.pane.waiting_on(run['id'], 'stopped', timeout=240)
+
+        self.assertEqual(self.pane.steps(run), [
+            ('survey', 'clear'), ('implement', 'pushed'), ('preflight', 'red'), ('implement', 'pushed'), ('preflight', 'green'),
+            ('gate', 'red'),
+        ])  # fmt: skip
+        second_build = [text for name, text in self.pane.briefs().items() if 'implement' in name][1]
+        self.assertIn('preflight.md', second_build)
+        self.assertIn('Preflight exited with 1', second_build)
+        record = self.outcome(run)
+        self.assertEqual(record['outcome'], 'gate-failed')
+        self.assertIn('gate.json', record['next'])
+        self.assertNotIn('page', record)
+        self.assertFalse([line for line in self.ship_calls() if line.split(' ')[0] in ('review-page', 'publish', 'merge')])
+
+        self.pane.answer(run, choice='End the round')
+        run = self.ended(run)
+        self.assertEqual(run['state'], 'ended')
+        self.assertEqual(self.cards(run), [('stopped', 'End the round')])
+
+    def test_a_push_after_the_page_makes_merge_refuse_the_moved_head(self):
+        run = self.launch({'implement': ['pushed'], 'code-review': ['approved'], 'try-it': ['passed']})
+        run = self.pane.waiting_on(run['id'], 'visual', timeout=240)
+        reviewed = self.outcome(run)['reviewed_head']
+
+        # Someone pushes to the branch after the page was built.
+        other = self.pane.root / 'other-clone'
+        git(self.pane.root, 'clone', '-q', '-b', 'ticket-7', str(self.origin), str(other))
+        (other / 'late.txt').write_text('late\n')
+        git(other, 'add', 'late.txt')
+        git(other, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'late push')
+        git(other, 'push', '-q', 'origin', 'ticket-7')
+
+        self.pane.answer(run, choice='Merge')
+        run = self.pane.waiting_on(run['id'], 'stopped')
+        self.assertEqual(self.pane.steps(run)[-1], ('ship', 'stopped'))
+        record = self.outcome(run)
+        self.assertEqual(record['outcome'], 'stale')
+        self.assertIn(reviewed[:12], record['next'])
+        self.assertFalse([line for line in self.ship_calls() if line.startswith('merge')])
+
+    def test_the_owners_changes_end_the_round_and_start_a_new_run(self):
+        run = self.launch({'implement': ['pushed'], 'code-review': ['approved'], 'try-it': ['passed']})
+        run = self.pane.waiting_on(run['id'], 'visual', timeout=240)
+        self.pane.answer(run, choice='Request changes')
+        run = self.pane.waiting_on(run['id'], 'changes')
+        self.pane.answer(run, text='Make the widget blue.')
+        run = self.ended(run)
+
+        self.assertEqual(run['state'], 'ended', run.get('error'))
+        self.assertEqual(self.pane.steps(run)[-3:], [('visual', 'Request changes'), ('changes', 'answered'), ('new-run', 'launched')])
+        record = self.outcome(run)
+        self.assertEqual(record['outcome'], 'changes')
+        self.assertEqual(record['changes'], 'Make the widget blue.')
+        self.assertFalse([line for line in self.ship_calls() if line.startswith('merge')])
+
+        following = self.pane.run(record['next_run'])
+        self.assertNotEqual(following['id'], run['id'])
+        self.assertEqual(following['sessionId'], run['sessionId'])
+        self.assertIn('Make the widget blue.', following['prompt'])
+        self.assertIn('o/r#7', following['prompt'])
+        self.assertEqual(following['harness'], run['harness'])  # the same agents as the round it follows
+
+
+if __name__ == '__main__':
+    unittest.main()

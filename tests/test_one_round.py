@@ -125,6 +125,8 @@ class OneRoundTest(TicketFixture):
         shown = self.shown(self.ticket())
         self.assertEqual(shown['result']['outcome'], 'reviewed')
         self.assertIn('waiting for the train', Path(shown['result']['page']).read_text())
+        # The waiting head is posted on its open PR, which starts the train (sf#262).
+        self.assertIn('local-ci post --report', (self.fake / 'ship.log').read_text())
 
     def capture_config(self, verdict):
         """ship.json: a capture command that writes one before/after pair when the change touches *.txt; the UI reviewer's verdict."""
