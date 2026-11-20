@@ -1,18 +1,16 @@
 # AGENTS.md
 
 <!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/sdlc.json there, never here) -->
-## The SDLC every change follows
+## The SDLC is optional (owner, 2026-11-20)
 
-This repository follows software-factory's one cycle, `sdlc/WORKFLOW.md` in software-factory: on the Mac
-`~/Workspace/software-factory/sdlc/WORKFLOW.md` (or `$SOFTWARE_FACTORY`), in a cloud session `/home/user/software-factory/sdlc/WORKFLOW.md`,
-else <https://github.com/ThangVuNguyenViet/software-factory/blob/main/sdlc/WORKFLOW.md>. Read it before you start a ticket. Every stage
-leaves an artifact that `bin/sdlc-check` reads: ticket, explainer (for an idea), saved research, its map, the grill (for an idea),
-stacked PRs, the local gate, the linked ship review page for the head, the terminal ship command, the reviewed head, then the merge and
-the loop's startable list. `bin/sdlc-check --gate ready --repo <owner/name> --pr <n>` must pass before a PR is up for review (no PR is ever a draft); the ready gate
-and the merge scripts refuse a PR that fails it. This repository's own rules below add to the cycle and never skip a stage.
+software-factory's cycle, ship gate, review page and `sdlc-check` gates are not required: they caused more harm than benefit.
+Work on a branch, open a PR, and the owner merges it. Use `bin/ship`, the ship-review procedure or the ticket loop only when
+the owner asks for them. `sdlc/WORKFLOW.md` in software-factory stays as reference.
 <!-- sdlc:end -->
 
 This repository's own rules, with what enforces each (`bin/sdlc rule-table --check AGENTS.md`, a static ship.json step):
+
+Ship-gate enforcement is off (owner, 2026-11-20): no row below blocks a PR or a merge, and nothing runs them on push.
 
 | Rule | Enforced by |
 | --- | --- |
