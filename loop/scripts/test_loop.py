@@ -473,7 +473,7 @@ class Launch(unittest.TestCase):
         import launch
         self.dispatch([self.ticket(433), self.ticket(9, 'software-factory')])
         calls = []
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[], capacity=lambda p: None,
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[],
                              spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='Spawned hackathon-9', stderr='')))
         self.assertEqual(done['launched'], ['hackathon#433', 'software-factory#9'])
         first = calls[0]
@@ -482,35 +482,25 @@ class Launch(unittest.TestCase):
         self.assertIn('"number": 433', first[first.index('--prompt') + 1])
         self.assertEqual(calls[1][1:6], ['spawn', '--project', 'software-factory', '--issue', '9'])
 
-    def test_a_spawn_the_capacity_guard_refuses_is_not_started(self):
+    def test_a_machine_busy_answer_is_a_wait_not_a_failure(self):
         import launch
         self.dispatch([self.ticket(433), self.ticket(9, 'software-factory')])
-        asked, calls = [], []
-        refuse = lambda project: asked.append(project) or ('capacity: spawn refused: swap is 95% used' if project == 'hackathon' else None)  # noqa: E731
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[], capacity=refuse,
-                             spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='Spawned', stderr='')))
-        self.assertEqual(asked, ['hackathon', 'software-factory'], 'asked once per spawn, for its project')
+        calls = []
+        busy = SimpleNamespace(returncode=1, stdout='', stderr='machine_busy: swap is 95% used')
+        ok = SimpleNamespace(returncode=0, stdout='Spawned', stderr='')
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[],
+                             spawn=lambda c: calls.append(c) or (busy if c[3] == 'hackathon' else ok)))
         self.assertEqual(done['launched'], ['software-factory#9'])
-        self.assertIn('swap is 95% used', done['failed']['hackathon#433'])
-        self.assertEqual([c[3] for c in calls], ['software-factory'])
-
-    def test_every_start_goes_through_the_macs_start_queue(self):
-        import launch
-        command = ['ao', 'spawn', '--project', 'hackathon', '--issue', '433', '--prompt', 'go']
-        queued = launch.through_queue(command)
-        self.assertEqual(queued[1:6], [str(launch.ROOT / 'bin/machine'), 'capacity', 'wait', '--project', 'hackathon'])
-        self.assertEqual(queued[queued.index('--') + 1:], command)
-        self.dispatch([self.ticket(433)])
-        full = SimpleNamespace(returncode=3, stdout='', stderr='capacity: gave up after 600 s in the start queue: swap is 95% used')
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[], spawn=lambda c: full))
-        self.assertIn('no room on the Mac', done['failed']['hackathon#433'])
+        self.assertIn('waiting', done['failed']['hackathon#433'])
+        self.assertIn('machine_busy', done['failed']['hackathon#433'])
+        self.assertEqual([c[3] for c in calls], ['hackathon', 'software-factory'], 'a busy Mac does not stop the next start')
 
     def test_a_ticket_with_a_live_ao_session_is_skipped(self):
         import launch
         self.dispatch([self.ticket(433), self.ticket(434)])
         calls = []
         live = [{'id': 'hackathon-7', 'projectId': 'hackathon', 'issueId': '433', 'displayName': 'x'}]
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=live, capacity=lambda p: None,
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=live,
                              spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='', stderr='')))
         self.assertEqual((done['launched'], done['already_running']), (['hackathon#434'], ['hackathon#433']))
         self.assertEqual(len(calls), 1)
@@ -549,7 +539,7 @@ class Launch(unittest.TestCase):
         import launch
         self.dispatch([self.ticket(1), self.ticket(2)])
         answers = iter([SimpleNamespace(returncode=1, stdout='', stderr='project not found'), SimpleNamespace(returncode=0, stdout='', stderr='')])
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[], capacity=lambda p: None, spawn=lambda c: next(answers)))
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[], spawn=lambda c: next(answers)))
         self.assertEqual((done['launched'], list(done['failed'])), (['hackathon#2'], ['hackathon#1']))
 
     def test_a_merge_posts_nothing_on_github_and_proposes_in_needs_review(self):
