@@ -120,6 +120,18 @@ class GateCauses(unittest.TestCase):
         self.assertEqual(data['warnings'], ['o/r PR 7: 2 gate runs, over 1'])
 
 
+    def test_a_heavy_gate_run_is_recorded_apart_from_the_gate(self):
+        self.commit('a.py', 'a = 2\n')
+        self.gate()
+        run = [sys.executable, str(BIN.parent / 'libexec' / 'gate-run'), '--label', 'capture', '--pr', '7', '--', 'true']
+        for _ in range(2):
+            done = subprocess.run(run, cwd=self.repo, env={**self.env, 'SHIP_BASE': 'main'}, text=True, capture_output=True, check=False)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        got = [(line['ran'], line.get('label'), line['cause']) for line in self.lines()]
+        self.assertEqual(got, [('full', None, 'first'), ('gate-run', 'capture', 'first'), ('gate-run', 'capture', 'rerun')])
+        self.assertEqual(json.loads(self.report_('--json').stdout)['rows'][0]['executed'], 3)
+
+
 class Causes(unittest.TestCase):
     """cause() on its own: a detached rebase worktree with no branch or PR is matched by its change id."""
 

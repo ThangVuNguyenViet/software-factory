@@ -13,13 +13,15 @@ a fix changes it. Causes, against the last gate of the same kind (static or full
 
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
 
 DEFAULT_MAX_RUNS = 4
-# Runs that executed the project's steps; the others answered from an earlier result.
-EXECUTED = ('full', 'static')
+# Runs that executed the project's steps or a heavy command (`ship gate-run`: a capture's builds, an install); the others answered
+# from an earlier result.
+EXECUTED = ('full', 'static', 'gate-run')
 
 
 def path():
@@ -78,7 +80,11 @@ def key_of(entry):
 
 def cause(entry, earlier):
     """first, fix, main-merge or rerun, for `entry` against the earlier lines (oldest first)."""
-    same_kind = [e for e in earlier if e.get('repo') == entry.get('repo') and bool(e.get('static')) == bool(entry.get('static'))]
+    same_kind = [
+        e for e in earlier
+        if e.get('repo') == entry.get('repo') and bool(e.get('static')) == bool(entry.get('static'))
+        and (e.get('ran') == 'gate-run') == (entry.get('ran') == 'gate-run') and e.get('label') == entry.get('label')
+    ]  # fmt: skip
     mine = [
         e for e in same_kind
         if (entry.get('pr') and str(e.get('pr')) == str(entry['pr']))
@@ -108,6 +114,41 @@ def record(entry, file=None):
     except OSError:
         pass
     return entry
+
+
+def repo_slug():
+    """owner/name of the origin on GitHub (SHIP_REPO overrides it), or None."""
+    if os.environ.get('SHIP_REPO'):
+        return os.environ['SHIP_REPO']
+    url = git('remote', 'get-url', 'origin')
+    slug = re.sub(r'\.git$', '', re.sub(r'^(git@github\.com:|https://github\.com/|ssh://git@github\.com/)', '', url))
+    return slug if slug and slug != url else None
+
+
+def default_base():
+    """What a change is measured against when the caller names nothing: SHIP_BASE, origin's default branch, origin/main, else main."""
+    return (
+        os.environ.get('SHIP_BASE')
+        or git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD')
+        or ('origin/main' if git('rev-parse', '--verify', '-q', 'origin/main') else 'main')
+    )
+
+
+def record_heavy(label, pr=None, ok=None):
+    """The ledger line of one `ship gate-run` (a capture, an install), for the checkout it ran in. Never raises."""
+    try:
+        base = default_base()
+        change = change_of(base)
+        branch = git('rev-parse', '--abbrev-ref', 'HEAD') or None
+        return record(
+            {
+                'repo': repo_slug(), 'branch': branch, 'pr': str(pr) if pr else None, 'head': git('rev-parse', 'HEAD'), 'base': base,
+                **{name: value for name, value in change.items() if name != 'files'}, 'files': len(change['files']),
+                'static': False, 'ran': 'gate-run', 'label': label, **({'ok': ok} if ok is not None else {}),
+            }
+        )  # fmt: skip
+    except Exception:  # noqa: BLE001 - the ledger never stops a run
+        return None
 
 
 def summary(lines, max_runs=DEFAULT_MAX_RUNS):

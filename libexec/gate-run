@@ -29,6 +29,7 @@ from pathlib import Path
 
 # shipgate.py and machine.py stay in bin/ beside the scripts that share them.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
+import gate_ledger
 import shipgate
 import shiprun
 
@@ -113,6 +114,8 @@ def main():
     except shipgate.DiskTooFull as error:
         print(f'gate-run: {error}', file=sys.stderr)
         sys.exit(EXIT_DISK_FULL)
+    # Why it ran, beside every `ship gate` (sf#319): a capture or an install a main merge started again shows as main-merge.
+    gate_ledger.record_heavy(args.label or ' '.join(command)[:120], args.pr, ok=code == 0)
     sys.exit(code)
 
 
