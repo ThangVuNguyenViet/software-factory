@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Draws the owner's UI references review page: each reference's desktop and phone screenshots, its site name and link and what we
-take from it, best fit to the product's style first, with the owner's verdict (good / bad / neutral) and a note beside it. Few words,
-mostly screenshots. It is written beside references.json, which the worker gate exempts, so drawing it needs no research first.
+take from it, labelled product screen or docs page, product screens first, then best fit to the product's style, with the owner's
+verdict (good / bad / neutral) and a note beside it. Few words, mostly screenshots. It is written beside references.json, which the worker gate exempts, so drawing it needs no research first.
 
 stdin:  {"state": {"folder": str, "topic": str, "references_file": str, "direction": str}}
 stdout: {"page": str, "files": {published path: source path}, "capabilities": {...}}
@@ -17,7 +17,7 @@ import html
 import json
 from pathlib import Path
 
-from common import finish, reference_id, state
+from common import finish, reference_id, screen_kind, state
 
 CAPABILITIES = {'db': {'rules': [{'path': 'verdicts', 'read': 'view', 'write': 'owner'}]}, 'user': {}}
 
@@ -39,6 +39,8 @@ article[data-verdict="good"]{border-color:var(--good)}article[data-verdict="bad"
 .desk{aspect-ratio:16/10}.phone{aspect-ratio:390/844}.nophone{display:grid;place-items:center;color:var(--muted);font-size:13px}
 .meta{padding:10px 12px;display:grid;gap:6px}.name{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
 .name a{color:var(--ink);font-weight:600}.fit{font-size:12px;color:var(--muted)}.take{margin:0}
+.kind{font-size:12px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.kind.docs{border-color:var(--bad);color:var(--bad)}
 .verdict{display:flex;gap:6px;flex-wrap:wrap}.verdict button{font:inherit;padding:4px 12px;border-radius:999px;border:1px solid var(--line);
 background:transparent;color:var(--ink);cursor:pointer}.verdict button:disabled{cursor:default;opacity:.6}
 .verdict button[aria-pressed="true"][data-v="good"]{background:var(--good);border-color:var(--good);color:var(--card)}
@@ -110,28 +112,32 @@ def card(ref):
         f'<img class="phone" src="{esc(phone)}" alt="" loading="lazy">' if phone else '<div class="phone nophone">no phone shot</div>'
     )
     fit = f'<span class="fit">fit {esc(ref["fit"])}</span>' if ref.get('fit') not in (None, '') else ''
+    kind = ref.get('kind') or screen_kind(ref)
+    label = f'<span class="kind {kind}">{"product screen" if kind == "product" else "docs page, not a product screen"}</span>'
     buttons = ''.join(f'<button type="button" data-v="{v}" aria-pressed="false">{v}</button>' for v in ('good', 'bad', 'neutral'))
     return (
         f'<article data-id="{esc(reference_id(ref))}" data-verdict="">'
         f'<div class="shots"><img class="desk" src="{esc(ref["screenshot"])}" alt="" loading="lazy">{phone_html}</div>'
         f'<div class="meta"><div class="name"><a href="{esc(ref["url"])}" target="_blank" rel="noopener">{esc(ref.get("name") or ref["url"])}</a>'
-        f'{fit}</div><p class="take">{esc(ref["takeaway"])}</p>'
+        f'{label}{fit}</div><p class="take">{esc(ref["takeaway"])}</p>'
         f'<div class="verdict" role="group" aria-label="Verdict">{buttons}</div>'
         f'<textarea aria-label="Note" placeholder="Note"></textarea></div></article>'
     )
 
 
-def fit_order(ref):
+def order(ref):
+    """Product screens before docs pages, then the closest fit first."""
     try:
-        return float(ref.get('fit'))
+        fit = float(ref.get('fit'))
     except (TypeError, ValueError):
-        return float('inf')
+        fit = float('inf')
+    return ((ref.get('kind') or screen_kind(ref)) == 'docs', fit)
 
 
 current = state()
 folder = Path(current['folder'])
 data = json.loads(Path(current['references_file']).read_text())
-references = sorted(data['references'], key=fit_order)
+references = sorted(data['references'], key=order)
 files = {}
 for ref in references:
     for key in ('screenshot', 'phone'):
