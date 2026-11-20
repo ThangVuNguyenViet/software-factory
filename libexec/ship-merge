@@ -114,7 +114,8 @@ class Update:
         custom = self.env.get('SHIP_MERGE_GATE')
         if custom:
             return shlex.split(custom)
-        return [SHIP, 'gate', '--report', report, '--pr', str(pr)]
+        # --now: in a train-mode project the gate would only record the new head as waiting, which reads as a pass here.
+        return [SHIP, 'gate', '--now', '--report', report, '--pr', str(pr)]
 
     def ask_agent(self, worktree, log, prompt):
         """One resolver round in `worktree`, appended to `log`. Returns its exit code."""

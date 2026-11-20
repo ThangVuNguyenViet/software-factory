@@ -421,7 +421,9 @@ class GateCensus(unittest.TestCase):
             '        os.killpg(r.pid, 9)\n'
             '        r.wait()\n'
         )
-        env = {k: v for k, v in self.env.items() if k != 'SHIP_PS'}
+        # `exec -a` renames argv[0]; a relocatable Python (uv's, which the durable worker runs) finds its standard library from
+        # argv[0], so it is told its real path (macOS reads PYTHONEXECUTABLE; `ps` still shows the renamed argv[0]).
+        env = {k: v for k, v in self.env.items() if k != 'SHIP_PS'} | {'PYTHONEXECUTABLE': sys.executable}
         done = subprocess.run(
             ['bash', '-c', 'exec -a "bin/ship gate --report r" "$0" -c "$1"', sys.executable, inner],
             cwd=tree,

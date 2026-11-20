@@ -34,6 +34,8 @@ else:
 
 gate = json.loads((report / 'gate.json').read_text()) if (report / 'gate.json').exists() else {}
 if gate.get('trainWaiting'):
+    # local/gate pending on the open PR's head, which starts the train for it (local-ci post, sf#262).
+    ship('local-ci', 'post', '--report', str(report), '--repo', repo, check=False)
     gate_line = f'Gate: waiting for the train, which gates {head[:9]} with every waiting PR and posts local/gate on it.'
 elif gate.get('ok') and gate.get('carriedFrom'):
     gate_line = f'Gate: static steps passed on {head[:9]}; the rest carried from {gate["carriedFrom"][:9]}, since only main moved under this change.'
