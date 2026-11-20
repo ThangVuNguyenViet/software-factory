@@ -214,7 +214,7 @@ steps:
     outputs:
       - name: studied
         type: list[*]
-        description: Each {name, job, url, screenshot, takeaway, avoid}, the best walked screen for that job from walkthrough.json.
+        description: Each {name, job, url, screenshot, screenshot_source?, takeaway, avoid}, the best walked screen of the product itself for that job from walkthrough.json.
     inputs_to: findings
 
   - name: findings
@@ -368,6 +368,7 @@ anti_patterns:
   - A trial that stops at onboarding; every product does every job to its end screen, with its empty, filled, error and settings screens.
   - Trying each product on different things; the same jobs in every product make them comparable.
   - A reference that is a marketing page or a login screen; write_references.py takes only the walked screens of a job, past the sign-in.
+  - A reference that is a docs, help or support page; it is read as a source, and the reference is the product's own screen (write_references.py labels each `kind`, product or docs).
   - Skipping a flow that needs an account, or typing a password; sign-ins are the owner's, asked for all products in one message.
   - Connecting a real shop or channel, paying, or publishing an agent during a trial.
   - Writing the screen's files before the write step has passed; bin/ship ui-references refuses the change anyway.
