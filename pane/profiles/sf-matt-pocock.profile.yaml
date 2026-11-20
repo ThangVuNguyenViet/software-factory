@@ -19,7 +19,7 @@ agents:
   griller:
     runs: claude/claude-opus-5-5
     effort: high
-    skills: [grill-with-docs, batch-grill-me, grilling, domain-modeling]
+    skills: [batch-grill-me, grilling, domain-modeling]
   planner:
     runs: claude/claude-opus-5-5
     effort: high
@@ -33,7 +33,7 @@ flow:
     outcomes: { idea: grill, tickets: plan-batch }
   grill:
     agent: griller
-    goal: "Run the grill-with-docs skill as batch rounds (batch-grill-me; read both SKILL.md files in ~/.pane/profiles/skills, they are user-invoked). Read $PANE_SCRATCH_DIR/grill.md first when it exists. Ask the whole frontier, each question numbered with your recommended answer, and keep the questions, answers and settled decisions in $PANE_SCRATCH_DIR/grill.md and in CONTEXT.md and ADRs. Report round ready with the round as your summary file. When the frontier is empty and the person has confirmed the shared understanding, report understood"
+    goal: "Run the batch-grill-me skill (read its SKILL.md in ~/.pane/profiles/skills, it is user-invoked). Read $PANE_SCRATCH_DIR/grill.md first when it exists. Ask the whole frontier, each question numbered with your recommended answer, and keep the questions, answers and settled decisions in $PANE_SCRATCH_DIR/grill.md and in CONTEXT.md and ADRs. Report round ready with the round as your summary file. When the frontier is empty and the person has confirmed the shared understanding, report understood"
     outcomes: { round ready: answer-round, understood: spec }
   answer-round:
     ask: "Answer this grilling round in one reply, for example: agree all, 3: use the order id"
