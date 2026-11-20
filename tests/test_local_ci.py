@@ -477,5 +477,57 @@ class GateWaitsForTheTrain(unittest.TestCase):
         self.assertEqual(kept['state'], 'success')
 
 
+class TheTrainStartsItself(unittest.TestCase):
+    """Nothing has to remember `ship train` (sf#262): posting a head that waits for the train starts one in the background, and a train
+    that finishes takes the heads that started waiting while it ran, so PRs that wait together share one gate."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.report = Path(self.tmp.name) / 'report'
+        self.report.mkdir()
+        self.env = {'LOCAL_CI_DIR': str(Path(self.tmp.name) / 'state'), 'LOCAL_CI_GH': '/usr/bin/true'}
+
+    def post(self, gate, **env):
+        (self.report / 'gate.json').write_text(json.dumps({'commit': 'a' * 40, 'steps': [], **gate}))
+        with mock.patch.dict(os.environ, {**self.env, **env}), mock.patch.object(local_ci, 'post_status', return_value=True), \
+                mock.patch.object(local_ci.subprocess, 'Popen') as popen:  # fmt: skip
+            local_ci.post(str(self.report), 'o/r')
+        return popen
+
+    def test_a_waiting_head_starts_a_train_detached_and_a_pass_or_a_failure_does_not(self):
+        popen = self.post({'ok': False, 'trainWaiting': True})
+        popen.assert_called_once()
+        command, options = popen.call_args
+        self.assertEqual(command[0][-4:], [str(LOCAL_CI), 'train', '--repo', 'o/r'])
+        self.assertTrue(options['start_new_session'])
+        self.assertEqual(self.post({'ok': True}).call_count, 0)
+        self.assertEqual(self.post({'ok': False, 'steps': [{'step': 'tests', 'exitCode': 1}]}).call_count, 0)
+        self.assertEqual(self.post({'ok': False, 'trainWaiting': True}, LOCAL_CI_AUTO_TRAIN='0').call_count, 0)
+
+    def test_a_train_takes_the_heads_that_began_waiting_while_it_ran_and_never_retries_the_same_heads(self):
+        pull = lambda n, head: {'pr': n, 'head': head, 'title': f'PR {n}', 'draft': False, 'branch': f'b{n}'}
+        first = {
+            'repo': 'o/r',
+            'result': 'failure',
+            'failed': 'tests',
+            'prs': [pull(1, 'h1')],
+            'conflicts': [{**pull(2, 'h2'), 'files': ['x']}],
+            'left': [],
+        }
+        second = {'repo': 'o/r', 'result': 'success', 'prs': [pull(1, 'h1'), pull(3, 'h3')], 'conflicts': [], 'left': [], 'passed': [1, 3]}
+        waiting = [[pull(1, 'h1'), pull(2, 'h2'), pull(3, 'h3')], [pull(1, 'h1'), pull(2, 'h2')]]
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(local_ci, 'run_train', side_effect=[first, second]) as runs, \
+                mock.patch.object(local_ci, 'waiting_pulls', side_effect=lambda *a: (waiting.pop(0), [], 'main')):  # fmt: skip
+            result = local_ci.train('o/r')
+        self.assertEqual(runs.call_count, 2)
+        self.assertEqual((result['result'], [r['result'] for r in result['earlier']]), ('success', ['failure']))
+        self.assertIn('earlier train', local_ci.train_text(result))
+        # Asked for named PRs, it runs once.
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(local_ci, 'run_train', return_value=first) as runs:
+            local_ci.train('o/r', only=[1])
+        self.assertEqual(runs.call_count, 1)
+
+
 if __name__ == '__main__':
     unittest.main()
