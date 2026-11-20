@@ -1,0 +1,132 @@
+"""Skip unchanged (sf#320): a main merge that leaves a PR's own diff alone keeps its gate, its captures and its UI review.
+
+Owner, 2026-11-20: "every main merge -> rebase SHOULD NOT CAUSE A RE-REVIEW OR RE-GATE". Merge queues gate a change once on top of the
+queue, and Chromatic's TurboSnap carries a baseline whose files did not change; this does the same per change id (gate_ledger.change_of:
+`git patch-id --stable` of the PR's diff over its merge base).
+
+The machine keeps, per project under the gate cache (SHIP_GATE_CACHE, "off" turns this off too):
+  change-<id>.json        the last passed full gate of that change: its commit, merge base, files and steps
+  change-<id>.ui/         the captured pairs and the ui-review.md the UI reviewer shipped, with ui.json (commit, merge base)
+A later head with the same change id on a merge base that main moved forward from the stored one reuses them; `moved()` is what main
+changed in between, and the callers decide what that move touches (bin/ship gate for the steps, the ticket run's capture for ui.globs).
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+
+def git(*args):
+    done = subprocess.run(['git', *args], capture_output=True, text=True, check=False)
+    return done.stdout.strip() if done.returncode == 0 else ''
+
+
+def enabled():
+    return os.environ.get('SHIP_GATE_CACHE') != 'off'
+
+
+def cache_dir():
+    """Where this machine keeps passed gates, shared by every worktree of every project."""
+    configured = os.environ.get('SHIP_GATE_CACHE')
+    return Path(configured if configured and configured != 'off' else Path.home() / '.dsh' / 'state' / 'gate-cache')
+
+
+def project_dir():
+    """This project's folder in the cache, named by its origin (else its shared git directory, which every worktree of it names)."""
+    origin = git('remote', 'get-url', 'origin') or git('rev-parse', '--path-format=absolute', '--git-common-dir')
+    return cache_dir() / hashlib.sha256(origin.encode()).hexdigest()[:16]
+
+
+def usable(change):
+    return enabled() and bool(change.get('changeId')) and change['changeId'] != 'empty' and bool(change.get('mergeBase'))
+
+
+def moved(earlier_base, base):
+    """The files main changed from `earlier_base` to `base`, or None when `base` does not descend from it (a rebase onto another line, or
+    an unknown commit): then nothing is carried."""
+    if not earlier_base or not base:
+        return None
+    if subprocess.run(['git', 'merge-base', '--is-ancestor', earlier_base, base], capture_output=True, check=False).returncode != 0:
+        return None
+    return [name for name in git('diff', '--name-only', '--no-renames', earlier_base, base).split('\n') if name]
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f'.{os.getpid()}.tmp')
+    tmp.write_text(json.dumps(value, indent=1))
+    tmp.replace(path)
+
+
+def read_json(path):
+    try:
+        found = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def gate_path(change_id):
+    return project_dir() / f'change-{change_id}.json'
+
+
+def earlier_gate(change):
+    """The passed full gate stored for this change on an older merge base that main moved forward from, with `moved`, or None."""
+    if not usable(change):
+        return None
+    stored = read_json(gate_path(change['changeId']))
+    if not stored or not stored.get('ok') or stored.get('mergeBase') == change['mergeBase']:
+        return None
+    files = moved(stored.get('mergeBase'), change['mergeBase'])
+    return None if files is None else {**stored, 'moved': files}
+
+
+def keep_gate(change, result):
+    """Stores a passed full gate under its change id."""
+    if usable(change) and result.get('ok'):
+        write_json(gate_path(change['changeId']), {**result, 'mergeBase': change['mergeBase'], 'files': change['files']})
+
+
+def ui_dir(change_id):
+    return project_dir() / f'change-{change_id}.ui'
+
+
+def earlier_ui(change):
+    """The shipped UI review and pairs stored for this change on an older merge base main moved forward from, with `moved`, or None."""
+    if not usable(change):
+        return None
+    folder = ui_dir(change['changeId'])
+    stored = read_json(folder / 'ui.json')
+    if not stored or stored.get('mergeBase') == change['mergeBase'] or not (folder / 'ui-review.md').exists():
+        return None
+    files = moved(stored.get('mergeBase'), change['mergeBase'])
+    return None if files is None else {**stored, 'folder': folder, 'moved': files}
+
+
+def keep_ui(change, report, commit):
+    """Stores a report's pairs and its shipped ui-review.md under the change id."""
+    if not usable(change):
+        return
+    folder = ui_dir(change['changeId'])
+    shutil.rmtree(folder, ignore_errors=True)
+    (folder / 'pairs').mkdir(parents=True)
+    for image in (Path(report) / 'pairs').glob('*.png'):
+        shutil.copy2(image, folder / 'pairs' / image.name)
+    shutil.copy2(Path(report) / 'ui-review.md', folder / 'ui-review.md')
+    write_json(folder / 'ui.json', {'commit': commit, 'mergeBase': change['mergeBase'], 'changeId': change['changeId']})
+
+
+def carry_ui(earlier, report, commit, change_id):
+    """Copies the stored pairs into `report` and writes its ui-review.md for `commit`, saying where it was carried from. Returns the pairs."""
+    pairs_dir = Path(report) / 'pairs'
+    pairs_dir.mkdir(parents=True, exist_ok=True)
+    for image in (earlier['folder'] / 'pairs').glob('*.png'):
+        shutil.copy2(image, pairs_dir / image.name)
+    text = (earlier['folder'] / 'ui-review.md').read_text()
+    lines = [line for line in text.splitlines() if not line.startswith(('commit:', 'carried-from:', 'change:'))]
+    header = [f'commit: {commit}', f'carried-from: {earlier["commit"]}', f'change: {change_id}']
+    (Path(report) / 'ui-review.md').write_text('\n'.join(header + lines).strip() + '\n')
+    return sorted(path.name[: -len('-after.png')] for path in pairs_dir.glob('*-after.png'))
