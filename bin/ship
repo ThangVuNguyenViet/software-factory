@@ -33,7 +33,6 @@ merge path go through the harness adapter (loop/scripts/harness.py: the session'
 import argparse
 import contextlib
 import fnmatch
-import hashlib
 import json
 import os
 import re
