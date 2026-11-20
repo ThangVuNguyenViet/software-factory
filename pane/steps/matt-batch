@@ -100,7 +100,7 @@ def locked(batch_id):
 def named(run, pattern, what):
     found = pattern.search(run.get('prompt') or '')
     if not found:
-        raise Stop(f'the run\'s request names no {what}: {run.get("prompt", "")[:300]}')
+        raise Stop(f"the run's request names no {what}: {run.get('prompt', '')[:300]}")
     return found.group(1)
 
 
@@ -163,12 +163,20 @@ def launch():
 
 
 def pull_request():
-    done = subprocess.run(
-        ['gh', 'pr', 'view', '--json', 'number,url,headRefOid,title'], cwd=WORKTREE, capture_output=True, text=True, check=False
+    """This run's PR: the one for the worktree's branch, else the open PR whose head is this commit (a fix run that pushed to
+    the PR's branch from its own worktree branch)."""
+    fields = 'number,url,headRefOid,title'
+    done = subprocess.run(['gh', 'pr', 'view', '--json', fields], cwd=WORKTREE, capture_output=True, text=True, check=False)
+    if done.returncode == 0:
+        return json.loads(done.stdout)
+    head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=WORKTREE, capture_output=True, text=True, check=False).stdout.strip()
+    listed = subprocess.run(
+        ['gh', 'pr', 'list', '--state', 'open', '--json', fields], cwd=WORKTREE, capture_output=True, text=True, check=False
     )
-    if done.returncode != 0:
-        raise Stop(f'no PR for this branch: {(done.stderr or done.stdout).strip()[-400:]}')
-    return json.loads(done.stdout)
+    found = [pr for pr in (json.loads(listed.stdout) if listed.returncode == 0 else []) if head and pr['headRefOid'] == head]
+    if not found:
+        raise Stop(f'no PR for this branch or for its head {head[:12]}: {(done.stderr or done.stdout).strip()[-400:]}')
+    return found[0]
 
 
 def patch_id(number):
@@ -181,7 +189,9 @@ def patch_id(number):
 
 
 def head_now(number):
-    done = subprocess.run(['gh', 'pr', 'view', str(number), '--json', 'headRefOid'], cwd=WORKTREE, capture_output=True, text=True, check=False)
+    done = subprocess.run(
+        ['gh', 'pr', 'view', str(number), '--json', 'headRefOid'], cwd=WORKTREE, capture_output=True, text=True, check=False
+    )
     return json.loads(done.stdout).get('headRefOid') or '' if done.returncode == 0 else ''
 
 
@@ -263,7 +273,15 @@ def section(index, member):
     ]
     folders = [(name, count) for name, count in by_folder(files) if count]
     if folders:
-        lines += ['### Where the lines changed', '', '```mermaid', 'pie showData', *[f'  "{name}" : {count}' for name, count in folders], '```', '']
+        lines += [
+            '### Where the lines changed',
+            '',
+            '```mermaid',
+            'pie showData',
+            *[f'  "{name}" : {count}' for name, count in folders],
+            '```',
+            '',
+        ]
     lines += ['### Files', '', '| File | + | − |', '| --- | --- | --- |']
     lines += [f'| `{f["path"]}` | {f.get("additions", 0)} | {f.get("deletions", 0)} |' for f in files]
     lines += ['', '### Commits', '']
@@ -391,9 +409,22 @@ def merge():
 def next_batch():
     run = current_run()
     batch_id = named(run, BATCH_LINE, 'Batch')
-    fixes = (decided().get('fixes') or []) if (SCRATCH / 'merge.json').is_file() else []
+    reply = decided() if (SCRATCH / 'merge.json').is_file() else {}
+    fixes = list(reply.get('fixes') or [])
     with locked(batch_id) as held:
         batch = held['batch']
+        by_pr = {m.get('pr'): m for m in batch['members'] if m.get('pr')}
+        for number in reply.get('merge') or []:
+            member = by_pr.get(int(number))
+            if member and member['status'] != 'merged':
+                why = batch.get('stopped') if f'#{number} ' in (batch.get('stopped') or '') else 'the merge stopped before it'
+                fixes.append(
+                    {
+                        'pr': int(number),
+                        'ref': member['ref'],
+                        'note': f'approved but did not merge ({why}); bring it up to date with main and resolve',
+                    }
+                )
         carried = '\n'.join(f'- fix PR #{f["pr"]} ({f.get("ref", "")}): {f["note"]}' for f in fixes)
         prompt = f'The next batch after batch {batch_id}, on map {batch.get("map") or "(none)"}.'
         if carried:

@@ -12,10 +12,10 @@
                                         An installed profile that differs is left as it is unless --replace: Pane reads the file
                                         live, so a swap changes runs already under way (sf#297)
 
-The full check adds the settings the owner agreed on 2026-11-19, which this script reads and never changes:
+The full check adds the settings the owner agreed on 2026-11-19 (Autopilot on 2026-11-20), which this script reads and never changes:
   Profiles on                (config.json profilesEnabled; Settings > Advanced > Experimental > Profiles)
   Mission Control on         (config.json missionControlEnabled; Settings > Advanced > Experimental > Mission Control)
-  Autopilot off              (config.json autopilotEnabled; Settings > Advanced > Experimental > Autopilot): no agent answers the owner's approvals
+  Autopilot on               (config.json autopilotEnabled; Settings > Advanced > Experimental > Autopilot): it walks the Sessions and answers or closes approvals when the way is clear, with a receipt the owner can override
   Attention inbox on         (sessions.db user_preferences sidebar_attention_inbox; Settings > Advanced > Experimental > Attention inbox)
   Headless daemon installed  (a LaunchAgent that runs Pane with --daemon-headless for this PANE_DIR), so runs go on with the app closed
 and compares the Pane version with the one the profiles were last tested on (pane/pane.json, a note only: an update never blocks).
@@ -86,13 +86,20 @@ def listed():
     return {p['name']: p for p in result['profiles']}, None
 
 
+def disabled(source):
+    """The person moved this profile to <PANE_DIR>/profiles.disabled: install and check leave it out."""
+    return (pane_dir() / 'profiles.disabled' / source.name).is_file()
+
+
 def start_problems():
     """What stops a run from starting: Pane unreachable, or one of our profiles missing or invalid in it."""
     found, why = listed()
     if found is None:
         return [f'Pane is not reachable for {pane_dir()} ({why.splitlines()[0]}): open the Pane app or start its headless daemon']
     problems = []
-    for name in ours():
+    for name, source in ours().items():
+        if disabled(source):
+            continue
         entry = found.get(name)
         if entry is None:
             problems.append(f'profile {name} is not installed in Pane: run pane/setup install')
@@ -131,10 +138,8 @@ def setting_problems():
         problems.append('Profiles is off: turn it on in Pane, Settings > Advanced > Experimental > Profiles')
     if settings.get('missionControlEnabled') is not True:
         problems.append('Mission Control is off: turn it on in Pane, Settings > Advanced > Experimental > Mission Control')
-    if settings.get('autopilotEnabled') is True:
-        problems.append(
-            "Autopilot is on: turn it off in Pane, Settings > Advanced > Experimental > Autopilot, so no agent answers the owner's approvals"
-        )
+    if settings.get('autopilotEnabled') is not True:
+        problems.append('Autopilot is off: turn it on in Pane, Settings > Advanced > Experimental > Autopilot')
     if preference('sidebar_attention_inbox') != 'true':
         problems.append('the attention inbox is off: turn it on in Pane, Settings > Advanced > Experimental > Attention inbox')
     return problems
@@ -217,6 +222,9 @@ def install(replace):
     kept = []
     for name, source in ours().items():
         installed = target / source.name
+        if disabled(source):
+            print(f'{name}: disabled in {pane_dir() / "profiles.disabled"}, left out; move it back to install it')
+            continue
         if installed.is_file() and installed.read_bytes() != source.read_bytes() and not replace:
             kept.append(
                 f'{name}: the installed file differs and was left as it is; pane/setup install --replace swaps it (it changes runs under way)'
