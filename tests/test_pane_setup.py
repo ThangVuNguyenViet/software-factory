@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / 'pane' / 'testing'))
 
 from isolated_pane import PROFILES, IsolatedPane, pane_installed
 
-AGREED = {'profilesEnabled': True, 'missionControlEnabled': True, 'autopilotEnabled': False}
+AGREED = {'profilesEnabled': True, 'missionControlEnabled': True, 'autopilotEnabled': True}
 OURS = sorted(
     re.search(r'^name:\s*(\S+)\s*$', f.read_text(), re.MULTILINE).group(1) for f in (ROOT / 'pane' / 'profiles').glob('*.profile.yaml')
 )
@@ -99,21 +99,23 @@ class PaneSetup(unittest.TestCase):
         self.assertNotIn('note:', done.stdout)
 
     def test_each_setting_the_owner_agreed_is_checked_and_named_with_where_to_change_it(self):
-        self.settings({'autopilotEnabled': True})
+        self.settings({'autopilotEnabled': False})
         self.inbox(None)
         done = self.check()
         self.assertEqual(done.returncode, 1, done.stdout)
         for line in (
             '- Profiles is off: turn it on in Pane, Settings > Advanced > Experimental > Profiles',
             '- Mission Control is off: turn it on in Pane, Settings > Advanced > Experimental > Mission Control',
-            '- Autopilot is on: turn it off in Pane, Settings > Advanced > Experimental > Autopilot',
+            '- Autopilot is off: turn it on in Pane, Settings > Advanced > Experimental > Autopilot',
             '- the attention inbox is off: turn it on in Pane, Settings > Advanced > Experimental > Attention inbox',
         ):
             self.assertIn(line, done.stdout)
 
     def test_autopilot_never_set_counts_as_off(self):
         self.settings({'profilesEnabled': True, 'missionControlEnabled': True})
-        self.assertEqual(self.check().returncode, 0)
+        done = self.check()
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('- Autopilot is off', done.stdout)
 
     def test_the_headless_daemon_must_serve_this_pane_dir(self):
         self.daemon(None)
@@ -200,6 +202,15 @@ class InstallInIsolatedPane(unittest.TestCase):
         self.assertEqual(installed.returncode, 0, installed.stderr)
         for source in PROFILES.glob('*.profile.yaml'):
             self.assertEqual((self.pane.pane_dir / 'profiles' / source.name).read_bytes(), source.read_bytes())
+        done = self.setup('check', '--start')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_profile_the_person_disabled_stays_out(self):
+        self.pane.pane_dir.joinpath('profiles.disabled').mkdir(exist_ok=True)
+        (self.pane.pane_dir / 'profiles.disabled' / 'sf-ticket.profile.yaml').write_text('# disabled by the person\n')
+        installed = self.setup('install', '--replace')
+        self.assertIn('sf-ticket: disabled in', installed.stdout)
+        self.assertFalse((self.pane.pane_dir / 'profiles' / 'sf-ticket.profile.yaml').exists())
         done = self.setup('check', '--start')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
