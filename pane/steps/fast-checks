@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""The fast checks a builder runs before every push (sf#336): the repo's own deterministic checks, by code, printing one line
+when they pass and only the failing check's tail when one fails, so a builder spends almost no tokens on them.
+
+    fast-checks [--repo DIR]
+
+The checks are the steps the repo's ship.json marks `static: true` (lint, format, repository checks: seconds, no app), run as
+the repo declares them, with SHIP_BASE=origin/main. A repo without ship.json falls back to its package.json `lint` and
+`typecheck` scripts. A repo with neither has nothing to run, which passes. Exit 0 when every check passes, 1 when one fails.
+Peers do the same before the first push (Stripe lints in under 5 seconds), so the PR starts green.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+TAIL = 40
+
+
+def declared(repo):
+    """(name, shell command) for each fast check the repo declares."""
+    ship = repo / 'ship.json'
+    if ship.is_file():
+        steps = json.loads(ship.read_text()).get('steps') or []
+        return [(s['name'], s['run']) for s in steps if s.get('static') and s.get('run')]
+    package = repo / 'package.json'
+    if package.is_file():
+        scripts = json.loads(package.read_text()).get('scripts') or {}
+        runner = 'pnpm' if (repo / 'pnpm-lock.yaml').is_file() else 'npm'
+        return [(name, f'{runner} run {name}') for name in ('lint', 'typecheck') if name in scripts]
+    return []
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--repo', default=os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd())
+    repo = Path(parser.parse_args(argv).repo).resolve()
+    checks = declared(repo)
+    if not checks:
+        print('fast checks: none declared (no static steps in ship.json, no lint or typecheck script)')
+        return 0
+    env = {**os.environ, 'SHIP_BASE': os.environ.get('SHIP_BASE') or 'origin/main'}
+    started, took = time.monotonic(), []
+    for name, command in checks:
+        began = time.monotonic()
+        done = subprocess.run(['sh', '-c', command], cwd=repo, env=env, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            tail = '\n'.join((done.stdout + done.stderr).strip().splitlines()[-TAIL:])
+            print(f'fast checks: FAILED "{name}" (exit {done.returncode}): {command}\n{tail}')
+            return 1
+        took.append((time.monotonic() - began, name))
+    slowest = ', '.join(f'{name} {seconds:.0f}s' for seconds, name in sorted(took, reverse=True)[:2])
+    print(f'fast checks: {len(checks)} passed in {time.monotonic() - started:.0f}s (slowest: {slowest})')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
