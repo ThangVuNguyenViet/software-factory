@@ -232,6 +232,20 @@ class MattBatch(unittest.TestCase):
         self.assertEqual(self.state()['merges'], [['10', '--merge', '--match-head-commit', 'e' * 40]])
         self.assertIn('#11 changed since you reviewed it', self.batch()['stopped'])
 
+    def test_next_batch_carries_an_approved_pr_the_merge_stopped_at(self):
+        pane = self.reviewed_batch()
+        scratch = self.root / 'scratch-stopped'
+        state = self.state()
+        state['refuse'] = ['11']
+        self.save(state)
+        self.step('merge', pane, scratch=scratch, merge={'merge': [10, 11, 12], 'fixes': []})
+        done = self.step('next', pane, scratch=scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        prompt = self.state()['launched'][-1]['prompt']
+        self.assertIn('fix PR #11 (o/r#403): approved but did not merge (#11 did not merge', prompt)
+        self.assertIn('fix PR #12 (o/r#404): approved but did not merge (the merge stopped before it)', prompt)
+        self.assertNotIn('PR #10', prompt)
+
     def test_next_batch_carries_the_prs_sent_back(self):
         pane = self.reviewed_batch()
         scratch = self.root / 'scratch-review'
