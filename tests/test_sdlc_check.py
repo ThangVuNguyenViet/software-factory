@@ -52,7 +52,7 @@ MAP = {
 
 
 class SdlcCheck(unittest.TestCase):
-    def run_check(self, answers, *args, loop_ran=None, driven=False):
+    def run_check(self, answers, *args, loop_ran=None, driven=False, pane=(), pane_check=None):
         with tempfile.TemporaryDirectory() as tmp:
             for slug, record in (loop_ran or {}).items():  # the ticket loop's ledger records on the Mac (on_github.py)
                 (Path(tmp) / 'ledger' / 'loop-ran').mkdir(parents=True, exist_ok=True)
@@ -71,6 +71,8 @@ class SdlcCheck(unittest.TestCase):
                 'SDLC_FAKE_LOG': str(log),
                 'SDLC_SPEC': str(spec_path),
                 'SHIP_LEDGER_DIR': str(Path(tmp) / 'ledger'),
+                'SDLC_PANE_CHECK': pane_check or str(ROOT / 'tests' / 'fixtures' / 'pane' / 'pane-check'),
+                'SF_FAKE_PANE_PROBLEMS': json.dumps(list(pane)),
             }
             done = subprocess.run([str(CHECK), *args], capture_output=True, text=True, env=env, cwd=tmp, check=False)
             out_json = Path(tmp) / 'report.json'
@@ -386,12 +388,14 @@ class ProjectConfig(unittest.TestCase):
     run_check = SdlcCheck.run_check
     base_answers = SdlcCheck.base_answers
 
-    def start(self, config, driven=True):
+    def start(self, config, driven=True, pane=(), pane_check=None):
         answers = self.base_answers(ticket={**TICKET, 'body': 'Do it.\n\nResearch: research/x.md'})
         if config is not None:
             text = (CONFIGS / config).read_text()
             answers[f'repos/{REPO}/contents/ship.json'] = {'content': base64.b64encode(text.encode()).decode()}
-        done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10', driven=driven)
+        done, _ = self.run_check(
+            answers, '--gate', 'start', '--repo', REPO, '--ticket', '10', driven=driven, pane=pane, pane_check=pane_check
+        )
         return done
 
     def test_a_valid_config_starts(self):
@@ -426,6 +430,42 @@ class ProjectConfig(unittest.TestCase):
     def test_a_project_not_yet_driven_is_not_checked(self):
         done = self.start(None, driven=False)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+
+class PaneRequired(unittest.TestCase):
+    """sf#287: Pane is required to run a driven ticket, so its start gate fails when this Mac's Pane is unreachable or one of
+    software-factory's profiles is missing or invalid in it, each said by pane/setup check --start."""
+
+    run_check = SdlcCheck.run_check
+    base_answers = SdlcCheck.base_answers
+    start = ProjectConfig.start
+
+    def test_a_driven_ticket_may_not_start_while_pane_is_unreachable(self):
+        done = self.start('valid.json', pane=['Pane is not reachable for /p (ENOENT): open the Pane app or start its headless daemon'])
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('- Pane: Pane is not reachable for /p (ENOENT)', done.stdout)
+
+    def test_a_driven_ticket_may_not_start_with_a_profile_missing_or_invalid(self):
+        done = self.start(
+            'valid.json',
+            pane=[
+                'profile sf-ticket is not installed in Pane: run pane/setup install',
+                'profile sf-idea is invalid in Pane: SKILL_MISSING',
+            ],
+        )
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('- Pane: profile sf-ticket is not installed in Pane: run pane/setup install', done.stdout)
+        self.assertIn('- Pane: profile sf-idea is invalid in Pane: SKILL_MISSING', done.stdout)
+
+    def test_a_check_that_prints_no_answer_blocks_the_start(self):
+        done = self.start('valid.json', pane_check='true')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('- Pane could not be checked', done.stdout)
+
+    def test_a_ticket_in_a_project_not_driven_needs_no_pane(self):
+        done = self.start(None, driven=False, pane=['Pane is not reachable for /p (ENOENT)'])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn('Pane', done.stdout)
 
 
 class Trace(unittest.TestCase):

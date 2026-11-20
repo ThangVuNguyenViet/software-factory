@@ -12,11 +12,13 @@
                                                                        ticket (its body, comments and map), never on a PR; a
                                                                        `continue:` line names each open PR that already carries it;
                                                                        for a repo sdlc.json marks "driven", its ship.json on the
-                                                                       default branch must be a valid project config (sf#257)
+                                                                       default branch must be a valid project config (sf#257),
+                                                                       and this Mac's Pane must be reachable with every profile in
+                                                                       pane/profiles installed and valid (sf#287, pane/setup check)
 
 The cycle is sdlc/sdlc.json, one statechart: each stage names the artifact that proves it and the check below that looks for it.
 Everything is read from GitHub over REST (`gh api -X GET`), never GraphQL, and nothing is written. Exit 2 means GitHub could not be
-read. SDLC_GH replaces the gh binary (the tests use a fake); SDLC_SPEC replaces sdlc/sdlc.json.
+read. SDLC_GH replaces the gh binary (the tests use a fake); SDLC_SPEC replaces sdlc/sdlc.json; SDLC_PANE_CHECK replaces pane/setup check.
 
 A stage is ok, missing, bad (its artifact says the cycle was broken, such as a merge with no review on record) or n/a (it does not
 apply: the idea-only stages for a ticket that is not a new idea, the UI references for a ticket that builds no UI, the merge stages for an open PR). A PR whose head branch matches
@@ -31,6 +33,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -285,26 +288,8 @@ def left_out(gh, cycle, repo, ticket):
 
 # ---------------------------------------------------------------- stated gaps and stubs need tickets (sf#206)
 
-GAP_HEAD = re.compile(r'(?i)^\s*(?:#+\s*|\*\*|__)?\s*(?:not done(?: here)?|still missing)\b[^\n]*$')
-OTHER_HEAD = re.compile(r'^\s*(?:#+\s|\*\*[^*]+\*\*\s*:?\s*$|[A-Z][^.\n]{0,60}:\s*$)')
-BULLET = re.compile(r'^\s*(?:[-*+]|\d+[.)])\s+(?P<text>.+)$')
 STUB = re.compile(r'STUB\((?P<row>[A-Z][A-Z0-9]*(?:-[A-Z0-9.]*[A-Z0-9])?\.L\d{2,})\)')
 DETAILS = {}
-
-
-def gap_bullets(body):
-    """The bullets under each `Not done`, `Still missing` or `Not done here` heading of a PR description."""
-    out, inside = [], False
-    for line in (body or '').splitlines():
-        if GAP_HEAD.match(line):
-            inside = True
-            continue
-        bullet = BULLET.match(line)
-        if inside and bullet:
-            out.append(bullet.group('text').strip())
-        elif inside and line.strip() and (OTHER_HEAD.match(line) or not line.startswith((' ', '\t'))):
-            inside = False
-    return out
 
 
 def added_stubs(gh, repo, number):
@@ -331,7 +316,9 @@ def gap_problems(gh, repo, pull):
                 return True
         return False
 
-    problems = [f'"{b[:120]}" (under Not done or Still missing) links no open ticket' for b in gap_bullets(body) if not open_ticket(b)]
+    problems = [
+        f'"{b[:120]}" (under Not done or Still missing) links no open ticket' for b in pr_tickets.gap_bullets(body) if not open_ticket(b)
+    ]
     problems += [
         f'{name}: `{text[:120]}` declares a stub with no open ticket on its line'
         for name, text in added_stubs(gh, repo, pull['number'])
@@ -562,7 +549,20 @@ def start_gate(gh, cycle, repo, number):
         elif stage['check'] == 'text' and lacks(stage, text):
             problems.append(stage['needs']['missing'])
     entry = next((r for r in cycle['repos'] if r['slug'].lower() == repo.lower()), {})
-    return problems + (config_problems(gh, repo) if entry.get('driven') else [])
+    return problems + (config_problems(gh, repo) + pane_problems() if entry.get('driven') else [])
+
+
+def pane_problems():
+    """Pane is required to run a driven ticket (sf#287): what stops a run on this Mac, Pane unreachable or one of software-factory's
+    profiles missing or invalid in it. The sf-pane binding's own check answers (pane/setup check --start); SDLC_PANE_CHECK replaces
+    that command (the tests use a fake)."""
+    command = shlex.split(os.environ['SDLC_PANE_CHECK']) if os.environ.get('SDLC_PANE_CHECK') else [str(ROOT / 'pane' / 'setup'), 'check']
+    try:
+        done = subprocess.run([*command, '--start', '--json'], capture_output=True, text=True, timeout=180, check=False)
+        found = json.loads(done.stdout)['problems']
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as error:
+        return [f'Pane could not be checked ({error}): run pane/setup check']
+    return [f'Pane: {p}' for p in found]
 
 
 def config_problems(gh, repo):

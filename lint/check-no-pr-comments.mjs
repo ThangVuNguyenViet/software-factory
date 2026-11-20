@@ -9,10 +9,12 @@
 // It catches `gh pr comment` and `gh issue comment` (as one string or split into argv), `createComment`/`addComment`/`createReview`, and
 // a write to an `issues/N/comments`, `pulls/N/comments` or `pulls/N/reviews` path: POST, or the fields (`-f`, `-F`, `--field`,
 // `--raw-field`, `--input`, `body=`) that make `gh api` send one, within two lines of the path, so a call split over lines is caught too.
-// A read (`…/comments?per_page=100`) passes. Tests, fixtures, docs and this file are not scanned.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, relative, resolve } from 'node:path';
+// A read (`…/comments?per_page=100`) passes. Tests, fixtures, docs and this file are not scanned, nor any file git ignores
+// (lint/listed-files.mjs).
+import { readFileSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { listedFiles } from './listed-files.mjs';
 
 export const SCANNED = ['bin', 'libexec', 'ship', 'loop', 'lint', 'hooks', 'pi', 'ui', 'review', 'explainer', 'design', 'procedures', 'skills', 'ao'];
 const SELF = 'lint/check-no-pr-comments.mjs';
@@ -27,19 +29,12 @@ const COMMAND = [
 const COMMENTS_PATH = /\b(issues|pulls)\/[^\s'"`?]*\/(comments|reviews)\b(?![?\w/-])/;
 const WRITE = /['"`]POST['"`]|-X\s*POST\b|method\s*[:=]\s*['"`]POST|['"`]-[fF]['"`]|\s-[fF]\s|--(raw-)?field\b|['"`]--input['"`]|\s--input\s|\bbody=/;
 
-function files(path) {
-  if (!existsSync(path)) return [];
-  if (!statSync(path).isDirectory()) return [path];
-  return readdirSync(path).flatMap((name) => files(join(path, name)));
-}
-
 /** Every place a scanned script posts a PR or issue comment, as "file:line: why: text". */
 export function findings(root) {
   const found = [];
-  for (const file of SCANNED.flatMap((path) => files(join(root, path)))) {
-    const path = relative(root, file);
+  for (const path of listedFiles(root, SCANNED)) {
     if (path === SELF || !CODE.has(extname(path)) || SKIPPED.some((skip) => skip.test(path))) continue;
-    const lines = readFileSync(file, 'utf8').split('\n');
+    const lines = readFileSync(join(root, path), 'utf8').split('\n');
     if (extname(path) === '' && !lines[0].startsWith('#!')) continue;
     lines.forEach((text, index) => {
       for (const { pattern, why } of COMMAND) {
