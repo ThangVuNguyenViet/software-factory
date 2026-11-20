@@ -123,7 +123,7 @@ steps:
     timeout: 3600
     outputs:
       - {name: pairs, type: list, description: The captured pair names, or none.}
-      - {name: screens, type: string, description: "captured or none, for the router after the graphs."}
+      - {name: screens, type: string, description: "captured, carried (sf#320) or none, for the router after the graphs."}
       - {name: ui_brief, type: string, description: "review/ui-review-brief.md at this pinned commit and the pairs to open, or empty."}
     inputs_to: review
   - name: review
@@ -152,10 +152,11 @@ steps:
     inputs_to: by-screens
   - name: by-screens
     kind: router
-    description: Captured screens get a UI review before the page; a change with none goes straight to the page.
+    description: Captured screens get a UI review before the page; a change with none, or whose shipped screens a main merge left alone (carried, sf#320), goes straight to the page.
     branch_on: screens
     branches:
       none: page
+      carried: page
       captured: ui-review
   - name: ui-review
     kind: client_task

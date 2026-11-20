@@ -87,3 +87,10 @@ test('the command exits 1 with the reasons, and 0 with the parsed review as JSON
   assert.equal(JSON.parse(good.stdout).disposition, 'fix');
   assert.equal(spawnSync(process.execPath, [script], { encoding: 'utf8' }).status, 2);
 });
+
+test('a review carried by a main merge names its change, and is refused for another change (sf#320)', () => {
+  const carried = `commit: ${SHA}\ncarried-from: ${'b'.repeat(40)}\nchange: c1\nreviewer: independent\ndisposition: ship\n\n**Blocking**\n\n- None.\n\n**Notes**\n\n- None.\n\n**Pairs**\n\n- a: ship\n`;
+  assert.deepEqual(uiReviewFor(report(['a'], carried), SHA, 'c1').reasons, []);
+  assert.ok(uiReviewFor(report(['a'], carried), SHA, 'c2').reasons.some(reason => reason.includes('carried for change c1, not c2')));
+  assert.ok(parseUiReview(carried.replace('change: c1\n', '')).problems.some(problem => problem.startsWith('carried-from: without the change')));
+});

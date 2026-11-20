@@ -85,9 +85,10 @@ class GateCauses(unittest.TestCase):
         self.git('merge', '-q', '--no-edit', 'main')
         done = self.gate()
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn('only main moved', done.stderr)
+        # Only main moved, and not where the change is: the full steps are carried (sf#320), and nothing warns.
+        self.assertNotIn('only main moved', done.stderr)
         got = [(line['cause'], line['ran']) for line in self.lines()]
-        self.assertEqual(got, [('first', 'full'), ('rerun', 'cached'), ('fix', 'full'), ('main-merge', 'full')])
+        self.assertEqual(got, [('first', 'full'), ('rerun', 'cached'), ('fix', 'full'), ('main-merge', 'carried')])
         last = self.lines()[-1]
         self.assertEqual((last['repo'], last['branch'], last['pr'], last['head']), ('o/r', 'work', '7', self.git('rev-parse', 'HEAD')))
         self.assertEqual(last['changeId'], self.lines()[2]['changeId'])
@@ -103,6 +104,8 @@ class GateCauses(unittest.TestCase):
         self.assertEqual([(line['cause'], line['ran']) for line in self.lines()], [('first', 'static'), ('first', 'full')])
 
     def test_the_report_counts_per_pr_and_its_check_fails_on_a_full_main_merge_run(self):
+        # With the gate cache off nothing is carried, so a main merge runs the full suite again: the waste the check exists to catch.
+        self.env['SHIP_GATE_CACHE'] = 'off'
         self.commit('a.py', 'a = 2\n')
         self.gate()
         self.assertEqual(self.report_('--check').returncode, 0)
@@ -110,7 +113,7 @@ class GateCauses(unittest.TestCase):
         self.commit('b.py', 'b = 2\n')
         self.git('switch', '-q', 'work')
         self.git('merge', '-q', '--no-edit', 'main')
-        self.gate()
+        self.assertIn('only main moved', self.gate().stderr)
         shown = self.report_('--check')
         self.assertEqual(shown.returncode, 1, shown.stdout + shown.stderr)
         self.assertIn('| o/r | PR 7 | 2 | first 1, main-merge 1 |', shown.stdout)

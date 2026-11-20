@@ -8,7 +8,9 @@ a fix changes it. Causes, against the last gate of the same kind (static or full
   fix         the change id differs from the last gate's
   main-merge  the same change id on a new merge base: only main moved under the PR
   rerun       the same head, or the same change on the same base (a reworded commit, a retry)
-`ran` says what the call did: full, static, cached, train-passed, waits-for-train, markdown or unrunnable.
+`ran` says what the call did: full, static, carried (only main moved, sf#320: static steps ran, the rest carried), cached,
+train-passed, waits-for-train, markdown or unrunnable. A full run of a main merge says `mainTouchedChange` when main's move touched a file
+the change touches (or ship.json), which is the one reason it may run the full suite again.
 """
 
 import json
@@ -33,7 +35,7 @@ def path():
 
 
 def git(*args, stdin=None):
-    done = subprocess.run(['git', *args], input=stdin, capture_output=True, text=True, check=False)
+    done = subprocess.run(['git', '-c', 'core.quotePath=false', *args], input=stdin, capture_output=True, text=True, check=False)
     return done.stdout.strip() if done.returncode == 0 else ''
 
 
@@ -166,7 +168,7 @@ def summary(lines, max_runs=DEFAULT_MAX_RUNS):
         if ran in EXECUTED:
             row['executed'] += 1
             row['causes'][entry.get('cause') or '?'] = row['causes'].get(entry.get('cause') or '?', 0) + 1
-        if ran == 'full' and entry.get('cause') == 'main-merge':
+        if ran == 'full' and entry.get('cause') == 'main-merge' and not entry.get('mainTouchedChange'):
             row.setdefault('fullMainMerges', []).append(entry.get('head'))
     out = []
     for row in rows.values():
