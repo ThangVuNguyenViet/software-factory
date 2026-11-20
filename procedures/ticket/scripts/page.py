@@ -35,6 +35,8 @@ else:
 gate = json.loads((report / 'gate.json').read_text()) if (report / 'gate.json').exists() else {}
 if gate.get('trainWaiting'):
     gate_line = f'Gate: waiting for the train, which gates {head[:9]} with every waiting PR and posts local/gate on it.'
+elif gate.get('ok') and gate.get('carriedFrom'):
+    gate_line = f'Gate: static steps passed on {head[:9]}; the rest carried from {gate["carriedFrom"][:9]}, since only main moved under this change.'
 else:
     gate_line = f'Gate: {"passed" if gate.get("ok") else "not passed"} on {head[:9]}.'
 diagrams = [part.strip() for part in re.split(r'^---$', given['graphs'], flags=re.MULTILINE) if part.strip()]

@@ -497,11 +497,11 @@ def note_cause(args, base, ran, ok=None, **extra):
                 **extra,
             }
         )
-    except OSError:
+        limit = int(((read_json('ship.json') or {}).get('gateBudget') or {}).get('maxRuns') or gate_ledger.DEFAULT_MAX_RUNS)
+    except (OSError, ValueError, TypeError):
         return
     if ran == 'full' and entry['cause'] == 'main-merge' and not entry.get('mainTouchedChange'):
         print('ship: warning: only main moved under this change since its last gate, yet the full gate ran (sf#319)', file=sys.stderr)
-    limit = int(((read_json('ship.json') or {}).get('gateBudget') or {}).get('maxRuns') or gate_ledger.DEFAULT_MAX_RUNS)
     runs = gate_ledger.runs_for(entry, time.time() - 86400)
     if ran in gate_ledger.EXECUTED and runs > limit:
         print(
