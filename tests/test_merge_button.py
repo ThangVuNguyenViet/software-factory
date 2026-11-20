@@ -683,7 +683,7 @@ class Conflict(WithReceipt):
         self.assertIn('does not contain the reviewed head', str(refused.exception))
         self.assertEqual(self.gates, [])
 
-    def test_the_gate_runs_on_the_commit_that_is_pushed(self):
+    def test_the_gate_checks_the_commit_that_is_pushed(self):
         self.click()
         with self.assertRaises(button.Refused) as refused:
             self.resolved(new='e' * 40)

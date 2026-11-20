@@ -397,7 +397,7 @@ class Reaper(Fixture):
 
 
 class PreviewServers(Fixture):
-    """A preview server left by an exited gate, capture or test run: bin/machine reap-orphans stops it, bin/ship gate-census lists it."""
+    """A preview server left by an exited gate, capture or test run: bin/machine reap-orphans stops it."""
 
     def setUp(self):
         super().setUp()
@@ -424,22 +424,6 @@ class PreviewServers(Fixture):
         self.env['CAPACITY_PREVIEW_PATTERNS'] = ''
         found = json.loads(self.run_bin('reap-orphans', '--json', ok=0).stdout)
         self.assertEqual([o for o in found['orphans'] if 'preview server' in o['reason']], [])
-
-    def test_the_census_lists_leftover_previews_and_does_not_fail_for_them(self):
-        ps = self.root / 'census-ps'
-        ps.write_text(
-            '#!/bin/sh\ncat <<EOF\n'
-            '  701     1 10:20:00 node /w/recommendation-module/scripts/serve-studio-preview.mjs /tmp/a.json\n'
-            '  703   201 10:00:00 node /w/recommendation-module/scripts/serve-studio-preview.mjs /tmp/b.json\n'
-            '  201     1 10:00:00 node vitest\nEOF\n'
-        )
-        ps.chmod(0o755)
-        env = {**self.env, 'SHIP_PS': str(ps), 'SHIP_GATE_LOCK': str(self.root / 'gate.lock'), 'SHIP_GATE_HEAVY': 'nothing-heavy-here'}
-        result = subprocess.run(
-            [str(ROOT / 'libexec/gate-census'), '--json'], env=env, capture_output=True, text=True, timeout=60, check=False
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual([p['pid'] for p in json.loads(result.stdout)['leftoverPreviews']], [701])
 
 
 class Worktrees(Fixture):

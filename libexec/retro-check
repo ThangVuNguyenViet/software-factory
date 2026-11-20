@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Checks a retro report before it is done (sf#321, sf#322): every recommendation became a ticket or was turned down, the earlier retros'
-recommendations were looked at first, and a cost retro shows the gate ledger.
+recommendations were looked at first.
 
   sdlc retro-check REPORT.md [--json]
 
@@ -9,8 +9,7 @@ A retro report is Markdown named retro-<yymmdd>-....md. It fails when:
     neither an issue or PR link (https://github.com/<owner>/<repo>/issues/<n> or /pull/<n>, or <owner>/<repo>#<n>) nor `won't do:`
     with a reason;
   - it has no `## Earlier recommendations` section, or that section does not name each earlier retro-*.md in the same folder by file
-    name;
-  - its title (the first `# ` line) says cost and it has no `## Gate ledger` section holding a table (`ship gate-report`).
+    name.
 Exits 0 when it holds, 1 naming every problem.
 """
 
@@ -78,11 +77,6 @@ def problems(report):
         said += [
             f'`## Earlier recommendations` does not name the earlier retro {name}' for name in earlier_retros(report) if name not in looked
         ]
-    title = next((line[2:] for line in text.splitlines() if line.startswith('# ')), '')
-    if re.search(r'\bcosts?\b', title, re.IGNORECASE):
-        ledger = section(found, 'gate ledger')
-        if ledger is None or '|' not in ledger:
-            said.append('a cost retro needs a `## Gate ledger` section with the `ship gate-report` table (gate count per PR and causes)')
     return said
 
 

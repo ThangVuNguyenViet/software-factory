@@ -287,8 +287,8 @@ class GapLinksAreNotDuplicates(GhCheck):
         self.assertIn(f'another open PR carries {REPO}#257: {REPO_URL(282)} and {REPO_URL(283)}', done.stdout)
 
 
-class NeedsReviewListsSupersededPrs(unittest.TestCase):
-    """Check 3: needs-review.md lists every open PR whose ticket is closed or was carried by another merged PR, to close it."""
+class SupersededPrs(unittest.TestCase):
+    """Check 3: the loop finds every open PR whose ticket is closed or was carried by another merged PR, to close it."""
 
     ISSUES: ClassVar = {
         615: ('closed', 'completed'),
@@ -327,18 +327,6 @@ class NeedsReviewListsSupersededPrs(unittest.TestCase):
     def test_an_open_pr_on_an_open_ticket_nobody_merged_is_not_listed(self):
         self.assertEqual(loop.superseded([loop_pull(754, 'OPEN')], lambda repo, n: {'state': 'open'}), [])
         self.assertEqual(loop.superseded(None, self.issue_of), [])
-
-    def test_the_list_tells_the_owner_to_close_not_rebase(self):
-        pulls = [loop_pull(754, 'OPEN'), loop_pull(737, 'MERGED')]
-        text = loop.review_list([], [], superseded_pulls=loop.superseded(pulls, self.issue_of))
-        self.assertIn('### Superseded PRs', text)
-        self.assertIn('close each one, never rebase it', text)
-        self.assertIn(
-            f'- [hackathon#754]({URL}/pull/754): CareHub: answer each customer in the language they wrote in. '
-            f'Its ticket hackathon#615 was carried by merged PR {URL}/pull/737.',
-            text,
-        )
-        self.assertNotIn('Superseded', loop.review_list([], []))
 
 
 del SdlcCheck  # imported for its helper; discovery runs its tests from test_sdlc_check only

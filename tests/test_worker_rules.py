@@ -29,7 +29,7 @@ class ConflictRules(unittest.TestCase):
         self.assertIn('--force-with-lease=<branch>:<old-head-sha>', section)
         self.assertIn('Never use plain `--force`', section)
 
-    def test_gate_runs_before_the_push(self):
+    def test_the_gate_comes_before_the_push(self):
         section = conflict_section()
         self.assertLess(section.index('bin/ship gate'), section.index('--force-with-lease'))
 

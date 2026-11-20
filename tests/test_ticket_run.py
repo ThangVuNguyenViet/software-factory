@@ -194,7 +194,7 @@ class TicketFixture(unittest.TestCase):
         shutil.copytree(ROOT / 'procedures' / 'ticket', self.sf / 'procedures' / 'ticket')
         shutil.copy(ROOT / 'libexec' / 'durable-agents.json', self.sf / 'libexec' / 'durable-agents.json')
         # The capture and UI check steps share the change-id carry (sf#320) with bin/ship; a real pin archives the whole tree.
-        for module in ('carry.py', 'gate_ledger.py'):
+        for module in ('carry.py',):
             shutil.copy(ROOT / 'libexec' / module, self.sf / 'libexec' / module)
         (self.sf / 'review').mkdir()
         shutil.copy(ROOT / 'review' / 'ui-review.mjs', self.sf / 'review' / 'ui-review.mjs')

@@ -20,17 +20,10 @@ class ShipGateSteps(unittest.TestCase):
         self.repo = root / 'repo'
         self.report = root / 'report'
         self.repo.mkdir()
-        # A fake sysctl: memory pressure is normal unless the test writes another level to this file.
-        self.level = root / 'level'
-        self.level.write_text('1')
-        sysctl = root / 'sysctl'
-        sysctl.write_text(f'#!/bin/sh\ncat {self.level}\n')
-        sysctl.chmod(0o755)
         self.env = {
             **os.environ,
-            'SHIP_SYSCTL': str(sysctl),
             'SHIP_GATE_LOCK': str(root / 'gate.lock'),
-            'SHIP_MEMORY_POLL_SECONDS': '0.1',
+            'PANE_SESSION_ID': '',
             'GIT_AUTHOR_NAME': 't',
             'GIT_AUTHOR_EMAIL': 't@t',
             'GIT_COMMITTER_NAME': 't',
@@ -63,6 +56,50 @@ class ShipGateSteps(unittest.TestCase):
 
     def gate_json(self):
         return json.loads((self.report / 'gate.json').read_text())
+
+    def fake_runpane(self, acquire_code=0):
+        log = Path(self.tmp.name) / 'runpane.log'
+        script = Path(self.tmp.name) / 'runpane'
+        script.write_text(f'#!/bin/sh\necho "$@" >> {log}\n[ "$2" = acquire ] && exit {acquire_code}\nexit 0\n')
+        script.chmod(0o755)
+        self.env.update({'PANE_SESSION_ID': 'pane-1', 'PANE_RUNPANE_BIN': str(script)})
+        return log
+
+    def test_in_a_pane_the_steps_run_between_taking_and_releasing_the_gate_lock(self):
+        log = self.fake_runpane()
+        marker = Path(self.tmp.name) / 'ran'
+        self.config({'steps': [{'name': 'tests', 'run': f'cat {log} > {marker}'}]})
+        self.assertEqual(self.gate().returncode, 0)
+        calls = log.read_text().splitlines()
+        self.assertEqual(
+            [call.split()[:4] for call in calls], [['lock', 'acquire', '--name', 'ship-gate'], ['lock', 'release', '--name', 'ship-gate']]
+        )
+        self.assertIn('--ttl 45m', calls[0])
+        self.assertIn('lock acquire', marker.read_text(), 'the lock was held before the first step ran')
+        self.assertNotIn('lock release', marker.read_text(), 'and still held while it ran')
+
+    def test_the_lock_is_released_when_a_step_fails(self):
+        log = self.fake_runpane()
+        self.config({'steps': [{'name': 'tests', 'run': 'exit 3'}]})
+        self.assertEqual(self.gate().returncode, 3)
+        self.assertIn('lock release --name ship-gate', log.read_text())
+
+    def test_a_gate_that_cannot_get_the_lock_runs_nothing_and_says_so(self):
+        log = self.fake_runpane(acquire_code=1)
+        marker = Path(self.tmp.name) / 'ran'
+        self.config({'steps': [{'name': 'tests', 'run': f'touch {marker}'}]})
+        done = self.gate()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('could not take the ship-gate lock', done.stderr)
+        self.assertFalse(marker.exists())
+        self.assertNotIn('release', log.read_text())
+
+    def test_outside_a_pane_there_is_no_lock_to_take(self):
+        log = self.fake_runpane()
+        self.env['PANE_SESSION_ID'] = ''
+        self.config({'steps': [{'name': 'tests', 'run': 'true'}]})
+        self.assertEqual(self.gate().returncode, 0)
+        self.assertFalse(log.exists())
 
     def test_a_second_step_that_fails_records_both_steps_and_refuses_approval(self):
         self.config({'steps': [{'name': 'lint', 'run': 'true'}, {'name': 'tests', 'run': 'exit 3'}]})
@@ -127,15 +164,6 @@ class ShipGateSteps(unittest.TestCase):
         done = self.gate('--static')
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('no static steps', done.stderr)
-
-    def test_a_step_stopped_by_memory_pressure_asks_to_run_again(self):
-        # Normal while the gate waits for its turn, then critical once the step runs.
-        self.config({'steps': [{'name': 'tests', 'run': f'echo 4 > {self.level}; sleep 30'}]})
-        done = self.gate()
-        self.assertEqual(done.returncode, 75)
-        step = self.gate_json()['steps'][0]
-        self.assertTrue(step['stoppedForMemory'])
-        self.assertIn('not a failure of the code', done.stdout)
 
 
 def local_ci():

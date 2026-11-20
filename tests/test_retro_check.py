@@ -1,5 +1,5 @@
 """sdlc retro-check (sf#321, sf#322): a retro is done only when every recommendation is a ticket or a stated "won't do", the earlier
-retros' recommendations were checked first, and a cost retro shows the gate ledger."""
+retros' recommendations were checked first."""
 
 import subprocess
 import sys
@@ -64,14 +64,6 @@ class RetroCheck(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn('no `## Recommendations` section', done.stderr)
         self.assertIn('no `## Earlier recommendations` section', done.stderr)
-
-    def test_a_cost_retro_needs_the_gate_ledger_table(self):
-        cost = GOOD.replace('# Retro: gate waste', '# Retro: why the gate costs so much')
-        done = self.check(cost)
-        self.assertEqual(done.returncode, 1)
-        self.assertIn('Gate ledger', done.stderr)
-        table = '\n## Gate ledger\n\n| Repo | PR or branch | Gate runs |\n| --- | --- | --- |\n| o/r | PR 7 | 9 |\n'
-        self.assertEqual(self.check(cost + table).returncode, 0)
 
 
 if __name__ == '__main__':

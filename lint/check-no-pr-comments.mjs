@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Fails when a script posts a comment on a GitHub PR or issue (owner, 2026-11-17: "I thought we've already got rid of the comments in
 // PR review, since no one reads them. I'm the solo dev, only me here. and I read messages through you, Claude"). What a comment used to
-// say is printed by the run and kept as a note in the ship ledger (loop/scripts/ledger.py add_note, ship/notes.mjs), which the loop's
-// plans/reports/loop/needs-review.md lists. Commit statuses, the PR description and reading comments stay allowed.
+// say is printed by the run and kept as a note in the ship ledger (loop/scripts/ledger.py add_note) and read from the ledger.
+// Commit statuses, the PR description and reading comments stay allowed.
 //
 //   node lint/check-no-pr-comments.mjs [root]
 //
@@ -52,7 +52,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const found = findings(process.argv[2] ?? process.cwd());
   if (found.length) {
     console.error('No PR or issue comments from scripts (owner, 2026-11-17): print the text and keep it with ledger add_note '
-      + `(ship/notes.mjs in Node) so the loop's needs-review.md lists it. Remove:\n${found.join('\n')}`);
+      + `so it is read from the ledger. Remove:\n${found.join('\n')}`);
     process.exit(1);
   }
   console.log('No script posts a PR or issue comment.');

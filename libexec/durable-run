@@ -748,7 +748,7 @@ def launch(worker):
     DBOS.launch()
     if worker:
         # No concurrency cap: a run waiting on its owner holds its slot for days (it is PENDING in recv), so a cap would let waiting runs
-        # starve new ones. The heavy steps queue for the machine themselves (bin/gate-run).
+        # starve new ones. The heavy steps take the gate lock themselves (bin/ship gate).
         DBOS.register_queue(QUEUE)
 
 

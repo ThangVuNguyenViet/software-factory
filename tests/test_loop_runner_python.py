@@ -12,7 +12,7 @@ SCRIPTS = ROOT / 'loop' / 'scripts'
 PLIST = ROOT / 'launchd' / 'dev.dartdesk.reactor.plist'
 RUNNER_PYTHON = '/usr/bin/python3'
 # Modules that run their step on import; they are only compiled.
-STEPS = {'sweep', 'dispatch', 'needs_review', 'housekeep'}
+STEPS = {'sweep', 'dispatch', 'housekeep'}
 
 
 @unittest.skipUnless(Path(RUNNER_PYTHON).exists() and shutil.which(RUNNER_PYTHON), 'no /usr/bin/python3 here')

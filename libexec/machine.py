@@ -13,7 +13,7 @@ Limits come from the `capacity` object of a project's ship.json (its checkout on
   maxWorktrees         15  AO worktrees of the project ($AO_DATA_DIR/worktrees/<project>) before a spawn is refused; bin/machine prune-worktrees
                            removes those of exited and terminated sessions
   previewServers       []  regular expressions for the project's preview servers (hackathon: "serve-studio-preview[.]mjs"); one whose
-                           parent has exited is a leftover that bin/ship gate-census lists and bin/machine reap-orphans stops
+                           parent has exited is a leftover that bin/machine reap-orphans stops
   memoryPressureLevel  3   refuse at this macOS pressure level or above (macOS reports 1 normal, 2 warning, 4 critical)
   swapPercent          80  refuse when more than this share of swap is in use
   diskFloorGiB         10  refuse, and bin/machine disk-report alerts, below this much free disk

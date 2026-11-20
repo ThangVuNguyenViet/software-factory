@@ -13,8 +13,8 @@
 //   it shows and the local page's path, then the images, the Mermaid graphs of system.md and design.md, the findings and the checks;
 // - checks every Mermaid block of the new description with bin/ship review-page mermaid, when this checkout has it, before the edit;
 // - posts the review.context status (default ship/reviewed) as success on that commit, naming it, only while the PR is open and its
-//   head is still that commit. A PR that merged or moved on gets the description but no status. That status is what
-//   ship/ready-gate.mjs needs before a PR may be ready.
+//   head is still that commit. A PR that merged or moved on gets the description but no status. That status marks the
+//   reviewed head.
 // - publishes the page through ship/publishers/: the first publisher that applies to this harness shows it to the owner with the local
 //   Merge link for that exact head, else the page stays where it is. A publish that fails, or a page never opened, blocks nothing.
 //   With --publish-only and no --report it publishes the page alone and makes no GitHub call (publishOnly below).

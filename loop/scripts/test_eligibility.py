@@ -189,21 +189,6 @@ class Model(unittest.TestCase):
         self.assertEqual((step['kind'], set(step['questions']['verdict']['criteria'])), ('decision', set(e.VERDICTS)))
 
 
-class Shown(unittest.TestCase):
-    CLOSE = [{'ticket': issue(5), 'reason': 'Reasons: merged PR 40 names it.', 'checked_by': 'rules'}]
-
-    def test_needs_review_shows_ready_to_start_and_propose_to_close(self):
-        text = loop.review_list([], [], proposed=[], to_close=self.CLOSE, not_checked=['hackathon#9', 'hackathon#10'], with_agent=1)
-        self.assertIn('## Propose to close', text)
-        self.assertIn('**hackathon#5**: Add a thing. Reasons: merged PR 40 names it. Reply `close 5`.', text)
-        self.assertIn('Decide whether to close the 1 ticket under Propose to close', text)
-        self.assertIn("Not checked yet, so they stay in Ready to start: 1 wait for the agent's answer (the decision model was unsure or failed), 1 for the decision model at the next event.", text)
-
-    def test_a_number_two_proposals_share_is_named_in_full(self):
-        both = [{'ticket': issue(5), 'reason': 'r.'}, {'ticket': issue(5, repo='software-factory'), 'reason': 'r.'}]
-        self.assertEqual(loop.close_command(both[1], both), 'close software-factory#5')
-
-
 class Close(unittest.TestCase):
     SOURCES = {'hackathon': {'trackers': []}, 'software-factory': {'remote': 'https://github.com/ThangVuNguyenViet/software-factory'}}
 

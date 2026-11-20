@@ -1,7 +1,7 @@
 """Ship runs that outlive the session that started them (sf#231).
 
 On 18 Nov 2026 the owner restarted the Claude app and every ship run an agent session had started died with it; the one run started
-with nohup lived. So `bin/ship` and `ship gate-run`, when an agent or a person starts them, start the real run detached: in a session
+with nohup lived. So `bin/ship`, when an agent or a person starts them, start the real run detached: in a session
 and process group of its own, stdin from /dev/null, its output in files. The caller then becomes a waiter (`ship wait <id>`) that
 prints the run's output as it comes and exits with the run's exit code, so a caller sees exactly what it saw before. When the caller goes
 (the app quits, a harness ends it), the run goes on; `ship wait` in the same folder (or `ship wait <id>` anywhere, ids from `ship runs`)

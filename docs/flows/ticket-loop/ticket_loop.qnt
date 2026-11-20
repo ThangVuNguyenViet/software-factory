@@ -22,7 +22,7 @@ module ticket_loop {
   var branchHead: int
   var pageCommit: int
   var mergedCommit: int
-  // What plans/reports/loop/needs-review.md says about this ticket, as of the loop's last run.
+  // What dispatch.json says about this ticket, as of the loop's last run.
   var list: str
   // GitHub's concurrency group `ticket-loop` for the runner on the Mac: one run in progress (or waiting for the Mac), one pending.
   var ghRunning: bool
@@ -41,7 +41,7 @@ module ticket_loop {
 
   // sweep.py and dispatch.py: an open, unassigned ticket with no blocker gets a start task while the room has space.
   pure def autostart(t: str, full: bool): bool = t == "ready" and not(full)
-  // needs_review.py (loop.review_list): a loop worktree of an open ticket is listed under "Running now", whether or not its thread works;
+  // the loop's listing: a loop worktree of an open ticket is listed under "Running now", whether or not its thread works;
   // a ticket labelled needs-info or ready-for-human is listed under "Waiting on you".
   pure def listed(t: str): str =
     if (t == "ready") "Ready to start"
@@ -191,7 +191,7 @@ module ticket_loop {
   }
 
   // The Mac's runner runs the job: on_github.py logs the event to events.jsonl and runs the loop (housekeep, sweep, list, dispatch),
-  // which rewrites needs-review.md and dispatch.json. The pending run, if any, moves up.
+  // which rewrites dispatch.json and dispatch.json. The pending run, if any, moves up.
   action TheRunnerRunsTheLoop = all {
     awake, ghRunning,
     dispatched' = autostart(ticket, roomFull), list' = listed(ticket),
@@ -253,7 +253,7 @@ module ticket_loop {
   /// P3. One event never starts or proposes the same ticket twice.
   val P3NeverStartedTwice = starts <= 1
 
-  /// P4. Every thread that finishes leaves an entry in needs-review.md: a page to ship, a question for you, or a line saying it stopped short.
+  /// P4. Every thread that finishes leaves an entry in dispatch.json: a page to ship, a question for you, or a line saying it stopped short.
   temporal P4AFinishedThreadIsListed =
     (weakFair(TheRunnerRunsTheLoop, vars) and weakFair(TheMacWakes, vars))
       implies always(ticket == "stopped" implies eventually(list == "Stopped short"))

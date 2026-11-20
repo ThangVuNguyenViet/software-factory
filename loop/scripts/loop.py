@@ -381,7 +381,7 @@ def continuation(ticket, pulls):
 
 
 def superseded(pulls, issue_of):
-    """The open PRs whose work already landed or is no longer wanted, each with why, for needs-review.md: their ticket was carried by
+    """The open PRs whose work already landed or is no longer wanted, each with why: their ticket was carried by
     another, merged PR, or their ticket is closed. Such a PR is closed, never rebased (software-factory#228). `issue_of(repo, n)` is the
     issue as REST shows it, or None when it cannot be read; a PR that names no ticket by name falls back to its first bare `#n`."""
     found = []
@@ -450,14 +450,6 @@ def proposal(startable, pulls, days=days_since_commit):
     return fresh, stale
 
 
-def signal_text(ticket):
-    pulls = ('open PR ' + ', '.join(str(n) for n in ticket['open_pulls'])) if ticket['open_pulls'] else ('no open PR' if ticket['pulls_known'] else 'PRs unknown')
-    branch = f"branch to stack on {ticket['stack_on']}" if ticket.get('stack_on') else 'no branch to stack on'
-    if ticket.get('source') == 'github':
-        return f"Issue updated {ticket['ticket_days']} days ago, {pulls}, {branch}."
-    return f"File changed {ticket['ticket_days']} days ago, effort {ticket['effort_days']} days ago, {pulls}, {branch}."
-
-
 def start_tasks(wanted, every, agent, pulls=None):
     """The `start` tasks for what the owner named: `469`, or `software-factory#469` where the number repeats. Anything that cannot start now is refused.
     A ticket an open PR in `pulls` already carries starts on that PR's branch (`continue_pr`)."""
@@ -475,98 +467,7 @@ def start_tasks(wanted, every, agent, pulls=None):
     return tasks_for(picked, agent)
 
 
-def checkouts(root=ROOT):
-    """This checkout and every worktree of it that is still on disk: review pages are built inside the worktree that holds the PR (#437)."""
-    folders = [Path(line[len('worktree '):]) for line in worktree_listing(root).splitlines() if line.startswith('worktree ')]
-    return [Path(root)] + [folder for folder in folders if folder.resolve() != Path(root).resolve() and folder.is_dir()]
-
-
-PR_READY = ROOT / 'libexec' / 'pr-ready'
-
-
-def page_repo(folder):
-    """owner/name of the GitHub repository whose checkout holds the review folder, or None."""
-    url = subprocess.run(['git', '-C', str(folder), 'remote', 'get-url', 'origin'], text=True, capture_output=True).stdout.strip()
-    match = GITHUB_REPOSITORY.search(url)
-    return '/'.join(match.groups()) if match else None
-
-
-def pr_ready(repo, pr, page=None):
-    """None when bin/ship pr-ready says the PR may be shown (open, CLEAN on GitHub, the page at its head), else its one-line reason."""
-    number = str(pr).rstrip('/').rsplit('/', 1)[-1]
-    if not repo or not number.isdigit():
-        return f'cannot tell which PR this page is for ({repo or "no GitHub remote"}, PR {pr})'
-    done = subprocess.run([sys.executable, str(PR_READY), repo, number, *(['--page', str(page)] if page else [])],
-                          text=True, capture_output=True)
-    said = (done.stderr or done.stdout).strip().splitlines()
-    return None if done.returncode == 0 else (said[-1] if said else f'pr-ready exited {done.returncode}')
-
-
-def pending_pages(root=ROOT, everywhere=True, pulls=None, ready=None):
-    """Review pages the owner has not answered, in this checkout and its worktrees, once per page: no copy has a merged.json beside it,
-    and its PR is not merged or closed on GitHub (a merge there writes no merged.json). With `ready(folder, pr, page)` (pr_ready through
-    page_repo in the loop) a page whose PR GitHub cannot merge as it is gets `blocked`, its reason, so it is never offered to ship."""
-    copies = {}
-    # Every source repository on this machine: its review pages are in its own checkout and the worktrees of it.
-    roots = [Path(root)] + [Path(s['checkout']).expanduser() for s in (json.loads(SOURCES.read_text()).values() if everywhere else []) if 'checkout' in s]
-    folders = [folder for base in roots if base.is_dir() for folder in checkouts(base)] if everywhere else [Path(root)]
-    for folder in dict.fromkeys(folders):
-        for request in sorted(Path(folder, 'plans/reports').glob('ship-*/request.json')):
-            copies.setdefault(request.parent.name, []).append(request)
-    finished = {p['number'] for p in pulls or [] if p.get('state') in ('MERGED', 'CLOSED')}
-    pages = []
-    for requests in copies.values():
-        if any(Path(r.parent, 'merged.json').exists() for r in requests):
-            continue
-        try:
-            data = json.loads(requests[0].read_text())
-        except ValueError:
-            data = {}
-        if data.get('pr') in finished or str(data.get('pr')) in {str(n) for n in finished}:
-            continue
-        page = {'report': str(requests[0].parent), 'summary': data.get('summary', ''), 'commit': str(data.get('commit', ''))[:9], 'pr': data.get('pr')}
-        if ready:
-            approval = requests[0].parent / 'approval.md'
-            blocked = ready(requests[0].parent, data.get('pr'), approval if approval.exists() else None)
-            if blocked:
-                page['blocked'] = blocked
-        pages.append(page)
-    return pages
-
-
 ISSUE_URL = re.compile(r'github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)')
-
-
-def linked(ticket):
-    """The ticket as the owner reads it: its GitHub link when it is an issue (sdlc.json: every ticket mentioned is a link), else its label."""
-    path = ticket.get('path') or ''
-    return f'[{label(ticket)}]({path})' if ticket.get('source') == 'github' and ISSUE_URL.search(path) else label(ticket)
-
-
-LEFT_OUT = 'Left out of '
-
-
-def blocking(gaps):
-    """The start items a ticket lacks, without the brief lines it leaves out (those are a note, sf#205)."""
-    return [x for x in gaps if not x.startswith(LEFT_OUT)]
-
-
-def start_gaps(tickets, run=subprocess.run):
-    """{label: [what the ticket lacks before `start <n>`]} from `bin/sdlc check --gate start`, read on the ticket on GitHub. A ticket
-    with nothing missing, a legacy file, or an answer GitHub could not give (exit 2) gets no entry."""
-    gaps = {}
-    for ticket in tickets:
-        found = ISSUE_URL.search(ticket.get('path') or '') if ticket.get('source') == 'github' else None
-        if not found:
-            continue
-        done = run([sys.executable, str(ROOT / 'bin/sdlc'), 'check', '--gate', 'start', '--repo', found.group(1), '--ticket', found.group(2)],
-                   capture_output=True, text=True, check=False)
-        missing = [line[2:].strip() for line in done.stdout.splitlines() if line.startswith('- ')] if done.returncode == 1 else []
-        # sf#205: the brief lines of the ticket's use case that no open ticket covers. A note for the owner; it blocks nothing.
-        missing += [line.split(' no open ticket')[0].strip() for line in done.stdout.splitlines() if line.startswith('Left out of ')]
-        if missing:
-            gaps[label(ticket)] = missing
-    return gaps
 
 
 def start_refusal(ticket, run=subprocess.run):
@@ -586,92 +487,6 @@ def start_refusal(ticket, run=subprocess.run):
     missing = [line[2:].strip() for line in done.stdout.splitlines() if line.startswith('- ')]
     said = (done.stderr or done.stdout).strip().splitlines()
     return missing or [said[-1] if said else f'bin/sdlc check --gate start exited {done.returncode}']
-
-
-
-def script_notes(notes):
-    """What the ship, merge and ready-gate scripts said about each PR (ledger.notes), where a PR comment used to say it: no script posts
-    one (owner, 2026-11-17), so the agent relays these from this list."""
-    if not notes:
-        return []
-    lines = ['', '### From the ship scripts', '', 'What a PR comment used to say; nothing is posted on GitHub.', '']
-    for note in notes:
-        text = ' '.join(str(note['text']).split())
-        head = f", `{note['head'][:9]}`" if note.get('head') else ''
-        lines.append(f"- [{note['repo']}#{note['pr']}](https://github.com/{note['repo']}/pull/{note['pr']}) ({note['kind']}{head}): {text}")
-    return lines
-
-
-def review_list(every, pages, proposed=(), stale=(), held=(), running=(), room=None, to_close=(), not_checked=(), with_agent=0, gaps=None,
-                notes=(), superseded_pulls=()):  # fmt: skip
-    """The one list the owner reads, as a status: a BLUF line and the owner's request first, then the State (pages to approve,
-    tickets that wait on the owner, what is running) and Next (what could start or close). scripts/check-update.mjs --kind status passes it."""
-    waiting = [t for t in every if t['status'] in OWNER]
-    # A page whose PR conflicts with its base, or shows an older head, is never offered to ship (bin/ship pr-ready).
-    held_back = [p for p in pages if p.get('blocked')]
-    pages = [p for p in pages if not p.get('blocked')]
-    lines = [f'BLUF: {plural(len(pages), "review page")} to ship, {plural(len(waiting), "ticket")} waiting on you, '
-             f'{plural(len(proposed), "ticket")} ready to start' + (f', {plural(len(to_close), "ticket")} proposed to close.' if to_close else '.'),
-             'R: owner: press Merge on each review page (its local Merge link), or request changes on the PR; answer `start <n>` to start a ticket sooner'
-             + ('; reply the `close` line to close a proposed ticket.' if to_close else '.'),
-             '', '## State', '']
-    lines += [f"- **Ship?** {p['summary'] or p['report']} (PR {p['pr']}, {p['commit']})" for p in pages] or ['- No review pages waiting.']
-    if held_back:
-        lines += ['', '### Not ready to ship', '', 'bin/ship pr-rebase brings these up to date; each comes back here once GitHub says it merges cleanly.', '']
-        lines += [f"- {p['summary'] or p['report']} (PR {p['pr']}): {p['blocked']}" for p in held_back]
-    lines += script_notes(notes)
-    if superseded_pulls:
-        lines += ['', '### Superseded PRs', '', 'Their work landed through another PR or is no longer wanted: close each one, never rebase it.', '']
-        lines += [f"- [{p['repo']}#{p['number']}]({p['url']}): {p['title']}. {p['reason'][0].upper()}{p['reason'][1:]}." for p in superseded_pulls]
-    if waiting or to_close:
-        lines += ['', '### Waiting on you', '']
-        lines += [f"- {t['effort']} #{t['number']}: {t['title']} ({t['status']})" for t in waiting]
-        if to_close:
-            lines.append(f"- Decide whether to close the {len(to_close)} ticket{'s' * (len(to_close) != 1)} under Propose to close. Nothing is closed without your reply.")
-    if running:
-        lines += ['', '### Running now', '']
-        lines += [f'- {name}' for name in running]
-    lines += ['', '## Next', '', '### Ready to start', '']
-    lines += ['The loop starts these by itself, in order, one lane at a time, as room frees up'
-              + (f' ({room} running at most)' if room else '') + '. Answer `start <n>` to start one sooner.', '']
-    gaps = gaps or {}
-    lines += [f"{rank}. **{linked(t)}**, {t['effort']}: {t['title']}. {t['why']}. {signal_text(t)}"
-              + (f" Before `start`: {'; '.join(blocking(gaps[label(t)]))}." if blocking(gaps.get(label(t), [])) else '')
-              + (f" {'; '.join(x for x in gaps.get(label(t), []) if x.startswith(LEFT_OUT))} no open ticket covers."
-                 if any(x.startswith(LEFT_OUT) for x in gaps.get(label(t), [])) else '')
-              for rank, t in enumerate(proposed, 1)] or ['Nothing can start now.']
-    if not_checked:
-        later = len(not_checked) - with_agent
-        lines += ['', f"Not checked yet, so they stay in Ready to start: {with_agent} wait for the agent's answer (the decision model was unsure or failed)"
-                  + (f", {later} for the decision model at the next event" if later else '') + '.']
-    lines += close_section(to_close, '###')
-    if stale:
-        lines += ['', '### Status may be out of date', '', 'These read as ready, but check them before starting one.', '']
-        lines += [f"- **{t['number']}** {t['repo']}, {t['effort']}: {t['title']}. {'; '.join(t['stale_because'])}." for t in stale]
-    if held:
-        lines += ['', '### Parked', '', 'Out of the POC scope or needing you, so the loop never starts them (loop.yaml `autostart.park`).', '']
-        lines += [f"- **{t['number']}** {t['repo']}, {t['effort']}: {t['title']}." for t in held]
-    return '\n'.join(lines) + '\n'
-
-
-def plural(count, noun):
-    return f'{count} {noun}' + ('' if count == 1 else 's')
-
-
-def close_command(item, items):
-    """What the owner replies to close one proposed ticket: `close <n>`, or its full name when the number is shared among the proposals or is a legacy file's."""
-    ticket = item['ticket']
-    unique = sum(1 for other in items if other['ticket']['number'] == ticket['number']) == 1
-    return f"close {ticket['number']}" if unique and ticket.get('source') == 'github' else f"close {label(ticket)}"
-
-
-def close_section(to_close, heading='##'):
-    """The Propose to close group: each ticket with the reason the loop found. The loop closes nothing; the owner's reply does."""
-    if not to_close:
-        return []
-    lines = ['', f'{heading} Propose to close', '', 'Each of these may be done, replaced or no longer wanted. The loop closes nothing itself: reply with the `close` line to close one.', '']
-    lines += [f"- **{label(i['ticket'])}**: {i['ticket']['title']}. {i['reason']} Reply `{close_command(i, to_close)}`." for i in to_close]
-    return lines
 
 
 def load_spec():

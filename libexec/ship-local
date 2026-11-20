@@ -48,7 +48,6 @@ sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 import harness
 import ledger
 import ship_review
-import shipgate
 
 SCHEMA = 'ship-local-receipt/1'
 PORT = int(os.environ.get('MERGE_BUTTON_PORT', '8765'))
@@ -137,15 +136,6 @@ def merge_link(repo, pr, head, page):
     ledger.record_reviewed(repo, pr, head, page=str(page), via='ship-local')
     query = '&'.join(f'{k}={v}' for k, v in (('repo', repo.replace('/', '%2F')), ('pr', pr), ('sha', head)))
     return f'http://127.0.0.1:{PORT}/merge?{query}'
-
-
-def queue_position():
-    """This checkout's place in the machine queue, or None (running, or not queued)."""
-    top = git('rev-parse', '--show-toplevel')
-    for ticket in shipgate.snapshot()['queue']:
-        if ticket.get('checkout') == top:
-            return ticket['position']
-    return None
 
 
 def stamp(report, page, gate_state, position, review=None):
@@ -267,10 +257,9 @@ def main(argv=None, prog=None):
         reviewed(gate)
         done = publish(gate, note(gate))
         return result(done, gate['state'] != 'failed')
-    position = queue_position()
     publish(
-        {'state': 'queued', 'position': position, 'commit': None, 'steps': []},
-        f'Review page for {head} (PR #{args.pr}): gate queued' + (f', position {position}.' if position else '.'),
+        {'state': 'queued', 'position': None, 'commit': None, 'steps': []},
+        f'Review page for {head} (PR #{args.pr}): gate queued.',
     )
     ran = subprocess.run([sys.executable, str(ROOT / 'bin' / 'ship'), 'gate', '--report', str(report), '--base', base_branch], check=False)
     gate = gate_from(report, head) or {'state': 'failed', 'position': None, 'commit': head, 'steps': []}

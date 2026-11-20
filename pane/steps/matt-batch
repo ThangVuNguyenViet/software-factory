@@ -34,6 +34,9 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pane_todos
+
 if os.environ.get('SF_PANE_PATH_PREFIX'):
     os.environ['PATH'] = f'{os.environ["SF_PANE_PATH_PREFIX"]}:{os.environ.get("PATH", "")}'
 
@@ -319,6 +322,8 @@ def page():
             raise Stop(f'the page did not build: {(built.stderr or built.stdout).strip()[-400:]}')
         batch['page'] = str(out)
     runpane('panels', 'open', '--file', str(out), '--source', 'agent', '--yes')
+    # The batch's page goes on the batch's to-do, whose Accept card is the one owner decision (sf#344).
+    pane_todos.attach(runpane, pane_todos.find(runpane, f'Batch: {batch_id}', batch_id), out, f'Batch {batch_id} review page')
     print(f'batch page: {out}')
 
 

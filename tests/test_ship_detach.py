@@ -18,8 +18,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STEP = ROOT / 'tests' / 'fixtures' / 'ship_detach' / 'step.py'
 SHIP = ROOT / 'bin' / 'ship'
-GATE_RUN = ROOT / 'libexec' / 'gate-run'
-CENSUS = ROOT / 'libexec' / 'gate-census'
 
 
 class DetachCase(unittest.TestCase):
@@ -34,7 +32,6 @@ class DetachCase(unittest.TestCase):
                 'SHIP_RUNS_DIR': str(self.runs),
                 'SHIP_GATE_LOCK': str(root / 'state' / 'ship-gate.lock'),
                 'SHIP_CAFFEINATE': 'true',
-                'SHIP_GATE_POLL_SECONDS': '0.1',
                 'SHIP_PROGRESS_FILE': str(root / 'progress.log'),
                 'STEP_MARKER': str(self.marker),
                 'STEP_RELEASE': str(self.release),
@@ -192,7 +189,7 @@ class Detached(DetachCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn('ended without a result', done.stderr)
 
-    def test_a_step_inside_a_run_or_a_held_gate_runs_in_place(self):
+    def test_a_step_inside_a_run_or_a_held_gate_stays_in_place(self):
         self.release.touch()
         for env in ({'SHIP_RUN_ID': 'outer'}, {'SHIP_GATE_HELD': '1'}, {'SHIP_DETACH': '0'}):
             with self.subTest(env):
@@ -201,28 +198,6 @@ class Detached(DetachCase):
                 self.assertEqual((proc.returncode, out), (7, 'out line\ndone\n'), err)
                 self.assertEqual(self.marker.read_text(), str(proc.pid))
                 self.assertFalse(self.runs.exists())
-
-
-class DetachedGateRun(DetachCase):
-    """`ship gate-run` from a session: detached, in the machine's gate, and counted once by gate-census."""
-
-    def test_a_detached_gate_run_survives_its_caller_and_the_census_counts_it_once_in_the_gate(self):
-        marker = 'detach-census-marker'
-        script = f': {marker}; echo started > {self.marker}; while [ ! -e {self.release} ]; do sleep 0.05; done; echo passed'
-        proc = self.caller([str(SHIP), 'gate-run', '--label', 'detach test', '--', 'sh', '-c', script])
-        self.wait_for(self.marker.exists)
-        run = self.run_dir()
-        census = subprocess.run([str(CENSUS), '--json', '--pattern', marker], check=False, env=self.env, text=True, capture_output=True)
-        state = json.loads(census.stdout)
-        mine = [gate for gate in state['running'] if any(marker in work['command'] for work in gate['work'])]
-        self.assertEqual([gate['state'] for gate in mine], ['in gate'], state)
-        self.assertFalse([tree for tree in state['duplicates'] if tree and tree.startswith(str(Path(self.tmp.name).resolve()))], state)
-        os.killpg(proc.pid, signal.SIGTERM)
-        proc.wait(timeout=10)
-        self.release.touch()
-        done = self.ship_wait(run.name)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(done.stdout, 'passed\n')
 
 
 if __name__ == '__main__':

@@ -14,7 +14,7 @@ Its descendants that pass the same checks go with it.
 
 It also stops leftover preview servers: a process matching a pattern in any project's ship.json `capacity.previewServers` (hackathon:
 serve-studio-preview.mjs), whose parent is launchd because the gate, capture or test run that started it has exited, and that has run
-for an hour or more. bin/ship gate-census lists the same leftovers. --apply sends plain SIGTERM (`kill PID`), never SIGKILL, and prints each PID;
+for an hour or more. --apply sends plain SIGTERM (`kill PID`), never SIGKILL, and prints each PID;
 a process that ignores it is reported on the next run. AO is read once (`ao session ls --all --include-terminated --json`); when it
 cannot be read, nothing is touched.
 

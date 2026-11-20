@@ -1,5 +1,5 @@
-"""Which tickets a PR carries, read one way by bin/sdlc-check (the ready gate, the start gate) and the ticket loop (start tasks,
-needs-review.md), so a ticket an open PR already carries is continued on that PR instead of built twice (software-factory#228).
+"""Which tickets a PR carries, read one way by bin/sdlc-check (the ready gate, the start gate) and the ticket loop (start tasks),
+so a ticket an open PR already carries is continued on that PR instead of built twice (software-factory#228).
 
 A PR names a ticket by `Closes #n` (or Fixes/Resolves), an issue URL, `Ticket: n` / `Ticket #n`, `owner/repo#n`, or its branch:
 `loop/<repo>/<n>` or a name ending in `-<n>`. A bare `#n` is not a name (a `Map: #94` line would make every PR on a map a

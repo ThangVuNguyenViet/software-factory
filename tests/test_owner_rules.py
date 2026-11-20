@@ -49,7 +49,7 @@ class OwnerRules(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_the_gate_runs_it(self):
+    def test_the_gate_checks_it(self):
         self.assertIn('bin/sdlc rule-table --strict ao/owner-rules.md', (ROOT / 'ship.json').read_text())
 
 

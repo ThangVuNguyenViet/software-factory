@@ -30,9 +30,6 @@ ENTRIES = {
         'local-ci': 'local-ci',
         'ci-state': 'ci-state',
         'merge-button': 'merge-button',
-        'gate-run': 'gate-run',
-        'gate-census': 'gate-census',
-        'gate-report': 'gate-report',
         'gate-postgres': 'gate-postgres',
         'ratchet': 'ratchet',
         'ui-references': 'ui-references',
@@ -94,7 +91,6 @@ NEW_STEPS = {
     'preflight',
     'handoff',
     'pi-cost',
-    'gate-report',
     'retro-check',
 }
 # Old bin/ name -> (entry, verb).
@@ -117,8 +113,7 @@ def run(entry, verb, argv):
     os.execv(cmd[0], cmd)
 
 
-# Steps that run detached from the session that starts them (libexec/shiprun.py, sf#231), whether started by their new or old name;
-# gate-run detaches itself.
+# Steps that run detached from the session that starts them (libexec/shiprun.py, sf#231), whether started by their new or old name.
 DETACHED = {'ship': {'merge', 'publish', 'local-ci', 'train'}}
 
 

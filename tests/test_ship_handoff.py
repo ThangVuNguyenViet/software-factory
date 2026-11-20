@@ -36,6 +36,7 @@ class ShipHandoff(unittest.TestCase):
             'SHIP_DURABLE_RUN': str(durable),
             'FAKE_LOG': str(self.log),
             'SHIP_GATE_LOCK': str(root / 'gate.lock'),
+            'PANE_SESSION_ID': '',
             'SHIP_GATE_CACHE': 'off',
             'GIT_AUTHOR_NAME': 't',
             'GIT_AUTHOR_EMAIL': 't@t',
