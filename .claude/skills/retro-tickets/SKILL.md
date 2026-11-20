@@ -25,7 +25,7 @@ For any retro about cost, time, waiting or tokens, read these before any transcr
   - `fix`: a new commit changed the PR's own diff;
   - `main-merge`: only main moved under the PR;
   - `rerun`: the same head again.
-- **The ledger behind it.** `~/.dsh/state/ship-gate.causes.jsonl` has one line per gate call. Add `~/.dsh/state/ship-gate.lock.history.jsonl` for run time, queue wait and peak memory, and `$SF/bin/ship runs` for the detached runs.
+- **The ledger behind it.** `~/.dsh/state/ship-gate.causes.jsonl` has one line per `ship gate` call and per `ship gate-run` (a capture's builds, an install; `ran: gate-run` with its label). Add `~/.dsh/state/ship-gate.lock.history.jsonl` for run time, queue wait and peak memory, and `$SF/bin/ship runs` for the detached runs.
 - **The procedure that started each run.** These are the places that call `bin/ship gate`. For each cause in the ledger, find the line that fired it and ask why it fires, not only how to make it cheaper.
   - `$SF/procedures/ticket/SKILL.md` and its `scripts/`
   - `$SF/bin/ship`: `gate()`, the tree cache and the change-id carry
