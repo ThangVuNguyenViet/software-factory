@@ -30,7 +30,7 @@ BLOCK = f"""{BEGIN}
 ## The SDLC is optional (owner, 2026-11-20)
 
 software-factory's cycle, ship gate, review page and `sdlc-check` gates are not required: they caused more harm than benefit.
-Work on a branch, open a PR, and the owner merges it. Use `bin/ship`, the ship-review procedure or the ticket loop only when
+Work on a branch and open a PR, then merge it yourself (`gh pr merge <n> --merge --delete-branch`) once its tests pass: work never waits on the owner, who watches merged batches on a review page (owner, 2026-11-20). Use `bin/ship`, the ship-review procedure or the ticket loop only when
 the owner asks for them. `sdlc/WORKFLOW.md` in software-factory stays as reference.
 {END}"""
 BLOCK_RE = re.compile(re.escape('<!-- sdlc:begin') + r'.*?' + re.escape(END), re.DOTALL)
