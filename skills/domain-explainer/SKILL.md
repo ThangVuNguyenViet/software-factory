@@ -1,6 +1,6 @@
 ---
 name: domain-explainer
-description: Explain a domain, a use case or a new feature to the owner as one page (actors, today's workflow, before and after, one worked example, a clickable screen per actor, questions for the expert, the pitch). The agent writes the content as JSON; scripts check it and draw the page.
+description: Explain a domain, a use case or a new feature to the owner as one page (actors, today's workflow, before and after, one worked example, a clickable screen per actor, success measures with validators, system design, data flow, claims against evidence, questions for the expert, the pitch). The agent writes the content as JSON; scripts check it and draw the page.
 metadata:
   aip-version: "0.6a1"
 ---
@@ -139,4 +139,5 @@ anti_patterns:
   - Labelling a plain-code step AI.
   - A new worked example in each block instead of one threaded through all of them.
   - Writing a .md, .mmd or .png copy of the page.
+  - A claim or success measure written from a doc or a comment instead of the code that backs it, or a `not built` with no ticket.
 ```

@@ -52,3 +52,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+skills/domain-explainer/assets/write.md adapts two small patterns, MIT: the seven product questions of the brief-to-value lens
+from affaan-m/ecc `skills/product-lens`, and the rule for which C4 diagrams to draw (Context and Container always, Component and
+Deployment only when they add something) from softaworks/agent-toolkit `c4-architecture`.

@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""A stand-in `claude` for `runpane ask` in an isolated Pane (sf#286): Pane runs
+`claude -p --output-format json ... --tools=Read,Grep,Glob` with the question on stdin. This logs
+the call with its start and end times, so a test can see calls overlap, and answers with JSON."""
+
+import json
+import os
+import sys
+import time
+
+question = sys.stdin.read()
+start = time.time()
+time.sleep(float(os.environ.get('SF_FAKE_ASK_SECONDS', '2')))
+log = os.environ.get('SF_FAKE_ASK_LOG')
+if log:
+    with open(log, 'a') as out:
+        out.write(json.dumps({'argv': sys.argv[1:], 'question': question, 'start': start, 'end': time.time()}) + '\n')
+first = question.strip().splitlines()[0] if question.strip() else ''
+print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': f'answer to: {first}', 'total_cost_usd': 0}))

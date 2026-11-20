@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""A stand-in agent CLI for profile runs in an isolated Pane (sf#286).
+
+Pane starts an unknown CLI in a plain terminal tab and types the step's brief into it. This reads
+the brief (typed as one line) up to its last sentence, saves it, writes a canned file into the worktree, and
+ends the step with `runpane report --outcome`. Which outcome each visit to a step reports comes
+from the script file the test writes (SF_FAKE_AGENT_SCRIPT: {"<step>": ["<outcome>", ...]}).
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+BRIEF_END = 'Pane then starts the next step.'
+
+
+def read_brief():
+    """Pane types the brief into the tab as one line, so read the tty a character at a time until its last sentence."""
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd) if os.isatty(fd) else None
+    if saved:
+        tty.setcbreak(fd)
+    text = b''
+    try:
+        while not text.decode(errors='replace').rstrip().endswith(BRIEF_END):
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            text += chunk
+    finally:
+        if saved:
+            termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+    return text.decode(errors='replace').strip()
+
+
+def main():
+    brief = read_brief()
+    match = re.search(r'step "([^"]+)"', brief)
+    step = match.group(1) if match else 'unknown'
+    log = Path(os.environ['SF_FAKE_AGENT_LOG'])
+    log.mkdir(parents=True, exist_ok=True)
+    visit = len(list(log.glob(f'*-{step}.brief.txt'))) + 1
+    order = len(list(log.glob('*.brief.txt'))) + 1
+    (log / f'{order:02d}-{step}.brief.txt').write_text(brief)
+    (log / f'{order:02d}-{step}.env.txt').write_text(''.join(f'{k}={v}\n' for k, v in sorted(os.environ.items())))
+    script = json.loads(Path(os.environ['SF_FAKE_AGENT_SCRIPT']).read_text())
+    outcomes = script.get(step) or []
+    if visit > len(outcomes):
+        print(f'fake-agent: no outcome scripted for visit {visit} of step {step}', file=sys.stderr)
+        return 2
+    outcome = outcomes[visit - 1]
+    canned = Path.cwd() / f'sf-fake-{step}-{visit}.txt'
+    canned.write_text(f'{step} visit {visit}: {outcome}\n')
+    summary = log / f'{order:02d}-{step}.summary.txt'
+    summary.write_text(f'fake {step} reported {outcome}; wrote {canned.name}')
+    runpane = os.environ.get('PANE_RUNPANE_BIN', 'runpane')
+    done = subprocess.run([runpane, 'report', '--outcome', outcome, '--summary-file', str(summary)], check=False)
+    return done.returncode
+
+
+if __name__ == '__main__':
+    sys.exit(main())

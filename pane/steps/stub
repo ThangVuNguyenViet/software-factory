@@ -1,0 +1,14 @@
+#!/bin/sh
+# A skeleton `run:` step of sf-ticket (sf#286). The real script for each step (survey, preflight,
+# gate, page, merge) replaces this in the sf-ticket profile ticket (#248, order of work 2).
+# It says what it stands in for, leaves a trace for the isolated-Pane tests, and exits 0, or 1
+# when its name is listed in SF_PANE_RED.
+step="$1"
+echo "sf-ticket skeleton step: $step (placeholder until its script is wired in)"
+if [ -n "${SF_PANE_TRACE:-}" ]; then
+  mkdir -p "$SF_PANE_TRACE"
+  echo "$step" >> "$SF_PANE_TRACE/steps.txt"
+  env | sort > "$SF_PANE_TRACE/env-$step.txt"
+fi
+case " ${SF_PANE_RED:-} " in *" $step "*) echo "$step: red (SF_PANE_RED)"; exit 1 ;; esac
+exit 0
