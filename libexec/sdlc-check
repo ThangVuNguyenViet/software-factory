@@ -288,26 +288,8 @@ def left_out(gh, cycle, repo, ticket):
 
 # ---------------------------------------------------------------- stated gaps and stubs need tickets (sf#206)
 
-GAP_HEAD = re.compile(r'(?i)^\s*(?:#+\s*|\*\*|__)?\s*(?:not done(?: here)?|still missing)\b[^\n]*$')
-OTHER_HEAD = re.compile(r'^\s*(?:#+\s|\*\*[^*]+\*\*\s*:?\s*$|[A-Z][^.\n]{0,60}:\s*$)')
-BULLET = re.compile(r'^\s*(?:[-*+]|\d+[.)])\s+(?P<text>.+)$')
 STUB = re.compile(r'STUB\((?P<row>[A-Z][A-Z0-9]*(?:-[A-Z0-9.]*[A-Z0-9])?\.L\d{2,})\)')
 DETAILS = {}
-
-
-def gap_bullets(body):
-    """The bullets under each `Not done`, `Still missing` or `Not done here` heading of a PR description."""
-    out, inside = [], False
-    for line in (body or '').splitlines():
-        if GAP_HEAD.match(line):
-            inside = True
-            continue
-        bullet = BULLET.match(line)
-        if inside and bullet:
-            out.append(bullet.group('text').strip())
-        elif inside and line.strip() and (OTHER_HEAD.match(line) or not line.startswith((' ', '\t'))):
-            inside = False
-    return out
 
 
 def added_stubs(gh, repo, number):
@@ -334,7 +316,9 @@ def gap_problems(gh, repo, pull):
                 return True
         return False
 
-    problems = [f'"{b[:120]}" (under Not done or Still missing) links no open ticket' for b in gap_bullets(body) if not open_ticket(b)]
+    problems = [
+        f'"{b[:120]}" (under Not done or Still missing) links no open ticket' for b in pr_tickets.gap_bullets(body) if not open_ticket(b)
+    ]
     problems += [
         f'{name}: `{text[:120]}` declares a stub with no open ticket on its line'
         for name, text in added_stubs(gh, repo, pull['number'])

@@ -179,3 +179,20 @@ test('Pane may be a dependency of the ship procedure and the loop; a single agen
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a file git ignores is not source: only tracked and unignored files are read, wherever the ignored one sits', () => {
+  const root = tree({
+    '.gitignore': '*.pyc\nbuild/\n',
+    'loop/scripts/harness.cpython-312.pyc': 'ao spawn --project x; a Claude Code Project\n',
+    'ship/build/notes.txt': '# hand this to Claude\n',
+    'loop/scripts/new.py': '# hand this to Claude\n',
+  });
+  try {
+    assert.equal(spawnSync('git', ['init', '-q', root]).status, 0);
+    const found = [...findings(root), ...coreFindings(root)];
+    assert.ok(!found.some((line) => line.includes('.pyc') || line.includes('/build/')), found.join('\n'));
+    assert.ok(found.some((line) => line.startsWith('loop/scripts/new.py:1:')), `an untracked file git does not ignore is read:\n${found.join('\n')}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -4,7 +4,8 @@
 Pane starts an unknown CLI in a plain terminal tab and types the step's brief into it. This reads
 the brief (typed as one line) up to its last sentence, saves it, writes a canned file into the worktree, and
 ends the step with `runpane report --outcome`. Which outcome each visit to a step reports comes
-from the script file the test writes (SF_FAKE_AGENT_SCRIPT: {"<step>": ["<outcome>", ...]}).
+from the script file the test writes (SF_FAKE_AGENT_SCRIPT: {"<step>": ["<outcome>", ...]}); the steps named in
+SF_FAKE_AGENT_COMMITS (comma-separated) commit their canned file, as a builder does.
 """
 
 import json
@@ -57,6 +58,10 @@ def main():
     outcome = outcomes[visit - 1]
     canned = Path.cwd() / f'sf-fake-{step}-{visit}.txt'
     canned.write_text(f'{step} visit {visit}: {outcome}\n')
+    if step in os.environ.get('SF_FAKE_AGENT_COMMITS', '').split(','):
+        # A builder (or QA with a fix) commits its work; the ticket run's scripts read the head it leaves.
+        subprocess.run(['git', 'add', canned.name], check=True)
+        subprocess.run(['git', 'commit', '-q', '-m', f'{step} visit {visit}'], check=True)
     summary = log / f'{order:02d}-{step}.summary.txt'
     summary.write_text(f'fake {step} reported {outcome}; wrote {canned.name}')
     runpane = os.environ.get('PANE_RUNPANE_BIN', 'runpane')
