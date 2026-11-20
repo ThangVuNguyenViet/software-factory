@@ -140,3 +140,16 @@ test('the merge scripts in the core may not call AO directly', () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Python's bytecode cache is not source: a .pyc a test run left behind fails neither check", () => {
+  const root = tree({
+    'loop/scripts/__pycache__/harness.cpython-312.pyc': 'ao spawn --project x; a Claude Code Project\n',
+    'loop/scripts/__pycache__/step.cpython-312.pyc': '# hand this to Claude\n',
+  });
+  try {
+    assert.deepEqual(findings(root), []);
+    assert.deepEqual(coreFindings(root), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

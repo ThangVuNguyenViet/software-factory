@@ -20,7 +20,7 @@ export const PUBLISHERS = 'ship/publishers/';
 export const ADAPTERS = ['loop/scripts/harness.py'];
 const adapter = (path) => path.startsWith(PUBLISHERS) || ADAPTERS.includes(path);
 
-const SKIPPED = [/(^|\/)node_modules\//, /\.test\.(mjs|js|ts)$/, /(^|\/)test_[^/]*\.py$/, /^skills\/[^/]+\/source\//, /\.(png|jpe?g|gif|webp|pdf)$/];
+const SKIPPED = [/(^|\/)node_modules\//, /(^|\/)__pycache__\//, /\.test\.(mjs|js|ts)$/, /(^|\/)test_[^/]*\.py$/, /^skills\/[^/]+\/source\//, /\.(png|jpe?g|gif|webp|pdf)$/];
 
 // Case-sensitive on purpose: `endCursor` and `.claude/` are not provider names.
 export const FORBIDDEN = [
