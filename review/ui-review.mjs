@@ -2,14 +2,21 @@
 // Reads and checks the UI review of a ship report (review/ui-review-brief.md says how it is written, sf#217). No model turn is spent here.
 //
 //   node review/ui-review.mjs --report DIR --commit SHA [--json]
+//   node review/ui-review.mjs --report DIR --commit SHA --carry [--repo DIR]
+//
+// --carry (sf#323) moves a review that ships from the commit it names to SHA, by script and with no model, when SHA descends from it and
+// no file between them matches ship.json ui.globs (a merge of main that touched no screen): the pairs stay, ui-review.md names SHA and
+// `carried-from:` the commit a reviewer saw. Exits 0 when it carried (or already named SHA), 1 saying why it did not; then capture and
+// review again.
 //
 // Checks DIR/ui-review.md against DIR/pairs/: it names SHA, says who reviewed, gives a verdict for every captured after image, and its
 // disposition is the one its findings give (recapture when a pair needs recapture, else fix when anything is Blocking, else ship).
 // A report with no captures needs no UI review. Exits 0 when the review holds (prints the parsed review with --json), 1 with every
 // reason when it does not, 2 on bad usage. A project's page builder imports `uiReviewFor` to show the "UI review" row and to refuse a
 // page whose captures were never reviewed for its commit.
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, matchesGlob } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const DISPOSITIONS = ['ship', 'fix', 'recapture'];
@@ -35,6 +42,7 @@ function section(text, heading) {
 export function parseUiReview(text) {
   const field = name => text.match(new RegExp(`^${name}:\\s*(.+)$`, 'm'))?.[1].trim() ?? null;
   const commit = field('commit');
+  const carriedFrom = field('carried-from');
   const reviewer = field('reviewer');
   const disposition = field('disposition');
   const blocking = section(text, 'Blocking');
@@ -52,7 +60,7 @@ export function parseUiReview(text) {
     const match = line.match(/^(\S+):\s*(ship|fix|recapture)\b/);
     if (match) pairs.set(match[1], match[2]); else problems.push(`a Pairs line without "<pair>: ship|fix|recapture": ${line}`);
   }
-  return { commit, reviewer, independent: reviewer === 'independent', disposition, blocking: blocking ?? [], notes: notes ?? [], pairs, problems };
+  return { commit, carriedFrom, reviewer, independent: reviewer === 'independent', disposition, blocking: blocking ?? [], notes: notes ?? [], pairs, problems };
 }
 
 /** The disposition a review's findings give. */
@@ -82,13 +90,61 @@ export function uiReviewFor(report, commit) {
   return { needed: true, missing: false, ...review, pairs: Object.fromEntries(review.pairs), reasons };
 }
 
+/** ship.json ui.globs of the checkout at `repo`, or null when it names none. */
+function uiGlobs(repo) {
+  try {
+    const globs = JSON.parse(readFileSync(join(repo, 'ship.json'), 'utf8'))?.ui?.globs;
+    return Array.isArray(globs) ? globs : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Carries the report's UI review to `head` when nothing a screen is built from changed since the commit it reviewed (sf#323): the review
+ * holds and ships for that commit, `head` descends from it, and no file between them matches ship.json ui.globs. Then ui-review.md names
+ * `head` with `carried-from:` the reviewed commit, and the captures stay. `{carried, from, why}`; `why` says what stops it.
+ */
+export function carryUiReview(report, head, repo = process.cwd()) {
+  const no = why => ({ carried: false, why });
+  const file = join(report, 'ui-review.md');
+  if (!capturedPairs(report).length || !existsSync(file)) return no('no reviewed captures to carry');
+  const text = readFileSync(file, 'utf8');
+  const reviewed = parseUiReview(text).commit;
+  if (!reviewed) return no('ui-review.md names no commit');
+  const held = uiReviewFor(report, reviewed);
+  if (held.reasons.length) return no(`the review does not hold for ${reviewed.slice(0, 9)}: ${held.reasons.join('; ')}`);
+  if (held.disposition !== 'ship') return no(`the review says ${held.disposition}, so the screens change anyway`);
+  if (reviewed === head) return { carried: true, from: reviewed };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    git('merge-base', '--is-ancestor', reviewed, head);
+  } catch {
+    return no(`${head.slice(0, 9)} does not descend from the reviewed ${reviewed.slice(0, 9)} (a rebase or a rewrite): every screen may differ`);
+  }
+  const globs = uiGlobs(repo);
+  if (!globs) return no('ship.json names no ui.globs, so a UI file cannot be told from another');
+  const changed = git('diff', '--name-only', reviewed, head).split('\n').filter(Boolean);
+  const ui = changed.filter(path => globs.some(glob => matchesGlob(path, glob)));
+  if (ui.length) return no(`UI files changed since ${reviewed.slice(0, 9)}: ${ui.slice(0, 5).join(', ')}${ui.length > 5 ? ', ...' : ''}`);
+  const moved = text.replace(/^commit:.*$/m, `commit: ${head}`).replace(/^carried-from:.*\n/m, '');
+  writeFileSync(file, moved.replace(/^(commit:.*\n)/m, `$1carried-from: ${reviewed}\n`));
+  return { carried: true, from: reviewed };
+}
+
 function main(argv) {
   const value = flag => { const at = argv.indexOf(flag); return at >= 0 ? argv[at + 1] : undefined; };
   const report = value('--report');
   const commit = value('--commit');
   if (!report || !commit) {
-    process.stderr.write('usage: ui-review.mjs --report DIR --commit SHA [--json]\n');
+    process.stderr.write('usage: ui-review.mjs --report DIR --commit SHA [--json] | --carry [--repo DIR]\n');
     return 2;
+  }
+  if (argv.includes('--carry')) {
+    const carried = carryUiReview(report, commit, value('--repo') ?? process.cwd());
+    process.stdout.write(JSON.stringify(carried) + '\n');
+    if (!carried.carried) process.stderr.write(`ui-review: not carried: ${carried.why}\n`);
+    return carried.carried ? 0 : 1;
   }
   const result = uiReviewFor(report, commit);
   if (argv.includes('--json')) process.stdout.write(JSON.stringify(result) + '\n');

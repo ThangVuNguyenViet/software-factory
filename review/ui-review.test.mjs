@@ -1,11 +1,11 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { derivedDisposition, parseUiReview, uiReviewFor } from './ui-review.mjs';
+import { carryUiReview, derivedDisposition, parseUiReview, uiReviewFor } from './ui-review.mjs';
 
 const SHA = 'f1f8da6c9909179d78fa6765bf8d8ed07252ef3e';
 const script = fileURLToPath(new URL('./ui-review.mjs', import.meta.url));
@@ -86,4 +86,61 @@ test('the command exits 1 with the reasons, and 0 with the parsed review as JSON
   assert.equal(good.status, 0);
   assert.equal(JSON.parse(good.stdout).disposition, 'fix');
   assert.equal(spawnSync(process.execPath, [script], { encoding: 'utf8' }).status, 2);
+});
+
+// sf#323: a merge of main that touches no screen keeps the UI review instead of capturing and reviewing again.
+function checkout() {
+  const repo = mkdtempSync(join(tmpdir(), 'ui-carry-'));
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const git = (...args) => spawnSync('git', args, { cwd: repo, env, encoding: 'utf8' }).stdout.trim();
+  const commit = (files, message) => {
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(join(repo, name, '..'), { recursive: true });
+      writeFileSync(join(repo, name), text);
+    }
+    git('add', '.');
+    git('commit', '-qm', message);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q', '-b', 'main');
+  commit({ 'ship.json': JSON.stringify({ ui: { globs: ['web/src/**/*.{tsx,css}'] } }), 'web/src/a.tsx': 'a', 'api/b.py': 'b' }, 'base');
+  return { repo, git, commit };
+}
+
+function shipping(commit) {
+  return `commit: ${commit}\nreviewer: independent\ndisposition: ship\n\n**Blocking**\n\n- None.\n\n**Notes**\n\n- None.\n\n**Pairs**\n\n- inbox: ship\n`;
+}
+
+test('a head that changed no UI file since the reviewed commit carries the review, and the page reads it for the head', () => {
+  const { repo, commit } = checkout();
+  const reviewed = commit({ 'web/src/a.tsx': 'a2' }, 'the PR');
+  const dir = report(['inbox'], shipping(reviewed));
+  const head = commit({ 'api/b.py': 'b2', 'web/src/a.test.ts': 'not ui' }, 'main merged in');
+  assert.deepEqual(carryUiReview(dir, head, repo), { carried: true, from: reviewed });
+  const review = uiReviewFor(dir, head);
+  assert.deepEqual([review.reasons, review.commit, review.carriedFrom], [[], head, reviewed]);
+  // Carried again, it names the commit before, never two carried-from lines.
+  const next = commit({ 'api/b.py': 'b3' }, 'main again');
+  assert.equal(carryUiReview(dir, next, repo).carried, true);
+  assert.equal(readFileSync(join(dir, 'ui-review.md'), 'utf8').match(/^carried-from:/gm).length, 1);
+  assert.equal(spawnSync('node', [script, '--report', dir, '--commit', next, '--carry', '--repo', repo]).status, 0);
+});
+
+test('a UI file changed, a rewritten head, or a review that does not ship carries nothing', () => {
+  const { repo, git, commit } = checkout();
+  const reviewed = commit({ 'web/src/a.tsx': 'a2' }, 'the PR');
+  const dir = report(['inbox'], shipping(reviewed));
+  const head = commit({ 'web/src/c.css': 'c' }, 'main changed a style');
+  const refused = carryUiReview(dir, head, repo);
+  assert.equal(refused.carried, false);
+  assert.match(refused.why, /UI files changed since .*web\/src\/c\.css/);
+  assert.equal(readFileSync(join(dir, 'ui-review.md'), 'utf8'), shipping(reviewed));
+  const cli = spawnSync('node', [script, '--report', dir, '--commit', head, '--carry', '--repo', repo], { encoding: 'utf8' });
+  assert.equal(cli.status, 1);
+  assert.match(cli.stderr, /not carried/);
+  git('reset', '-q', '--hard', 'HEAD~2');
+  const rewritten = commit({ 'api/b.py': 'b2' }, 'rebased');
+  assert.match(carryUiReview(dir, rewritten, repo).why, /does not descend/);
+  const fixing = report(['inbox'], stackedButtons);
+  assert.equal(carryUiReview(fixing, rewritten, repo).carried, false);
 });
