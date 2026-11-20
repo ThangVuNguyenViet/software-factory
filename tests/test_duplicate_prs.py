@@ -82,7 +82,7 @@ SF_GAPS = {
         'claude/one-round-ship-254-c97c40',
     ),
     277: (
-        "feat(durable-run): pane steps run as a watched tab in the ticket's Pane",
+        "feat(pane): pane steps run as a watched tab in the ticket's Pane",
         (
             f'Closes {SF}/252\nMap: {SF}/248\n\n- **Worker restart mid-tab:** re-attaching to it is {SF}/275.\n\n'
             f'## Not done here\n\n- A restarted worker re-attaches to the open tab: {SF}/275\n'

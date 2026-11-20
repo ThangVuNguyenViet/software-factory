@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / 'pane' / 'testing'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from isolated_pane import FAKEBIN, PROFILES, IsolatedPane, pane_installed
-from test_ticket_run import GH, SHIP
+from ticket_fakes import GH, SHIP
 
 PROMPT = 'o/r#7: make the widget'
 OWN_PR = {
@@ -226,6 +226,44 @@ class SfTicketRun(unittest.TestCase):
         self.assertIn('Make the widget blue.', following['prompt'])
         self.assertIn('o/r#7', following['prompt'])
         self.assertEqual(following['harness'], run['harness'])  # the same agents as the round it follows
+
+    def test_a_head_waiting_for_the_train_still_gets_its_page_and_is_posted_to_start_it(self):
+        (self.fake / 'gate-train').touch()
+        run = self.launch({'implement': ['pushed'], 'code-review': ['approved'], 'try-it': ['passed']})
+        run = self.pane.waiting_on(run['id'], 'visual', timeout=240)
+
+        self.assertEqual(self.outcome(run)['outcome'], 'reviewed')
+        self.assertIn('waiting for the train', Path(self.outcome(run)['page']).read_text())
+        self.assertIn('local-ci post --report', '\n'.join(self.ship_calls()))  # posting the waiting head starts the train
+
+    def test_a_prompt_that_names_no_ticket_is_refused_before_any_agent_runs(self):
+        run = self.pane.launch('sf-ticket', 'make the widget', self.repo, script={})
+        run = self.pane.waiting_on(run['id'], 'stopped', timeout=120)
+
+        self.assertEqual(self.pane.steps(run), [('survey', 'refused')])
+        record = self.outcome(run)
+        self.assertEqual(record['outcome'], 'refused')
+        self.assertIn('names no ticket', record['next'])
+        self.assertEqual(self.pane.briefs(), {})  # no agent ran
+        self.assertEqual(self.ship_calls(), [])
+
+    def test_a_run_resumes_at_its_step_after_pane_restarts_without_running_anything_twice(self):
+        run = self.launch({'implement': ['pushed'], 'code-review': ['approved'], 'try-it': ['passed']})
+        run = self.pane.waiting_on(run['id'], 'visual', timeout=240)
+        before = self.pane.steps(run)
+        briefs, calls = sorted(self.pane.briefs()), self.ship_calls()
+
+        self.pane.stop()
+        self.pane.start()
+        run = self.pane.waiting_on(run['id'], 'visual', timeout=120)
+
+        self.assertEqual(self.pane.steps(run), before)  # still at the Merge card, with every finished step on record
+        self.assertEqual(sorted(self.pane.briefs()), briefs)  # no agent started again
+        self.assertEqual(self.ship_calls(), calls)  # no script ran again
+        self.pane.answer(run, choice='Merge')
+        run = self.ended(run)
+        self.assertEqual(run['state'], 'ended', run.get('error'))
+        self.assertEqual(self.pane.steps(run)[-2:], [('visual', 'Merge'), ('ship', 'merged')])
 
 
 if __name__ == '__main__':

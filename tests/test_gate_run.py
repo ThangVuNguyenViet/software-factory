@@ -30,8 +30,6 @@ class GateRun(unittest.TestCase):
         self.env = {
             **os.environ,
             'SHIP_GATE_LOCK': str(self.lock),
-            # These tests stop a gate by stopping its caller; that a session's gate-run outlives its caller is tests/test_ship_detach.py.
-            'SHIP_DETACH': '0',
             'SHIP_SYSCTL': 'false',
             # No memory to spare beside a running gate (sf#223 admits by free memory), so gates here run one after the other.
             'SHIP_VM_STAT': 'true',
