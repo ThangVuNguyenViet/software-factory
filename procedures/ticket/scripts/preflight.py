@@ -1,5 +1,5 @@
 """`ship preflight` on the run's worktree: a clean tree, a commit naming the ticket, the static gate. A failure fails the step, so the
-run pauses here with the failure for the builder's tab and nothing ships; `durable-run answer` with no input runs it again."""
+run pauses here with the failure for the builder's tab and nothing ships; the profile's preflight step sends a red one back to the implement step."""
 
 from common import answer, git, ship, state, ticket_key
 
