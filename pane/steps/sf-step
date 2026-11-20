@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""The `run:` steps of the sf-ticket profile (sf#254): one adapter between Pane's run and the ticket run's scripts.
+
+    sf-step survey | preflight | gate | asks | page | close | changes | merge
+
+Pane runs each `run:` step as a tab's own process in the run's worktree; exit 0 takes the step's first outcome, anything else its
+second. A command step gets no input from the run but its environment, so this reads the run from `runpane profiles runs` (its prompt,
+and the agents' reported summaries and the owner's answers in its history) and keeps the round's state in the run's scratch folder
+(`$PANE_SCRATCH_DIR/sf-round.json`), which every tab of the run shares. Each step pipes that state to procedures/ticket/scripts, the
+same scripts durable-run ran (PR #283), unchanged, and merges their outputs back. An agent step reads what it needs from a file a
+`run:` step wrote there, named in its goal (survey.md, review.md, qa.md, preflight.md).
+
+A step that stops the round writes the outcome record first, then exits non-zero for the profile's one stop card. The outcome record is
+`$PANE_SESSION_DIR/sf-runs/<run id>/outcome.json`: the round's outcome (reviewed, gate-failed, ui-fix, stale, changes, refused,
+review-failed, merge-failed), what the owner does next, and the page, PR and reviewed head once there is a page.
+
+Only this binding calls runpane; the scripts it runs know no workbench.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+# A tab's shell rebuilds PATH from the login profile; a test puts its fakes first here.
+if os.environ.get('SF_PANE_PATH_PREFIX'):
+    os.environ['PATH'] = f'{os.environ["SF_PANE_PATH_PREFIX"]}:{os.environ.get("PATH", "")}'
+
+SF = Path(os.environ.get('SOFTWARE_FACTORY') or Path(__file__).resolve().parents[2])
+TICKET = SF / 'procedures' / 'ticket'
+WORKTREE = Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()).resolve()
+SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scratch')
+STATE = SCRATCH / 'sf-round.json'
+RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
+KEY = re.compile(r'(?:github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\d+)')
+PANE_NOTE = """
+
+## In this Pane run
+
+Where the text above says "Answer with" a JSON key, write that answer as plain text to a file instead and end the step with
+`"$PANE_RUNPANE_BIN" report --outcome <outcome> --summary-file <that file>`: the summary file is what the next steps read."""
+
+
+class Stop(Exception):
+    """The step is red: (outcome, what the owner does next)."""
+
+    def __init__(self, outcome, next_step):
+        super().__init__(next_step)
+        self.outcome, self.next = outcome, next_step
+
+
+# The run, its state and its outcome ------------------------------------------------------------------------------------------------
+
+
+def runpane(*args):
+    done = subprocess.run([RUNPANE, *args, '--json'], capture_output=True, text=True, check=False, timeout=300)
+    try:
+        return json.JSONDecoder().raw_decode(done.stdout.lstrip())[0], done
+    except ValueError:
+        return {}, done
+
+
+def current_run():
+    """This tab's run: the live run of this Pane (PANE_SESSION_ID is the Pane's id; each launch opens a new Pane)."""
+    listed, done = runpane('profiles', 'runs')
+    pane = os.environ.get('PANE_SESSION_ID')
+    mine = [run for run in listed.get('runs') or [] if run.get('paneId') == pane and run.get('state') not in ('ended', 'failed')]
+    if not mine:
+        sys.exit(f'sf-step: no live profile run for Pane {pane}: {done.stderr.strip() or done.stdout.strip()[:500]}')
+    return max(mine, key=lambda run: run.get('updatedAt') or '')
+
+
+def latest(run, step, key='summary'):
+    """What the last visit to `step` left in the run's history: an agent's summary or the owner's answer."""
+    found = [entry.get(key) for entry in run.get('history') or [] if entry.get('step') == step and entry.get(key)]
+    return found[-1] if found else ''
+
+
+def load():
+    return json.loads(STATE.read_text()) if STATE.exists() else {}
+
+
+def save(state):
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(state, indent=1))
+
+
+def record(state, outcome, next_step, **extra):
+    """The run's outcome record, in its Session folder, keyed by the run id."""
+    folder = Path(os.environ.get('PANE_SESSION_DIR') or SCRATCH) / 'sf-runs' / state['run']
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / 'outcome.json'
+    held = json.loads(path.read_text()) if path.exists() else {}
+    keep = ('repo', 'number', 'inflight', 'report', 'pr', 'page', 'merge_command', 'reviewed_head', 'gate_result', 'ui_review')
+    held.update({key: state[key] for key in keep if key in state})
+    held.update(
+        run=state['run'], profile='sf-ticket', ticket=f'{state.get("repo")}#{state.get("number")}', outcome=outcome, next=next_step,
+        head=git('rev-parse', 'HEAD'), sf_commit=git('rev-parse', 'HEAD', cwd=SF), at=time.strftime('%Y-%m-%dT%H:%M:%S%z'), **extra,
+    )  # fmt: skip
+    path.write_text(json.dumps(held, indent=1))
+    print(f'{outcome}: {next_step}')
+    return held
+
+
+# Git and the scripts ---------------------------------------------------------------------------------------------------------------
+
+
+def git(*args, cwd=None):
+    return subprocess.run(['git', *args], cwd=cwd or WORKTREE, capture_output=True, text=True, check=False).stdout.strip()
+
+
+def assets():
+    return {path.stem: path.read_text() for path in sorted((TICKET / 'assets').glob('*.md'))}
+
+
+def script(name, state):
+    """One of procedures/ticket/scripts, as durable-run runs it: {"state", "assets"} on stdin, its outputs merged into the state."""
+    done = subprocess.run(
+        [sys.executable, str(TICKET / 'scripts' / f'{name}.py')], cwd=WORKTREE, capture_output=True, text=True, check=False,
+        input=json.dumps({'state': state, 'assets': assets()}), env={**os.environ, 'AIP_WORKDIR': str(WORKTREE)},
+    )  # fmt: skip
+    sys.stderr.write(done.stderr)
+    if done.returncode != 0:
+        raise RuntimeError((done.stderr or done.stdout).strip()[-3000:] or f'{name}.py exited with {done.returncode}')
+    state.update(json.loads(done.stdout or '{}'))
+    return state
+
+
+def closed(state):
+    """The round's outcome by procedures/ticket/scripts/close.py, recorded."""
+    script('close', state)
+    return record(state, state['outcome'], state['next'])
+
+
+class Keep(dict):
+    def __missing__(self, key):
+        return '{' + key + '}'
+
+
+def render(template, state):
+    try:
+        return template.format_map(Keep(state, assets=assets()))
+    except (KeyError, IndexError, ValueError):
+        return template
+
+
+def handoff(state):
+    ticket = state.get('ticket') or {}
+    return (
+        f'\n\n## The run handoff\n\nTicket {state["repo"]}#{state["number"]}: {ticket.get("title", "")}\n{ticket.get("url", "")}\n\n'
+        f'{ticket.get("body", "")}\n\nThe work in flight (never edit what an open PR holds; never touch the main checkout):\n\n'
+        f'```json\n{json.dumps(state.get("inflight") or {}, indent=1)}\n```\n'
+    )
+
+
+def write(name, text):
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    (SCRATCH / name).write_text(text)
+
+
+# The steps -------------------------------------------------------------------------------------------------------------------------
+
+
+def survey(state):
+    """The work in flight, the run's refusal, the ticket's own PR branch, and the build brief (.pane/scratch/survey.md)."""
+    run = current_run()
+    found = KEY.search(run.get('prompt') or '')
+    state.clear()
+    state.update(run=run['id'], session=run.get('sessionId'), prompt=run.get('prompt') or '')
+    if not found:
+        raise Stop('refused', f'The prompt names no ticket (OWNER/REPO#N): {state["prompt"]!r}.')
+    checkout = next((line[len('worktree ') :] for line in git('worktree', 'list', '--porcelain').splitlines() if line.startswith('worktree ')), '')
+    state.update(repo=found.group(1), number=int(found.group(2)), checkout=checkout, workdir=str(WORKTREE))
+    script('survey', state)
+    script('method', state)
+    if Path(checkout).resolve() == WORKTREE:
+        raise Stop('refused', f'The run is in the main checkout {checkout}, which no step may touch.')
+    branch = git('branch', '--show-current')
+    prs = state['inflight']['prs']
+    other = [pr for pr in prs if pr['branch'] == branch and not pr['own']]
+    if other:
+        raise Stop('refused', f'The run is on {branch}, the branch of open PR #{other[0]["number"]}, which no step may touch.')
+    own = next((pr for pr in prs if pr['own']), None)
+    if own and own['branch'] != branch:
+        # A start of a ticket an open PR carries continues on that PR's branch (sf#228); Pane names the worktree's branch itself.
+        git('fetch', '-q', 'origin', own['branch'])
+        git('checkout', '-q', '-B', own['branch'], f'origin/{own["branch"]}')
+        if git('branch', '--show-current') != own['branch']:
+            raise Stop('refused', f'Could not check out {own["branch"]}, the branch of the ticket\'s open PR #{own["number"]}.')
+    state['branch'] = git('branch', '--show-current')
+    write('survey.md', render(assets()['build'], state) + handoff(state) + PANE_NOTE)
+    (SCRATCH / 'preflight.md').unlink(missing_ok=True)
+
+
+def preflight(state):
+    """`ship preflight` on the build's head. Red writes .pane/scratch/preflight.md and goes back to the build; nothing is recorded."""
+    run = current_run()
+    state.update(summary=latest(run, 'implement'), head=git('rev-parse', 'HEAD'))
+    try:
+        script('preflight', state)
+    except RuntimeError as failed:
+        write('preflight.md', f'# The preflight failed on {state["head"][:12]}\n\nFix this, commit, and report again.\n\n```\n{failed}\n```\n')
+        print(failed)
+        return False
+    (SCRATCH / 'preflight.md').unlink(missing_ok=True)
+    return True
+
+
+def gated(state):
+    """The report folder, the diff, the full gate and the captures, on the current head. A failed gate stops the round."""
+    for name in ('diff', 'gate'):
+        try:
+            script(name, state)
+        except RuntimeError as failed:
+            state['gate_result'] = 'failed'
+            raise Stop('gate-failed', f'The gate could not run on {git("rev-parse", "HEAD")[:12]}: {str(failed)[-600:]}') from failed
+    if state['gate_result'] == 'failed':
+        held = closed(state)
+        raise Stop(held['outcome'], held['next'])
+    script('capture', state)
+    state['gated_head'] = git('rev-parse', 'HEAD')
+
+
+def gate(state):
+    gated(state)
+    review = render(assets()['review'].split('## The method')[0], state)
+    write('review.md', review + handoff(state) + PANE_NOTE)
+
+
+def ask(name, prompt):
+    """One read-only `runpane ask` (Read, Grep, Glob): its answer text, or the error."""
+    answer, done = runpane('ask', '--agent', 'claude', '--timeout', '10m', '--prompt', prompt)
+    if done.returncode != 0 or not answer.get('ok', True) or 'answer' not in answer:
+        raise RuntimeError(f'{name}: runpane ask failed ({done.returncode}): {(done.stderr or done.stdout).strip()[-600:]}')
+    return answer['answer']
+
+
+def keyed(text, key):
+    """An answer asked for as {"<key>": ...}: that value, else the whole answer."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        found = re.search(r'\{.*\}', text, flags=re.DOTALL)
+        try:
+            value = json.loads(found.group(0)) if found else None
+        except ValueError:
+            value = None
+    return value[key] if isinstance(value, dict) and isinstance(value.get(key), str) else text
+
+
+def asks(state):
+    """The graphs and, when screens were captured, the UI review: fresh read-only agents in parallel, their answers into the report."""
+    state['summary'] = latest(current_run(), 'implement') or state.get('summary', '')
+    jobs = {'graphs': render(assets()['graphs'], state)}
+    if state.get('screens') == 'captured':
+        jobs['ui_review_md'] = render(assets()['ui-review'], state) + handoff(state)
+    with ThreadPoolExecutor(len(jobs)) as pool:
+        futures = {key: pool.submit(ask, key, prompt) for key, prompt in jobs.items()}
+        try:
+            answers = {key: keyed(future.result(), key) for key, future in futures.items()}
+        except RuntimeError as failed:
+            raise Stop('review-failed', f'A reviewer could not answer: {failed}. A new round starts on your go.') from failed
+    state.update(answers)
+    report = Path(state['report'])
+    (report / 'graphs.mmd').write_text(state['graphs'].strip() + '\n')
+    if 'ui_review_md' in answers:
+        try:
+            script('ui_check', state)
+        except RuntimeError as failed:
+            raise Stop('ui-fix', f'The UI review does not hold: {failed}') from failed
+        if state['ui_review'] != 'ship':
+            held = closed(state)
+            raise Stop(held['outcome'], held['next'])
+    write('qa.md', f'Try the change end to end on this branch. The builder\'s summary: {state["summary"]}\n\n{state.get("diff", "")}' + handoff(state))
+
+
+def page(state):
+    """The review page, by script, on the head QA left: a head the gate never saw is gated again first. After this nothing pushes."""
+    run = current_run()
+    if git('rev-parse', 'HEAD') != state.get('gated_head'):
+        gated(state)
+    state['summary'] = latest(run, 'implement') or state.get('summary', '')
+    review, qa = latest(run, 'code-review'), latest(run, 'try-it')
+    state['review'] = review + (f'\n\n## QA\n\n{qa}' if qa else '')
+    script('page', state)
+    state['reviewed_head'] = git('rev-parse', 'HEAD')
+    closed(state)
+    write('page.md', f'# The review page\n\n{state["page"]}\n\nPR #{state["pr"]} at {state["reviewed_head"]}\n\n`{state["merge_command"]}`\n')
+    runpane('panels', 'open', '--url', Path(state['page']).as_uri(), '--title', f'Review #{state["pr"]}', '--no-focus', '--yes')
+
+
+def changes(state):
+    """The owner's changes end this round and start the next one: a new run of the ticket, with the changes in its prompt."""
+    run = current_run()
+    note = latest(run, 'changes', key='answer')
+    record(state, 'changes', f'Your changes start a new run of {state["repo"]}#{state["number"]}.', changes=note)
+    args = ['profiles', 'launch', 'sf-ticket', '--prompt', f'{state["repo"]}#{state["number"]}: the owner\'s changes: {note}', '--yes']
+    if run.get('repoId') is not None:
+        args += ['--repo', str(run['repoId'])]
+    if run.get('sessionId'):
+        args += ['--session', run['sessionId']]
+    for agent, cli in (run.get('harness') or {}).items():
+        args += ['--agent-harness', f'{agent}={cli}']
+    for cli, command in (run.get('commands') or {}).items():
+        args += ['--command', f'{cli}={command}']
+    launched, done = runpane(*args)
+    if done.returncode != 0 or not launched.get('run'):
+        raise Stop('changes', f'The new run did not launch: {(done.stderr or done.stdout).strip()[-600:]}')
+    record(state, 'changes', f'Your changes went to run {launched["run"]["id"]}.', changes=note, next_run=launched['run']['id'])
+
+
+def merge(state):
+    """The owner pressed Merge: our merge script at the head the page shows, never a merge of anything pushed after it."""
+    head, reviewed = git('rev-parse', 'HEAD'), state.get('reviewed_head', '')
+    remote = git('ls-remote', 'origin', f'refs/heads/{state["branch"]}').split('\t')[0]
+    if not reviewed or head != reviewed or remote != reviewed:
+        raise Stop('stale', f'The branch moved after the page was built ({reviewed[:12]} reviewed, {remote[:12] or head[:12]} now): a new round starts on your go.')
+    done = subprocess.run(
+        [sys.executable, str(SF / 'bin' / 'ship'), 'merge', str(state['pr']), '--repo', state['repo'], '--commit', reviewed],
+        cwd=WORKTREE, capture_output=True, text=True, check=False, env={**os.environ, 'SHIP_DETACH': '0'},
+    )  # fmt: skip
+    print(done.stdout + done.stderr)
+    if done.returncode != 0:
+        raise Stop('merge-failed', f'ship merge refused #{state["pr"]}: {(done.stdout + done.stderr).strip()[-600:]}')
+    record(state, 'reviewed', f'Merged #{state["pr"]} at {reviewed}.', merged=reviewed)
+
+
+STEPS = {'survey': survey, 'preflight': preflight, 'gate': gate, 'asks': asks, 'page': page, 'changes': changes, 'merge': merge}
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in STEPS:
+        sys.exit(f'usage: sf-step {" | ".join(STEPS)}')
+    state = load()
+    try:
+        green = STEPS[sys.argv[1]](state) is not False
+    except Stop as stop:
+        save(state)
+        record(state, stop.outcome, stop.next)
+        return 1
+    except RuntimeError as failed:
+        save(state)
+        record(state, f'{sys.argv[1]}-failed', f'Step {sys.argv[1]} failed: {str(failed)[-600:]}')
+        return 1
+    save(state)
+    return 0 if green else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

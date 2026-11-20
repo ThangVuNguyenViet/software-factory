@@ -106,7 +106,7 @@ else:
 """
 
 # software-factory's `bin/ship` in the fixture's software-factory tree: it logs each call and does what the ticket run's scripts read.
-# Flag files make the preflight or the gate fail, the gate wait for the train, or the gate hold.
+# Flag files make the preflight fail (once, or always) or the gate fail, the gate wait for the train, or the gate hold.
 SHIP = """\
 #!{python}
 import json, os, subprocess, sys, time
@@ -120,6 +120,9 @@ def flag(name):
 verb = args[0]
 head = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
 if verb == 'preflight':
+    if (fixture / 'preflight-fails-once').exists():
+        (fixture / 'preflight-fails-once').unlink()
+        sys.exit('preflight: ruff check failed: widget.py:1 E501 line too long')
     if (fixture / 'preflight-fails').exists():
         sys.exit('preflight: ruff check failed: widget.py:1 E501 line too long')
     print('preflight passed in 2.1 s: clean tree, 1 commit names o/r#7, 3 static steps')
@@ -152,6 +155,8 @@ elif verb == 'publish':
     pr, commit = flag('--pr'), flag('--commit')
     print(json.dumps({{'pr': int(pr), 'commit': commit, 'publisher': 'local', 'link': flag('--page'), 'call': None, 'recorded': True,
                       'merge_command': f'ship merge {{pr}} --repo o/r --commit {{commit}}'}}))
+elif verb == 'merge':
+    print(f'merged #{{args[1]}} at {{flag("--commit")}}')
 else:
     sys.exit('fake ship: ' + ' '.join(args))
 """
