@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { CORE, coreFindings, findings, NOT_YET_NEUTRAL } from './check-ship-provider-neutral.mjs';
+import { CORE, coreFindings, findings, NOT_YET_NEUTRAL, WORKBENCH } from './check-ship-provider-neutral.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const script = fileURLToPath(new URL('./check-ship-provider-neutral.mjs', import.meta.url));
@@ -149,6 +149,32 @@ test("Python's bytecode cache is not source: a .pyc a test run left behind fails
   try {
     assert.deepEqual(findings(root), []);
     assert.deepEqual(coreFindings(root), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Pane may be a dependency of the ship procedure and the loop; a single agent harness still may not (sf#287)', () => {
+  assert.equal(WORKBENCH, 'Pane');
+  const root = tree({
+    'ship/run-step.mjs': "// Pane runs this step; a run needs Pane or its headless daemon.\nrun('runpane', ['profiles', 'launch', 'sf-ticket']);\n",
+    'loop/scripts/launch.py': "# Pane's sf-ticket profile runs the ticket\nrun(['runpane', 'profiles', 'runs', '--json'])\n",
+    'skills/propose/SKILL.md': 'Open the review card in Pane Approvals.\n',
+    'ship/claude-step.mjs': '// Claude Code runs this step\n',
+    'loop/scripts/ao-step.py': "run(['ao', 'session', 'ls', '--json'])\n",
+    'ship/pi-step.mjs': 'if (env.PI_SESSION_ID) {}\n',
+  });
+  try {
+    const found = [...findings(root), ...coreFindings(root)];
+    for (const file of ['ship/run-step.mjs', 'loop/scripts/launch.py', 'skills/propose/SKILL.md']) {
+      assert.ok(!found.some((line) => line.startsWith(file)), `${file} names only Pane and should pass:\n${found.join('\n')}`);
+    }
+    for (const file of ['ship/claude-step.mjs:1: one agent provider named', 'loop/scripts/ao-step.py:1: a direct AO call', 'ship/pi-step.mjs:1: one harness (Pi)']) {
+      assert.ok(found.some((line) => line.startsWith(file)), `${file} should still fail:\n${found.join('\n')}`);
+    }
+    const run = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /may depend on Pane but on no single agent harness/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

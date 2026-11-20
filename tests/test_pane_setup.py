@@ -1,0 +1,204 @@
+"""Pane setup for the factory (sf#287): pane/setup check says what stops this Mac's Pane from running the factory, and pane/setup
+install puts our profiles where Pane reads them. The settings, the daemon and the version are read from a throwaway PANE_DIR with
+fakes for runpane and the Pane executable; profiles installed, missing and invalid are checked against a real isolated Pane."""
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SETUP = ROOT / 'pane' / 'setup'
+FIXTURES = ROOT / 'tests' / 'fixtures' / 'pane'
+TESTED = json.loads((ROOT / 'pane' / 'pane.json').read_text())['tested']
+sys.path.insert(0, str(ROOT / 'pane' / 'testing'))
+
+from isolated_pane import PROFILES, IsolatedPane, pane_installed
+
+AGREED = {'profilesEnabled': True, 'missionControlEnabled': True, 'autopilotEnabled': False}
+VALID = {'ok': True, 'profiles': [{'name': 'greenfield', 'valid': True, 'errors': []}, {'name': 'sf-ticket', 'valid': True, 'errors': []}]}
+
+
+def daemon_plist(arguments, environment=None):
+    entries = ''.join(f'<string>{a}</string>' for a in arguments)
+    env = ''.join(f'<key>{k}</key><string>{v}</string>' for k, v in (environment or {}).items())
+    env_block = f'<key>EnvironmentVariables</key><dict>{env}</dict>' if environment else ''
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>x.pane.daemon</string>'
+        f'<key>ProgramArguments</key><array>{entries}</array>{env_block}</dict></plist>\n'
+    )
+
+
+class PaneSetup(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.pane_dir = self.root / 'pane'
+        self.agents = self.root / 'LaunchAgents'
+        self.pane_dir.mkdir()
+        self.agents.mkdir()
+        self.settings(AGREED)
+        self.inbox('true')
+        self.daemon(['/Applications/Pane.app/Contents/MacOS/Pane', '--daemon-headless', '--pane-dir', str(self.pane_dir)])
+        self.listed = VALID
+        self.version = TESTED
+
+    def settings(self, config):
+        (self.pane_dir / 'config.json').write_text(json.dumps(config))
+
+    def inbox(self, value):
+        with sqlite3.connect(self.pane_dir / 'sessions.db') as db:
+            db.execute(
+                'create table if not exists user_preferences (id integer primary key, key text not null unique, value text not null)'
+            )
+            db.execute('delete from user_preferences')
+            if value is not None:
+                db.execute('insert into user_preferences (key, value) values (?, ?)', ('sidebar_attention_inbox', value))
+
+    def daemon(self, arguments, environment=None, name='x.pane.daemon.plist'):
+        for old in self.agents.glob('*.plist'):
+            old.unlink()
+        if arguments:
+            (self.agents / name).write_text(daemon_plist(arguments, environment))
+
+    def check(self, *args, listed_exit=0):
+        env = {
+            **os.environ,
+            'PANE_DIR': str(self.pane_dir),
+            'SF_RUNPANE': str(FIXTURES / 'runpane'),
+            'SF_FAKE_RUNPANE_OUT': json.dumps(self.listed),
+            'SF_FAKE_RUNPANE_EXIT': str(listed_exit),
+            'SF_PANE_APP': str(FIXTURES / 'pane-app'),
+            'SF_FAKE_PANE_VERSION': self.version,
+            'SF_PANE_LAUNCH_AGENTS': str(self.agents),
+        }
+        return subprocess.run([str(SETUP), 'check', *args], capture_output=True, text=True, env=env, timeout=120, check=False)
+
+    def test_the_agreed_setup_passes(self):
+        done = self.check()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('can run the factory', done.stdout)
+        self.assertNotIn('note:', done.stdout)
+
+    def test_each_setting_the_owner_agreed_is_checked_and_named_with_where_to_change_it(self):
+        self.settings({'autopilotEnabled': True})
+        self.inbox(None)
+        done = self.check()
+        self.assertEqual(done.returncode, 1, done.stdout)
+        for line in (
+            '- Profiles is off: turn it on in Pane, Settings > Advanced > Experimental > Profiles',
+            '- Mission Control is off: turn it on in Pane, Settings > Advanced > Experimental > Mission Control',
+            '- Autopilot is on: turn it off in Pane, Settings > Advanced > Experimental > Autopilot',
+            '- the attention inbox is off: turn it on in Pane, Settings > Advanced > Experimental > Attention inbox',
+        ):
+            self.assertIn(line, done.stdout)
+
+    def test_autopilot_never_set_counts_as_off(self):
+        self.settings({'profilesEnabled': True, 'missionControlEnabled': True})
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_the_headless_daemon_must_serve_this_pane_dir(self):
+        self.daemon(None)
+        done = self.check()
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn(f'- no headless daemon is installed for {self.pane_dir}', done.stdout)
+        self.assertIn(f'runpane install daemon --pane-dir {self.pane_dir}', done.stdout)
+
+        # runpane install daemon's default, ~/.pane_remote, is another workspace: its daemon would run none of this Pane's work.
+        self.daemon(['/Applications/Pane.app/Contents/MacOS/Pane', '--daemon-headless', '--pane-dir', str(self.root / 'pane_remote')])
+        done = self.check()
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn(f'serves {self.root / "pane_remote"}', done.stdout)
+
+        self.daemon(['/Applications/Pane.app/Contents/MacOS/Pane', '--daemon-headless'], {'PANE_DIR': str(self.pane_dir)})
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_a_launch_agent_that_is_not_the_daemon_does_not_count(self):
+        self.daemon(['/Applications/Pane.app/Contents/MacOS/Pane', '--pane-dir', str(self.pane_dir)])
+        self.assertIn('no headless daemon is installed', self.check().stdout)
+
+    def test_another_pane_version_is_a_note_never_a_block(self):
+        self.version = '9.9.9'
+        done = self.check()
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn(f'note: Pane 9.9.9 runs here; the profiles were tested on {TESTED}', done.stdout)
+
+    def test_unreachable_pane_fails_the_start_check(self):
+        self.listed = {'ok': False, 'error': {'code': 'ENOENT', 'message': 'Could not connect to Pane daemon at /tmp/x.sock (ENOENT).'}}
+        done = self.check('--start', '--json', listed_exit=1)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        problems = json.loads(done.stdout)['problems']
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f'Pane is not reachable for {self.pane_dir} (Could not connect to Pane daemon', problems[0])
+
+    def test_the_start_check_reads_only_what_a_run_needs(self):
+        self.settings({})
+        self.inbox(None)
+        self.daemon(None)
+        done = self.check('--start', '--json')
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(json.loads(done.stdout), {'problems': [], 'notes': []})
+
+    def test_a_missing_or_invalid_profile_fails_the_start_check(self):
+        self.listed = {'ok': True, 'profiles': [{'name': 'greenfield', 'valid': True, 'errors': []}]}
+        self.assertIn('profile sf-ticket is not installed in Pane: run pane/setup install', self.check('--start').stdout)
+        self.listed = {
+            'ok': True,
+            'profiles': [
+                {'name': 'sf-ticket', 'valid': False, 'errors': [{'code': 'SKILL_MISSING', 'message': 'review is not installed.'}]}
+            ],
+        }
+        done = self.check('--start')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('- profile sf-ticket is invalid in Pane: review is not installed.', done.stdout)
+
+
+@unittest.skipUnless(pane_installed(), 'needs the Pane app (set SF_PANE_APP)')
+class InstallInIsolatedPane(unittest.TestCase):
+    """The check and install against a real headless Pane with its own PANE_DIR: none of the owner's Pane data is touched."""
+
+    def setUp(self):
+        self.pane = IsolatedPane()
+        self.addCleanup(self.pane.close)
+        self.pane.start()
+
+    def setup(self, *args):
+        env = {**self.pane.env(), 'SF_RUNPANE': self.pane.runpane_bin()}
+        return subprocess.run([str(SETUP), *args], capture_output=True, text=True, env=env, timeout=180, check=False)
+
+    def test_install_puts_every_profile_in_pane_and_the_start_check_passes(self):
+        done = self.setup('check', '--start')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('- profile sf-ticket is not installed in Pane: run pane/setup install', done.stdout)
+
+        installed = self.setup('install')
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        for source in PROFILES.glob('*.profile.yaml'):
+            self.assertEqual((self.pane.pane_dir / 'profiles' / source.name).read_bytes(), source.read_bytes())
+        done = self.setup('check', '--start')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_an_invalid_installed_profile_fails_and_install_swaps_it_only_when_told(self):
+        broken = (PROFILES / 'sf-ticket.profile.yaml').read_text().replace('skills: [principled-review, review]', 'skills: [no-such-skill]')
+        self.pane.pane_dir.joinpath('profiles').mkdir(exist_ok=True)
+        (self.pane.pane_dir / 'profiles' / 'sf-ticket.profile.yaml').write_text(broken)
+        done = self.setup('check', '--start')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('- profile sf-ticket is invalid in Pane:', done.stdout)
+
+        # Pane reads a profile live, so a swap changes runs already under way (sf#297): install leaves a changed file unless told.
+        kept = self.setup('install')
+        self.assertIn('sf-ticket: the installed file differs and was left as it is', kept.stdout)
+        self.assertEqual(self.setup('check', '--start').returncode, 1)
+        self.setup('install', '--replace')
+        done = self.setup('check', '--start')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()
