@@ -20,7 +20,7 @@ gets their output and exit code; an app restart ends only the waiting (libexec/s
 Steps the scripts run (`ship <step> --help` for each):
   path | diff | gate [--static] [--now]             report folder, diff files, the project's checks (ship.json) in the machine queue
   pr-ready  pr-rebase  report-review  review-gate  review-page  local-ci  ci-state
-  merge-button  gate-run  gate-census  gate-postgres  ratchet  ui-references  ui-audit  check-explainer  preflight
+  merge-button  gate-run  gate-census  gate-report  gate-postgres  ratchet  ui-references  ui-audit  check-explainer  preflight
 Old names (bin/ship-merge, bin/pr-ready, ...) still run their step for one release and say the new form on stderr.
 Old GitHub path, deprecated: request-approval, record, merge --report DIR --pr N.
 
@@ -47,6 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
 sys.path.append(str(Path(__file__).resolve().parent.parent / 'loop' / 'scripts'))
+import gate_ledger
 import harness
 import ship_steps
 import shipgate
@@ -343,12 +344,14 @@ def gate(args):
         and previous.get('commit') == head()
         and previous.get('base') == base
     ):
+        note_cause(args, base, 'cached')
         print(f'gate already passed for {head()[:9]}; report {report}')
         return
     cached = None if (args.unrunnable or args.static) else gate_cache_read(base)
     if cached:
         (report / 'gate.json').write_text(json.dumps({**cached, 'commit': head(), 'base': base, 'cachedFrom': cached['commit']}, indent=1))
         write_diff(report, base)
+        note_cause(args, base, 'cached')
         print(f'gate already passed on the same files ({cached["commit"][:9]}, same base files); report {report}')
         return
     write_diff(report, base)
@@ -357,12 +360,14 @@ def gate(args):
         (report / 'gate.json').write_text(
             json.dumps({'ok': True, 'unrunnable': args.unrunnable, 'commit': head(), 'base': base, 'steps': []}, indent=1)
         )
+        note_cause(args, base, 'unrunnable')
         print(f'gate marked unrunnable: {args.unrunnable}')
         return
     if markdown_only_changes(base):
         (report / 'gate.json').write_text(
             json.dumps({'ok': True, 'commit': head(), 'base': base, 'steps': [], 'markdownOnly': True}, indent=1)
         )
+        note_cause(args, base, 'markdown')
         print(f'only Markdown changed, so no suite ran; report {report}')
         return
     config = read_json('ship.json')
@@ -370,6 +375,7 @@ def gate(args):
     passed = None if (args.static or args.now or os.environ.get('SHIP_GATE_NOW') == '1') else train_passed(head())
     if passed:
         (report / 'gate.json').write_text(json.dumps({**passed, 'commit': head()}, indent=1))
+        note_cause(args, base, 'train-passed')
         print(f'the train gate already passed {head()[:9]} (train {passed["train"]["commit"][:9]}); report {report}')
         return
     if waits_for_train(config, args):
@@ -381,6 +387,7 @@ def gate(args):
         print(
             f'ship.json gateMode is "train": {head()[:9]} waits for the train gate (`ship train`); `ship gate --now` runs it alone; report {report}'
         )
+        note_cause(args, base, 'waits-for-train')
         return
     planned = gate_steps(config)
     if args.static:
@@ -450,8 +457,42 @@ def gate(args):
     if result['ok'] and not args.static:
         gate_cache_write(base, result)
     failed = next((step['step'] for step in steps if step.get('exitCode')), None)
+    note_cause(args, base, 'static' if args.static else 'full', ok=code == 0)
     print(f'gate {"passed" if code == 0 else f"FAILED at {failed}"}; report {report}')
     sys.exit(code)
+
+
+def note_cause(args, base, ran, ok=None):
+    """One line in the gate ledger (libexec/gate_ledger.py, sf#319): why this gate ran and what it did. Warns on stderr when this change
+    has executed more gates in a day than ship.json gateBudget.maxRuns (default 4), or when a main merge alone ran the full suite."""
+    try:
+        branch = sh(['git', 'rev-parse', '--abbrev-ref', 'HEAD']).stdout.strip() or None
+        change = gate_ledger.change_of(base)
+        entry = gate_ledger.record(
+            {
+                'repo': repo_slug(),
+                'branch': branch,
+                'pr': str(args.pr) if args.pr else None,
+                'head': head(),
+                'base': base,
+                **{name: value for name, value in change.items() if name != 'files'},
+                'files': len(change['files']),
+                'static': bool(args.static),
+                'ran': ran,
+                **({'ok': ok} if ok is not None else {}),
+            }
+        )
+    except OSError:
+        return
+    if ran == 'full' and entry['cause'] == 'main-merge':
+        print('ship: warning: only main moved under this change since its last gate, yet the full gate ran (sf#319)', file=sys.stderr)
+    limit = int(((read_json('ship.json') or {}).get('gateBudget') or {}).get('maxRuns') or gate_ledger.DEFAULT_MAX_RUNS)
+    runs = gate_ledger.runs_for(entry, time.time() - 86400)
+    if ran in gate_ledger.EXECUTED and runs > limit:
+        print(
+            f'ship: warning: {gate_ledger.key_of(entry)} has run {runs} gates in 24 h, over gateBudget.maxRuns {limit}; `ship gate-report` shows why',
+            file=sys.stderr,
+        )
 
 
 def waits_for_train(config, args):
