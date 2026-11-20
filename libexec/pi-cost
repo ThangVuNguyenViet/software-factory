@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""A Pi step's tokens by model, read from Pi's own session file (sf#270). Core: reads files, knows no workbench.
+
+  loop pi-cost <resumeId | session.jsonl> [--sessions-dir DIR]
+
+A resumeId names `<sessions>/<cwd>/<timestamp>_<resumeId>.jsonl`; sessions is --sessions-dir, else `$PI_CODING_AGENT_DIR/sessions`,
+else `~/.pi/agent/sessions`. Prints one JSON object with the field names Pane's cost report uses (`totalTokens`, `messageCount`,
+`byModel`), so the status page reads Claude and Pi steps alike.
+
+Every billed call counts, once (by entry id), on every branch of the session tree, since an abandoned branch was paid for too:
+assistant turns (`message`), compactions (`compaction`, billed to the session's model at that point) and other usage entries such as
+`cache_warm` (by their `kind`). `messageCount` counts those calls; each model's `bySource` splits it. `cost` is Pi's own USD figure.
+
+Status and exit code:
+  ok       0  the whole file was read (a session with no turns yet is ok with zeros)
+  partial  0  the last line is still being written; it is left out
+  pending  3  no session file for this resumeId yet: no counts at all, never zeros
+  error    2  a named file is missing, two files share the resumeId, a header names another session, or a line is broken
+"""
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+FIELDS = ('input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens')
+
+
+class Unreadable(Exception):
+    pass
+
+
+def sessions_dir(given):
+    if given:
+        return Path(given)
+    agent = os.environ.get('PI_CODING_AGENT_DIR')
+    return (Path(agent).expanduser() if agent else Path.home() / '.pi' / 'agent') / 'sessions'
+
+
+def find(resume_id, sessions):
+    """The one session file for resume_id, or None while Pi has not written it."""
+    found = sorted(sessions.glob(f'*/*_{resume_id}.jsonl'))
+    if len(found) > 1:
+        raise Unreadable(f'{len(found)} session files for {resume_id}: ' + ', '.join(str(p) for p in found))
+    return found[0] if found else None
+
+
+def entries(path):
+    """The file's entries, and whether its last line was cut off mid-write."""
+    lines = path.read_text().split('\n')
+    last = len(lines) - 1
+    parsed, partial = [], False
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            parsed.append(json.loads(line))
+        except ValueError:
+            if number - 1 == last:
+                partial = True
+                continue
+            raise Unreadable(f'{path}: line {number} is not JSON') from None
+    return parsed, partial
+
+
+def billed(parsed):
+    """(model, provider, source, usage) for each billed call, once per entry id."""
+    seen, model, provider = set(), None, None
+    for entry in parsed:
+        kind = entry.get('type')
+        if kind == 'model_change':
+            model, provider = entry.get('modelId'), entry.get('provider')
+            continue
+        message = entry.get('message') or {}
+        if kind == 'message' and message.get('role') == 'assistant':
+            model, provider = message.get('model') or model, message.get('provider') or provider
+            call = (model, provider, 'message', message.get('usage'))
+        elif kind == 'compaction':
+            call = (model, provider, 'compaction', entry.get('usage'))
+        elif kind == 'usage':
+            call = (entry.get('model') or model, entry.get('provider') or provider, entry.get('kind') or 'usage', entry.get('usage'))
+        else:
+            continue
+        if not call[3] or entry.get('id') in seen:
+            continue
+        seen.add(entry.get('id'))
+        yield call
+
+
+def tally(rows, usage):
+    for field in FIELDS:
+        rows[field] += int(usage.get(field) or 0)
+    rows['cost'] += float((usage.get('cost') or {}).get('total') or 0)
+    rows['messageCount'] += 1
+
+
+def blank():
+    return dict({field: 0 for field in FIELDS}, cost=0.0, messageCount=0)
+
+
+def report(path, resume_id=None):
+    parsed, partial = entries(path)
+    header = next((e for e in parsed if e.get('type') == 'session'), {})
+    if resume_id and header.get('id') != resume_id:
+        raise Unreadable(f'{path} is named for {resume_id} but its header is session {header.get("id")}')
+    models, total = {}, blank()
+    for model, provider, source, usage in billed(parsed):
+        row = models.setdefault(model, dict(blank(), model=model, provider=provider, bySource={}))
+        tally(row, usage)
+        tally(total, usage)
+        row['bySource'][source] = row['bySource'].get(source, 0) + 1
+    by_model = []
+    for model in sorted(models, key=str):
+        row = models[model]
+        row['cost'] = round(row['cost'], 8)
+        by_model.append({key: row[key] for key in ('model', 'provider', *FIELDS, 'cost', 'messageCount', 'bySource')})
+    total['cost'] = round(total['cost'], 8)
+    return dict({'resumeId': header.get('id'), 'file': str(path), 'status': 'partial' if partial else 'ok'}, **total, byModel=by_model)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='loop pi-cost', description=__doc__.splitlines()[0])
+    parser.add_argument('session', help='a Pi resumeId, or the path of its session .jsonl file')
+    parser.add_argument('--sessions-dir', help="Pi's sessions folder (default: $PI_CODING_AGENT_DIR/sessions or ~/.pi/agent/sessions)")
+    args = parser.parse_args(argv)
+    try:
+        if args.session.endswith('.jsonl') or os.sep in args.session:
+            path = Path(args.session)
+            if not path.is_file():
+                raise Unreadable(f'{path}: no such session file')
+            result = report(path)
+        else:
+            path = find(args.session, sessions_dir(args.sessions_dir))
+            if path is None:
+                print(json.dumps({'resumeId': args.session, 'file': None, 'status': 'pending'}))
+                return 3
+            result = report(path, args.session)
+    except (Unreadable, OSError) as error:
+        print(f'pi-cost: {error}', file=sys.stderr)
+        return 2
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
