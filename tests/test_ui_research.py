@@ -310,6 +310,28 @@ class UiResearch(unittest.TestCase):
         self.assertTrue((ROOT / '.claude' / 'skills' / 'ui-research' / 'SKILL.md').exists(), 'Claude Code sees the skill')
 
 
+class ChromeTimeout(unittest.TestCase):
+    def test_a_screenshot_that_times_out_is_a_page_not_captured_not_a_crash(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'procedures' / 'ui-research' / 'scripts'))
+        import common
+
+        with tempfile.TemporaryDirectory() as base:
+            slow = Path(base) / 'chrome'
+            slow.write_text('#!/bin/sh\nsleep 5\n')
+            slow.chmod(0o755)
+            old = (os.environ.get('UI_RESEARCH_CHROME'), common.CHROME_SECONDS)
+            os.environ['UI_RESEARCH_CHROME'], common.CHROME_SECONDS = str(slow), 1
+            try:
+                why = common.chrome('https://example.com/', Path(base) / 'shot.png')
+            finally:
+                common.CHROME_SECONDS = old[1]
+                if old[0] is None:
+                    os.environ.pop('UI_RESEARCH_CHROME')
+                else:
+                    os.environ['UI_RESEARCH_CHROME'] = old[0]
+        self.assertIn('longer than 1 seconds', why)
+
+
 class Templates(unittest.TestCase):
     """aip renders a client_task's template with str.format over the run's state, so a literal brace in an asset must be doubled
     (sf#146). With the durable worker unloaded every run is plain aip, and a single brace stopped every run at its candidates step."""

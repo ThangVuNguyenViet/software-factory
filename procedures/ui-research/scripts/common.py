@@ -112,6 +112,10 @@ def captured(path):
 PHONE_AGENT = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
 
 
+# How long one headless Chrome screenshot may take.
+CHROME_SECONDS = 90
+
+
 def chrome(url, path, phone=False):
     """Screenshots url into path at 1440x900, or at phone width (390x844, an iPhone user agent); None when it did, else why not."""
     binary = chrome_binary()
@@ -119,11 +123,15 @@ def chrome(url, path, phone=False):
         return f'no headless Chrome at {binary} (set UI_RESEARCH_CHROME)'
     path.parent.mkdir(parents=True, exist_ok=True)
     size = ['--window-size=390,844', f'--user-agent={PHONE_AGENT}'] if phone else ['--window-size=1440,900']
-    run = subprocess.run(
-        [binary, '--headless=new', '--disable-gpu', '--no-first-run', '--hide-scrollbars', *size,
-         '--virtual-time-budget=10000', f'--screenshot={path}', url],
-        capture_output=True, text=True, timeout=90, check=False,
-    )  # fmt: skip
+    try:
+        run = subprocess.run(
+            [binary, '--headless=new', '--disable-gpu', '--no-first-run', '--hide-scrollbars', *size,
+             '--virtual-time-budget=10000', f'--screenshot={path}', url],
+            capture_output=True, text=True, timeout=CHROME_SECONDS, check=False,
+        )  # fmt: skip
+    except subprocess.TimeoutExpired:
+        # One slow page is a page not captured, never the end of a crawl of thousands.
+        return f'headless Chrome took longer than {CHROME_SECONDS} seconds'
     return None if captured(path) else (run.stderr.strip()[-200:] or 'headless Chrome wrote nothing')
 
 
