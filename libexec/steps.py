@@ -2,7 +2,7 @@
 
   ship     finish and merge a PR (sf#184; bin/ship has its own subcommands too)
   sdlc     the SDLC cycle: its check, page, AGENTS.md block, rule tables and the propose skill's helpers
-  loop     the ticket loop's merge watch and the factory's status and setup
+  loop     the ticket loop's merge watch, the factory's status and setup, and a Pi step's token cost
   machine  this Mac: capacity, disk, worktrees and sessions
   harness  adapters per agent harness: AO patches, Pi skills, the agent's gh, the merge guard hook
 
@@ -63,6 +63,7 @@ ENTRIES = {
         'factory-status': 'factory-status',
         'orchestrator-status': 'orchestrator-status',
         'factory-setup': 'factory-setup',
+        'pi-cost': 'pi-cost',
     },
     'machine': {
         'capacity': 'capacity',
@@ -92,6 +93,7 @@ NEW_STEPS = {
     'reference-verdicts',
     'preflight',
     'handoff',
+    'pi-cost',
     'gate-report',
     'retro-check',
 }

@@ -35,7 +35,7 @@ def path():
 
 
 def git(*args, stdin=None):
-    done = subprocess.run(['git', *args], input=stdin, capture_output=True, text=True, check=False)
+    done = subprocess.run(['git', '-c', 'core.quotePath=false', *args], input=stdin, capture_output=True, text=True, check=False)
     return done.stdout.strip() if done.returncode == 0 else ''
 
 

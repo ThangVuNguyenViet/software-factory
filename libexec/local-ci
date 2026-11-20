@@ -204,7 +204,31 @@ def post(report, repo=None):
             return recorded
     context = CONTEXTS[kind_of(gate)]
     posted = post_status(repo, gate['commit'], state_of(gate), context, describe(gate))
-    return write_record(repo, gate, posted)
+    record = write_record(repo, gate, posted)
+    if gate.get('trainWaiting'):
+        start_train(repo)
+    return record
+
+
+def start_train(repo):
+    """Starts `local-ci train` for the repository in the background, detached from the caller, so a head waiting for the train never
+    waits for someone to remember it (sf#262). A train already running answers busy and takes this head when it ends. LOCAL_CI_AUTO_TRAIN=0
+    turns it off. Its output goes to ${LOCAL_CI_DIR}/trains/<owner>__<name>/auto.log."""
+    if os.environ.get('LOCAL_CI_AUTO_TRAIN') == '0':
+        return None
+    log = state_root() / 'trains' / repo.replace('/', '__') / 'auto.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, 'a') as out:
+        out.write(f'--- {time.strftime("%Y-%m-%dT%H:%M:%S%z")} train started by a head waiting for it\n')
+        out.flush()
+        return subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), 'train', '--repo', repo],
+            cwd=str(ROOT),
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
 
 
 # Running on a PR's head ---------------------------------------------------------------------------------------------------------------
@@ -488,13 +512,38 @@ def train(repo, only=(), exclude=(), dry_run=False):
 
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
-        return run_train(repo, only, exclude, dry_run)
+        result = run_train(repo, only, exclude, dry_run)
+        if only:
+            return result
+        # Heads that began waiting while this train ran get the next one at once, held under the same lock, so a second start that
+        # found the lock busy loses nothing. A head this lock already tried waits for a new push: retrying it would fail the same way.
+        tried, earlier = set(), []
+        for _ in range(MAX_TRAINS_IN_A_ROW - 1):
+            tried |= {pull['head'] for pull in result.get('prs', []) + result.get('conflicts', [])}
+            if result.get('result') not in ('success', 'failure'):
+                break
+            take, _, _ = waiting_pulls(repo, only, exclude)
+            if not any(pull['head'] not in tried for pull in take):
+                break
+            earlier.append(result)
+            result = run_train(repo, only, [*exclude, *(pull['pr'] for pull in take if pull['head'] in tried)], dry_run)
+        return {**result, 'earlier': earlier} if earlier else result
+
+
+# Trains one lock runs back to back at most, before it leaves the rest to the next start.
+MAX_TRAINS_IN_A_ROW = 5
+
+
+def waiting_pulls(repo, only=(), exclude=()):
+    """(the PRs a train takes now, those it leaves with why, the default branch)."""
+    default = (gh_api(f'repos/{repo}') or {}).get('default_branch', 'main')
+    take, leave = train_candidates(repo, open_pulls(repo, default), set(only), set(exclude), gated_heads())
+    return take, leave, default
 
 
 def run_train(repo, only=(), exclude=(), dry_run=False):
     """One gate over every waiting PR merged onto the default branch. Returns a JSON-able report."""
-    default = (gh_api(f'repos/{repo}') or {}).get('default_branch', 'main')
-    take, leave = train_candidates(repo, open_pulls(repo, default), set(only), set(exclude), gated_heads())
+    take, leave, default = waiting_pulls(repo, only, exclude)
     result = {'repo': repo, 'base': default, 'left': leave, 'conflicts': [], 'prs': []}
     if dry_run or not take:
         return {**result, 'result': 'dry-run' if dry_run else 'nothing', 'would': take}
@@ -615,8 +664,10 @@ def run_train(repo, only=(), exclude=(), dry_run=False):
 
 
 def train_text(result):
-    """The train's report for a person: what it took, what it left and why, and the result."""
-    lines = [f'train over {result["repo"]} ({result["base"]}): {result["result"]}']
+    """The train's report for a person: what it took, what it left and why, and the result; trains run before it under the same lock
+    first."""
+    earlier = [f'earlier train:\n{train_text(each)}' for each in result.get('earlier', [])]
+    lines = [*earlier, f'train over {result["repo"]} ({result.get("base", "?")}): {result["result"]}']
     for pull in result.get('would', []):
         lines.append(f'  would take #{pull["pr"]} {pull["head"][:9]} {pull["title"][:70]}')
     for pull in result.get('prs', []):

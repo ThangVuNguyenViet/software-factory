@@ -11,17 +11,49 @@ A later head with the same change id on a merge base that main moved forward fro
 changed in between, and the callers decide what that move touches (bin/ship gate for the steps, the ticket run's capture for ui.globs).
 """
 
+import fnmatch
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 
 def git(*args):
-    done = subprocess.run(['git', *args], capture_output=True, text=True, check=False)
+    # Paths as they are, never quoted: a quoted non-ASCII name would match no glob (core.quotePath).
+    done = subprocess.run(['git', '-c', 'core.quotePath=false', *args], capture_output=True, text=True, check=False)
     return done.stdout.strip() if done.returncode == 0 else ''
+
+
+def expand(glob):
+    """A glob's brace alternatives ({a,b}), which fnmatch does not know; None when its braces do not pair."""
+    if glob.count('{') != glob.count('}'):
+        return None
+    found = re.search(r'\{([^{}]*)\}', glob)
+    if not found:
+        return [glob]
+    out = []
+    for choice in found.group(1).split(','):
+        more = expand(glob[: found.start()] + choice + glob[found.end() :])
+        if more is None:
+            return None
+        out += more
+    return out
+
+
+def ui_path(path, globs):
+    """Whether `path` is a UI file under ship.json `ui.globs`: fnmatch (whose * crosses /) over each brace alternative, and `**/` also
+    matching no folder. A glob that does not parse counts as matching, so a doubt never carries a screen."""
+    for glob in globs or []:
+        alternatives = expand(glob)
+        if alternatives is None:
+            return True
+        for one in alternatives:
+            if fnmatch.fnmatchcase(path, one) or fnmatch.fnmatchcase(path, one.replace('**/', '')):
+                return True
+    return False
 
 
 def enabled():
@@ -128,5 +160,8 @@ def carry_ui(earlier, report, commit, change_id):
     text = (earlier['folder'] / 'ui-review.md').read_text()
     lines = [line for line in text.splitlines() if not line.startswith(('commit:', 'carried-from:', 'change:'))]
     header = [f'commit: {commit}', f'carried-from: {earlier["commit"]}', f'change: {change_id}']
-    (Path(report) / 'ui-review.md').write_text('\n'.join(header + lines).strip() + '\n')
+    target = Path(report) / 'ui-review.md'
+    tmp = target.with_name(f'.ui-review.{os.getpid()}.tmp')
+    tmp.write_text('\n'.join(header + lines).strip() + '\n')
+    tmp.replace(target)
     return sorted(path.name[: -len('-after.png')] for path in pairs_dir.glob('*-after.png'))

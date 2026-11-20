@@ -157,6 +157,8 @@ elif verb == 'publish':
                       'merge_command': f'ship merge {{pr}} --repo o/r --commit {{commit}}'}}))
 elif verb == 'merge':
     print(f'merged #{{args[1]}} at {{flag("--commit")}}')
+elif verb == 'local-ci' and args[1] == 'post':
+    print('{{}}')
 else:
     sys.exit('fake ship: ' + ' '.join(args))
 """

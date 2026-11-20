@@ -6,7 +6,6 @@ Skip unchanged (sf#320): when this change id (the PR's own diff) had its screens
 since moved forward from, and main's move touches no `ui.globs` file, the pairs and the review are carried to this head (screens
 `carried`, no capture and no reviewer). A move into `ui.globs` changes the before screens, so they are captured again."""
 
-import fnmatch
 import json
 import os
 import subprocess
@@ -22,12 +21,13 @@ import gate_ledger
 report = Path(state()['report'])
 config_file = WORKDIR / 'ship.json'
 ui = (json.loads(config_file.read_text()) if config_file.exists() else {}).get('ui') or {}
-changed = git('diff', '--name-only', f'{base()}...HEAD').splitlines()
-touched = [path for path in changed if any(fnmatch.fnmatch(path, glob) for glob in ui.get('globs') or [])]
+changed = git('-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', f'{base()}...HEAD').splitlines()
+touched = [path for path in changed if carry.ui_path(path, ui.get('globs'))]
 os.chdir(WORKDIR)
 change = gate_ledger.change_of(base())
 earlier = carry.earlier_ui(change) if ui.get('capture') and touched else None
-if earlier and not any(fnmatch.fnmatch(path, glob) for path in earlier['moved'] for glob in ui.get('globs') or []):
+# A main move into ship.json may change the screens' globs or the capture itself, so it carries nothing.
+if earlier and 'ship.json' not in earlier['moved'] and not any(carry.ui_path(path, ui.get('globs')) for path in earlier['moved']):
     pairs = carry.carry_ui(earlier, report, git('rev-parse', 'HEAD'), change['changeId'])
     answer(pairs=pairs, screens='carried', ui_brief='')
     sys.exit(0)
