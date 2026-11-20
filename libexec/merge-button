@@ -341,7 +341,15 @@ def resolved(repo, pr, old, new, checkout):
         # `ship gate` takes the machine queue itself (libexec/shipgate.py, the queue bin/ship gate-run uses); wrapping it in gate-run would
         # take this worktree's gate guard twice and refuse itself.
         gate = run(
-            SHIP, 'gate', '--report', str(Path(checkout) / 'plans/reports/ship-resolve'), '--pr', str(pr), cwd=checkout, timeout=7200
+            SHIP,
+            'gate',
+            '--now',
+            '--report',
+            str(Path(checkout) / 'plans/reports/ship-resolve'),
+            '--pr',
+            str(pr),
+            cwd=checkout,
+            timeout=7200,
         )
         if gate.returncode:
             ledger.update_resolution(repo, pr, old, state='gate failed')
