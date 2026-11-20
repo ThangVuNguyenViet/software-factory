@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STEP = ROOT / 'pane' / 'steps' / 'matt-batch'
 
-FAKE_RUNPANE = textwrap.dedent('''\
+FAKE_RUNPANE = textwrap.dedent("""\
     #!/usr/bin/env python3
     import json, os, sys
     state_path = os.environ['FAKE_STATE']
@@ -36,15 +36,20 @@ FAKE_RUNPANE = textwrap.dedent('''\
         print(json.dumps({'ok': True, 'run': run}))
     else:
         sys.exit(f'fake runpane: {args}')
-''')
+""")
 
-FAKE_GH = textwrap.dedent('''\
+FAKE_GH = textwrap.dedent("""\
     #!/usr/bin/env python3
     import json, os, sys
     state_path = os.environ['FAKE_STATE']
     state = json.load(open(state_path))
     args = sys.argv[1:]
-    if args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit():
+    DIFF = 'diff --git a/f{0}.ts b/f{0}.ts\\n--- a/f{0}.ts\\n+++ b/f{0}.ts\\n@@ -1 +1 @@\\n-old\\n+new {0}\\n'
+    if args[:2] == ['pr', 'diff']:
+        print(state.get('diffs', {}).get(args[2], DIFF.format(args[2])))
+    elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit() and 'headRefOid' in args:
+        print(json.dumps({'headRefOid': state.get('heads', {}).get(args[2], '')}))
+    elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit():
         n = args[2]
         print(json.dumps({'additions': 30, 'deletions': 4, 'files': [
             {'path': f'services/inbox/src/f{n}.ts', 'additions': 20, 'deletions': 4},
@@ -59,7 +64,7 @@ FAKE_GH = textwrap.dedent('''\
             sys.exit('head moved')
     else:
         sys.exit(f'fake gh: {args}')
-''')
+""")
 
 
 class MattBatch(unittest.TestCase):
@@ -113,8 +118,10 @@ class MattBatch(unittest.TestCase):
     def finish(self, ref, pr, head):
         state = self.state()
         run = next(r for r in state['runs'] if f'Member: {ref}' in r['prompt'])
-        run['history'] = [{'step': 'build', 'took': 'PR ready', 'summary': f'Built {ref} test-first'},
-                          {'step': 'review', 'took': 'approved', 'summary': f'## Spec\n\n- None for {ref}.'}]
+        run['history'] = [
+            {'step': 'build', 'took': 'PR ready', 'summary': f'Built {ref} test-first'},
+            {'step': 'review', 'took': 'approved', 'summary': f'## Spec\n\n- None for {ref}.'},
+        ]
         state['pr'] = {'number': pr, 'url': f'https://github.com/o/r/pull/{pr}', 'headRefOid': head, 'title': ref}
         self.save(state)
         return self.step('done', run['paneId'])
@@ -162,7 +169,14 @@ class MattBatch(unittest.TestCase):
         done = self.step('page', pane, scratch=scratch)
         self.assertEqual(done.returncode, 0, done.stderr)
         source = (scratch / 'batch-review.md').read_text()
-        for expected in ('## 1. [#10]', '## 4. [#13]', 'Built o/r#402 test-first', '- None for o/r#403.', '"services" : 24', '`aaaaaaaaaaaa`'):
+        for expected in (
+            '## 1. [#10]',
+            '## 4. [#13]',
+            'Built o/r#402 test-first',
+            '- None for o/r#403.',
+            '"services" : 24',
+            '`aaaaaaaaaaaa`',
+        ):
             self.assertIn(expected, source)
         self.assertTrue((scratch / 'batch-review.html').is_file())
         self.assertEqual(self.state()['opened'], str(scratch / 'batch-review.html'))
@@ -191,7 +205,9 @@ class MattBatch(unittest.TestCase):
         pane = self.reviewed_batch()
         done = self.step('merge', pane, merge={'merge': [10, 12], 'fixes': []})
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.state()['merges'], [['10', '--merge', '--match-head-commit', 'a' * 40], ['12', '--merge', '--match-head-commit', 'c' * 40]])
+        self.assertEqual(
+            self.state()['merges'], [['10', '--merge', '--match-head-commit', 'a' * 40], ['12', '--merge', '--match-head-commit', 'c' * 40]]
+        )
         self.assertEqual([m['status'] for m in self.batch()['members']], ['merged', 'ready', 'merged', 'ready'])
 
     def test_merge_stops_at_the_first_refusal_and_says_which(self):
@@ -204,10 +220,24 @@ class MattBatch(unittest.TestCase):
         self.assertEqual([m[0] for m in self.state()['merges']], ['10', '11'])
         self.assertIn('#11 did not merge', self.batch()['stopped'])
 
+    def test_a_rebased_pr_with_the_reviewed_patch_merges_at_its_new_head(self):
+        pane = self.reviewed_batch()
+        self.assertTrue(self.batch()['members'][0]['patch'])
+        state = self.state()
+        state['heads'] = {'10': 'e' * 40, '11': 'f' * 40}
+        state['diffs'] = {'11': 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+a new line\n'}
+        self.save(state)
+        done = self.step('merge', pane, merge={'merge': [10, 11], 'fixes': []})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(self.state()['merges'], [['10', '--merge', '--match-head-commit', 'e' * 40]])
+        self.assertIn('#11 changed since you reviewed it', self.batch()['stopped'])
+
     def test_next_batch_carries_the_prs_sent_back(self):
         pane = self.reviewed_batch()
         scratch = self.root / 'scratch-review'
-        self.step('merge', pane, scratch=scratch, merge={'merge': [10], 'fixes': [{'pr': 11, 'ref': 'o/r#403', 'note': 'handle the timeout'}]})
+        self.step(
+            'merge', pane, scratch=scratch, merge={'merge': [10], 'fixes': [{'pr': 11, 'ref': 'o/r#403', 'note': 'handle the timeout'}]}
+        )
         done = self.step('next', pane, scratch=scratch)
         self.assertEqual(done.returncode, 0, done.stderr)
         last = self.state()['launched'][-1]

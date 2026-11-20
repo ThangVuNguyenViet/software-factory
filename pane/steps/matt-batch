@@ -14,7 +14,9 @@ page    (sf-matt-batch-review)  builds one page for the batch from GitHub and wh
 apply   (sf-matt-batch-review)  reads your one reply (`merge all`, `merge 1,3; 2: fix X`, `hold`) into
                                 $PANE_SCRATCH_DIR/merge.json; a reply it can't read fails, and the card asks again.
 merge   (sf-matt-batch-review)  merges each PR in $PANE_SCRATCH_DIR/merge.json at the head the batch recorded
-                                (gh pr merge --match-head-commit), one at a time, and stops at the first that refuses.
+                                (gh pr merge --match-head-commit), one at a time, and stops at the first that refuses. A PR
+                                whose head moved with the same patch (git patch-id --verbatim, as pstack reuses a verdict:
+                                a rebase onto main) merges at its new head; any other change stops it.
 next    (sf-matt-batch-review)  launches sf-matt-pocock for the next batch of the map, carrying the PRs sent back for changes.
 
 Every step is pushed by the run that finishes it, never by a wait: Pane has no event for a profile run's end. A command step
@@ -169,6 +171,31 @@ def pull_request():
     return json.loads(done.stdout)
 
 
+def patch_id(number):
+    """The PR's change as git patch-id --verbatim: equal across a rebase that changed no line, '' when GitHub can't say."""
+    diff = subprocess.run(['gh', 'pr', 'diff', str(number)], cwd=WORKTREE, capture_output=True, text=True, check=False)
+    if diff.returncode != 0 or not diff.stdout.strip():
+        return ''
+    ids = subprocess.run(['git', 'patch-id', '--verbatim'], input=diff.stdout, capture_output=True, text=True, check=False)
+    return ids.stdout.split()[0] if ids.returncode == 0 and ids.stdout.strip() else ''
+
+
+def head_now(number):
+    done = subprocess.run(['gh', 'pr', 'view', str(number), '--json', 'headRefOid'], cwd=WORKTREE, capture_output=True, text=True, check=False)
+    return json.loads(done.stdout).get('headRefOid') or '' if done.returncode == 0 else ''
+
+
+def reviewed_head(number, member):
+    """The head to merge at: the reviewed one, the new one when the PR moved with the same patch, '' when its change moved."""
+    now = head_now(number)
+    if not now or now == member['head']:
+        return member['head']
+    if member.get('patch') and patch_id(number) == member['patch']:
+        print(f'#{number} moved to {now[:12]} with the patch you reviewed (a rebase); merging there')
+        return now
+    return ''
+
+
 def finish():
     run = current_run()
     batch_id, ref = named(run, BATCH_LINE, 'Batch'), named(run, MEMBER_LINE, 'Member')
@@ -183,6 +210,7 @@ def finish():
         member.update(status='ready', run=run['id'], pr=pr['number'], url=pr['url'], title=pr['title'], head=pr['headRefOid'])
         member['review'] = latest_summary(run, 'review')
         member['summary'] = latest_summary(run, 'build')
+        member['patch'] = patch_id(pr['number'])
         start_queued(batch)
         waiting = [m['ref'] for m in batch['members'] if m['status'] in ('queued', 'building')]
         if waiting:
@@ -344,6 +372,11 @@ def merge():
                 raise Stop(batch['stopped'])
             if member['status'] == 'merged':
                 continue
+            head = reviewed_head(number, member)
+            if not head:
+                batch['stopped'] = f'#{number} changed since you reviewed it at {member["head"][:12]}'
+                raise Stop(batch['stopped'])
+            member['head'] = head
             done = subprocess.run(
                 ['gh', 'pr', 'merge', str(number), '--merge', '--match-head-commit', member['head']],
                 cwd=WORKTREE, capture_output=True, text=True, check=False,

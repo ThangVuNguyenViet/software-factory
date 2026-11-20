@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Claude Code PreToolUse hook on Bash (sf#336), after Matt Pocock's git-guardrails, narrowed: an agent may commit, push its
+branch and force-push it with --force-with-lease after a rebase; it may not throw work away or touch main.
+
+Refused: git reset --hard, git clean -f, git branch -D, git checkout . / git restore ., git push --force or -f, and any push to
+main. Only git commands are read, at command positions (start, or after ; && || | and newlines), so a commit message or a
+heredoc that mentions one is never refused. Exit 2 refuses the call and shows the reason to the agent; 0 lets it run.
+Only Claude reads this hook; hooks/pre-push refuses a push to main for every harness.
+"""
+
+import json
+import os
+import shlex
+import sys
+
+OPERATORS = {';', '&', '&&', '|', '||', '\n', '(', ')', ';;', '|&'}
+GLOBAL_WITH_VALUE = {'-C', '-c', '--git-dir', '--work-tree', '--namespace'}
+
+
+def commands(text):
+    lexer = shlex.shlex(text, posix=True, punctuation_chars='();&|\n')
+    lexer.whitespace = ' \t\r'
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        tokens = text.split()
+    current = []
+    for token in tokens:
+        if token in OPERATORS or set(token) <= set(';&|\n()'):
+            if current:
+                yield current
+            current = []
+        else:
+            current.append(token)
+    if current:
+        yield current
+
+
+def git_args(words):
+    """The words after `git` and its global options, or None when this command is not git."""
+    while words and '=' in words[0] and words[0].split('=')[0].isidentifier():
+        words = words[1:]
+    if not words or os.path.basename(words[0]) != 'git':
+        return None
+    rest = words[1:]
+    while rest and rest[0].startswith('-'):
+        rest = rest[2:] if rest[0] in GLOBAL_WITH_VALUE else rest[1:]
+    return rest
+
+
+def targets_main(refspec):
+    destination = refspec.lstrip('+').split(':')[-1]
+    return destination in ('main', 'refs/heads/main')
+
+
+def refusal(args):
+    if not args:
+        return None
+    verb, rest = args[0], args[1:]
+    shorts = ''.join(word[1:] for word in rest if word.startswith('-') and not word.startswith('--'))
+    if verb == 'reset' and '--hard' in rest:
+        return 'git reset --hard throws away uncommitted work'
+    if verb == 'clean' and ('f' in shorts or '--force' in rest):
+        return 'git clean -f deletes untracked files'
+    if verb == 'branch' and ('D' in shorts or ('--delete' in rest and '--force' in rest)):
+        return 'git branch -D deletes a branch with unmerged commits'
+    if verb in ('checkout', 'restore') and '.' in rest:
+        return f'git {verb} . throws away every uncommitted change'
+    if verb == 'push':
+        if '--force' in rest or 'f' in shorts or any(word.startswith('+') for word in rest):
+            return 'git push --force can overwrite others\' commits; use --force-with-lease on your own branch'
+        if any(targets_main(word) for word in rest if not word.startswith('-')):
+            return 'a push to main; push a branch and open a PR'
+    return None
+
+
+def main():
+    try:
+        command = json.load(sys.stdin).get('tool_input', {}).get('command') or ''
+    except ValueError:
+        return 0
+    for words in commands(command):
+        reason = refusal(git_args(words))
+        if reason:
+            print(f'Refused by the git guardrail: {reason}. If the owner asked for it, ask them to run it.', file=sys.stderr)
+            return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

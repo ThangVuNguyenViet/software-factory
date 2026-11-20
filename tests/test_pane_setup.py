@@ -21,10 +21,18 @@ sys.path.insert(0, str(ROOT / 'pane' / 'testing'))
 from isolated_pane import PROFILES, IsolatedPane, pane_installed
 
 AGREED = {'profilesEnabled': True, 'missionControlEnabled': True, 'autopilotEnabled': False}
-OURS = sorted(re.search(r'^name:\s*(\S+)\s*$', f.read_text(), re.MULTILINE).group(1) for f in (ROOT / 'pane' / 'profiles').glob('*.profile.yaml'))
+OURS = sorted(
+    re.search(r'^name:\s*(\S+)\s*$', f.read_text(), re.MULTILINE).group(1) for f in (ROOT / 'pane' / 'profiles').glob('*.profile.yaml')
+)
 VALID = {'ok': True, 'profiles': [{'name': name, 'valid': True, 'errors': []} for name in ['greenfield', *OURS]]}
 NAMED_SKILLS = sorted(
-    {s.strip() for f in (ROOT / 'pane' / 'profiles').glob('*.profile.yaml') for group in re.findall(r'^\s*skills:\s*\[([^\]]*)\]', f.read_text(), re.MULTILINE) for s in group.split(',') if s.strip()}
+    {
+        s.strip()
+        for f in (ROOT / 'pane' / 'profiles').glob('*.profile.yaml')
+        for group in re.findall(r'^\s*skills:\s*\[([^\]]*)\]', f.read_text(), re.MULTILINE)
+        for s in group.split(',')
+        if s.strip()
+    }
 )
 
 

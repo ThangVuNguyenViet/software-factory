@@ -1,4 +1,4 @@
-"""pane/steps/fast-checks (sf#336) runs a repo's own deterministic checks before a push: the ship.json steps marked static,
+"""libexec/fast-checks (sf#336) runs a repo's own deterministic checks before a push: the ship.json steps marked static,
 else package.json's lint and typecheck; one line on a pass, the failing check's tail on a failure."""
 
 import json
@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-STEP = Path(__file__).resolve().parent.parent / 'pane' / 'steps' / 'fast-checks'
+STEP = Path(__file__).resolve().parent.parent / 'libexec' / 'fast-checks'
 
 
 class FastChecks(unittest.TestCase):
