@@ -177,14 +177,20 @@ class IsolatedPane:
         listed = self.runpane('profiles', 'list')
         return next(p for p in listed['profiles'] if p['name'] == name)
 
-    def fixture_repo(self, name, files=None):
-        """A git repository with one commit on main, added to the isolated Pane."""
+    def fixture_repo(self, name, files=None, branches=()):
+        """A git repository with one commit on main and a bare `origin` holding main and `branches`, added to the isolated Pane."""
         path = self.root / name
         path.mkdir()
         for relative, text in (files or {'README.md': f'# {name}\n'}).items():
             (path / relative).write_text(text)
+        origin = self.root / f'{name}-origin.git'
         for args in (['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-q', '-m', 'init']):
             subprocess.run(['git', *args], cwd=path, env=self.env(), check=True)
+        subprocess.run(['git', 'init', '-q', '--bare', str(origin)], check=True)
+        subprocess.run(['git', 'remote', 'add', 'origin', str(origin)], cwd=path, check=True)
+        for branch in ('main', *branches):
+            subprocess.run(['git', 'push', '-q', 'origin', f'main:refs/heads/{branch}'], cwd=path, check=True)
+        subprocess.run(['git', 'fetch', '-q', 'origin'], cwd=path, check=True)
         self.runpane('repos', 'add', '--path', str(path), '--name', name, '--yes')
         return name
 
@@ -234,6 +240,9 @@ class IsolatedPane:
         args = ['autopilot', 'answer', card]
         args += ['--choice', choice] if choice is not None else ['--text', text]
         return self.runpane(*args, '--because', 'isolated-Pane test', env={'PANE_PANEL_ID': AUTOPILOT_PANEL})
+
+    def session_dir(self, run):
+        return self.pane_dir / 'sessions' / run['sessionId']
 
     def steps(self, run):
         return [(entry['step'], entry.get('took')) for entry in run['history']]
