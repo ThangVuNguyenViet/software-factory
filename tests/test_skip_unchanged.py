@@ -178,6 +178,8 @@ class UiCarry(Repo):
 
     def setUp(self):
         super().setUp()
+        # ship.json's ui block lands on main first, so a later main change to ship.json merges cleanly.
+        self.git('switch', '-q', 'main')
         self.capture_log = self.root / 'captured'
         self.write_config(
             {
@@ -187,6 +189,9 @@ class UiCarry(Repo):
                 }
             }
         )
+        self.git('commit', '-qam', 'ui config')
+        self.git('switch', '-q', 'work')
+        self.git('merge', '-q', '--ff-only', 'main')
         (self.repo / 'web' / 'app.ts').write_text('pr\n')
         self.git('add', '.')
         self.git('commit', '-qm', 'the PR changes a screen')
@@ -250,6 +255,38 @@ class UiCarry(Repo):
         self.capture(self.root / 'r1')
         self.main_moves('b.py')
         self.assertEqual(self.capture(self.root / 'r2')['screens'], 'captured')
+
+    def test_a_main_merge_into_ship_json_captures_again(self):
+        first = self.root / 'r1'
+        self.capture(first)
+        self.ship_review(first)
+        config = json.loads((self.repo / 'ship.json').read_text())
+        self.git('switch', '-q', 'main')
+        self.commit('ship.json', json.dumps({**config, 'timeoutMinutes': 30}))
+        self.git('switch', '-q', 'work')
+        self.git('merge', '-q', '--no-edit', 'main')
+        self.assertEqual(self.capture(self.root / 'r2')['screens'], 'captured')
+
+    def test_a_brace_glob_or_a_non_ascii_path_on_main_is_a_ui_file(self):
+        config = json.loads((self.repo / 'ship.json').read_text())
+        config['ui']['globs'] = ['web/**/*.{ts,css}', 'web/*.{ts,css}']
+        self.commit('ship.json', json.dumps(config))  # on the PR: a new change id, captured fresh
+        first = self.root / 'r1'
+        self.assertEqual(self.capture(first)['screens'], 'captured')
+        self.ship_review(first)
+        self.main_moves('web/thème.css', text='dark\n')
+        self.assertEqual(self.capture(self.root / 'r2')['screens'], 'captured')
+
+
+class UiPath(unittest.TestCase):
+    def test_braces_double_stars_and_unparsable_globs(self):
+        import carry
+
+        self.assertTrue(carry.ui_path('web/a/b.css', ['web/**/*.{ts,css}']))
+        self.assertTrue(carry.ui_path('web/b.ts', ['web/**/*.{ts,css}']))
+        self.assertFalse(carry.ui_path('api/b.ts', ['web/**/*.{ts,css}']))
+        self.assertTrue(carry.ui_path('anything.py', ['web/{a,b']))
+        self.assertFalse(carry.ui_path('web/b.ts', []))
 
 
 if __name__ == '__main__':
