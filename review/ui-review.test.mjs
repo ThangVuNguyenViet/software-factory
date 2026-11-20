@@ -141,6 +141,44 @@ test('a UI file changed, a rewritten head, or a review that does not ship carrie
   git('reset', '-q', '--hard', 'HEAD~2');
   const rewritten = commit({ 'api/b.py': 'b2' }, 'rebased');
   assert.match(carryUiReview(dir, rewritten, repo).why, /does not descend/);
-  const fixing = report(['inbox'], stackedButtons);
-  assert.equal(carryUiReview(fixing, rewritten, repo).carried, false);
+  const fixing = report(['inbox'], shipping(rewritten).replace('disposition: ship', 'disposition: fix').replace('- inbox: ship', '- inbox: fix'));
+  assert.match(carryUiReview(fixing, rewritten, repo).why, /the review says fix/);
+  assert.match(carryUiReview(dir, 'deadbeef', repo).why, /not a commit here/);
+});
+
+test('a change to what counts as UI or to the screens to capture, a renamed or oddly named UI file, or no ui.globs carries nothing', () => {
+  const cases = [
+    [{ 'ship.json': JSON.stringify({ ui: { globs: ['nothing/**'] } }), 'web/src/a.tsx': 'a3' }, /ship\.json ui changed/],
+    [{ 'plans/screens.yaml': 'screens: [new]' }, /screens to capture changed: plans\/screens\.yaml/],
+    [{ 'web/src/é.tsx': 'new' }, /UI files changed .*web\/src\/é\.tsx/],
+    [{ 'web/src/.hidden/x.css': 'x' }, /UI files changed .*\.hidden/],
+  ];
+  for (const [files, refusal] of cases) {
+    const { repo, commit } = checkout();
+    const reviewed = commit({ 'web/src/a.tsx': 'a2' }, 'the PR');
+    const dir = report(['inbox'], shipping(reviewed));
+    assert.match(carryUiReview(dir, commit(files, 'main merged in'), repo).why, refusal);
+  }
+  const { repo, git, commit } = checkout();
+  const reviewed = commit({ 'web/src/a.tsx': 'a2' }, 'the PR');
+  const dir = report(['inbox'], shipping(reviewed));
+  mkdirSync(join(repo, 'shared'));
+  git('mv', 'web/src/a.tsx', 'shared/a.tsx');
+  git('commit', '-qm', 'moved out of the UI folder');
+  assert.match(carryUiReview(dir, git('rev-parse', 'HEAD'), repo).why, /UI files changed .*web\/src\/a\.tsx/);
+  const empty = checkout();
+  empty.commit({ 'ship.json': JSON.stringify({ ui: { globs: [] } }) }, 'no UI');
+  const named = empty.commit({ 'api/b.py': 'b2' }, 'the PR');
+  const noGlobs = report(['inbox'], shipping(named));
+  assert.match(carryUiReview(noGlobs, empty.commit({ 'api/b.py': 'b3' }, 'main'), empty.repo).why, /names no ui\.globs/);
+});
+
+test('a carry to HEAD writes the full sha, never the moving name', () => {
+  const { repo, git, commit } = checkout();
+  const reviewed = commit({ 'web/src/a.tsx': 'a2' }, 'the PR');
+  const dir = report(['inbox'], shipping(reviewed));
+  const head = commit({ 'api/b.py': 'b2' }, 'main merged in');
+  assert.equal(carryUiReview(dir, 'HEAD', repo).carried, true);
+  assert.match(readFileSync(join(dir, 'ui-review.md'), 'utf8'), new RegExp(`^commit: ${head}$`, 'm'));
+  assert.equal(git('rev-parse', 'HEAD'), head);
 });

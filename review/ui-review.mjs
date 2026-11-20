@@ -15,7 +15,7 @@
 // reason when it does not, 2 on bad usage. A project's page builder imports `uiReviewFor` to show the "UI review" row and to refuse a
 // page whose captures were never reviewed for its commit.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, matchesGlob } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -90,45 +90,100 @@ export function uiReviewFor(report, commit) {
   return { needed: true, missing: false, ...review, pairs: Object.fromEntries(review.pairs), reasons };
 }
 
-/** ship.json ui.globs of the checkout at `repo`, or null when it names none. */
-function uiGlobs(repo) {
+/** ship.json's `ui` at a commit, or null when the commit has no ship.json or it does not parse. */
+function uiAt(git, commit) {
   try {
-    const globs = JSON.parse(readFileSync(join(repo, 'ship.json'), 'utf8'))?.ui?.globs;
-    return Array.isArray(globs) ? globs : null;
+    return JSON.parse(git('show', `${commit}:ship.json`))?.ui ?? null;
   } catch {
     return null;
   }
 }
 
+/** A glob as fnmatch reads it, widened to fail safe: `*` and `**` cross `/`, `{a,b}` expands, dot files match, any case. */
+function looseGlob(glob) {
+  let out = '';
+  let depth = 0;
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '*') {
+      while (glob[i + 1] === '*') i++;
+      out += '.*';
+    } else if (c === '?') out += '.';
+    else if (c === '{') {
+      depth++;
+      out += '(?:';
+    } else if (c === '}' && depth) {
+      depth--;
+      out += ')';
+    } else if (c === ',' && depth) out += '|';
+    else if (c === '[') {
+      const close = glob.indexOf(']', i + 1);
+      if (close < 0) out += '\\[';
+      else {
+        out += `[${glob.slice(i + 1, close).replace(/^!/, '^').replace(/\\/g, '\\\\')}]`;
+        i = close;
+      }
+    } else out += c.replace(/[.+^$()|{}\\/]/g, '\\$&');
+  }
+  return new RegExp(`^${out}$`, 'i');
+}
+
+/** Whether any matcher a project's tooling uses would count `path` as UI under `glob` (Node's glob, fnmatch, a bare file-name pattern). */
+export function uiPath(path, glob) {
+  const name = path.split('/').pop();
+  return matchesGlob(path, glob) || looseGlob(glob).test(path) || (!glob.includes('/') && looseGlob(glob).test(name));
+}
+
 /**
  * Carries the report's UI review to `head` when nothing a screen is built from changed since the commit it reviewed (sf#323): the review
- * holds and ships for that commit, `head` descends from it, and no file between them matches ship.json ui.globs. Then ui-review.md names
- * `head` with `carried-from:` the reviewed commit, and the captures stay. `{carried, from, why}`; `why` says what stops it.
+ * holds and ships for that commit, `head` descends from it, ship.json `ui` is the same at both, no screens.yaml changed, and no file
+ * between them matches ship.json ui.globs (renames counted at both ends). Then ui-review.md names `head` with `carried-from:` the reviewed
+ * commit, and the captures stay. A file outside ui.globs that still changes pixels (a lockfile, theme config, data) carries: ui.globs is
+ * the project's word on what is UI. `{carried, from, why}`; `why` says what stops it.
  */
 export function carryUiReview(report, head, repo = process.cwd()) {
   const no = why => ({ carried: false, why });
   const file = join(report, 'ui-review.md');
   if (!capturedPairs(report).length || !existsSync(file)) return no('no reviewed captures to carry');
   const text = readFileSync(file, 'utf8');
-  const reviewed = parseUiReview(text).commit;
-  if (!reviewed) return no('ui-review.md names no commit');
+  const named = parseUiReview(text).commit;
+  if (!named) return no('ui-review.md names no commit');
+  const git = (...args) => execFileSync('git', ['-c', 'core.quotePath=false', ...args], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const sha = name => {
+    try {
+      return git('rev-parse', '--verify', '--end-of-options', `${name}^{commit}`).trim();
+    } catch {
+      return null;
+    }
+  };
+  const reviewed = sha(named);
+  const to = sha(head);
+  if (!reviewed) return no(`the reviewed commit ${named.slice(0, 9)} is not a commit here`);
+  if (!to) return no(`${head} is not a commit here`);
+  if (reviewed !== named) return no(`ui-review.md names ${named}, not a full commit sha`);
   const held = uiReviewFor(report, reviewed);
   if (held.reasons.length) return no(`the review does not hold for ${reviewed.slice(0, 9)}: ${held.reasons.join('; ')}`);
   if (held.disposition !== 'ship') return no(`the review says ${held.disposition}, so the screens change anyway`);
-  if (reviewed === head) return { carried: true, from: reviewed };
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  if (reviewed === to) return { carried: true, from: reviewed };
   try {
-    git('merge-base', '--is-ancestor', reviewed, head);
+    git('merge-base', '--is-ancestor', reviewed, to);
   } catch {
-    return no(`${head.slice(0, 9)} does not descend from the reviewed ${reviewed.slice(0, 9)} (a rebase or a rewrite): every screen may differ`);
+    return no(`${to.slice(0, 9)} does not descend from the reviewed ${reviewed.slice(0, 9)} (a rebase or a rewrite): every screen may differ`);
   }
-  const globs = uiGlobs(repo);
-  if (!globs) return no('ship.json names no ui.globs, so a UI file cannot be told from another');
-  const changed = git('diff', '--name-only', reviewed, head).split('\n').filter(Boolean);
-  const ui = changed.filter(path => globs.some(glob => matchesGlob(path, glob)));
+  const before = uiAt(git, reviewed);
+  const after = uiAt(git, to);
+  if (JSON.stringify(before) !== JSON.stringify(after)) return no(`ship.json ui changed since ${reviewed.slice(0, 9)}`);
+  const globs = after?.globs;
+  if (!Array.isArray(globs) || !globs.length) return no('ship.json names no ui.globs, so a UI file cannot be told from another');
+  const changed = git('diff', '--no-renames', '--name-only', '-z', reviewed, to).split('\0').filter(Boolean);
+  const screens = changed.filter(path => /(^|\/)screens\.ya?ml$/.test(path));
+  if (screens.length) return no(`the screens to capture changed: ${screens.join(', ')}`);
+  const ui = changed.filter(path => globs.some(glob => uiPath(path, glob)));
   if (ui.length) return no(`UI files changed since ${reviewed.slice(0, 9)}: ${ui.slice(0, 5).join(', ')}${ui.length > 5 ? ', ...' : ''}`);
-  const moved = text.replace(/^commit:.*$/m, `commit: ${head}`).replace(/^carried-from:.*\n/m, '');
-  writeFileSync(file, moved.replace(/^(commit:.*\n)/m, `$1carried-from: ${reviewed}\n`));
+  const moved = text.replace(/^commit:.*$/m, `commit: ${to}`).replace(/^carried-from:.*\n/m, '');
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, moved.replace(/^(commit:.*\n)/m, `$1carried-from: ${reviewed}\n`));
+  renameSync(temporary, file);
   return { carried: true, from: reviewed };
 }
 
