@@ -265,9 +265,7 @@ class MattBatch(unittest.TestCase):
         self.step('merge', pane, scratch=self.root / 'scratch-pi', merge={'merge': [], 'fixes': []})
         self.assertEqual(self.step('next', pane, scratch=self.root / 'scratch-pi').returncode, 0)
         launched = self.state()['launched']
-        self.assertEqual(
-            sorted({l['profile'] for l in launched}), ['sf-matt-batch-review', 'sf-matt-pocock', 'sf-matt-ticket']
-        )
+        self.assertEqual(sorted({l['profile'] for l in launched}), ['sf-matt-batch-review', 'sf-matt-pocock', 'sf-matt-ticket'])
         for each in launched:
             self.assertEqual(each['args'][each['args'].index('--harness') + 1], 'pi', each['profile'])
 
