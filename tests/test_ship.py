@@ -89,7 +89,9 @@ class ShipGateSteps(unittest.TestCase):
         # hackathon's ship-gate.mjs, ship/run.sh and capture.py still call `ship gate-run [flags] -- command` (sf#344).
         log = self.fake_runpane()
         marker = Path(self.tmp.name) / 'ran'
-        done = self.ship('gate-run', '--label', 'x', '--one-per-worktree', 'ship-run', '--', 'sh', '-c', f'echo "$0" > {marker}; exit 5', 'arg')
+        done = self.ship(
+            'gate-run', '--label', 'x', '--one-per-worktree', 'ship-run', '--', 'sh', '-c', f'echo "$0" > {marker}; exit 5', 'arg'
+        )
         self.assertEqual(done.returncode, 5, done.stderr)
         self.assertEqual(marker.read_text().strip(), 'arg')
         self.assertIn('ship gate-run', done.stderr)
