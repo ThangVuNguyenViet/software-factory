@@ -43,6 +43,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 sys.path.insert(0, str(ROOT / 'libexec'))
 import project_config
+from gaps import gap_bullets  # noqa: E402  A PR description's stated gaps (sf#206), read one way here and by the ticket loop.
 
 sys.path.insert(0, str(ROOT / 'pane'))
 import branches
@@ -301,27 +302,6 @@ def added_stubs(gh, repo, number):
         for line in (item.get('patch') or '').splitlines():
             if line.startswith('+') and not line.startswith('+++') and STUB.search(line):
                 out.append((item.get('filename') or '?', line[1:].strip()))
-    return out
-
-
-# A PR description's stated gaps (sf#206): the bullets under a `Not done`, `Still missing` or `Not done here` heading.
-GAP_HEAD = re.compile(r'(?i)^\s*(?:#+\s*|\*\*|__)?\s*(?:not done(?: here)?|still missing)\b[^\n]*$')
-OTHER_HEAD = re.compile(r'^\s*(?:#+\s|\*\*[^*]+\*\*\s*:?\s*$|[A-Z][^.\n]{0,60}:\s*$)')
-BULLET = re.compile(r'^\s*(?:[-*+]|\d+[.)])\s+(?P<text>.+)$')
-
-
-def gap_bullets(body):
-    """The bullets under each `Not done`, `Still missing` or `Not done here` heading of a PR description."""
-    out, inside = [], False
-    for line in (body or '').splitlines():
-        if GAP_HEAD.match(line):
-            inside = True
-            continue
-        bullet = BULLET.match(line)
-        if inside and bullet:
-            out.append(bullet.group('text').strip())
-        elif inside and line.strip() and (OTHER_HEAD.match(line) or not line.startswith((' ', '\t'))):
-            inside = False
     return out
 
 

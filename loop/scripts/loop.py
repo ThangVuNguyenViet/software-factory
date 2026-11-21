@@ -15,6 +15,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ghcache  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'libexec'))
+import gaps  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 SKILL = Path(__file__).resolve().parents[1]
 DONE = {'resolved', 'done', 'closed', 'wontfix'}
@@ -352,9 +355,11 @@ NOT_A_TICKET = re.compile(r'(?im)^\W*(?:map|stacked on|depends on|blocked by)\b.
 
 def names_issue(pull, repo, number, home):
     """Whether a PR names issue `repo`#`number` by `<repo>#n`, its issue URL or its `loop/<repo>/<n>` branch, or, when the PR is in
-    that repository (`home`), by `Closes #n` or `Ticket: n`. A bare `#n` and a map or stack line never name it."""
+    that repository (`home`), by `Closes #n` or `Ticket: n`. A bare `#n`, a map or stack line and a gap bullet (sf#284: the gaps stage
+    makes it link an open ticket the PR does not carry) never name it. A branch ending in `-<n>` no longer names a ticket (sf#342): a
+    run continues on its ticket's branch, so only a `loop/<repo>/<n>` branch is a name."""
     name = re.escape(str(repo).rsplit('/', 1)[-1])
-    text = NOT_A_TICKET.sub('', f"{pull.get('title') or ''}\n{pull.get('body') or ''}")
+    text = NOT_A_TICKET.sub('', f"{pull.get('title') or ''}\n{gaps.without_gaps(pull.get('body'))}")
     patterns = [rf'(?i)(?<![\w/.-])(?:[\w.-]+/)?{name}#{number}\b', rf'(?i)github\.com/[\w.-]+/{name}/issues/{number}\b']
     if str(home).rsplit('/', 1)[-1].lower() == str(repo).rsplit('/', 1)[-1].lower():
         patterns += [rf'(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#{number}\b', rf'(?i)\bticket:?\s*#?{number}\b']
