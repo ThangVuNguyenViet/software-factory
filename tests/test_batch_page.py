@@ -82,6 +82,28 @@ class Verdict(unittest.TestCase):
         review = '## Spec\n\n- Must-Fix: a late timeout can answer twice.\n- Nice to have: a log line.\n\n## Standards\n\n* **Must-Fix**: leaks a client'
         self.assertEqual(batch_page.must_fix(review), ['a late timeout can answer twice.', 'leaks a client'])
 
+    def test_must_fix_none_is_approved(self):
+        for review in ('- Must-Fix: none', '- **Must-Fix (none)**', '* **Must-Fix:** None.', '- Must-Fix: nothing', '- Must-Fix: n/a',
+                       '## Must-Fix\n\nNone.\n\n## Standards\n\n- a judgement call', '## Must-Fix\n\n- None\n', '- Must-Fix: 0',
+                       '**Must-Fix**: none found'):  # fmt: skip
+            self.assertEqual(batch_page.must_fix(review), [], review)
+
+    def test_the_list_under_a_must_fix_heading_is_the_verdict(self):
+        review = (
+            '# Review\n\n## Must-Fix\n\n1. **`must_fix` is wrong** (`pane/batch_page.py`).\n   More about it.\n'
+            '   - a sub point\n2. Leaks a client.\n\n## Standards\n\n- **Duplicated Code**: grill-cards.\n'
+        )
+        self.assertEqual(batch_page.must_fix(review), ['**`must_fix` is wrong** (`pane/batch_page.py`).', 'Leaks a client.'])
+
+    def test_the_list_under_a_must_fix_label_is_the_verdict(self):
+        review = '## Spec\n\n- **Must-Fix (2)**:\n  - a late timeout can answer twice\n  - leaks a client\n- Nice to have: a log line.'
+        self.assertEqual(batch_page.must_fix(review), ['a late timeout can answer twice', 'leaks a client'])
+        bold = '**Must-Fix**\n\n- the timeout\n\n**Nice to have**\n\n- a log line'
+        self.assertEqual(batch_page.must_fix(bold), ['the timeout'])
+
+    def test_prose_that_mentions_must_fix_is_not_an_item(self):
+        self.assertEqual(batch_page.must_fix('Summary: Spec has 0 Must-Fix items; must-fix: nothing to report.'), [])
+
 
 class Page(unittest.TestCase):
     def setUp(self):

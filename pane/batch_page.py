@@ -73,12 +73,59 @@ def module(path):
     return '/'.join(folders[:2]) if folders else '(root)'
 
 
-MUST_FIX = re.compile(r'^\s*(?:[-*]|\d+\.)\s+\**\s*must[- ]?fix\s*\**\s*:?\s*\**\s*(.+?)\s*$', re.IGNORECASE | re.MULTILINE)
+MUST_FIX_LABEL = re.compile(
+    r'^(?P<indent>[ \t]*)(?P<lead>#{1,6}[ \t]+|[-*+][ \t]+|\d+[.)][ \t]+)?(?P<bold>\**)[ \t]*must[- ]?fix(?:es)?\b[ \t]*'
+    r'(?:\((?P<paren>[^)]*)\))?[ \t]*\**[ \t]*(?P<colon>:?)[ \t]*\**[ \t]*(?P<rest>.*?)[ \t]*$',
+    re.IGNORECASE,
+)
+LIST_ITEM = re.compile(r'^(?P<indent>[ \t]*)(?:[-*+]|\d+[.)])[ \t]+(?P<text>.*?)[ \t]*$')
+SECTION_END = re.compile(r'^[ \t]*(?:#{1,6}[ \t]|\*\*[^*]+\*\*:?[ \t]*$)')
+NONE_VALUE = re.compile(r'^[\s*_`.:(\[-]*(?:none|nothing|n/?a|0)\b', re.IGNORECASE)
 
 
 def must_fix(review):
-    """The Must-Fix items of a two-axis review; none means approved."""
-    return [found.group(1).strip() for found in MUST_FIX.finditer(review or '')]
+    """The Must-Fix items of a two-axis review; none means approved. A Must-Fix label (a heading, a bold line or a list item)
+    carries its item on the same line, or a list under it; `none`, `nothing`, `n/a` and `(none)` say there is nothing."""
+    lines = (review or '').splitlines()
+    items, k = [], 0
+    while k < len(lines):
+        found = MUST_FIX_LABEL.match(lines[k])
+        k += 1
+        if not found or not (found.group('lead') or found.group('bold') or found.group('colon')):
+            continue
+        if NONE_VALUE.match(found.group('paren') or '') or NONE_VALUE.match(found.group('rest')):
+            continue
+        heading = (found.group('lead') or '').startswith('#')
+        if found.group('rest') and not heading:
+            items.append(found.group('rest'))
+            continue
+        under, k = section(lines, k, None if heading or not found.group('lead') else len(found.group('indent').expandtabs()))
+        items += under
+    return items
+
+
+def section(lines, k, nested_below):
+    """The items under a label from line k, and the line after them: the top list's items, else the first line of prose. Under
+    a list-item label (`nested_below` is its indent) only the lines indented deeper; under a heading or bold line, up to the next."""
+    found, prose, depth = [], [], None
+    while k < len(lines):
+        line = lines[k]
+        if line.strip():
+            indent = len(line) - len(line.lstrip())
+            if nested_below is not None and indent <= nested_below:
+                break
+            if nested_below is None and SECTION_END.match(line):
+                break
+            item = LIST_ITEM.match(line)
+            if item and (depth is None or len(item.group('indent').expandtabs()) <= depth):
+                depth = len(item.group('indent').expandtabs())
+                found.append(item.group('text'))
+            elif not item and depth is None:
+                prose.append(line.strip())
+        k += 1
+    if not found and prose:
+        found = prose[:1]
+    return [text for text in found if not NONE_VALUE.match(text)], k
 
 
 # Highlighting --------------------------------------------------------------------------------------------------------------------

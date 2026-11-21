@@ -290,6 +290,49 @@ class MattBatch(unittest.TestCase):
         self.assertEqual(self.state()['opened'], str(scratch / 'batch-review.html'))
         self.assertFalse((scratch / 'merge.json').exists())
 
+    def test_a_card_pane_refuses_says_so_and_is_not_called_approvals_off(self):
+        pane = self.reviewed_batch()
+        scratch = self.root / 'scratch-refused'
+        refused = {'ok': False, 'error': {'code': 'ERR_NOTIFY_TITLE', 'message': 'title over 160 characters'}}
+        done = self.decide(pane, [refused], scratch)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('Pane refused the card: title over 160 characters', done.stderr)
+        self.assertNotIn('notify is unavailable', done.stderr)
+        self.assertFalse((scratch / 'merge.json').exists())
+
+    def test_a_note_naming_prs_goes_to_each_pr_it_names(self):
+        pane = self.reviewed_batch()
+        scratch = self.root / 'scratch-notes'
+        note = '#10: handle the timeout\n#12: drop the retry'
+        done = self.decide(pane, [{'answers': ['Send back', 'Merge', 'Send back', 'Send back'], 'note': note}], scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        fixes = json.loads((scratch / 'merge.json').read_text())['fixes']
+        self.assertEqual(
+            [(f['pr'], f['note']) for f in fixes],
+            [(10, 'handle the timeout'), (12, 'drop the retry'), (13, 'sent back from the batch review; see the PR')],
+        )
+
+    def test_cards_answered_before_notify_went_away_are_kept_for_the_typed_reply(self):
+        pane = self.five_ready()
+        scratch = self.root / 'scratch-partial'
+        done = self.decide(pane, [{'answers': ['Merge', 'Send back', 'Hold'], 'note': 'rename it'}], scratch)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('#10, #11, #12 are decided on cards', done.stderr)
+        self.assertIn('reply for 4 (#13), 5 (#14)', done.stderr)
+        self.answer(pane, 'merge all')
+        done = self.step('apply', pane, scratch=scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        plan = json.loads((scratch / 'merge.json').read_text())
+        self.assertEqual(plan['merge'], [10, 13, 14], 'merge all is every PR the cards left open')
+        self.assertEqual(plan['fixes'], [{'pr': 11, 'ref': 'o/r#403', 'note': 'rename it'}])
+        self.assertEqual(plan['hold'], [12])
+        self.answer(pane, 'merge 2; 5: one more test')
+        self.step('apply', pane, scratch=scratch)
+        plan = json.loads((scratch / 'merge.json').read_text())
+        self.assertEqual(plan['merge'], [10, 11], 'a PR the reply names takes the reply over its card')
+        self.assertEqual(plan['fixes'], [{'pr': 14, 'ref': 'o/r#406', 'note': 'one more test'}])
+        self.assertEqual(plan['hold'], [12, 13])
+
     def test_one_pr_is_one_card_with_its_choices(self):
         self.add_run('entry', 'Build #402')
         self.step('launch', 'entry', batch={'map': '#401', 'members': [{'ref': 'o/r#402', 'kind': 'build'}]})
@@ -310,7 +353,7 @@ class MattBatch(unittest.TestCase):
         done = self.step('apply', pane, scratch=scratch)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads((scratch / 'merge.json').read_text()),
-                         {'merge': [10, 12], 'fixes': [{'pr': 11, 'ref': 'o/r#403', 'note': 'handle the timeout'}]})  # fmt: skip
+                         {'merge': [10, 12], 'fixes': [{'pr': 11, 'ref': 'o/r#403', 'note': 'handle the timeout'}], 'hold': [13]})  # fmt: skip
         self.answer(pane, 'merge all')
         self.step('apply', pane, scratch=scratch)
         self.assertEqual(json.loads((scratch / 'merge.json').read_text())['merge'], [10, 11, 12, 13])

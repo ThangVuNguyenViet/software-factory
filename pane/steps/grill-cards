@@ -27,7 +27,6 @@ The script parses on Python 3.9 (macOS's /usr/bin/python3), since a Pane tab's P
 
 import html
 import json
-import math
 import os
 import subprocess
 import sys
@@ -36,8 +35,10 @@ from pathlib import Path
 WORKTREE = Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()).resolve()
 SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scratch')
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
-PER_CARD = 4  # notify --questions takes 2 to 4
-TITLE_MAX = 150  # Pane refuses a title over 160 characters
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import cards as pane_cards
+from cards import Refused, Unavailable, ask, split
+
 CONFIRM, CHANGE = 'Confirm', 'Change something'
 
 
@@ -51,18 +52,6 @@ class Malformed(Exception):
     def __init__(self, why, round_number=None, record=None):
         super().__init__(why)
         self.round = round_number
-        self.record = record
-
-
-class Refused(Exception):
-    """Pane refused the card (`ok: false`): the owner never saw it, so it is not an answer."""
-
-
-class Unavailable(Exception):
-    """Notify went away; `record` holds the cards answered before it did."""
-
-    def __init__(self, why, record=None):
-        super().__init__(why)
         self.record = record
 
 
@@ -104,23 +93,8 @@ def read_round():
     return rnd
 
 
-def split(questions):
-    """⌈N/4⌉ cards, as even as possible, so no card of a multi-question round holds a question alone."""
-    if not questions:
-        return []
-    count = math.ceil(len(questions) / PER_CARD)
-    base, extra = divmod(len(questions), count)
-    cards, start = [], 0
-    for k in range(count):
-        size = base + (1 if k < extra else 0)
-        cards.append(questions[start : start + size])
-        start += size
-    return cards
-
-
 def title(text):
-    text = ' '.join(text.split())
-    return text if len(text) <= TITLE_MAX else text[: TITLE_MAX - 1].rstrip() + '…'
+    return pane_cards.short(text, pane_cards.TITLE_MAX)
 
 
 # The page -----------------------------------------------------------------------------------------------------------------------
@@ -157,51 +131,6 @@ def page(rnd):
 # The cards ----------------------------------------------------------------------------------------------------------------------
 
 
-def ask(card_args):
-    """One card, answered. Waiting resumes; Pane giving up after a wait re-posts the card; unavailable at once is Unavailable."""
-    while True:
-        result = refused_or(runpane('notify', *card_args))
-        waited = False
-        while result.get('waiting') and result.get('id'):
-            waited = True
-            result = refused_or(runpane('notify', '--resume', str(result['id'])))
-        if result.get('unavailable'):
-            if waited:
-                print('Pane stopped waiting on the card; posting it again')
-                continue
-            raise Unavailable(result.get('next') or 'notify is unavailable')
-        return result
-
-
-def refused_or(result):
-    if result.get('ok') is False or result.get('error'):
-        error = result.get('error')
-        why = (error.get('message') or error.get('code')) if isinstance(error, dict) else error
-        raise Refused(f'Pane refused the card: {why or json.dumps(result)}')
-    return result
-
-
-def typed(result):
-    """The owner typed a reply in the card's box instead of picking: its text is a note, never a pick."""
-    return 'reply' in result
-
-
-def picks_of(result, count):
-    """The labels picked, one per question; a typed reply without picks leaves them empty."""
-    picks = result.get('answers') if isinstance(result.get('answers'), list) else result.get('picks')
-    if isinstance(picks, list):
-        labels = [p if isinstance(p, str) else (p or {}).get('label') or (p or {}).get('answer') or '' for p in picks]
-    elif result.get('answer') and not typed(result):
-        labels = [result['answer']]
-    else:
-        labels = []
-    return (labels + [''] * count)[:count]
-
-
-def notes_of(result):
-    return [text.strip() for text in (result.get('note'), result.get('reply')) if isinstance(text, str) and text.strip()]
-
-
 def post_questions(rnd, link):
     n, cards = rnd['round'], split(rnd['questions'])
     answers, notes = [], []
@@ -233,10 +162,10 @@ def post_questions(rnd, link):
                 raise Malformed(f'card {k}/{len(cards)}: {stopped}', n, record) from None
             stopped.record = record
             raise
-        for q, label in zip(card, picks_of(result, len(card))):
+        for q, label in zip(card, pane_cards.picks(result, len(card))):
             chosen = next((c for c in q['choices'] if c['label'] == label), None)
             answers.append({'id': q['id'], 'title': q['title'], 'answer': label, 'recommended': bool(chosen and chosen.get('recommended'))})
-        notes += notes_of(result)
+        notes += pane_cards.notes(result)
     return {'round': n, 'answers': answers, 'notes': notes}
 
 
@@ -253,8 +182,8 @@ def post_confirm(rnd, link):
         result = ask(args)
     except Refused as refused:
         raise Malformed(str(refused), n) from None
-    confirmed = result.get('answer') == CONFIRM and not typed(result)
-    return {'round': n, 'answers': [], 'notes': notes_of(result), 'confirmed': confirmed}
+    confirmed = result.get('answer') == CONFIRM and not pane_cards.typed(result)
+    return {'round': n, 'answers': [], 'notes': pane_cards.notes(result), 'confirmed': confirmed}
 
 
 def write_back(record):
