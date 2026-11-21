@@ -93,7 +93,12 @@ class MergeEvent(unittest.TestCase):
         lines = [
             '{"kind":"_reset","reason":"first-use","generation":2}',
             'WATCH OK',
-            json.dumps({'kind': 'pr.merged', 'pr': {'number': 711, 'url': 'https://github.com/thangvunguyenviet/HACKATHON/pull/711', 'headOid': 'a'}}),
+            json.dumps(
+                {
+                    'kind': 'pr.merged',
+                    'pr': {'number': 711, 'url': 'https://github.com/thangvunguyenviet/HACKATHON/pull/711', 'headOid': 'a'},
+                }
+            ),
             json.dumps({'kind': 'pr.merged', 'pr': {'number': 5, 'url': 'https://github.com/someone/else/pull/5', 'headOid': 'b'}}),
             json.dumps({'kind': 'pr.checks', 'pr': {'number': 6, 'url': 'https://github.com/a/b/pull/6', 'headOid': 'c'}}),
         ]

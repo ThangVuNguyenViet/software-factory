@@ -47,7 +47,13 @@ SHIP = os.environ.get('PR_REBASE_SHIP', str(ROOT / 'bin' / 'ship'))
 STAMP = os.environ.get('PR_REBASE_STAMP', str(ROOT / 'ship' / 'stamp.mjs'))
 PUBLISH = os.environ.get('PR_REBASE_PUBLISH', str(ROOT / 'ship' / 'publish.mjs'))
 # SF_REPOS (OWNER/NAME,...); REACTOR_REPOS is its old name, still read.
-REPOS = [r for r in (os.environ.get('SF_REPOS') or os.environ.get('REACTOR_REPOS') or 'ThangVuNguyenViet/software-factory,ThangVuNguyenViet/hackathon').split(',') if r]
+REPOS = [
+    r
+    for r in (
+        os.environ.get('SF_REPOS') or os.environ.get('REACTOR_REPOS') or 'ThangVuNguyenViet/software-factory,ThangVuNguyenViet/hackathon'
+    ).split(',')
+    if r
+]
 # Where each repository's own checkout is, to add a throwaway worktree from: PR_REBASE_CHECKOUTS='{"owner/name": "/path"}'.
 CHECKOUTS = json.loads(os.environ.get('PR_REBASE_CHECKOUTS') or '{}')
 MAX_ATTEMPTS = 2
