@@ -73,7 +73,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(close, [])
         self.assertEqual([t['number'] for t in fresh], [8])
 
-    def test_its_own_status_line_says_it_is_superseded(self):
+    def test_a_ticket_whose_own_status_line_says_superseded_is_closed(self):
         _, _, close, _ = run([issue(3, body='Status: superseded by #4')])
         self.assertIn('its Status says superseded', close[0]['reason'])
 
