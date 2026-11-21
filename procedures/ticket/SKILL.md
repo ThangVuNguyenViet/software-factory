@@ -1,17 +1,16 @@
 ---
 name: ticket
-description: "The ticket run (sf#248, sf#251, sf#254): `durable-run ticket <owner/repo>#<n>` runs it after the owner's `start <n>`, pinned to the software-factory commit it started on, and `bin/ship handoff` runs it for a branch a builder finished in its own tab. One run is one ship round: survey the work in flight, build test-first, preflight, then scripts run the gate, the captures and the page while fresh headless reviewers (read-only tools plus node) write the review, the graphs and the UI review. The owner's changes start a new run."
+description: "The ticket run (sf#248, sf#251, sf#254): the contract of the scripts the `sf-ticket` Pane profile runs through `pane/steps/sf-step`. One run is one ship round: survey the work in flight, build test-first, preflight, then scripts run the gate, the captures and the page while fresh reviewers (read-only tools plus node) write the review, the graphs and the UI review. The owner's changes start a new run."
 metadata:
   aip-version: "0.6a1"
 ---
 
 # The ticket run
 
-Run by `libexec/durable-run ticket`, never by hand: the driver, not an agent, moves from step to step. Each agent step is a fresh
-headless agent (Pi first, `claude -p` as the fallback, `DURABLE_AGENT` over both) whose brief is the driver's preamble, the step's
-template and the run's handoff data (ticket, branch, head, in-flight survey). Its `agent` block (tool profile, model, minutes) is read
-with libexec/durable-agents.json at the run's pinned commit. A reviewer's block sets `detached`: it runs in a throwaway checkout of the
-head, so nothing it does reaches the branch.
+The runner is the `sf-ticket` Pane profile (`pane/profiles/sf-ticket.profile.yaml`), never an agent by hand: Pane, not an agent, moves from
+step to step, and `pane/steps/sf-step` runs each script of this folder as the tab's own process. Each agent step is a fresh agent whose
+brief is this folder's template for the step and the run's handoff data (ticket, branch, head, in-flight survey). A reviewer reads the head
+and changes nothing (`runpane ask` is read-only), so nothing it does reaches the branch.
 
 One run is one round (owner, 2026-11-18). It ends at the review page (`reviewed`), or at the first thing that stops a round
 (`gate-failed`, `ui-fix`); nothing loops back. The owner's changes, committed, start the next run on the new head. Scripts do the
@@ -23,7 +22,6 @@ purpose: >
   preflight, gate, capture, have fresh reviewers write the review, graphs and UI review, and build and publish the page.
 trigger_when:
   - The owner's `start <n>` for a ticket on a map.
-  - "`bin/ship handoff`: a builder finished the ticket in its own tab and passed the preflight."
 do_not_use_when:
   - An idea or a bug that has no ticket yet (the idea run comes first).
 requires:

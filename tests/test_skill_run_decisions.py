@@ -98,8 +98,6 @@ class Decisions(unittest.TestCase):
             {
                 'SKILL_RUN_HOME': str(self.home),
                 'AIP_HOME': str(self.root / 'aip'),
-                # Plain aip whatever runs on this Mac: a live durable worker (libexec/durable-run) would otherwise take the run.
-                'SKILL_RUN_DURABLE': '0',
                 'SKILL_RUN_ENV_FILE': str(self.root / 'no.env'),
                 'FASTINO_API_KEY': KEY,
                 'TYPESAFE_BASE_URL': f'http://127.0.0.1:{self.server.server_port}',

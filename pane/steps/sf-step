@@ -7,7 +7,7 @@ Pane runs each `run:` step as a tab's own process in the run's worktree; exit 0 
 second. A command step gets no input from the run but its environment, so this reads the run from `runpane profiles runs` (its prompt,
 and the agents' reported summaries and the owner's answers in its history) and keeps the round's state in the run's scratch folder
 (`$PANE_SCRATCH_DIR/sf-round.json`), which every tab of the run shares. Each step pipes that state to procedures/ticket/scripts, the
-same scripts durable-run ran (PR #283), unchanged, and merges their outputs back. An agent step reads what it needs from a file a
+ticket scripts, unchanged, and merges their outputs back. An agent step reads what it needs from a file a
 `run:` step wrote there, named in its goal (survey.md, review.md, qa.md, preflight.md).
 
 A step that stops the round writes the outcome record first, then exits non-zero for the profile's one stop card. The outcome record is
@@ -118,7 +118,7 @@ def assets():
 
 
 def script(name, state):
-    """One of procedures/ticket/scripts, as durable-run runs it: {"state", "assets"} on stdin, its outputs merged into the state."""
+    """One of procedures/ticket/scripts, as sf-step runs it: {"state", "assets"} on stdin, its outputs merged into the state."""
     done = subprocess.run(
         [sys.executable, str(TICKET / 'scripts' / f'{name}.py')], cwd=WORKTREE, capture_output=True, text=True, check=False,
         input=json.dumps({'state': state, 'assets': assets()}), env={**os.environ, 'AIP_WORKDIR': str(WORKTREE)},
@@ -333,7 +333,7 @@ def merge(state):
         )
     done = subprocess.run(
         [sys.executable, str(SF / 'bin' / 'ship'), 'merge', str(state['pr']), '--repo', state['repo'], '--commit', reviewed],
-        cwd=WORKTREE, capture_output=True, text=True, check=False, env={**os.environ, 'SHIP_DETACH': '0'},
+        cwd=WORKTREE, capture_output=True, text=True, check=False,
     )  # fmt: skip
     print(done.stdout + done.stderr)
     if done.returncode != 0:

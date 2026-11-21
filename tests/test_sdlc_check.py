@@ -382,8 +382,8 @@ CONFIGS = ROOT / 'tests' / 'fixtures' / 'project-config'
 
 class ProjectConfig(unittest.TestCase):
     """sf#257: a driven project's one config, its ship.json read from its default branch, is checked by the start gate, so a
-    misconfigured project fails at `start <n>`, not mid-run. The step order is software-factory's; a project overrides agents and
-    models only."""
+    misconfigured project fails at `start <n>`, not mid-run. The step order is software-factory's; a project overrides the harness of an agent
+    only."""
 
     run_check = SdlcCheck.run_check
     base_answers = SdlcCheck.base_answers
@@ -411,16 +411,16 @@ class ProjectConfig(unittest.TestCase):
     def test_an_unknown_agent_may_not_start(self):
         done = self.start('unknown-agent.json')
         self.assertEqual(done.returncode, 1, done.stdout)
-        self.assertIn('- ship.json agents.build names agent codex', done.stdout)
-        self.assertIn('pi, claude', done.stdout)
+        self.assertIn('- ship.json agents.planner is not an agent of the sf-ticket profile', done.stdout)
+        self.assertIn('implementer, code-reviewer, qa-lead', done.stdout)
 
-    def test_a_project_overrides_only_agents_and_models_never_the_steps_or_their_order(self):
+    def test_a_project_overrides_only_the_harness_of_a_profile_agent_never_the_steps_or_their_order(self):
         done = self.start('step-order.json')
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn('- ship.json gateMode is "nightly"', done.stdout)
-        self.assertIn('- ship.json agents.deploy is not an agent step', done.stdout)
-        for key in ('after', 'minutes', 'tools'):
-            self.assertIn(f'- ship.json agents.build.{key}: a project sets only agents and model', done.stdout)
+        self.assertIn('- ship.json agents.deploy is not an agent of the sf-ticket profile', done.stdout)
+        for key in ('after', 'model'):
+            self.assertIn(f'- ship.json agents.implementer.{key}: a project sets only the harness', done.stdout)
 
     def test_a_driven_project_with_no_config_may_not_start(self):
         done = self.start(None)
