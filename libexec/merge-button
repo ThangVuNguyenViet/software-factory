@@ -137,15 +137,19 @@ def log_click(checkout, **event):
         events.write(json.dumps({'event': 'merge-click', 'from': 'merge-button', 'at': ledger.now(), **event}) + '\n')
 
 
+NO_REQUIRED_CHECKS = re.compile(r'no (required )?checks reported', re.IGNORECASE)
+
+
 def failed_checks(repo, pr):
     """The PR's required checks that failed, as one line each, from one `gh pr checks --required` at merge time (sf#343). [] when none
-    failed or none are required ("no checks reported"); a read that fails otherwise refuses, so a merge never rests on a guess."""
+    failed or none are required (gh says "no checks reported", or "no required checks reported" when the PR has checks but none
+    is required); a read that fails otherwise refuses, so a merge never rests on a guess."""
     done = run(gh_rest.GH, 'pr', 'checks', str(pr), '--repo', repo, '--required', '--json', 'name,bucket,state', timeout=120)
     try:
         found = json.loads(done.stdout) if done.stdout.strip() else []
     except ValueError:
         found = None
-    if found is None or (done.returncode not in (0, 8) and not found and 'no checks reported' not in (done.stderr or '').lower()):
+    if found is None or (done.returncode not in (0, 8) and not found and not NO_REQUIRED_CHECKS.search(done.stderr or '')):
         raise Refused(f'the required checks could not be read: {(done.stderr or done.stdout or "no answer").strip()[-300:]}')
     return [f'{check["name"]} ran and failed ({check.get("state", "").lower()})' for check in found if check.get('bucket') == 'fail']
 

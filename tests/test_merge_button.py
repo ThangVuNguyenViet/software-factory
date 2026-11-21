@@ -528,6 +528,15 @@ class RequiredChecks(WithReceipt):
         self.assertIn(('CHECKS', '7', {}), gh.calls)
         self.assertEqual(gh.merges(), [('PUT', 'repos/o/r/pulls/7/merge', {'sha': A, 'merge_method': 'squash'})])
 
+    def test_checks_none_of_them_required_do_not_stop_the_merge(self):
+        # gh 2.103's own words for a PR whose checks are not required (hackathon and software-factory require none)
+        self.write_receipt()
+        gh = FakeGitHub(self)
+        gh.checks_error = "no required checks reported on the 'claude/954-pane-provider-neutral' branch"
+        done = self.click(gh)
+        self.assertEqual(done['merged'], A)
+        self.assertEqual(gh.merges(), [('PUT', 'repos/o/r/pulls/7/merge', {'sha': A, 'merge_method': 'squash'})])
+
     def test_a_required_check_that_failed_stops_the_merge(self):
         self.write_receipt()
         gh = FakeGitHub(self)
