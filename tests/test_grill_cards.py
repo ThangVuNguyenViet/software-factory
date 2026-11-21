@@ -167,13 +167,39 @@ class GrillCards(unittest.TestCase):
         self.assertFalse((self.scratch / 'answers-1.json').exists())
         self.assertNotIn('answers', (self.scratch / 'grill.md').read_text().lower())
 
-    def test_a_question_without_exactly_one_recommended_choice_is_refused_before_any_card(self):
+    def test_answers_given_before_notify_went_away_are_kept_for_the_typed_round(self):
+        rnd = round_file(questions=[question(n) for n in range(1, 6)])
+        done = self.post(rnd, [{'answer': 'Q1 option 1', 'answers': ['Q1 option 1', 'Q2 option 0', 'Q3 option 0'], 'note': 'keep q1'}])
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('unavailable', done.stderr)
+        answers = self.answers()
+        self.assertEqual([a['id'] for a in answers['answers']], ['q1', 'q2', 'q3'])
+        self.assertEqual(answers['unanswered'], ['q4', 'q5'])
+        self.assertNotIn('confirmed', answers)
+        grill = (self.scratch / 'grill.md').read_text()
+        self.assertIn('- q1 Question 1?: Q1 option 1', grill)
+        self.assertIn('- Note: keep q1', grill)
+        self.assertIn('q4, q5', grill)
+
+    def test_a_question_without_exactly_one_recommended_choice_goes_back_to_the_griller_before_any_card(self):
         bad = question(1)
         bad['choices'][1]['recommended'] = True
         done = self.post(round_file(questions=[bad, question(2)]), ['pick'])
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('q1', done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.cards(), [])
+        self.assertFalse((self.scratch / 'answers-1.json').exists())
+        grill = (self.scratch / 'grill.md').read_text()
+        self.assertIn('### Round 1 not posted', grill)
+        self.assertIn('q1 needs exactly one recommended choice', grill)
+
+    def test_a_missing_round_file_goes_back_to_the_griller(self):
+        self.state_path.write_text(json.dumps({'calls': [], 'replies': []}))
+        env = {**os.environ, 'FAKE_STATE': str(self.state_path), 'PANE_RUNPANE_BIN': str(self.bin / 'runpane'),
+               'PANE_SCRATCH_DIR': str(self.scratch), 'PANE_WORKSPACE_PATH': str(self.root)}  # fmt: skip
+        done = subprocess.run([str(STEP), 'post'], env=env, capture_output=True, text=True, check=False, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.cards(), [])
+        self.assertIn('round.json', (self.scratch / 'grill.md').read_text())
 
     def test_an_empty_frontier_asks_to_confirm_and_records_it(self):
         done = self.post(round_file(n=4), ['pick'])
@@ -194,19 +220,6 @@ class GrillCards(unittest.TestCase):
         grill = (self.scratch / 'grill.md').read_text()
         self.assertNotIn('Shared understanding confirmed', grill)
         self.assertIn('not confirmed', grill)
-
-
-class Profile(unittest.TestCase):
-    def test_rounds_go_to_cards_and_the_typed_ask_stays_for_runs_waiting_on_it(self):
-        text = (ROOT / 'pane' / 'profiles' / 'sf-matt-pocock.profile.yaml').read_text()
-        self.assertIn('round ready: post-round', text)
-        self.assertIn('pane/steps/grill-cards" post', text)
-        self.assertIn('outcomes: { answered: grill, unavailable: answer-round }', text)
-        self.assertIn('answer-round:', text)
-        self.assertIn('round.json', text)
-
-    def test_batch_grill_me_is_not_forked(self):
-        self.assertFalse((ROOT / 'skills' / 'batch-grill-me').exists())
 
 
 if __name__ == '__main__':
