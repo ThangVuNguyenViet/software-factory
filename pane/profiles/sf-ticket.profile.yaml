@@ -18,7 +18,7 @@ agents:
   reviewer: null
   orchestrator: null
   code-reviewer:
-    runs: claude/claude-opus-5-5
+    runs: pi/claude-opus-5-5
     effort: high
     reads: [agents/claude-pr-reviewer]
     skills: [principled-review, review]
