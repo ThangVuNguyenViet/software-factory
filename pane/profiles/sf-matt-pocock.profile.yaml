@@ -3,10 +3,11 @@
 # spec and tickets; tickets (or bugs, or PRs to fix) go straight to planning a batch. A batch is the tickets that are
 # unblocked now: pane/steps/matt-batch launches one sf-matt-ticket run per ticket (3 at a time), and when the last one has
 # an approved PR it launches one sf-matt-batch-review run, which builds one review page for the whole batch and merges what
-# you approve. Each PR is reviewed for you once, in its batch. The skills are Matt Pocock's, installed by pane/setup.
+# you approve. Each PR is reviewed for you once, in its batch. A grill round reaches you as Approvals cards (pane/steps/grill-cards,
+# sf#362) over batch-grill-me unchanged; the typed answer-round ask is the fallback when cards are unavailable. The skills are Matt Pocock's, installed by pane/setup.
 format: pane-profile/1
 name: sf-matt-pocock
-version: 0.1.1
+version: 0.2.0
 title: Matt Pocock's flow, from an idea to a batch of tickets
 description: A route step picks the entry; ideas are grilled in rounds you answer on cards, written up as a spec and tickets, and every unblocked ticket starts building in its own Pane, reviewed together on one page.
 loop_limit: 3
@@ -34,10 +35,15 @@ flow:
     outcomes: { idea: grill, tickets: plan-batch }
   grill:
     agent: griller
-    goal: "Run the batch-grill-me skill (read its SKILL.md in ~/.pane/profiles/skills, it is user-invoked). Read $PANE_SCRATCH_DIR/grill.md first when it exists. Ask the whole frontier, each question numbered with your recommended answer, and keep the questions, answers and settled decisions in $PANE_SCRATCH_DIR/grill.md and in CONTEXT.md and ADRs. Report round ready with the round as your summary file. When the frontier is empty and the person has confirmed the shared understanding, report understood"
-    outcomes: { round ready: answer-round, understood: spec }
+    goal: "Run the batch-grill-me skill (read its SKILL.md in ~/.pane/profiles/skills, it is user-invoked). Read $PANE_SCRATCH_DIR/grill.md first when it exists. Ask the whole frontier, each question numbered with your recommended answer, and keep the questions, answers and settled decisions in $PANE_SCRATCH_DIR/grill.md and in CONTEXT.md and ADRs. Besides grill.md, write the round as $PANE_SCRATCH_DIR/round.json: {\"round\": n, \"settled\": [\"...\"], \"facts\": [\"...\"], \"questions\": [{\"id\": \"q1\", \"title\": \"...\", \"choices\": [{\"label\": \"...\", \"detail\": \"...\", \"recommended\": true}]}]}, exactly one recommended choice per question; with an empty frontier write questions as []. The answers come back as $PANE_SCRATCH_DIR/answers-<n>.json and under the round in grill.md, notes included: read them before the next round. A round listed as not posted in grill.md was written wrong: fix round.json and post it again. An answers file with unanswered ids was cut short; those were asked in the typed round that follows. Report round ready with the round as your summary file. Report understood only when the latest answers file has confirmed true"
+    outcomes: { round ready: post-round, understood: spec }
+  post-round:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/grill-cards" post'
+    title: Put the round on cards
+    outcomes: { answered: grill, unavailable: answer-round }
+  # The typed fallback when cards are unavailable (Approvals off), and the step runs already waiting on it still move from.
   answer-round:
-    ask: "Answer this grilling round in one reply, for example: agree all, 3: use the order id"
+    ask: "Answer this grilling round in one reply (questions already answered on cards are listed under the round in grill.md, with the ids still open), for example: agree all, 3: use the order id"
     next: grill
   spec:
     agent: planner
@@ -88,10 +94,20 @@ runs:
   idea:
     - route: "idea #1"
     - grill: "round ready #1"
-    - answer-round: answered
+    - post-round: answered
+    - grill: "round ready #2"
+    - post-round: answered
     - grill: "understood #1"
     - spec: "tickets filed #1"
     - plan-batch: "batch ready #1"
   tickets:
     - route: "tickets #1"
+    - plan-batch: "batch ready #1"
+  typed:
+    - route: "idea #1"
+    - grill: "round ready #1"
+    - post-round: unavailable
+    - answer-round: answered
+    - grill: "understood #1"
+    - spec: "tickets filed #1"
     - plan-batch: "batch ready #1"
