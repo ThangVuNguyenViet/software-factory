@@ -43,7 +43,7 @@ flow:
     outcomes: { answered: grill, unavailable: answer-round }
   # The typed fallback when cards are unavailable (Approvals off), and the step runs already waiting on it still move from.
   answer-round:
-    ask: "Answer this grilling round in one reply, for example: agree all, 3: use the order id"
+    ask: "Answer this grilling round in one reply (questions already answered on cards are listed under the round in grill.md, with the ids still open), for example: agree all, 3: use the order id"
     next: grill
   spec:
     agent: planner

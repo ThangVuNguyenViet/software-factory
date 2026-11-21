@@ -192,6 +192,42 @@ class GrillCards(unittest.TestCase):
         self.assertIn('### Round 1 not posted', grill)
         self.assertIn('q1 needs exactly one recommended choice', grill)
 
+    def test_a_card_pane_refuses_goes_back_to_the_griller_not_answered(self):
+        refused = {'ok': False, 'error': {'code': 'ERR_NOTIFY_CHOICES', 'message': 'at most 9 choices'}}
+        done = self.post(round_file(questions=[question(1, choices=10)]), [refused])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse((self.scratch / 'answers-1.json').exists())
+        grill = (self.scratch / 'grill.md').read_text()
+        self.assertIn('### Round 1 not posted', grill)
+        self.assertIn('at most 9 choices', grill)
+        self.assertNotIn('no pick', grill)
+
+    def test_a_round_of_the_wrong_shape_goes_back_to_the_griller(self):
+        shapes = [
+            {'round': 1, 'questions': ['oops']},
+            {'round': 1, 'questions': [{'id': 'q1', 'title': 'Q?', 'choices': ['x', 'y']}]},
+            {'round': 1, 'questions': [{'id': 'q1', 'title': 'Q?', 'choices': [{'recommended': True}, {'label': 'b'}]}]},
+            {'round': 1, 'questions': {'q1': 'not a list'}},
+        ]
+        for shape in shapes:
+            with self.subTest(shape=shape):
+                (self.scratch / 'grill.md').write_text('# Grill\n')
+                done = self.post(shape, ['pick'])
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(self.cards(), [])
+                self.assertIn('### Round 1 not posted', (self.scratch / 'grill.md').read_text())
+
+    def test_the_step_parses_on_the_macs_python_3_9(self):
+        python39 = Path('/usr/bin/python3')
+        if not python39.exists():
+            self.skipTest('no /usr/bin/python3 on this machine')
+        for step in sorted((ROOT / 'pane' / 'steps').iterdir()):
+            if step.is_file() and step.read_text(errors='replace').startswith('#!/usr/bin/env python3'):
+                with self.subTest(step=step.name):
+                    code = 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])'
+                    done = subprocess.run([str(python39), '-c', code, str(step)], capture_output=True, text=True, check=False)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_a_missing_round_file_goes_back_to_the_griller(self):
         self.state_path.write_text(json.dumps({'calls': [], 'replies': []}))
         env = {**os.environ, 'FAKE_STATE': str(self.state_path), 'PANE_RUNPANE_BIN': str(self.bin / 'runpane'),
