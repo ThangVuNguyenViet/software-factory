@@ -4,21 +4,25 @@
 The loop's merge reaction is `loop/scripts/on_github.py --event merge --repo OWNER/NAME --pr N`: it records the merge (after_merge.py),
 runs the loop, which proposes what can start in plans/reports/loop/needs-review.md (nothing is posted on GitHub). The terminal ship
 command (bin/ship merge, which sf-step's merge runs) and the Merge button (bin/ship merge-button) fire it right after their merge; for a
-merge made elsewhere, the `pr.merged` event of the PR's Pane watch (`runpane pr watch`, sf#343) is the signal. No poller of ours reads
-GitHub. on_github.py runs the loop once per merge whichever comes first (ledger.loop_ran).
+merge made elsewhere, the `pr.merged` event of the PR's Pane watch (`runpane pr watch`, sf#343) is the signal: `merge_event.py follow`
+(launchd/dev.dartdesk.merge-follow.plist) streams Pane's pr.merged events (`runpane watch --follow`, a named cursor, so a restart misses
+none) and fires the event for each PR of a watched repository. No poller of ours reads GitHub. on_github.py runs the loop once per
+merge whichever comes first (ledger.loop_ran).
 
 The repositories are the ones the loop reads (loop/ticket-sources.json, each `remote`) and software-factory itself.
-REACTOR_REPOS (OWNER/NAME,...) overrides.
+SF_REPOS (OWNER/NAME,...) overrides; REACTOR_REPOS, its old name, still works.
 
   merge_event.py repos                         the watched repositories, one per line
   merge_event.py fire --repo OWNER/NAME --pr N [--wait]
                                                run the merge event for that PR, detached unless --wait (its output goes to the
                                                ledger folder's merge-events.log)
+  merge_event.py follow                        stream Pane's pr.merged events and fire the merge event for each watched PR
 """
 
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -31,6 +35,8 @@ sys.path.insert(0, str(HERE))
 import ledger
 
 FACTORY = 'ThangVuNguyenViet/software-factory'
+CURSOR = 'sf-merge-event'
+PR_URL = re.compile(r'https://github\.com/([^/]+/[^/]+)/pull/(\d+)')
 
 
 def slug_of(remote):
@@ -50,8 +56,9 @@ def factory_slug(root=ROOT):
 
 def repos(env=os.environ, sources_path=SOURCES, root=ROOT):
     """OWNER/NAME of every repository whose merges fire the loop: software-factory and each ticket source on GitHub, once each."""
-    if env.get('REACTOR_REPOS'):
-        return [r for r in env['REACTOR_REPOS'].split(',') if r]
+    named = env.get('SF_REPOS') or env.get('REACTOR_REPOS')
+    if named:
+        return [r for r in named.split(',') if r]
     try:
         sources = json.loads(Path(sources_path).read_text())
     except (OSError, ValueError):
@@ -109,10 +116,45 @@ def fire(repo, pr, wait=False, popen=subprocess.Popen, run=subprocess.run):
     return {'fired': 'merge', 'repo': repo, 'pr': int(pr), 'log': str(log)}
 
 
+def follow_command(runpane=None):
+    """Pane's stream of pr.merged events for every watched PR: a named cursor (a restart resumes where it stopped), each event at
+    once (no batching, no settling) and no expiry."""
+    runpane = runpane or os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
+    return [runpane, 'watch', '--follow', '--json', '--kinds', 'pr.merged', '--as', CURSOR, '--min-interval', '0', '--expire-after', '0']
+
+
+def follow_lines(lines, watched, fire=fire):
+    """Fires the merge event for each pr.merged line whose PR is in a watched repository (named as `watched` names it). Other lines
+    (the stream's reset and status lines, other kinds) are skipped. Returns how many it fired."""
+    by_lower = {repo.lower(): repo for repo in watched}
+    fired = 0
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get('kind') != 'pr.merged':
+            continue
+        found = PR_URL.match((entry.get('pr') or {}).get('url') or '')
+        repo = by_lower.get(found.group(1).lower()) if found else None
+        if repo:
+            fire(repo, int(found.group(2)))
+            fired += 1
+    return fired
+
+
+def follow():
+    """Runs Pane's pr.merged stream until it ends; launchd restarts it. Exit status: the stream's."""
+    stream = subprocess.Popen(follow_command(), stdout=subprocess.PIPE, text=True)
+    follow_lines(stream.stdout, repos())
+    return stream.wait()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('repos')
+    sub.add_parser('follow')
     fired = sub.add_parser('fire')
     fired.add_argument('--repo', required=True)
     fired.add_argument('--pr', required=True, type=int)
@@ -121,6 +163,8 @@ def main(argv=None):
     if args.command == 'repos':
         print('\n'.join(repos()))
         return 0
+    if args.command == 'follow':
+        return follow()
     print(json.dumps(fire(args.repo, args.pr, wait=args.wait)))
     return 0
 

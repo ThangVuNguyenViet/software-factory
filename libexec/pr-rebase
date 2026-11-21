@@ -2,7 +2,8 @@
 """Brings open PRs that GitHub says are DIRTY or BEHIND up to date with their base, so each comes back CLEAN for the owner's Merge.
 
   pr-rebase sweep [--repo OWNER/NAME ...] [--dry-run]     every open PR of the factory's repositories, run by hand
-  pr-rebase one --repo OWNER/NAME --pr N [--dry-run]      one PR (a Pane's `pr.conflicted` or `pr.base_changed` event, sf#343)
+  pr-rebase one --repo OWNER/NAME --pr N [--dry-run]      one PR, run by hand or by the PR's agent when its Pane reports
+                                                          `pr.conflicted` or `pr.base_changed` (sf#343); nothing runs it on its own
   pr-rebase after-merge --repo OWNER/NAME                 the base moved: every open PR of that repository
 
 For each PR whose merge state is DIRTY or BEHIND, holding a per-PR lock:
@@ -45,7 +46,8 @@ AO = os.environ.get('PR_REBASE_AO') or 'ao'
 SHIP = os.environ.get('PR_REBASE_SHIP', str(ROOT / 'bin' / 'ship'))
 STAMP = os.environ.get('PR_REBASE_STAMP', str(ROOT / 'ship' / 'stamp.mjs'))
 PUBLISH = os.environ.get('PR_REBASE_PUBLISH', str(ROOT / 'ship' / 'publish.mjs'))
-REPOS = [r for r in os.environ.get('REACTOR_REPOS', 'ThangVuNguyenViet/software-factory,ThangVuNguyenViet/hackathon').split(',') if r]
+# SF_REPOS (OWNER/NAME,...); REACTOR_REPOS is its old name, still read.
+REPOS = [r for r in (os.environ.get('SF_REPOS') or os.environ.get('REACTOR_REPOS') or 'ThangVuNguyenViet/software-factory,ThangVuNguyenViet/hackathon').split(',') if r]
 # Where each repository's own checkout is, to add a throwaway worktree from: PR_REBASE_CHECKOUTS='{"owner/name": "/path"}'.
 CHECKOUTS = json.loads(os.environ.get('PR_REBASE_CHECKOUTS') or '{}')
 MAX_ATTEMPTS = 2
@@ -331,7 +333,10 @@ def sweep(repos, dry_run=False):
     results, every = [], sessions()
     for repo in repos:
         for pr in open_prs(repo):
-            results.append(one(repo, pr, dry_run, every))
+            try:
+                results.append(one(repo, pr, dry_run, every))
+            except (RuntimeError, ValueError) as failed:  # one PR GitHub would not answer for never stops the rest
+                results.append({'repo': repo, 'pr': int(pr), 'result': 'skipped', 'why': str(failed)[-300:]})
     return results
 
 

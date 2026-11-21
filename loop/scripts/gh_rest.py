@@ -1,15 +1,15 @@
 """Plain one-shot GitHub REST reads through the owner's `gh api` (sf#343): no cache, no quota floor, no poller.
 
 Pane's PR watch (`runpane pr watch`) carries the polling load now: it batches fingerprints, keeps a quota reserve and sends events.
-What is left here is the few reads a single event makes (a loop run, a merge reaction, one Merge click), each asked once. Never
-GraphQL: its quota ran out on 2026-11-12 and stopped every run. Runs on macOS's /usr/bin/python3 (3.9).
+What is left here is the few reads a single event makes (a loop run, a merge reaction, one Merge click), each asked once, over
+REST: the GraphQL quota ran out on 2026-11-12 and stopped every run. SF_GH replaces the gh binary (MERGE_BUTTON_GH, its old name). Runs on macOS's /usr/bin/python3 (3.9).
 """
 
 import json
 import os
 import subprocess
 
-GH = os.environ.get('MERGE_BUTTON_GH', 'gh')
+GH = os.environ.get('SF_GH') or os.environ.get('MERGE_BUTTON_GH') or 'gh'  # MERGE_BUTTON_GH: the old name, still read
 TIMEOUT = 60  # seconds; a hung gh must not hold a merge or a loop run
 
 

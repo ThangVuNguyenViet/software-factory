@@ -31,7 +31,10 @@ def sha(ref):
     return subprocess.run(['git', '-C', remote, 'rev-parse', ref], capture_output=True, text=True).stdout.strip()
 head = sha(state['branch'])
 if path.startswith('repos/o/r/pulls?state=open'):
-    body = [{'number': 7}]
+    body = [{'number': n} for n in state.get('open', [7])]
+elif path in ('repos/o/r/pulls/%d' % n for n in state.get('unreadable', [])):
+    print('HTTP/2.0 502 Bad Gateway\n')
+    sys.exit(1)
 elif path == 'repos/o/r/pulls/7':
     body = {'number': 7, 'html_url': 'https://github.com/o/r/pull/7', 'state': 'open', 'merged': False, 'draft': state.get('draft', False),
             'head': {'ref': state['branch'], 'sha': head}, 'base': {'ref': 'main'}, 'mergeable_state': state['mergeState'],
@@ -68,7 +71,7 @@ class PrRebase(unittest.TestCase):
         self.sessions.write_text(json.dumps({'data': []}))
         self.env = {
             **os.environ,
-            'MERGE_BUTTON_GH': str(fakes / 'gh'),
+            'SF_GH': str(fakes / 'gh'),
             'PR_REBASE_SHIP': str(fakes / 'ship'),
             'PR_REBASE_AO': str(fakes / 'ao'),
             'PR_REBASE_CHECKOUTS': json.dumps({REPO: str(self.checkout)}),
@@ -257,6 +260,13 @@ class PrRebase(unittest.TestCase):
         results = self.pr_rebase('sweep', '--repo', REPO)
         self.assertEqual([(r['pr'], r['result']) for r in results], [(7, 'pushed')])
         self.assertTrue(any('repos/o/r/pulls?state=open' in line for line in self.calls('GH')))
+
+    def test_one_pr_github_will_not_answer_for_never_stops_the_sweep(self):
+        self.move_main()
+        self.github('BEHIND', open=[6, 7], unreadable=[6])
+        results = self.pr_rebase('sweep', '--repo', REPO)
+        self.assertEqual([(r['pr'], r['result']) for r in results], [(6, 'skipped'), (7, 'pushed')])
+        self.assertIn('502', results[0]['why'])
 
     def test_dry_run_changes_nothing(self):
         self.move_main()

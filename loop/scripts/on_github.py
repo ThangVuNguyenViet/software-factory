@@ -10,7 +10,8 @@ Whatever delivers a GitHub event to the Mac runs this script:
 
 A merge in any repository reaches this script from the main software-factory checkout, so the one loop runs whichever repository merged
 (loop/scripts/merge_event.py): the terminal ship command and the Merge button fire it after their merge; a merge made any other way
-reaches the PR's Pane as the `pr.merged` event of its watch (`runpane pr watch`, sf#343; no GitHub Actions since 2026-11-13). The first
+reaches the PR's Pane as the `pr.merged` event of its watch (`runpane pr watch`, sf#343; no GitHub Actions since 2026-11-13), which
+`merge_event.py follow` turns into this event; the batch merge (pane/steps/matt-batch merge) fires it for each PR it merges. The first
 to run it runs the loop; a second event for the same merge only acknowledges (ledger.loop_ran).
 
 A merge is the owner's ship: after_merge.py records it beside the branch's ship review and removes the branch's worktree when nothing would

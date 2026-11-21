@@ -107,6 +107,7 @@ class MattBatch(unittest.TestCase):
         for file, content in files.items():
             (scratch / f'{file}.json').write_text(json.dumps(content))
         env = {**os.environ, 'FAKE_STATE': str(self.state_path), 'SF_PANE_PATH_PREFIX': str(self.bin),
+               'SHIP_LEDGER_DIR': str(self.root / 'ledger'), 'MERGE_EVENT_COMMAND': 'true',
                'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'PANE_SESSION_ID': pane, 'PANE_SCRATCH_DIR': str(scratch),
                'PANE_SESSION_DIR': str(self.session), 'PANE_WORKSPACE_PATH': str(self.root)}  # fmt: skip
         return subprocess.run([str(STEP), name], env=env, capture_output=True, text=True, check=False)
@@ -232,6 +233,19 @@ class MattBatch(unittest.TestCase):
             self.state()['merges'], [['10', '--merge', '--match-head-commit', 'a' * 40], ['12', '--merge', '--match-head-commit', 'c' * 40]]
         )
         self.assertEqual([m['status'] for m in self.batch()['members']], ['merged', 'ready', 'merged', 'ready'])
+
+    def fired(self):
+        log = self.root / 'ledger' / 'merge-events.log'
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def test_each_merge_fires_the_ticket_loops_merge_event(self):
+        # sf#343: with the reactor gone, the batch merge itself fires the loop's merge event, once per PR it merged.
+        pane = self.reviewed_batch()
+        state = self.state()
+        state['refuse'] = ['12']
+        self.save(state)
+        self.step('merge', pane, merge={'merge': [10, 11, 12], 'fixes': []})
+        self.assertEqual([(f['repo'], f['pr']) for f in self.fired()], [('o/r', 10), ('o/r', 11)])
 
     def test_merge_stops_at_the_first_refusal_and_says_which(self):
         pane = self.reviewed_batch()

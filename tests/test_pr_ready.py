@@ -47,8 +47,8 @@ class Fakes:
             f'open({str(self.calls)!r}, "a").write(json.dumps(sys.argv[1:]) + "\\n")\n'
             'answer = q.pop(0) if len(q) > 1 else q[0]\n'
             f'json.dump(q, open({str(self.queue)!r}, "w"))\n'
-            'if answer is None:\n    sys.stderr.write("HTTP 404: Not Found\\n"); sys.exit(1)\n'
-            'print(json.dumps(answer))\n'
+            'if answer is None:\n    print("HTTP/2.0 404 Not Found\\n\\n{\\"message\\": \\"Not Found\\"}"); sys.exit(1)\n'
+            'print("HTTP/2.0 200 OK\\n\\n" + json.dumps(answer))\n'
         )
         self.gh.chmod(0o755)
         self.ao = self.root / 'ao'
@@ -200,8 +200,7 @@ class PrReady(unittest.TestCase):
         self.fake.answers(pull('unknown'), pull('clean'))
         self.ready()
         for call in self.fake.gh_calls():
-            self.assertEqual(call[:4], ['api', '-X', 'GET', '-i'], call)
-            self.assertEqual(call[4], 'repos/o/r/pulls/7')
+            self.assertEqual(call, ['api', '-i', 'repos/o/r/pulls/7'], call)
 
     def test_a_page_at_the_head_is_ready_in_every_stamp(self):
         for stamp in (
