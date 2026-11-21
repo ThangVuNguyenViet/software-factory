@@ -21,8 +21,7 @@ Steps the scripts run (`ship <step> --help` for each):
   path | diff | gate [--static] [--now]             report folder, diff files, the project's checks (ship.json), one gate at a time on the Mac (runpane lock)
   pr-ready  pr-rebase  report-review  review-gate  review-page  local-ci  ci-state
   merge-button  gate-postgres  ratchet  ui-references  ui-audit  check-explainer  preflight
-Old names (bin/ship-merge, bin/pr-ready, ...) still run their step for one release and say the new form on stderr.
-`ship gate-run [flags] -- command` still runs the command directly for one release (hackathon calls it), with no queue or lock.
+Old names (bin/ship-merge, bin/pr-ready, ..., and `ship gate-run -- cmd`, which now runs cmd directly) still work for one release.
 Old GitHub path, deprecated: request-approval, record, merge --report DIR --pr N.
 
 Gate: ship.json "gateMode": "train" makes the full gate wait for `ship train` (gate.json trainWaiting; --now runs it alone; posting it starts the train, and request-approval accepts it); a step with "paths" runs only when the change touches them; ship.json "gateEnv" is set for the steps; a passed gate is
