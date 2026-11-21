@@ -302,6 +302,18 @@ class SfTicketRun(unittest.TestCase):
         self.assertEqual(run['state'], 'ended', run.get('error'))
         self.assertEqual(self.pane.steps(run)[-2:], [('visual', 'Merge'), ('ship', 'merged')])
 
+    def test_the_same_ticket_started_twice_has_one_pane_on_its_prs_branch(self):
+        # The first run continues PR #13 on ticket-7 and waits for the owner with its Pane on that branch.
+        first = self.pane.waiting_on(self.launch({'implement': ['needs you']})['id'], 'unblock-builder', timeout=120)
+        # The second start of o/r#7 is refused by that Pane: Pane keeps one Pane per branch, so no second branch is made.
+        second = self.pane.waiting_on(self.launch({})['id'], 'stopped', timeout=120)
+        self.assertEqual(self.pane.steps(second), [('survey', 'refused')])
+        self.assertIn("PR #13's branch ticket-7 already has Pane", self.outcome(second)['next'])
+        self.assertIn(first['paneId'], self.outcome(second)['next'])
+        listed = git(self.pane.root / 'fixture', 'worktree', 'list', '--porcelain').splitlines()
+        self.assertEqual([line for line in listed if line.startswith('branch ')].count('branch refs/heads/ticket-7'), 1)
+        self.assertEqual(self.pane.steps(self.pane.run(first['id'])), [('survey', 'clear'), ('implement', 'needs you')])
+
 
 if __name__ == '__main__':
     unittest.main()
