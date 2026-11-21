@@ -1,12 +1,14 @@
-# sf-matt-batch-review (sf#336): one review page for a whole batch, launched by pane/steps/matt-batch when the batch's last
-# ticket run has an approved PR. Every step is code: the page is built from GitHub and what the ticket runs reported, your
-# one reply is read by a parser, the merge pins each PR to the head the page shows (gh pr merge --match-head-commit) and stops
-# at the first that moved, and what you send back joins the next batch, which the last step starts. No agent runs here.
+# sf-matt-batch-review (sf#336, sf#367): one review page for a whole batch, launched by pane/steps/matt-batch when the
+# batch's last ticket run has an approved PR. Every step is code: the page is the batch's real diff (a system view, then each
+# PR's diff), and it is the Summary of the Approvals cards that ask one Merge / Send back / Hold question per PR, up to 4 a
+# card. The merge pins each PR to the head the page shows (gh pr merge --match-head-commit) and stops at the first that moved,
+# and what you send back joins the next batch, which the last step starts. Only when notify is unavailable does the decision
+# fall back to one typed reply, read by a parser. No agent runs here.
 format: pane-profile/1
 name: sf-matt-batch-review
-version: 0.2.0
-title: Review a batch of PRs on one page, then merge what you approve
-description: Scripts build one page for every PR of the batch, read your one reply, merge at the reviewed heads, and start the next batch with what you sent back.
+version: 0.3.0
+title: Review a batch of PRs as one diff, then merge what you approve
+description: Scripts draw the batch's diff as the Summary of your Approvals cards, ask Merge, Send back or Hold for each PR, merge at the reviewed heads, and start the next batch with what you sent back.
 
 flow:
   start: page
@@ -18,7 +20,11 @@ flow:
     ask: "The batch page did not build; its tab says why"
     choices: { try again: page, end: end }
   decide:
-    ask: "Review the batch page beside this run and reply once: merge all, merge 1,3; 2: handle the timeout, or hold"
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" decide'
+    title: Ask Merge, Send back or Hold for each PR
+    outcomes: { decided: merge, unavailable: reply }
+  reply:
+    ask: "Approvals cards are unavailable, so the batch diff is open beside this run. Reply once: merge all, merge 1,3; 2: handle the timeout, or hold"
     next: apply
   apply:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" apply'
@@ -41,6 +47,11 @@ flow:
 runs:
   smooth:
     - page: built
-    - decide: answered
+    - decide: decided
+    - merge: merged
+  typed:
+    - page: built
+    - decide: unavailable
+    - reply: answered
     - apply: read
     - merge: merged

@@ -2,17 +2,19 @@
 """The `run:` steps that join Matt Pocock's flow across Pane runs (sf#336): one profile run is one Pane and one branch, so a
 batch of tickets is one sf-matt-ticket run per ticket, and this script is the join.
 
-    matt-batch launch | done | page | apply | merge | next
+    matt-batch launch | done | page | decide | apply | merge | next
 
 launch  (sf-matt-pocock)        reads $PANE_SCRATCH_DIR/batch.json, which the planner wrote, saves the batch to
                                 $PANE_SESSION_DIR/matt-batches/<id>.json, and launches sf-matt-ticket runs, CAP at a time.
 done    (sf-matt-ticket)        records this run's PR, head sha and two-axis review in the batch, launches the next queued
                                 ticket, and when no ticket is left launches sf-matt-batch-review: the batch is reviewed once.
-page    (sf-matt-batch-review)  builds one page for the batch from GitHub and what the ticket runs reported (what changed,
-                                the two-axis review), with a graph of where the lines changed, through software-factory's
-                                review-page.mjs, and opens it beside the run. No agent writes it.
-apply   (sf-matt-batch-review)  reads your one reply (`merge all`, `merge 1,3; 2: fix X`, `hold`) into
-                                $PANE_SCRATCH_DIR/merge.json; a reply it can't read fails, and the card asks again.
+page    (sf-matt-batch-review)  draws one page for the batch from each PR's real diff (pane/batch_page.py, sf#367): a system
+                                view of the modules each PR touches, then each PR's diff per file, a one-line verdict each,
+                                and whether it still merges cleanly on main. No agent writes it.
+decide  (sf-matt-batch-review)  posts the decision on Approvals cards with the page as their Summary: one question per PR
+                                (Merge, Send back, Hold; one recommended), up to 4 a card, into $PANE_SCRATCH_DIR/merge.json.
+apply   (sf-matt-batch-review)  only when notify is unavailable: reads one typed reply (`merge all`, `merge 1,3; 2: fix X`,
+                                `hold`) into merge.json; a reply it can't read fails, and the card asks again.
 merge   (sf-matt-batch-review)  merges each PR in $PANE_SCRATCH_DIR/merge.json at the head the batch recorded
                                 (gh pr merge --match-head-commit), one at a time, and stops at the first that refuses. A PR
                                 whose head moved with the same patch (git patch-id --verbatim, as pstack reuses a verdict:
@@ -43,6 +45,7 @@ RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
 SF = Path(__file__).resolve().parent.parent.parent
 CAP = int(os.environ.get('MATT_BATCH_CAP') or 3)
 sys.path.insert(0, str(SF / 'pane'))
+import batch_page
 import branches
 
 BATCH_LINE = re.compile(r'^Batch: (\S+)$', re.MULTILINE)
@@ -292,59 +295,24 @@ def ready_members(batch):
     return [m for m in batch['members'] if m.get('pr') and m['status'] in ('ready', 'merged')]
 
 
-def pr_facts(number):
-    done = subprocess.run(
-        ['gh', 'pr', 'view', str(number), '--json', 'files,additions,deletions,commits'],
-        cwd=WORKTREE, capture_output=True, text=True, check=False,
-    )  # fmt: skip
+def pr_diff(number):
+    done = subprocess.run(['gh', 'pr', 'diff', str(number)], cwd=WORKTREE, capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        raise Stop(f'gh could not read PR #{number}: {(done.stderr or done.stdout).strip()[-400:]}')
-    return json.loads(done.stdout)
+        raise Stop(f'gh could not read the diff of PR #{number}: {(done.stderr or done.stdout).strip()[-400:]}')
+    return done.stdout
 
 
-def by_folder(files):
-    """Lines changed per top folder, largest first: the graph is the diff's shape, computed, not described."""
-    folders = {}
-    for file in files:
-        top = file['path'].split('/')[0] if '/' in file['path'] else '(root)'
-        folders[top] = folders.get(top, 0) + file.get('additions', 0) + file.get('deletions', 0)
-    return sorted(folders.items(), key=lambda item: -item[1])
-
-
-def section(index, member):
-    facts = pr_facts(member['pr'])
-    files = facts.get('files') or []
-    lines = [
-        f'## {index}. [#{member["pr"]}]({member["url"]}) {member.get("title", "")}',
-        '',
-        f'Ticket {member["ref"]} · head `{member["head"][:12]}` · +{facts.get("additions", 0)} −{facts.get("deletions", 0)} in {len(files)} files',
-        '',
-        '### What changed',
-        '',
-        member.get('summary') or '(the builder reported no summary)',
-        '',
-    ]
-    folders = [(name, count) for name, count in by_folder(files) if count]
-    if folders:
-        lines += [
-            '### Where the lines changed',
-            '',
-            '```mermaid',
-            'pie showData',
-            *[f'  "{name}" : {count}' for name, count in folders],
-            '```',
-            '',
-        ]
-    lines += ['### Files', '', '| File | + | − |', '| --- | --- | --- |']
-    lines += [f'| `{f["path"]}` | {f.get("additions", 0)} | {f.get("deletions", 0)} |' for f in files]
-    lines += ['', '### Commits', '']
-    lines += [f'- `{c.get("oid", "")[:7]}` {c.get("messageHeadline", "")}' for c in facts.get('commits') or []]
-    lines += ['', '### Review (Standards and Spec)', '', member.get('review') or '(no review recorded)', '']
-    return '\n'.join(lines)
+def conflicts(number):
+    """True when GitHub says the PR no longer merges cleanly on main; unknown (still computing) is not a conflict."""
+    done = subprocess.run(
+        ['gh', 'pr', 'view', str(number), '--json', 'mergeable'], cwd=WORKTREE, capture_output=True, text=True, check=False
+    )
+    return done.returncode == 0 and json.loads(done.stdout).get('mergeable') == 'CONFLICTING'
 
 
 def page():
-    """One page for the whole batch, built by code from GitHub and what the ticket runs reported; no agent writes it."""
+    """One page for the whole batch, drawn by code from each PR's real diff (pane/batch_page.py); no agent writes it. It is the
+    Summary of the decision cards the next step posts, so it is not opened as a tab of its own."""
     run = current_run()
     batch_id = named(run, BATCH_LINE, 'Batch')
     with locked(batch_id) as held:
@@ -352,27 +320,185 @@ def page():
         members = ready_members(batch)
         if not members:
             raise Stop(f'batch {batch_id} has no PRs')
-        intro = [
-            f'# Batch {batch_id}: {len(members)} PRs',
-            '',
-            f'Map: {batch.get("map") or "(none)"}. Each PR merges only at the head shown here.',
-            '',
-            'Reply once on the card: `merge all`, or for example `merge 1,3; 2: handle the timeout`. A number with a note goes back to the next batch.',
-            '',
-        ]
-        markdown = '\n'.join(intro + [section(i, m) for i, m in enumerate(members, 1)])
+        prs = []
+        for member in members:
+            member['conflicts'] = conflicts(member['pr'])
+            prs.append(
+                {'number': member['pr'], 'url': member.get('url', ''), 'title': member.get('title', ''), 'ref': member['ref'],
+                 'head': member.get('head', ''), 'summary': member.get('summary', ''), 'review': member.get('review', ''),
+                 'diff': pr_diff(member['pr']), 'conflicts': member['conflicts']}
+            )  # fmt: skip
         SCRATCH.mkdir(parents=True, exist_ok=True)
-        source, out = SCRATCH / 'batch-review.md', SCRATCH / 'batch-review.html'
-        source.write_text(markdown)
-        built = subprocess.run(
-            ['node', str(SF / 'review' / 'review-page.mjs'), 'markdown', '--in', str(source), '--out', str(out), '--title', f'Batch {batch_id}'],
-            capture_output=True, text=True, check=False,
-        )  # fmt: skip
-        if built.returncode != 0:
-            raise Stop(f'the page did not build: {(built.stderr or built.stdout).strip()[-400:]}')
+        out = SCRATCH / 'batch-review.html'
+        out.write_text(batch_page.render(batch_id, batch.get('map') or '', prs))
         batch['page'] = str(out)
-    runpane('panels', 'open', '--file', str(out), '--source', 'agent', '--yes')
     print(f'batch page: {out}')
+
+
+# The decision cards (sf#367) ---------------------------------------------------------------------------------------------------
+
+PER_CARD = 4  # notify --questions takes 2 to 4
+TITLE_MAX = 150  # Pane refuses a title over 160 characters
+MERGE, SEND_BACK, HOLD = 'Merge', 'Send back', 'Hold'
+
+
+class Unavailable(Exception):
+    pass
+
+
+def split(items):
+    """⌈N/4⌉ cards, as even as possible, so no card of a bigger batch holds one PR alone."""
+    if not items:
+        return []
+    count = -(-len(items) // PER_CARD)
+    base, extra = divmod(len(items), count)
+    cards, start = [], 0
+    for k in range(count):
+        size = base + (1 if k < extra else 0)
+        cards.append(items[start : start + size])
+        start += size
+    return cards
+
+
+def short(text, limit):
+    text = ' '.join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + '…'
+
+
+def recommended(member):
+    """Merge when the two-axis review approved and the PR merges cleanly on main; Send back when it conflicts or has Must-Fix."""
+    return SEND_BACK if member.get('conflicts') or batch_page.must_fix(member.get('review')) else MERGE
+
+
+def question(member):
+    """One PR as a question: Merge at its reviewed head, Send back or Hold, exactly one recommended."""
+    fixes = batch_page.must_fix(member.get('review'))
+    if member.get('conflicts'):
+        why = 'It no longer merges cleanly on main.'
+        back = "Goes to the next batch to rebase on main and resolve the conflict, with the card's note"
+    elif fixes:
+        why = f'Must-Fix: {"; ".join(fixes)}'
+        back = "Goes to the next batch to fix the Must-Fix list, with the card's note"
+    else:
+        why = 'Approved on Standards and Spec; merges cleanly on main.'
+        back = "Goes to the next batch with the card's note saying what to change"
+    pick = recommended(member)
+    choices = [
+        {'label': MERGE, 'detail': f'Merges at head {member["head"][:7]}, the one on the page; stops if the PR moved since'},
+        {'label': SEND_BACK, 'detail': back},
+        {'label': HOLD, 'detail': 'Stays open as it is; nothing merges or goes back'},
+    ]
+    for choice in choices:
+        if choice['label'] == pick:
+            choice['recommended'] = True
+    return {'title': short(f'#{member["pr"]} {member.get("title", "")}', 120), 'why': short(why, 300), 'choices': choices}
+
+
+def card_args(batch, page_path, card, k, total):
+    """`runpane notify` arguments for one card: one question per PR, the batch page as the card's Summary (a status context
+    whose needs_you.summary is an .html file, which Pane shows as the Summary tab), and the page and each PR as links."""
+    numbers = ', '.join(f'#{m["pr"]}' for m in card)
+    head = f'Batch {batch["id"]}' + (f', card {k}/{total}' if total > 1 else '')
+    args = ['--ui', 'options', '--title', short(f'{head}: merge, send back or hold {numbers}', TITLE_MAX)]
+    why = "The Summary tab is the batch diff: a system view, then each PR's real diff. Pick one per PR; a note goes with Send back."
+    args += ['--context', json.dumps({'needs_you': {'why': why, 'summary': str(page_path)}})]
+    shown = [question(m) for m in card]
+    if len(card) == 1:
+        args += ['--choices', json.dumps(shown[0]['choices'])]
+    else:
+        args += ['--questions', json.dumps(shown)]
+    links = [{'label': 'Batch diff', 'path': str(page_path)}]
+    links += [{'label': f'PR #{m["pr"]}', 'url': m['url']} for m in card if m.get('url')]
+    args += ['--links', json.dumps(links[:6])]
+    return args
+
+
+def notify(*args):
+    """runpane notify waits for the owner, up to Pane's own limit, so it has no timeout of ours."""
+    done = subprocess.run([RUNPANE, 'notify', *args, '--json'], capture_output=True, text=True, check=False)
+    try:
+        result = json.JSONDecoder().raw_decode(done.stdout.lstrip())[0]
+    except ValueError:
+        raise Unavailable(f'runpane notify printed no result: {(done.stderr or done.stdout).strip()[-500:]}') from None
+    if result.get('ok') is False or result.get('error'):
+        error = result.get('error')
+        why = (error.get('message') or error.get('code')) if isinstance(error, dict) else error
+        raise Unavailable(f'Pane refused the card: {why or json.dumps(result)}')
+    return result
+
+
+def ask(args):
+    """One card, answered. Waiting resumes; Pane giving up after a wait posts the card again; unavailable at once is Unavailable."""
+    while True:
+        result, waited = notify(*args), False
+        while result.get('waiting') and result.get('id'):
+            waited = True
+            result = notify('--resume', str(result['id']))
+        if result.get('unavailable'):
+            if waited:
+                print('Pane stopped waiting on the card; posting it again')
+                continue
+            raise Unavailable(result.get('next') or 'notify is unavailable')
+        return result
+
+
+def picks(result, count):
+    """The label picked for each question; a typed reply with no picks leaves them empty, which holds those PRs."""
+    given = result.get('answers') if isinstance(result.get('answers'), list) else result.get('picks')
+    if isinstance(given, list):
+        labels = [p if isinstance(p, str) else (p or {}).get('label') or (p or {}).get('answer') or '' for p in given]
+    elif result.get('answer') and 'reply' not in result:
+        labels = [result['answer']]
+    else:
+        labels = []
+    return (labels + [''] * count)[:count]
+
+
+def note_of(result):
+    return ' '.join(t.strip() for t in (result.get('note'), result.get('reply')) if isinstance(t, str) and t.strip())
+
+
+def default_note(member):
+    if member.get('conflicts'):
+        return 'bring it up to date with main and resolve the conflict'
+    fixes = batch_page.must_fix(member.get('review'))
+    return 'fix the Must-Fix list: ' + '; '.join(fixes) if fixes else 'sent back from the batch review; see the PR'
+
+
+def decide():
+    """Your decision on Approvals cards, one button question per PR, into $PANE_SCRATCH_DIR/merge.json. With notify unavailable
+    it exits 1 and the profile asks for one typed reply instead (the fallback `ask` and `apply` steps)."""
+    run = current_run()
+    batch_id = named(run, BATCH_LINE, 'Batch')
+    with locked(batch_id) as held:
+        batch = held['batch']
+        members = [m for m in ready_members(batch) if m['status'] == 'ready']
+        page_path = batch.get('page') or str(SCRATCH / 'batch-review.html')
+    if not members:
+        raise Stop(f'batch {batch_id} has no open PRs to decide')
+    plan, cards = {'merge': [], 'fixes': [], 'hold': []}, split(members)
+    for k, card in enumerate(cards, 1):
+        try:
+            result = ask(card_args(batch, page_path, card, k, len(cards)))
+        except Unavailable as why:
+            runpane('panels', 'open', '--file', str(page_path), '--source', 'agent', '--yes')
+            raise Stop(f'notify is unavailable ({why}); the batch diff is open beside the run for the typed reply') from None
+        note = note_of(result)
+        for member, label in zip(card, picks(result, len(card))):
+            if label == MERGE:
+                plan['merge'].append(member['pr'])
+            elif label == SEND_BACK:
+                plan['fixes'].append({'pr': member['pr'], 'ref': member['ref'], 'note': note or default_note(member)})
+            else:
+                plan['hold'].append(member['pr'])
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    (SCRATCH / 'merge.json').write_text(json.dumps(plan, indent=1))
+    print(
+        f'merge {plan["merge"] or "nothing"}; back to the next batch: {[f["pr"] for f in plan["fixes"]] or "nothing"}; held: {plan["hold"] or "nothing"}'
+    )
+
+
+# The typed reply: only when notify is unavailable ------------------------------------------------------------------------------
 
 
 REPLY_MERGE = re.compile(r'^merge\s+(all|[\d\s,and]+)$', re.IGNORECASE)
@@ -406,10 +532,10 @@ def parse_reply(reply, count):
 
 
 def apply():
-    """Your one reply on the card, read by code into what merges and what goes back."""
+    """Your one typed reply, when the cards were unavailable, read by code into what merges and what goes back."""
     run = current_run()
     batch_id = named(run, BATCH_LINE, 'Batch')
-    answers = [e.get('answer') for e in run.get('history') or [] if e.get('step') in ('decide', 'reread') and e.get('answer')]
+    answers = [e.get('answer') for e in run.get('history') or [] if e.get('step') in ('reply', 'reread') and e.get('answer')]
     with locked(batch_id) as held:
         members = ready_members(held['batch'])
         merge_at, fixes = parse_reply(answers[-1] if answers else '', len(members))
@@ -489,7 +615,7 @@ def next_batch():
         print(f'next batch planning run {batch["next_run"]}')
 
 
-STEPS = {'launch': launch, 'done': finish, 'page': page, 'apply': apply, 'merge': merge, 'next': next_batch}
+STEPS = {'launch': launch, 'done': finish, 'page': page, 'decide': decide, 'apply': apply, 'merge': merge, 'next': next_batch}
 
 
 def main():
