@@ -112,12 +112,26 @@ def launch_run(batch, profile, prompt):
         args += ['--repo', str(batch['repoId'])]
     if batch.get('sessionId'):
         args += ['--session', batch['sessionId']]
+    args += harness_args(batch, profile)
     for cli, command in (batch.get('commands') or {}).items():
         args += ['--command', f'{cli}={command}']
     launched, done = runpane(*args)
     if done.returncode != 0 or not (launched.get('run') or {}).get('id'):
         raise Stop(f'{profile} did not launch: {(done.stderr or done.stdout).strip()[-600:]}')
     return launched['run']['id']
+
+
+def harness_args(batch, profile):
+    """The harness the batch was launched with, for every run it starts. Pane records it per agent, and each profile names
+    its agents differently: one CLI for all of them is --harness, a mix carries only to the profile that launched the batch."""
+    harness = batch.get('harness') or {}
+    if isinstance(harness, str):
+        return ['--harness', harness]
+    if len(set(harness.values())) == 1:
+        return ['--harness', next(iter(harness.values()))]
+    if profile == batch.get('from_profile'):
+        return [arg for agent, cli in sorted(harness.items()) for arg in ('--agent-harness', f'{agent}={cli}')]
+    return []
 
 
 def start_queued(batch):
@@ -156,7 +170,9 @@ def launch():
             'repoId': run.get('repoId'),
             'sessionId': run.get('sessionId'),
             'commands': run.get('commands') or {},
+            'harness': run.get('harness') or {},
             'from_run': run['id'],
+            'from_profile': run.get('profile'),
             'members': members,
         }
         start_queued(held['batch'])

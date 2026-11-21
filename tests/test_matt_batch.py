@@ -94,10 +94,11 @@ class MattBatch(unittest.TestCase):
     def state(self):
         return json.loads(self.state_path.read_text())
 
-    def add_run(self, pane, prompt, history=()):
+    def add_run(self, pane, prompt, history=(), harness=None):
         state = self.state()
         state['runs'].append({'id': f'own-{pane}', 'paneId': pane, 'prompt': prompt, 'state': 'running', 'repoId': 4,
-                              'sessionId': 'session-1', 'history': list(history), 'updatedAt': '2026-11-20T00:00:00Z'})  # fmt: skip
+                              'sessionId': 'session-1', 'history': list(history), 'updatedAt': '2026-11-20T00:00:00Z',
+                              'profile': 'sf-matt-pocock', 'harness': harness or {}})  # fmt: skip
         self.save(state)
 
     def step(self, name, pane, scratch=None, **files):
@@ -114,8 +115,8 @@ class MattBatch(unittest.TestCase):
         (path,) = (self.session / 'matt-batches').glob('*.json')
         return json.loads(path.read_text())
 
-    def launch_four(self):
-        self.add_run('entry', 'Build the map in #401')
+    def launch_four(self, harness=None):
+        self.add_run('entry', 'Build the map in #401', harness=harness)
         members = [{'ref': f'o/r#{n}', 'kind': 'build', 'note': ''} for n in (402, 403, 404, 405)]
         done = self.step('launch', 'entry', batch={'map': '#401', 'members': members})
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -172,8 +173,8 @@ class MattBatch(unittest.TestCase):
         self.assertIn('the daemon is not running', done.stderr)
         self.assertEqual(self.batch()['members'][0]['status'], 'building')
 
-    def reviewed_batch(self):
-        self.launch_four()
+    def reviewed_batch(self, harness=None):
+        self.launch_four(harness)
         for ref, pr, head in (('o/r#402', 10, 'a' * 40), ('o/r#403', 11, 'b' * 40), ('o/r#404', 12, 'c' * 40), ('o/r#405', 13, 'd' * 40)):
             self.finish(ref, pr, head)
         review = next(r for r in self.state()['runs'] if r.get('profile') == 'sf-matt-batch-review')
@@ -280,6 +281,34 @@ class MattBatch(unittest.TestCase):
         self.assertEqual(last['profile'], 'sf-matt-pocock')
         self.assertIn('on map #401', last['prompt'])
         self.assertIn('fix PR #11 (o/r#403): handle the timeout', last['prompt'])
+
+    def test_every_run_the_batch_starts_runs_on_the_harness_it_was_launched_with(self):
+        pane = self.reviewed_batch({'router': 'pi', 'griller': 'pi', 'planner': 'pi'})
+        self.step('merge', pane, scratch=self.root / 'scratch-pi', merge={'merge': [], 'fixes': []})
+        self.assertEqual(self.step('next', pane, scratch=self.root / 'scratch-pi').returncode, 0)
+        launched = self.state()['launched']
+        self.assertEqual(sorted({l['profile'] for l in launched}), ['sf-matt-batch-review', 'sf-matt-pocock', 'sf-matt-ticket'])
+        for each in launched:
+            self.assertEqual(each['args'][each['args'].index('--harness') + 1], 'pi', each['profile'])
+
+    def test_a_mixed_harness_carries_per_agent_only_to_the_profile_that_named_those_agents(self):
+        pane = self.reviewed_batch({'router': 'pi', 'griller': 'claude/claude-opus-5-5', 'planner': 'pi'})
+        self.step('merge', pane, scratch=self.root / 'scratch-mix', merge={'merge': [], 'fixes': []})
+        self.assertEqual(self.step('next', pane, scratch=self.root / 'scratch-mix').returncode, 0)
+        launched = self.state()['launched']
+        for each in launched[:-1]:
+            self.assertNotIn('--harness', each['args'])
+            self.assertNotIn('--agent-harness', each['args'])
+        last = launched[-1]
+        self.assertEqual(last['profile'], 'sf-matt-pocock')
+        given = [last['args'][i + 1] for i, a in enumerate(last['args']) if a == '--agent-harness']
+        self.assertEqual(given, ['griller=claude/claude-opus-5-5', 'planner=pi', 'router=pi'])
+
+    def test_a_batch_launched_on_the_files_harness_passes_none(self):
+        self.reviewed_batch()
+        for each in self.state()['launched']:
+            self.assertNotIn('--harness', each['args'])
+            self.assertNotIn('--agent-harness', each['args'])
 
 
 if __name__ == '__main__':
