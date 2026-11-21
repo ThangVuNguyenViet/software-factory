@@ -32,6 +32,18 @@ class PaneTodos(unittest.TestCase):
         runpane, _ = fake(self.TODOS)
         self.assertEqual(pane_todos.find(runpane, 'o/r#7'), 'T-3')
 
+    def test_a_key_matches_on_a_boundary_not_inside_a_longer_number(self):
+        todos = [
+            {'ref': 'T-4', 'title': 'o/r#70 the other widget', 'summary': 'Batch: b-12', 'state': 'started'},
+            {'ref': 'T-5', 'title': 'Build o/r#7.', 'summary': 'Batch: b-1', 'state': 'started'},
+        ]
+        runpane, _ = fake(todos)
+        self.assertEqual(pane_todos.find(runpane, 'o/r#7'), 'T-5')
+        self.assertEqual(pane_todos.find(runpane, 'Batch: b-1'), 'T-5')
+        runpane, _ = fake(todos[:1])
+        self.assertIsNone(pane_todos.find(runpane, 'o/r#7'))
+        self.assertIsNone(pane_todos.find(runpane, 'Batch: b-1'))
+
     def test_a_ticket_no_todo_names_has_none(self):
         runpane, _ = fake(self.TODOS)
         self.assertIsNone(pane_todos.find(runpane, 'o/r#99'))

@@ -139,7 +139,7 @@ class ShipLocal(unittest.TestCase):
         self.assertEqual(self.run_local(sandbox=False).returncode, 0)
         reports = [line for line in self.ao_log.read_text().splitlines() if line.startswith('report ')]
         self.assertEqual(len(reports), 2, reports)
-        self.assertIn('gate queued', reports[0])
+        self.assertIn('gate starting', reports[0])
         self.assertIn('gate passed', reports[1])
         for line in reports:
             self.assertIn(f'--artifact {self.page.resolve()}', line)
@@ -169,7 +169,7 @@ class ShipLocal(unittest.TestCase):
         )
         self.assertEqual(self.run_local(sandbox=False).returncode, 0)
         reports = [line.split(' ', 1) for line in self.ao_log.read_text().splitlines() if line.split(' ', 2)[1] == 'report']
-        queued = [float(at) for at, text in reports if 'gate queued' in text]
+        queued = [float(at) for at, text in reports if 'gate starting' in text]
         self.assertEqual(len(queued), 1, reports)
         self.assertTrue(started.exists(), 'the gate step never ran')
         self.assertLess(queued[0], float(started.read_text()), 'the queued page was posted after the gate had started')

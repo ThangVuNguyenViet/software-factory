@@ -6,11 +6,11 @@ no GitHub REST or GraphQL call. `libexec/ship-local` is the old name: run direct
 
 Run in the PR's worktree, with the review page FILE built (bin/ship review-page build) and everything committed. It:
   1. writes the local Merge link for HEAD (bin/ship merge-button's link: the ledger records that the page shows HEAD), and
-     a signed receipt (ship-local-receipt/1, below) with the gate queued at its place in the machine queue;
+     a signed receipt (ship-local-receipt/1, below) with the gate not yet started (state queued: waiting for the ship-gate lock);
   2. stamps FILE (ship/stamp.mjs) with the head sha, the PR link, the Merge link and the gate's state, and posts it to the worker's
      thread through the worker's harness (loop/scripts/harness.py post_page; a harness without a thread says where the page is), so
      the owner has the page while the gate waits;
-  3. runs `bin/ship gate` (the machine queue, which starts gates while the Mac has room), and when it ends restamps the page, rewrites the receipt with the
+  3. runs `bin/ship gate` (one gate at a time on the Mac, through runpane lock ship-gate), and when it ends restamps the page, rewrites the receipt with the
      gate's result and posts the page once more with that result;
   4. when the gate passed, the one code review (libexec/ship_review.py): the harness's own reviewer, started at most once per head, skipped
      for a change of docs, lock or generated files only (ship.json review.skip), at ship.json review.effort (default medium). The
@@ -259,7 +259,7 @@ def main(argv=None, prog=None):
         return result(done, gate['state'] != 'failed')
     publish(
         {'state': 'queued', 'position': None, 'commit': None, 'steps': []},
-        f'Review page for {head} (PR #{args.pr}): gate queued.',
+        f'Review page for {head} (PR #{args.pr}): gate starting.',
     )
     ran = subprocess.run([sys.executable, str(ROOT / 'bin' / 'ship'), 'gate', '--report', str(report), '--base', base_branch], check=False)
     gate = gate_from(report, head) or {'state': 'failed', 'position': None, 'commit': head, 'steps': []}

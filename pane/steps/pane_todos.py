@@ -5,6 +5,8 @@ card. A run is not linked to its to-do by Pane yet, so the to-do is found by the
 run with no such to-do attaches nothing and the profile's own cards stay the way the owner is asked.
 """
 
+import re
+
 
 def find(runpane, *keys):
     """The ref (T-n) of the open to-do whose title or summary names one of `keys`, or None. `runpane` is the step's own caller:
@@ -17,7 +19,7 @@ def find(runpane, *keys):
         if todo.get('state') in ('done', 'dropped', 'archived'):
             continue
         text = f'{todo.get("title") or ""}\n{todo.get("summary") or ""}'
-        if any(key in text for key in wanted):
+        if any(names(text, key) for key in wanted):
             return todo.get('ref')
     return None
 
@@ -28,3 +30,8 @@ def attach(runpane, todo, target, label):
         return False
     _, done = runpane('todos', 'attach', todo, str(target), '--label', label)
     return done.returncode == 0
+
+
+def names(text, key):
+    """True when `text` names `key` as a whole reference: o/r#7 is not named by o/r#70, nor Batch: b-1 by Batch: b-12."""
+    return re.search(r'(?<![\w/#-])' + re.escape(key) + r'(?![\w-])', text) is not None

@@ -74,9 +74,26 @@ class ShipGateSteps(unittest.TestCase):
         self.assertEqual(
             [call.split()[:4] for call in calls], [['lock', 'acquire', '--name', 'ship-gate'], ['lock', 'release', '--name', 'ship-gate']]
         )
-        self.assertIn('--ttl 45m', calls[0])
+        # The lock outlives the gate's own timeout (an hour by default), so a long gate never loses it to a second one.
+        self.assertIn('--ttl 65m', calls[0])
         self.assertIn('lock acquire', marker.read_text(), 'the lock was held before the first step ran')
         self.assertNotIn('lock release', marker.read_text(), 'and still held while it ran')
+
+    def test_the_lock_ttl_follows_the_gate_timeout(self):
+        log = self.fake_runpane()
+        self.config({'timeoutMinutes': 90, 'steps': [{'name': 'tests', 'run': 'true'}]})
+        self.assertEqual(self.gate().returncode, 0)
+        self.assertIn('--ttl 95m', log.read_text().splitlines()[0])
+
+    def test_gate_run_still_runs_its_command_for_one_release(self):
+        # hackathon's ship-gate.mjs, ship/run.sh and capture.py still call `ship gate-run [flags] -- command` (sf#344).
+        log = self.fake_runpane()
+        marker = Path(self.tmp.name) / 'ran'
+        done = self.ship('gate-run', '--label', 'x', '--one-per-worktree', 'ship-run', '--', 'sh', '-c', f'echo "$0" > {marker}; exit 5', 'arg')
+        self.assertEqual(done.returncode, 5, done.stderr)
+        self.assertEqual(marker.read_text().strip(), 'arg')
+        self.assertIn('ship gate-run', done.stderr)
+        self.assertFalse(log.exists(), 'it takes no lock and queues nowhere')
 
     def test_the_lock_is_released_when_a_step_fails(self):
         log = self.fake_runpane()
