@@ -556,6 +556,12 @@ class Gaps(unittest.TestCase):
                 done = self.ready(body, issues={104: 'closed'})
                 self.assertEqual(done.returncode, 1, done.stdout)
 
+    def test_two_open_prs_for_one_ticket_are_pane_s_to_prevent_not_the_ready_gate_s(self):
+        # sf#342: one Pane per branch stops a second branch at the start; the ready gate no longer parses PRs for duplicates.
+        answers = self.base_answers(pull(5, GOOD_BODY), pull(6, GOOD_BODY, ref='another'))
+        done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '5')
+        self.assertEqual(done.returncode, 0, done.stdout)
+
     def test_bullets_after_the_gap_section_are_not_gaps(self):
         done = self.ready('\n## Not done\n\n- model replies (#104)\n\n## Tests\n\n- 12 pass\n', issues={104: 'open'})
         self.assertEqual(done.returncode, 0, done.stdout)

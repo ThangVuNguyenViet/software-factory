@@ -36,6 +36,9 @@ WORKTREE = Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()).resolve()
 SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scratch')
 STATE = SCRATCH / 'sf-round.json'
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
+sys.path.insert(0, str(SF / 'pane'))
+import branches
+
 KEY = re.compile(r'(?:github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\d+)')
 PANE_NOTE = """
 
@@ -188,11 +191,11 @@ def survey(state):
         raise Stop('refused', f'The run is on {branch}, the branch of open PR #{other[0]["number"]}, which no step may touch.')
     own = next((pr for pr in prs if pr['own']), None)
     if own and own['branch'] != branch:
-        # A start of a ticket an open PR carries continues on that PR's branch (sf#228); Pane names the worktree's branch itself.
-        git('fetch', '-q', 'origin', own['branch'])
-        git('checkout', '-q', '-B', own['branch'], f'origin/{own["branch"]}')
-        if git('branch', '--show-current') != own['branch']:
-            raise Stop('refused', f"Could not check out {own['branch']}, the branch of the ticket's open PR #{own['number']}.")
+        # One Pane per branch (sf#342): the run continues the ticket's open PR on its branch, taken over from a finished Pane, or
+        # is refused naming the Pane that keeps it; a second branch for the ticket is never made.
+        refused = branches.continue_on(own['branch'], WORKTREE, own['number'], repo=run.get('repoId'))
+        if refused:
+            raise Stop('refused', f'{refused}.')
     state['branch'] = git('branch', '--show-current')
     write('survey.md', render(assets()['build'], state) + handoff(state) + PANE_NOTE)
     (SCRATCH / 'preflight.md').unlink(missing_ok=True)

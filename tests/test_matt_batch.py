@@ -21,6 +21,8 @@ FAKE_RUNPANE = textwrap.dedent("""\
     args = [a for a in sys.argv[1:] if a != '--json']
     if args[:2] == ['profiles', 'runs']:
         print(json.dumps({'ok': True, 'runs': state['runs']}))
+    elif args[:2] == ['panes', 'list']:
+        print(json.dumps({'ok': True, 'panes': state.get('panes', [])}))
     elif args[:2] == ['panels', 'open']:
         state['opened'] = args[3]
         json.dump(state, open(state_path, 'w'))
@@ -47,6 +49,8 @@ FAKE_GH = textwrap.dedent("""\
     DIFF = 'diff --git a/f{0}.ts b/f{0}.ts\\n--- a/f{0}.ts\\n+++ b/f{0}.ts\\n@@ -1 +1 @@\\n-old\\n+new {0}\\n'
     if args[:2] == ['pr', 'diff']:
         print(state.get('diffs', {}).get(args[2], DIFF.format(args[2])))
+    elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit() and 'headRefName' in args:
+        print(json.dumps({'headRefName': state.get('branches', {}).get(args[2], 'pr-' + args[2])}))
     elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit() and 'headRefOid' in args:
         print(json.dumps({'headRefOid': state.get('heads', {}).get(args[2], '')}))
     elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit():
@@ -259,6 +263,56 @@ class MattBatch(unittest.TestCase):
         self.assertEqual(last['profile'], 'sf-matt-pocock')
         self.assertIn('on map #401', last['prompt'])
         self.assertIn('fix PR #11 (o/r#403): handle the timeout', last['prompt'])
+
+    def pane_on_branch(self, branch, run_state):
+        """A Pane whose worktree has `branch` checked out, pushed and clean, with a run in `run_state`."""
+        origin, folder = self.root / 'origin.git', self.root / 'wt-fix'
+        subprocess.run(['git', 'init', '-q', '--bare', str(origin)], check=True)
+        subprocess.run(['git', 'clone', '-q', str(origin), str(folder)], check=True, capture_output=True)
+        for args in (['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x'],
+                     ['checkout', '-q', '-b', branch], ['push', '-q', '-u', 'origin', branch]):  # fmt: skip
+            subprocess.run(['git', '-C', str(folder), *args], check=True, capture_output=True)
+        state = self.state()
+        state['panes'] = [{'id': 'pane-fix', 'name': 'o/r#403: build', 'worktreePath': str(folder)}]
+        state['runs'].append({'id': 'old', 'paneId': 'pane-fix', 'prompt': 'o/r#403', 'state': run_state, 'history': []})
+        self.save(state)
+        return folder
+
+    def test_a_fix_run_opens_on_the_prs_branch_handed_over_by_its_finished_pane(self):
+        folder = self.pane_on_branch('pr-11', 'ended')
+        self.add_run('entry', 'Fix PR #11')
+        members = [{'ref': 'o/r#403', 'kind': 'fix', 'note': 'handle the timeout', 'pr': 11}]
+        done = self.step('launch', 'entry', batch={'map': '#401', 'members': members})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        launched = self.state()['launched'][-1]
+        self.assertIn('PR: #11 (check out its branch with gh pr checkout 11)', launched['prompt'])
+        branch = subprocess.run(['git', '-C', str(folder), 'branch', '--show-current'], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(branch.strip(), '', 'the old Pane let go of the branch, so the fix run holds it alone')
+
+    def test_a_fix_whose_branch_a_working_pane_keeps_is_held_and_carried_to_the_next_batch(self):
+        self.pane_on_branch('pr-11', 'running')
+        self.add_run('entry', 'Fix PR #11 and build #402')
+        members = [{'ref': 'o/r#403', 'kind': 'fix', 'note': 'fix PR #11: handle the timeout'},
+                   {'ref': 'o/r#402', 'kind': 'build', 'note': ''}]  # fmt: skip
+        done = self.step('launch', 'entry', batch={'map': '#401', 'members': members})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([l['prompt'].split(':')[0] for l in self.state()['launched']], ['o/r#402'], 'no second branch for #11')
+        held = self.batch()['members'][0]
+        self.assertEqual(held['status'], 'held')
+        self.assertIn('already has Pane "o/r#403: build" (pane-fix)', held['held'])
+        self.finish('o/r#402', 10, 'a' * 40)
+        review = next(r for r in self.state()['runs'] if r.get('profile') == 'sf-matt-batch-review')
+        scratch = self.root / 'scratch-held'
+        self.step('merge', review['paneId'], scratch=scratch, merge={'merge': [10], 'fixes': []})
+        self.assertEqual(self.step('next', review['paneId'], scratch=scratch).returncode, 0)
+        self.assertIn('fix PR #11 (o/r#403): fix PR #11: handle the timeout (held: ', self.state()['launched'][-1]['prompt'])
+
+    def test_a_batch_with_every_ticket_held_fails_saying_why(self):
+        self.pane_on_branch('pr-11', 'running')
+        self.add_run('entry', 'Fix PR #11')
+        done = self.step('launch', 'entry', batch={'members': [{'ref': 'o/r#403', 'kind': 'fix', 'note': '', 'pr': 11}]})
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('every ticket of the batch is held back; o/r#403: ', done.stderr)
 
     def test_every_run_the_batch_starts_runs_on_the_harness_it_was_launched_with(self):
         pane = self.reviewed_batch({'router': 'pi', 'griller': 'pi', 'planner': 'pi'})

@@ -42,6 +42,9 @@ SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scrat
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
 SF = Path(__file__).resolve().parent.parent.parent
 CAP = int(os.environ.get('MATT_BATCH_CAP') or 3)
+sys.path.insert(0, str(SF / 'pane'))
+import branches
+
 BATCH_LINE = re.compile(r'^Batch: (\S+)$', re.MULTILINE)
 MEMBER_LINE = re.compile(r'^Member: (\S+)$', re.MULTILINE)
 
@@ -133,20 +136,51 @@ def harness_args(batch, profile):
     return []
 
 
+PR_NUMBER = re.compile(r'\bPR #(\d+)\b')
+
+
+def fix_pr(member):
+    """The PR a fix member changes: its `pr`, else the `PR #n` its note names; None for a build."""
+    if member.get('pr'):
+        return int(member['pr'])
+    found = PR_NUMBER.search(member.get('note') or '') if member.get('kind') == 'fix' else None
+    return int(found.group(1)) if found else None
+
+
 def start_queued(batch):
     """Launch queued tickets while fewer than CAP of this batch are building."""
     building = sum(1 for member in batch['members'] if member['status'] == 'building')
     for member in batch['members']:
         if building >= CAP:
             break
-        if member['status'] != 'queued':
+        if member['status'] != 'queued' or not branch_free(batch, member):
             continue
         note = f'\nWhat must change: {member["note"]}' if member.get('note') else ''
+        note += f'\nPR: #{member["pr"]} (check out its branch with gh pr checkout {member["pr"]})' if member.get('pr') else ''
         prompt = f'{member["ref"]}: {member["kind"]} it.{note}\nBatch: {batch["id"]}\nMember: {member["ref"]}'
         member['run'] = launch_run(batch, 'sf-matt-ticket', prompt)
         member['status'] = 'building'
         building += 1
         print(f'launched {member["ref"]} as run {member["run"]}')
+
+
+def branch_free(batch, member):
+    """One Pane per branch (sf#342): a fix run checks out its PR's branch, so the Pane that holds that branch hands it over when
+    finished and clean; one that keeps it (a run going, uncommitted or unpushed work) holds the fix back, saying why, and no
+    second branch is made."""
+    if member.get('kind') != 'fix' or not member.get('pr'):
+        return True
+    done = subprocess.run(
+        ['gh', 'pr', 'view', str(member['pr']), '--json', 'headRefName'], cwd=WORKTREE, capture_output=True, text=True, check=False
+    )
+    branch = json.loads(done.stdout).get('headRefName') if done.returncode == 0 else ''
+    pane = branches.holder(branch, repo=batch.get('repoId'))
+    why = pane and branches.take(branch, pane, member['pr'])
+    if why:
+        member.update(status='held', held=why)
+        print(f'{member["ref"]} held: {why}')
+        return False
+    return True
 
 
 def launch():
@@ -156,7 +190,7 @@ def launch():
         raise Stop(f'the planner wrote no {planned}')
     plan = json.loads(planned.read_text())
     members = [
-        {'ref': m['ref'], 'kind': m.get('kind') or 'build', 'note': m.get('note') or '', 'status': 'queued'}
+        {'ref': m['ref'], 'kind': m.get('kind') or 'build', 'note': m.get('note') or '', 'pr': fix_pr(m), 'status': 'queued'}
         for m in plan.get('members') or []
     ]
     if not members:
@@ -175,6 +209,9 @@ def launch():
             'members': members,
         }
         start_queued(held['batch'])
+        held_back = [f'{m["ref"]}: {m["held"]}' for m in members if m['status'] == 'held']
+        if held_back and not any(m['status'] == 'building' for m in members):
+            raise Stop('every ticket of the batch is held back; ' + '; '.join(held_back))
     print(f'batch {batch_id}: {len(members)} tickets, {CAP} at a time; {batch_path(batch_id)}')
 
 
@@ -252,7 +289,7 @@ def finish():
 
 def ready_members(batch):
     """The batch's PRs in page order: the numbers on the page and in your reply."""
-    return [m for m in batch['members'] if m.get('pr')]
+    return [m for m in batch['members'] if m.get('pr') and m['status'] in ('ready', 'merged')]
 
 
 def pr_facts(number):
@@ -398,7 +435,7 @@ def merge():
     wanted = [int(n) for n in decided().get('merge') or []]
     with locked(batch_id) as held:
         batch = held['batch']
-        by_pr = {m.get('pr'): m for m in batch['members'] if m.get('pr')}
+        by_pr = {m['pr']: m for m in ready_members(batch)}
         for number in wanted:
             member = by_pr.get(number)
             if member is None:
@@ -441,6 +478,9 @@ def next_batch():
                         'note': f'approved but did not merge ({why}); bring it up to date with main and resolve',
                     }
                 )
+        for member in batch['members']:
+            if member['status'] == 'held':
+                fixes.append({'pr': member['pr'], 'ref': member['ref'], 'note': f'{member["note"]} (held: {member["held"]})'})
         carried = '\n'.join(f'- fix PR #{f["pr"]} ({f.get("ref", "")}): {f["note"]}' for f in fixes)
         prompt = f'The next batch after batch {batch_id}, on map {batch.get("map") or "(none)"}.'
         if carried:

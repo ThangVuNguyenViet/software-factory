@@ -7,7 +7,7 @@
 # sf#362) over batch-grill-me unchanged; the typed answer-round ask is the fallback when cards are unavailable. The skills are Matt Pocock's, installed by pane/setup.
 format: pane-profile/1
 name: sf-matt-pocock
-version: 0.2.0
+version: 0.2.1
 title: Matt Pocock's flow, from an idea to a batch of tickets
 description: A route step picks the entry; ideas are grilled in rounds you answer on cards, written up as a spec and tickets, and every unblocked ticket starts building in its own Pane, reviewed together on one page.
 loop_limit: 3
@@ -54,7 +54,7 @@ flow:
     next: spec
   plan-batch:
     agent: planner
-    goal: "Plan the next batch: every ticket in the request, or on its map, that is open and has no open blocker, plus any PR fix the request carries. Change no code. Write $PANE_SCRATCH_DIR/batch.json as {\"map\": \"<map or spec link>\", \"members\": [{\"ref\": \"<owner/repo#n>\", \"kind\": \"build|bug|fix\", \"note\": \"<what a fix must change, else empty>\"}]} and report batch ready, or report none left when nothing is unblocked"
+    goal: "Plan the next batch: every ticket in the request, or on its map, that is open and has no open blocker, plus any PR fix the request carries. Change no code. Write $PANE_SCRATCH_DIR/batch.json as {\"map\": \"<map or spec link>\", \"members\": [{\"ref\": \"<owner/repo#n>\", \"kind\": \"build|bug|fix\", \"note\": \"<what a fix must change, else empty>\", \"pr\": <the PR a fix changes, else null>}]} and report batch ready, or report none left when nothing is unblocked"
     outcomes: { batch ready: launch, none left: end }
   launch:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" launch'
