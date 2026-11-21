@@ -43,7 +43,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 sys.path.insert(0, str(ROOT / 'libexec'))
 import project_config
-from gaps import gap_bullets  # noqa: E402  A PR description's stated gaps (sf#206), read one way here and by the ticket loop.
+from gaps import gap_bullets  # A PR description's stated gaps (sf#206), read one way here and by the ticket loop.
 
 sys.path.insert(0, str(ROOT / 'pane'))
 import branches
