@@ -19,7 +19,7 @@ gets their output and exit code; an app restart ends only the waiting (libexec/s
 
 Steps the scripts run (`ship <step> --help` for each):
   path | diff | gate [--static] [--now]             report folder, diff files, the project's checks (ship.json) in the machine queue
-  pr-ready  pr-rebase  report-review  review-gate  review-page  local-ci  ci-state
+  pr-ready  pr-rebase  report-review  review-page  local-ci
   merge-button  gate-run  gate-census  gate-report  gate-postgres  ratchet  ui-references  ui-audit  check-explainer  preflight
 Old names (bin/ship-merge, bin/pr-ready, ...) still run their step for one release and say the new form on stderr.
 Old GitHub path, deprecated: request-approval, record, merge --report DIR --pr N.

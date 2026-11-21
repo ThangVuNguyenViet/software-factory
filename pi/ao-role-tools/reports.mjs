@@ -6,14 +6,13 @@
 // - A checkpoint waits up to an hour for its batch (domain.ReportBatchFallback). 41 of 150 checkpoints were delivered more than ten
 //   minutes after they were written, one 296 minutes late, and the orchestrator acted on PR states that had changed.
 // So every prompt that reaches an orchestrator passes `filterPrompt`: a report or `[from <session>]` message whose session, PR heads
-// and text were already shown is replaced by one line saying so, and a report naming a PR whose state factory-status read since is
-// marked STALE with the current state. factory-status's last answer is a file; nothing here calls GitHub.
+// and text were already shown is replaced by one line saying so. Nothing here calls GitHub; a PR's current state is its Pane's watch
+// (`runpane pr watch`, sf#343).
 
 const BLOCK_START = 'Reports since your previous turn:';
 const ENTRY = /^\[(information|checkpoint|needs_input|stuck|done)\] \[((?:\\.|[^\]])*)\]\(ao:\/\/sessions\/([^/)]+)\/([^/)]+)\)(?: \(repeated (\d+) times\))?$/u;
 const FROM = /^\[from ([A-Za-z0-9._-]+)\] /u;
 const SHA = /\b[0-9a-f]{40}\b/gu;
-const PR_REF = /(?:\/pull\/|#|\bPR )(\d+)\b/gu;
 
 /** The identity of a report for repeat checks: session, the full heads it names, and its text with whitespace folded. */
 export function reportKey(session, text) {
@@ -39,35 +38,11 @@ export function parseBlock(text) {
   return entries;
 }
 
-/** The PR rows a text names, from factory-status's last answer: [{row, reportedHead}]. */
-function namedPrs(text, project, status) {
-  const numbers = new Set([...text.matchAll(PR_REF)].map((match) => Number(match[1])));
-  return (status?.rows ?? []).filter((row) => numbers.has(row.number) && (!project || row.project === project));
-}
-
 /**
- * Why a report is out of date, or null. It is when a PR it names is MERGED or CLOSED now and the report does not say so, or its head
- * now differs from every full head the report names. With no fresh factory-status answer nothing is claimed either way.
+ * The prompt as the orchestrator should read it. `seen` is a Set of report keys already shown (kept across turns by the caller).
+ * Returns {text, changed}.
  */
-export function staleness(text, project, status, now = Date.now()) {
-  if (!status?.fetched_at || now - Date.parse(status.fetched_at) > (status.stale_after_seconds ?? 120) * 1000) return null;
-  const heads = new Set(text.match(SHA) ?? []);
-  const reasons = [];
-  for (const row of namedPrs(text, project, status)) {
-    if ((row.state === 'MERGED' || row.state === 'CLOSED') && !new RegExp(`\\b${row.state.toLowerCase()}\\b`, 'iu').test(text)) {
-      reasons.push(`#${row.number} is ${row.state}${row.merged_at ? ` since ${row.merged_at}` : ''} at head ${row.head}`);
-    } else if (heads.size && !heads.has(row.head) && row.state !== 'MERGED') {
-      reasons.push(`#${row.number} is now at head ${row.head} (${row.state}, ${row.merge_state ?? 'merge state unknown'}, checks ${row.checks ?? 'unknown'})`);
-    }
-  }
-  return reasons.length ? `STALE, factory-status at ${status.fetched_at}: ${reasons.join('; ')}. Read factory-status before acting on it.` : null;
-}
-
-/**
- * The prompt as the orchestrator should read it. `seen` is a Set of report keys already shown (kept across turns by the caller);
- * `status` is factory-status's last JSON answer or null. Returns {text, changed}.
- */
-export function filterPrompt(text, { seen, status = null, now = Date.now() }) {
+export function filterPrompt(text, { seen }) {
   let changed = false;
   const from = FROM.exec(text);
   if (from) {
@@ -96,14 +71,12 @@ export function filterPrompt(text, { seen, status = null, now = Date.now() }) {
       continue;
     }
     seen.add(key);
-    const stale = staleness(body, entry.project, status, now);
-    if (stale) changed = true;
-    inBatch.set(key, { entry, body, stale, repeated: entry.repeated, slot: out.length });
+    inBatch.set(key, { entry, body, repeated: entry.repeated, slot: out.length });
     out.push(null);
   }
   for (const item of inBatch.values()) {
     const header = item.entry.header.replace(/ \(repeated \d+ times\)$/u, '') + (item.repeated > 1 ? ` (repeated ${item.repeated} times)` : '');
-    out[item.slot] = ['', header, ...(item.stale ? [item.stale] : []), ...(item.body ? [item.body] : [])].join('\n');
+    out[item.slot] = ['', header, ...(item.body ? [item.body] : [])].join('\n');
   }
   if (!changed) return { text, changed };
   return { text: text.slice(0, start) + out.filter((line) => line !== null).join('\n') + (endTag < 0 ? '' : `\n${text.slice(end)}`), changed };

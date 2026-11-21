@@ -55,7 +55,6 @@ export const CORE = [
   'bin/ship-merge',
   'bin/ship-publish',
   'bin/merge-button',
-  'bin/merge-watch',
   'libexec/ship-local',
   'libexec/ship-merge',
   'libexec/ship-publish',
@@ -63,14 +62,12 @@ export const CORE = [
   'libexec/ship_steps.py',
   'libexec/shipgate.py',
   'libexec/merge-button',
-  'libexec/merge-watch',
   'ui/audit.mjs',
   'ui/axe.mjs',
   'libexec/ui-audit',
 ];
 // Files in a CORE folder that still name AO, each with why it stays for now. Anything new is neutral from the start.
 export const NOT_YET_NEUTRAL = {
-  'loop/scripts/reactor.py': "the reactor reads the Orchestrator's own event stream as one of its sources; a stream adapter per harness is its own change",
   'loop/assets/routine.md': "the worker's Docker label is the one AO removes with its session; a harness-neutral label needs that harness's cleanup first",
   'loop/runner.md': 'retired notes (2026-11-13) kept as history of the AO-era runner; nothing reads them',
 };

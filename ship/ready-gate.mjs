@@ -14,8 +14,8 @@
 //
 //   node ship/ready-gate.mjs (--pr N | --all) [--repo OWNER/NAME] [--local [--project ID]] [--dry-run]
 //
-// The Mac runs it without --local on every opened, pushed, reopened and ready_for_review PR: the reactor's bin/ship local-ci on-push, from the
-// default branch's copy (ship.json localCi.onPush); no GitHub Actions since 2026-11-13. --all checks every open PR. Prints one
+// Run by hand without --local for one PR, or with --all for every open PR (sf#343: nothing runs it per push now; no GitHub Actions since
+// 2026-11-13). Prints one
 // {"pr","head","action","reason"} JSON line per PR; action is keep, warn (something is missing) or ready (a draft marked ready).
 // SHIP_GH replaces gh, SHIP_PR_READY bin/ship pr-ready.
 import { execFileSync } from 'node:child_process';

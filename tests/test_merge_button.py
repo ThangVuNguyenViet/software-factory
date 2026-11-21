@@ -256,7 +256,8 @@ class FakeGitHub:
         }
         self.issues = {9: {'number': 9, 'state': 'open'}}
         self.refuse_merge = None
-        self.check_runs, self.annotations = [], {}
+        self.required = None  # `gh pr checks --required`: None is "no checks reported", else [{name, bucket, state}]
+        self.checks_error = None
 
     def answer(self, status, body):
         raw = f'HTTP/2.0 {status} X\nX-Ratelimit-Remaining: 4000\nX-Ratelimit-Reset: 9999999999\n\n{json.dumps(body)}'
@@ -275,7 +276,16 @@ class FakeGitHub:
             self.calls.append(('READY', command[3], {}))
             self.pull['draft'] = False
             return subprocess.CompletedProcess(command, 0, '', '')
-        self.test.assertEqual(command[:4], (button.ghcache.GH, 'api', '-i', '-X'))
+        if command[1:3] == ('pr', 'checks'):
+            self.test.assertEqual(command[3:], ('7', '--repo', 'o/r', '--required', '--json', 'name,bucket,state'))
+            self.calls.append(('CHECKS', command[3], {}))
+            if self.checks_error:
+                return subprocess.CompletedProcess(command, 1, '', self.checks_error)
+            if self.required is None:
+                return subprocess.CompletedProcess(command, 1, '', "no checks reported on the 'feature' branch")
+            failed = any(c['bucket'] == 'fail' for c in self.required)
+            return subprocess.CompletedProcess(command, 1 if failed else 0, json.dumps(self.required), '')
+        self.test.assertEqual(command[:4], (button.gh_rest.GH, 'api', '-i', '-X'))
         method, path, fields = command[4], command[5], dict(f.split('=', 1) for f in command[7::2])
         self.calls.append((method, path, fields))
         if (method, path) == ('GET', 'repos/o/r/pulls/7'):
@@ -287,12 +297,6 @@ class FakeGitHub:
                 return self.answer(409, {'message': 'Head branch was modified. Review and try the merge again.'})
             self.pull.update(merged=True, state='closed', merge_commit_sha=M)
             return self.answer(200, {'merged': True, 'sha': M})
-        if method == 'GET' and '/check-runs?' in path:
-            return self.answer(200, {'check_runs': self.check_runs})
-        if method == 'GET' and path.startswith('repos/o/r/check-runs/') and path.endswith('/annotations'):
-            return self.answer(200, self.annotations.get(int(path.split('/')[4]), []))
-        if method == 'GET' and path.startswith('repos/o/r/commits/') and path.endswith('/status'):
-            return self.answer(200, {'state': 'pending', 'statuses': []})
         if path.startswith('repos/o/r/issues/'):
             issue = self.issues.get(int(path.rsplit('/', 1)[1]))
             if issue is None:
@@ -306,7 +310,7 @@ class FakeGitHub:
         return [c for c in self.calls if c[0] == 'PUT']
 
     def writes(self):
-        return [c for c in self.calls if c[0] != 'GET']
+        return [c for c in self.calls if c[0] not in ('GET', 'CHECKS')]
 
 
 class WithReceipt(WithLedger):
@@ -488,13 +492,6 @@ class Button(WithReceipt):
         self.assertIsNone(ledger.claimed('o/r', 7, A))
         self.assertEqual([c[0] for c in gh.writes()], ['PUT'])
 
-    def test_below_the_quota_floor_github_is_not_asked(self):
-        self.write_receipt()
-        button.ghcache._note_rate('o/r', {'x-ratelimit-remaining': '10', 'x-ratelimit-reset': '9999999999'})
-        gh = FakeGitHub(self)
-        self.assertIn('quota is below', self.refused(gh))
-        self.assertEqual(gh.calls, [])
-
     def test_linked_issues_come_from_the_body(self):
         body = 'Closes #9, fixes o/r#12 and Resolves: #9. See #4. Fixes other/x#5.'
         self.assertEqual(button.linked_issues('o/r', body), [9, 12])
@@ -516,57 +513,38 @@ class Button(WithReceipt):
         self.assertNotIn("'graphql'", code.lower())
         self.assertNotIn('/graphql', code.lower())
         self.assertNotIn("'pr', 'merge'", code)
-        self.assertNotIn('ghcache.pull_state_or_raise', code)
         self.assertNotIn('claim-pr', code)
 
 
-BILLING = 'The job was not started because recent account payments have failed or your spending limit needs to be increased.'
+class RequiredChecks(WithReceipt):
+    """sf#343: the merge reads the PR's required checks once, with `gh pr checks --required`; only a required check that failed holds
+    it back, and no checks at all is no reason. The local receipt is the check (owner, 2026-11-13)."""
 
-
-def actions_run(run_id, conclusion='failure', annotations=1, name='static / static'):
-    return {
-        'id': run_id,
-        'name': name,
-        'status': 'completed',
-        'conclusion': conclusion,
-        'app': {'slug': 'github-actions'},
-        'output': {'title': None, 'summary': None, 'text': None, 'annotations_count': annotations},
-    }
-
-
-class HostedChecks(WithReceipt):
-    """Owner, 2026-11-13: hosted checks never hold a merge back unless one really ran and failed; the local receipt is the check."""
-
-    def test_a_check_github_refused_for_billing_does_not_stop_the_merge(self):
+    def test_no_required_checks_does_not_stop_the_merge(self):
         self.write_receipt()
         gh = FakeGitHub(self)
-        gh.check_runs = [actions_run(1), actions_run(2, name='reviewed / reviewed')]
-        gh.annotations = {1: [{'message': BILLING}], 2: [{'message': BILLING}]}
         done = self.click(gh)
         self.assertEqual(done['merged'], A)
+        self.assertIn(('CHECKS', '7', {}), gh.calls)
         self.assertEqual(gh.merges(), [('PUT', 'repos/o/r/pulls/7/merge', {'sha': A, 'merge_method': 'squash'})])
 
-    def test_a_check_that_really_ran_and_failed_stops_the_merge(self):
+    def test_a_required_check_that_failed_stops_the_merge(self):
         self.write_receipt()
         gh = FakeGitHub(self)
-        failed = actions_run(3, name='tests')
-        failed['output'] = {'title': '2 tests failed', 'summary': 'FAILED tests/test_x.py', 'annotations_count': 0}
-        gh.check_runs = [failed, actions_run(1)]
-        gh.annotations = {1: [{'message': BILLING}]}
+        gh.required = [{'name': 'tests', 'bucket': 'fail', 'state': 'FAILURE'}, {'name': 'lint', 'bucket': 'pass', 'state': 'SUCCESS'}]
         with mock.patch.object(button, 'run', gh), self.assertRaises(button.Refused) as refused:
             button.merge('o/r', 7, A, self.checkout)
         self.assertEqual(str(refused.exception), 'tests ran and failed (failure)')
         self.assertEqual(gh.merges(), [])
 
-    def test_the_confirm_page_says_ci_not_run_and_offers_the_merge(self):
+    def test_checks_that_cannot_be_read_refuse_instead_of_guessing(self):
         self.write_receipt()
         gh = FakeGitHub(self)
-        gh.check_runs = [actions_run(1)]
-        gh.annotations = {1: [{'message': BILLING}]}
-        with mock.patch.object(button, 'run', gh):
-            body = button.confirm_page('o/r', 7, A, '/c').decode()
-        self.assertIn('Hosted CI: CI not run', body)
-        self.assertIn('<form method="post"', body)
+        gh.checks_error = 'HTTP 502: Bad Gateway'
+        with mock.patch.object(button, 'run', gh), self.assertRaises(button.Refused) as refused:
+            button.merge('o/r', 7, A, self.checkout)
+        self.assertIn('the required checks could not be read: HTTP 502', str(refused.exception))
+        self.assertEqual(gh.merges(), [])
 
 
 class Conflict(WithReceipt):
@@ -804,17 +782,6 @@ class Server(WithReceipt):
         self.assertNotIn('CI', body)
         self.assertEqual(gh.writes(), [])
         merge.assert_not_called()
-
-    def test_a_waived_review_shows_without_a_warning(self):
-        self.write_receipt()
-        with (
-            mock.patch.object(button, 'run', FakeGitHub(self)),
-            mock.patch('after_merge.recorded_review', return_value='waived'),
-            mock.patch.object(button, 'review_state') as live,
-        ):
-            body = self.get({'repo': 'o/r', 'pr': '7', 'sha': A, 'checkout': '/c'})
-        self.assertIn('<p class="">Code review for this commit: waived</p>', body)
-        live.assert_not_called()
 
     def test_post_acts_once_per_token(self):
         self.write_receipt()

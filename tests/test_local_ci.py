@@ -174,27 +174,6 @@ class OnAPullRequest(unittest.TestCase):
         )
         self.assertEqual(self.local_ci('status', '--repo', 'o/r', '--sha', 'e' * 40).returncode, 3)
 
-    def test_on_push_runs_main_s_rules_not_the_prs_and_gates_a_draft_too(self):
-        marker = self.root / 'marker'
-        config = json.loads((self.checkout / 'ship.json').read_text())
-        config['localCi'] = {'onPush': [f'sh scripts/mark.sh {marker} # {{repo}} {{pr}} {{sha}}']}
-        self.ship_json(config)
-        self.git(self.checkout, 'commit', '-qam', 'onPush')
-        self.git(self.checkout, 'push', '-q', 'origin', 'main')
-        self.open_pr(draft=True)
-        with mock.patch.dict(os.environ, self.env):
-            result = local_ci.on_push('o/r', 7, start=lambda repo, pr: 'started')
-        self.assertEqual(marker.read_text().strip(), 'main')
-        self.assertEqual(result['onPush'][0]['exit'], 0)
-        self.assertEqual(result['gate'], 'started', 'no PR is ever a draft (owner, 2026-11-15), so a leftover one is gated like any')
-
-    def test_on_push_starts_the_checks_for_a_ready_pr_without_a_result(self):
-        self.open_pr()
-        started = []
-        with mock.patch.dict(os.environ, self.env):
-            result = local_ci.on_push('o/r', 7, start=lambda repo, pr: started.append((repo, pr)) or 'started')
-        self.assertEqual((result['gate'], started), ('started', [('o/r', 7)]))
-
 
 class TrainCandidates(unittest.TestCase):
     def test_takes_waiting_unrun_and_unrunnable_heads_and_leaves_the_rest_with_why(self):

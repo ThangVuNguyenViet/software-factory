@@ -2,13 +2,13 @@
 """Every merge fires the ticket loop's merge event, for every repository, whatever harness runs the workers (sf#165).
 
 The loop's merge reaction is `loop/scripts/on_github.py --event merge --repo OWNER/NAME --pr N`: it records the merge (after_merge.py),
-runs the loop, which proposes what can start in plans/reports/loop/needs-review.md (nothing is posted on GitHub). Three paths reach it,
-all on the Mac, and on_github.py runs the loop once per merge whichever comes first (ledger.loop_ran):
-  1. the terminal ship command (bin/ship merge) and the Merge button (bin/ship merge-button) fire it right after their merge;
-  2. the reactor (loop/scripts/reactor.py) hears GitHub's merge webhook, or finds the merge in its sweep, for a merge made any other way.
+runs the loop, which proposes what can start in plans/reports/loop/needs-review.md (nothing is posted on GitHub). The terminal ship
+command (bin/ship merge, which sf-step's merge runs) and the Merge button (bin/ship merge-button) fire it right after their merge; for a
+merge made elsewhere, the `pr.merged` event of the PR's Pane watch (`runpane pr watch`, sf#343) is the signal. No poller of ours reads
+GitHub. on_github.py runs the loop once per merge whichever comes first (ledger.loop_ran).
 
-The repositories are the ones the loop reads (loop/ticket-sources.json, each `remote`) and software-factory itself, so a repository
-added there gets its merges watched with no other change. REACTOR_REPOS (OWNER/NAME,...) overrides.
+The repositories are the ones the loop reads (loop/ticket-sources.json, each `remote`) and software-factory itself.
+REACTOR_REPOS (OWNER/NAME,...) overrides.
 
   merge_event.py repos                         the watched repositories, one per line
   merge_event.py fire --repo OWNER/NAME --pr N [--wait]

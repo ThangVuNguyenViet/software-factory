@@ -1,5 +1,5 @@
 """loop/scripts/merge_event.py and on_github.py (sf#165): every repository the loop reads has its merges fire the loop, and a merge
-fired twice (the ship command, then the reactor) runs the loop once."""
+fired twice (the ship command, then a Pane's pr.merged reaction) runs the loop once."""
 
 import json
 import os

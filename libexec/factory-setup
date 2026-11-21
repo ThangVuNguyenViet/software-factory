@@ -40,7 +40,7 @@ when ~/.claude/settings.json lacks it.
   - no GitHub Actions workflow (owner, 2026-11-13): hosted CI is optional and the local gate and its signed receipt are the truth, so
     a project needs no ready-gate workflow and setup installs none. A ship-reviewed caller a project still has is only checked, as a
     warning, for the permissions without which its runs fail at startup;
-  - an AO repo that is a GitHub remote, so bin/loop factory-status (the one fresh read of PR state) can list the project's PRs;
+  - an AO repo that is a GitHub remote, so Pane can watch the project's PRs (`runpane pr watch`, sf#343);
   - the rescue hook (session-archive --pre-remove) in preRemove, so AO's own workspace removal cannot lose unsaved work;
   - the spawn guard (bin/machine capacity) on every agent harness the project's roles use: for Pi, the Pi settings (PI_SETTINGS, default
     ~/.pi/agent/settings.json, read only) load a software-factory pi/ao-role-tools whose checkout has capacity-guard.mjs; for Claude
@@ -662,7 +662,7 @@ def check_project(project):
             failures.append(f'{field} names {value}, which is not on {ref}')
     failures += rules_problems(project, repo, ref)
     if not github_slug(project.get('repo') or ''):
-        failures.append(f'its AO repo {project.get("repo")!r} is not a GitHub remote, so bin/loop factory-status cannot read its PRs')
+        failures.append(f'its AO repo {project.get("repo")!r} is not a GitHub remote, so Pane cannot watch its PRs')
     if not any(str(step).endswith((RESCUE_HOOK, OLD_RESCUE_HOOK)) for step in config.get('preRemove') or []):
         failures.append(
             f'preRemove lacks the rescue hook <software-factory>/{RESCUE_HOOK}, so AO can delete unsaved work (bin/loop factory-setup {project["id"]} adds it)'

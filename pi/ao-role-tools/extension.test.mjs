@@ -60,9 +60,9 @@ test('AO lifecycle and tool_call wiring', async (t) => {
       assert.equal((await h.handlers.tool_call({ toolName: 'bash', input: { command: 'ao status' }, parentToolCallId: 'outer' })).block, true);
       assert.equal((await h.handlers.tool_call({ toolName: 'bash', input: { command: 'git status' } })).block, true);
       assert.equal(await h.handlers.tool_call({ toolName: 'bash', input: { command: 'ao spawn --prompt "Do the work"' } }), undefined);
-      const status = { toolName: 'bash', input: { command: 'orchestrator-status --project app' } };
-      assert.equal(await h.handlers.tool_call(status), undefined);
-      assert.match(status.input.command, /\/libexec\/orchestrator-status --project app$/u, 'runs software-factory\'s own copy');
+      const archive = { toolName: 'bash', input: { command: 'session-archive --apply app-1' } };
+      assert.equal(await h.handlers.tool_call(archive), undefined);
+      assert.match(archive.input.command, /\/libexec\/session-archive --apply app-1$/u, 'runs software-factory\'s own copy');
     });
     await t.test('orchestrator: long tool output, worker reports and long replies are cut by the hooks', async () => {
       const h = harness();

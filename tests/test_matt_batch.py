@@ -25,6 +25,12 @@ FAKE_RUNPANE = textwrap.dedent("""\
         state['opened'] = args[3]
         json.dump(state, open(state_path, 'w'))
         print(json.dumps({'ok': True}))
+    elif args[:2] == ['pr', 'watch']:
+        state.setdefault('watches', []).append(args[2:])
+        json.dump(state, open(state_path, 'w'))
+        if os.environ.get('FAKE_WATCH_FAILS'):
+            sys.exit('runpane: the daemon is not running')
+        print(json.dumps({'ok': True}))
     elif args[:2] == ['profiles', 'launch']:
         profile, prompt = args[2], args[args.index('--prompt') + 1]
         run = {'id': f'run-{len(state["runs"]) + 1}', 'profile': profile, 'prompt': prompt, 'state': 'running',
@@ -149,6 +155,22 @@ class MattBatch(unittest.TestCase):
         self.assertEqual(batch['members'][0]['review'], '## Spec\n\n- None for o/r#402.')
         self.assertEqual(self.finish('o/r#405', 13, 'c' * 40).returncode, 0)
         self.assertEqual(len([l for l in self.state()['launched'] if l['profile'] == 'sf-matt-batch-review']), 1)
+
+    def test_done_registers_a_pr_watch_pinned_to_the_recorded_head(self):
+        # sf#343: Pane watches every member PR from the moment the batch records its head; nothing of ours polls GitHub.
+        self.launch_four()
+        self.assertEqual(self.finish('o/r#402', 10, 'a' * 40).returncode, 0)
+        pane = next(r['paneId'] for r in self.state()['runs'] if 'Member: o/r#402' in r['prompt'])
+        self.assertEqual(self.state()['watches'], [['--pane', pane, '--url', 'https://github.com/o/r/pull/10', '--head', 'a' * 40]])
+
+    def test_a_watch_pane_refuses_stops_done_before_the_batch_records_the_member(self):
+        self.launch_four()
+        os.environ['FAKE_WATCH_FAILS'] = '1'
+        self.addCleanup(os.environ.pop, 'FAKE_WATCH_FAILS', None)
+        done = self.finish('o/r#402', 10, 'a' * 40)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('the daemon is not running', done.stderr)
+        self.assertEqual(self.batch()['members'][0]['status'], 'building')
 
     def reviewed_batch(self):
         self.launch_four()

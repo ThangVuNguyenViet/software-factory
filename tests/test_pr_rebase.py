@@ -33,16 +33,12 @@ head = sha(state['branch'])
 if path.startswith('repos/o/r/pulls?state=open'):
     body = [{'number': 7}]
 elif path == 'repos/o/r/pulls/7':
-    body = {'html_url': 'https://github.com/o/r/pull/7', 'state': 'open', 'merged': False, 'draft': state.get('draft', False),
+    body = {'number': 7, 'html_url': 'https://github.com/o/r/pull/7', 'state': 'open', 'merged': False, 'draft': state.get('draft', False),
             'head': {'ref': state['branch'], 'sha': head}, 'base': {'ref': 'main'}, 'mergeable_state': state['mergeState'],
             'mergeable': True, 'merge_commit_sha': None}
-elif path.endswith('/status'):
-    body = {'statuses': []}
-elif '/check-runs' in path:
-    body = {'check_runs': []}
 else:
     sys.exit(f'fake gh: unexpected path {path}')
-print('HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 4000\nX-Ratelimit-Reset: 9999999999\nEtag: "' + head + state['mergeState'] + '"\n')
+print('HTTP/2.0 200 OK\n')
 print(json.dumps(body))
 '''
 
@@ -88,7 +84,7 @@ class PrRebase(unittest.TestCase):
             'GIT_COMMITTER_EMAIL': 't@t',
             'GIT_CONFIG_GLOBAL': '/dev/null',
         }
-        for key in ('FAKE_GATE_FAIL', 'GH_RATE_FLOOR'):
+        for key in ('FAKE_GATE_FAIL',):
             self.env.pop(key, None)
         self.git('init', '-q', '--bare', '-b', 'main', str(self.remote), cwd=root)
         self.git('clone', '-q', str(self.remote), str(self.dev), cwd=root)

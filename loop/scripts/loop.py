@@ -1,5 +1,5 @@
 """What the ticket loop's scripts share: the tickets, the proposal and the owner's review list. No model; GitHub is read through REST
-only (loop/scripts/ghcache.py: ETags, the shared quota floor, backoff; GraphQL's quota ran out on 2026-11-12 and stopped every run),
+only (loop/scripts/gh_rest.py: one plain `gh api` read per list; GraphQL's quota ran out on 2026-11-12 and stopped every run),
 the work in progress through the harness in use (harness.py: ao, claude-project or none).
 The loop never edits a ticket. With loop.yaml `autostart.launch: true` it starts the next unblocked tickets itself, within `autostart`'s room;
 with `launch: false` nothing starts without the owner's `start <n>`. A started ticket is whatever the harness starts (launch.py).
@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import ghcache  # noqa: E402
+import gh_rest  # noqa: E402
 import pr_tickets  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,11 +74,11 @@ def repo_slug(owner_name, root):
 
 
 def rest(repo, path, max_pages=50):
-    """Every item at a REST path through ghcache. A GitHub it cannot read stops the run: an empty proposal would read as nothing to
-    do, and a closed ticket as still open."""
+    """Every item at a REST path. A GitHub it cannot read stops the run: an empty proposal would read as nothing to do, and a closed
+    ticket as still open."""
     try:
-        return ghcache.get_all(repo, path, max_pages, cwd=getattr(repo, 'root', None))[0]
-    except (ghcache.RateLimited, RuntimeError, ValueError) as failed:
+        return gh_rest.get_all(path, max_pages, cwd=getattr(repo, 'root', None))
+    except (RuntimeError, ValueError) as failed:
         raise SystemExit(f"loop: could not read GitHub's issues: {failed}") from None
 
 
@@ -336,8 +336,8 @@ def pull_requests(root=ROOT, sources=None):
             continue
         try:
             slug = repo_slug(owner_name, root)
-            pulls = ghcache.get_all(slug, f'repos/{slug}/pulls?state=all&sort=created&direction=desc&per_page=100', max_pages=3, cwd=root)[0]
-        except (SystemExit, ghcache.RateLimited, RuntimeError, ValueError):
+            pulls = gh_rest.get_all(f'repos/{slug}/pulls?state=all&sort=created&direction=desc&per_page=100', max_pages=3, cwd=root)
+        except (SystemExit, RuntimeError, ValueError):
             return None
         found += [
             {'number': p['number'], 'state': 'MERGED' if p.get('merged_at') else p['state'].upper(), 'title': p['title'],
@@ -406,7 +406,7 @@ def superseded(pulls, issue_of):
 
 
 def issue_reader(sources, root=ROOT):
-    """issue_of(repo, n) for superseded(): the issue through ghcache, None for a repository off GitHub or a read that failed."""
+    """issue_of(repo, n) for superseded(): the issue by one REST read, None for a repository off GitHub or a read that failed."""
     slugs = {name.lower(): on_github(source) for name, source in sources.items()}
 
     def issue_of(repo, number):
@@ -415,8 +415,8 @@ def issue_reader(sources, root=ROOT):
             return None
         slug = repo_slug(owner_name, root)
         try:
-            return ghcache.get_json(slug, f'repos/{slug}/issues/{number}', max_age=600)[0]
-        except (ghcache.RateLimited, RuntimeError, ValueError):
+            return gh_rest.get_json(f'repos/{slug}/issues/{number}', cwd=root)
+        except (RuntimeError, ValueError):
             return None
 
     return issue_of

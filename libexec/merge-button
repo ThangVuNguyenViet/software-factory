@@ -22,10 +22,9 @@ What a click does
   review of it, as the harness in use reports it (loop/scripts/harness.py; `none` when the harness has no reviewer). The page's form carries a one-time token; only POST /merge with that token acts. Then, holding a per-PR lock:
    1. Logs the click (plans/reports/loop/events.jsonl in the checkout) before anything else.
    2. Refuses, in plain words, a missing or invalid receipt, a receipt for another head, a PR that is not open, a branch that
-      moved, or a sha the latest page does not show. GitHub is read by REST only, as the owner's gh login: the PR, and the hosted checks
-      on the head through loop/scripts/ci_state.py. Hosted checks never hold a merge back unless one really ran and failed: a job
-      GitHub never started (billing, no runner, zero steps) is NOT RUN and ignored. The local gate receipt for the exact head is the
-      check (owner, 2026-11-13).
+      moved, or a sha the latest page does not show. GitHub is read as the owner's gh login: the PR by one REST read, and its
+      required checks by one `gh pr checks --required` at merge time (sf#343); only a required check that failed holds a merge back.
+      The local gate receipt for the exact head is the check (owner, 2026-11-13).
    2b. A conflict with the base is not a refusal. The click starts ONE quick agent for that conflict through the harness in use
       (harness.py start_agent: a session, or a start request its coordinator opens; a short prompt, one per reviewed head, recorded in
       the ledger). With no harness that can start it, the conflict and the agent's task are recorded and the PR says so. It resolves the conflict keeping both sides' intent and runs
@@ -36,7 +35,7 @@ What a click does
       moved. Never GraphQL and never a harness's own merge here: one may read GitHub through GraphQL, whose quota runs out.
    4. Claims the merge in the ledger (repo, pr, head); only the winner does the one bookkeeping step: the receipt summary as the PR's
       note in the ledger (printed, and listed in the loop's needs-review.md), the issues the PR body closes closed by REST, and one line
-      to the worker through the harness (harness.py tell: the session that wrote the receipt, or the record its coordinator reads). Nothing is deleted. A second click, the merge event or the merge-watch poller
+      to the worker through the harness (harness.py tell: the session that wrote the receipt, or the record its coordinator reads). Nothing is deleted. A second click or the merge event
       finds the claim and only acknowledges it.
    5. Fires the ticket loop's merge event (loop/scripts/merge_event.py, detached): the loop lists what can start in needs-review.md.
   No PR or issue comment is ever posted (owner, 2026-11-17): what one used to say goes to the output and ledger.add_note.
@@ -60,8 +59,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
-import ci_state
-import ghcache
+import gh_rest
 import harness
 import ledger
 import merge_event
@@ -89,11 +87,9 @@ def run(*command, cwd=None, timeout=900):
 
 
 def gh(method, path, *fields, repo=None):
-    """One GitHub REST call as the owner's gh login: (status, JSON body or {}). Never GraphQL. Notes the quota for the floor."""
-    done = run(ghcache.GH, 'api', '-i', '-X', method, path, *[a for f in fields for a in ('-f', f)], timeout=120)
-    status, headers, body = ghcache.parse_response(done.stdout or '')
-    if repo:
-        ghcache._note_rate(repo, headers)
+    """One GitHub REST call as the owner's gh login: (status, JSON body or {}). Never GraphQL."""
+    done = run(gh_rest.GH, 'api', '-i', '-X', method, path, *[a for f in fields for a in ('-f', f)], timeout=120)
+    status, _, body = gh_rest.parse_response(done.stdout or '')
     try:
         answer = json.loads(body) if body.strip() else {}
     except ValueError:
@@ -104,10 +100,7 @@ def gh(method, path, *fields, repo=None):
 
 
 def pull_state(repo, pr):
-    """The PR now, from ONE REST read (GET repos/R/pulls/N). Refuses below the quota floor instead of asking."""
-    seen = ghcache.rate(repo)
-    if seen and seen[0] < ghcache.RATE_FLOOR and time.time() < seen[1]:
-        raise Refused(f'the GitHub API quota is below {ghcache.RATE_FLOOR}; it resets at {time.strftime("%H:%M", time.localtime(seen[1]))}')
+    """The PR now, from ONE REST read (GET repos/R/pulls/N)."""
     status, pull = gh('GET', f'repos/{repo}/pulls/{pr}', repo=repo)
     if status != 200:
         raise Refused(f'GitHub could not be read ({status or "no answer"}): {pull.get("message", "")}')
@@ -136,14 +129,6 @@ def review_state(pr_url, sha, session=None):
     return adapter().review_state(pr_url, sha, session)
 
 
-def review_with_waiver(repo, pr, pr_url, sha, session=None):
-    """The review state the confirm page and the merge note show: 'waived' when the owner opted out of the review of this head
-    (bin/ship review-gate opt-out), else the harness's live state."""
-    from after_merge import recorded_review
-
-    return 'waived' if recorded_review(repo, pr, sha) == 'waived' else review_state(pr_url, sha, session)
-
-
 def log_click(checkout, **event):
     path = Path(checkout) / 'plans/reports/loop/events.jsonl'
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -151,19 +136,17 @@ def log_click(checkout, **event):
         events.write(json.dumps({'event': 'merge-click', 'from': 'merge-button', 'at': ledger.now(), **event}) + '\n')
 
 
-def hosted_checks(repo, sha):
-    """[(name, state, why)] of the hosted checks on `sha`, through ci_state (REST only). A job GitHub never started is not-run."""
-
-    def get(path):
-        status, body = gh('GET', path, repo=repo)
-        return body if status == 200 else None
-
-    return ci_state.commit_states(get, repo, sha)
-
-
-def failed_checks(repo, sha):
-    """The hosted checks on `sha` that really ran and failed, as one line each; [] when none did (a check that never ran is ignored)."""
-    return [f'{name} ran and failed ({why})' for name, state, why in hosted_checks(repo, sha) if state == ci_state.FAILED]
+def failed_checks(repo, pr):
+    """The PR's required checks that failed, as one line each, from one `gh pr checks --required` at merge time (sf#343). [] when none
+    failed or none are required ("no checks reported"); a read that fails otherwise refuses, so a merge never rests on a guess."""
+    done = run(gh_rest.GH, 'pr', 'checks', str(pr), '--repo', repo, '--required', '--json', 'name,bucket,state', timeout=120)
+    try:
+        found = json.loads(done.stdout) if done.stdout.strip() else []
+    except ValueError:
+        found = None
+    if found is None or (done.returncode not in (0, 8) and not found and 'no checks reported' not in (done.stderr or '').lower()):
+        raise Refused(f'the required checks could not be read: {(done.stderr or done.stdout or "no answer").strip()[-300:]}')
+    return [f'{check["name"]} ran and failed ({check.get("state", "").lower()})' for check in found if check.get('bucket') == 'fail']
 
 
 def conflicted(pull):
@@ -188,7 +171,7 @@ def checks(repo, pr, sha):
     if pull['mergeable'] is None and pull['state'] == 'OPEN':
         reasons.append('GitHub has not finished checking whether it merges cleanly; open the link again in a minute')
     if not reasons:
-        reasons += failed_checks(repo, sha)
+        reasons += failed_checks(repo, pr)
     if not reasons:
         reasons += sdlc_reasons(repo, pr)
     return pull, receipt, reasons
@@ -225,10 +208,10 @@ def merge(repo, pr, sha, checkout, session=None):
 def merge_head(repo, pr, reviewed, head, pull, receipt, session=None, resolved=None):
     """Merges `head` by its sha (one REST PUT) and does the bookkeeping once. `reviewed` is the head the page showed; a different
     `head` is the quick agent's resolution of it, named in the merge note."""
-    review = review_with_waiver(repo, pr, pull['url'], reviewed, session)
+    review = review_state(pull['url'], reviewed, session)
     if pull['isDraft']:
         # No PR is ever a draft (owner, 2026-11-15): one left over is marked ready, then merged. REST cannot leave draft.
-        done = run(ghcache.GH, 'pr', 'ready', str(pr), '--repo', repo, timeout=120)
+        done = run(gh_rest.GH, 'pr', 'ready', str(pr), '--repo', repo, timeout=120)
         if done.returncode:
             raise Refused(f'the draft could not be marked ready: {(done.stderr or done.stdout).strip()[-300:]}')
     merge_commit = rest_merge(repo, pr, head)
@@ -239,7 +222,7 @@ def merge_head(repo, pr, reviewed, head, pull, receipt, session=None, resolved=N
         return {'merged': head, **facts, 'handled': 'already, by another path'}
     outcome = bookkeep(repo, pr, head, merge_commit, pull, receipt, review, reviewed=reviewed, resolved=resolved)
     ledger.finish(repo, pr, head, outcome)
-    # The loop's merge event now, not when the reactor next hears of it (sf#165): it lists what can start, once per merge.
+    # The loop's merge event now (sf#165): it lists what can start, once per merge.
     outcome['loop'] = merge_event.fire(repo, pr)
     return {'merged': head, **facts, 'outcome': outcome}
 
@@ -499,7 +482,7 @@ def confirm_page(repo, pr, sha, checkout):
         pull, receipt, reasons = checks(repo, pr, sha)
     except Refused as refused:
         return page('Cannot merge', f'<h1>Cannot merge PR {html.escape(str(pr))}</h1><p class="bad">{html.escape(str(refused))}</p>')
-    review = review_with_waiver(repo, pr, pull['url'], sha)
+    review = review_state(pull['url'], sha)
     rows = [
         (
             f'<p><a href="{html.escape(pull["url"])}">{html.escape(repo)}#{html.escape(str(pr))}</a>, '
@@ -516,10 +499,7 @@ def confirm_page(repo, pr, sha, checkout):
             ),
             f'<p>Review page: <a href="{html.escape(page_url)}">{html.escape(receipt["page"])}</a></p>',
         ]
-    rows.append(f'<p class="{"" if review in (REVIEW_DONE, "waived") else "warn"}">Code review for this commit: {html.escape(review)}</p>')
-    hosted = hosted_checks(repo, sha) if not reasons else []
-    if hosted:
-        rows.append(f'<p>Hosted CI: {html.escape(ci_state.page_label([state for _, state, _ in hosted]))}</p>')
+    rows.append(f'<p class="{"" if review == REVIEW_DONE else "warn"}">Code review for this commit: {html.escape(review)}</p>')
     known = ledger.resolution(repo, pr, sha)
     if known and known.get('state') == 'unresolved':
         reasons = [*reasons, f'the quick agent could not resolve {known.get("file")} ({known.get("why")})']

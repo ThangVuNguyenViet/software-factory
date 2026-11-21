@@ -6,7 +6,8 @@ batch of tickets is one sf-matt-ticket run per ticket, and this script is the jo
 
 launch  (sf-matt-pocock)        reads $PANE_SCRATCH_DIR/batch.json, which the planner wrote, saves the batch to
                                 $PANE_SESSION_DIR/matt-batches/<id>.json, and launches sf-matt-ticket runs, CAP at a time.
-done    (sf-matt-ticket)        records this run's PR, head sha and two-axis review in the batch, launches the next queued
+done    (sf-matt-ticket)        has Pane watch this run's PR at its head (`runpane pr watch`, sf#343), records the PR, head
+                                sha and two-axis review in the batch, launches the next queued
                                 ticket, and when no ticket is left launches sf-matt-batch-review: the batch is reviewed once.
 page    (sf-matt-batch-review)  builds one page for the batch from GitHub and what the ticket runs reported (what changed,
                                 the two-axis review), with a graph of where the lines changed, through software-factory's
@@ -179,6 +180,15 @@ def pull_request():
     return found[0]
 
 
+def watch(pr):
+    """Pane's durable watch of the member's PR, pinned to the head the batch records (sf#343): a push, a check, a conflict or a
+    merge made elsewhere reaches this Pane as an event. No poller of ours reads GitHub."""
+    pane = ['--pane', os.environ['PANE_SESSION_ID']] if os.environ.get('PANE_SESSION_ID') else []
+    _, done = runpane('pr', 'watch', *pane, '--url', pr['url'], '--head', pr['headRefOid'])
+    if done.returncode != 0:
+        raise Stop(f'Pane could not watch {pr["url"]}: {(done.stderr or done.stdout).strip()[-400:]}')
+
+
 def patch_id(number):
     """The PR's change as git patch-id --verbatim: equal across a rebase that changed no line, '' when GitHub can't say."""
     diff = subprocess.run(['gh', 'pr', 'diff', str(number)], cwd=WORKTREE, capture_output=True, text=True, check=False)
@@ -210,6 +220,7 @@ def finish():
     run = current_run()
     batch_id, ref = named(run, BATCH_LINE, 'Batch'), named(run, MEMBER_LINE, 'Member')
     pr = pull_request()
+    watch(pr)
     with locked(batch_id) as held:
         batch = held['batch']
         if batch is None:

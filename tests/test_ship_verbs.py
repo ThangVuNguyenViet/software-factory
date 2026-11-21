@@ -45,12 +45,12 @@ class ShipVerbs(unittest.TestCase):
                 self.assertIn(f"ship_steps.alias('{script}', sys.argv[1:])", alias.read_text())
 
     def test_the_alias_says_its_new_form_once_and_passes_arguments_and_exit_code(self):
-        new = run(SHIP, 'ci-state', 'only-one-arg')
-        old = run(ROOT / 'bin' / 'ci-state', 'only-one-arg')
+        new = run(SHIP, 'report-review', 'only-one-arg')
+        old = run(ROOT / 'bin' / 'report-review', 'only-one-arg')
         self.assertEqual(new.returncode, 2)
         self.assertEqual((old.returncode, old.stdout), (new.returncode, new.stdout))
         said = old.stderr.splitlines()
-        self.assertEqual(said[0], 'ci-state: renamed to `ship ci-state` (sf#184); `bin/ci-state` goes after one release.')
+        self.assertEqual(said[0], 'report-review: renamed to `ship report-review` (sf#184); `bin/report-review` goes after one release.')
         self.assertEqual(said[1:], new.stderr.splitlines())
         self.assertNotIn('renamed', new.stderr)
 

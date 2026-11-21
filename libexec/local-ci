@@ -9,11 +9,6 @@ and should not rely on github actions & things at all. Issues and PRs are meant 
         The checks a push used to get from Actions: a throwaway worktree of the repository's Mac checkout at the PR's head, ship.json's
         localCi.prepare (installs), `ship gate --static` (or the whole gate with --full) against the PR's own base, then `post`. The
         worktree is removed whatever happened. A head that already has a result for that kind is not run again (--force runs it).
-  local-ci on-push --repo OWNER/NAME --pr N [--sha SHA]
-        What a project's pull_request workflows did on a push: ship.json's localCi.onPush commands, run from the default branch's copy
-        of the files they need (localCi.onPushPaths), never the PR's, so a PR cannot change the rule that judges it; then `run` in the
-        background for any open PR whose head has no local result yet (no PR is ever a draft, owner 2026-11-15).
-        software-factory's reactor calls it for every new head.
   local-ci train --repo OWNER/NAME [--pr N ...] [--exclude N ...] [--dry-run] [--json]     (also `ship train`)
         One full gate for every open PR to the default branch whose head has no passing local/gate (owner, 2026-11-18, sf#239). Takes
         each non-draft PR whose head has no local/gate, or one that waits for the train or could not run; leaves out a head that passed,
@@ -34,10 +29,9 @@ record; the commit status is the same result shown on the PR, posted with the ow
 
 ship.json, all keys optional:
   "localCi": {
-    "prepare": "<shell command run in a fresh worktree before the gate, such as dependency installs>",
-    "onPush": ["<command with {repo}, {pr}, {sha} filled in>", ...],
-    "onPushPaths": ["ship.json", "scripts"]        what of the default branch onPush needs (default: ship.json and scripts)
+    "prepare": "<shell command run in a fresh worktree before the gate, such as dependency installs>"
   }
+Nothing runs per push any more (sf#343): the pre-push hook runs libexec/fast-checks and the profile's gate step gates the head.
 
 LOCAL_CI_PREPARE is the install for a head whose ship.json names none. LOCAL_CI_CHECKOUTS (JSON {"owner/name": "/path"}) names the checkouts; otherwise ~/Workspace/<name>. LOCAL_CI_GH replaces gh.
 Runs on macOS's /usr/bin/python3 (3.9).
@@ -62,7 +56,6 @@ CONTEXTS = {'full': 'local/gate', 'static': 'local/static'}
 # The local/gate description of a head that waits for `ship train` (ship.json "gateMode": "train"); the train takes these heads.
 TRAIN_WAITING = 'Waiting for the train gate'
 TRAIN_RUNNING = 'Train gate running on the Mac'
-DEFAULT_ON_PUSH_PATHS = ['ship.json', 'scripts']
 # GitHub cuts a status description at 140 characters.
 DESCRIPTION_LIMIT = 140
 
@@ -340,62 +333,6 @@ def run(repo, pr, full=False, force=False, pull=None):
             sh(['git', 'worktree', 'remove', '--force', str(where)], cwd=checkout)
             sh(['git', 'worktree', 'prune'], cwd=checkout)
             shutil.rmtree(work, ignore_errors=True)
-
-
-def fill(command, **values):
-    return command.format(**{key: str(value) for key, value in values.items()})
-
-
-def on_push(repo, pr, sha=None, start=None):
-    """ship.json localCi.onPush from the default branch's files, then a background `run` for a ready PR with no local result."""
-    pull = pull_of(repo, pr)
-    sha = sha or pull['head']
-    result = {'repo': repo, 'pr': int(pr), 'sha': sha}
-    if pull['state'] != 'open' or pull['head'] != sha:
-        return {**result, 'result': 'skipped', 'why': 'the PR is closed or moved on'}
-    checkout = checkout_for(repo)
-    sh(['git', 'fetch', '-q', 'origin', f'+refs/heads/{pull["default"]}:refs/remotes/origin/{pull["default"]}'], cwd=checkout)
-    main_ref = f'origin/{pull["default"]}'
-    config = json.loads(sh(['git', 'show', f'{main_ref}:ship.json'], cwd=checkout).stdout or '{}')
-    local = config.get('localCi') or {}
-    ran = []
-    if local.get('onPush'):
-        with tempfile.TemporaryDirectory(prefix='local-ci-main-') as tmp:
-            paths = local.get('onPushPaths') or DEFAULT_ON_PUSH_PATHS
-            archive = subprocess.run(['git', 'archive', main_ref, *paths], cwd=checkout, capture_output=True, check=False)
-            if archive.returncode == 0:
-                subprocess.run(['tar', '-x', '-C', tmp], input=archive.stdout, check=False)
-            for command in local['onPush']:
-                done = subprocess.run(
-                    fill(command, repo=repo, pr=pr, sha=sha),
-                    shell=True,
-                    cwd=tmp,
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                    env={**os.environ, 'SOFTWARE_FACTORY': os.environ.get('SOFTWARE_FACTORY') or str(ROOT)},
-                )
-                ran.append({'command': command, 'exit': done.returncode, 'out': (done.stdout + done.stderr).strip()[-300:]})
-    result['onPush'] = ran
-    if read_record(repo, sha, 'static') or read_record(repo, sha, 'full'):
-        result['gate'] = 'already has a local result'
-    else:
-        result['gate'] = (start or start_background)(repo, pr)
-    return result
-
-
-def start_background(repo, pr):
-    log = state_root() / 'run.log'
-    log.parent.mkdir(parents=True, exist_ok=True)
-    with open(log, 'a') as out:
-        subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), 'run', '--repo', repo, '--pr', str(pr)],
-            stdout=out,
-            stderr=out,
-            start_new_session=True,
-            cwd=ROOT,
-        )
-    return 'started'
 
 
 # The train ----------------------------------------------------------------------------------------------------------------------------
@@ -707,10 +644,6 @@ def main(argv=None):
     p.add_argument('--pr', required=True, type=int)
     p.add_argument('--full', action='store_true')
     p.add_argument('--force', action='store_true')
-    p = commands.add_parser('on-push')
-    p.add_argument('--repo', required=True)
-    p.add_argument('--pr', required=True, type=int)
-    p.add_argument('--sha')
     p = commands.add_parser('train')
     p.add_argument('--repo', required=True)
     p.add_argument('--pr', type=int, action='append', default=[], help='only these PRs (repeat)')
@@ -743,8 +676,6 @@ def main(argv=None):
         result = train(args.repo, args.pr, args.exclude, args.dry_run)
         print(json.dumps(result) if args.json else train_text(result))
         return 0 if result['result'] in ('success', 'dry-run', 'nothing') else 3 if result['result'] == 'busy' else 1
-    elif args.command == 'on-push':
-        print(json.dumps(on_push(args.repo, args.pr, args.sha)))
     else:
         kind = next(kind for kind, context in CONTEXTS.items() if context == args.context)
         record = read_record(args.repo, args.sha, kind)

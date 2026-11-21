@@ -29,8 +29,5 @@
       { "name": "Script imports", "kind": "imports-ts", "root": ".", "exclude": ["tests/fixtures", "plans"], "watch": ["design/", "explainer/", "procedures/"] }
     ]
   },
-  "localCi": {
-    "onPush": ["node ship/ready-gate.mjs --repo {repo} --pr {pr}"],
-    "onPushPaths": ["ship.json", "ship", "bin", "libexec", "loop/scripts"]
-  }
+  "localCi": {}
 }
