@@ -3,18 +3,18 @@
 # this PR is ready. There is no merge card here: the batch review page is where you review and merge it.
 format: pane-profile/1
 name: sf-matt-ticket
-version: 0.1.0
+version: 0.1.1
 title: Build one ticket of a batch, test-first, with a two-axis review
 description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR joins its batch's review page.
 loop_limit: 2
 
 agents:
   implementer:
-    runs: claude/claude-sonnet-5-5
+    runs: pi/claude-sonnet-5-5
     effort: medium
     skills: [implement, tdd, diagnosing-bugs, codebase-design]
   reviewer:
-    runs: claude/claude-opus-5-5
+    runs: pi/claude-opus-5-5
     effort: high
     skills: [code-review]
 
