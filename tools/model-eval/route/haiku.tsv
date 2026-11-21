@@ -1,0 +1,20 @@
+b79c05d3	tickets	tickets	tickets The request names existing tickets (#237–#243), an open PR (#260) to rework, and a specific next batch of build work against an agre
+12bc92cc	idea	tickets	**tickets**: The design is already approved (Q-19) and a FOOD-1 spec issue exists to update, so nothing needs sharpening before building. 
+9a5f1614	tickets	tickets	tickets The design is approved and the request is to fix faults B1-B7 in existing tickets, then build, so nothing needs sharpening first. 
+bab4bfd8	idea	idea	idea No spec or tickets exist yet; the settled design still needs `/to-spec`, then `/to-tickets`. 
+725a5f9b	tickets	idea	idea  The approved design still needs a spec and tickets before anything gets built, so it hasn't reached the agent-ready stage yet. 
+e49109eb	idea	idea	**idea**: The request sets a broad direction (Pane-native review and human steps, no new claude.ai artifacts) that still needs sharpening in
+0faee499	tickets	tickets	tickets Five bug tickets are ready to build now, not a spec to sharpen.  I haven't read the brief or run `runpane report`. I have no file-re
+4f4ddbf9	idea	tickets	tickets  The request starts from filed issues #345 and #346 and an existing audit list, so the work is already defined as buildable batches 
+65b2c8a8	tickets	tickets	tickets This is a bug ticket to build now, not an idea that needs sharpening. 
+54f09ef9	tickets	tickets	tickets Bug ticket to build now, so it belongs in the agent-ready build path rather than sharpening. 
+f0627107	tickets	tickets	**tickets**: The request points to five filed issues in ThangVuNguyenViet/software-factory that are ready to build as one batch. 
+63630320	tickets	tickets	tickets The request is a build-now infra ticket with an existing brief, so it's agent-ready work rather than something to sharpen. 
+ff308784	tickets	tickets	tickets It's a build-now infra ticket with an existing brief, so it belongs in the tickets flow, not idea sharpening. 
+79803a47	tickets	tickets	tickets  Issues #76 to #79 are already filed and ready to build, with blocking edges set. 
+e27dcc92	idea	idea	idea  The request is a broad direction with no agreed scope yet. The audit list is a starting point that still needs sharpening before it be
+c84d8ad6	tickets	tickets	tickets  Tickets are already settled and the request is to file them and build them as a batch. 
+09c3ba87	tickets	tickets	tickets This is a bug ticket to build now, so it belongs in the tickets path. 
+c7c10beb	tickets	tickets	tickets The request names a specific existing batch ("the next batch after 261120-2304-7c5e066b") to build, so it's ready-to-build work rath
+7c5e066b	tickets	tickets	tickets It refers to a follow-on batch after an existing one, so agent-ready work already exists, not an unsharpened idea. 
+7727b34a	tickets	tickets	tickets Both issues are already filed and agent-ready, so they go straight to building as one batch. 

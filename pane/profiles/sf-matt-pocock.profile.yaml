@@ -13,7 +13,8 @@ loop_limit: 3
 
 agents:
   router:
-    runs: pi/claude-opus-5-5
+    # Sonnet: on 21 Nov it matched Opus on 20 of 20 real route calls; Haiku matched 17 of 20 (tools/model-eval/route).
+    runs: pi/claude-sonnet-5-5
     effort: medium
     skills: [ask-matt]
   griller:

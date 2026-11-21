@@ -17,6 +17,10 @@ agents:
   planner: null
   reviewer: null
   orchestrator: null
+  implementer:
+    runs: pi/claude-sonnet-5-5
+  qa-lead:
+    runs: pi/claude-sonnet-5-5
   code-reviewer:
     runs: pi/claude-opus-5-5
     effort: high
