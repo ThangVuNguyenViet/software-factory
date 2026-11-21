@@ -272,7 +272,7 @@ class SfTicketRun(unittest.TestCase):
         main = self.pane.root / 'fixture'
         session, scratch = self.pane.root / 'main-session', self.pane.root / 'main-scratch'
         done = subprocess.run(
-            [sys.executable, str(self.sf / 'pane' / 'steps' / 'sf-step'), 'survey'], cwd=main, capture_output=True, text=True,
+            [sys.executable, str(self.sf / 'pane' / 'steps' / 'sf-step'), 'survey'], cwd=main, capture_output=True, text=True, check=False,
             env={**self.pane.env(), 'PANE_SESSION_ID': run['paneId'], 'PANE_WORKSPACE_PATH': str(main), 'PANE_SCRATCH_DIR': str(scratch),
                  'PANE_SESSION_DIR': str(session), 'PANE_RUNPANE_BIN': self.pane.runpane_bin(), 'PATH': f'{self.pane.root / "fakes"}:{FAKEBIN}:/usr/bin:/bin'},
         )  # fmt: skip

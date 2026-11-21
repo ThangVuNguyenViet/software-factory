@@ -75,4 +75,3 @@ def problems(config, root):
         if harness is not None and not (isinstance(harness, str) and harness.strip()):
             out.append(f'ship.json agents.{agent}.harness is not a CLI name')
     return out
-
