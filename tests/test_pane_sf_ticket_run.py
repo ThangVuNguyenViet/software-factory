@@ -1,6 +1,6 @@
 """sf-ticket runs in an isolated Pane (sf#254): Pane's headless daemon with its own PANE_DIR and HOME, the sf-ticket profile installed,
 fake agents in every agent step, fake `claude` behind `runpane ask`, and a fixture software-factory whose `bin/ship` and `gh` are the
-fakes of tests/test_ticket_run.py, so nothing reaches GitHub. The `run:` steps are the real pane/steps/sf-step and the real ticket-run
+fakes of tests/ticket_fakes.py, so nothing reaches GitHub. The `run:` steps are the real pane/steps/sf-step and the real ticket-run
 scripts. It asserts only what the owner sees: the run's steps, the cards it raised and their answers, the outcome record, and which
 ship commands ran.
 
@@ -246,6 +246,43 @@ class SfTicketRun(unittest.TestCase):
         self.assertIn('names no ticket', record['next'])
         self.assertEqual(self.pane.briefs(), {})  # no agent ran
         self.assertEqual(self.ship_calls(), [])
+
+    def test_a_run_on_the_branch_of_another_open_pr_is_refused_before_any_agent_runs(self):
+        # The survey holds at its `gh pr list` while the run's worktree is put on graph-124, the branch of open PR #12.
+        (self.fake / 'gh-hold').write_text('')
+        run = self.launch({})
+        self.pane.wait(run['id'], lambda r: any('pr list' in line for line in self.gh_calls()), what='the survey reading the PRs')
+        (worktree,) = (self.pane.root / 'fixture' / 'worktrees').glob('sf-ticket-*')  # the run's, not Pane's _reserve-* spare
+        git(worktree, 'checkout', '-q', '-b', 'graph-124')
+        (self.fake / 'gh-hold').unlink()
+        run = self.pane.waiting_on(run['id'], 'stopped', timeout=120)
+
+        self.assertEqual(self.pane.steps(run), [('survey', 'refused')])
+        record = self.outcome(run)
+        self.assertEqual(record['outcome'], 'refused')
+        self.assertIn('graph-124, the branch of open PR #12', record['next'])
+        self.assertEqual(self.pane.briefs(), {})  # no agent ran
+        self.assertEqual(self.ship_calls(), [])
+
+    def test_a_survey_in_the_main_checkout_is_refused(self):
+        # Pane always runs a profile in a worktree of its own, so this runs the survey step in the main checkout as a tab of a live
+        # run would: the run's Pane, Session folder and scratch folder in its environment.
+        run = self.launch({'implement': ['needs you']})
+        run = self.pane.waiting_on(run['id'], 'unblock-builder', timeout=120)
+        main = self.pane.root / 'fixture'
+        session, scratch = self.pane.root / 'main-session', self.pane.root / 'main-scratch'
+        done = subprocess.run(
+            [sys.executable, str(self.sf / 'pane' / 'steps' / 'sf-step'), 'survey'], cwd=main, capture_output=True, text=True,
+            env={**self.pane.env(), 'PANE_SESSION_ID': run['paneId'], 'PANE_WORKSPACE_PATH': str(main), 'PANE_SCRATCH_DIR': str(scratch),
+                 'PANE_SESSION_DIR': str(session), 'PANE_RUNPANE_BIN': self.pane.runpane_bin(), 'PATH': f'{self.pane.root / "fakes"}:{FAKEBIN}:/usr/bin:/bin'},
+        )  # fmt: skip
+
+        self.assertEqual(done.returncode, 1, done.stderr + done.stdout)
+        record = json.loads((session / 'sf-runs' / run['id'] / 'outcome.json').read_text())
+        self.assertEqual(record['outcome'], 'refused')
+        self.assertIn('the main checkout', record['next'])
+        self.assertFalse((scratch / 'survey.md').exists())  # no build brief for the main checkout
+        self.assertEqual(git(main, 'status', '--porcelain'), '')  # nothing touched it
 
     def test_a_run_resumes_at_its_step_after_pane_restarts_without_running_anything_twice(self):
         run = self.launch({'implement': ['pushed'], 'code-review': ['approved'], 'try-it': ['passed']})

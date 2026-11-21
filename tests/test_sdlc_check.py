@@ -382,8 +382,8 @@ CONFIGS = ROOT / 'tests' / 'fixtures' / 'project-config'
 
 class ProjectConfig(unittest.TestCase):
     """sf#257: a driven project's one config, its ship.json read from its default branch, is checked by the start gate, so a
-    misconfigured project fails at `start <n>`, not mid-run. The step order is software-factory's; a project overrides the harness of an agent and
-    models only."""
+    misconfigured project fails at `start <n>`, not mid-run. The step order is software-factory's; a project overrides the harness of an agent
+    only."""
 
     run_check = SdlcCheck.run_check
     base_answers = SdlcCheck.base_answers

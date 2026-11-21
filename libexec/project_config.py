@@ -5,9 +5,10 @@ fails at start, not mid-run. `sdlc-check --gate start` checks it on the project'
   steps | gate     the gate: a non-empty list of {name, run} steps, or one command (bin/ship reads either)
   ui.globs         the files that count as UI, a list of glob strings; [] says no file is UI here
   gateMode         absent, or "train" (bin/ship: the full gate waits for `ship train`)
-  agents           per-agent overrides, {agent: {"harness": "<cli>"}}: the CLI that runs one of the sf-ticket profile's agents
-                   (`runpane profiles launch sf-ticket --agent-harness <agent>=<cli>`). The agents are the ones the steps of
-                   pane/profiles/sf-ticket.profile.yaml name; the steps, their order and their tools stay software-factory's.
+  agents           per-agent overrides, {agent: {"harness": "<cli>"}}, for the agents the steps of
+                   pane/profiles/sf-ticket.profile.yaml name. Validated only: nothing launches sf-ticket from a project's config
+                   yet, so the owner passes `--agent-harness <agent>=<cli>` at launch. The steps, their order and their tools stay
+                   software-factory's.
 
 Every other key (ci, design, localCi, review, ...) belongs to the tools that read it and is not checked here.
 """
@@ -75,11 +76,3 @@ def problems(config, root):
             out.append(f'ship.json agents.{agent}.harness is not a CLI name')
     return out
 
-
-def overrides(config):
-    """{agent: {harness}} the project set, only that key: what a launch passes as `--agent-harness <agent>=<cli>`."""
-    return {
-        agent: {key: value for key, value in override.items() if key in OVERRIDES}
-        for agent, override in ((config or {}).get('agents') or {}).items()
-        if isinstance(override, dict)
-    }
