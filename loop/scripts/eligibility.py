@@ -130,7 +130,7 @@ def supersede_claims(every):
     return [(other, match.group(1)) for other in every for match in SUPERSEDING.finditer(ticket_text(other))]
 
 
-def check_superseded(ticket, claims, text):
+def check_replaced(ticket, claims, text):
     """The ticket's own Status says superseded, or another open ticket of the same repository says it supersedes or replaces this one."""
     reasons = ['its Status says superseded'] if OWN_STATUS.search(text) else []
     is_issue = ticket.get('source') == 'github'
@@ -187,7 +187,7 @@ def check_age(ticket, limit):
 
 def rule_reasons(ticket, claims, history, config, patterns, roots, text, deleted=was_deleted):
     root = Path(ticket['base']) if ticket.get('source') != 'github' else roots.get(ticket['repo'])
-    return (check_merged(ticket, history) + check_superseded(ticket, claims, text) + check_parked(ticket, patterns)
+    return (check_merged(ticket, history) + check_replaced(ticket, claims, text) + check_parked(ticket, patterns)
             + check_paths(root, text, deleted) + check_age(ticket, config['close_after_days']))
 
 
