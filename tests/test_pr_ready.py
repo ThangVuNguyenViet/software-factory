@@ -148,7 +148,12 @@ class PrReady(unittest.TestCase):
         self.assertIn('UNSTABLE', done.stderr)
 
     def test_unstable_from_a_check_with_no_verdict_is_ready(self):
-        runs = {'check_runs': [{'name': 'static / static', 'conclusion': 'cancelled'}, {'name': 'reviewed / reviewed', 'conclusion': 'startup_failure'}]}
+        runs = {
+            'check_runs': [
+                {'name': 'static / static', 'conclusion': 'cancelled'},
+                {'name': 'reviewed / reviewed', 'conclusion': 'startup_failure'},
+            ]
+        }
         self.fake.answers(pull('unstable'), runs, {'statuses': []})
         done = self.ready()
         self.assertEqual(done.returncode, 0, done.stderr)

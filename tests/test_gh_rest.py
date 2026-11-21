@@ -29,7 +29,9 @@ class FakeGh:
 
 class GhRest(unittest.TestCase):
     def test_a_list_follows_its_link_pages(self):
-        fake = FakeGh({'repos/o/r/pulls?page=1': answer(200, '[1, 2]', link='repos/o/r/pulls?page=2'), 'repos/o/r/pulls?page=2': answer(200, '[3]')})
+        fake = FakeGh(
+            {'repos/o/r/pulls?page=1': answer(200, '[1, 2]', link='repos/o/r/pulls?page=2'), 'repos/o/r/pulls?page=2': answer(200, '[3]')}
+        )
         original = gh_rest.request
         gh_rest.request = lambda path, cwd=None, **kw: original(path, cwd=cwd, run=fake)
         self.addCleanup(setattr, gh_rest, 'request', original)
@@ -38,7 +40,7 @@ class GhRest(unittest.TestCase):
 
     def test_a_refused_read_is_an_error_naming_the_path(self):
         fake = FakeGh({'repos/o/r/issues/9': answer(404, '{"message": "Not Found"}')})
-        status, _, body = gh_rest.request('repos/o/r/issues/9', run=fake)
+        status, _, _ = gh_rest.request('repos/o/r/issues/9', run=fake)
         self.assertEqual(status, 404)
         original = gh_rest.request
         gh_rest.request = lambda path, cwd=None, **kw: original(path, cwd=cwd, run=fake)

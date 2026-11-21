@@ -31,7 +31,6 @@ import re
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 READY = ('CLEAN', 'HAS_HOOKS')
 WHY = {
