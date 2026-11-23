@@ -1,0 +1,370 @@
+"""The batch review page (sf#367): the batch's diff, drawn by code from each PR's real `gh pr diff`, never described by an agent.
+
+    render(batch_id, map_ref, prs) -> html
+
+1. a system view first: one diagram of which modules each PR touches, how many lines it adds and removes there, and which
+   modules more than one PR touches, then the same as a table with the files each PR adds or deletes;
+2. each PR's diff, unified, syntax-highlighted, one collapsible block per file; a PR that only removes is summarised by file;
+3. one verdict line per PR: Approved, or its Must-Fix list, and whether it still merges cleanly on main.
+
+The page is the Approvals card's Summary, which Pane renders with scripts and network off, so it has no script, no remote
+asset and no web font: everything is inline HTML, CSS and SVG. Each `pr` is a dict with number, url, title, ref, head, summary,
+review, diff and conflicts. The module parses on Python 3.9 (macOS's /usr/bin/python3).
+"""
+
+import html
+import re
+
+FILE_LINES = 400  # diff lines shown per file; the rest is counted and left to GitHub
+PAGE_LINES = 8000  # diff lines shown on the whole page, so the page stays well under Pane's 4 MiB Summary limit
+OPEN_BELOW = 60  # a file with fewer changed lines than this starts open
+
+# Diffs ---------------------------------------------------------------------------------------------------------------------------
+
+
+def parse_diff(text):
+    """One dict per file of a `git diff`: path, old_path, status, additions, deletions, binary, and its lines from the first hunk."""
+    files, current, in_hunk = [], None, False
+    for line in (text or '').splitlines():
+        if line.startswith('diff --git '):
+            found = re.match(r'diff --git a/(.*) b/(.*)$', line)
+            old, new = (found.group(1), found.group(2)) if found else ('', line[len('diff --git ') :])
+            current = {'path': new, 'old_path': old, 'status': 'modified', 'additions': 0, 'deletions': 0, 'binary': False, 'lines': []}
+            files.append(current)
+            in_hunk = False
+            continue
+        if current is None:
+            continue
+        if in_hunk and not line.startswith('@@'):
+            if line.startswith('+'):
+                current['additions'] += 1
+            elif line.startswith('-'):
+                current['deletions'] += 1
+            elif line.startswith('\\'):
+                continue
+            current['lines'].append(line)
+            continue
+        if line.startswith('@@'):
+            in_hunk = True
+            current['lines'].append(line)
+        elif line.startswith('new file mode'):
+            current['status'] = 'added'
+        elif line.startswith('deleted file mode'):
+            current['status'] = 'deleted'
+        elif line.startswith('rename from '):
+            current['status'], current['old_path'] = 'renamed', line[len('rename from ') :]
+        elif line.startswith('rename to '):
+            current['path'] = line[len('rename to ') :]
+        elif line.startswith('Binary files'):
+            current['binary'] = True
+        elif line.startswith('+++ ') and line[4:] != '/dev/null':
+            current['path'] = line[6:] if line.startswith('+++ b/') else line[4:]
+        elif line.startswith('--- ') and line[4:] != '/dev/null':
+            current['old_path'] = line[6:] if line.startswith('--- a/') else line[4:]
+    for file in files:
+        if file['status'] != 'renamed':
+            file['old_path'] = file['old_path'] if file['status'] != 'added' else ''
+    return files
+
+
+def module(path):
+    """A file's module: its first two folders, `(root)` for a file at the top."""
+    folders = path.split('/')[:-1]
+    return '/'.join(folders[:2]) if folders else '(root)'
+
+
+MUST_FIX_LABEL = re.compile(
+    r'^(?P<indent>[ \t]*)(?P<lead>#{1,6}[ \t]+|[-*+][ \t]+|\d+[.)][ \t]+)?(?P<bold>\**)[ \t]*must[- ]?fix(?:es)?\b[ \t]*'
+    r'(?:\((?P<paren>[^)]*)\))?[ \t]*\**[ \t]*(?P<colon>:?)[ \t]*\**[ \t]*(?P<rest>.*?)[ \t]*$',
+    re.IGNORECASE,
+)
+LIST_ITEM = re.compile(r'^(?P<indent>[ \t]*)(?:[-*+]|\d+[.)])[ \t]+(?P<text>.*?)[ \t]*$')
+SECTION_END = re.compile(r'^[ \t]*(?:#{1,6}[ \t]|\*\*[^*]+\*\*:?[ \t]*$)')
+NONE_VALUE = re.compile(r'^[\s*_`.:(\[-]*(?:none|nothing|n/?a|0)\b', re.IGNORECASE)
+
+
+def must_fix(review):
+    """The Must-Fix items of a two-axis review; none means approved. A Must-Fix label (a heading, a bold line or a list item)
+    carries its item on the same line, or a list under it; `none`, `nothing`, `n/a` and `(none)` say there is nothing."""
+    lines = (review or '').splitlines()
+    items, k = [], 0
+    while k < len(lines):
+        found = MUST_FIX_LABEL.match(lines[k])
+        k += 1
+        if not found or not (found.group('lead') or found.group('bold') or found.group('colon')):
+            continue
+        if NONE_VALUE.match(found.group('paren') or '') or NONE_VALUE.match(found.group('rest')):
+            continue
+        heading = (found.group('lead') or '').startswith('#')
+        if found.group('rest') and not heading:
+            items.append(found.group('rest'))
+            continue
+        under, k = section(lines, k, None if heading or not found.group('lead') else len(found.group('indent').expandtabs()))
+        items += under
+    return items
+
+
+def section(lines, k, nested_below):
+    """The items under a label from line k, and the line after them: the top list's items, else the first line of prose. Under
+    a list-item label (`nested_below` is its indent) only the lines indented deeper; under a heading or bold line, up to the next."""
+    found, prose, depth = [], [], None
+    while k < len(lines):
+        line = lines[k]
+        if line.strip():
+            indent = len(line) - len(line.lstrip())
+            if nested_below is not None and indent <= nested_below:
+                break
+            if nested_below is None and SECTION_END.match(line):
+                break
+            item = LIST_ITEM.match(line)
+            if item and (depth is None or len(item.group('indent').expandtabs()) <= depth):
+                depth = len(item.group('indent').expandtabs())
+                found.append(item.group('text'))
+            elif not item and depth is None:
+                prose.append(line.strip())
+        k += 1
+    if not found and prose:
+        found = prose[:1]
+    return [text for text in found if not NONE_VALUE.match(text)], k
+
+
+# Highlighting --------------------------------------------------------------------------------------------------------------------
+
+KEYWORDS = {
+    'and', 'as', 'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'def', 'default', 'del', 'do', 'elif',
+    'else', 'except', 'export', 'extends', 'false', 'False', 'finally', 'for', 'from', 'function', 'if', 'import', 'in', 'is',
+    'lambda', 'let', 'new', 'None', 'not', 'null', 'or', 'pass', 'raise', 'return', 'static', 'switch', 'this', 'throw', 'true',
+    'True', 'try', 'type', 'undefined', 'var', 'void', 'while', 'with', 'yield', 'fi', 'then', 'esac', 'local', 'echo', 'exit',
+}  # fmt: skip
+TOKEN = re.compile(
+    r'(?P<str>"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|`(?:[^`\\]|\\.)*`)'
+    r'|(?P<com>(?:#|//).*$)'
+    r'|(?P<num>\b\d[\d_.]*\b)'
+    r'|(?P<word>\b[A-Za-z_][A-Za-z0-9_]*\b)'
+)
+COMMENTS_BY_SUFFIX = {'#': ('.py', '.sh', '.yaml', '.yml', '.toml', '.rb', ''), '//': ('.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.dart', '.go', '.rs', '.swift', '.kt', '.java', '.c', '.h', '.css')}  # fmt: skip
+PLAIN = ('.md', '.txt', '.json', '.html', '.csv', '.lock')
+
+
+def highlight(code, path):
+    """One line of code as HTML: strings, comments, numbers and keywords marked, everything escaped. Markdown and data stay plain."""
+    if path.endswith(PLAIN):
+        return html.escape(code)
+    suffix = '.' + path.rsplit('.', 1)[1] if '.' in path.rsplit('/', 1)[-1] else ''
+    out, last = [], 0
+    for found in TOKEN.finditer(code):
+        kind = found.lastgroup
+        text = found.group(0)
+        if kind == 'com' and suffix not in COMMENTS_BY_SUFFIX['#' if text.startswith('#') else '//']:
+            continue
+        if kind == 'word' and text not in KEYWORDS:
+            continue
+        out.append(html.escape(code[last : found.start()]))
+        out.append(f'<span class="tok-{"kw" if kind == "word" else kind}">{html.escape(text)}</span>')
+        last = found.end()
+    out.append(html.escape(code[last:]))
+    return ''.join(out)
+
+
+# The page ------------------------------------------------------------------------------------------------------------------------
+
+STYLE = """
+:root{--bg:#fff;--text:#1f2328;--muted:#59636e;--line:#d1d9e0;--add:#e6ffec;--addx:#1a7f37;--del:#ffebe9;--delx:#cf222e;
+--hunk:#ddf4ff;--warn:#9a6700;--warnbg:#fff8c5;--code:#f6f8fa;--kw:#8250df;--str:#0a3069;--com:#6e7781;--num:#0550ae}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--text:#e6edf3;--muted:#9198a1;--line:#3d444d;--add:#12261e;--addx:#3fb950;
+--del:#25171c;--delx:#f85149;--hunk:#121d2f;--warn:#d29922;--warnbg:#2e2a1a;--code:#161b22;--kw:#d2a8ff;--str:#a5d6ff;--com:#8b949e;--num:#79c0ff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
+main{max-width:1200px;margin:0 auto;padding:20px 16px 48px}h1{font-size:22px;margin:0 0 4px}h2{font-size:18px;margin:32px 0 8px}
+h3{font-size:15px;margin:16px 0 6px}.muted{color:var(--muted)}a{color:inherit}
+nav ol{padding-left:20px;margin:8px 0}nav li{margin:2px 0}
+.verdict{margin:6px 0;padding:6px 10px;border-radius:6px;background:var(--add)}.verdict.fix{background:var(--del)}
+.badge{display:inline-block;font-size:12px;font-weight:600;border-radius:6px;padding:1px 8px;margin-left:6px;color:var(--warn);background:var(--warnbg)}
+.num-add{color:var(--addx)}.num-del{color:var(--delx)}
+table{border-collapse:collapse;width:100%;margin:6px 0}th,td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;color:var(--muted);font-weight:600}td code{word-break:break-all}
+svg{max-width:100%;height:auto;display:block;margin:8px 0}svg text{fill:var(--text);font:12px -apple-system,system-ui,sans-serif}
+svg .box{fill:var(--code);stroke:var(--line)}svg .shared{stroke:var(--warn);stroke-width:2}
+details.file{border:1px solid var(--line);border-radius:6px;margin:8px 0;overflow:hidden}
+details.file>summary{cursor:pointer;padding:6px 10px;background:var(--code);font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace}
+table.diff{font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;margin:0;table-layout:fixed}
+table.diff td{border:0;padding:0 8px;white-space:pre-wrap;word-break:break-all}table.diff td.ln{width:48px;color:var(--muted);text-align:right;user-select:none}
+table.diff td.sg{width:16px;user-select:none}tr.add td{background:var(--add)}tr.del td{background:var(--del)}tr.hunk td{background:var(--hunk);color:var(--muted)}
+.tok-kw{color:var(--kw)}.tok-str{color:var(--str)}.tok-com{color:var(--com);font-style:italic}.tok-num{color:var(--num)}
+.cut{padding:6px 10px;color:var(--muted)}
+"""
+
+STATUS_WORD = {'added': 'added', 'deleted': 'deleted', 'renamed': 'renamed', 'modified': ''}
+
+
+def e(text):
+    return html.escape(str(text), quote=True)
+
+
+def counts(additions, deletions):
+    return f'<span class="num-add">+{additions}</span> <span class="num-del">−{deletions}</span>'
+
+
+def verdict(pr):
+    items = must_fix(pr.get('review'))
+    line = ('Must-Fix: ' + '; '.join(items)) if items else 'Approved on Standards and Spec'
+    if not (pr.get('review') or '').strip():
+        line = 'No review recorded'
+    conflict = '<span class="badge">Conflicts with main: send back to rebase</span>' if pr.get('conflicts') else ''
+    return f'<p class="verdict{" fix" if items or pr.get("conflicts") else ""}">{e(line)}{conflict}</p>'
+
+
+def system_view(prs):
+    """The batch as one diagram: each PR on the left, each module it touches on the right, a line per pair as thick as the lines
+    changed there, green when it mostly adds and red when it mostly removes; a module more than one PR touches is outlined."""
+    touched = {}  # module -> {pr number: [additions, deletions, added files, deleted files]}
+    for pr in prs:
+        for file in pr['files']:
+            cell = touched.setdefault(module(file['path']), {}).setdefault(pr['number'], [0, 0, [], []])
+            cell[0] += file['additions']
+            cell[1] += file['deletions']
+            if file['status'] == 'added':
+                cell[2].append(file['path'])
+            if file['status'] == 'deleted':
+                cell[3].append(file['path'])
+    modules = sorted(touched, key=lambda name: (-len(touched[name]), name))
+    row, top = 34, 24
+    height = top + max(len(prs), len(modules), 1) * row + 10
+    left_w, right_x, width = 260, 600, 900
+    pr_y = {pr['number']: top + i * row for i, pr in enumerate(prs)}
+    mod_y = {name: top + i * row for i, name in enumerate(modules)}
+    biggest = max([sum(c[:2]) for cells in touched.values() for c in cells.values()] or [1]) or 1
+    parts = [f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="Which modules each PR changes">']
+    parts.append(f'<text x="8" y="14" class="muted">PRs</text><text x="{right_x}" y="14">Modules</text>')
+    for name in modules:
+        for number, (adds, dels, _, _) in touched[name].items():
+            stroke = 'var(--addx)' if adds >= 2 * dels else 'var(--delx)' if dels >= 2 * adds else 'var(--muted)'
+            thick = 1.5 + 8 * (adds + dels) / biggest
+            y1, y2 = pr_y[number] + 12, mod_y[name] + 12
+            parts.append(
+                f'<path d="M{left_w},{y1} C{(left_w + right_x) / 2},{y1} {(left_w + right_x) / 2},{y2} {right_x},{y2}" '
+                f'fill="none" stroke="{stroke}" stroke-opacity=".7" stroke-width="{thick:.1f}"/>'
+            )
+    for pr in prs:
+        y = pr_y[pr['number']]
+        title = f'#{pr["number"]} {pr.get("title", "")}'
+        title = title if len(title) <= 34 else title[:33] + '…'
+        parts.append(f'<a href="#pr-{pr["number"]}"><rect class="box" x="4" y="{y}" width="{left_w - 4}" height="24" rx="5"/>')
+        parts.append(f'<text x="12" y="{y + 16}">{e(title)}</text></a>')
+    for name in modules:
+        y = mod_y[name]
+        adds = sum(c[0] for c in touched[name].values())
+        dels = sum(c[1] for c in touched[name].values())
+        shared = ' shared' if len(touched[name]) > 1 else ''
+        parts.append(f'<rect class="box{shared}" x="{right_x}" y="{y}" width="{width - right_x - 4}" height="24" rx="5"/>')
+        parts.append(
+            f'<text x="{right_x + 8}" y="{y + 16}">{e(name)}</text>'
+            f'<text x="{width - 12}" y="{y + 16}" text-anchor="end">+{adds} −{dels}</text>'
+        )
+    parts.append('</svg>')
+    rows = []
+    for name in modules:
+        for number, (adds, dels, added, deleted) in sorted(touched[name].items()):
+            what = ''.join(f'<div>adds <code>{e(p)}</code></div>' for p in added)
+            what += ''.join(f'<div>deletes <code>{e(p)}</code></div>' for p in deleted)
+            rows.append(
+                f'<tr><td>{e(name)}</td><td><a href="#pr-{number}">#{number}</a></td><td>{counts(adds, dels)}</td><td>{what}</td></tr>'
+            )
+    shared = [name for name in modules if len(touched[name]) > 1]
+    note = (
+        f'<p>More than one PR changes {", ".join(f"<strong>{e(n)}</strong>" for n in shared)} (outlined); merge order matters there.</p>'
+        if shared else ''
+    )  # fmt: skip
+    table = '<table><thead><tr><th>Module</th><th>PR</th><th>Lines</th><th>Files added or deleted</th></tr></thead>'
+    return (
+        f'<section id="system"><h2>The batch as a system</h2>{"".join(parts)}{note}{table}<tbody>{"".join(rows)}</tbody></table></section>'
+    )
+
+
+def file_block(file, budget):
+    """One file's diff as a collapsible table; returns (html, lines shown)."""
+    changed = file['additions'] + file['deletions']
+    title = f'<code>{e(file["path"])}</code>'
+    if file['status'] == 'renamed':
+        title = f'<code>{e(file["old_path"])}</code> → {title}'
+    word = STATUS_WORD.get(file['status'], '')
+    head = f'<summary>{title} {counts(file["additions"], file["deletions"])}{f" · {word}" if word else ""}</summary>'
+    if file['binary']:
+        return f'<details class="file">{head}<p class="cut">Binary file; open it on GitHub.</p></details>', 0
+    limit = min(FILE_LINES, max(budget, 0))
+    shown, rows, old_no, new_no = file['lines'][:limit], [], 0, 0
+    for line in shown:
+        if line.startswith('@@'):
+            found = re.match(r'@@ -(\d+)(?:,\d+)? \+(\d+)', line)
+            old_no, new_no = (int(found.group(1)), int(found.group(2))) if found else (0, 0)
+            rows.append(f'<tr class="hunk"><td class="ln"></td><td class="ln"></td><td class="sg"></td><td>{e(line)}</td></tr>')
+            continue
+        sign, code = line[:1], line[1:]
+        if sign == '+':
+            rows.append(
+                f'<tr class="add"><td class="ln"></td><td class="ln">{new_no}</td><td class="sg">+</td><td>{highlight(code, file["path"])}</td></tr>'
+            )
+            new_no += 1
+        elif sign == '-':
+            rows.append(
+                f'<tr class="del"><td class="ln">{old_no}</td><td class="ln"></td><td class="sg">−</td><td>{highlight(code, file["path"])}</td></tr>'
+            )
+            old_no += 1
+        else:
+            rows.append(
+                f'<tr><td class="ln">{old_no}</td><td class="ln">{new_no}</td><td class="sg"></td><td>{highlight(code, file["path"])}</td></tr>'
+            )
+            old_no, new_no = old_no + 1, new_no + 1
+    left = len(file['lines']) - len(shown)
+    cut = f'<p class="cut">{left} more lines in this file; open it on GitHub.</p>' if left else ''
+    opened = ' open' if changed < OPEN_BELOW else ''
+    return f'<details class="file"{opened}>{head}<table class="diff">{"".join(rows)}</table>{cut}</details>', len(shown)
+
+
+def pr_section(index, pr, budget):
+    files = pr['files']
+    adds, dels = sum(f['additions'] for f in files), sum(f['deletions'] for f in files)
+    parts = [
+        f'<section id="pr-{pr["number"]}"><h2>{index}. <a href="{e(pr["url"])}">#{pr["number"]}</a> {e(pr.get("title", ""))}</h2>',
+        f'<p class="muted">Ticket {e(pr.get("ref", ""))} · head <code>{e(pr.get("head", "")[:12])}</code> · {counts(adds, dels)} in {len(files)} files</p>',
+        verdict(pr),
+    ]
+    if (pr.get('summary') or '').strip():
+        parts.append(f'<details><summary class="muted">What the builder said</summary><pre>{e(pr["summary"].strip())}</pre></details>')
+    if files and adds == 0:
+        rows = ''.join(
+            f'<tr><td><code>{e(f["path"])}</code></td><td>{STATUS_WORD.get(f["status"]) or "lines removed"}</td><td>{counts(0, f["deletions"])}</td></tr>'
+            for f in files
+        )
+        parts.append(
+            f'<h3>Only removes</h3><table><thead><tr><th>File</th><th></th><th>Lines</th></tr></thead><tbody>{rows}</tbody></table>'
+        )
+    else:
+        for file in files:
+            block, used = file_block(file, budget)
+            budget -= used
+            parts.append(block)
+    if not files:
+        parts.append('<p class="muted">GitHub returned no diff for this PR.</p>')
+    parts.append('</section>')
+    return ''.join(parts), budget
+
+
+def render(batch_id, map_ref, prs):
+    prs = [dict(pr, files=parse_diff(pr.get('diff'))) for pr in prs]
+    toc = ''.join(
+        f'<li><a href="#pr-{pr["number"]}">#{pr["number"]} {e(pr.get("title", ""))}</a> {counts(sum(f["additions"] for f in pr["files"]), sum(f["deletions"] for f in pr["files"]))}'
+        f'{" <span class=badge>Conflicts with main</span>" if pr.get("conflicts") else ""}</li>'
+        for pr in prs
+    )
+    budget, sections = PAGE_LINES, []
+    for index, pr in enumerate(prs, 1):
+        section, budget = pr_section(index, pr, budget)
+        sections.append(section)
+    title = f'Batch {batch_id}: {len(prs)} PRs'
+    lead = f'Map {e(map_ref)}. ' if map_ref else ''
+    return (
+        f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+        f'<title>{e(title)}</title><style>{STYLE}</style></head><body><main>'
+        f'<h1>{e(title)}</h1><p class="muted">{lead}Each PR merges only at the head shown here. Decide each one on the card.</p>'
+        f'<nav><ol>{toc}</ol></nav>{system_view(prs)}{"".join(sections)}</main></body></html>\n'
+    )
