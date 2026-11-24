@@ -415,6 +415,17 @@ class Housekeep(unittest.TestCase):
         own = {'source': 'github', 'own': True, 'repo': 'hackathon', 'number': 35}
         self.assertTrue(loop.mentions({'title': 'x', 'body': 'Fixes #35'}, own))
 
+    def test_a_link_under_not_done_is_a_gap_not_a_ticket_the_pr_carries(self):
+        # sf#284: the gaps stage makes a PR link an open ticket it does not carry under Not done; that link never names the ticket.
+        ticket = {'source': 'github', 'own': True, 'repo': 'software-factory', 'number': 257}
+        url = 'https://github.com/ThangVuNguyenViet/software-factory/issues/257'
+        for body in (f'Closes #282\n\n## Not done\n\n- the pilot: {url}\n', 'Closes #282\n\n## Still missing\n\n- replies, software-factory#257\n',
+                     'Closes #282\n\n**Not done here**\n- replies, Ticket: 257\n'):
+            with self.subTest(body=body):
+                self.assertFalse(loop.mentions({'title': 'x', 'body': body, 'repo': 'software-factory'}, ticket))
+        outside = f'Ticket: 257\n\n## Not done\n\n- the pilot: {url}/258\n\n## Tests\n\n- ok\n'
+        self.assertTrue(loop.mentions({'title': 'x', 'body': outside, 'repo': 'software-factory'}, ticket), 'a name outside the gaps still counts')
+
     def test_a_legacy_file_a_merged_pr_names_is_settled(self):
         import housekeep
         every = [{'source': 'file', 'number': 312, 'status': 'needs-triage', 'title': 'A job plans', 'path': 'docs/wayfinder/e/issues/312-a-job-plans.md'},

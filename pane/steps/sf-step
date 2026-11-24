@@ -7,7 +7,7 @@ Pane runs each `run:` step as a tab's own process in the run's worktree; exit 0 
 second. A command step gets no input from the run but its environment, so this reads the run from `runpane profiles runs` (its prompt,
 and the agents' reported summaries and the owner's answers in its history) and keeps the round's state in the run's scratch folder
 (`$PANE_SCRATCH_DIR/sf-round.json`), which every tab of the run shares. Each step pipes that state to procedures/ticket/scripts, the
-same scripts durable-run ran (PR #283), unchanged, and merges their outputs back. An agent step reads what it needs from a file a
+ticket scripts, unchanged, and merges their outputs back. An agent step reads what it needs from a file a
 `run:` step wrote there, named in its goal (survey.md, review.md, qa.md, preflight.md).
 
 A step that stops the round writes the outcome record first, then exits non-zero for the profile's one stop card. The outcome record is
@@ -36,6 +36,9 @@ WORKTREE = Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()).resolve()
 SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scratch')
 STATE = SCRATCH / 'sf-round.json'
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
+sys.path.insert(0, str(SF / 'pane'))
+import branches
+
 KEY = re.compile(r'(?:github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\d+)')
 PANE_NOTE = """
 
@@ -118,7 +121,7 @@ def assets():
 
 
 def script(name, state):
-    """One of procedures/ticket/scripts, as durable-run runs it: {"state", "assets"} on stdin, its outputs merged into the state."""
+    """One of procedures/ticket/scripts, as sf-step runs it: {"state", "assets"} on stdin, its outputs merged into the state."""
     done = subprocess.run(
         [sys.executable, str(TICKET / 'scripts' / f'{name}.py')], cwd=WORKTREE, capture_output=True, text=True, check=False,
         input=json.dumps({'state': state, 'assets': assets()}), env={**os.environ, 'AIP_WORKDIR': str(WORKTREE)},
@@ -173,7 +176,9 @@ def survey(state):
     state.update(run=run['id'], session=run.get('sessionId'), prompt=run.get('prompt') or '')
     if not found:
         raise Stop('refused', f'The prompt names no ticket (OWNER/REPO#N): {state["prompt"]!r}.')
-    checkout = next((line[len('worktree ') :] for line in git('worktree', 'list', '--porcelain').splitlines() if line.startswith('worktree ')), '')
+    checkout = next(
+        (line[len('worktree ') :] for line in git('worktree', 'list', '--porcelain').splitlines() if line.startswith('worktree ')), ''
+    )
     state.update(repo=found.group(1), number=int(found.group(2)), checkout=checkout, workdir=str(WORKTREE))
     script('survey', state)
     script('method', state)
@@ -186,11 +191,11 @@ def survey(state):
         raise Stop('refused', f'The run is on {branch}, the branch of open PR #{other[0]["number"]}, which no step may touch.')
     own = next((pr for pr in prs if pr['own']), None)
     if own and own['branch'] != branch:
-        # A start of a ticket an open PR carries continues on that PR's branch (sf#228); Pane names the worktree's branch itself.
-        git('fetch', '-q', 'origin', own['branch'])
-        git('checkout', '-q', '-B', own['branch'], f'origin/{own["branch"]}')
-        if git('branch', '--show-current') != own['branch']:
-            raise Stop('refused', f'Could not check out {own["branch"]}, the branch of the ticket\'s open PR #{own["number"]}.')
+        # One Pane per branch (sf#342): the run continues the ticket's open PR on its branch, taken over from a finished Pane, or
+        # is refused naming the Pane that keeps it; a second branch for the ticket is never made.
+        refused = branches.continue_on(own['branch'], WORKTREE, own['number'], repo=run.get('repoId'))
+        if refused:
+            raise Stop('refused', f'{refused}.')
     state['branch'] = git('branch', '--show-current')
     write('survey.md', render(assets()['build'], state) + handoff(state) + PANE_NOTE)
     (SCRATCH / 'preflight.md').unlink(missing_ok=True)
@@ -203,7 +208,9 @@ def preflight(state):
     try:
         script('preflight', state)
     except RuntimeError as failed:
-        write('preflight.md', f'# The preflight failed on {state["head"][:12]}\n\nFix this, commit, and report again.\n\n```\n{failed}\n```\n')
+        write(
+            'preflight.md', f'# The preflight failed on {state["head"][:12]}\n\nFix this, commit, and report again.\n\n```\n{failed}\n```\n'
+        )
         print(failed)
         return False
     (SCRATCH / 'preflight.md').unlink(missing_ok=True)
@@ -275,7 +282,10 @@ def asks(state):
         if state['ui_review'] != 'ship':
             held = closed(state)
             raise Stop(held['outcome'], held['next'])
-    write('qa.md', f'Try the change end to end on this branch. The builder\'s summary: {state["summary"]}\n\n{state.get("diff", "")}' + handoff(state))
+    write(
+        'qa.md',
+        f"Try the change end to end on this branch. The builder's summary: {state['summary']}\n\n{state.get('diff', '')}" + handoff(state),
+    )
 
 
 def page(state):
@@ -289,7 +299,9 @@ def page(state):
     script('page', state)
     state['reviewed_head'] = git('rev-parse', 'HEAD')
     closed(state)
-    write('page.md', f'# The review page\n\n{state["page"]}\n\nPR #{state["pr"]} at {state["reviewed_head"]}\n\n`{state["merge_command"]}`\n')
+    write(
+        'page.md', f'# The review page\n\n{state["page"]}\n\nPR #{state["pr"]} at {state["reviewed_head"]}\n\n`{state["merge_command"]}`\n'
+    )
     runpane('panels', 'open', '--url', Path(state['page']).as_uri(), '--title', f'Review #{state["pr"]}', '--no-focus', '--yes')
 
 
@@ -298,7 +310,7 @@ def changes(state):
     run = current_run()
     note = latest(run, 'changes', key='answer')
     record(state, 'changes', f'Your changes start a new run of {state["repo"]}#{state["number"]}.', changes=note)
-    args = ['profiles', 'launch', 'sf-ticket', '--prompt', f'{state["repo"]}#{state["number"]}: the owner\'s changes: {note}', '--yes']
+    args = ['profiles', 'launch', 'sf-ticket', '--prompt', f"{state['repo']}#{state['number']}: the owner's changes: {note}", '--yes']
     if run.get('repoId') is not None:
         args += ['--repo', str(run['repoId'])]
     if run.get('sessionId'):
@@ -318,10 +330,13 @@ def merge(state):
     head, reviewed = git('rev-parse', 'HEAD'), state.get('reviewed_head', '')
     remote = git('ls-remote', 'origin', f'refs/heads/{state["branch"]}').split('\t')[0]
     if not reviewed or head != reviewed or remote != reviewed:
-        raise Stop('stale', f'The branch moved after the page was built ({reviewed[:12]} reviewed, {remote[:12] or head[:12]} now): a new round starts on your go.')
+        raise Stop(
+            'stale',
+            f'The branch moved after the page was built ({reviewed[:12]} reviewed, {remote[:12] or head[:12]} now): a new round starts on your go.',
+        )
     done = subprocess.run(
         [sys.executable, str(SF / 'bin' / 'ship'), 'merge', str(state['pr']), '--repo', state['repo'], '--commit', reviewed],
-        cwd=WORKTREE, capture_output=True, text=True, check=False, env={**os.environ, 'SHIP_DETACH': '0'},
+        cwd=WORKTREE, capture_output=True, text=True, check=False,
     )  # fmt: skip
     print(done.stdout + done.stderr)
     if done.returncode != 0:

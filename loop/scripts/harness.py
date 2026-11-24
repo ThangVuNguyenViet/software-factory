@@ -617,7 +617,7 @@ class ClaudeProject(Recorder):
         entry = {'step': task['step'], 'name': name}
         if task['step'] == 'start':
             ticket = task['ticket']
-            entry['ticket'] = {k: ticket[k] for k in ('source', 'repo', 'number', 'title', 'stack_on', 'continue_pr') if k in ticket}
+            entry['ticket'] = {k: ticket[k] for k in ('source', 'repo', 'number', 'title', 'stack_on') if k in ticket}
             source = (sources or {}).get(ticket['repo']) or {}
             entry['project'] = source.get('project', ticket['repo'])
             entry['checkout'] = str(Path(source['checkout']).expanduser()) if source.get('checkout') else str(ROOT)

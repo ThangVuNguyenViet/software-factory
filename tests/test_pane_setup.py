@@ -202,8 +202,39 @@ class InstallInIsolatedPane(unittest.TestCase):
         self.assertEqual(installed.returncode, 0, installed.stderr)
         for source in PROFILES.glob('*.profile.yaml'):
             self.assertEqual((self.pane.pane_dir / 'profiles' / source.name).read_bytes(), source.read_bytes())
+        # Repo skills (including symlinked skills/ui-research -> ../procedures/ui-research and skills/to-spec) and agent skills are copied.
+        self.assertIn('installed skill ui-research for sf-research from', installed.stdout)
+        self.assertIn('installed skill to-spec for sf-matt-pocock from', installed.stdout)
+        self.assertEqual(
+            (self.pane.pane_dir / 'profiles' / 'skills' / 'to-spec' / 'SKILL.md').read_bytes(),
+            (ROOT / 'skills' / 'to-spec' / 'SKILL.md').read_bytes(),
+        )
+        for skill in (
+            'ui-research',
+            'to-spec',
+            'research-and-product-design',
+            'tech-deep-dive',
+            'deep-dive',
+            'competitor-profiling',
+            'mdxcn',
+            'prototype',
+        ):
+            self.assertTrue((self.pane.pane_dir / 'profiles' / 'skills' / skill / 'SKILL.md').is_file(), skill)
         done = self.setup('check', '--start')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for name in ('sf-research', 'sf-matt-pocock'):
+            shown = self.pane.runpane('profiles', 'show', name)['profile']
+            self.assertTrue(shown['valid'], shown['errors'])
+        matt = self.pane.runpane('profiles', 'show', 'sf-matt-pocock')['profile']
+        self.assertEqual(matt['version'], '0.2.3')
+        matt_steps = [step['id'] for step in matt['profile']['flow']['steps']]
+        for step_id in ('spec-page', 'decide-spec', 'route-spec', 'approve-spec'):
+            self.assertIn(step_id, matt_steps)
+        research = self.pane.runpane('profiles', 'show', 'sf-research')['profile']
+        self.assertEqual(research['version'], '0.1.1')
+        research_steps = [step['id'] for step in research['profile']['flow']['steps']]
+        for step_id in ('research-page', 'decide-research', 'route-research', 'decide', 'handoff'):
+            self.assertIn(step_id, research_steps)
 
     def test_a_profile_the_person_disabled_stays_out(self):
         self.pane.pane_dir.joinpath('profiles.disabled').mkdir(exist_ok=True)

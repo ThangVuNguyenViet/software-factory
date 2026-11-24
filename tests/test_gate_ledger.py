@@ -33,7 +33,6 @@ class GateCauses(unittest.TestCase):
             'SHIP_GATE_CACHE': str(root / 'cache'),
             'SHIP_GATE_CAUSES': str(self.ledger),
             'SHIP_MEMORY_POLL_SECONDS': '0.1',
-            'SHIP_DETACH': '0',
             'SHIP_REPO': 'o/r',
             'GIT_AUTHOR_NAME': 't',
             'GIT_AUTHOR_EMAIL': 't@t',
