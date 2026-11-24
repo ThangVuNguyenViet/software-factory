@@ -1,0 +1,182 @@
+# sf-research: unified pre-build & standalone research profile. Routes a request to UI/product research,
+# SOTA/architecture research, or both. UI research runs procedures/ui-research (crawl, walkthrough, references, verdict page);
+# SOTA research investigates primary sources, compares options against the repo's seams, and writes research pages with ADR drafts.
+# The owner decides at the end: proceed to sf-matt-pocock, or stop at research only.
+format: pane-profile/1
+name: sf-research
+version: 0.1.0
+title: Pre-build research — UI competitors, SOTA architecture, or both
+description: Routes a request to UI/product research (crawl competitors, real trials, references), SOTA/architecture research (primary sources, specs, benchmarks, ADRs), or both. The owner reviews the findings and decides whether to proceed to sf-matt-pocock or stop.
+loop_limit: 3
+
+agents:
+  router:
+    runs: pi/claude-sonnet-5-5
+    effort: medium
+    skills: [ask-matt]
+  ui_researcher:
+    runs: pi/claude-opus-5-5
+    effort: high
+    skills: [ui-research, demo-walkthrough, competitor-profiling, research-and-product-design]
+  sota_researcher:
+    runs: pi/claude-opus-5-5
+    effort: high
+    skills: [research-and-product-design, tech-deep-dive, deep-dive, deep-research, research, codebase-design, architecture-decision-records, mdxcn]
+
+flow:
+  start: route
+  route:
+    agent: router
+    goal: "Classify this research request and change nothing: read the ask-matt skill (~/.pane/profiles/skills/ask-matt/SKILL.md), the request, the repo's CONTEXT.md and what it names. ui: UI, product, competitor UX or design research. architecture: non-UI SOTA system design, architecture, library or protocol research. both: the request needs both product discovery and architecture research. Say in one line why"
+    outcomes: { ui: ui-research, architecture: sota-research, both: sota-research-first }
+  # --- UI research (procedures/ui-research) ---
+  ui-research:
+    agent: ui_researcher
+    goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. When a competitor trial needs a sign-in you cannot do, report needs sign-in"
+    outcomes: { done: decide, needs sign-in: sign-in, needs architecture: sota-research-after-ui }
+  sign-in:
+    ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
+    next: ui-research
+  # --- SOTA / architecture research ---
+  sota-research:
+    agent: sota_researcher
+    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you"
+    outcomes: { done: decide, needs you: answer-research, needs ui: ui-research-after-sota }
+  answer-research:
+    ask: Answer the researcher's question
+    next: sota-research
+  # --- both: SOTA first, then UI ---
+  sota-research-first:
+    agent: sota_researcher
+    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. This is the first half of a combined research: UI research follows"
+    outcomes: { done: ui-research-both, needs you: answer-sota-first }
+  answer-sota-first:
+    ask: Answer the researcher's question
+    next: sota-research-first
+  ui-research-both:
+    agent: ui_researcher
+    goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. SOTA research is already done. When a competitor trial needs a sign-in you cannot do, report needs sign-in"
+    outcomes: { done: decide, needs sign-in: sign-in-both }
+  sign-in-both:
+    ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
+    next: ui-research-both
+  # --- both: UI first (from sota-research's needs ui), then back ---
+  ui-research-after-sota:
+    agent: ui_researcher
+    goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. When a competitor trial needs a sign-in you cannot do, report needs sign-in"
+    outcomes: { done: decide, needs sign-in: sign-in-after-sota }
+  sign-in-after-sota:
+    ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
+    next: ui-research-after-sota
+  # --- both: SOTA after UI (from ui-research's needs architecture) ---
+  sota-research-after-ui:
+    agent: sota_researcher
+    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. UI research is already done"
+    outcomes: { done: decide, needs you: answer-sota-after-ui }
+  answer-sota-after-ui:
+    ask: Answer the researcher's question
+    next: sota-research-after-ui
+  # --- decide ---
+  decide:
+    ask: "The research findings are ready: the research page, crawl, walkthrough and ADR are open beside this run. Proceed to sf-matt-pocock to plan and build, or stop here"
+    choices: { Proceed to sf-matt-pocock: handoff, "Done (research only)": end }
+  handoff:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/research-handoff"'
+    title: Hand off to sf-matt-pocock
+    outcomes: { launched: end, failed: handoff-failed }
+  handoff-failed:
+    ask: "Handing off to sf-matt-pocock failed (its tab says why)"
+    choices: { Try again: handoff, End: end }
+
+samples:
+  route:
+    ui:
+      - "ui: the request is about competitor onboarding flows and their UX"
+      - "ui: the request wants a comparison of competitor pricing pages"
+    architecture:
+      - "architecture: the request is about choosing a state management library"
+      - "architecture: the request asks how to structure the API gateway"
+    both:
+      - "both: the request wants competitor UX research and a system design for the backend"
+      - "both: the request needs product discovery of competitor dashboards plus architecture for the data pipeline"
+  ui-research:
+    done:
+      - "crawl.json, walkthrough.json, research.md and references.json written; verdict page published"
+      - "Four competitors crawled, three trialled, research.md and references.json ready"
+    needs sign-in:
+      - "Competitor X requires a Google sign-in to access the dashboard trial"
+      - "The free trial of Product Y needs an email verification I cannot complete"
+    needs architecture:
+      - "The UI research uncovered an architecture question about the data model"
+      - "Competitor analysis shows a pattern that needs SOTA research on event sourcing"
+  sota-research:
+    done:
+      - "research.html with three options compared, ADR draft recommends option B"
+      - "round-1/index.html and compare.html written; the ADR draft is in docs/decisions/"
+    needs you:
+      - "Q: should the comparison include self-hosted options or SaaS only?"
+      - "Q: the spec mentions 'low latency' — what is the target p99?"
+    needs ui:
+      - "The architecture research needs UI research to compare competitor implementations"
+      - "Need to see how competitors present this feature before deciding the data model"
+  sota-research-first:
+    done:
+      - "SOTA research done: research.html with three options, ADR draft written; UI research next"
+      - "Architecture compared, round-1/index.html ready; handing off to UI research"
+    needs you:
+      - "Q: should the comparison include self-hosted options or SaaS only?"
+      - "Q: the spec mentions 'low latency' — what is the target p99?"
+  ui-research-both:
+    done:
+      - "crawl.json, walkthrough.json, research.md and references.json written after SOTA research"
+      - "Four competitors crawled and trialled; combined findings ready"
+    needs sign-in:
+      - "Competitor X requires a Google sign-in to access the dashboard trial"
+      - "The free trial of Product Y needs an email verification I cannot complete"
+  ui-research-after-sota:
+    done:
+      - "crawl.json, walkthrough.json, research.md and references.json written; verdict page published"
+      - "Four competitors crawled, three trialled, research.md and references.json ready"
+    needs sign-in:
+      - "Competitor X requires a Google sign-in to access the dashboard trial"
+      - "The free trial of Product Y needs an email verification I cannot complete"
+  sota-research-after-ui:
+    done:
+      - "research.html with three options compared, ADR draft recommends option B, after UI research"
+      - "round-1/index.html and compare.html written after reviewing competitor UX"
+    needs you:
+      - "Q: should the comparison include self-hosted options or SaaS only?"
+      - "Q: the spec mentions 'low latency' — what is the target p99?"
+
+runs:
+  ui-only:
+    - route: "ui #1"
+    - ui-research: "done #1"
+    - decide: Proceed to sf-matt-pocock
+  architecture-only:
+    - route: "architecture #1"
+    - sota-research: "done #1"
+    - decide: "Done (research only)"
+  both-with-sign-in:
+    - route: "both #1"
+    - sota-research-first: "done #1"
+    - ui-research-both: "needs sign-in #1"
+    - sign-in-both: answered
+    - ui-research-both: "done #1"
+    - decide: Proceed to sf-matt-pocock
+  architecture-with-question:
+    - route: "architecture #1"
+    - sota-research: "needs you #1"
+    - answer-research: answered
+    - sota-research: "done #2"
+    - decide: "Done (research only)"
+  ui-then-architecture:
+    - route: "ui #1"
+    - ui-research: "needs architecture #1"
+    - sota-research-after-ui: "done #1"
+    - decide: Proceed to sf-matt-pocock
+  architecture-then-ui:
+    - route: "architecture #1"
+    - sota-research: "needs ui #1"
+    - ui-research-after-sota: "done #1"
+    - decide: "Done (research only)"

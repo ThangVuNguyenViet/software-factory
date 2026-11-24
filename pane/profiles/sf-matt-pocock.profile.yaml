@@ -7,7 +7,7 @@
 # sf#362) over batch-grill-me unchanged; the typed answer-round ask is the fallback when cards are unavailable. The skills are Matt Pocock's, installed by pane/setup.
 format: pane-profile/1
 name: sf-matt-pocock
-version: 0.2.1
+version: 0.2.2
 title: Matt Pocock's flow, from an idea to a batch of tickets
 description: A route step picks the entry; ideas are grilled in rounds you answer on cards, written up as a spec and tickets, and every unblocked ticket starts building in its own Pane, reviewed together on one page.
 loop_limit: 3
@@ -25,7 +25,7 @@ agents:
   planner:
     runs: pi/claude-opus-5-5
     effort: high
-    skills: [to-spec, to-tickets, wayfinder]
+    skills: [to-spec, to-tickets, wayfinder, codebase-design, prototype, mdxcn]
 
 flow:
   start: route
@@ -47,8 +47,11 @@ flow:
     next: grill
   spec:
     agent: planner
-    goal: "Turn $PANE_SCRATCH_DIR/grill.md and CONTEXT.md into work: for a multi-session build write a spec with to-spec, then tracer-bullet tickets with their blocking edges with to-tickets (wayfinder's map when the idea is huge); for one session's work, one ticket. Read the skills in ~/.pane/profiles/skills, they are user-invoked. File them on the repo's issue tracker. Report tickets filed with the spec and ticket links"
-    outcomes: { tickets filed: plan-batch, needs you: answer-planner }
+    goal: "Turn $PANE_SCRATCH_DIR/grill.md and CONTEXT.md into work: for a multi-session build write a spec with to-spec whose ## Interfaces & Seams section shows the proposed code look and feel — module boundaries, public types/interfaces, function/widget signatures and data flow, using mdxcn ASCII diagrams where helpful and prototype if a state/UI question needs runnable validation — then tracer-bullet tickets with their blocking edges with to-tickets (wayfinder's map when the idea is huge); for one session's work, one ticket. Read the skills in ~/.pane/profiles/skills, they are user-invoked. File them on the repo's issue tracker. Report spec ready with the spec link and the Interfaces & Seams section"
+    outcomes: { spec ready: approve-spec, needs you: answer-planner }
+  approve-spec:
+    ask: "Review the spec's Interfaces & Seams section (the proposed module boundaries, public types, signatures and data flow). Approve it to plan the batch, or send it back for revision"
+    choices: { Approve spec & plan batch: plan-batch, Revise spec: spec }
   answer-planner:
     ask: Answer the planner's question
     next: spec
@@ -76,9 +79,9 @@ samples:
       - "Shared understanding confirmed: four tickets, two blocked on the API"
       - "Shared understanding confirmed: one endpoint and its test"
   spec:
-    tickets filed:
-      - "Spec #401, tickets #402-#405 with blocking links"
-      - "One ticket, #411, from the grilling"
+    spec ready:
+      - "Spec #401 with ## Interfaces & Seams: three modules, the OrderSource interface and its data flow"
+      - "Spec ready: one endpoint, its types and the sequence diagram in Interfaces & Seams"
     needs you:
       - "Q: one spec for both stores, or one each?"
       - "Q: which tracker, GitHub or the local .scratch folder?"
@@ -98,7 +101,8 @@ runs:
     - grill: "round ready #2"
     - post-round: answered
     - grill: "understood #1"
-    - spec: "tickets filed #1"
+    - spec: "spec ready #1"
+    - approve-spec: Approve spec & plan batch
     - plan-batch: "batch ready #1"
   tickets:
     - route: "tickets #1"
@@ -109,5 +113,16 @@ runs:
     - post-round: unavailable
     - answer-round: answered
     - grill: "understood #1"
-    - spec: "tickets filed #1"
+    - spec: "spec ready #1"
+    - approve-spec: Approve spec & plan batch
+    - plan-batch: "batch ready #1"
+  revise-spec:
+    - route: "idea #1"
+    - grill: "round ready #1"
+    - post-round: answered
+    - grill: "understood #1"
+    - spec: "spec ready #1"
+    - approve-spec: Revise spec
+    - spec: "spec ready #2"
+    - approve-spec: Approve spec & plan batch
     - plan-batch: "batch ready #1"

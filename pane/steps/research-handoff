@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Hand off from sf-research to sf-matt-pocock: launch an sf-matt-pocock run in the same repo and Session with the research
+artifacts (research.md, references.json, crawl.json, walkthrough.json, research pages, ADR paths) in its prompt.
+
+Exit 0 on success (launched), non-zero on failure (failed).
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+if os.environ.get('SF_PANE_PATH_PREFIX'):
+    os.environ['PATH'] = f'{os.environ["SF_PANE_PATH_PREFIX"]}:{os.environ.get("PATH", "")}'
+
+WORKTREE = Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()).resolve()
+SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scratch')
+RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
+
+ARTIFACT_NAMES = {'research.md', 'references.json', 'crawl.json', 'walkthrough.json', 'research.html', 'compare.html', 'notes.md'}
+RESEARCH_STEPS = {
+    'ui-research',
+    'ui-research-both',
+    'ui-research-after-sota',
+    'sota-research',
+    'sota-research-first',
+    'sota-research-after-ui',
+}
+
+
+def runpane(*args):
+    done = subprocess.run([RUNPANE, *args, '--json'], capture_output=True, text=True, check=False, timeout=60)
+    try:
+        return json.JSONDecoder().raw_decode(done.stdout.lstrip())[0], done
+    except ValueError:
+        return {}, done
+
+
+def current_run():
+    """This tab's live profile run from `runpane profiles runs` (PANE_SESSION_ID is the Pane's id, not the Session's)."""
+    pane = os.environ.get('PANE_SESSION_ID')
+    if not pane:
+        return None
+    listed, _ = runpane('profiles', 'runs')
+    mine = [run for run in listed.get('runs') or [] if run.get('paneId') == pane and run.get('state') not in ('ended', 'failed')]
+    return max(mine, key=lambda run: run.get('updatedAt') or '') if mine else None
+
+
+def git_changed_files(repo):
+    """Files created or modified in this worktree/branch, so unrelated historical docs in main are not picked up."""
+    inside = subprocess.run(['git', '-C', str(repo), 'rev-parse', '--is-inside-work-tree'], capture_output=True, text=True, check=False)
+    if inside.returncode != 0:
+        return None
+    files = set()
+    status = subprocess.run(['git', '-C', str(repo), 'status', '--porcelain', '-uall'], capture_output=True, text=True, check=False)
+    if status.returncode == 0:
+        for line in status.stdout.splitlines():
+            if len(line) > 3:
+                entry = line[3:].split(' -> ')[-1].strip('"')
+                files.add(repo / entry)
+    base = subprocess.run(['git', '-C', str(repo), 'rev-parse', '--verify', 'origin/main'], capture_output=True, text=True, check=False)
+    if base.returncode == 0:
+        diff = subprocess.run(
+            ['git', '-C', str(repo), 'diff', '--name-only', 'origin/main...HEAD'], capture_output=True, text=True, check=False
+        )
+        if diff.returncode == 0:
+            for line in diff.stdout.splitlines():
+                if line.strip():
+                    files.add(repo / line.strip())
+    return sorted(p for p in files if p.is_file())
+
+
+def is_adr(path):
+    name = path.name.lower()
+    parts = {part.lower() for part in path.parts}
+    return (
+        path.suffix == '.md' and name != 'readme.md' and (bool(parts & {'decisions', 'adr', 'adrs'}) or 'adr' in name or 'decision' in name)
+    )
+
+
+def is_research_file(path):
+    if path.name in ARTIFACT_NAMES:
+        return True
+    if path.name == 'index.html' and path.parent.name.startswith('round-'):
+        return True
+    if path.suffix in ('.md', '.html') and ('research' in path.name.lower() or 'research' in {p.lower() for p in path.parts}):
+        return True
+    return is_adr(path)
+
+
+def add_artifact(artifacts, key, path):
+    resolved = str(path.resolve())
+    if key == 'adrs':
+        bucket = artifacts.setdefault('adrs', [])
+        if resolved not in bucket:
+            bucket.append(resolved)
+    elif key not in artifacts:
+        artifacts[key] = resolved
+
+
+def classify_path(artifacts, path):
+    if is_adr(path):
+        add_artifact(artifacts, 'adrs', path)
+    elif path.name in ARTIFACT_NAMES:
+        add_artifact(artifacts, path.name, path)
+    elif path.name == 'index.html' and path.parent.name.startswith('round-'):
+        add_artifact(artifacts, f'{path.parent.name}/index.html', path)
+    elif is_research_file(path):
+        add_artifact(artifacts, path.name, path)
+
+
+def scan_folder(folder):
+    """Collect research artifacts in a non-git folder or scratch dir."""
+    found = []
+    if not folder.is_dir():
+        return found
+    for item in sorted(folder.iterdir()):
+        if item.is_file() and is_research_file(item):
+            found.append(item)
+        elif item.is_dir() and (item.name.startswith('round-') or item.name in ('decisions', 'adr', 'adrs', 'research', 'ui')):
+            for child in sorted(item.rglob('*')):
+                if child.is_file() and is_research_file(child):
+                    found.append(child)
+    return found
+
+
+def find_artifacts():
+    """Collect research artifacts from scratch and the workspace."""
+    artifacts = {}
+    for path in scan_folder(SCRATCH):
+        classify_path(artifacts, path)
+
+    changed = git_changed_files(WORKTREE)
+    if changed is not None:
+        for path in changed:
+            if is_research_file(path):
+                classify_path(artifacts, path)
+    else:
+        for path in scan_folder(WORKTREE):
+            classify_path(artifacts, path)
+        for sub in (WORKTREE / 'docs' / 'research', WORKTREE / 'docs' / 'decisions', WORKTREE / 'docs' / 'adr', WORKTREE / 'docs' / 'adrs'):
+            for path in scan_folder(sub):
+                classify_path(artifacts, path)
+    return artifacts
+
+
+def research_summaries(run):
+    if not run:
+        return []
+    out = []
+    for entry in run.get('history') or []:
+        step = entry.get('step')
+        summary = (entry.get('summary') or '').strip()
+        if step in RESEARCH_STEPS and summary:
+            out.append((step, summary))
+    return out
+
+
+def build_prompt(artifacts, run=None):
+    """Build the prompt for sf-matt-pocock carrying the original request, summaries, and artifact paths."""
+    lines = ['Research is done. Build from these findings:']
+    if run and (run.get('prompt') or '').strip():
+        lines.append(f'\nOriginal request: {run["prompt"].strip()}')
+    if artifacts:
+        lines.append('\nArtifacts:')
+        for name, path in sorted(artifacts.items()):
+            if isinstance(path, list):
+                for p in path:
+                    lines.append(f'- {name}: {p}')
+            else:
+                lines.append(f'- {name}: {path}')
+    summaries = research_summaries(run)
+    if summaries:
+        lines.append('\nResearch summaries:')
+        for step, summary in summaries:
+            lines.append(f'- {step}: {summary}')
+    return '\n'.join(lines)
+
+
+def harness_args(run):
+    harness = (run or {}).get('harness') or {}
+    if isinstance(harness, str) and harness:
+        return ['--harness', harness]
+    if isinstance(harness, dict) and len(set(harness.values())) == 1 and harness:
+        return ['--harness', next(iter(harness.values()))]
+    return []
+
+
+def main():
+    run = current_run()
+    artifacts = find_artifacts()
+    summaries = research_summaries(run)
+    if not artifacts and not summaries:
+        print('No research artifacts found in scratch or workspace; nothing to hand off', file=sys.stderr)
+        return 1
+
+    prompt = build_prompt(artifacts, run=run)
+    print(f'Handing off to sf-matt-pocock with {len(artifacts)} artifact group(s)')
+
+    cmd = [RUNPANE, 'profiles', 'launch', 'sf-matt-pocock', '--prompt', prompt, '--yes']
+    repo = run.get('repoId') if run and run.get('repoId') is not None else str(WORKTREE)
+    cmd.extend(['--repo', str(repo)])
+    session = (run or {}).get('sessionId') or os.environ.get('SF_SESSION_ID')
+    if session:
+        cmd.extend(['--session', str(session)])
+    cmd.extend(harness_args(run))
+    for cli, command in ((run or {}).get('commands') or {}).items():
+        cmd.extend(['--command', f'{cli}={command}'])
+    cmd.append('--json')
+
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f'Failed to launch sf-matt-pocock: {e}', file=sys.stderr)
+        return 1
+
+    if done.returncode != 0:
+        print(f'runpane profiles launch failed: {(done.stderr or done.stdout).strip()}', file=sys.stderr)
+        return 1
+
+    try:
+        result = json.JSONDecoder().raw_decode(done.stdout.lstrip())[0]
+        run_id = (result.get('run') or {}).get('id') or result.get('id')
+        print(f'Launched sf-matt-pocock run: {run_id}')
+    except (ValueError, KeyError, AttributeError):
+        print(f'Launched sf-matt-pocock (output: {done.stdout.strip()})')
+
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
