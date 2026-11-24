@@ -193,7 +193,7 @@ def text(state):
         lines.append(f'DUPLICATE gates for {tree}: pids {", ".join(map(str, pids))}')
     if state.get('leftoverPreviews'):
         lines.append(
-            f'{len(state["leftoverPreviews"])} leftover preview server(s), their starter gone (bin/machine reap-orphans stops them)'
+            f'{len(state["leftoverPreviews"])} leftover preview server(s), their starter gone (Machine health in Pane lists processes that left a tab)'
         )
         for proc in state['leftoverPreviews']:
             lines.append(f'  leftover pid {proc["pid"]:<7} {age(proc["age"]):>7}  {proc["command"][:100]}')

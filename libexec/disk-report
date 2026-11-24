@@ -13,9 +13,7 @@ Sizes are the blocks a folder uses (`du -sk`), so a sparse disk image counts wha
   disk-report [--root DIR] [--json] [--top N] [--floor GIB] [--project ID]
 
 The first line is the free space and the floor: below --floor GiB free (default: the project's ship.json capacity.diskFloorGiB,
-else 10, libexec/machine.py) it prints DISK FLOOR ALERT with what to free first, and exits 3. The spawn guard (bin/machine capacity) refuses
-new sessions below the same floor.
-"""
+else 10, libexec/machine.py) it prints DISK FLOOR ALERT with what to free first, and exits 3."""
 
 import argparse
 import json
@@ -166,9 +164,9 @@ def floor_status(floor_gib):
     below = free < floor_gib * machine.GIB
     if below:
         message = (
-            f'DISK FLOOR ALERT: {free / machine.GIB:.1f} GiB free on {path}, below the {floor_gib:g} GiB floor. New agent sessions are '
-            'refused until it is back above. Free the largest rows below first: bin/machine worktree-sweep --apply clears caches, '
-            'stale worktrees, the Docker builder and the pnpm store; bin/machine retire-idle and bin/machine reap-orphans stop idle and orphaned sessions.'
+            f'DISK FLOOR ALERT: {free / machine.GIB:.1f} GiB free on {path}, below the {floor_gib:g} GiB floor. Free the largest rows below first: '
+            'bin/machine worktree-sweep --apply clears caches, stale worktrees, the Docker builder and the pnpm store; '
+            "runpane panes archive --session <s> --merged retires finished work and Pane's Machine health lists what an exited tab left."
         )
     else:
         message = f'Free disk: {free / machine.GIB:.1f} GiB on {path} (floor {floor_gib:g} GiB)'

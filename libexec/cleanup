@@ -9,8 +9,7 @@ Lines (libexec/machine.py; per-project values do not apply, the disk and swap ar
 Above both lines it changes nothing and says so. At either line, with --apply, in this order:
   1. end each finished session: a worker whose activity is idle or exited, with at least one PR and every PR merged or closed, and
      a known branch state with nothing unpushed (`ao session kill <id>`);
-  2. stop the agent processes of exited and deleted sessions (bin/machine reap-orphans --apply);
-  3. `ao session cleanup`, answered "yes" on stdin, which reclaims terminated sessions' workspaces.
+  2. `ao session cleanup`, answered "yes" on stdin, which reclaims terminated sessions' workspaces.
 It never touches a session with an open or draft PR, unpushed or unknown work, or running activity, nor an orchestrator, nor a session
 its project holds (ship.json capacity.holdWorktrees, printed as HELD); while a terminated session is held, `ao session cleanup` is not
 run, since it cannot skip one session.
@@ -20,8 +19,9 @@ It reports, and never deletes:
   - the Docker images that running containers use, and the Docker volumes.
 Exit 0 above the lines, 1 at the soft line, 3 at the hard line, 2 when AO cannot be read (nothing is touched).
 
-Environment: AO, CAPACITY_SYSCTL, CAPACITY_DF, AO_DATA_DIR (libexec/machine.py), CLEANUP_DOCKER (the docker binary), REAP_ORPHANS (the
-reaper command, default bin/machine reap-orphans beside this script).
+Processes that left a Pane tab are Pane's: Machine health lists them and `runpane machine cleanup --kind <kind>` clears them.
+
+Environment: AO, CAPACITY_SYSCTL, CAPACITY_DF, AO_DATA_DIR (libexec/machine.py), CLEANUP_DOCKER (the docker binary).
 """
 
 import argparse
@@ -35,7 +35,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machine
 
-HERE = Path(__file__).resolve().parent
 OPEN = {'open', 'draft'}
 
 
@@ -143,14 +142,11 @@ def main(argv=None):
     finished = [s for s in live if finished_block(s) is None and s['id'] not in held]
     # ao session cleanup cannot skip one session, so it does not run while a terminated session's worktree is held.
     held_terminated = sorted(s['id'] for s in sessions if s.get('isTerminated') and s['id'] in held)
-    done = {'ended': [], 'failed': {}, 'reaper': None, 'cleanup': None, 'held': held}
+    done = {'ended': [], 'failed': {}, 'cleanup': None, 'held': held}
     if level and args.apply:
         for session in finished:
             code, text = ao('session', 'kill', session['id'])
             (done['ended'].append(session['id']) if code == 0 else done['failed'].__setitem__(session['id'], text[-200:]))
-        reaper = subprocess.run([os.environ.get('REAP_ORPHANS') or str(HERE / 'reap-orphans'), '--apply'],
-                                text=True, capture_output=True, timeout=300, check=False)  # fmt: skip
-        done['reaper'] = (reaper.stdout + reaper.stderr).strip()[-400:]
         if elsewhere:
             done['cleanup'] = 'not run: ' + elsewhere.split(': ', 1)[1]
         elif held_terminated:
@@ -187,7 +183,6 @@ def report(level, reasons, applied, finished, done, dirty, docker):
     for session_id, why in sorted(done['held'].items()):
         print(f'  HELD {session_id}: {why}')
     if applied and level:
-        print('Orphaned agent processes:', done['reaper'] or 'none')
         print('ao session cleanup:', done['cleanup'] or 'nothing')
     print(f'Workspaces ao session cleanup skips (uncommitted files; reported, never deleted): {len(dirty)}')
     for session_id, path, files in dirty:

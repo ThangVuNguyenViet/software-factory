@@ -3,7 +3,7 @@
   ship     finish and merge a PR (sf#184; bin/ship has its own subcommands too)
   sdlc     the SDLC cycle: its check, page, AGENTS.md block, rule tables and the propose skill's helpers
   loop     the ticket loop's merge watch, the factory's status and setup, and a Pi step's token cost
-  machine  this Mac: capacity, disk, worktrees and sessions
+  machine  this Mac: disk, worktrees and sessions
   harness  adapters per agent harness: AO patches, Pi skills, the agent's gh, the merge guard hook
 
 Every step was its own bin/ command before; the old name is a thin alias in bin/ for one release: it prints its new form once on
@@ -65,14 +65,11 @@ ENTRIES = {
         'pi-cost': 'pi-cost',
     },
     'machine': {
-        'capacity': 'capacity',
         'cleanup': 'cleanup',
         'disk-report': 'disk-report',
         'prune-worktrees': 'prune-worktrees',
         'worktree-sweep': 'worktree-sweep',
         'worktree-bootstrap': 'worktree-bootstrap',
-        'reap-orphans': 'reap-orphans',
-        'retire-idle': 'retire-idle',
         'session-archive': 'session-archive',
         'start-context': 'start-context',
     },
