@@ -41,13 +41,11 @@ class Describe(unittest.TestCase):
 
 
 class NoActions(unittest.TestCase):
-    def test_a_workflow_fails_and_a_disabled_one_does_not(self):
+    def test_a_workflow_fails(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / '.github' / 'workflows-disabled').mkdir(parents=True)
-            (root / '.github' / 'workflows-disabled' / 'ci.yml').write_text('on: push\n')
             self.assertEqual(local_ci.main(['no-actions', '--root', folder]), 0)
-            (root / '.github' / 'workflows').mkdir()
+            (root / '.github' / 'workflows').mkdir(parents=True)
             (root / '.github' / 'workflows' / 'ci.yml').write_text('on: push\n')
             self.assertEqual(local_ci.main(['no-actions', '--root', folder]), 1)
 

@@ -44,6 +44,7 @@ flow:
   qa: null
   survey:    { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" survey', title: In-flight survey,
                outcomes: { clear: implement, refused: stopped } }
+  # judgement: write the code and tests for the ticket
   implement: { agent: implementer,
                goal: "Build the ticket test-first and commit it: read .pane/scratch/survey.md (the ticket, the work in flight and the method) and, when it exists, .pane/scratch/preflight.md (a failed preflight to fix first). When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report.",
                outcomes: { pushed: preflight, needs you: unblock-builder } }
@@ -52,11 +53,13 @@ flow:
                outcomes: { green: gate, red: implement } }
   gate:      { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" gate', title: Gate and captures,
                outcomes: { green: code-review, red: stopped } }
+  # judgement: judge the diff against the repo standards and the ticket spec
   code-review: { agent: code-reviewer,
                goal: "Review the head on two axes, standards and spec, from .pane/scratch/review.md; change nothing. Your summary file is the review the owner reads on the page",
                outcomes: { approved: asks, findings: asks } }
   asks:      { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" asks', title: Graphs and UI review,
                outcomes: { done: try-it, stopped: stopped } }
+  # judgement: use the change end to end and judge whether it does what the ticket asked
   try-it:    { agent: qa-lead,
                goal: "Try the change end to end from .pane/scratch/qa.md; commit any fix now, since nothing may change the branch after the review page. Your summary file goes on the page",
                outcomes: { passed: page, issues: page } }
