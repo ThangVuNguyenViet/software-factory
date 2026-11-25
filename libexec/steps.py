@@ -22,7 +22,6 @@ ENTRIES = {
         'merge': 'ship-merge',
         'publish': 'ship-publish',
         'pr-ready': 'pr-ready',
-        'pr-rebase': 'pr-rebase',
         'report-review': 'report-review',
         'review-page': 'review-page',
         'local-ci': 'local-ci',
