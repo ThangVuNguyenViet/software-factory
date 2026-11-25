@@ -3,7 +3,7 @@
 # this PR is ready. There is no merge card here: the batch review page is where you review and merge it.
 format: pane-profile/1
 name: sf-matt-ticket
-version: 0.1.1
+version: 0.1.2
 title: Build one ticket of a batch, test-first, with a two-axis review
 description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR joins its batch's review page.
 loop_limit: 2
@@ -22,10 +22,10 @@ flow:
   start: build
   build:
     agent: implementer
-    goal: "Build the ticket in the request with the implement skill (~/.pane/profiles/skills/implement/SKILL.md, user-invoked): test-first with tdd at agreed seams, typecheck and run single test files as you go and the full suite once at the end. A bug: diagnosing-bugs first, a loop that goes red on it, then the fix with a regression test. A fix: check out that PR's branch with gh pr checkout and change what the note asks. When the reviewer sent findings, fix those first. Skip implement's closing code-review: a fresh reviewer runs it next. Commit, then before every push run the fast checks, \"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/libexec/fast-checks\", which print one line when they pass; fix what they report and run them again, at most twice, then report needs you with their output. Push, and open or update a ready (not draft) PR naming the ticket. Report PR ready with its link"
+    goal: "Build the ticket in the request with the implement skill (~/.pane/profiles/skills/implement/SKILL.md, user-invoked): test-first with tdd at agreed seams, typecheck and run single test files as you go and the full suite once at the end. A bug: diagnosing-bugs first, a loop that goes red on it, then the fix with a regression test. A fix: check out that PR's branch with gh pr checkout and change what the note asks. When the reviewer sent findings, fix those first. Skip implement's closing code-review: a fresh reviewer runs it next. Commit, then before every push run the fast checks, \"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/libexec/fast-checks\", which print one line when they pass; fix what they report and run them again, at most twice, then report needs you with their output. Push, and open or update a ready (not draft) PR naming the ticket. Report PR ready with its link. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
     outcomes: { PR ready: review, needs you: unblock }
   unblock:
-    ask: Unblock the implementer
+    ask: The implementer is blocked
     next: build
   review:
     agent: reviewer

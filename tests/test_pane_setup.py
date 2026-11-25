@@ -226,12 +226,12 @@ class InstallInIsolatedPane(unittest.TestCase):
             shown = self.pane.runpane('profiles', 'show', name)['profile']
             self.assertTrue(shown['valid'], shown['errors'])
         matt = self.pane.runpane('profiles', 'show', 'sf-matt-pocock')['profile']
-        self.assertEqual(matt['version'], '0.2.3')
+        self.assertEqual(matt['version'], '0.2.4')
         matt_steps = [step['id'] for step in matt['profile']['flow']['steps']]
         for step_id in ('spec-page', 'decide-spec', 'route-spec', 'approve-spec'):
             self.assertIn(step_id, matt_steps)
         research = self.pane.runpane('profiles', 'show', 'sf-research')['profile']
-        self.assertEqual(research['version'], '0.1.1')
+        self.assertEqual(research['version'], '0.1.2')
         research_steps = [step['id'] for step in research['profile']['flow']['steps']]
         for step_id in ('research-page', 'decide-research', 'route-research', 'decide', 'handoff'):
             self.assertIn(step_id, research_steps)
@@ -260,6 +260,58 @@ class InstallInIsolatedPane(unittest.TestCase):
         self.setup('install', '--replace')
         done = self.setup('check', '--start')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+
+BLOCKER_SENTENCE = (
+    'When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can '
+    'answer from a card, for example \\"Blocked: fast-checks fail on X; retry, or skip it?\\". A bare \\"needs you\\" is not a report.'
+)
+
+
+class NeedsYouCardsSayWhatIsBlocked(unittest.TestCase):
+    """A needs-you card's title is a static ask, so its body (the worker's --summary) must carry the blocker (software-factory fix-needs-you-summary)."""
+
+    def profiles(self):
+        return sorted((ROOT / 'pane' / 'profiles').glob('*.profile.yaml'))
+
+    def test_every_needs_you_goal_asks_for_the_blocker(self):
+        checked = 0
+        for f in self.profiles():
+            lines = f.read_text().split('\n')
+            for i, line in enumerate(lines):
+                if 'goal:' not in line:
+                    continue
+                if any('outcomes' in x and 'needs you' in x for x in lines[i : i + 3]):
+                    checked += 1
+                    self.assertIn(BLOCKER_SENTENCE, line, f'{f.name}: the goal on line {i + 1} lacks the blocker sentence')
+        self.assertGreaterEqual(checked, 4)
+
+    def test_every_needs_you_sample_is_a_specific_blocker(self):
+        checked = 0
+        for f in self.profiles():
+            lines = f.read_text().split('\n')
+            for i, line in enumerate(lines):
+                if line.strip() != 'needs you:':
+                    continue
+                for sample in lines[i + 1 :]:
+                    if not sample.strip().startswith('- '):
+                        break
+                    text = sample.strip()[2:].strip('"')
+                    checked += 1
+                    self.assertGreaterEqual(len(text.split()), 5, f'{f.name}: sample {text!r} is too short')
+                    self.assertNotEqual(text.lower(), 'needs you', f'{f.name}: bare outcome name as a sample')
+        self.assertGreaterEqual(checked, 8)
+
+    def test_generic_ask_titles_name_the_blocked_thing(self):
+        for f in self.profiles():
+            text = f.read_text()
+            for old in (
+                'Unblock the implementer',
+                'Unblock the builder',
+                "Answer the planner's question",
+                "Answer the researcher's question",
+            ):
+                self.assertNotIn(old, text, f.name)
 
 
 if __name__ == '__main__':
