@@ -40,8 +40,8 @@ gh_rest.GH = os.environ.get('PR_READY_GH') or gh_rest.GH
 
 READY = ('CLEAN', 'HAS_HOOKS')
 WHY = {
-    'DIRTY': 'it conflicts with its base; bin/ship pr-rebase rebases it',
-    'BEHIND': 'its branch is behind its base; bin/ship pr-rebase rebases it',
+    'DIRTY': "it conflicts with its base; babysit-pr in the PR's Pane rebases it",
+    'BEHIND': "its branch is behind its base; babysit-pr in the PR's Pane rebases it",
     'BLOCKED': 'a required check or review blocks it',
     'UNSTABLE': 'a check failed',
     'DRAFT': 'it is a draft',

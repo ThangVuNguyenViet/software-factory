@@ -254,6 +254,11 @@ class Fixture(unittest.TestCase):
     def main_head(self):
         return self.run_git(self.origin, 'rev-parse', 'main').stdout.strip()
 
+    def state_config(self, fields):
+        state = self.state()
+        state['projects']['app']['config'].update(fields)
+        Path(self.env['FAKE_AO_STATE']).write_text(json.dumps(state))
+
 
 class FactorySetup(Fixture):
     def test_rules_missing_opens_a_pr_and_leaves_rules_config_alone(self):
@@ -297,16 +302,12 @@ class FactorySetup(Fixture):
 
     def test_never_replaces_the_whole_config_and_keeps_every_other_field(self):
         self.install_rules()
-        (self.repo / 'pnpm-lock.yaml').write_text('lockfileVersion: 9\n')
-        self.commit('pnpm-lock.yaml')
         self.setup()
         calls = self.state()['calls']
         self.assertFalse([c for c in calls if '--config-json' in c or '--clear' in c])
         config = self.state()['projects']['app']['config']
         for key, value in FULL_CONFIG.items():
-            if key != 'postCreate':
-                self.assertEqual(config[key], value, key)
-        self.assertEqual(config['postCreate'], ['make deps', '/factory/bin/machine worktree-bootstrap .'])
+            self.assertEqual(config[key], value, key)
 
     def test_a_field_lost_on_write_fails_the_run(self):
         self.install_rules()
@@ -314,14 +315,15 @@ class FactorySetup(Fixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('does not own: reviewers', result.stderr)
 
-    def test_post_create_only_with_worktreeinclude_or_pnpm_lockfile(self):
+    def test_post_create_is_left_alone_and_a_retired_bootstrap_entry_is_dropped(self):
         self.install_rules()
-        self.setup()
-        self.assertEqual(self.state()['projects']['app']['config']['postCreate'], ['make deps'])
         (self.repo / '.worktreeinclude').write_text('.env\n')
         self.commit('.worktreeinclude')
         self.setup()
-        self.assertIn('/factory/bin/machine worktree-bootstrap .', self.state()['projects']['app']['config']['postCreate'])
+        self.assertEqual(self.state()['projects']['app']['config']['postCreate'], ['make deps'])
+        self.state_config({'postCreate': ['make deps', '/factory/bin/machine worktree-bootstrap .']})
+        self.setup()
+        self.assertEqual(self.state()['projects']['app']['config']['postCreate'], ['make deps'])
 
     def test_second_run_changes_nothing(self):
         self.install_rules()
@@ -362,12 +364,9 @@ class FactorySetup(Fixture):
 
     def test_dry_run_prints_the_diff_and_writes_nothing(self):
         self.install_rules()
-        (self.repo / 'pnpm-lock.yaml').write_text('lockfileVersion: 9\n')
-        self.commit('pnpm-lock.yaml')
         result = self.setup('--dry-run')
         self.assertEqual(self.writes(), [])
         self.assertFalse([c for c in self.gh_calls() if c[:2] == ['pr', 'create']])
-        self.assertIn('+    "/factory/bin/machine worktree-bootstrap ."', result.stdout)
         self.assertIn('+ automation "Weekly research scan"', result.stdout)
 
     def test_stale_rules_files_get_a_pr_but_keep_the_config(self):
@@ -460,11 +459,6 @@ class SharedRulesInline(Fixture):
         self.assertEqual(self.writes(), [])
         self.assertIn('+++ b/app.config.agentRules', result.stdout)
 
-    def state_config(self, fields):
-        state = self.state()
-        state['projects']['app']['config'].update(fields)
-        Path(self.env['FAKE_AO_STATE']).write_text(json.dumps(state))
-
 
 class FactorySetupCheck(Fixture):
     """--check: a project lacking the rules files fails, and names what it lacks. No GitHub Actions workflow is ever required."""
@@ -505,7 +499,7 @@ class FactorySetupCheck(Fixture):
         return {
             'orchestratorRulesFile': 'ao/orchestrator-rules.md',
             'agentRulesFile': 'ao/worker-rules.md',
-            'preRemove': ['/factory/bin/machine session-archive --pre-remove'],
+            'preRemove': ['/factory/bin/harness session-archive --pre-remove'],
             **self.shared(),
         }
 
@@ -581,25 +575,17 @@ class FactorySetupCheck(Fixture):
         self.state_config({'preRemove': ['make clean']})
         self.setup()
         self.assertEqual(
-            self.state()['projects']['app']['config']['preRemove'], ['make clean', '/factory/bin/machine session-archive --pre-remove']
+            self.state()['projects']['app']['config']['preRemove'], ['make clean', '/factory/bin/harness session-archive --pre-remove']
         )
         self.assertNotIn('rescue hook', self.check('app').stdout)
 
-    def test_hooks_installed_under_the_old_names_count_as_installed(self):
+    def test_a_rescue_hook_under_a_retired_name_is_rewritten(self):
         self.install_rules()
-        (self.repo / '.worktreeinclude').write_text('.env\n')
-        self.commit('.worktreeinclude')
-        old = {'postCreate': ['make deps', '/factory/bin/worktree-bootstrap .'], 'preRemove': ['/factory/bin/session-archive --pre-remove']}
-        self.state_config(old)
+        self.state_config({'preRemove': ['make clean', '/factory/bin/machine session-archive --pre-remove']})
         self.setup()
         config = self.state()['projects']['app']['config']
-        self.assertEqual((config['postCreate'], config['preRemove']), (old['postCreate'], old['preRemove']))
+        self.assertEqual(config['preRemove'], ['make clean', '/factory/bin/harness session-archive --pre-remove'])
         self.assertNotIn('rescue hook', self.check('app').stdout)
-
-    def state_config(self, fields):
-        state = self.state()
-        state['projects']['app']['config'].update(fields)
-        Path(self.env['FAKE_AO_STATE']).write_text(json.dumps(state))
 
 
 if __name__ == '__main__':

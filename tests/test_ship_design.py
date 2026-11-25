@@ -124,7 +124,7 @@ class ShipDesignDiff(unittest.TestCase):
         self.assertIn(':::added', body)
 
     def test_a_pr_that_conflicts_with_its_base_gets_no_page(self):
-        self.ready.write_text('1\nPR 7 is DIRTY: it conflicts with its base; bin/ship pr-rebase rebases it\n')
+        self.ready.write_text("1\nPR 7 is DIRTY: it conflicts with its base; babysit-pr in the PR's Pane rebases it\n")
         done = self.request('--pr', '7')
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('PR 7 is DIRTY', done.stderr)

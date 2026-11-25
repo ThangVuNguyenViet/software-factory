@@ -3,7 +3,6 @@
   ship     finish and merge a PR (sf#184; bin/ship has its own subcommands too)
   sdlc     the SDLC cycle: its check, page, AGENTS.md block, rule tables and the propose skill's helpers
   loop     the factory's setup and a Pi step's token cost
-  machine  this Mac: disk, worktrees and sessions
   harness  adapters per agent harness: AO patches, Pi skills, the agent's gh, the merge guard hook
 
 Every step was its own bin/ command before; the old name is a thin alias in bin/ for one release: it prints its new form once on
@@ -23,7 +22,6 @@ ENTRIES = {
         'merge': 'ship-merge',
         'publish': 'ship-publish',
         'pr-ready': 'pr-ready',
-        'pr-rebase': 'pr-rebase',
         'report-review': 'report-review',
         'review-page': 'review-page',
         'local-ci': 'local-ci',
@@ -54,14 +52,6 @@ ENTRIES = {
     'loop': {
         'factory-setup': 'factory-setup',
         'pi-cost': 'pi-cost',
-    },
-    'machine': {
-        'cleanup': 'cleanup',
-        'disk-report': 'disk-report',
-        'prune-worktrees': 'prune-worktrees',
-        'worktree-sweep': 'worktree-sweep',
-        'worktree-bootstrap': 'worktree-bootstrap',
-        'session-archive': 'session-archive',
         'start-context': 'start-context',
     },
     'harness': {
@@ -69,6 +59,7 @@ ENTRIES = {
         'agent-skills': 'agent-skills',
         'gh-agent': 'gh-agent',
         'merge-guard': 'merge-guard',
+        'session-archive': 'session-archive',
     },
 }
 # Steps added after the rename have no old name in bin/.
@@ -83,8 +74,8 @@ NEW_STEPS = {
     'retro-check',
 }
 # The old bin/ names still in bin/ (sf#355 deleted the rest): other repositories' ship.json, launchd plists and PR templates still call
-# these. Each goes with the retirement that replaces it (merge-button #347, worktree-sweep #349).
-KEPT_OLD_NAMES = {'sdlc-sync', 'ratchet', 'merge-button', 'worktree-sweep'}
+# these. Each goes with the retirement that replaces it (merge-button #347).
+KEPT_OLD_NAMES = {'sdlc-sync', 'ratchet', 'merge-button'}
 # Old bin/ name -> (entry, verb).
 OLD_NAMES = {
     script: (entry, verb)

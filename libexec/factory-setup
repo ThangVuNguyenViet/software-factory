@@ -21,10 +21,11 @@ What a factory project gets:
      own lines. They change only through a pull request on a branch named after their content; nothing is committed to the default
      branch. orchestratorRulesFile / agentRulesFile point at them, set only once both are on the default branch on origin, because a
      rules file that is missing at session start breaks the session.
-  3. postCreate gets `<software-factory>/bin/machine worktree-bootstrap .` when the default branch tracks a .worktreeinclude or a pnpm-lock.yaml.
-     Other postCreate entries are kept.
-  3b. preRemove gets `<software-factory>/bin/machine session-archive --pre-remove`: before AO deletes a worktree it pushes any uncommitted or
-     unpushed work to rescue/<session>-<topic>, and AO keeps the worktree when that push fails. Other preRemove entries are kept.
+  3. postCreate loses a retired `worktree-bootstrap .` entry (sf#349: each repo's Pane build script sets a new worktree up now);
+     other postCreate entries are kept, and none is added.
+  3b. preRemove gets `<software-factory>/bin/harness session-archive --pre-remove`: before AO deletes a worktree it pushes any uncommitted or
+     unpushed work to rescue/<session>-<topic>, and AO keeps the worktree when that push fails. Other preRemove entries are kept,
+     and the hook under its old `bin/machine` or `bin/session-archive` name is rewritten to this one.
   4. workersRequestReview: true. `ao project set-config` has no field flag for it, and --config-json replaces the whole config, so this
      is reported and never written.
   5. A worker automation named "Weekly research scan", created only when the project has no automation with that name.
@@ -73,9 +74,9 @@ PROJECT_HEADER = (
     '(bin/loop factory-setup); do not copy them here. -->\n'
 )
 OWNED = {'orchestratorRulesFile', 'agentRulesFile', 'postCreate', 'preRemove', *INLINE}
-RESCUE_HOOK = 'bin/machine session-archive --pre-remove'
-# Hooks a project got before sf#185 name the old bin/ scripts, which still run for one release: they count as installed.
-OLD_RESCUE_HOOK = 'bin/session-archive --pre-remove'
+RESCUE_HOOK = 'bin/harness session-archive --pre-remove'
+# Hooks a project got before sf#349 name bin/machine (or, before sf#185, bin/session-archive): neither exists now, so setup rewrites them.
+OLD_RESCUE_HOOKS = ('bin/machine session-archive --pre-remove', 'bin/session-archive --pre-remove')
 FORBIDDEN_FLAGS = {'--config-json', '--clear'}
 AUTOMATION_NAME = 'Weekly research scan'
 AUTOMATION_CRON = '0 9 * * 1'
@@ -356,19 +357,21 @@ def wanted_inline(project):
 
 def wanted_config(project, rules_ready, factory):
     config = project.get('config') or {}
-    repo = Path(project['path'])
     wanted = wanted_inline(project)
     if rules_ready:
         wanted.update(RULES)
-    files = tracked_files(repo, f'origin/{project.get("defaultBranch") or "main"}')
-    if any(f == '.worktreeinclude' or f.endswith('/.worktreeinclude') or Path(f).name == 'pnpm-lock.yaml' for f in files):
-        command = f'{factory}/bin/machine worktree-bootstrap .'
-        existing = list(config.get('postCreate') or [])
-        old = f'{factory}/bin/worktree-bootstrap .'
-        wanted['postCreate'] = existing if command in existing or old in existing else [*existing, command]
+    post_create = list(config.get('postCreate') or [])
+    kept = [step for step in post_create if not str(step).endswith('worktree-bootstrap .')]
+    if kept and kept != post_create:
+        wanted['postCreate'] = kept
     hook = f'{factory}/{RESCUE_HOOK}'
     existing = list(config.get('preRemove') or [])
-    wanted['preRemove'] = existing if any(step.endswith((RESCUE_HOOK, OLD_RESCUE_HOOK)) for step in existing) else [*existing, hook]
+    if any(str(step).endswith(RESCUE_HOOK) for step in existing):
+        pass
+    elif any(str(step).endswith(OLD_RESCUE_HOOKS) for step in existing):
+        wanted['preRemove'] = [hook if str(step).endswith(OLD_RESCUE_HOOKS) else step for step in existing]
+    else:
+        wanted['preRemove'] = [*existing, hook]
     return {key: value for key, value in wanted.items() if config.get(key) != value}
 
 
@@ -525,7 +528,7 @@ def check_project(project):
     failures += rules_problems(project, repo, ref)
     if not github_slug(project.get('repo') or ''):
         failures.append(f'its AO repo {project.get("repo")!r} is not a GitHub remote, so Pane cannot watch its PRs')
-    if not any(str(step).endswith((RESCUE_HOOK, OLD_RESCUE_HOOK)) for step in config.get('preRemove') or []):
+    if not any(str(step).endswith(RESCUE_HOOK) for step in config.get('preRemove') or []):
         failures.append(
             f'preRemove lacks the rescue hook <software-factory>/{RESCUE_HOOK}, so AO can delete unsaved work (bin/loop factory-setup {project["id"]} adds it)'
         )

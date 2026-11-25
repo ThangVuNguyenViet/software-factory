@@ -1,4 +1,4 @@
-"""bin/machine start-context sums a headless start's prompt tokens per setup. A fake `claude` on PATH stands in for the real one."""
+"""bin/loop start-context sums a headless start's prompt tokens per setup. A fake `claude` on PATH stands in for the real one."""
 
 import json
 import os
