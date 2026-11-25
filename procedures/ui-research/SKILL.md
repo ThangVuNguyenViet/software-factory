@@ -1,6 +1,6 @@
 ---
 name: ui-research
-description: "Stage 1 of the SDLC, for BIG UI work only (a new UI file, 4 or more UI files, or 150 or more UI lines, ship.json ui.big; a small UI edit skips it), before building such a screen or page: study real products thoroughly. Crawl every page of each product's site into crawl.json with every visited and unread url and why, screenshot each layout, list the four to six jobs a user does on the screen, try each product for real (the owner doing every sign-in) and do every job in every product with its empty, filled, error and settings screens into walkthrough.json with a job-by-product comparison, write research.md citing the pages read and flows walked, write the best walked screen per job into references.json in the project's ui.research folder, and publish a references page where the owner marks each good, bad or neutral (bin/sdlc reference-verdicts copies the verdicts onto the ticket; bin/sdlc-check --gate start refuses a UI ticket until each is judged). bin/ship ui-references and, in AO, the Pi worker gate refuse UI work until references.json exists."
+description: "Stage 1 of the SDLC, for BIG UI work only (a new UI file, 4 or more UI files, or 150 or more UI lines, ship.json ui.big; a small UI edit skips it), before building such a screen or page: study real products. Crawl every page of each product's site into crawl.json with every visited and unread url and why, screenshot each layout, list the four to six jobs on the screen, try each product for real (the owner signs in) and do every job in every product, with its empty, filled, error and settings screens, into walkthrough.json with a job-by-product comparison, write research.md citing every page read, write the best walked screen per job into references.json in the ui.research folder, and open a references page in Pane, the owner marking each good, bad or neutral on Approvals cards (bin/sdlc reference-verdicts copies them onto the ticket; bin/sdlc-check --gate start refuses a UI ticket until each is judged). bin/ship ui-references and, in AO, the Pi worker gate refuse UI work until references.json exists."
 metadata:
   aip-version: "0.6a1"
 ---
@@ -303,7 +303,7 @@ steps:
 
   - name: page
     kind: execution
-    description: Draw the owner's references review page beside references.json, with a verdict on each reference.
+    description: Draw the owner's references page beside references.json, read-only (the verdicts are given on Pane Approvals cards).
     inputs:
       - name: folder
         type: string
@@ -322,20 +322,15 @@ steps:
       - name: files
         type: object
         description: The screenshots to publish with the page, each published path to its file.
-      - name: capabilities
-        type: object
-        description: The artifact capabilities the page needs (its shared database of verdicts).
     inputs_to: owner
 
   - name: owner
     kind: client_task
-    description: Publish the page for the owner's verdicts, put it on the ticket and carry the references into the PR.
+    description: Open the page beside the run in Pane, ask the owner for each verdict on Approvals cards, put the verdicts on the ticket and carry the references into the PR.
     inputs:
       - name: page
         type: string
       - name: files
-        type: object
-      - name: capabilities
         type: object
       - name: references_file
         type: string
@@ -345,7 +340,7 @@ steps:
     outputs:
       - name: shown
         type: boolean
-        description: True once the page is published and linked on the ticket.
+        description: True once the page is open in Pane and the verdicts are on the ticket.
     inputs_to: end
 
   - name: end
@@ -375,5 +370,5 @@ anti_patterns:
   - Using a template gallery, a Dribbble shot or our own earlier page as a reference.
   - A takeaway that cannot be checked, such as "clean and modern".
   - Writing references.json by hand instead of through the write step.
-  - Keeping the owner's verdicts in browser storage, or building from a reference the owner marked bad or neutral.
+  - Asking for the owner's verdicts anywhere but Pane Approvals cards (never a claude.ai artifact or browser storage), or building from a reference the owner marked bad or neutral.
 ```

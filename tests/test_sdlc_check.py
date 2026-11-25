@@ -228,6 +228,20 @@ class SdlcCheck(unittest.TestCase):
         done, report = self.run_check(answers, '--json', 'report.json')
         self.assertEqual(report['rows'][0]['stages']['references'], 'ok')
 
+    def test_the_start_gate_passes_with_verdicts_given_on_pane_cards(self):
+        # sf#346: the page opens in Pane (a file:// link) and the verdicts come from Approvals cards, not a claude.ai artifact.
+        ui = {**TICKET, 'body': 'Do it.\n\nResearch: research/landing.md', 'labels': [{'name': 'needs-ui-references'}], 'comments': 1}
+        answers = self.base_answers(pull(5, GOOD_BODY), ticket=ui)
+        rows = '| good | [Delirium](https://delirium.example) | the totals |\n| neutral | [Hopduvel](https://hopduvel.example) | |\n'
+        answers[f'repos/{REPO}/issues/10/comments?per_page=100'] = [
+            {
+                'body': '<!-- ui-reference-verdicts -->\nReferences page: file:///work/docs/research/ui/acme/references.html\n\n'
+                '| Verdict | Reference | Note |\n| --- | --- | --- |\n' + rows
+            }
+        ]
+        done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10')
+        self.assertEqual(done.returncode, 0, done.stdout)
+
     def references_stage(self, files, ui=None):
         answers = self.base_answers(pull(5, GOOD_BODY))
         ship = {'ui': ui or {'globs': ['web/**/*.tsx']}}

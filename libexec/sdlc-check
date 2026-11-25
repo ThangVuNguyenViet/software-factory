@@ -137,7 +137,7 @@ def ticket_text(ticket):
 # `References page:` link and one table row per reference, `| good | [Name](url) | note |`. The newest marked block counts.
 VERDICT_MARK = '<!-- ui-reference-verdicts -->'
 VERDICT_END = '<!-- /ui-reference-verdicts -->'
-PAGE_LINK = re.compile(r'(?i)references page:\**\s*<?(https://[^\s>)]+)')
+PAGE_LINK = re.compile(r'(?i)references page:\**\s*<?((?:https|file)://[^\s>)]+)')
 VERDICT_ROW = re.compile(r'^\|\s*(?P<verdict>[^|\n]*?)\s*\|\s*\[(?P<name>[^\]\n]*)\]\((?P<url>[^)\s]+)\)', re.MULTILINE)
 VERDICTS = {'good', 'bad', 'neutral'}
 
