@@ -37,7 +37,7 @@ What a factory project gets:
     a project needs no workflow and setup installs none;
   - an AO repo that is a GitHub remote, so bin/loop factory-status (the one fresh read of PR state) can list the project's PRs;
   - the rescue hook (session-archive --pre-remove) in preRemove, so AO's own workspace removal cannot lose unsaved work;
-  - and, as a warning, ship.json ui.globs, without which the worker gate and bin/ship ui-references know no UI file but artifact pages.
+  - and, as a warning, ship.json ui.globs, without which the worker gate and bin/ship ui-references know no UI file but artifact pages (they ask for research and references on BIG UI work only: ship.json ui.big, a new UI file, 4 files or 150 lines by default).
 
 Config is written only with field flags of `ao project set-config`. --config-json and --clear are refused. After writing, the config is
 read back and every field this script does not own is compared with the original. A difference is an error.
@@ -535,7 +535,7 @@ def check_project(project):
         ui = {}
     if not ui.get('globs'):
         warnings.append(
-            'ship.json has no ui.globs, so only session artifact pages count as UI for the worker gate and bin/ship ui-references'
+            'ship.json has no ui.globs, so only session artifact pages count as UI for the worker gate and bin/ship ui-references (which ask for research and references on BIG UI work only, ship.json ui.big)'
         )
     return failures, warnings
 

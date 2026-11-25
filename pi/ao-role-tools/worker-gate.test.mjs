@@ -222,3 +222,11 @@ test('W11: a report that calls Actions billing or hosted CI a blocker is refused
     'ao report --stuck --note "the gate fails: test_pr_ready, 2 failures"',
   ]) assert.equal(guard(bash(command)), undefined, command);
 });
+
+test('a small edit of an existing UI file goes through without research; a new UI file is big and is blocked (owner, 2026-11-26)', () => {
+  const { repo, guard } = world();
+  mkdirSync(join(repo, 'landing', 'carehub'), { recursive: true });
+  writeFileSync(join(repo, 'landing', 'carehub', 'index.html'), '<html></html>');
+  assert.equal(guard(write('landing/carehub/index.html')), undefined);
+  assert.equal(guard(write('landing/carehub/new.html'))?.block, true);
+});
