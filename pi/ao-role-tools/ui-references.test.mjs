@@ -27,7 +27,7 @@ function repo(ui = { globs: ['apps/*/src/**/*.{tsx,css}'] }) {
       cwd: dir, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_PATH: '', GH: '/nonexistent' },
     });
   };
-  return { dir, put, commit, run };
+  return { dir, put, commit, run, git: (...w) => git(...w) };
 }
 
 const CITED = 'References: https://example0.com/ https://example1.com/ https://example2.com/';
@@ -38,7 +38,7 @@ test('REPLAY: a landing-page PR with no references fails, naming the procedure',
   r.commit();
   const result = r.run('Adds the landing page hero.');
   assert.equal(result.status, 1, result.stdout);
-  assert.match(result.stderr, /touches UI: apps\/landing\/src\/Hero\.tsx/u);
+  assert.match(result.stderr, /big UI change \(it adds the UI file apps\/landing\/src\/Hero\.tsx\)/u);
   assert.match(result.stderr, /No references\.json under docs\/research\/ui\//u);
   assert.match(result.stderr, /procedures\/ui-research/u);
 });
@@ -110,4 +110,69 @@ test('ship.json ui.research moves the folder', () => {
   research(join(r.dir, 'design/refs'));
   r.commit();
   assert.equal(r.run(CITED).status, 0);
+});
+
+// Owner, 2026-11-26: research and references are for BIG UI work only; big is code (ship.json ui.big), never a judgement.
+const lines = (n) => Array.from({ length: n }, (_, i) => `line ${i}`).join('\n');
+
+function withExisting(ui, files) {
+  const r = repo(ui);
+  for (const [path, text] of Object.entries(files)) r.put(path, text);
+  r.commit();
+  r.git('branch', '-f', 'base');
+  return r;
+}
+
+test('a small edit (1 existing UI file, 20 lines) passes with no references', () => {
+  const r = withExisting(undefined, { 'apps/landing/src/Hero.tsx': 'a\n' });
+  r.put('apps/landing/src/Hero.tsx', lines(20));
+  r.commit();
+  const result = r.run('Tweaks the hero.');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /small UI change/u);
+});
+
+test('a new UI file fails without references', () => {
+  const r = repo();
+  r.put('apps/landing/src/New.tsx', 'x');
+  r.commit();
+  const result = r.run('Adds a screen.');
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /adds the UI file apps\/landing\/src\/New\.tsx/u);
+});
+
+test('4 changed UI files fail, 3 pass', () => {
+  const files = Object.fromEntries([1, 2, 3, 4].map((i) => [`apps/landing/src/F${i}.tsx`, 'a']));
+  const r = withExisting(undefined, files);
+  for (const i of [1, 2, 3]) r.put(`apps/landing/src/F${i}.tsx`, 'b');
+  r.commit();
+  assert.equal(r.run('x').status, 0);
+  r.put('apps/landing/src/F4.tsx', 'b');
+  r.commit();
+  const result = r.run('x');
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /changes 4 UI files/u);
+});
+
+test('150 changed lines fail, 149 pass', () => {
+  const r = withExisting(undefined, { 'apps/landing/src/Hero.tsx': 'a' });
+  r.put('apps/landing/src/Hero.tsx', lines(148));
+  r.commit();
+  assert.equal(r.run('x').status, 0, 'one deleted and 148 added lines are 149');
+  r.put('apps/landing/src/Hero.tsx', lines(149));
+  r.commit();
+  const result = r.run('x');
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /changes 150 lines/u);
+});
+
+test('the thresholds are read from ship.json ui.big', () => {
+  const ui = { globs: ['apps/*/src/**/*.{tsx,css}'], big: { newFiles: false, files: 2, lines: 10 } };
+  const r = withExisting(ui, { 'apps/landing/src/A.tsx': 'a', 'apps/landing/src/B.tsx': 'a' });
+  r.put('apps/landing/src/New.tsx', 'x');
+  r.commit();
+  assert.equal(r.run('x').status, 0, 'newFiles false: a new file alone is small');
+  r.put('apps/landing/src/A.tsx', 'b');
+  r.commit();
+  assert.equal(r.run('x').status, 1, 'two UI files meet files: 2');
 });
