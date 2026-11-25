@@ -1,4 +1,4 @@
-"""Five commands in bin/ (sf#184 for ship, sf#185 for sdlc, loop, machine and harness): `bin/<entry> <verb>` runs each step from
+"""Four commands in bin/ (sf#184 for ship, sf#185 for sdlc, loop and harness; sf#349 retired machine): `bin/<entry> <verb>` runs each step from
 libexec/, and each old bin/ name still runs it for one release after one line on stderr naming its new form."""
 
 import os
@@ -63,7 +63,7 @@ class ShipVerbs(unittest.TestCase):
 
 
 class EntryPoints(unittest.TestCase):
-    def test_bin_holds_the_five_commands_and_the_old_names_only(self):
+    def test_bin_holds_the_four_commands_and_the_old_names_only(self):
         old = set(steps.OLD_NAMES) | {'ship-local'}
         # Python's bytecode cache is no entry point: a gate run without PYTHONDONTWRITEBYTECODE writes it when a test loads bin/ship.
         self.assertEqual({p.name for p in (ROOT / 'bin').iterdir()} - old - {'__pycache__'}, set(steps.ENTRIES))
@@ -95,9 +95,9 @@ class EntryPoints(unittest.TestCase):
         self.assertEqual(old.stderr.splitlines()[0], 'sdlc-sync: renamed to `sdlc sync` (sf#185); `bin/sdlc-sync` goes after one release.')
 
     def test_an_unknown_step_fails_and_names_the_help(self):
-        done = run(ROOT / 'bin' / 'machine', 'nope')
+        done = run(ROOT / 'bin' / 'harness', 'nope')
         self.assertEqual(done.returncode, 1)
-        self.assertIn('`machine --help`', done.stderr)
+        self.assertIn('`harness --help`', done.stderr)
 
 
 if __name__ == '__main__':

@@ -36,7 +36,7 @@ def require_free_disk(paths=None):
         if free < floor:
             raise DiskTooFull(
                 f'only {free:.1f} GiB is free on the disk holding {where}; a gate needs {floor:.0f} GiB, so it did not start. '
-                'Free space (bin/machine disk-report shows what fills the disk), then run it again.'
+                'Free space (`runpane machine health` shows what fills the disk), then run it again.'
             )
 
 

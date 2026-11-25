@@ -1,4 +1,4 @@
-"""bin/machine session-archive: a session is archived only when its worktree has nothing to lose; otherwise its work is pushed to a rescue
+"""bin/harness session-archive: a session is archived only when its worktree has nothing to lose; otherwise its work is pushed to a rescue
 branch first. Real git repositories with a bare origin; `ao` is a fake that records kills."""
 
 import json
