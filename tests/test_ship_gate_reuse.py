@@ -104,7 +104,14 @@ class GateReuse(unittest.TestCase):
         self.assertEqual(self.runs(), ['now=1'])
 
     def gate_with(self, flags):
-        return subprocess.run([str(SHIP), 'gate', '--report', str(self.report), '--base', 'main', *flags], cwd=self.repo, env=self.env, text=True, capture_output=True, check=False)
+        return subprocess.run(
+            [str(SHIP), 'gate', '--report', str(self.report), '--base', 'main', *flags],
+            cwd=self.repo,
+            env=self.env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
 
     def test_a_glob_crosses_folders_and_a_changed_ship_json_runs_every_step(self):
         (self.repo / 'api' / 'v1').mkdir()
