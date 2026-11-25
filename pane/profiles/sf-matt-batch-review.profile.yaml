@@ -1,3 +1,5 @@
+# Harness: the agents run on Claude by default; launch on another CLI with `runpane profiles launch <name> --prompt <text> --harness <cli[/model]> --yes`
+# (or --agent-harness <agent>=<cli>). A batch carries that harness to every ticket and review run it starts (sf#345).
 # sf-matt-batch-review (sf#336, sf#367): one review page for a whole batch, launched by pane/steps/matt-batch when the
 # batch's last ticket run has an approved PR. Every step is code: the page is the batch's real diff (a system view, then each
 # PR's diff), and it is the Summary of the Approvals cards that ask one Merge / Send back / Hold question per PR, up to 4 a
