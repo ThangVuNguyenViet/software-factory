@@ -132,7 +132,7 @@ def loop_ran(repo, pr):
 
 
 def record_loop_ran(repo, pr, **facts):
-    """Notes that the loop ran for this merge, so a second merge event (the reactor's sweep after the ship command fired it) only
+    """Notes that the loop ran for this merge, so a second merge event (a Pane's pr.merged reaction after the ship command fired it) only
     acknowledges it instead of running the loop twice."""
     _write_atomic(loop_ran_path(repo, pr), {'at': now(), **facts})
 

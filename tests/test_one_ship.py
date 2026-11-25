@@ -98,8 +98,8 @@ class OneShip(unittest.TestCase):
     def test_old_steps_print_a_deprecation_line_and_still_run(self):
         for step, words in (
             ('request-approval', 'bin/ship --pr N --page FILE'),
-            ('record', 'Merge button'),
-            ('merge', 'Merge button'),
+            ('record', 'Merge'),
+            ('merge', 'Merge'),
         ):
             with self.subTest(step):
                 args = {'request-approval': [step, '--report', 'r', '--summary', 's'], 'record': [step, 'ship', '--report', 'r']}

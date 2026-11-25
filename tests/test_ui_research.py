@@ -200,13 +200,15 @@ class UiResearch(unittest.TestCase):
         drawn = self.step('page.py', {**state, 'references_file': written['written'], 'direction': 'Follow Product 0.'})
         text = Path(drawn['page']).read_text()
         self.assertIn('src="shots/product-0/02-dashboard.png"', text, 'screenshots stay relative, so the committed page shows them')
-        # sf#221: the owner's review page shows desktop and phone shots, best fit first, with a verdict kept in the page's database.
+        # sf#221: the owner's page shows desktop and phone shots, best fit first.
         self.assertIn('src="shots/product-0-phone.png"', text)
         self.assertLess(text.index('data-id="product-2-setup"'), text.index('data-id="product-0-setup"'), 'the closest fit comes first')
         self.assertEqual(drawn['files']['shots/product-1-phone.png'], str(Path(prepared['folder']) / 'shots/product-1-phone.png'))
-        self.assertIn({'path': 'verdicts', 'read': 'view', 'write': 'owner'}, drawn['capabilities']['db']['rules'])
+        # sf#346: the page is read-only: no claude.ai code, no capabilities, no script; the verdicts are given on Pane cards.
+        self.assertNotIn('capabilities', drawn)
+        self.assertNotIn('window.claude', text)
+        self.assertNotIn('<script', text)
         self.assertNotIn('localStorage', text, 'verdicts are never kept in browser storage')
-        self.assertIn("db.doc('verdicts/' + card.dataset.id)", text)
         self.verdicts_reach_the_ticket(Path(written['written']))
 
     def verdicts_reach_the_ticket(self, references):
@@ -336,3 +338,98 @@ class Templates(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+FAKE_NOTIFY = """#!/usr/bin/env python3
+import json, os, sys
+state_path = os.environ['FAKE_STATE']
+state = json.load(open(state_path))
+args = [a for a in sys.argv[1:] if a != '--json']
+assert args[0] == 'notify', args
+state['cards'].append(args[1:])
+answers = state['answers']
+result = answers.pop(0) if answers else {'unavailable': True, 'next': 'Pane is not running'}
+json.dump(state, open(state_path, 'w'))
+print(json.dumps(result))
+"""
+
+
+class AskVerdicts(unittest.TestCase):
+    """sf#346: the owner judges the references on Approvals cards, 4 to a card, and the answers are the `verdicts` folder
+    bin/sdlc reference-verdicts reads. runpane is a fake that records each card and answers from a script."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        fake = self.base / 'runpane'
+        fake.write_text(FAKE_NOTIFY)
+        fake.chmod(0o755)
+        self.state = self.base / 'state.json'
+        self.refs = self.base / 'references.json'
+        names = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta']
+        self.refs.write_text(
+            json.dumps(
+                {
+                    'topic': 't',
+                    'references': [{'name': n, 'url': f'https://{n.lower()}.example/app', 'takeaway': f'{n} takeaway'} for n in names],
+                }
+            )
+        )
+
+    def ask(self, answers, *extra):
+        self.state.write_text(json.dumps({'cards': [], 'answers': answers}))
+        env = {**os.environ, 'PANE_RUNPANE_BIN': str(self.base / 'runpane'), 'FAKE_STATE': str(self.state)}
+        out = self.base / 'out'
+        done = subprocess.run(
+            [sys.executable, str(PROCEDURE / 'scripts' / 'ask_verdicts.py'), '--references', str(self.refs), '--out', str(out), '--page', str(self.base / 'references.html'), *extra],
+            capture_output=True, text=True, env=env, cwd=PROCEDURE / 'scripts', check=False,
+        )  # fmt: skip
+        return done, json.loads(self.state.read_text()), out / 'verdicts'
+
+    def test_six_references_are_two_cards_of_three_with_no_recommendation(self):
+        answers = [
+            {'answers': ['Good', 'Bad', 'Neutral'], 'note': '2: a modal over the list\nkeep it simple'},
+            {'answers': ['Good', 'Good', 'Bad']},
+        ]
+        done, state, folder = self.ask(answers)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(state['cards']), 2)
+        for card in state['cards']:
+            questions = json.loads(card[card.index('--questions') + 1])
+            self.assertEqual(len(questions), 3)
+            for question in questions:
+                self.assertEqual([c['label'] for c in question['choices']], ['Good', 'Bad', 'Neutral'])
+                self.assertFalse(any(c.get('recommended') for c in question['choices']), 'the verdict is the owner taste')
+            links = json.loads(card[card.index('--links') + 1])
+            self.assertIn({'label': 'References page', 'path': str(self.base / 'references.html')}, links)
+            self.assertTrue(any(link.get('url', '').endswith('.example/app') for link in links))
+        beta = json.loads((folder / 'beta.json').read_text())
+        self.assertEqual(beta, {'verdict': 'bad', 'note': 'keep it simple a modal over the list'})
+        self.assertEqual(json.loads((folder / 'alpha.json').read_text()), {'verdict': 'good', 'note': 'keep it simple'})
+        self.assertEqual(json.loads((folder / 'zeta.json').read_text())['verdict'], 'bad')
+
+    def test_the_folder_feeds_reference_verdicts_and_the_ticket_block(self):
+        self.ask([{'answers': ['Good', 'Bad', 'Neutral'], 'note': ''}, {'answers': ['Good', 'Good', 'Bad']}])
+        tool = [str(ROOT / 'libexec' / 'reference-verdicts'), '--references', str(self.refs), '--verdicts', str(self.base / 'out')]
+        done = subprocess.run([*tool, '--page', 'file:///work/references.html'], capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('References page: file:///work/references.html', done.stdout)
+        self.assertIn('| good | [Alpha](https://alpha.example/app)', done.stdout)
+
+    def test_unavailable_approvals_keeps_the_cards_answered_and_names_the_rest(self):
+        done, _, folder = self.ask([{'answers': ['Good', 'Good', 'Good']}])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('not judged yet: Delta, Epsilon, Zeta', done.stderr)
+        self.assertEqual(len(list(folder.glob('*.json'))), 3)
+        again, state, folder = self.ask([{'answers': ['Bad', 'Bad', 'Bad']}])
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(len(state['cards']), 1, 'a rerun asks only what is left')
+        self.assertEqual(json.loads((folder / 'alpha.json').read_text())['verdict'], 'good', 'an earlier answer is kept')
+
+    def test_the_page_has_nothing_of_claude_ai(self):
+        for path in (PROCEDURE).rglob('*'):
+            if path.is_file() and path.suffix in {'.py', '.md'} and 'source' not in path.parts:
+                text = path.read_text()
+                for banned in ('window.claude', 'ArtifactData', 'hosted page'):
+                    self.assertNotIn(banned, text, f'{path.relative_to(ROOT)} still says {banned}')

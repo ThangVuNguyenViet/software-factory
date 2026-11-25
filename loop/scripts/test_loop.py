@@ -60,7 +60,7 @@ def setUpModule():
     gh.write_text(STUB_GH)
     gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
     os.environ['PATH'] = f"{stub.name}:{os.environ['PATH']}"
-    os.environ['SHIP_LEDGER_DIR'] = str(Path(stub.name, 'ledger'))  # ghcache's answers stay in the test's folder
+    os.environ['SHIP_LEDGER_DIR'] = str(Path(stub.name, 'ledger'))  # the ledger's records stay in the test's folder
     with_issues([])
 
 
@@ -72,7 +72,7 @@ def with_issues(issues, titles=()):
     """GitHub as the test needs it: these open issues, these issue titles and states (for legacy files), an open PR closing each
     blocker that has a branch, and the parents the issues name."""
     import shutil
-    shutil.rmtree(Path(stub.name, 'ledger'), ignore_errors=True)  # a fresh GitHub: no cached answer from an earlier test
+    shutil.rmtree(Path(stub.name, 'ledger'), ignore_errors=True)  # a fresh ledger: no record from an earlier test
     pulls, parents = [], {}
     for found in issues:
         for blocker in found['_blocked_by']:
@@ -639,7 +639,7 @@ class Issues(unittest.TestCase):
     def test_the_loop_reads_github_through_rest_only(self):
         # 2026-11-12: the GraphQL quota ran out and stopped every loop run. The stand-in gh refuses GraphQL and any `gh pr`/`gh issue`
         # read (those go through GraphQL); this checks no script of the sweep or the merge reaction names one again.
-        for name in ('loop.py', 'sweep.py', 'after_merge.py', 'eligibility.py', 'reactor.py'):
+        for name in ('loop.py', 'sweep.py', 'after_merge.py', 'eligibility.py'):
             text = (loop.SKILL / 'scripts' / name).read_text()
             for read in ("'graphql'", "'pr', 'view'", "'pr', 'list'", "'issue', 'view'", "'issue', 'list'"):
                 self.assertNotIn(read, text, f'{name} reads GitHub through GraphQL ({read})')

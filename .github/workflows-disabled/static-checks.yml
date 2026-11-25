@@ -1,6 +1,0 @@
-name: static checks
-on: pull_request
-jobs:
-  static:
-    uses: ./.github/workflows/static.yml
-    secrets: inherit

@@ -1,9 +1,10 @@
 # sf-matt-ticket (sf#336): one ticket of a batch, launched by pane/steps/matt-batch, in its own Pane and branch.
-# Build test-first (diagnose first for a bug), a fresh agent reviews the diff on two axes, and the last step tells the batch
-# this PR is ready. There is no merge card here: the batch review page is where you review and merge it.
+# Build test-first (diagnose first for a bug), then in order: a code check of the changed paths against ship.json ui.globs
+# (UI tickets only get the UI polish agent, with impeccable and design-os-designer), deslop once, the changed-only checks again
+# (code), and one fresh reviewer on two axes (UI tickets only add visual-critique). The last step tells the batch this PR is ready. There is no merge card here: the batch review page is where you review and merge it.
 format: pane-profile/1
 name: sf-matt-ticket
-version: 0.1.3
+version: 0.2.0
 title: Build one ticket of a batch, test-first, with a two-axis review
 description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR joins its batch's review page.
 loop_limit: 2
@@ -13,23 +14,65 @@ agents:
     runs: pi/claude-sonnet-5-5
     effort: medium
     skills: [implement, tdd, diagnosing-bugs, codebase-design]
+  # Only the `ui` path of the kind step reaches these two, so a non-UI ticket loads no UI skill. Not taste-skill, designer-master or ui-ux-pro-max (owner, 2026-11-26).
+  ui_polisher:
+    runs: pi/claude-sonnet-5-5
+    effort: medium
+    skills: [impeccable, design-os-designer]
+  deslopper:
+    runs: pi/claude-sonnet-5-5
+    effort: low
+    skills: [deslop]
   reviewer:
     runs: pi/claude-opus-5-5
     effort: high
     skills: [code-review]
+  ui_reviewer:
+    runs: pi/claude-opus-5-5
+    effort: high
+    skills: [code-review, visual-critique]
 
 flow:
   start: build
+  # judgement: write the code and tests for the ticket
   build:
     agent: implementer
     goal: "Build the ticket in the request with the implement skill (~/.pane/profiles/skills/implement/SKILL.md, user-invoked): test-first with tdd at agreed seams, typecheck and run single test files as you go and the full suite once at the end. A bug: diagnosing-bugs first, a loop that goes red on it, then the fix with a regression test. A fix: check out that PR's branch with gh pr checkout and change what the note asks. When the reviewer sent findings, fix those first. Skip implement's closing code-review: a fresh reviewer runs it next. Commit, then before every push run the fast checks, \"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/libexec/fast-checks\", which print one line when they pass; fix what they report and run them again, at most twice, then report needs you with their output. Push, and open or update a ready (not draft) PR naming the ticket. Report PR ready with its link. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
-    outcomes: { PR ready: review, needs you: unblock }
+    outcomes: { PR ready: kind, needs you: unblock }
   unblock:
     ask: The implementer is blocked; its summary says what it needs
     choices: { Retry the build: build, Stop this ticket: end }
+  kind:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-ticket" kind'
+    title: Is this a UI change
+    outcomes: { ui: ui-polish, plain: deslop }
+  # judgement: judge how the screens look and feel against the design system, which no script can read
+  ui-polish:
+    agent: ui_polisher
+    goal: "This ticket changed UI files. Read the impeccable and design-os-designer skills (~/.pane/profiles/skills/*/SKILL.md) and polish only the screens this branch changes: hierarchy, spacing, states (empty, loading, error), accessibility, copy. Keep behavior and tests as they are. Commit and push to the same PR branch, then report polished. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
+    outcomes: { polished: deslop, needs you: unblock }
+  # judgement: tell code that is slop from code that is the repo's style
+  deslop:
+    agent: deslopper
+    goal: "Run the deslop skill (~/.pane/profiles/skills/deslop/SKILL.md) on this branch's diff against main, once: remove only slop this branch added and keep behavior. Commit and push to the same PR branch, then report cleaned (also when there was nothing to remove)"
+    outcomes: { cleaned: retest }
+  retest:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-ticket" retest'
+    title: Changed-only tests again
+    outcomes: { passed: kind-review, failed: build }
+  kind-review:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-ticket" kind'
+    title: Pick the reviewer
+    outcomes: { ui: review-ui, plain: review }
+  # judgement: judge the diff against the repo standards and the ticket spec
   review:
     agent: reviewer
     goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request). Change nothing. Your summary file is this PR's review on the batch page: Must-Fix items first"
+    outcomes: { approved: ready, findings: build }
+  # judgement: judge the diff on both axes and how the changed screens look
+  review-ui:
+    agent: ui_reviewer
+    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request), and the changed screens with the visual-critique skill (~/.pane/profiles/skills/visual-critique/SKILL.md). Change nothing. Your summary file is this PR's review on the batch page: Must-Fix items first, then the visual findings"
     outcomes: { approved: ready, findings: build }
   ready:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" done'
@@ -43,6 +86,17 @@ samples:
     needs you:
       - "Blocked: the staging sandbox key is missing"
       - "Blocked: two invoice tables exist; which one is current?"
+  ui-polish:
+    polished:
+      - "Polished the empty and error states of the invoices screen"
+      - "Polished spacing and the focus ring on the new export button"
+    needs you:
+      - "Blocked: no design tokens file exists; use the theme defaults, or stop?"
+      - "Blocked: the screen has no empty-state copy to polish; who writes it?"
+  deslop:
+    cleaned:
+      - "Removed 4 comments and 2 needless try blocks the branch added"
+      - "Nothing to remove"
   review:
     approved:
       - "## Standards\n\n- None.\n\n## Spec\n\n- Every acceptance criterion holds."
@@ -50,13 +104,51 @@ samples:
     findings:
       - "## Spec\n\n- Must-Fix: a late timeout can answer twice."
       - "## Standards\n\n- Must-Fix: the new module leaks its HTTP client."
+  review-ui:
+    approved:
+      - "## Standards\n\n- None.\n\n## Spec\n\n- None.\n\n## Visual\n\n- None."
+      - "## Standards\n\n- None.\n\n## Spec\n\n- Every acceptance criterion holds.\n\n## Visual\n\n- None."
+    findings:
+      - "## Visual\n\n- Must-Fix: the empty state has no heading."
+      - "## Visual\n\n- Must-Fix: the export button loses its focus ring."
 
 runs:
   smooth:
     - build: "PR ready #1"
+    - kind: plain
+    - deslop: "cleaned #1"
+    - retest: passed
+    - kind-review: plain
     - review: "approved #1"
   findings:
     - build: "PR ready #1"
+    - kind: plain
+    - deslop: "cleaned #1"
+    - retest: passed
+    - kind-review: plain
     - review: "findings #1"
     - build: "PR ready #2"
+    - kind: plain
+    - deslop: "cleaned #2"
+    - retest: passed
+    - kind-review: plain
     - review: "approved #2"
+  ui:
+    - build: "PR ready #1"
+    - kind: ui
+    - ui-polish: "polished #1"
+    - deslop: "cleaned #1"
+    - retest: passed
+    - kind-review: ui
+    - review-ui: "approved #1"
+  retest-fails:
+    - build: "PR ready #1"
+    - kind: plain
+    - deslop: "cleaned #1"
+    - retest: failed
+    - build: "PR ready #2"
+    - kind: plain
+    - deslop: "cleaned #2"
+    - retest: passed
+    - kind-review: plain
+    - review: "approved #1"

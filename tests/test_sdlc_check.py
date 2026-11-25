@@ -196,7 +196,7 @@ class SdlcCheck(unittest.TestCase):
     def test_a_ui_ticket_starts_only_once_the_owner_judged_every_reference(self):
         # sf#221: the owner judges each UI reference on the references page; bin/sdlc reference-verdicts copies the verdicts onto the ticket.
         page = 'https://claude.ai/artifact/refs1'
-        ui = {**TICKET, 'body': 'Do it.\n\nResearch: research/landing.md', 'labels': [{'name': 'ui'}], 'comments': 1}
+        ui = {**TICKET, 'body': 'Do it.\n\nResearch: research/landing.md', 'labels': [{'name': 'needs-ui-references'}], 'comments': 1}
         answers = self.base_answers(pull(5, GOOD_BODY), ticket=ui)
         comments = f'repos/{REPO}/issues/10/comments?per_page=100'
         answers[comments] = [{'body': 'Looks good.'}]
@@ -227,6 +227,42 @@ class SdlcCheck(unittest.TestCase):
         self.assertEqual(done.returncode, 0, 'the newest verdicts count: ' + done.stdout)
         done, report = self.run_check(answers, '--json', 'report.json')
         self.assertEqual(report['rows'][0]['stages']['references'], 'ok')
+
+    def test_the_start_gate_passes_with_verdicts_given_on_pane_cards(self):
+        # sf#346: the page opens in Pane (a file:// link) and the verdicts come from Approvals cards, not a claude.ai artifact.
+        ui = {**TICKET, 'body': 'Do it.\n\nResearch: research/landing.md', 'labels': [{'name': 'needs-ui-references'}], 'comments': 1}
+        answers = self.base_answers(pull(5, GOOD_BODY), ticket=ui)
+        rows = '| good | [Delirium](https://delirium.example) | the totals |\n| neutral | [Hopduvel](https://hopduvel.example) | |\n'
+        answers[f'repos/{REPO}/issues/10/comments?per_page=100'] = [
+            {
+                'body': '<!-- ui-reference-verdicts -->\nReferences page: file:///work/docs/research/ui/acme/references.html\n\n'
+                '| Verdict | Reference | Note |\n| --- | --- | --- |\n' + rows
+            }
+        ]
+        done, _ = self.run_check(answers, '--gate', 'start', '--repo', REPO, '--ticket', '10')
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def references_stage(self, files, ui=None):
+        answers = self.base_answers(pull(5, GOOD_BODY))
+        ship = {'ui': ui or {'globs': ['web/**/*.tsx']}}
+        answers[f'repos/{REPO}/contents/ship.json'] = {'content': base64.b64encode(json.dumps(ship).encode()).decode()}
+        answers[f'repos/{REPO}/pulls/5/files?per_page=100'] = files
+        _, report = self.run_check(answers, '--json', 'report.json')
+        return report['rows'][0]['stages']['references']
+
+    def test_a_small_ui_edit_needs_no_references_but_big_ui_does(self):
+        # owner, 2026-11-26: references are for BIG UI work only; big is ship.json ui.big (new UI file, 4 files, 150 lines by default).
+        edit = {'filename': 'web/a.tsx', 'status': 'modified', 'additions': 15, 'deletions': 5}
+        self.assertEqual(self.references_stage([edit]), 'n/a')
+        self.assertEqual(self.references_stage([{**edit, 'status': 'added'}]), 'missing', 'a new UI file is big')
+        four = [{**edit, 'filename': f'web/{i}.tsx'} for i in range(4)]
+        self.assertEqual(self.references_stage(four), 'missing', 'four UI files are big')
+        self.assertEqual(self.references_stage(four[:3]), 'n/a')
+        self.assertEqual(self.references_stage([{**edit, 'additions': 150, 'deletions': 0}]), 'missing', '150 lines are big')
+        self.assertEqual(self.references_stage([{**edit, 'additions': 149, 'deletions': 0}]), 'n/a')
+        self.assertEqual(
+            self.references_stage([edit], {'globs': ['web/**/*.tsx'], 'big': {'lines': 20}}), 'missing', 'ui.big is read from ship.json'
+        )
 
     def test_a_ticket_that_builds_no_ui_needs_no_judged_references(self):
         answers = self.base_answers(pull(5, GOOD_BODY), ticket={**TICKET, 'body': 'Research: research/connectors.md'})

@@ -43,9 +43,8 @@ export const FORBIDDEN = [
 // harness"). It names no harness either, Orchestrator (AO) and Pi included: while AO was the board, AO-only steps crept into ship/ and
 // loop/ unchecked because only model providers were forbidden. A folder here covers every file in it but the adapters and tests.
 // Since software-factory#212 the core is all of ship/ and loop/, the ship command and its steps in libexec/, and the merge scripts
-// (the Merge button and the merge poller); each reaches a harness only through ship/publishers/ or loop/scripts/harness.py. The old
-// bin/ names of those steps are listed too, so an alias never brings a harness back. The machine scripts (
-// worktree-sweep) are outside the core.
+// (the merge command and the merge poller); each reaches a harness only through ship/publishers/ or loop/scripts/harness.py. The old
+// bin/ names of those steps are listed too, so an alias never brings a harness back.
 // The shared design check (software-factory#176) runs the same under every harness too.
 export const CORE = [
   'ship',
@@ -54,22 +53,17 @@ export const CORE = [
   'bin/ship-local',
   'bin/ship-merge',
   'bin/ship-publish',
-  'bin/merge-button',
-  'bin/merge-watch',
   'libexec/ship-local',
   'libexec/ship-merge',
   'libexec/ship-publish',
   'libexec/ship_steps.py',
   'libexec/shipgate.py',
-  'libexec/merge-button',
-  'libexec/merge-watch',
   'ui/audit.mjs',
   'ui/axe.mjs',
   'libexec/ui-audit',
 ];
 // Files in a CORE folder that still name AO, each with why it stays for now. Anything new is neutral from the start.
 export const NOT_YET_NEUTRAL = {
-  'loop/scripts/reactor.py': "the reactor reads the Orchestrator's own event stream as one of its sources; a stream adapter per harness is its own change",
   'loop/runner.md': 'retired notes (2026-11-13) kept as history of the AO-era runner; nothing reads them',
 };
 export const HARNESSES = [

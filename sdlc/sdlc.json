@@ -3,20 +3,20 @@
   "version": 1,
   "repos": [
     { "slug": "ThangVuNguyenViet/hackathon", "path": "~/Workspace/hackathon", "default": "main", "ship": "node scripts/ship/merge.mjs", "driven": true },
-    { "slug": "Braise-Lab/paino", "aliases": ["ThangVuNguyenViet/paino"], "path": "~/Workspace/paino", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr", "driven": true },
-    { "slug": "ThangVuNguyenViet/braise", "path": "~/Workspace/braise", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr", "driven": true },
-    { "slug": "Braise-Lab/nestle-vn", "path": "~/Workspace/nestle-vn", "default": "master", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr" },
-    { "slug": "ThangVuNguyenViet/software-factory", "path": "~/Workspace/software-factory", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr", "driven": true }
+    { "slug": "Braise-Lab/paino", "aliases": ["ThangVuNguyenViet/paino"], "path": "~/Workspace/paino", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>", "driven": true },
+    { "slug": "ThangVuNguyenViet/braise", "path": "~/Workspace/braise", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>", "driven": true },
+    { "slug": "Braise-Lab/nestle-vn", "path": "~/Workspace/nestle-vn", "default": "master", "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>" },
+    { "slug": "ThangVuNguyenViet/software-factory", "path": "~/Workspace/software-factory", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>", "driven": true }
   ],
   "idea_labels": ["needs-explainer", "use-case", "idea"],
   "ledger_dir": "requirements",
-  "ui_labels": ["ui", "frontend", "needs-ui-references"],
+  "ui_labels": ["needs-ui-references"],
   "not_in_cycle": { "head_ref": "^wip/", "why": "preserved local work from 2026-11-11, not a change in the cycle; close it or give it a ticket" },
   "merged_window_days": 7,
   "stages": [
     {
       "id": "research", "title": "Research checked and saved", "who": "agent", "applies": "pr",
-      "artifact": "Saved research on the ticket or its map: competitors, similar products, UI references, and a UI preview when the ticket builds UI. The agent produces it with the research procedure, the sf-research profile's ui-research step (`runpane profiles launch sf-research`), which follows `$SOFTWARE_FACTORY/procedures/ui-research/SKILL.md` (topic, screen, minimum): it crawls every page of each product's site (sitemap, nav, footer, body, docs) into crawl.json, every visited url and every url not read with its reason, screenshots each layout, signs up for a real trial of each product and, as its main step, does the same four to six jobs in every product to their end screen with their empty, filled, error and settings screens (the owner does every sign-in; every distinct screen in flow order into shots/<product>/ and walkthrough.json, with a job-by-product matrix), and writes research.md citing the pages read and the flows used beside references.json. The ticket's `Research:` line is the one the procedure prints, naming research.md, its crawl.json and walkthrough.json; or a link to other saved research (`research/…`, `docs/research/…`, a research page); or `Research: none needed, <why>`.",
+      "artifact": "Saved research on the ticket or its map: competitors, similar products, UI references, and a UI preview when the ticket builds BIG UI (a new UI file, 4 or more UI files or 150 or more UI lines, ship.json ui.big; a small UI edit needs neither the references nor a `Research:` line). The agent produces it with the research procedure, the sf-research profile's ui-research step (`runpane profiles launch sf-research`), which follows `$SOFTWARE_FACTORY/procedures/ui-research/SKILL.md` (topic, screen, minimum): it crawls every page of each product's site (sitemap, nav, footer, body, docs) into crawl.json, every visited url and every url not read with its reason, screenshots each layout, signs up for a real trial of each product and, as its main step, does the same four to six jobs in every product to their end screen with their empty, filled, error and settings screens (the owner does every sign-in; every distinct screen in flow order into shots/<product>/ and walkthrough.json, with a job-by-product matrix), and writes research.md citing the pages read and the flows used beside references.json. The ticket's `Research:` line is the one the procedure prints, naming research.md, its crawl.json and walkthrough.json; or a link to other saved research (`research/…`, `docs/research/…`, a research page); or `Research: none needed, <why>`.",
       "check": "text",
       "pattern": "(?i)\\bresearch(?:/|:| note| page|\\b.*saved)|docs/research|find-prior-research",
       "needs": {
@@ -93,7 +93,7 @@
       "id": "ship_command", "title": "Terminal ship command on the page", "who": "script", "applies": "pr",
       "artifact": "The published page shows the terminal command that merges this PR at the reviewed head (the PR description counts only when the page is not readable from the machine that checks), e.g. `ship merge <n> --commit <sha>`, `node scripts/ship/merge.mjs <n>` or `bin/ship --pr <n>`.",
       "check": "ship_command",
-      "pattern": "(?:merge\\.mjs|bin/ship(?:-merge)?|\\bship)\\s+(?:--pr\\s+|merge\\s+)?{pr}\\b|merge-button"
+      "pattern": "(?:merge\\.mjs|bin/ship(?:-merge)?|\\bship)\\s+(?:--pr\\s+|merge\\s+)?{pr}\\b"
     },
     {
       "id": "reviewed", "title": "Reviewed head marked (ready)", "who": "script", "applies": "pr",

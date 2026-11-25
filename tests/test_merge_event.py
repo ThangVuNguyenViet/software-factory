@@ -1,5 +1,5 @@
 """loop/scripts/merge_event.py and on_github.py (sf#165): every repository the loop reads has its merges fire the loop, and a merge
-fired twice (the ship command, then the reactor) runs the loop once."""
+fired twice (the ship command, then a Pane's pr.merged reaction) runs the loop once."""
 
 import json
 import os
@@ -86,6 +86,32 @@ class MergeEvent(unittest.TestCase):
     def test_the_real_sources_send_hackathons_merges_to_the_carehub_release(self):
         sources = json.loads((ROOT / 'loop' / 'ticket-sources.json').read_text())
         self.assertEqual(sources['hackathon']['on_merge'], 'tenants/carehub/deploy/release/send.sh')
+
+    def test_a_panes_pr_merged_event_fires_the_merge_event_for_a_watched_repository(self):
+        # sf#343: a merge made elsewhere reaches the loop as the pr.merged event of the PR's Pane watch.
+        fired = []
+        lines = [
+            '{"kind":"_reset","reason":"first-use","generation":2}',
+            'WATCH OK',
+            json.dumps(
+                {
+                    'kind': 'pr.merged',
+                    'pr': {'number': 711, 'url': 'https://github.com/thangvunguyenviet/HACKATHON/pull/711', 'headOid': 'a'},
+                }
+            ),
+            json.dumps({'kind': 'pr.merged', 'pr': {'number': 5, 'url': 'https://github.com/someone/else/pull/5', 'headOid': 'b'}}),
+            json.dumps({'kind': 'pr.checks', 'pr': {'number': 6, 'url': 'https://github.com/a/b/pull/6', 'headOid': 'c'}}),
+        ]
+        done = merge_event.follow_lines(lines, ['ThangVuNguyenViet/hackathon', 'a/b'], fire=lambda repo, pr: fired.append((repo, pr)))
+        self.assertEqual(fired, [('ThangVuNguyenViet/hackathon', 711)])
+        self.assertEqual(done, 1)
+
+    def test_follow_streams_panes_pr_merged_events_under_a_named_cursor(self):
+        command = merge_event.follow_command(runpane='runpane')
+        self.assertEqual(command[:3], ['runpane', 'watch', '--follow'])
+        self.assertEqual(command[command.index('--kinds') + 1], 'pr.merged')
+        self.assertEqual(command[command.index('--as') + 1], merge_event.CURSOR)
+        self.assertEqual(command[command.index('--expire-after') + 1], '0')
 
     def test_a_second_merge_event_for_one_merge_only_acknowledges(self):
         import on_github

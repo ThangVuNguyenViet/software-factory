@@ -9,10 +9,6 @@
    "PLW1509": 1,
    "PLW1510": 1
   },
-  "libexec/worktree-sweep": {
-   "I001": 1,
-   "PLW1510": 3
-  },
   "tests/test_ratchet.py": {
    "PLW1510": 2
   },

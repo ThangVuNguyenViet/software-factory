@@ -4,6 +4,7 @@
   harness agent-skills [--check]               link the repository's skills into .agents/skills, where Pi reads them
   harness gh-agent ARGS...                     gh as the agent's GitHub account
   harness merge-guard claude-hook|install|check  the Claude Code hook that refuses a merge outside the ship command
+  harness session-archive [--pre-remove] [--apply] ID  save a session's unsaved work before its worktree goes
 
 `harness <step> --help` explains each step. Old names (bin/merge-guard, ...) still run for one release and say
 the new form on stderr.

@@ -25,8 +25,5 @@
       { "name": "Script imports", "kind": "imports-ts", "root": ".", "exclude": ["tests/fixtures", "plans"], "watch": ["design/", "explainer/", "procedures/"] }
     ]
   },
-  "localCi": {
-    "onPush": [],
-    "onPushPaths": ["ship.json", "ship", "bin", "libexec", "loop/scripts"]
-  }
+  "localCi": {}
 }

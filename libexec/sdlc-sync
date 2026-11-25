@@ -81,7 +81,9 @@ def workflow(cycle):
         'pr': 'every PR',
         'idea': 'a new idea (labels: ' + ', '.join(f'`{x}`' for x in cycle['idea_labels']) + ', or its map)',
         'merged': 'after the merge',
-        'ui': 'a ticket that builds UI (labels: ' + ', '.join(f'`{x}`' for x in cycle.get('ui_labels', [])) + ')',
+        'ui': 'a ticket that builds BIG UI (label: '
+        + ', '.join(f'`{x}`' for x in cycle.get('ui_labels', []))
+        + ', or a PR with a new UI file, 4 UI files or 150 UI lines, ship.json `ui.big`; a small UI edit is exempt)',
         'use_case': 'a client use case with a brief ledger (`' + cycle.get('ledger_dir', 'requirements') + '/<case>.json`)',
     }
     for i, stage in enumerate(cycle['stages'], 1):
@@ -112,7 +114,7 @@ def workflow(cycle):
         + ', '.join(titles[s] for s in cycle['gate_ready'])
         + ' have their artifacts '
         '(`bin/sdlc check --gate ready`).',
-        '- Ship (owner gate 2): the Merge button and the terminal ship command merge only when '
+        '- Ship (owner gate 2): the terminal ship command, run from the Merge card, merges only when '
         + ', '.join(titles[s] for s in cycle['gate_merge'])
         + ' have theirs (`bin/sdlc check --gate merge`). The start items show in the PR table but never block ready or merge.',
         f'- A PR whose head branch matches `{cycle["not_in_cycle"]["head_ref"]}` is not in the cycle: {cycle["not_in_cycle"]["why"]}.',
@@ -158,11 +160,7 @@ def repo_entry(repo_dir):
 def pr_template(entry):
     """The PR description every repository starts from: one line per artifact bin/sdlc check reads on a PR (sf#167)."""
     slug = (entry or {}).get('slug', 'OWNER/NAME')
-    ship = (
-        (entry or {})
-        .get('ship', '$SOFTWARE_FACTORY/bin/merge-button merge --repo {repo} --sha <head> --checkout . --pr')
-        .replace('{repo}', slug)
-    )
+    ship = (entry or {}).get('ship', '$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>').replace('{repo}', slug)
     return '\n'.join(
         [
             TEMPLATE_HEAD,

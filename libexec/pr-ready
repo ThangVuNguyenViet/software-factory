@@ -11,16 +11,14 @@ or a page showing another commit. A PR stacked on another PR's branch is never r
 the default branch, and the work would never reach it (PRs 91 and 92, 2026-11-12). Retarget it to the default branch first.
 Exit 2 means GitHub could not be read.
 
-UNSTABLE whose only failing checks are the review gate itself, or hosted jobs GitHub never started (Actions refused for billing, no
-runner: CI not run, which is never a blocker; loop/scripts/ci_state.py), counts as ready: that gate (the not-reviewed-yet job, or the `reviewed`
-job of ship-reviewed.yml) fails on a ready PR until a review page marks its head, so refusing the page for it would never end. Every
-other failed check run, or a failed commit status other than ship/reviewed, still refuses. PR_READY_REVIEW_CHECKS (comma-separated)
+UNSTABLE whose only failing checks are the review gate itself, or checks GitHub never ran to a verdict (cancelled, stale, startup
+failure, action required), counts as ready: that gate (the not-reviewed-yet job, or the `reviewed` job of ship-reviewed.yml) fails on a
+ready PR until a review page marks its head, so refusing the page for it would never end. Every other failed check run, or a failed
+commit status other than ship/reviewed, still refuses. PR_READY_REVIEW_CHECKS (comma-separated)
 names the review gate's check runs; the default covers hackathon's and software-factory's.
 
-It only reads: every call is `gh api -X GET` on REST, one request per PR at a time. The answer is cached with its ETag (PR_READY_CACHE,
-default ~/.dsh/state/pr-ready-cache), so asking again about an unchanged PR is a 304 that costs no quota. Below GH_RATE_FLOOR (200)
-requests left it answers from the cache or exits 2 naming when the quota resets; a 403, 429 or 5xx backs off (5, 20, 60 s, or GitHub's
-Retry-After). PR_READY_GH replaces the gh binary.
+It only reads: every call is one plain `gh api` GET on REST (loop/scripts/gh_rest.py), asked once (sf#343: Pane's PR watch carries the polling load, so
+there is no cache or quota floor here). PR_READY_GH replaces the gh binary.
 
 A page shows its commit as one of: <meta name="ship-review" content="commit=SHA">, <meta name="pr-head" content="SHA">,
 data-head-sha="SHA", or a Markdown line starting "Commit `SHA`" (bin/ship's approval.md). A prefix of 7 or more characters counts.
@@ -30,18 +28,20 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'loop' / 'scripts'))
-import ci_state
+
+import gh_rest
+
+gh_rest.GH = os.environ.get('PR_READY_GH') or gh_rest.GH
 
 READY = ('CLEAN', 'HAS_HOOKS')
 WHY = {
-    'DIRTY': 'it conflicts with its base; bin/ship pr-rebase rebases it',
-    'BEHIND': 'its branch is behind its base; bin/ship pr-rebase rebases it',
+    'DIRTY': "it conflicts with its base; babysit-pr in the PR's Pane rebases it",
+    'BEHIND': "its branch is behind its base; babysit-pr in the PR's Pane rebases it",
     'BLOCKED': 'a required check or review blocks it',
     'UNSTABLE': 'a check failed',
     'DRAFT': 'it is a draft',
@@ -67,79 +67,16 @@ class Unreadable(Exception):
     pass
 
 
-RATE_FLOOR = int(os.environ.get('GH_RATE_FLOOR', '200'))
-BACKOFF_SECONDS = (5, 20, 60)
-
-
-def cache_dir():
-    """Where the last answer for each PR is kept, with its ETag: PR_READY_CACHE, else ~/.dsh/state/pr-ready-cache (outside any repo)."""
-    return Path(os.environ.get('PR_READY_CACHE') or Path.home() / '.dsh/state/pr-ready-cache')
-
-
-def parse_response(raw):
-    """(status, headers, body) of `gh api -i` output."""
-    head, _, body = raw.replace('\r\n', '\n').partition('\n\n')
-    lines = head.split('\n')
-    status = int(lines[0].split()[1]) if lines and lines[0].startswith('HTTP/') and len(lines[0].split()) > 1 else 0
-    headers = {}
-    for line in lines[1:]:
-        name, _, value = line.partition(':')
-        headers[name.strip().lower()] = value.strip()
-    return status, headers, body
-
-
-def gh_api(path, sleep=time.sleep):
-    """One REST GET, never anything else. The stored ETag goes out as If-None-Match, so an unchanged PR costs no quota (304); below
-    GH_RATE_FLOOR requests left it answers from the cache, or says when the quota resets; a 403/429/5xx backs off and tries again."""
-    gh = os.environ.get('PR_READY_GH', 'gh')
-    folder = cache_dir()
-    key = folder / (re.sub(r'[^\w.-]+', '_', path) + '.json')
-    rate_file = folder / 'rate.json'
-    try:
-        cached = json.loads(key.read_text())
-    except (OSError, ValueError):
-        cached = {}
-    try:
-        rate = json.loads(rate_file.read_text())
-    except (OSError, ValueError):
-        rate = {}
-    if rate.get('remaining', RATE_FLOOR) < RATE_FLOOR and time.time() < rate.get('reset', 0):
-        if 'body' in cached:
-            return cached['body']
-        raise Unreadable(f'GitHub quota is below {RATE_FLOOR}; it resets at {time.strftime("%H:%M", time.localtime(rate["reset"]))}')
-    for attempt in range(len(BACKOFF_SECONDS) + 1):
-        command = [gh, 'api', '-X', 'GET', '-i', path, *(['-H', f'If-None-Match: {cached["etag"]}'] if cached.get('etag') else [])]
+def gh_api(path):
+    """One REST GET (loop/scripts/gh_rest.py), asked once: the JSON body, or Unreadable when GitHub did not answer 2xx."""
+    status, _, body = gh_rest.request(path)
+    if 200 <= status < 300:
         try:
-            done = subprocess.run(command, check=False, text=True, capture_output=True, timeout=60)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise Unreadable(str(error)) from error
-        status, headers, body = parse_response(done.stdout or '')
-        if not status and done.returncode == 0:
-            status, body = 200, done.stdout  # a gh that does not print headers
-        if not status and 'HTTP 304' in (done.stderr or ''):
-            status = 304
-        if 'x-ratelimit-remaining' in headers:
-            folder.mkdir(parents=True, exist_ok=True)
-            rate_file.write_text(
-                json.dumps({'remaining': int(headers['x-ratelimit-remaining']), 'reset': int(headers.get('x-ratelimit-reset') or 0)})
-            )
-        if status == 304 and 'body' in cached:
-            return cached['body']
-        if 200 <= status < 300:
-            try:
-                value = json.loads(body)
-            except ValueError as error:
-                raise Unreadable(f'gh printed no JSON: {body[:200]!r}') from error
-            if headers.get('etag'):
-                folder.mkdir(parents=True, exist_ok=True)
-                key.write_text(json.dumps({'etag': headers['etag'], 'body': value}))
-            return value
-        retry = status in (403, 429, 500, 502, 503, 504) and headers.get('x-ratelimit-remaining') != '0'
-        if not retry or attempt == len(BACKOFF_SECONDS):
-            said = (done.stderr or body or '').strip().splitlines()
-            raise Unreadable(said[-1] if said else f'gh exited {done.returncode}')
-        sleep(float(headers.get('retry-after') or 0) or BACKOFF_SECONDS[attempt])
-    raise Unreadable('unreachable')
+            return json.loads(body)
+        except ValueError as error:
+            raise Unreadable(f'gh printed no JSON: {body[:200]!r}') from error
+    said = (body or '').strip().splitlines()
+    raise Unreadable(f'GitHub answered {status or "nothing"} for {path}' + (f': {said[-1][-200:]}' if said else ''))
 
 
 def page_commits(text):
@@ -187,7 +124,7 @@ def check(repo, pr, page=None, timeout=90.0, poll=None, sleep=time.sleep, clock=
         sleep(poll)
     head = (pull.get('head') or {}).get('sha', '')
     if merge_state == 'UNSTABLE' and head and not other_failures(repo, head):
-        merge_state = 'UNSTABLE (only the review gate, which waits for this page, or CI not run)'
+        merge_state = 'UNSTABLE (only the review gate, which waits for this page, or checks with no verdict)'
         return finish(pr, page, head, merge_state, pull)
     if merge_state not in READY:
         return False, f'PR {pr} is {merge_state}: {WHY.get(merge_state, "GitHub will not merge it as it is")}', pull
@@ -215,11 +152,18 @@ def finish(pr, page, head, merge_state, pull):
     return True, f'PR {pr} is ready: {merge_state} at {head[:9]}', pull
 
 
+FAILED_RUN = ('failure', 'timed_out')
+FAILED_STATUS = ('failure', 'error')
+
+
 def other_failures(repo, head):
-    """The checks on `head` that really ran and failed, other than the review gate: check runs by name, commit statuses by context.
-    A job GitHub never started (billing, no runner, zero steps) is NOT RUN, never a failure (loop/scripts/ci_state.py)."""
-    found = ci_state.commit_states(gh_api, repo, head)
-    return [name for name, state, _ in found if state == ci_state.FAILED and name not in REVIEW_CHECKS and name != REVIEW_STATUS]
+    """The checks on `head` that ran and failed, other than the review gate: check runs by name, commit statuses by context. A run
+    with no verdict on the code (cancelled, stale, startup failure, action required) is not a failure."""
+    runs = (gh_api(f'repos/{repo}/commits/{head}/check-runs?per_page=100') or {}).get('check_runs') or []
+    statuses = (gh_api(f'repos/{repo}/commits/{head}/status') or {}).get('statuses') or []
+    failed = [run.get('name') or '?' for run in runs if run.get('conclusion') in FAILED_RUN]
+    failed += [status.get('context') or '?' for status in statuses if status.get('state') in FAILED_STATUS]
+    return [name for name in failed if name not in REVIEW_CHECKS and name != REVIEW_STATUS]
 
 
 def main(argv=None):

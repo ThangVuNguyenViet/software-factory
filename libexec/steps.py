@@ -2,8 +2,7 @@
 
   ship     finish and merge a PR (sf#184; bin/ship has its own subcommands too)
   sdlc     the SDLC cycle: its check, page, AGENTS.md block, rule tables and the propose skill's helpers
-  loop     the ticket loop's merge watch, the factory's status and setup, and a Pi step's token cost
-  machine  this Mac: disk, worktrees and sessions
+  loop     the factory's setup and a Pi step's token cost
   harness  adapters per agent harness: AO patches, Pi skills, the agent's gh, the merge guard hook
 
 Every step was its own bin/ command before; the old name is a thin alias in bin/ for one release: it prints its new form once on
@@ -23,13 +22,9 @@ ENTRIES = {
         'merge': 'ship-merge',
         'publish': 'ship-publish',
         'pr-ready': 'pr-ready',
-        'pr-rebase': 'pr-rebase',
         'report-review': 'report-review',
-        'review-gate': 'review-gate',
         'review-page': 'review-page',
         'local-ci': 'local-ci',
-        'ci-state': 'ci-state',
-        'merge-button': 'merge-button',
         'gate-postgres': 'gate-postgres',
         'ratchet': 'ratchet',
         'ui-references': 'ui-references',
@@ -43,6 +38,7 @@ ENTRIES = {
         'page': 'sdlc-page',
         'sync': 'sdlc-sync',
         'rule-table': 'rule-table',
+        'rule-inventory': 'rule-inventory',
         'find-prior-research': 'find-prior-research',
         'grill-log': 'grill-log',
         'file-tickets': 'file-tickets',
@@ -52,16 +48,7 @@ ENTRIES = {
         'retro-check': 'retro-check',
     },
     'loop': {
-        'merge-watch': 'merge-watch',
-        'merge-events': 'merge-events',
-        'factory-status': 'factory-status',
-        'orchestrator-status': 'orchestrator-status',
         'pi-cost': 'pi-cost',
-    },
-    'machine': {
-        'disk-report': 'disk-report',
-        'worktree-sweep': 'worktree-sweep',
-        'worktree-bootstrap': 'worktree-bootstrap',
         'start-context': 'start-context',
     },
     'harness': {
@@ -81,8 +68,16 @@ NEW_STEPS = {
     'pi-cost',
     'retro-check',
 }
+# The old bin/ names still in bin/ (sf#355 deleted the rest): other repositories' ship.json, launchd plists and PR templates still call
+# these. Each goes with the retirement that replaces it.
+KEPT_OLD_NAMES = {'sdlc-sync', 'ratchet'}
 # Old bin/ name -> (entry, verb).
-OLD_NAMES = {script: (entry, verb) for entry, verbs in ENTRIES.items() for verb, script in verbs.items() if verb not in NEW_STEPS}
+OLD_NAMES = {
+    script: (entry, verb)
+    for entry, verbs in ENTRIES.items()
+    for verb, script in verbs.items()
+    if verb not in NEW_STEPS and script in KEPT_OLD_NAMES
+}
 # The ship steps sf#184 renamed; every other old name was renamed by sf#185. The alias's one line names the ticket.
 RENAMED_IN_184 = set(ENTRIES['ship'].values()) - {'ui-audit'} - NEW_STEPS
 

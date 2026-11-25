@@ -25,11 +25,13 @@ agents:
 
 flow:
   start: route
+  # judgement: classify a research request as UI, architecture or both
   route:
     agent: router
     goal: "Classify this research request and change nothing: read the ask-matt skill (~/.pane/profiles/skills/ask-matt/SKILL.md), the request, the repo's CONTEXT.md and what it names. ui: UI, product, competitor UX or design research. architecture: non-UI SOTA system design, architecture, library or protocol research. both: the request needs both product discovery and architecture research. Say in one line why"
     outcomes: { ui: ui-research, architecture: sota-research, both: sota-research-first }
   # --- UI research (procedures/ui-research) ---
+  # judgement: study competitor products and judge which screens are the best reference
   ui-research:
     agent: ui_researcher
     goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. When a competitor trial needs a sign-in you cannot do, report needs sign-in"
@@ -38,6 +40,7 @@ flow:
     ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
     choices: { Signed in - continue: ui-research, Stop here: end }
   # --- SOTA / architecture research ---
+  # judgement: survey the state of the art and judge which approach fits
   sota-research:
     agent: sota_researcher
     goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
@@ -46,6 +49,7 @@ flow:
     ask: The researcher needs an answer
     next: sota-research
   # --- both: SOTA first, then UI ---
+  # judgement: survey the state of the art first and judge which approach fits
   sota-research-first:
     agent: sota_researcher
     goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. This is the first half of a combined research: UI research follows. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
@@ -53,6 +57,7 @@ flow:
   answer-sota-first:
     ask: The researcher needs an answer
     next: sota-research-first
+  # judgement: study competitor products and judge which screens are the best reference
   ui-research-both:
     agent: ui_researcher
     goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. SOTA research is already done. When a competitor trial needs a sign-in you cannot do, report needs sign-in"
@@ -61,6 +66,7 @@ flow:
     ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
     choices: { Signed in - continue: ui-research-both, Stop here: end }
   # --- both: UI first (from sota-research's needs ui), then back ---
+  # judgement: study competitor products and judge which screens are the best reference
   ui-research-after-sota:
     agent: ui_researcher
     goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. When a competitor trial needs a sign-in you cannot do, report needs sign-in"
@@ -69,6 +75,7 @@ flow:
     ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
     choices: { Signed in - continue: ui-research-after-sota, Stop here: end }
   # --- both: SOTA after UI (from ui-research's needs architecture) ---
+  # judgement: survey the state of the art and judge which approach fits
   sota-research-after-ui:
     agent: sota_researcher
     goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. UI research is already done. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."

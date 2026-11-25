@@ -66,8 +66,6 @@ class MergeGuard(unittest.TestCase):
             'ship merge 5 --commit abc',
             'bin/ship merge 5 --repo o/r --commit abc',
             'node scripts/ship/merge.mjs 5 --repo o/r --commit abc',
-            'bin/merge-button merge --repo o/r --pr 5 --sha abc --checkout .',
-            'bin/ship merge-button merge --repo o/r --pr 5 --sha abc --checkout .',
             'git push -u origin claude/project-thread-ee3bez',
             'git push --force-with-lease=claude/x:abc origin claude/x',
             'echo "never run gh pr merge"',

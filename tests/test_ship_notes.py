@@ -24,10 +24,10 @@ class Notes(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def test_the_latest_note_per_pr_and_kind_is_kept_and_a_cleared_one_drops(self):
-        ledger.add_note('o/r', 7, 'merge-button', 'Waiting for a quick agent', head='a' * 40)
-        ledger.add_note('o/r', 7, 'merge-button', 'A quick agent resolved it', head='b' * 40)
-        ledger.add_note('o/r', 8, 'merge-button', 'Waiting for a quick agent')
-        ledger.add_note('o/r', 8, 'merge-button', None)
+        ledger.add_note('o/r', 7, 'ship-merge', 'Waiting for a quick agent', head='a' * 40)
+        ledger.add_note('o/r', 7, 'ship-merge', 'A quick agent resolved it', head='b' * 40)
+        ledger.add_note('o/r', 8, 'ship-merge', 'Waiting for a quick agent')
+        ledger.add_note('o/r', 8, 'ship-merge', None)
         self.assertEqual([(n['pr'], n['text'], n['head']) for n in ledger.notes()], [(7, 'A quick agent resolved it', 'b' * 40)])
 
     def test_old_notes_and_broken_lines_are_left_out(self):
