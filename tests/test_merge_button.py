@@ -2,7 +2,7 @@
 
 The owner's five cases (2026-11-12): click then event, event then click, two events together, a mismatched sha, and a runner that was
 offline when the merge happened (the sweep finds it later). Each merge is handled once; the other paths only acknowledge.
-The click merges on the local review receipt (ship-local-receipt/1) with one pinned REST merge. GitHub (`gh api`) and AO are fakes that
+The click merges on the local review receipt (ship-local-receipt/1) with one pinned REST merge. GitHub (`gh api`) and runpane are fakes that
 fail on GraphQL or `ao pr merge`, and any socket beyond 127.0.0.1 fails the test."""
 
 import ast
@@ -46,11 +46,11 @@ def load_button():
 
 button = load_button()
 A, B, M = 'a' * 40, 'b' * 40, 'm' * 40
-# The AO harness's binary in these tests: every call the adapter makes goes through button.run, which each test fakes.
-AO = 'fake-ao'
+# Pane's binary in these tests: every call the adapter makes goes through button.run, which each test fakes.
+AO = 'fake-runpane'
 
 
-def through_run(adapter, *args, timeout=60, stdin=None):
+def through_run(adapter, *args, timeout=120):
     return button.run(AO, *args, timeout=timeout)
 
 
@@ -68,12 +68,11 @@ class WithLedger(unittest.TestCase):
                 'SHIP_LEDGER_DIR': str(Path(self.tmp.name) / 'ledger'),
                 'SDLC_CHECK': 'true',
                 'MERGE_EVENT_COMMAND': 'true',
-                'SF_HARNESS': 'ao',
             },
         )
         env.start()
         self.addCleanup(env.stop)
-        calls = mock.patch.object(harness.Ao, 'call', through_run)
+        calls = mock.patch.object(harness.Pane, 'call', through_run)
         calls.start()
         self.addCleanup(calls.stop)
         self.handled = []
@@ -266,10 +265,7 @@ class FakeGitHub:
         joined = ' '.join(map(str, command))
         self.test.assertNotIn('graphql', joined.lower())
         if command[0] == AO:
-            self.test.assertNotEqual(command[1:3], ('pr', 'merge'), 'ao pr merge on the local-first path')
             self.ao.append(command[1:])
-            if command[1:3] == ('review', 'ls'):
-                return subprocess.CompletedProcess(command, 0, json.dumps({'reviews': []}), '')
             return subprocess.CompletedProcess(command, 0, '', '')
         if command[1:3] == ('pr', 'ready'):
             self.calls.append(('READY', command[3], {}))
@@ -418,7 +414,7 @@ class Button(WithReceipt):
         self.assertEqual(done['outcome']['closed'], [9])
         self.assertEqual(gh.issues[9]['state'], 'closed')
         self.assertEqual(ledger.claimed('o/r', 7, A)['source'], 'merge-button')
-        self.assertTrue(any(c[:3] == ('send', '--session', 'software-factory-35') for c in gh.ao))
+        self.assertTrue(any(c[:4] == ('agents', 'send', '--pane', 'software-factory-35') for c in gh.ao))
         self.assertFalse([c for c in gh.calls if c[0] == 'DELETE'])
         events = Path(self.checkout, 'plans/reports/loop/events.jsonl').read_text()
         self.assertIn('"merge-click"', events)
@@ -506,9 +502,8 @@ class Button(WithReceipt):
         done = self.click(gh)
         self.assertEqual(done['merged'], A)
         self.assertEqual(len(gh.merges()), 1)
-        self.assertEqual([c for c in gh.ao if c[:1] == ('session',) or 'claim-pr' in c], [])
-        self.assertEqual([c for c in gh.ao if c[:1] != ('review',)], [])  # with no session to tell, AO is only read for its review
-        self.assertNotIn('told', done['outcome'])
+        self.assertEqual([c for c in gh.ao if c[:2] == ('agents', 'send')], [])  # with no session to tell, nobody is sent anything
+        self.assertFalse(done['outcome']['told']['ok'])
 
     def test_no_graphql_and_no_ao_merge_in_the_source(self):
         source = (ROOT / 'libexec' / 'merge-button').read_text()
@@ -577,11 +572,11 @@ class Conflict(WithReceipt):
         self.gh = FakeGitHub(self, mergeable=False, mergeable_state='dirty')
         self.spawned, self.git, self.gates = [], [], []
         self.gate_code = 0
-        self.spawn_answer = (0, 'Spawned session software-fac-91 in software-factory\n', '')
+        self.spawn_answer = (0, json.dumps({'run': {'id': 'r1', 'paneId': 'pane-91'}}), '')
         self.write_receipt()
 
     def fake_run(self, *command, cwd=None, timeout=900):
-        if command[:2] == (AO, 'spawn'):
+        if command[:3] == (AO, 'profiles', 'launch'):
             self.spawned.append(command)
             code, out, err = self.spawn_answer
             return subprocess.CompletedProcess(command, code, out, err)
@@ -609,15 +604,15 @@ class Conflict(WithReceipt):
 
     def test_a_conflict_calls_the_resolver_once(self):
         done = self.click()
-        self.assertEqual(done, {'conflict': A, 'resolving': 'software-fac-91', 'files': ['bin/ship', 'README.md']})
+        self.assertEqual(done, {'conflict': A, 'resolving': 'pane-91', 'files': ['bin/ship', 'README.md']})
         self.assertEqual(len(self.spawned), 1)
         spawn = self.spawned[0]
-        self.assertEqual(spawn[2:6], ('--project', 'r', '--name', f'resolve #7 {A[:9]}'))
+        self.assertEqual(spawn[3], 'sf-ticket')
         prompt = spawn[spawn.index('--prompt') + 1]
         self.assertIn("keeping BOTH sides' intent", prompt)
         self.assertIn(f'resolved --repo o/r --pr 7 --from {A} --to $(git rev-parse HEAD)', prompt)
         self.assertEqual(self.gh.merges(), [])
-        self.assertIn('A quick agent (software-fac-91) resolves it', self.notes()[0])
+        self.assertIn('A quick agent (pane-91) resolves it', self.notes()[0])
         again = self.click()
         self.assertEqual(again['handled'], 'already handed to a quick agent')
         self.assertEqual(len(self.spawned), 1)
@@ -704,9 +699,8 @@ class Conflict(WithReceipt):
             self.assertNotRegex(text.lower(), r'\bstop(ped)?\b|\bship\b|changes:|revert', text)
 
 
-class OtherHarness(WithReceipt):
-    """The same click under a harness that is not AO: the conflict agent and the line to the worker go through the adapter, which records
-    them; no AO call is ever made (the AO adapter's calls fail the test)."""
+class PaneFailures(WithReceipt):
+    """A conflict agent Pane could not start is said on the PR, and the worker is told after a merge."""
 
     fake_run = Conflict.fake_run
     click = Conflict.click
@@ -716,54 +710,27 @@ class OtherHarness(WithReceipt):
         self.gh = FakeGitHub(self, mergeable=False, mergeable_state='dirty')
         self.spawned, self.git, self.gates = [], [], []
         self.gate_code = 0
+        self.spawn_answer = (1, '', 'machine_busy: swap is 95% used')
         self.write_receipt()
-        refuse = mock.patch.object(harness.Ao, 'call', lambda *a, **k: self.fail(f'an AO call under another harness: {a[1:]}'))
-        refuse.start()
-        self.addCleanup(refuse.stop)
-        self.loop = Path(os.environ['SHIP_LEDGER_DIR']) / 'loop'
 
-    def use(self, name):
-        env = mock.patch.dict(os.environ, {'SF_HARNESS': name})
-        env.start()
-        self.addCleanup(env.stop)
-
-    def lines(self, name):
-        return [json.loads(line) for line in (self.loop / name).read_text().splitlines()]
-
-    def test_a_claude_project_coordinator_gets_one_start_request_for_the_conflict(self):
-        self.use('claude-project')
-        done = self.click()
-        request = self.lines('start-requests.jsonl')
-        self.assertEqual([(r['key'], r['step'], r['project']) for r in request], [(f'agent:resolve #7 {A[:9]}', 'agent', 'r')])
-        self.assertIn(f'resolved --repo o/r --pr 7 --from {A}', request[0]['prompt'])
-        self.assertIn('requested in', done['resolving'])
-        self.assertEqual(ledger.resolution('o/r', 7, A)['state'], 'resolving')
-        self.assertEqual(self.click()['handled'], 'already handed to a quick agent')
-        self.assertEqual(len(self.lines('start-requests.jsonl')), 1)
-
-    def test_no_harness_records_the_conflict_and_says_so_on_the_pr(self):
-        self.use('none')
+    def test_a_launch_pane_refuses_is_said_on_the_pr(self):
         with self.assertRaises(button.NotMerged) as said:
             self.click()
-        self.assertIn('the quick agent could not start: no harness starts agents here', str(said.exception))
-        held = self.lines('held.jsonl')
-        self.assertEqual((held[0]['kind'], held[0]['name']), ('agent', f'resolve #7 {A[:9]}'))
-        self.assertEqual(ledger.resolution('o/r', 7, A)['state'], 'no harness')
+        self.assertIn('the quick agent could not start', str(said.exception))
+        self.assertEqual(ledger.resolution('o/r', 7, A)['state'], 'spawn failed')
         self.assertIn('no quick agent started', self.notes()[-1])
         with mock.patch.object(button, 'run', self.fake_run):
             body = button.confirm_page('o/r', 7, A, '/c').decode()
         self.assertIn('no quick agent started', body)
 
-    def test_after_a_merge_the_worker_is_told_through_the_record(self):
-        self.use('claude-project')
+    def test_after_a_merge_the_receipts_session_is_told(self):
         self.gh.pull.update(mergeable=True, mergeable_state='clean')
         done = self.click()
         self.assertEqual(done['merged'], A)
-        told = done['outcome']['told']
-        self.assertEqual((told['ok'], told['how']), (True, 'queued for the coordinator'))
-        line = self.lines('messages.jsonl')[0]
-        self.assertEqual((line['to']['session'], line['to']['who'], line['by']), ('software-factory-35', 'session', 'merge-button'))
-        self.assertIn(f'PR #7 merged at {A[:9]}', line['message'])
+        self.assertTrue(done['outcome']['told']['ok'])
+        sent = [c for c in self.gh.ao if c[:2] == ('agents', 'send')]
+        self.assertEqual(sent[0][2:4], ('--pane', 'software-factory-35'))
+        self.assertIn(f'PR #7 merged at {A[:9]}', sent[0][5])
         self.assertEqual(done['review'], 'none')
 
 

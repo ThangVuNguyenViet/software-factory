@@ -1,6 +1,6 @@
 # Answer the eligibility questions the decision model could not
 
-The ticket loop's decision model (Fastino, through `{checkout}/loop/eligibility`) was unsure about these tickets or could not run, so it paused them for you: {pending}
+The ticket loop's one read-only model question (`runpane ask`) was unsure about these tickets or could not run, so it paused them for you: {pending}
 
 For each one, read the ticket (`gh issue view <url> --comments` for an issue, the file for a legacy ticket) and decide one verdict:
 
@@ -12,4 +12,4 @@ For each one, read the ticket (`gh issue view <url> --comments` for an issue, th
 
     python3 {checkout}/loop/scripts/eligibility.py --answer '<key>' <verdict>
 
-The key is the JSON key above. The answer is cached and resumes the paused run, so skill-run logs it as yours. A `done` or `obsolete` verdict only proposes to close the ticket in the owner's list; never close, relabel or edit a ticket here. Return `answered`: the keys you answered.
+The key is the JSON key above. The answer is cached. A `done` or `obsolete` verdict only proposes to close the ticket in the owner's list; never close, relabel or edit a ticket here. Return `answered`: the keys you answered.

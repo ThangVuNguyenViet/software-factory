@@ -27,7 +27,7 @@ export const WORKBENCH = 'Pane';
 /** Where provider names are allowed: the publishers, one per harness. */
 export const PUBLISHERS = 'ship/publishers/';
 /** The ticket loop's harness adapters, the loop's one place for harness and provider names. */
-export const ADAPTERS = ['loop/scripts/harness.py'];
+export const ADAPTERS = [];
 const adapter = (path) => path.startsWith(PUBLISHERS) || ADAPTERS.includes(path);
 
 const SKIPPED = [/(^|\/)node_modules\//, /(^|\/)__pycache__\//, /\.test\.(mjs|js|ts)$/, /(^|\/)test_[^/]*\.py$/, /^skills\/[^/]+\/source\//, /\.(png|jpe?g|gif|webp|pdf)$/];
@@ -44,8 +44,8 @@ export const FORBIDDEN = [
 // loop/ unchecked because only model providers were forbidden. A folder here covers every file in it but the adapters and tests.
 // Since software-factory#212 the core is all of ship/ and loop/, the ship command and its steps in libexec/, and the merge scripts
 // (the Merge button and the merge poller); each reaches a harness only through ship/publishers/ or loop/scripts/harness.py. The old
-// bin/ names of those steps are listed too, so an alias never brings a harness back. The machine scripts (cleanup,
-// prune-worktrees, worktree-sweep) are outside the core: they list sessions through harness.py but are AO's housekeeping.
+// bin/ names of those steps are listed too, so an alias never brings a harness back. The machine scripts (
+// worktree-sweep) are outside the core.
 // The shared design check (software-factory#176) runs the same under every harness too.
 export const CORE = [
   'ship',
@@ -59,7 +59,6 @@ export const CORE = [
   'libexec/ship-local',
   'libexec/ship-merge',
   'libexec/ship-publish',
-  'libexec/ship_review.py',
   'libexec/ship_steps.py',
   'libexec/shipgate.py',
   'libexec/merge-button',
@@ -114,5 +113,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error(`Shipping and the loop may depend on ${WORKBENCH} but on no single agent harness. Name a provider only in ship/publishers/ or loop/scripts/harness.py. Remove:\n${found.join('\n')}`);
     process.exit(1);
   }
-  console.log(`Outside ship/publishers/ and loop/scripts/harness.py, the ship scripts, loop, skills and rules name no provider; ${WORKBENCH} is the one dependency they may name.`);
+  console.log(`Outside ship/publishers/, the ship scripts, loop, skills and rules name no provider; ${WORKBENCH} is the one dependency they may name.`);
 }

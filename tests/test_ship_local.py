@@ -37,8 +37,8 @@ class ShipLocal(unittest.TestCase):
         self.repo = root / 'repo'
         self.repo.mkdir()
         self.state = root / 'state'
-        self.ao_log = root / 'ao.log'
-        ao = root / 'ao'
+        self.ao_log = root / 'runpane.log'
+        ao = root / 'runpane'
         ao.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {self.ao_log}\n')
         ao.chmod(0o755)
         self.gh_log = root / 'gh.log'
@@ -50,13 +50,13 @@ class ShipLocal(unittest.TestCase):
             **os.environ,
             'PATH': f'{gh.parent}:{os.environ["PATH"]}',
             'LOCAL_CI_POST': '0',
-            'SHIP_AO': str(ao),
+            'SF_RUNPANE': str(ao),
+            'PANE_RUNPANE_BIN': str(ao),
             'SHIP_GH': str(gh),
-            'AO_SESSION_ID': 'acme-4',
             'SHIP_PAGE_KEY': str(self.state / 'key'),
             'SHIP_LEDGER_DIR': str(self.state / 'ledger'),
             'SHIP_GATE_LOCK': str(self.state / 'gate.lock'),
-            'PANE_SESSION_ID': '',
+            'PANE_SESSION_ID': 'pane-4',
             'SHIP_SYSCTL': 'true',
             'MERGE_BUTTON_PORT': '1',
             'GIT_AUTHOR_NAME': 't',
@@ -107,7 +107,7 @@ class ShipLocal(unittest.TestCase):
         self.assertEqual(receipt['pageSha256'], hashlib.sha256(self.page.read_bytes()).hexdigest())
         self.assertIn(f'sha={self.head}', receipt['merge'])
         self.assertNotIn('checkout=', receipt['merge'], 'the link must not name a worktree that is removed before the owner clicks')
-        self.assertEqual(receipt['session'], 'acme-4')
+        self.assertEqual(receipt['session'], 'pane-4')
         self.assertTrue(receipt['reported'])
         key = (self.state / 'key').read_text().strip().encode()
         body = json.dumps({k: v for k, v in receipt.items() if k != 'sig'}, sort_keys=True, separators=(',', ':')).encode()
@@ -117,36 +117,26 @@ class ShipLocal(unittest.TestCase):
         report = Path(self.git('rev-parse', '--absolute-git-dir')) / 'ship-report-files'
         self.assertEqual((report / 'review-receipt.json').read_bytes(), same)
 
-    def test_under_a_harness_that_is_not_ao_nothing_calls_ao_and_the_receipt_says_so(self):
-        # A Claude Code Project worker (or none): no session to post to and no reviewer, so the page stays where it was built, the
-        # receipt names no session, the review is skipped with its reason, and the stand-in `ao` is never called.
-        self.env.pop('AO_SESSION_ID')
-        self.env['SF_HARNESS'] = 'claude-project'
-        (self.repo / 'b.py').write_text('b = 1\n')  # code, so the review is not skipped for docs only
-        self.git('add', '.')
-        self.git('commit', '-qm', 'code')
-        self.head = self.git('rev-parse', 'HEAD')
+    def test_with_no_pane_session_nothing_is_opened_and_the_receipt_says_so(self):
+        self.env['PANE_SESSION_ID'] = ''
         done = self.run_local(sandbox=False)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertFalse(self.ao_log.exists(), 'ship-local called ao under claude-project')
+        self.assertFalse(self.ao_log.exists(), 'ship-local called runpane with no Pane session')
         receipt = self.receipt()
-        self.assertEqual((receipt['session'], receipt['reported'], receipt['gate']['state']), (None, None, 'passed'))
-        self.assertEqual(receipt['review']['state'], 'skipped')
-        self.assertIn('the claude-project harness has no code reviewer', receipt['review']['reason'])
-        self.assertIn('has no worker thread to post the page to', done.stderr)
+        self.assertEqual(
+            (receipt['session'], receipt['reported'], receipt['gate']['state'], receipt['review']), (None, None, 'passed', None)
+        )
+        self.assertIn('the page goes to no thread', done.stderr)
 
-    def test_the_page_is_posted_while_the_gate_is_queued_and_again_when_it_ends(self):
+    def test_the_page_is_opened_while_the_gate_is_queued_and_again_when_it_ends(self):
         self.assertEqual(self.run_local(sandbox=False).returncode, 0)
-        reports = [line for line in self.ao_log.read_text().splitlines() if line.startswith('report ')]
-        self.assertEqual(len(reports), 2, reports)
-        self.assertIn('gate starting', reports[0])
-        self.assertIn('gate passed', reports[1])
-        for line in reports:
-            self.assertIn(f'--artifact {self.page.resolve()}', line)
-            self.assertIn(f'Merge this commit: http://127.0.0.1:1/merge?repo=acme%2Fwidgets&pr=7&sha={self.head}', line)
+        opened = [line for line in self.ao_log.read_text().splitlines() if line.startswith('panels open')]
+        self.assertEqual(len(opened), 2, opened)
+        for line in opened:
+            self.assertIn(f'--file {self.page.resolve()}', line)
         self.assertIn('data-gate="passed"', self.page.read_text())
 
-    def test_the_queued_page_is_posted_before_the_gates_first_step_starts(self):
+    def test_the_queued_page_is_opened_before_the_gates_first_step_starts(self):
         # A gate that is still queued must never leave the owner without a page (hackathon #703: 7th in the queue at merge time).
         started = Path(self.tmp.name) / 'first-step-started'
         (self.repo / 'ship.json').write_text(
@@ -163,13 +153,13 @@ class ShipLocal(unittest.TestCase):
         )
         self.git('commit', '-qam', 'a gate step that records when it starts')
         self.head = self.git('rev-parse', 'HEAD')
-        ao = Path(self.env['SHIP_AO'])
+        ao = Path(self.env['SF_RUNPANE'])
         ao.write_text(
             f'#!{sys.executable}\nimport sys, time\nopen({str(self.ao_log)!r}, "a").write(repr(time.time()) + " " + " ".join(sys.argv[1:]) + "\\n")\n'
         )
         self.assertEqual(self.run_local(sandbox=False).returncode, 0)
-        reports = [line.split(' ', 1) for line in self.ao_log.read_text().splitlines() if line.split(' ', 2)[1] == 'report']
-        queued = [float(at) for at, text in reports if 'gate starting' in text]
+        reports = [line.split(' ', 1) for line in self.ao_log.read_text().splitlines() if line.split(' ', 2)[1] == 'panels']
+        queued = [float(at) for at, text in reports][:1]
         self.assertEqual(len(queued), 1, reports)
         self.assertTrue(started.exists(), 'the gate step never ran')
         self.assertLess(queued[0], float(started.read_text()), 'the queued page was posted after the gate had started')

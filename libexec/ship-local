@@ -12,10 +12,8 @@ Run in the PR's worktree, with the review page FILE built (bin/ship review-page 
      the owner has the page while the gate waits;
   3. runs `bin/ship gate` (one gate at a time on the Mac, through runpane lock ship-gate), and when it ends restamps the page, rewrites the receipt with the
      gate's result and posts the page once more with that result;
-  4. when the gate passed, the one code review (libexec/ship_review.py): the harness's own reviewer, started at most once per head, skipped
-     for a change of docs, lock or generated files only (ship.json review.skip), at ship.json review.effort (default medium). The
-     receipt's `review` block records it and the page shows it; a later run on the same head reads the verdict and starts nothing.
---no-gate skips step 3 (a page for a gate that already passed on HEAD is written as passed). --no-review skips step 4.
+--no-gate skips step 3 (a page for a gate that already passed on HEAD is written as passed). The code review is the ticket profile's
+review step (pane/profiles), not a step here.
 
 The receipt (agreed with software-factory-71, whose Merge button reads it):
   <report>/review-receipt.json, <page>.receipt.json, and ${SHIP_LEDGER_DIR:-~/.dsh/state/ship-ledger}/receipts/<owner>__<name>#<pr>@<head>.json,
@@ -47,7 +45,6 @@ sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
 import harness
 import ledger
-import ship_review
 
 SCHEMA = 'ship-local-receipt/1'
 PORT = int(os.environ.get('MERGE_BUTTON_PORT', '8765'))
@@ -138,7 +135,7 @@ def merge_link(repo, pr, head, page):
     return f'http://127.0.0.1:{PORT}/merge?{query}'
 
 
-def stamp(report, page, gate_state, position, review=None):
+def stamp(report, page, gate_state, position):
     command = os.environ.get('SHIP_STAMP')
     args = (command.split() if command else ['node', str(ROOT / 'ship' / 'stamp.mjs')]) + [
         '--report',
@@ -150,8 +147,6 @@ def stamp(report, page, gate_state, position, review=None):
     ]
     if position:
         args += ['--gate-position', str(position)]
-    if review:
-        args += ['--review-state', review['state'], '--review-text', ship_review.text(review)]
     done = sh(args)
     if done.returncode:
         sys.exit(f'ship-local: could not stamp the page: {(done.stderr or done.stdout).strip()}')
@@ -180,7 +175,6 @@ def main(argv=None, prog=None):
     parser.add_argument('--base')
     parser.add_argument('--report')
     parser.add_argument('--no-gate', action='store_true')
-    parser.add_argument('--no-review', action='store_true')
     args = parser.parse_args(argv)
     if sh(['git', 'status', '--porcelain']).stdout.strip():
         sys.exit('ship-local: uncommitted changes; commit everything first.')
@@ -213,16 +207,12 @@ def main(argv=None, prog=None):
         'reported': None,
     }
 
-    # The review this head already has, from its own receipt: a second run on the same head never starts another.
-    previous = (json.loads(paths[2].read_text()) if paths[2].exists() else {}).get('review')
-    review = previous if isinstance(previous, dict) and previous.get('head') == head else None
-
     def publish(gate, note):
-        stamp(report, page, gate['state'], gate.get('position'), review)
+        stamp(report, page, gate['state'], gate.get('position'))
         current = {
             **receipt,
             'gate': gate,
-            'review': review,
+            'review': None,
             'pageSha256': hashlib.sha256(page.read_bytes()).hexdigest(),
             'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         }
@@ -232,29 +222,16 @@ def main(argv=None, prog=None):
             written = write_receipt({**current, 'reported': reported}, key, paths)
         return written
 
-    def reviewed(gate):
-        """The one review, after a passed gate: the receipt's own for this head, a skip, or the harness's review started once."""
-        nonlocal review
-        if gate['state'] != 'passed' or args.no_review:
-            return False
-        before = review
-        review = ship_review.decide(review, head, base_branch) or ship_review.start(repo, args.pr, head)
-        review = ship_review.refresh(review, repo, args.pr)
-        return review != before
-
     def note(gate):
-        return f'Review page for {head} (PR #{args.pr}): gate {gate["state"]}' + (
-            f'; review {ship_review.text(review)}.' if review else '.'
-        )
+        return f'Review page for {head} (PR #{args.pr}): gate {gate["state"]}.'
 
     def result(done, ok):
-        print(json.dumps({'receipt': str(paths[0]), 'gate': done['gate']['state'], 'review': (review or {}).get('state'), 'merge': merge}))
+        print(json.dumps({'receipt': str(paths[0]), 'gate': done['gate']['state'], 'merge': merge}))
         return 0 if ok else 1
 
     known = gate_from(report, head)
     if known or args.no_gate:
         gate = known or {'state': 'queued', 'position': None, 'commit': None, 'steps': []}
-        reviewed(gate)
         done = publish(gate, note(gate))
         return result(done, gate['state'] != 'failed')
     publish(
@@ -264,7 +241,6 @@ def main(argv=None, prog=None):
     ran = subprocess.run([sys.executable, str(ROOT / 'bin' / 'ship'), 'gate', '--report', str(report), '--base', base_branch], check=False)
     gate = gate_from(report, head) or {'state': 'failed', 'position': None, 'commit': head, 'steps': []}
     post_local_result(report)
-    reviewed(gate)
     done = publish(gate, note(gate))
     return result(done, gate['state'] == 'passed' and ran.returncode == 0)
 

@@ -24,7 +24,7 @@ ticket. From then on build only from the references marked good, avoid what the 
 Link the page from the review page of the change that builds this screen, and carry the reference URLs into the PR description:
 `bin/ship ui-references` fails a UI PR whose description does not cite them. Commit {references_file} with its shots/ (the walked screens and the captures), research.md, crawl.json,
 walkthrough.json and the page;
-when they are not already under the project's ui.research folder (an AO session writes them in its own folder), copy them to
+when they are not already under the project's ui.research folder, copy them to
 <ui.research>/<topic>/ first (default docs/research/ui/<topic>/).
 
 Return JSON with `shown`: true once the page is published and linked on the ticket.

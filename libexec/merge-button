@@ -282,10 +282,8 @@ def resolve_conflict(repo, pr, sha, pull, checkout):
     said = started['detail']
     conflict = f'{pull["headRefName"]} conflicts with {pull["baseRefName"]} in {", ".join(files) or "files git names"}'
     if not started['ok']:
-        recorded = where.name if not where.keeps_sessions else None
-        ledger.update_resolution(repo, pr, sha, state='no harness' if recorded else 'spawn failed', why=said[-300:], harness=where.name)
-        if recorded:
-            note(repo, pr, f'`{pull["headRefName"]}` conflicts with `{pull["baseRefName"]}` at `{sha}`, and no quick agent started: {said}')
+        ledger.update_resolution(repo, pr, sha, state='spawn failed', why=said[-300:], harness=where.name)
+        note(repo, pr, f'`{pull["headRefName"]}` conflicts with `{pull["baseRefName"]}` at `{sha}`, and no quick agent started: {said}')
         raise NotMerged(f'{conflict}, and the quick agent could not start: {said[-200:]}')
     session = started['session']
     ledger.update_resolution(repo, pr, sha, state='resolving', session=session, harness=where.name, detail=said[-300:])
@@ -459,24 +457,18 @@ def bookkeep(repo, pr, sha, merge_commit, pull, receipt, review, reviewed=None, 
         (outcome['closed'] if status == 200 else outcome['skipped']).append(number)
     session = receipt.get('session')
     where = adapter()
-    # A harness that keeps sessions is told only by the session that wrote the receipt; one that does not records the line for its
-    # coordinator (or for the owner, with no harness) either way.
-    if session or not where.keeps_sessions:
-        message = (
-            f"PR #{pr} merged at {sha[:9]} with the owner's Merge button"
-            + (
-                f", the quick agent's resolution of {reviewed[:9]} (the commit your page showed). "
-                if reviewed and reviewed != sha
-                else '. '
-            )
-            + 'Report done; this branch takes no more pushes.'
-        )
-        to = {'repo': repo, 'pr': int(pr), 'branch': pull.get('headRefName'), 'session': session}
-        try:
-            told = where.tell(message, to, who='session' if session else 'worker', by='merge-button')
-        except harness.Unreachable as failed:
-            told = [{'session': session, 'ok': False, 'how': str(failed)}]
-        outcome['told'] = told[0] if told else {'session': session, 'ok': False, 'how': 'nobody to tell'}
+    # The agent of the session that wrote the receipt is told; with none to tell, Pane's adapter records the line for the owner.
+    message = (
+        f"PR #{pr} merged at {sha[:9]} with the owner's Merge button"
+        + (f", the quick agent's resolution of {reviewed[:9]} (the commit your page showed). " if reviewed and reviewed != sha else '. ')
+        + 'Report done; this branch takes no more pushes.'
+    )
+    to = {'repo': repo, 'pr': int(pr), 'branch': pull.get('headRefName'), 'session': session}
+    try:
+        told = where.tell(message, to, who='session' if session else 'worker', by='merge-button')
+    except harness.Unreachable as failed:
+        told = [{'session': session, 'ok': False, 'how': str(failed)}]
+    outcome['told'] = told[0] if told else {'session': session, 'ok': False, 'how': 'nobody to tell'}
     return outcome
 
 

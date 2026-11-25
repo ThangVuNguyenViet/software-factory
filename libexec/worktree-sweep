@@ -23,7 +23,16 @@ A full run (no REPO given) then runs `docker builder prune --filter until=72h` a
   worktree-sweep [--apply] [--root DIR] [--evict-after-hours H] [--remove-after-days D] [--keep-newest N] [REPO ...]
 """
 
-import argparse, json, os, re, shutil, sqlite3, subprocess, sys, tarfile, time
+import argparse
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import time
 from pathlib import Path
 
 HOME = Path.home()

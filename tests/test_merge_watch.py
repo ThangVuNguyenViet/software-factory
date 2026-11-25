@@ -89,7 +89,7 @@ class WithWatch(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': self.tmp.name, 'SDLC_CHECK': 'true', 'SF_HARNESS': 'ao'})
+        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': self.tmp.name, 'SDLC_CHECK': 'true'})
         env.start()
         self.addCleanup(env.stop)
         self.reactions, self.sent = [], []
@@ -103,9 +103,8 @@ class WithWatch(unittest.TestCase):
             (after_merge, 'reviewed_on_github', lambda repo, pr: None),
             # REPO is software-factory itself, so the reaction would run the real `bin/sdlc sync pull` (#136).
             (after_merge, 'sync_shared_rules', lambda repo: None),
-            (harness.Ao, 'send', lambda adapter, session, message: self.record_send(session, message)),
-            # Any other AO call goes through the merge button's `run`, which a test fakes; outside one it fails.
-            (harness.Ao, 'call', lambda adapter, *args, timeout=60, stdin=None: button.run(FAKE_AO, *args, timeout=timeout)),
+            # Pane delivers to a run's pane; the test records what the watcher sends and to whom.
+            (harness.Pane, 'tell', lambda adapter, message, to, **kw: [self.record_send(to.get('session') or 'worker', message)]),
         ):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -213,10 +212,10 @@ class ButtonThenPoller(WithWatch):
         self.assertTrue(receipt['settled']['already'])
         self.assertEqual(receipt['latency_s'], 4.0)
         self.assertEqual(receipt['merged_at'], '2026-11-12T09:05:39Z')
-        self.assertEqual([d['session'] for d in receipt['delivered_to']], ['software-factory-43', 'software-factory-5'])
+        self.assertEqual([d['session'] for d in receipt['delivered_to']], ['worker'])
         self.assertEqual(len(ledger.acknowledgements(REPO, 116, HEAD)), 1)  # the poller only acknowledged
         # The button told the receipt's session; the poller told the worker and the orchestrator.
-        self.assertEqual([s for s, _ in self.sent], ['software-factory-35', 'software-factory-43', 'software-factory-5'])
+        self.assertEqual([s for s, _ in self.sent], ['software-factory-35', 'worker'])
         self.assertIn('already handled by merge-button', self.sent[1][1])
 
     def test_the_poller_first_then_the_button_also_gives_one_handling(self):
@@ -273,7 +272,7 @@ class Poller(WithWatch):
             {'id': 2, 'head_sha': 'c' * 40, 'status': 'completed', 'conclusion': 'failure'},
         ]
         _, ci, _ = self.tick(FakeGitHub(opened=OPEN, runs=runs))
-        self.assertEqual([(c['pr'], c['conclusion'], c['sent']['session']) for c in ci], [(120, 'failure', 'software-factory-70')])
+        self.assertEqual([(c['pr'], c['conclusion'], c['sent']['session']) for c in ci], [(120, 'failure', 'worker')])
         _, again, _ = self.tick(FakeGitHub(opened=OPEN, runs=runs), at=MERGED_AT + 19)
         self.assertEqual(again, [])
 
@@ -284,55 +283,18 @@ class Poller(WithWatch):
         ]
         self.assertEqual(self.tick(FakeGitHub(opened=OPEN, runs=runs))[1], [])
 
-    def test_a_pr_without_a_live_worker_tells_only_the_orchestrator(self):
-        reader = watch.Reader(request=FakeGitHub(closed=RECORDED), clock=lambda: MERGED_AT + 4)
-        orchestrator_only = [s for s in SESSIONS if s['role'] == 'orchestrator']
-        watch.tick(reader, {REPO: 'software-factory'}, 0, clock=lambda: MERGED_AT + 4, every=orchestrator_only)
-        self.assertEqual([s for s, _ in self.sent], ['software-factory-5'])
-
-    def test_the_projects_come_from_ao_with_ssh_or_https_origins(self):
+    def test_the_slugs_come_from_ssh_or_https_origins(self):
         self.assertEqual(watch.slug_of('git@github.com:ThangVuNguyenViet/braise.git'), 'ThangVuNguyenViet/braise')
         self.assertEqual(watch.slug_of('https://github.com/Braise-Lab/paino.git'), 'Braise-Lab/paino')
         self.assertIsNone(watch.slug_of('/local/path'))
 
 
-class OtherHarness(WithWatch):
-    """The same poller under a harness that is not AO: the projects come from sdlc/sdlc.json, each line goes to the record its
-    coordinator reads (claude-project) or that waits for the owner (none), and AO is never called."""
+class UnderPane(WithWatch):
+    """The projects come from sdlc/sdlc.json, and Pane keeps no sessions here to list."""
 
-    def setUp(self):
-        super().setUp()
-        refuse = mock.patch.object(harness.Ao, 'call', lambda *a, **k: self.fail(f'an AO call under another harness: {a[1:]}'))
-        refuse.start()
-        self.addCleanup(refuse.stop)
-
-    def use(self, name):
-        env = mock.patch.dict(os.environ, {'SF_HARNESS': name})
-        env.start()
-        self.addCleanup(env.stop)
-
-    def lines(self, name):
-        return [json.loads(line) for line in (Path(self.tmp.name) / 'loop' / name).read_text().splitlines()]
-
-    def test_a_claude_project_watches_the_sdlc_repositories_and_queues_each_line_for_its_coordinator(self):
-        self.use('claude-project')
+    def test_the_sdlc_repositories_are_watched(self):
         self.assertIn(REPO, watch.projects())
         self.assertEqual(watch.sessions(), [])
-        reader = watch.Reader(request=FakeGitHub(closed=RECORDED), clock=lambda: MERGED_AT + 4)
-        receipts, _, _ = watch.tick(reader, {REPO: 'software-factory'}, MERGED_AT - 60, clock=lambda: MERGED_AT + 4)
-        delivered = receipts[0]['delivered_to']
-        self.assertEqual([(d['ok'], d['how']) for d in delivered], [(True, 'queued for the coordinator')])
-        line = self.lines('messages.jsonl')[0]
-        self.assertEqual((line['to']['pr'], line['to']['who'], line['by']), (116, 'worker+coordinator', 'merge-watch'))
-        self.assertEqual(self.sent, [])
-
-    def test_no_harness_records_the_ci_line_and_the_receipt_says_nobody_delivered_it(self):
-        self.use('none')
-        runs = [{'id': 1, 'head_sha': 'c' * 40, 'status': 'completed', 'conclusion': 'failure'}]
-        reader = watch.Reader(request=FakeGitHub(opened=OPEN, runs=runs), clock=lambda: MERGED_AT + 4)
-        _, ci, _ = watch.tick(reader, {REPO: 'software-factory'}, MERGED_AT - 60, clock=lambda: MERGED_AT + 4)
-        self.assertEqual((ci[0]['sent']['ok'], Path(ci[0]['sent']['recorded']).name), (False, 'held.jsonl'))
-        self.assertIn('ci: ', self.lines('held.jsonl')[0]['message'])
 
 
 class Never(unittest.TestCase):

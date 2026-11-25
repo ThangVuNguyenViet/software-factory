@@ -1,6 +1,6 @@
 """What the ticket loop's scripts share: the tickets, the proposal and the owner's review list. No model; GitHub is read through REST
 only (loop/scripts/ghcache.py: ETags, the shared quota floor, backoff; GraphQL's quota ran out on 2026-11-12 and stopped every run),
-the work in progress through the harness in use (harness.py: ao, claude-project or none).
+the work in progress through the harness in use (harness.py: Pane).
 The loop never edits a ticket. With loop.yaml `autostart.launch: true` it starts the next unblocked tickets itself, within `autostart`'s room;
 with `launch: false` nothing starts without the owner's `start <n>`. A started ticket is whatever the harness starts (launch.py).
 A ticket's status comes from its GitHub issue. A legacy ticket file counts only while no issue carries it."""

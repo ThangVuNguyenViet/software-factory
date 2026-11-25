@@ -158,48 +158,32 @@ class CloseOut(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.trap = Path(self.tmp.name, 'ao')
-        self.calls = Path(self.tmp.name, 'ao.log')
-        self.trap.write_text(f'#!/bin/sh\necho "$@" >> {self.calls}\nexit 1\n')
-        self.trap.chmod(0o755)
+        self.calls = Path(self.tmp.name, 'runpane.log')
+        self.fake = Path(self.tmp.name, 'runpane')
+        self.runs = Path(self.tmp.name, 'runs.json')
+        self.runs.write_text(json.dumps({'runs': []}))
+        self.fake.write_text(f'#!/bin/sh\necho "$@" >> {self.calls}\nif [ "$1 $2" = "profiles runs" ]; then cat {self.runs}; fi\nexit 0\n')
+        self.fake.chmod(0o755)
+        env = mock.patch.dict(os.environ, {'SF_RUNPANE': str(self.fake), 'SHIP_LEDGER_DIR': str(Path(self.tmp.name, 'ledger'))})
+        env.start()
+        self.addCleanup(env.stop)
 
-    def env(self, name):
-        return {'SF_HARNESS': name, 'SHIP_LEDGER_DIR': str(Path(self.tmp.name, 'ledger')), 'LOOP_AO': str(self.trap)}
-
-    def test_only_the_sessions_on_the_merged_branch_are_touched(self):
-        sessions = [
-            {'id': 's1', 'branch': 'ao/x/root', 'activity': 'idle', 'prs': [{'number': 7}]},
-            {'id': 's2', 'branch': 'ao/y/root'},
-            {'id': 's3', 'branch': 'ao/x/root', 'isTerminated': True},
-        ]
-        adapter = harness.Ao(binary=str(self.trap))
-        with mock.patch.object(adapter, 'listing', return_value=sessions):
-            done = adapter.close_out('o/r', 7, 'ao/x/root', 'merged')
-        self.assertEqual(done['sessions'], [{'id': 's1', 'how': 'kill', 'ok': False}])
-        self.assertEqual(self.calls.read_text().split(), ['session', 'kill', 's1'])
-
-    def test_an_idle_session_with_no_other_pr_is_killed_any_other_is_told(self):
-        close_how = harness.Ao.close_how
-        self.assertEqual(close_how({'activity': 'idle', 'prs': [{'number': 7}]}, 7), 'kill')
-        self.assertEqual(close_how({'activity': 'active', 'prs': [{'number': 7}]}, 7), 'tell')
-        self.assertEqual(close_how({'activity': 'waiting_input', 'prs': []}, 7), 'tell')
-        self.assertEqual(close_how({'activity': 'idle', 'prs': [{'number': 7}, {'number': 8}]}, 7), 'tell')
-
-    def test_a_claude_project_harness_queues_the_message_for_its_coordinator_and_never_calls_ao(self):
-        with mock.patch.dict(os.environ, self.env('claude-project')), mock.patch.object(after_merge, 'rest_get', return_value=None):
+    def test_the_agent_working_the_merged_branch_is_told(self):
+        self.runs.write_text(json.dumps({'runs': [{'state': 'running', 'prompt': 'work on feat', 'paneId': 'pane-1'}]}))
+        with mock.patch.object(after_merge, 'rest_get', return_value=None):
             done = after_merge.settle_seen('o/r', 7, {'headRefName': 'feat', 'headRefOid': 'a' * 40})
-        self.assertFalse(self.calls.exists(), 'no ao call')
-        self.assertEqual((done['sessions'], done['recorded'][0]['ok']), ([], True))
-        line = json.loads(Path(done['recorded'][0]['recorded']).read_text())
-        self.assertEqual((line['to']['pr'], line['to']['branch'], Path(done['recorded'][0]['recorded']).name), (7, 'feat', 'messages.jsonl'))
-        self.assertIn('queued for the coordinator', '\n'.join(after_merge.merge_lines({'settled': {'verdict': 'seen', 'reviewed': 'a' * 40, **done}})))
+        self.assertEqual(done['sessions'], [{'id': 'pane-1', 'how': 'tell', 'ok': True}])
+        self.assertIn('agents send --pane pane-1', self.calls.read_text())
 
-    def test_no_harness_records_the_message_and_says_nobody_delivered_it(self):
-        with mock.patch.dict(os.environ, self.env('none')), mock.patch.object(after_merge, 'rest_get', return_value=None):
+    def test_with_no_agent_to_tell_the_message_is_recorded_and_the_notes_say_so(self):
+        with mock.patch.object(after_merge, 'rest_get', return_value=None):
             done = after_merge.settle_seen('o/r', 7, {'headRefName': 'feat', 'headRefOid': 'a' * 40})
-        self.assertFalse(self.calls.exists(), 'no ao call')
-        self.assertEqual((done['recorded'][0]['ok'], Path(done['recorded'][0]['recorded']).name), (False, 'held.jsonl'))
-        self.assertIn('the none harness delivers nothing', done['recorded'][0]['how'])
+        self.assertNotIn('agents send', self.calls.read_text() if self.calls.exists() else '')
+        self.assertEqual(done['sessions'], [])
+        recorded = done['recorded'][0]
+        self.assertEqual((recorded['ok'], Path(recorded['recorded']).name), (False, 'held.jsonl'))
+        line = json.loads(Path(recorded['recorded']).read_text())
+        self.assertEqual((line['to']['pr'], line['to']['branch']), (7, 'feat'))
 
     def test_the_notes_say_what_happened_to_the_ticket_and_the_session(self):
         done = {

@@ -47,7 +47,6 @@ ENTRIES = {
         'grill-log': 'grill-log',
         'file-tickets': 'file-tickets',
         'wayfinder-frontier': 'wayfinder-frontier',
-        'skill-run': 'skill-run',
         'brief-ledger': 'brief-ledger',
         'reference-verdicts': 'reference-verdicts',
         'retro-check': 'retro-check',
@@ -60,12 +59,9 @@ ENTRIES = {
         'pi-cost': 'pi-cost',
     },
     'machine': {
-        'cleanup': 'cleanup',
         'disk-report': 'disk-report',
-        'prune-worktrees': 'prune-worktrees',
         'worktree-sweep': 'worktree-sweep',
         'worktree-bootstrap': 'worktree-bootstrap',
-        'session-archive': 'session-archive',
         'start-context': 'start-context',
     },
     'harness': {

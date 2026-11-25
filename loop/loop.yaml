@@ -1,6 +1,6 @@
 # The ticket loop, event-driven and deterministic. Run it with: python3 loop/scripts/run_loop.py --event <event> (from software-factory).
-# The loop runs under any agent harness (owner, 2026-11-15): it reads tickets and proposes, and starts work only through the harness
-# in use (`harness` below, scripts/harness.py, started by scripts/launch.py), never as a headless command.
+# The loop reads tickets and proposes, and starts work only through Pane (`harness` below, scripts/harness.py, started by
+# scripts/launch.py), never as a headless command.
 # Each event writes a ranked proposal and `start` tasks for clearly unblocked, in-scope tickets to plans/reports/loop/, with no model.
 # scripts/on_github.py runs the loop for one GitHub event (merge, ci, ticket); no timer polls GitHub.
 # The loop starts the next unblocked tickets by itself within `autostart.max_running` (autostart.launch: true); the owner's `start <n>`
@@ -30,14 +30,11 @@ autostart:
     factory: {match: '(?i)^software-factory\b', project: software-factory}
   launch: false             # owner, 2026-11-15: two owner gates; the loop proposes newly unlocked tickets and the owner's `start <n>` starts one (was true from 2026-11-12). The owner's start always launches.
 
-# Who starts the work (scripts/harness.py): `ao` spawns a worker session per task; `claude-project` writes the startable list and a start
-# request per task to the start queue in <ledger>/loop/ (startable.json, start-requests.jsonl) for the project's coordinator; `none`
-# only proposes. SF_HARNESS overrides `use`, then the one word in <ledger>/loop/harness (<ledger>: SHIP_LEDGER_DIR, ~/.dsh/state/ship-ledger).
-# A harness that cannot be reached never stops an event: the run proposes only and says so in one line.
+# Who starts the work (scripts/harness.py): Pane. A start is `runpane profiles launch <profile>`, in the ticket's checkout; Pane's load gate
+# holds it while the Mac is busy (a wait, not a failure). Pane that cannot be reached never stops an event: the run proposes only and says so.
 harness:
-  use: claude-project       # owner, 2026-11-15: claude-project is what runs today; ao and none also work
-  ao:
-    agent:                  # the agent each worker runs under the ao harness; empty uses the project's worker agent
+  pane:
+    profile: sf-ticket      # the Pane profile each ticket's run uses
 
 # Deterministic steps: a script reads {"state": {...}} on stdin and prints the keys it adds as JSON.
 run:
@@ -68,5 +65,5 @@ agent:
 eligibility:
   close_after_days: 60      # an issue or file untouched longer than this is proposed to close, for its age alone
   model_calls: 30           # decision-model questions per event (about 1.5 s each); the rest wait for the next event, answers are cached
-  model_timeout: 90         # seconds one skill-run may take
+  model_timeout: 120        # seconds one `runpane ask` may take
   model_retry_minutes: 60   # after the model fails, events skip it this long

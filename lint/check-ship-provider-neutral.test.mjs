@@ -91,14 +91,14 @@ test('the publish core names no harness, AO and Pi included; a publisher may', (
   }
 });
 
-test('the loop calls no harness directly: only its adapter, loop/scripts/harness.py, may', () => {
+test('the loop calls no harness directly: its one adapter, loop/scripts/harness.py, is Pane and no exception', () => {
   const root = tree({
     'loop/scripts/launch.py': "command = [ao_command(), 'spawn', '--project', p]\n",
     'loop/scripts/sweep.py': "run(['ao', 'session', 'ls', '--json'])\n",
     'loop/scripts/loop.py': "AO = os.environ.get('LOOP_AO')\n",
     'loop/scripts/dispatch.py': '# the harness in use starts it (harness.py)\n',
-    'loop/loop.yaml': 'harness:\n  use: claude-project\n  ao:\n    agent:\n',
-    'loop/scripts/harness.py': "# Agent Orchestrator and a Claude Code Project\nrun([ao_command(), 'session', 'ls', '--json'])\n",
+    'loop/loop.yaml': 'harness:\n  pane:\n    profile: sf-ticket\n',
+    'loop/scripts/harness.py': "# Pane: runpane profiles launch\n",
     'loop/scripts/test_harness.py': "os.environ['LOOP_AO'] = '/nonexistent/ao'\n",
     'loop/scripts/after_merge.py': "ao('send', '--session', s)  # AO session close-out\n",
     'loop/scripts/reactor.py': '# reads the Orchestrator event stream\n',
@@ -111,14 +111,13 @@ test('the loop calls no harness directly: only its adapter, loop/scripts/harness
     for (const file of ['loop/scripts/dispatch.py', 'loop/loop.yaml', 'loop/scripts/harness.py', 'loop/scripts/test_harness.py', 'loop/scripts/reactor.py']) {
       assert.ok(!found.some((line) => line.startsWith(file)), `${file} should pass:\n${found.join('\n')}`);
     }
-    assert.ok(!findings(root).some((line) => line.startsWith('loop/scripts/harness.py')), 'the adapter may name a provider');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test('the core covers ship/, the ship command and its steps, the merge scripts and loop/, and this checkout\'s core is clean', () => {
-  for (const path of ['ship', 'loop', 'bin/ship', 'libexec/ship-local', 'libexec/ship_review.py', 'libexec/shipgate.py', 'libexec/merge-button', 'libexec/merge-watch', 'bin/merge-button', 'bin/merge-watch']) {
+  for (const path of ['ship', 'loop', 'bin/ship', 'libexec/ship-local', 'libexec/shipgate.py', 'libexec/merge-button', 'libexec/merge-watch', 'bin/merge-button', 'bin/merge-watch']) {
     assert.ok(CORE.includes(path), `${path} is not in CORE`);
   }
   for (const [path, why] of Object.entries(NOT_YET_NEUTRAL)) assert.ok(why.length > 20, `${path} stays listed without a reason`);

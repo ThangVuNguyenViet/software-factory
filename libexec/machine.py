@@ -1,4 +1,4 @@
-"""What this Mac has left, and what each project may keep: shared by bin/machine cleanup, disk-report and prune-worktrees. Reads only.
+"""What this Mac has left, and what each project may keep: shared by bin/machine disk-report. Reads only.
 
 Starting agents is not here: Pane's load gate holds new agent starts (`machine_busy`) and `runpane panes archive` retires finished work.
 

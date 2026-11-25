@@ -22,8 +22,8 @@ class OneShip(unittest.TestCase):
         self.repo = root / 'repo'
         self.repo.mkdir()
         self.state = root / 'state'
-        self.ao_log = root / 'ao.log'
-        ao = root / 'ao'
+        self.ao_log = root / 'runpane.log'
+        ao = root / 'runpane'
         ao.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {self.ao_log}\n')
         ao.chmod(0o755)
         self.gh_log = root / 'gh.log'
@@ -35,13 +35,13 @@ class OneShip(unittest.TestCase):
             **os.environ,
             'PATH': f'{gh.parent}:{os.environ["PATH"]}',
             'LOCAL_CI_POST': '0',
-            'SHIP_AO': str(ao),
+            'SF_RUNPANE': str(ao),
+            'PANE_RUNPANE_BIN': str(ao),
             'SHIP_GH': str(gh),
-            'AO_SESSION_ID': 'acme-4',
             'SHIP_PAGE_KEY': str(self.state / 'key'),
             'SHIP_LEDGER_DIR': str(self.state / 'ledger'),
             'SHIP_GATE_LOCK': str(self.state / 'gate.lock'),
-            'PANE_SESSION_ID': '',
+            'PANE_SESSION_ID': 'pane-4',
             'SHIP_SYSCTL': 'true',
             'MERGE_BUTTON_PORT': '1',
             'GIT_AUTHOR_NAME': 't',
@@ -80,7 +80,7 @@ class OneShip(unittest.TestCase):
         self.assertEqual(self.receipt()['gate']['state'], 'passed')
         self.assertFalse(self.gh_log.exists(), 'the default path called gh')
         self.assertNotIn('deprecated', done.stderr)
-        reports = [line for line in self.ao_log.read_text().splitlines() if line.startswith('report ')]
+        reports = [line for line in self.ao_log.read_text().splitlines() if line.startswith('panels open')]
         self.assertEqual(len(reports), 2, reports)
 
     def test_ship_local_is_the_old_name_and_does_the_same(self):

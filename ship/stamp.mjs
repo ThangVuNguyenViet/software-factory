@@ -124,7 +124,7 @@ export function reportProblem(file, head) {
   return null;
 }
 
-/** The states of the one code review a head gets (libexec/ship_review.py), as the receipt and the page name them. */
+/** The states of the one code review a head gets, as the receipt and the page name them. */
 export const REVIEW_STATES = ['skipped', 'started', 'running', 'approved', 'changes_requested', 'failed'];
 
 /** The facts block the page carries. */
