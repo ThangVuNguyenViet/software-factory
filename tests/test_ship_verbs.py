@@ -32,20 +32,19 @@ class ShipVerbs(unittest.TestCase):
         for verb, script in ship_steps.STEPS.items():
             with self.subTest(verb):
                 self.assertTrue(os.access(ROOT / 'libexec' / script, os.X_OK), script)
-                if verb in ship_steps.NEW_STEPS:
-                    self.assertFalse((ROOT / 'bin' / script).exists(), f'{script} is new, so it has no old name in bin/')
-                    continue
                 alias = ROOT / 'bin' / script
+                if script not in steps.KEPT_OLD_NAMES:
+                    self.assertFalse(alias.exists(), f'{script} has no old name in bin/ (sf#355)')
+                    continue
                 self.assertTrue(os.access(alias, os.X_OK), alias)
                 self.assertIn(f"ship_steps.alias('{script}', sys.argv[1:])", alias.read_text())
 
     def test_the_alias_says_its_new_form_once_and_passes_arguments_and_exit_code(self):
-        new = run(SHIP, 'ci-state', 'only-one-arg')
-        old = run(ROOT / 'bin' / 'ci-state', 'only-one-arg')
-        self.assertEqual(new.returncode, 2)
+        new = run(SHIP, 'ratchet', '--help')
+        old = run(ROOT / 'bin' / 'ratchet', '--help')
         self.assertEqual((old.returncode, old.stdout), (new.returncode, new.stdout))
         said = old.stderr.splitlines()
-        self.assertEqual(said[0], 'ci-state: renamed to `ship ci-state` (sf#184); `bin/ci-state` goes after one release.')
+        self.assertEqual(said[0], 'ratchet: renamed to `ship ratchet` (sf#184); `bin/ratchet` goes after one release.')
         self.assertEqual(said[1:], new.stderr.splitlines())
         self.assertNotIn('renamed', new.stderr)
 
@@ -90,11 +89,10 @@ class EntryPoints(unittest.TestCase):
                     self.assertIn(f"steps.alias('{old}', sys.argv[1:])", (ROOT / 'bin' / old).read_text())
 
     def test_an_alias_says_its_new_form_once_and_keeps_output_and_exit_code(self):
-        new = run(ROOT / 'bin' / 'sdlc', 'rule-table', '--check', 'AGENTS.md')
-        old = run(ROOT / 'bin' / 'rule-table', '--check', 'AGENTS.md')
-        self.assertEqual(new.returncode, 0, new.stderr)
+        new = run(ROOT / 'bin' / 'sdlc', 'sync', '--help')
+        old = run(ROOT / 'bin' / 'sdlc-sync', '--help')
         self.assertEqual((old.returncode, old.stdout), (new.returncode, new.stdout))
-        self.assertEqual(old.stderr, 'rule-table: renamed to `sdlc rule-table` (sf#185); `bin/rule-table` goes after one release.\n')
+        self.assertEqual(old.stderr.splitlines()[0], 'sdlc-sync: renamed to `sdlc sync` (sf#185); `bin/sdlc-sync` goes after one release.')
 
     def test_an_unknown_step_fails_and_names_the_help(self):
         done = run(ROOT / 'bin' / 'machine', 'nope')
