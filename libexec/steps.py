@@ -38,7 +38,6 @@ ENTRIES = {
         'page': 'sdlc-page',
         'sync': 'sdlc-sync',
         'rule-table': 'rule-table',
-        'rule-inventory': 'rule-inventory',
         'find-prior-research': 'find-prior-research',
         'grill-log': 'grill-log',
         'file-tickets': 'file-tickets',
