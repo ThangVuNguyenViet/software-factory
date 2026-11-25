@@ -12,6 +12,6 @@ Haiku's 3 misses all sent an approved design with no spec yet the wrong way (to 
 costs a whole wasted step. The router runs Sonnet.
 
 Model per step, by the kind of work:
-- No model: every `run:` step (matt-batch, sf-step, sf-matt-batch-review). Fetching, gathering and page building are scripts.
+- No model: every `run:` step (matt-batch, sf-step, sf-matt-ticket). Fetching, gathering and page building are scripts.
 - Sonnet: router (classification), implementers (test-first build), qa-lead (drives the app).
 - Opus: griller and planner (decisions and the ticket graph), reviewers (found the real must-fixes on nestle-vn #260 and #262).

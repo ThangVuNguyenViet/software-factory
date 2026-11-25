@@ -1,6 +1,8 @@
-"""pane/steps/matt-batch (sf#336) joins Matt Pocock's flow across Pane runs: a batch launches its tickets 3 at a time, the last
-ticket to finish launches exactly one batch review, the merge pins each PR to the head the batch recorded and stops at the first
-refusal, and the next batch carries the PRs sent back. runpane and gh are fakes on PATH that log what they were asked."""
+"""pane/steps/matt-batch (sf#336, sf#376, sf#377) joins Matt Pocock's flow across Pane runs: ONE `launch` step starts a batch's tickets 3
+at a time, waits for every one of them and builds and opens the review page (no second profile launch); the merge pins each PR to the
+head the batch recorded and stops at the first refusal, and the next batch carries the PRs sent back. runpane and gh are fakes on PATH
+that log what they were asked; while `launch` waits, the fake runpane finishes the next ticket in state['complete'] on each look at
+the runs (it runs that ticket's own `done` step, as its Pane would), so a whole batch runs in one `launch` call."""
 
 import json
 import os
@@ -20,6 +22,32 @@ FAKE_RUNPANE = textwrap.dedent("""\
     state = json.load(open(state_path))
     args = [a for a in sys.argv[1:] if a != '--json']
     if args[:2] == ['profiles', 'runs']:
+        if state.get('complete') and not os.environ.get('FAKE_NESTED') and any(f'Member: {state["complete"][0]["ref"]}' in r['prompt'] for r in state['runs']):
+            job = state['complete'].pop(0)
+            run = next(r for r in state['runs'] if f'Member: {job["ref"]}' in r['prompt'])
+            if not job.get('end_only'):
+                kind = job.get('kind', 'pr')
+                run['history'] = [{'step': 'build', 'took': 'PR ready', 'summary': f'Built {job["ref"]} test-first'}]
+                if kind == 'pr':
+                    run['history'].append({'step': 'review', 'took': 'approved', 'summary': f'## Spec\\n\\n- None for {job["ref"]}.'})
+                    state['pr'] = {'number': job['pr'], 'url': f'https://github.com/o/r/pull/{job["pr"]}', 'headRefOid': job['head'], 'title': job['ref']}
+                else:
+                    run['history'][0]['summary'] = f'No change needed: {job["ref"]} already ships'
+            json.dump(state, open(state_path, 'w'))
+            if not job.get('end_only'):
+                scratch = os.path.join(os.environ['FAKE_ROOT'], 'scratch-' + run['paneId'])
+                os.makedirs(scratch, exist_ok=True)
+                for name, text in (job.get('files') or {}).items():
+                    open(os.path.join(scratch, name), 'w').write(text)
+                import subprocess
+                env = {**os.environ, 'FAKE_NESTED': '1', 'PANE_SESSION_ID': run['paneId'], 'PANE_SCRATCH_DIR': scratch}
+                done = subprocess.run([os.environ['FAKE_STEP'], 'done' if job.get('kind', 'pr') == 'pr' else 'none'], env=env, capture_output=True, text=True)
+                if done.returncode:
+                    sys.stderr.write(done.stderr)
+            state = json.load(open(state_path))
+            run = next(r for r in state['runs'] if f'Member: {job["ref"]}' in r['prompt'])
+            run['state'] = 'ended'
+            json.dump(state, open(state_path, 'w'))
         print(json.dumps({'ok': True, 'runs': state['runs']}))
     elif args[:2] == ['panes', 'list']:
         print(json.dumps({'ok': True, 'panes': state.get('panes', [])}))
@@ -46,6 +74,7 @@ FAKE_RUNPANE = textwrap.dedent("""\
                'history': [], 'updatedAt': '2026-11-20T00:00:00Z'}
         state['runs'].append(run)
         state['launched'].append({'profile': profile, 'prompt': prompt, 'args': args})
+        state.setdefault('running_at_launch', []).append(sum(1 for r in state['runs'][:-1] if r['state'] == 'running' and r.get('profile') == 'sf-matt-ticket'))
         json.dump(state, open(state_path, 'w'))
         print(json.dumps({'ok': True, 'run': run}))
     elif args[:2] == ['todos', 'list']:
@@ -126,7 +155,7 @@ class MattBatch(unittest.TestCase):
             (scratch / f'{file}.json').write_text(json.dumps(content))
         env = {**os.environ, 'FAKE_STATE': str(self.state_path), 'SF_PANE_PATH_PREFIX': str(self.bin),
                'SHIP_LEDGER_DIR': str(self.root / 'ledger'), 'MERGE_EVENT_COMMAND': 'true',
-               'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'PANE_SESSION_ID': pane, 'PANE_SCRATCH_DIR': str(scratch),
+               'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'MATT_BATCH_POLL': '0', 'FAKE_ROOT': str(self.root), 'FAKE_STEP': str(STEP), 'PANE_SESSION_ID': pane, 'PANE_SCRATCH_DIR': str(scratch),
                'PANE_SESSION_DIR': str(self.session), 'PANE_WORKSPACE_PATH': str(self.root)}  # fmt: skip
         return subprocess.run([str(STEP), name], env=env, capture_output=True, text=True, check=False)
 
@@ -134,70 +163,174 @@ class MattBatch(unittest.TestCase):
         (path,) = (self.session / 'matt-batches').glob('*.json')
         return json.loads(path.read_text())
 
-    def launch_four(self, harness=None):
+    PRS = (('o/r#402', 10, 'a' * 40), ('o/r#403', 11, 'b' * 40), ('o/r#404', 12, 'c' * 40), ('o/r#405', 13, 'd' * 40))
+
+    def completing(self, jobs):
+        state = self.state()
+        state['complete'] = [{'ref': ref, 'pr': pr, 'head': head} for ref, pr, head in jobs]
+        self.save(state)
+
+    def launch_four(self, harness=None, scratch=None, jobs=None):
+        """The whole batch in one launch call: four tickets, three at a time, each finished by its own `done` as the launch waits."""
         self.add_run('entry', 'Build the map in #401', harness=harness)
+        self.completing(self.PRS if jobs is None else jobs)
         members = [{'ref': f'o/r#{n}', 'kind': 'build', 'note': ''} for n in (402, 403, 404, 405)]
-        done = self.step('launch', 'entry', batch={'map': '#401', 'members': members})
+        done = self.step('launch', 'entry', scratch=scratch, batch={'map': '#401', 'members': members})
         self.assertEqual(done.returncode, 0, done.stderr)
         return self.batch()
 
-    def finish(self, ref, pr, head):
-        state = self.state()
-        run = next(r for r in state['runs'] if f'Member: {ref}' in r['prompt'])
-        run['history'] = [
-            {'step': 'build', 'took': 'PR ready', 'summary': f'Built {ref} test-first'},
-            {'step': 'review', 'took': 'approved', 'summary': f'## Spec\n\n- None for {ref}.'},
-        ]
-        state['pr'] = {'number': pr, 'url': f'https://github.com/o/r/pull/{pr}', 'headRefOid': head, 'title': ref}
-        self.save(state)
-        return self.step('done', run['paneId'])
-
-    def test_a_batch_builds_three_tickets_at_a_time(self):
+    def test_one_launch_builds_three_tickets_at_a_time_waits_for_all_and_launches_no_review(self):
         batch = self.launch_four()
-        launched = self.state()['launched']
-        self.assertEqual([l['profile'] for l in launched], ['sf-matt-ticket'] * 3)
-        self.assertIn(f'Batch: {batch["id"]}\nMember: o/r#402', launched[0]['prompt'])
-        self.assertIn('session-1', launched[0]['args'])
-        self.assertEqual([m['status'] for m in batch['members']], ['building', 'building', 'building', 'queued'])
-
-    def test_the_last_ticket_launches_one_review_and_a_finished_one_frees_a_slot(self):
-        self.launch_four()
-        self.assertEqual(self.finish('o/r#402', 10, 'a' * 40).returncode, 0)
-        self.assertEqual([l['profile'] for l in self.state()['launched']], ['sf-matt-ticket'] * 4)
-        for ref, pr in (('o/r#403', 11), ('o/r#404', 12)):
-            self.assertEqual(self.finish(ref, pr, 'b' * 40).returncode, 0)
-        self.assertNotIn('sf-matt-batch-review', [l['profile'] for l in self.state()['launched']])
-        self.assertEqual(self.finish('o/r#405', 13, 'c' * 40).returncode, 0)
-        reviews = [l for l in self.state()['launched'] if l['profile'] == 'sf-matt-batch-review']
-        self.assertEqual(len(reviews), 1)
-        batch = self.batch()
+        state = self.state()
+        self.assertEqual([l['profile'] for l in state['launched']], ['sf-matt-ticket'] * 4, 'no second profile launch')
+        self.assertIn(f'Batch: {batch["id"]}\nMember: o/r#402', state['launched'][0]['prompt'])
+        self.assertIn('session-1', state['launched'][0]['args'])
+        self.assertEqual(state['running_at_launch'], [0, 1, 2, 2], 'never more than 3 at a time; a freed slot starts the fourth')
         self.assertEqual({m['status'] for m in batch['members']}, {'ready'})
         self.assertEqual(batch['members'][0]['review'], '## Spec\n\n- None for o/r#402.')
-        self.assertEqual(self.finish('o/r#405', 13, 'c' * 40).returncode, 0)
-        self.assertEqual(len([l for l in self.state()['launched'] if l['profile'] == 'sf-matt-batch-review']), 1)
+        self.assertEqual(batch['members'][0]['pr'], 10)
+
+    def test_launch_ends_with_the_review_page_built_and_opened_in_the_same_step(self):
+        scratch = self.root / 'scratch-launch'
+        self.launch_four(scratch=scratch)
+        page = scratch / 'batch-review.html'
+        self.assertTrue(page.is_file())
+        self.assertEqual(self.state()['opened'], str(page))
+        self.assertEqual(self.batch()['page'], str(page))
+
+    def test_a_ticket_run_that_ends_without_a_pr_is_failed_and_the_rest_still_reach_the_page(self):
+        self.add_run('entry', 'Build the map in #401')
+        state = self.state()
+        state['complete'] = [{'ref': 'o/r#402', 'end_only': True}, {'ref': 'o/r#403', 'pr': 11, 'head': 'b' * 40}]
+        self.save(state)
+        members = [{'ref': f'o/r#{n}', 'kind': 'build', 'note': ''} for n in (402, 403)]
+        done = self.step('launch', 'entry', batch={'map': '#401', 'members': members})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([m['status'] for m in self.batch()['members']], ['failed', 'ready'])
+        self.assertIn('o/r#402: its run ended without a PR', done.stderr)
+
+    def test_a_batch_where_no_ticket_ends_with_a_pr_fails_the_launch(self):
+        self.add_run('entry', 'Build #402')
+        state = self.state()
+        state['complete'] = [{'ref': 'o/r#402', 'end_only': True}]
+        self.save(state)
+        done = self.step('launch', 'entry', batch={'members': [{'ref': 'o/r#402', 'kind': 'build'}]})
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('no ticket of batch', done.stderr)
+
+    def test_a_rerun_of_launch_carries_on_with_the_same_batch(self):
+        batch = self.launch_four()
+        again = self.step('launch', 'entry')
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(len(list((self.session / 'matt-batches').glob('*.json'))), 1)
+        self.assertEqual(len(self.state()['launched']), 4, 'nothing was launched twice')
+        self.assertEqual(self.batch()['id'], batch['id'])
+
+    def test_a_ticket_already_in_place_is_done_with_no_pr_and_listed_on_the_page(self):
+        self.add_run('entry', 'Build the map in #401')
+        state = self.state()
+        state['complete'] = [{'ref': 'o/r#402', 'kind': 'none'}, {'ref': 'o/r#403', 'pr': 11, 'head': 'b' * 40}]
+        self.save(state)
+        scratch = self.root / 'scratch-inplace'
+        members = [{'ref': f'o/r#{n}', 'kind': 'build', 'note': ''} for n in (402, 403)]
+        done = self.step('launch', 'entry', scratch=scratch, batch={'map': '#401', 'members': members})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        first = self.batch()['members'][0]
+        self.assertEqual((first['status'], first['pr']), ('done', None))
+        self.assertIn('No change needed: o/r#402 already ships', first['summary'])
+        page = (scratch / 'batch-review.html').read_text()
+        self.assertIn('id="in-place"', page)
+        self.assertIn('o/r#402 already ships', page)
+        self.assertNotIn('id="pr-None"', page)
+
+    def test_a_batch_of_only_no_change_tickets_has_an_empty_decision_and_still_has_a_page(self):
+        self.add_run('entry', 'Build #402')
+        state = self.state()
+        state['complete'] = [{'ref': 'o/r#402', 'kind': 'none'}]
+        self.save(state)
+        scratch = self.root / 'scratch-only'
+        done = self.step('launch', 'entry', scratch=scratch, batch={'members': [{'ref': 'o/r#402', 'kind': 'build'}]})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('id="in-place"', (scratch / 'batch-review.html').read_text())
+        self.assertEqual(self.step('decide', 'entry', scratch=scratch).returncode, 0)
+        self.assertEqual(json.loads((scratch / 'merge.json').read_text()), {'merge': [], 'fixes': [], 'hold': []})
+        self.assertNotIn('cards', self.state())
 
     def test_done_registers_a_pr_watch_pinned_to_the_recorded_head(self):
         # sf#343: Pane watches every member PR from the moment the batch records its head; nothing of ours polls GitHub.
         self.launch_four()
-        self.assertEqual(self.finish('o/r#402', 10, 'a' * 40).returncode, 0)
         pane = next(r['paneId'] for r in self.state()['runs'] if 'Member: o/r#402' in r['prompt'])
-        self.assertEqual(self.state()['watches'], [['--pane', pane, '--url', 'https://github.com/o/r/pull/10', '--head', 'a' * 40]])
+        self.assertIn(['--pane', pane, '--url', 'https://github.com/o/r/pull/10', '--head', 'a' * 40], self.state()['watches'])
 
     def test_a_watch_pane_refuses_stops_done_before_the_batch_records_the_member(self):
-        self.launch_four()
         os.environ['FAKE_WATCH_FAILS'] = '1'
         self.addCleanup(os.environ.pop, 'FAKE_WATCH_FAILS', None)
-        done = self.finish('o/r#402', 10, 'a' * 40)
+        self.add_run('entry', 'Build #402')
+        self.completing([('o/r#402', 10, 'a' * 40)])
+        done = self.step('launch', 'entry', batch={'members': [{'ref': 'o/r#402', 'kind': 'build'}]})
         self.assertEqual(done.returncode, 1)
-        self.assertIn('the daemon is not running', done.stderr)
-        self.assertEqual(self.batch()['members'][0]['status'], 'building')
+        self.assertIn('no ticket of batch', done.stderr)
+        self.assertEqual(
+            self.batch()['members'][0]['status'], 'failed', 'done stopped before recording a PR, so the member never became ready'
+        )
+
+    def test_a_ui_ticket_keeps_its_graphs_and_captured_screens_for_the_page(self):
+        # system.md comes from the reviewer; the repository's scripts/ship/capture-pairs.mjs (a fake here) writes the pairs.
+        script = self.root / 'scripts' / 'ship'
+        script.mkdir(parents=True)
+        (script / 'capture-pairs.mjs').write_text(
+            "import { mkdirSync, writeFileSync } from 'node:fs';\n"
+            "const report = process.argv[process.argv.indexOf('--report') + 1];\n"
+            "mkdirSync(report + '/pairs', { recursive: true });\n"
+            "for (const side of ['before', 'after']) writeFileSync(`${report}/pairs/inbox-${side}.png`, 'png-' + side);\n"
+        )
+        (script / 'diagram-zoom.js').write_text('function zoomDiagrams(root) { /* pan and zoom */ }')
+        graph = '## What changes\n\n```mermaid\nflowchart TD\n  A[Inbox] --> B[Export]\n```\n'
+        self.add_run('entry', 'Build #402')
+        state = self.state()
+        state['complete'] = [{'ref': 'o/r#402', 'pr': 10, 'head': 'a' * 40,
+                              'files': {'system.md': graph, 'screens.yaml': 'screens:\n  - name: inbox\n    route: /inbox\n'}}]  # fmt: skip
+        self.save(state)
+        scratch = self.root / 'scratch-ui'
+        done = self.step('launch', 'entry', scratch=scratch, batch={'members': [{'ref': 'o/r#402', 'kind': 'build'}]})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        page = (scratch / 'batch-review.html').read_text()
+        self.assertIn('<pre class="mermaid">flowchart TD', page)
+        self.assertIn('<h3>What changes</h3>', page)
+        self.assertIn('inbox: before', page)
+        self.assertIn('data:image/png;base64,', page)
+        self.assertIn('function zoomDiagrams', page)
+        section = page[page.index('id="pr-10"') :]
+        self.assertLess(section.index('class="graph"'), section.index('class="pairs"'))
+        self.assertLess(section.index('class="pairs"'), section.index('<details class="diffs">'), 'graphs, then screens, then the diff')
+        self.assertNotIn('<details class="diffs" open', page, 'the diff starts collapsed')
+
+    def test_a_page_is_built_once_per_change_and_rebuilt_only_when_sent_back(self):
+        scratch = self.root / 'scratch-once'
+        self.launch_four(scratch=scratch)
+        store = self.session / 'matt-batches' / 'pages' / '10.json'
+        cached = json.loads(store.read_text())
+        cached['assets'] = {'graphs': [{'title': 'Kept', 'source': 'flowchart TD\n  A --> B'}], 'pairs': []}
+        store.write_text(json.dumps(cached))
+        # A rebase or a CI-only push leaves the change as it was (same key): the page is not built again.
+        self.assertEqual(self.step('page', 'entry', scratch=scratch).returncode, 0)
+        page = (scratch / 'batch-review.html').read_text()
+        self.assertIn('<h3>Kept</h3>', page)
+        self.assertNotIn('badge updated', page)
+        # Sent back: the PR comes round again as a fix, so the page is built again and says it was updated.
+        batch_file = next((self.session / 'matt-batches').glob('*.json'))
+        batch = json.loads(batch_file.read_text())
+        batch['members'][0]['kind'] = 'fix'
+        batch_file.write_text(json.dumps(batch))
+        self.assertEqual(self.step('page', 'entry', scratch=scratch).returncode, 0)
+        page = (scratch / 'batch-review.html').read_text()
+        self.assertNotIn('<h3>Kept</h3>', page)
+        self.assertIn('badge updated', page[page.index('id="pr-10"') : page.index('id="pr-11"')])
+        self.assertEqual(json.loads(store.read_text())['round'], 1)
 
     def reviewed_batch(self, harness=None):
         self.launch_four(harness)
-        for ref, pr, head in (('o/r#402', 10, 'a' * 40), ('o/r#403', 11, 'b' * 40), ('o/r#404', 12, 'c' * 40), ('o/r#405', 13, 'd' * 40)):
-            self.finish(ref, pr, head)
-        review = next(r for r in self.state()['runs'] if r.get('profile') == 'sf-matt-batch-review')
-        return review['paneId']
+        return 'entry'
 
     def answer(self, pane, reply):
         state = self.state()
@@ -221,7 +354,7 @@ class MattBatch(unittest.TestCase):
             self.assertIn(f'<span class="tok-num">{number}</span>', page)
         self.assertIn('Conflicts with main', page[page.index('id="pr-12"') : page.index('id="pr-13"')])
         self.assertNotIn('<script', page)
-        self.assertNotIn('opened', self.state(), "the page is the cards' Summary, not a tab of its own")
+        self.assertEqual(self.state()['opened'], str(scratch / 'batch-review.html'), 'a live page in its own tab')
         self.assertEqual([m['conflicts'] for m in self.batch()['members']], [False, False, True, False])
 
     def decide(self, pane, answers, scratch, conflicting=()):
@@ -237,16 +370,15 @@ class MattBatch(unittest.TestCase):
     def five_ready(self):
         """Five PRs: two cards, of three and two, never four and one."""
         self.add_run('entry', 'Build the map in #401')
+        self.completing([(f'o/r#{n}', pr, str(pr % 10) * 40) for n, pr in ((402, 10), (403, 11), (404, 12), (405, 13), (406, 14))])
         members = [{'ref': f'o/r#{n}', 'kind': 'build', 'note': ''} for n in (402, 403, 404, 405, 406)]
-        self.step('launch', 'entry', batch={'map': '#401', 'members': members})
-        for ref, pr in (('o/r#402', 10), ('o/r#403', 11), ('o/r#404', 12), ('o/r#405', 13), ('o/r#406', 14)):
-            self.finish(ref, pr, str(pr % 10) * 40)
-        return next(r for r in self.state()['runs'] if r.get('profile') == 'sf-matt-batch-review')['paneId']
+        self.assertEqual(self.step('launch', 'entry', batch={'map': '#401', 'members': members}).returncode, 0)
+        return 'entry'
 
     def questions(self, card):
         return json.loads(card[card.index('--questions') + 1])
 
-    def test_the_decision_is_one_button_question_per_pr_with_the_page_as_summary(self):
+    def test_the_decision_is_one_button_question_per_pr_with_a_link_to_the_page(self):
         pane = self.five_ready()
         scratch = self.root / 'scratch-decide'
         answers = [{'answers': ['Merge', 'Send back', 'Hold'], 'note': 'handle the timeout'}, {'answers': ['Merge', 'Merge']}]
@@ -258,9 +390,9 @@ class MattBatch(unittest.TestCase):
         for card in cards:
             self.assertEqual(card[card.index('--ui') + 1], 'options')
             context = json.loads(card[card.index('--context') + 1])
-            self.assertEqual(context['needs_you']['summary'], page, "the batch diff is the card's Summary")
+            self.assertNotIn('summary', context['needs_you'], "the page is a live tab, not the card's Summary (Pane's sandbox stays)")
             links = json.loads(card[card.index('--links') + 1])
-            self.assertEqual(links[0], {'label': 'Batch diff', 'path': page})
+            self.assertEqual(links[0], {'label': 'Review page', 'path': page})
             self.assertLessEqual(len(card[card.index('--title') + 1]), 160)
             for q in self.questions(card):
                 self.assertEqual([c['label'] for c in q['choices']], ['Merge', 'Send back', 'Hold'])
@@ -364,9 +496,9 @@ class MattBatch(unittest.TestCase):
 
     def test_one_pr_is_one_card_with_its_choices(self):
         self.add_run('entry', 'Build #402')
+        self.completing([('o/r#402', 10, 'a' * 40)])
         self.step('launch', 'entry', batch={'map': '#401', 'members': [{'ref': 'o/r#402', 'kind': 'build'}]})
-        self.finish('o/r#402', 10, 'a' * 40)
-        pane = next(r for r in self.state()['runs'] if r.get('profile') == 'sf-matt-batch-review')['paneId']
+        pane = 'entry'
         scratch = self.root / 'scratch-one'
         done = self.decide(pane, [{'answer': 'Merge'}], scratch)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -503,6 +635,7 @@ class MattBatch(unittest.TestCase):
         folder = self.pane_on_branch('pr-11', 'ended')
         self.add_run('entry', 'Fix PR #11')
         members = [{'ref': 'o/r#403', 'kind': 'fix', 'note': 'handle the timeout', 'pr': 11}]
+        self.completing([('o/r#403', 11, 'a' * 40)])
         done = self.step('launch', 'entry', batch={'map': '#401', 'members': members})
         self.assertEqual(done.returncode, 0, done.stderr)
         launched = self.state()['launched'][-1]
@@ -515,17 +648,16 @@ class MattBatch(unittest.TestCase):
         self.add_run('entry', 'Fix PR #11 and build #402')
         members = [{'ref': 'o/r#403', 'kind': 'fix', 'note': 'fix PR #11: handle the timeout'},
                    {'ref': 'o/r#402', 'kind': 'build', 'note': ''}]  # fmt: skip
+        self.completing([('o/r#402', 10, 'a' * 40)])
         done = self.step('launch', 'entry', batch={'map': '#401', 'members': members})
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([l['prompt'].split(':')[0] for l in self.state()['launched']], ['o/r#402'], 'no second branch for #11')
         held = self.batch()['members'][0]
         self.assertEqual(held['status'], 'held')
         self.assertIn('already has Pane "o/r#403: build" (pane-fix)', held['held'])
-        self.finish('o/r#402', 10, 'a' * 40)
-        review = next(r for r in self.state()['runs'] if r.get('profile') == 'sf-matt-batch-review')
         scratch = self.root / 'scratch-held'
-        self.step('merge', review['paneId'], scratch=scratch, merge={'merge': [10], 'fixes': []})
-        self.assertEqual(self.step('next', review['paneId'], scratch=scratch).returncode, 0)
+        self.step('merge', 'entry', scratch=scratch, merge={'merge': [10], 'fixes': []})
+        self.assertEqual(self.step('next', 'entry', scratch=scratch).returncode, 0)
         self.assertIn('fix PR #11 (o/r#403): fix PR #11: handle the timeout (held: ', self.state()['launched'][-1]['prompt'])
 
     def test_a_batch_with_every_ticket_held_fails_saying_why(self):
@@ -540,7 +672,7 @@ class MattBatch(unittest.TestCase):
         self.step('merge', pane, scratch=self.root / 'scratch-pi', merge={'merge': [], 'fixes': []})
         self.assertEqual(self.step('next', pane, scratch=self.root / 'scratch-pi').returncode, 0)
         launched = self.state()['launched']
-        self.assertEqual(sorted({l['profile'] for l in launched}), ['sf-matt-batch-review', 'sf-matt-pocock', 'sf-matt-ticket'])
+        self.assertEqual(sorted({l['profile'] for l in launched}), ['sf-matt-pocock', 'sf-matt-ticket'])
         for each in launched:
             self.assertEqual(each['args'][each['args'].index('--harness') + 1], 'pi', each['profile'])
 

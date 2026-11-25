@@ -1,33 +1,41 @@
 #!/usr/bin/env python3
-"""The `run:` steps that join Matt Pocock's flow across Pane runs (sf#336): one profile run is one Pane and one branch, so a
-batch of tickets is one sf-matt-ticket run per ticket, and this script is the join.
+"""The `run:` steps that join Matt Pocock's flow across Pane runs (sf#336, sf#376, sf#377): one profile run is one Pane and one branch,
+so a batch of tickets is one sf-matt-ticket run per ticket, and this script is the join. All of it is code; no step needs judgement.
 
-    matt-batch launch | done | page | decide | apply | merge | next
+    matt-batch launch | done | none | page | decide | apply | merge | next
 
-launch  (sf-matt-pocock)        reads $PANE_SCRATCH_DIR/batch.json, which the planner wrote, saves the batch to
-                                $PANE_SESSION_DIR/matt-batches/<id>.json, and launches sf-matt-ticket runs, CAP at a time.
-done    (sf-matt-ticket)        has Pane watch this run's PR at its head (`runpane pr watch`, sf#343), records the PR, head
-                                sha and two-axis review in the batch, launches the next queued
-                                ticket, and when no ticket is left launches sf-matt-batch-review: the batch is reviewed once.
-page    (sf-matt-batch-review)  draws one page for the batch from each PR's real diff (pane/batch_page.py, sf#367): a system
-                                view of the modules each PR touches, then each PR's diff per file, a one-line verdict each,
-                                and whether it still merges cleanly on main. No agent writes it.
-decide  (sf-matt-batch-review)  posts the decision on Approvals cards with the page as their Summary: one question per PR
-                                (Merge, Send back, Hold; one recommended), up to 4 a card, into $PANE_SCRATCH_DIR/merge.json;
-                                the card's note goes with Send back, a `#N:` part of it to PR #N only (pane/cards.py).
-apply   (sf-matt-batch-review)  only when notify is unavailable or refused a card: reads one typed reply (`merge all`,
+launch  (sf-matt-pocock)        ONE step from the planned batch to the review page: reads $PANE_SCRATCH_DIR/batch.json, saves the batch
+                                to $PANE_SESSION_DIR/matt-batches/<id>.json, launches sf-matt-ticket runs CAP at a time, waits until
+                                every ticket run has ended (a slot that frees starts the next queued ticket), then builds the review
+                                page and opens it (`runpane panels open --file`). No second profile launch and no handoff step, and
+                                no confirmation: the first thing that asks you anything is the decision card. A rerun of a launch that
+                                stopped carries on with the same batch. Each ticket's loop is build, deslop, changed-only retest, one
+                                fresh reviewer, ready (the profile, sf-matt-ticket).
+done    (sf-matt-ticket)        has Pane watch this run's PR at its head (`runpane pr watch`, sf#343), records the PR, head sha,
+                                two-axis review, the reviewer's graphs (system.md) and, for a UI ticket, the captured before/after
+                                screens (the repository's scripts/ship/capture-pairs.mjs) in the batch. It launches nothing.
+none    (sf-matt-ticket)        a ticket whose work is already in place (the builder reported no change needed, evidence in its summary):
+                                the member is done, has no PR, and the page lists it under "Already in place".
+page    (rebuild)               draws the page again (pane/batch_page.py): per PR the graphs first, then the UI before/after, then the diff
+                                collapsed. The page of a PR is built once per change (batch_page.change_key): a rebase or a push that
+                                touches only CI reuses it; a PR you sent back is rebuilt and shows an "updated" badge.
+decide  (sf-matt-pocock)        posts the decision on Approvals cards: one question per PR (Merge, Send back, Hold; one recommended), up to
+                                4 a card, into $PANE_SCRATCH_DIR/merge.json; a card carries only the decision and a link to the page; the
+                                card's note goes with Send back, a `#N:` part of it to PR #N only (pane/cards.py). No PR to decide is an
+                                empty plan.
+apply   (sf-matt-pocock)        only when notify is unavailable or refused a card: reads one typed reply (`merge all`,
                                 `merge 1,3; 2: fix X`, `hold`) into merge.json for the PRs no card decided (cards.json);
                                 a reply it can't read fails, and the card asks again.
-merge   (sf-matt-batch-review)  merges each PR in $PANE_SCRATCH_DIR/merge.json at the head the batch recorded
+merge   (sf-matt-pocock)        merges each PR in $PANE_SCRATCH_DIR/merge.json, only after you approved it, at the head the batch recorded
                                 (gh pr merge --match-head-commit), one at a time, fires the ticket loop's merge event for
                                 each (loop/scripts/merge_event.py), and stops at the first that refuses. A PR
                                 whose head moved with the same patch (git patch-id --verbatim, as pstack reuses a verdict:
                                 a rebase onto main) merges at its new head; any other change stops it.
-next    (sf-matt-batch-review)  launches sf-matt-pocock for the next batch of the map, carrying the PRs sent back for changes.
+next    (sf-matt-pocock)        launches sf-matt-pocock for the next batch of the map, carrying the PRs sent back for changes.
 
-Every step is pushed by the run that finishes it, never by a wait: Pane has no event for a profile run's end. A command step
-gets no input but its environment, so this reads its own run from `runpane profiles runs`; batch files are locked while written,
-since two tickets can finish together. Exit 0 takes a step's first outcome, anything else its second.
+A ticket run's last step is pushed by that run (`done`); the wait is `launch`'s own, since Pane has no event for a run's end. A
+command step gets no input but its environment, so this reads its own run from `runpane profiles runs`; batch files are locked
+while written, since two tickets can finish together. Exit 0 takes a step's first outcome, anything else its second.
 """
 
 import fcntl
@@ -51,10 +59,12 @@ SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scrat
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
 SF = Path(__file__).resolve().parent.parent.parent
 CAP = int(os.environ.get('MATT_BATCH_CAP') or 3)
+POLL = float(os.environ.get('MATT_BATCH_POLL') or 20)  # seconds between looks at the ticket runs while `launch` waits
 sys.path.insert(0, str(SF / 'pane'))
 import batch_page
 import branches
 import cards
+import review_assets
 
 BATCH_LINE = re.compile(r'^Batch: (\S+)$', re.MULTILINE)
 MEMBER_LINE = re.compile(r'^Member: (\S+)$', re.MULTILINE)
@@ -116,6 +126,20 @@ def named(run, pattern, what):
     if not found:
         raise Stop(f"the run's request names no {what}: {run.get('prompt', '')[:300]}")
     return found.group(1)
+
+
+def batch_id_of(run):
+    """The batch this run belongs to: the one its request names (a ticket run), else the one it launched (sf-matt-pocock)."""
+    found = BATCH_LINE.search(run.get('prompt') or '')
+    if found:
+        return found.group(1)
+    for path in sorted(batches().glob('*.json')) if batches().is_dir() else []:
+        try:
+            if json.loads(path.read_text()).get('from_run') == run['id']:
+                return path.stem
+        except ValueError:
+            continue
+    raise Stop(f'no batch was launched by run {run["id"]}')
 
 
 def launch_run(batch, profile, prompt):
@@ -195,7 +219,23 @@ def branch_free(batch, member):
 
 
 def launch():
+    """Plan to page in one step: launch the tickets, wait for all of them, build and open the review page."""
     run = current_run()
+    try:
+        batch_id = batch_id_of(run)  # a rerun of a launch that stopped carries on with its batch
+    except Stop:
+        batch_id = start_batch(run)
+    wait_for_tickets(batch_id)
+    with locked(batch_id) as held:
+        batch = held['batch']
+        outcome = {m['ref']: m['status'] for m in batch['members']}
+        if not any(m.get('pr') for m in batch['members']) and not any(m['status'] == 'done' for m in batch['members']):
+            raise Stop(f'no ticket of batch {batch_id} ended with a PR or a finished no-change: {outcome}')
+    page()
+    print(f'batch {batch_id}: {outcome}')
+
+
+def start_batch(run):
     planned = SCRATCH / 'batch.json'
     if not planned.is_file():
         raise Stop(f'the planner wrote no {planned}')
@@ -224,6 +264,27 @@ def launch():
         if held_back and not any(m['status'] == 'building' for m in members):
             raise Stop('every ticket of the batch is held back; ' + '; '.join(held_back))
     print(f'batch {batch_id}: {len(members)} tickets, {CAP} at a time; {batch_path(batch_id)}')
+    return batch_id
+
+
+def wait_for_tickets(batch_id):
+    """Until no ticket is queued or building: a ticket's own `done` step marks it ready (or done); a run that ended without that
+    (stopped by you, or failed) is marked failed, and the slot it held goes to the next queued ticket."""
+    while True:
+        listed, _ = runpane('profiles', 'runs')
+        runs = {r.get('id'): r for r in listed.get('runs') or []}
+        with locked(batch_id) as held:
+            batch = held['batch']
+            for member in batch['members']:
+                run = runs.get(member.get('run'))
+                if member['status'] == 'building' and run and run.get('state') in ('ended', 'failed'):
+                    member['status'] = 'failed'
+                    print(f'{member["ref"]}: its run ended without a PR ({run.get("state")})', file=sys.stderr)
+            start_queued(batch)
+            waiting = [m['ref'] for m in batch['members'] if m['status'] in ('queued', 'building')]
+        if not waiting:
+            return
+        time.sleep(POLL)
 
 
 def pull_request():
@@ -279,11 +340,34 @@ def reviewed_head(number, member):
     return ''
 
 
+def assets_folder(batch_id, ref):
+    return batches() / f'{batch_id}-assets' / re.sub(r'[^\w.-]+', '-', ref)
+
+
+def keep_assets(batch_id, ref):
+    """The reviewer's graphs (system.md) and, for a UI ticket, the captured before/after screens, kept for the page. Capture is the
+    repository's own script, run here in the ticket's worktree where the branch is; a capture that fails costs the page its images,
+    never the ticket its PR. Returns the folder."""
+    folder = assets_folder(batch_id, ref)
+    folder.mkdir(parents=True, exist_ok=True)
+    system = SCRATCH / 'system.md'
+    if system.is_file():
+        (folder / 'system.md').write_text(system.read_text())
+    screens = SCRATCH / 'screens.yaml'
+    if screens.is_file():
+        base = subprocess.run(['git', 'merge-base', 'HEAD', 'origin/main'], cwd=WORKTREE, capture_output=True, text=True, check=False)
+        ok, said = review_assets.capture(WORKTREE, screens, folder, base.stdout.strip())
+        if not ok:
+            print(f'{ref}: no screens captured: {said}', file=sys.stderr)
+    return folder
+
+
 def finish():
     run = current_run()
     batch_id, ref = named(run, BATCH_LINE, 'Batch'), named(run, MEMBER_LINE, 'Member')
     pr = pull_request()
     watch(pr)
+    folder = keep_assets(batch_id, ref)
     with locked(batch_id) as held:
         batch = held['batch']
         if batch is None:
@@ -292,20 +376,24 @@ def finish():
         if member is None:
             raise Stop(f'{ref} is not in batch {batch_id}')
         member.update(status='ready', run=run['id'], pr=pr['number'], url=pr['url'], title=pr['title'], head=pr['headRefOid'])
-        member['review'] = latest_summary(run, 'review')
+        member['review'] = latest_summary(run, 'review') or latest_summary(run, 'review-ui')
         member['summary'] = latest_summary(run, 'build')
         member['patch'] = patch_id(pr['number'])
-        start_queued(batch)
-        waiting = [m['ref'] for m in batch['members'] if m['status'] in ('queued', 'building')]
-        if waiting:
-            print(f'{ref} is ready as PR #{pr["number"]}; batch {batch_id} still waits on {", ".join(waiting)}')
-            return
-        if batch.get('review_run'):
-            return
-        ready = [m for m in batch['members'] if m['status'] == 'ready']
-        prompt = f'Review batch {batch_id}: {len(ready)} PRs.\nBatch: {batch_id}\nBatch file: {batch_path(batch_id)}'
-        batch['review_run'] = launch_run(batch, 'sf-matt-batch-review', prompt)
-        print(f'batch {batch_id} is ready: review run {batch["review_run"]}')
+        member['assets'] = str(folder)
+    print(f'{ref} is ready as PR #{pr["number"]}')
+
+
+def finish_unchanged():
+    """The ticket's work is already in place: the builder said so with its evidence. Done, with no PR."""
+    run = current_run()
+    batch_id, ref = named(run, BATCH_LINE, 'Batch'), named(run, MEMBER_LINE, 'Member')
+    with locked(batch_id) as held:
+        batch = held['batch']
+        member = next((m for m in (batch or {}).get('members', []) if m['ref'] == ref), None)
+        if member is None:
+            raise Stop(f'{ref} is not in batch {batch_id}')
+        member.update(status='done', run=run['id'], pr=None, summary=latest_summary(run, 'build'))
+    print(f'{ref}: no change needed')
 
 
 def ready_members(batch):
@@ -328,28 +416,56 @@ def conflicts(number):
     return done.returncode == 0 and json.loads(done.stdout).get('mergeable') == 'CONFLICTING'
 
 
+def pages_folder():
+    return batches() / 'pages'
+
+
+def member_assets(member, diff):
+    """The graphs and screens of one PR's page, built once per change (batch_page.change_key): a rebase, or a push that only touches CI,
+    has the same key and reuses what the last page showed; a PR sent back (a fix) is built again and is marked updated; any other
+    change builds it again. Returns (assets, updated)."""
+    key = batch_page.change_key(diff)
+    store = pages_folder() / f'{member["pr"]}.json'
+    cached = json.loads(store.read_text()) if store.is_file() else None
+    revised = member.get('kind') == 'fix'
+    if cached and cached['key'] == key and not revised:
+        return cached['assets'], cached['round'] > 0
+    rounds = (cached['round'] + 1) if cached and revised else (cached['round'] if cached else 0)
+    assets = review_assets.load(member.get('assets'))
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text(json.dumps({'key': key, 'round': rounds, 'assets': assets}))
+    return assets, rounds > 0
+
+
 def page():
-    """One page for the whole batch, drawn by code from each PR's real diff (pane/batch_page.py); no agent writes it. It is the
-    Summary of the decision cards the next step posts, so it is not opened as a tab of its own."""
+    """One live page for the whole batch, drawn by code from each PR's real diff (pane/batch_page.py); no agent writes it. It is
+    opened with `runpane panels open --file` and attached to the batch's to-do; the decision card only links to it."""
     run = current_run()
-    batch_id = named(run, BATCH_LINE, 'Batch')
+    batch_id = batch_id_of(run)
     with locked(batch_id) as held:
         batch = held['batch']
         members = ready_members(batch)
-        if not members:
+        unchanged = [
+            {'ref': m['ref'], 'summary': m.get('summary', '')} for m in batch['members'] if m['status'] == 'done' and not m.get('pr')
+        ]
+        if not members and not unchanged:
             raise Stop(f'batch {batch_id} has no PRs')
         prs = []
         for member in members:
             member['conflicts'] = conflicts(member['pr'])
+            diff = pr_diff(member['pr'])
+            assets, updated = member_assets(member, diff)
             prs.append(
                 {'number': member['pr'], 'url': member.get('url', ''), 'title': member.get('title', ''), 'ref': member['ref'],
                  'head': member.get('head', ''), 'summary': member.get('summary', ''), 'review': member.get('review', ''),
-                 'diff': pr_diff(member['pr']), 'conflicts': member['conflicts']}
+                 'diff': diff, 'conflicts': member['conflicts'], 'graphs': assets['graphs'], 'pairs': assets['pairs'],
+                 'updated': updated}
             )  # fmt: skip
         SCRATCH.mkdir(parents=True, exist_ok=True)
         out = SCRATCH / 'batch-review.html'
-        out.write_text(batch_page.render(batch_id, batch.get('map') or '', prs))
+        out.write_text(batch_page.render(batch_id, batch.get('map') or '', prs, unchanged, review_assets.zoom_js(WORKTREE)))
         batch['page'] = str(out)
+    runpane('panels', 'open', '--file', str(out), '--source', 'agent', '--yes')
     # The batch's page goes on the batch's to-do, whose Accept card is the one owner decision (sf#344).
     pane_todos.attach(runpane, pane_todos.find(runpane, f'Batch: {batch_id}', batch_id), out, f'Batch {batch_id} review page')
     print(f'batch page: {out}')
@@ -391,19 +507,19 @@ def question(member):
 
 
 def card_args(batch, page_path, card, k, total):
-    """`runpane notify` arguments for one card: one question per PR, the batch page as the card's Summary (a status context
-    whose needs_you.summary is an .html file, which Pane shows as the Summary tab), and the page and each PR as links."""
+    """`runpane notify` arguments for one card: one question per PR, and links to the live page (already open beside the run) and to
+    each PR. The card carries only the decision; the page is not its Summary, so Pane's no-script Summary sandbox is not used."""
     numbers = ', '.join(f'#{m["pr"]}' for m in card)
     head = f'Batch {batch["id"]}' + (f', card {k}/{total}' if total > 1 else '')
     args = ['--ui', 'options', '--title', cards.short(f'{head}: merge, send back or hold {numbers}')]
-    why = "The Summary tab is the batch diff: a system view, then each PR's real diff. Pick one per PR; a note goes with Send back, and a line starting #N: goes to PR #N only."
-    args += ['--context', json.dumps({'needs_you': {'why': why, 'summary': str(page_path)}})]
+    why = 'The review page is open beside this run: graphs, screens, then the diff. Pick one per PR; a note goes with Send back, and a line starting #N: goes to PR #N only.'
+    args += ['--context', json.dumps({'needs_you': {'why': why}})]
     shown = [question(m) for m in card]
     if len(card) == 1:
         args += ['--choices', json.dumps(shown[0]['choices'])]
     else:
         args += ['--questions', json.dumps(shown)]
-    links = [{'label': 'Batch diff', 'path': str(page_path)}]
+    links = [{'label': 'Review page', 'path': str(page_path)}]
     links += [{'label': f'PR #{m["pr"]}', 'url': m['url']} for m in card if m.get('url')]
     args += ['--links', json.dumps(links[:6])]
     return args
@@ -435,14 +551,16 @@ def decide():
     that are kept in $PANE_SCRATCH_DIR/cards.json, so the reply decides only the PRs still open. A card Pane refuses also exits 1,
     saying so: that is a wrong card, not Approvals off."""
     run = current_run()
-    batch_id = named(run, BATCH_LINE, 'Batch')
+    batch_id = batch_id_of(run)
     with locked(batch_id) as held:
         batch = held['batch']
         members = [m for m in ready_members(batch) if m['status'] == 'ready']
         page_path = batch.get('page') or str(SCRATCH / 'batch-review.html')
-    if not members:
-        raise Stop(f'batch {batch_id} has no open PRs to decide')
     SCRATCH.mkdir(parents=True, exist_ok=True)
+    if not members:  # every ticket was already in place: nothing to approve, nothing merges
+        (SCRATCH / 'merge.json').write_text(json.dumps({'merge': [], 'fixes': [], 'hold': []}, indent=1))
+        print(f'batch {batch_id} has no open PRs to decide')
+        return
     answered, groups = {}, cards.split(members)
     (SCRATCH / 'cards.json').unlink(missing_ok=True)
     for k, card in enumerate(groups, 1):
@@ -469,7 +587,7 @@ def open_left(members, answered):
     done = [f'#{m["pr"]}' for m in members if str(m['pr']) in answered]
     left = [f'{n} (#{m["pr"]})' for n, m in enumerate(members, 1) if m['status'] == 'ready' and str(m['pr']) not in answered]
     head = f'{", ".join(done)} are decided on cards; ' if done else ''
-    return f'{head}the batch diff is open beside the run for the typed reply for {", ".join(left)}'
+    return f'{head}the review page is open beside the run for the typed reply for {", ".join(left)}'
 
 
 def plan_of(members, answered):
@@ -527,7 +645,7 @@ def apply():
     """Your one typed reply, when the cards were unavailable, read by code into what merges and what goes back. The PRs the
     cards decided before notify went away (cards.json) keep those decisions unless the reply names them."""
     run = current_run()
-    batch_id = named(run, BATCH_LINE, 'Batch')
+    batch_id = batch_id_of(run)
     answers = [e.get('answer') for e in run.get('history') or [] if e.get('step') in ('reply', 'reread') and e.get('answer')]
     path = SCRATCH / 'cards.json'
     answered = json.loads(path.read_text()) if path.is_file() else {}
@@ -556,7 +674,7 @@ def decided():
 
 def merge():
     run = current_run()
-    batch_id = named(run, BATCH_LINE, 'Batch')
+    batch_id = batch_id_of(run)
     wanted = [int(n) for n in decided().get('merge') or []]
     with locked(batch_id) as held:
         batch = held['batch']
@@ -600,7 +718,7 @@ def fire_merge_event(member):
 
 def next_batch():
     run = current_run()
-    batch_id = named(run, BATCH_LINE, 'Batch')
+    batch_id = batch_id_of(run)
     reply = decided() if (SCRATCH / 'merge.json').is_file() else {}
     fixes = list(reply.get('fixes') or [])
     with locked(batch_id) as held:
@@ -621,6 +739,9 @@ def next_batch():
             if member['status'] == 'held':
                 fixes.append({'pr': member['pr'], 'ref': member['ref'], 'note': f'{member["note"]} (held: {member["held"]})'})
         carried = '\n'.join(f'- fix PR #{f["pr"]} ({f.get("ref", "")}): {f["note"]}' for f in fixes)
+        again = [m['ref'] for m in batch['members'] if m['status'] == 'failed']
+        carried += ''.join(f'\n- build {ref} again: its run ended without a PR' for ref in again)
+        carried = carried.strip('\n')
         prompt = f'The next batch after batch {batch_id}, on map {batch.get("map") or "(none)"}.'
         if carried:
             prompt += f'\nCarry these PR fixes from your review:\n{carried}'
@@ -628,7 +749,16 @@ def next_batch():
         print(f'next batch planning run {batch["next_run"]}')
 
 
-STEPS = {'launch': launch, 'done': finish, 'page': page, 'decide': decide, 'apply': apply, 'merge': merge, 'next': next_batch}
+STEPS = {
+    'launch': launch,
+    'done': finish,
+    'none': finish_unchanged,
+    'page': page,
+    'decide': decide,
+    'apply': apply,
+    'merge': merge,
+    'next': next_batch,
+}
 
 
 def main():

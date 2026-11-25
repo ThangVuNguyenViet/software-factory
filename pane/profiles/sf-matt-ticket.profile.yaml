@@ -1,10 +1,10 @@
 # sf-matt-ticket (sf#336): one ticket of a batch, launched by pane/steps/matt-batch, in its own Pane and branch.
 # Build test-first (diagnose first for a bug), then in order: a code check of the changed paths against ship.json ui.globs
 # (UI tickets only get the UI polish agent, with impeccable and design-os-designer), deslop once, the changed-only checks again
-# (code), and one fresh reviewer on two axes (UI tickets only add visual-critique). The last step tells the batch this PR is ready. There is no merge card here: the batch review page is where you review and merge it.
+# (code), and one fresh reviewer on two axes (UI tickets only add visual-critique). The last step tells the batch this PR is ready (matt-batch done, which records it and nothing else): the batch's launch step is waiting on every ticket and builds the one review page. A ticket whose work is already in place reports no change needed with the evidence and ends with no PR (matt-batch none). There is no merge card here: the batch review page is where you review and merge it.
 format: pane-profile/1
 name: sf-matt-ticket
-version: 0.2.0
+version: 0.3.0
 title: Build one ticket of a batch, test-first, with a two-axis review
 description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR joins its batch's review page.
 loop_limit: 2
@@ -37,8 +37,11 @@ flow:
   # judgement: write the code and tests for the ticket
   build:
     agent: implementer
-    goal: "Build the ticket in the request with the implement skill (~/.pane/profiles/skills/implement/SKILL.md, user-invoked): test-first with tdd at agreed seams, typecheck and run single test files as you go and the full suite once at the end. A bug: diagnosing-bugs first, a loop that goes red on it, then the fix with a regression test. A fix: check out that PR's branch with gh pr checkout and change what the note asks. When the reviewer sent findings, fix those first. Skip implement's closing code-review: a fresh reviewer runs it next. Commit, then before every push run the fast checks, \"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/libexec/fast-checks\", which print one line when they pass; fix what they report and run them again, at most twice, then report needs you with their output. Push, and open or update a ready (not draft) PR naming the ticket. Report PR ready with its link. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
-    outcomes: { PR ready: kind, needs you: unblock }
+    goal: "Build the ticket in the request with the implement skill (~/.pane/profiles/skills/implement/SKILL.md, user-invoked): test-first with tdd at agreed seams, typecheck and run single test files as you go and the full suite once at the end. A bug: diagnosing-bugs first, a loop that goes red on it, then the fix with a regression test. A fix: check out that PR's branch with gh pr checkout and change what the note asks. When the reviewer sent findings, fix those first. Skip implement's closing code-review: a fresh reviewer runs it next. Commit, then before every push run the fast checks, \"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/libexec/fast-checks\", which print one line when they pass; fix what they report and run them again, at most twice, then report needs you with their output. Push, and open or update a ready (not draft) PR naming the ticket. Report PR ready with its link. When the ticket's work is already in place (the code, tests and behaviour it asks for exist on main and you changed nothing), open no PR and report no change needed, with the evidence in --summary: the files, tests and commits that already do it. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
+    outcomes: { PR ready: kind, no change needed: no-change, needs you: unblock }
+  no-change:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" none'
+    title: Record that the work is already in place
   unblock:
     ask: The implementer is blocked; its summary says what it needs
     choices: { Retry the build: build, Stop this ticket: end }
@@ -67,12 +70,12 @@ flow:
   # judgement: judge the diff against the repo standards and the ticket spec
   review:
     agent: reviewer
-    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request). Change nothing. Your summary file is this PR's review on the batch page: Must-Fix items first"
+    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request). Change nothing. Your summary file is this PR's review on the batch page: Must-Fix items first. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow (states or transitions); no graph for a change that alters neither"
     outcomes: { approved: ready, findings: build }
   # judgement: judge the diff on both axes and how the changed screens look
   review-ui:
     agent: ui_reviewer
-    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request), and the changed screens with the visual-critique skill (~/.pane/profiles/skills/visual-critique/SKILL.md). Change nothing. Your summary file is this PR's review on the batch page: Must-Fix items first, then the visual findings"
+    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request), and the changed screens with the visual-critique skill (~/.pane/profiles/skills/visual-critique/SKILL.md). Change nothing. Your summary file is this PR's review on the batch page: Must-Fix items first, then the visual findings. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow; and $PANE_SCRATCH_DIR/screens.yaml naming only the screens this branch changes (scripts/ship/capture-pairs.mjs format: screens: [{name, route, states}]) so code captures their before and after"
     outcomes: { approved: ready, findings: build }
   ready:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" done'
@@ -83,6 +86,9 @@ samples:
     PR ready:
       - "PR #474 ready: +142 −18, tests first"
       - "PR #482 ready: export invoices as CSV, tests first"
+    no change needed:
+      - "No change needed: CSV export already ships in services/export.ts, covered by export_test.ts"
+      - "No change needed: the timeout is already 5s on main (commit 3f2a1c9), with its test"
     needs you:
       - "Blocked: the staging sandbox key is missing"
       - "Blocked: two invoice tables exist; which one is current?"
@@ -113,6 +119,8 @@ samples:
       - "## Visual\n\n- Must-Fix: the export button loses its focus ring."
 
 runs:
+  no-change:
+    - build: "no change needed #1"
   smooth:
     - build: "PR ready #1"
     - kind: plain

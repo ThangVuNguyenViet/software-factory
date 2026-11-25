@@ -7,11 +7,16 @@
 2. each PR's diff, unified, syntax-highlighted, one collapsible block per file; a PR that only removes is summarised by file;
 3. one verdict line per PR: Approved, or its Must-Fix list, and whether it still merges cleanly on main.
 
-The page is the Approvals card's Summary, which Pane renders with scripts and network off, so it has no script, no remote
-asset and no web font: everything is inline HTML, CSS and SVG. Each `pr` is a dict with number, url, title, ref, head, summary,
-review, diff and conflicts. The module parses on Python 3.9 (macOS's /usr/bin/python3).
+The page is a live HTML file opened with `runpane panels open --file` (sf#377, scripts allowed there; Pane's Summary sandbox is not
+used), and the Approvals card carries only the decision and a link to it. Per PR the order is: its graphs and statechart (Mermaid,
+from the one fresh reviewer's system.md), then the UI before/after pairs, then the diff, collapsed. A page with no graph runs no
+script and loads nothing. Each `pr` is a dict with number, url, title, ref, head, summary, review, diff and conflicts, and
+optionally graphs ([{title, source}]), pairs ([{screen, before, after}], image data URIs) and updated (a revised page, after the
+owner sent changes back). `unchanged` lists the tickets whose work was already in place: [{ref, summary}]. The module parses on
+Python 3.9 (macOS's /usr/bin/python3).
 """
 
+import hashlib
 import html
 import re
 
@@ -71,6 +76,23 @@ def module(path):
     """A file's module: its first two folders, `(root)` for a file at the top."""
     folders = path.split('/')[:-1]
     return '/'.join(folders[:2]) if folders else '(root)'
+
+
+CI_ONLY = ('.github/', '.circleci/', '.gitlab-ci', 'azure-pipelines', '.buildkite/')
+
+
+def change_key(diff):
+    """A PR's change as a hash of the lines it adds and removes in each file, ignoring hunk positions and CI-only files: equal across
+    a rebase and across a commit that only touches CI, so such a push never rebuilds the page (sf#377)."""
+    digest = hashlib.sha1()
+    for file in parse_diff(diff):
+        if file['path'].startswith(CI_ONLY):
+            continue
+        digest.update(f'{file["path"]}\0{file["status"]}\0'.encode())
+        for line in file['lines']:
+            if line[:1] in '+-':
+                digest.update(line.encode('utf-8', 'replace') + b'\n')
+    return digest.hexdigest()
 
 
 MUST_FIX_LABEL = re.compile(
@@ -191,6 +213,11 @@ table.diff td{border:0;padding:0 8px;white-space:pre-wrap;word-break:break-all}t
 table.diff td.sg{width:16px;user-select:none}tr.add td{background:var(--add)}tr.del td{background:var(--del)}tr.hunk td{background:var(--hunk);color:var(--muted)}
 .tok-kw{color:var(--kw)}.tok-str{color:var(--str)}.tok-com{color:var(--com);font-style:italic}.tok-num{color:var(--num)}
 .cut{padding:6px 10px;color:var(--muted)}
+.updated{color:#0a3069;background:#ddf4ff}.graph,.pairs{margin:10px 0}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0}.pair figure{margin:0}.pair img{max-width:100%;border:1px solid var(--line);border-radius:6px}
+.pair figcaption{font-size:12px;color:var(--muted)}pre.mermaid{background:transparent;margin:0}
+.zoombox{border:1px solid var(--line);border-radius:6px;overflow:auto}
+details.diffs>summary{cursor:pointer;font-weight:600;margin:10px 0}
 """
 
 STATUS_WORD = {'added': 'added', 'deleted': 'deleted', 'renamed': 'renamed', 'modified': ''}
@@ -320,16 +347,39 @@ def file_block(file, budget):
     return f'<details class="file"{opened}>{head}<table class="diff">{"".join(rows)}</table>{cut}</details>', len(shown)
 
 
+def graphs_html(pr):
+    """The PR's graphs, each a Mermaid diagram in a pan-and-zoom box; the diagram's source stays as text until Mermaid draws it."""
+    out = []
+    for graph in pr.get('graphs') or []:
+        title = f'<h3>{e(graph["title"])}</h3>' if graph.get('title') else ''
+        out.append(f'<div class="graph">{title}<div class="zoombox"><pre class="mermaid">{e(graph["source"])}</pre></div></div>')
+    return ''.join(out)
+
+
+def pairs_html(pr):
+    """The screens the PR changes, before beside after."""
+    rows = ''.join(
+        f'<div class="pair"><figure><img alt="{e(p["screen"])} before" src="{e(p["before"])}"><figcaption>{e(p["screen"])}: before</figcaption></figure>'
+        f'<figure><img alt="{e(p["screen"])} after" src="{e(p["after"])}"><figcaption>{e(p["screen"])}: after</figcaption></figure></div>'
+        for p in pr.get('pairs') or []
+    )
+    return f'<div class="pairs"><h3>Screens before and after</h3>{rows}</div>' if rows else ''
+
+
 def pr_section(index, pr, budget):
     files = pr['files']
     adds, dels = sum(f['additions'] for f in files), sum(f['deletions'] for f in files)
+    updated = '<span class="badge updated">updated</span>' if pr.get('updated') else ''
     parts = [
-        f'<section id="pr-{pr["number"]}"><h2>{index}. <a href="{e(pr["url"])}">#{pr["number"]}</a> {e(pr.get("title", ""))}</h2>',
+        f'<section id="pr-{pr["number"]}"><h2>{index}. <a href="{e(pr["url"])}">#{pr["number"]}</a> {e(pr.get("title", ""))}{updated}</h2>',
         f'<p class="muted">Ticket {e(pr.get("ref", ""))} · head <code>{e(pr.get("head", "")[:12])}</code> · {counts(adds, dels)} in {len(files)} files</p>',
         verdict(pr),
+        graphs_html(pr),
+        pairs_html(pr),
     ]
     if (pr.get('summary') or '').strip():
         parts.append(f'<details><summary class="muted">What the builder said</summary><pre>{e(pr["summary"].strip())}</pre></details>')
+    parts.append(f'<details class="diffs"><summary>Diff: {len(files)} files, {counts(adds, dels)}</summary>')
     if files and adds == 0:
         rows = ''.join(
             f'<tr><td><code>{e(f["path"])}</code></td><td>{STATUS_WORD.get(f["status"]) or "lines removed"}</td><td>{counts(0, f["deletions"])}</td></tr>'
@@ -345,26 +395,56 @@ def pr_section(index, pr, budget):
             parts.append(block)
     if not files:
         parts.append('<p class="muted">GitHub returned no diff for this PR.</p>')
-    parts.append('</section>')
+    parts.append('</details></section>')
     return ''.join(parts), budget
 
 
-def render(batch_id, map_ref, prs):
+MERMAID = 'https://cdn.jsdelivr.net/npm/mermaid@11.4.1/+esm'  # the version scripts/ship/review-page.mjs in the hackathon uses
+
+
+def live_script(zoom_js):
+    """What draws the graphs: Mermaid, then the pan-and-zoom script the hackathon's review page inlines (scripts/ship/diagram-zoom.js).
+    Only a page with a graph gets it."""
+    return (
+        '<script type="module">'
+        f"const {{ default: mermaid }} = await import('{MERMAID}');"
+        "const dark = matchMedia('(prefers-color-scheme: dark)').matches;"
+        "mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default' });"
+        "await mermaid.run({ querySelector: 'pre.mermaid', suppressErrors: true }).catch(() => {});"
+        f'{zoom_js or ""}'
+        "if (typeof zoomDiagrams === 'function') zoomDiagrams(document);"
+        '</script>'
+    )
+
+
+def unchanged_html(unchanged):
+    if not unchanged:
+        return ''
+    items = ''.join(
+        f'<li><strong>{e(u["ref"])}</strong><pre>{e((u.get("summary") or "").strip())}</pre></li>' for u in unchanged
+    )
+    return f'<section id="in-place"><h2>Already in place, no change made</h2><ul>{items}</ul></section>'
+
+
+def render(batch_id, map_ref, prs, unchanged=(), zoom_js=''):
     prs = [dict(pr, files=parse_diff(pr.get('diff'))) for pr in prs]
     toc = ''.join(
         f'<li><a href="#pr-{pr["number"]}">#{pr["number"]} {e(pr.get("title", ""))}</a> {counts(sum(f["additions"] for f in pr["files"]), sum(f["deletions"] for f in pr["files"]))}'
-        f'{" <span class=badge>Conflicts with main</span>" if pr.get("conflicts") else ""}</li>'
+        f'{" <span class=badge>Conflicts with main</span>" if pr.get("conflicts") else ""}'
+        f'{" <span class=badge>updated</span>" if pr.get("updated") else ""}</li>'
         for pr in prs
     )
     budget, sections = PAGE_LINES, []
     for index, pr in enumerate(prs, 1):
         section, budget = pr_section(index, pr, budget)
         sections.append(section)
-    title = f'Batch {batch_id}: {len(prs)} PRs'
+    title = f'Batch {batch_id}: {len(prs)} PRs' if prs else f'Batch {batch_id}'
     lead = f'Map {e(map_ref)}. ' if map_ref else ''
+    live = live_script(zoom_js) if any(pr.get('graphs') for pr in prs) else ''
+    system = system_view(prs) if prs else ''
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<title>{e(title)}</title><style>{STYLE}</style></head><body><main>'
         f'<h1>{e(title)}</h1><p class="muted">{lead}Each PR merges only at the head shown here. Decide each one on the card.</p>'
-        f'<nav><ol>{toc}</ol></nav>{system_view(prs)}{"".join(sections)}</main></body></html>\n'
+        f'<nav><ol>{toc}</ol></nav>{system}{"".join(sections)}{unchanged_html(unchanged)}</main>{live}</body></html>\n'
     )

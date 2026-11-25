@@ -1,0 +1,77 @@
+"""The images and graphs of a PR's review page (sf#377), taken from what the repository already builds rather than redrawn here.
+
+    capture(repo, screens, folder, base)  runs the repository's scripts/ship/capture-pairs.mjs (hackathon): it serves the base and
+                                          the branch and writes pairs/<screen>-before.png and -after.png into `folder`
+    load(folder)                          -> {'graphs': [{title, source}], 'pairs': [{screen, before, after}]}: the Mermaid fences of
+                                          folder/system.md (written by the one fresh reviewer, in the same call as its review) and the
+                                          pairs as image data URIs, so the page is one file wherever it is opened
+    zoom_js(repo)                         the pan-and-zoom script of scripts/ship/diagram-zoom.js, or ''
+
+Code, no model call. Nothing here is hackathon's own: the scripts are called through their command line, so that lane can change
+them as long as that stays. The module parses on Python 3.9.
+"""
+
+import base64
+import re
+import subprocess
+from pathlib import Path
+
+CAPTURE = Path('scripts/ship/capture-pairs.mjs')
+ZOOM = Path('scripts/ship/diagram-zoom.js')
+IMAGE_LIMIT = 2_000_000  # bytes: a larger image stays a link, so the page stays light
+MERMAID_FENCE = re.compile(r'```mermaid\n(.*?)```', re.DOTALL)
+HEADING = re.compile(r'^#{1,6}\s+(.*?)\s*$', re.MULTILINE)
+
+
+def capture(repo, screens, folder, base, timeout=1800):
+    """(ok, message). A repository without the capture script, or a failed capture, gives its pairs no images, never a failed run."""
+    repo, screens = Path(repo), Path(screens)
+    if not (repo / CAPTURE).is_file():
+        return False, f'{repo} has no {CAPTURE}'
+    if not screens.is_file():
+        return False, f'no {screens}'
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    cmd = ['node', str(CAPTURE), str(screens), '--report', str(folder)] + (['--base', base] if base else [])
+    try:
+        done = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, check=False, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as why:
+        return False, f'capture-pairs did not finish: {why}'
+    return done.returncode == 0, (done.stderr or done.stdout).strip()[-600:]
+
+
+def graphs(system_md):
+    """Each Mermaid fence of a system.md, titled by the nearest heading above it."""
+    found = []
+    for fence in MERMAID_FENCE.finditer(system_md or ''):
+        headings = HEADING.findall(system_md[: fence.start()])
+        found.append({'title': headings[-1] if headings else '', 'source': fence.group(1).strip()})
+    return found
+
+
+def data_uri(path):
+    data = Path(path).read_bytes()
+    return 'data:image/png;base64,' + base64.b64encode(data).decode() if len(data) <= IMAGE_LIMIT else Path(path).resolve().as_uri()
+
+
+def pairs(folder):
+    shots = Path(folder) / 'pairs'
+    out = []
+    for before in sorted(shots.glob('*-before.png')) if shots.is_dir() else []:
+        after = before.with_name(before.name[: -len('-before.png')] + '-after.png')
+        if after.is_file():
+            out.append({'screen': before.name[: -len('-before.png')], 'before': data_uri(before), 'after': data_uri(after)})
+    return out
+
+
+def load(folder):
+    folder = Path(folder) if folder else None
+    if folder is None or not folder.is_dir():
+        return {'graphs': [], 'pairs': []}
+    system = folder / 'system.md'
+    return {'graphs': graphs(system.read_text()) if system.is_file() else [], 'pairs': pairs(folder)}
+
+
+def zoom_js(repo):
+    path = Path(repo) / ZOOM
+    return path.read_text() if path.is_file() else ''

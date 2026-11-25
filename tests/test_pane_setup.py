@@ -231,7 +231,7 @@ class InstallInIsolatedPane(unittest.TestCase):
             shown = self.pane.runpane('profiles', 'show', name)['profile']
             self.assertTrue(shown['valid'], shown['errors'])
         matt = self.pane.runpane('profiles', 'show', 'sf-matt-pocock')['profile']
-        self.assertEqual(matt['version'], '0.2.4')
+        self.assertEqual(matt['version'], '0.3.0')
         matt_steps = [step['id'] for step in matt['profile']['flow']['steps']]
         for step_id in ('spec-page', 'decide-spec', 'route-spec', 'approve-spec'):
             self.assertIn(step_id, matt_steps)
@@ -377,8 +377,8 @@ class NeedsYouCardsSayWhatIsBlocked(unittest.TestCase):
 
     # Asks the owner answers by typing content, not by choosing a path. Everything else must be buttons, the first one recommended.
     TYPED: ClassVar[dict] = {
-        ('sf-matt-batch-review', 'reply'): 'the owner types the per-PR merge decisions',
-        ('sf-matt-batch-review', 'reread'): 'the owner types the per-PR merge decisions again',
+        ('sf-matt-pocock', 'reply'): 'the owner types the per-PR merge decisions',
+        ('sf-matt-pocock', 'reread'): 'the owner types the per-PR merge decisions again',
         ('sf-matt-pocock', 'answer-round'): 'the owner types the answers to the grilling questions',
         ('sf-matt-pocock', 'answer-planner'): "the owner types the answer to the planner's question",
         ('sf-research', 'answer-research'): "the owner types the answer to the researcher's question",

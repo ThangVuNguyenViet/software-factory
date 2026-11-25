@@ -1,6 +1,6 @@
 """pane/batch_page.py (sf#367) draws the batch review page from the PRs' real diffs: a system view of the batch first, then each
-PR's diff, collapsed per file, with a one-line verdict. The page is the Approvals card's Summary, which Pane renders with
-scripts and network off, so the page must read without either."""
+PR's diff, collapsed per file, with a one-line verdict. The page is a live file (sf#377); one with no graph runs no script
+and loads nothing."""
 
 import re
 import sys
@@ -103,6 +103,45 @@ class Verdict(unittest.TestCase):
 
     def test_prose_that_mentions_must_fix_is_not_an_item(self):
         self.assertEqual(batch_page.must_fix('Summary: Spec has 0 Must-Fix items; must-fix: nothing to report.'), [])
+
+
+class Live(unittest.TestCase):
+    """The page is a live file (sf#377): graphs first, then the screens, then the diff collapsed; an updated badge on a revised PR."""
+
+    def setUp(self):
+        graphs = [{'title': 'What changes', 'source': 'flowchart TD\n  A --> B'}]
+        pairs = [{'screen': 'inbox', 'before': 'data:image/png;base64,AA', 'after': 'data:image/png;base64,BB'}]
+        self.page = batch_page.render(
+            'b-3', '', [pr(10, CHANGE, graphs=graphs, pairs=pairs, updated=True)], zoom_js='function zoomDiagrams(){}'
+        )
+
+    def test_graphs_then_screens_then_the_collapsed_diff(self):
+        section = self.page[self.page.index('id="pr-10"') :]
+        order = [section.index(x) for x in ('class="graph"', 'class="pairs"', '<details class="diffs">')]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn('<details class="diffs" open', self.page)
+
+    def test_a_revised_page_is_badged_and_a_page_with_a_graph_draws_it(self):
+        self.assertIn('badge updated', self.page)
+        self.assertIn('<pre class="mermaid">flowchart TD', self.page)
+        self.assertIn('mermaid', self.page[self.page.index('<script') :])
+        self.assertIn('function zoomDiagrams', self.page)
+
+    def test_no_change_tickets_are_listed_and_a_batch_of_only_those_renders(self):
+        page = batch_page.render('b-4', '', [], unchanged=[{'ref': 'o/r#5', 'summary': 'already ships in x.ts'}])
+        self.assertIn('Already in place', page)
+        self.assertIn('already ships in x.ts', page)
+
+
+class ChangeKey(unittest.TestCase):
+    def test_a_rebase_keeps_the_key_and_a_ci_only_file_does_not_change_it(self):
+        moved = CHANGE.replace('@@ -10,3 +10,4 @@', '@@ -40,3 +40,4 @@').replace('1111111..2222222', '9999999..8888888')
+        ci = 'diff --git a/.github/workflows/x.yml b/.github/workflows/x.yml\n--- a/.github/workflows/x.yml\n+++ b/.github/workflows/x.yml\n@@ -1 +1 @@\n-a\n+b\n'
+        self.assertEqual(batch_page.change_key(CHANGE), batch_page.change_key(moved))
+        self.assertEqual(batch_page.change_key(CHANGE), batch_page.change_key(CHANGE + ci))
+
+    def test_a_changed_line_changes_the_key(self):
+        self.assertNotEqual(batch_page.change_key(CHANGE), batch_page.change_key(CHANGE.replace('more = 2', 'more = 3')))
 
 
 class Page(unittest.TestCase):
