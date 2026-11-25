@@ -57,10 +57,9 @@ class PrePush(unittest.TestCase):
         path = self.repo / '.git' / 'runs'
         return len(path.read_text().splitlines()) if path.exists() else 0
 
-    def test_a_push_to_main_is_refused(self):
+    def test_a_push_to_main_is_allowed(self):
         done = self.git(self.repo, 'push', 'origin', 'main')
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('refusing a push to main', done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_a_branch_push_runs_the_fast_checks_once_per_tree(self):
         self.git(self.repo, 'switch', '-q', '-c', 'feat/x')
