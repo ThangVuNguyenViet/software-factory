@@ -231,7 +231,7 @@ class InstallInIsolatedPane(unittest.TestCase):
             shown = self.pane.runpane('profiles', 'show', name)['profile']
             self.assertTrue(shown['valid'], shown['errors'])
         matt = self.pane.runpane('profiles', 'show', 'sf-matt-pocock')['profile']
-        self.assertEqual(matt['version'], '0.2.4')
+        self.assertEqual(matt['version'], '0.3.0')
         matt_steps = [step['id'] for step in matt['profile']['flow']['steps']]
         for step_id in ('spec-page', 'decide-spec', 'route-spec', 'approve-spec'):
             self.assertIn(step_id, matt_steps)

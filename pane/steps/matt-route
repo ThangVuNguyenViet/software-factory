@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""The route of sf-matt-pocock as code first (sf#375; owner 2026-11-26: "if a node needs no LLM judgement it is plain code"):
+
+    matt-route classify | is tickets | is just-do-it | do-it
+
+classify   reads the run's request, decides idea, tickets or just do it by rules (issue and PR numbers, URLs, keywords), writes
+           $PANE_SCRATCH_DIR/route.json, and exits 0 (outcome `decided`) or 1 (`unsure`: the router agent is the only model call,
+           and it runs only here). A request that names tickets and also asks to talk it through is unsure, never guessed.
+is X       exit 0 when route.json says X, so three profile outcomes chain over run steps (a command step has two outcomes).
+do-it      "just do it": no grill, no spec. Writes a batch of one from the request and starts it as matt-batch launch does,
+           so the build, the reviews and the batch review page are the same as for any ticket.
+
+Rules, in order:
+  1. an issue or PR reference (#12, owner/repo#12, a github.com .../issues/12 or .../pull/12 link), or "next batch", "unblocked"
+     tickets: `tickets`, unless the request also says to explore or grill it: then `unsure`;
+  2. "just do it", "just build", "quick fix", "no grill", "skip the grill/spec", "straight to": `just do it`;
+  3. "idea", "what if", "should we", "brainstorm", "explore", "grill", "not sure", "open question", "how might we": `idea`;
+  4. anything else: `unsure`.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()) / '.pane' / 'scratch')
+RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
+HERE = Path(__file__).resolve().parent
+
+REFERENCE = re.compile(r'(?:\b[\w.-]+/[\w.-]+)?#\d+\b|github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/\d+')
+NEXT_BATCH = re.compile(r'\b(?:next batch|unblocked tickets?|agent-ready tickets?)\b', re.IGNORECASE)
+JUST_DO_IT = re.compile(
+    r'\b(?:just do it|just build|just fix|just implement|quick fix|no grill(?:ing)?|skip (?:the )?(?:grill(?:ing)?|spec)|straight to (?:build|code))\b',
+    re.IGNORECASE,
+)
+EXPLORE = re.compile(
+    r"\b(?:ideas?|what if|should we|brainstorm|explore|grill|not sure|open questions?|how might we|let's think)\b", re.IGNORECASE
+)
+
+
+def classify(request):
+    """(route, why): route is idea, tickets, just do it or unsure."""
+    refs = REFERENCE.findall(request)
+    exploring = EXPLORE.search(request)
+    if refs or NEXT_BATCH.search(request):
+        if exploring:
+            return 'unsure', f'it names tickets ({refs[0] if refs else "a batch"}) and also asks to explore: {exploring.group(0)}'
+        return 'tickets', f'it names {refs[0]}' if refs else 'it asks for the next batch of tickets'
+    found = JUST_DO_IT.search(request)
+    if found and not exploring:
+        return 'just do it', f'it says "{found.group(0)}" and names no open question'
+    if exploring and not found:
+        return 'idea', f'it says "{exploring.group(0)}" and names no ticket'
+    return 'unsure', 'no rule matched' if not (found and exploring) else 'it says both just do it and explore'
+
+
+def runpane(*args):
+    done = subprocess.run([RUNPANE, *args, '--json'], capture_output=True, text=True, check=False, timeout=300)
+    try:
+        return json.JSONDecoder().raw_decode(done.stdout.lstrip())[0]
+    except ValueError:
+        return {}
+
+
+def request():
+    """The prompt of this tab's live run (PANE_SESSION_ID is the Pane's id)."""
+    pane = os.environ.get('PANE_SESSION_ID')
+    runs = [
+        r for r in runpane('profiles', 'runs').get('runs') or [] if r.get('paneId') == pane and r.get('state') not in ('ended', 'failed')
+    ]
+    if not runs:
+        raise SystemExit(f'no live profile run for Pane {pane}')
+    return max(runs, key=lambda r: r.get('updatedAt') or '')
+
+
+def decided():
+    return json.loads((SCRATCH / 'route.json').read_text())
+
+
+def do_it():
+    run = request()
+    prompt = run.get('prompt') or ''
+    member = f'do-it-{run["id"][:8]}'
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    (SCRATCH / 'batch.json').write_text(
+        json.dumps({'map': '', 'members': [{'ref': member, 'kind': 'build', 'note': prompt.strip()[:4000]}]})
+    )
+    return subprocess.run([str(HERE / 'matt-batch'), 'launch'], check=False).returncode
+
+
+def main(argv):
+    command = argv[1:2]
+    if command == ['classify']:
+        route, why = classify(request().get('prompt') or '')
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        (SCRATCH / 'route.json').write_text(json.dumps({'route': route, 'why': why}))
+        print(f'{route}: {why}')
+        return 0 if route != 'unsure' else 1
+    if command == ['is'] and len(argv) == 3:
+        route = decided()['route']
+        print(route)
+        return 0 if route == argv[2].replace('-', ' ') else 1
+    if command == ['do-it']:
+        return do_it()
+    print(__doc__)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

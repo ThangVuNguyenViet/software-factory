@@ -1,13 +1,14 @@
 # sf-matt-pocock (sf#336): the entry of Matt Pocock's main flow (the ask-matt skill) as a Pane profile, with no ship gate.
-# Pane starts every run at flow.start, so the first step routes the request: an idea is grilled in rounds and turned into a
-# spec and tickets; tickets (or bugs, or PRs to fix) go straight to planning a batch. A batch is the tickets that are
+# Pane starts every run at flow.start, so the first step routes the request, by code first (pane/steps/matt-route: issue numbers, URLs,
+# keywords) and by the router agent only when the code is unsure: an idea is grilled in rounds and turned into a spec and tickets;
+# tickets (or bugs, or PRs to fix) go straight to planning a batch; "just do it" skips the grill and the spec and builds at once. A batch is the tickets that are
 # unblocked now: pane/steps/matt-batch launches one sf-matt-ticket run per ticket (3 at a time), and when the last one has
 # an approved PR it launches one sf-matt-batch-review run, which builds one review page for the whole batch and merges what
 # you approve. Each PR is reviewed for you once, in its batch. A grill round reaches you as Approvals cards (pane/steps/grill-cards,
 # sf#362) over batch-grill-me unchanged; the typed answer-round ask is the fallback when cards are unavailable. The skills are Matt Pocock's, installed by pane/setup.
 format: pane-profile/1
 name: sf-matt-pocock
-version: 0.2.4
+version: 0.3.0
 title: Matt Pocock's flow, from an idea to a batch of tickets
 description: A route step picks the entry; ideas are grilled in rounds you answer on cards, written up as a spec and tickets, and every unblocked ticket starts building in its own Pane, reviewed together on one page.
 loop_limit: 3
@@ -28,12 +29,27 @@ agents:
     skills: [to-spec, to-tickets, wayfinder, codebase-design, prototype, mdxcn]
 
 flow:
-  start: route
+  start: classify
+  classify:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-route" classify'
+    title: Route the request by rules
+    outcomes: { decided: is-tickets, unsure: route }
+  is-tickets:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-route" is tickets'
+    title: Is it tickets
+    outcomes: { tickets: plan-batch, other: is-do-it }
+  is-do-it:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-route" is just-do-it'
+    title: Is it just do it
+    outcomes: { just do it: do-it, idea: grill }
+  do-it:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-route" do-it'
+    title: Build it now, no grill or spec
   # judgement: read an ambiguous request and decide idea, tickets or just do it (only reached when the code classifier cannot tell)
   route:
     agent: router
-    goal: "Decide where this request enters Matt Pocock's flow and change nothing: read the ask-matt skill (~/.pane/profiles/skills/ask-matt/SKILL.md), the request, the repo's CONTEXT.md and the issues and PRs it names. idea: something to sharpen before anything is built; tickets: agent-ready tickets, bugs or PR fixes to build now, or the next batch of a ticket map. Say in one line why"
-    outcomes: { idea: grill, tickets: plan-batch }
+    goal: "The rules in pane/steps/matt-route could not tell, so decide where this request enters Matt Pocock's flow and change nothing: read the ask-matt skill (~/.pane/profiles/skills/ask-matt/SKILL.md), the request, the repo's CONTEXT.md and the issues and PRs it names. idea: something to sharpen before anything is built; tickets: agent-ready tickets, bugs or PR fixes to build now, or the next batch of a ticket map; just do it: a small, clear change that needs no grill and no spec. Say in one line why"
+    outcomes: { idea: grill, tickets: plan-batch, just do it: do-it }
   # judgement: ask the questions that sharpen an idea and judge when understanding is shared
   grill:
     agent: griller
@@ -81,6 +97,9 @@ flow:
 
 samples:
   route:
+    just do it:
+      - "just do it: a one-line copy fix, no open question"
+      - "just do it: rename the Settings tab, nothing to decide"
     idea:
       - "idea: 'let brands answer where-is-my-order' has no agreed shape yet"
       - "idea: a new onboarding screen with open questions about who sees it"
@@ -111,7 +130,9 @@ samples:
 
 runs:
   idea:
-    - route: "idea #1"
+    - classify: decided
+    - is-tickets: other
+    - is-do-it: idea
     - grill: "round ready #1"
     - post-round: answered
     - grill: "round ready #2"
@@ -123,9 +144,11 @@ runs:
     - route-spec: approved
     - plan-batch: "batch ready #1"
   tickets:
-    - route: "tickets #1"
+    - classify: decided
+    - is-tickets: tickets
     - plan-batch: "batch ready #1"
   typed:
+    - classify: unsure
     - route: "idea #1"
     - grill: "round ready #1"
     - post-round: unavailable
@@ -137,6 +160,7 @@ runs:
     - approve-spec: Approve spec & plan batch
     - plan-batch: "batch ready #1"
   revise-spec:
+    - classify: unsure
     - route: "idea #1"
     - grill: "round ready #1"
     - post-round: answered
@@ -151,6 +175,7 @@ runs:
     - route-spec: approved
     - plan-batch: "batch ready #1"
   cards-unavailable:
+    - classify: unsure
     - route: "idea #1"
     - grill: "round ready #1"
     - post-round: answered
@@ -163,3 +188,10 @@ runs:
     - decide-spec: unavailable
     - approve-spec: Approve spec & plan batch
     - plan-batch: "batch ready #1"
+  just-do-it:
+    - classify: decided
+    - is-tickets: other
+    - is-do-it: just do it
+  router-says-just-do-it:
+    - classify: unsure
+    - route: "just do it #1"
