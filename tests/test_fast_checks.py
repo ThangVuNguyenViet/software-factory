@@ -2,6 +2,7 @@
 else package.json's lint and typecheck; one line on a pass, the failing check's tail on a failure."""
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -46,6 +47,26 @@ class FastChecks(unittest.TestCase):
         done = self.run_checks()
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertIn('1 passed', done.stdout)
+
+    def test_a_run_inside_a_git_hook_leaves_the_repo_config_unchanged(self):
+        """sf#372: a hook exports GIT_DIR; a step running `git init` in a temp dir wrote core.bare=true into the real config."""
+        repo = self.repo / 'work'
+        git = ['git', '-c', 'user.email=t@t', '-c', 'user.name=t']
+        subprocess.run([*git, 'init', '-q', str(repo)], check=True)
+        subprocess.run([*git, '-C', str(repo), 'commit', '-q', '--allow-empty', '-m', 'x'], check=True)
+        linked = self.repo / 'linked'
+        subprocess.run([*git, '-C', str(repo), 'worktree', 'add', '-q', '--detach', str(linked)], check=True)
+        config = repo / '.git' / 'config'
+        git_dir = subprocess.run(
+            [*git, '-C', str(linked), 'rev-parse', '--absolute-git-dir'], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        before = config.read_text()
+        step = {'name': 'init', 'run': 'cd "$(mktemp -d)" && git init -q', 'static': True}
+        (linked / 'ship.json').write_text(json.dumps({'steps': [step]}))
+        env = {**os.environ, 'GIT_DIR': git_dir}
+        done = subprocess.run([str(STEP), '--repo', str(linked)], capture_output=True, text=True, check=False, env=env)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(config.read_text(), before)
 
     def test_nothing_declared_passes(self):
         done = self.run_checks()
