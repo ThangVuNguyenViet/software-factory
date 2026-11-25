@@ -410,6 +410,9 @@ def gate(args):
         os.environ['SHIP_GATE_HELD'] = str(os.getpid())
         # The ref this change is measured against, for steps that diff (ticket trailers, new clones): the PR's own base on a stack.
         os.environ['SHIP_BASE'] = base
+        # A merge-time gate (--now) is a full run like the train's: tell the project's steps so they do not narrow to the change.
+        if getattr(args, 'now', False):
+            os.environ['SHIP_GATE_NOW'] = '1'
         # The project's own environment for its checks (ship.json gateEnv, sf#150); a variable already set by the caller wins.
         for name, value in gate_env(config).items():
             os.environ.setdefault(name, value)
