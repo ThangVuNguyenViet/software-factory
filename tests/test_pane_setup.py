@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 ROOT = Path(__file__).resolve().parent.parent
 SETUP = ROOT / 'pane' / 'setup'
@@ -226,12 +227,12 @@ class InstallInIsolatedPane(unittest.TestCase):
             shown = self.pane.runpane('profiles', 'show', name)['profile']
             self.assertTrue(shown['valid'], shown['errors'])
         matt = self.pane.runpane('profiles', 'show', 'sf-matt-pocock')['profile']
-        self.assertEqual(matt['version'], '0.2.3')
+        self.assertEqual(matt['version'], '0.2.4')
         matt_steps = [step['id'] for step in matt['profile']['flow']['steps']]
         for step_id in ('spec-page', 'decide-spec', 'route-spec', 'approve-spec'):
             self.assertIn(step_id, matt_steps)
         research = self.pane.runpane('profiles', 'show', 'sf-research')['profile']
-        self.assertEqual(research['version'], '0.1.1')
+        self.assertEqual(research['version'], '0.1.3')
         research_steps = [step['id'] for step in research['profile']['flow']['steps']]
         for step_id in ('research-page', 'decide-research', 'route-research', 'decide', 'handoff'):
             self.assertIn(step_id, research_steps)
@@ -260,6 +261,119 @@ class InstallInIsolatedPane(unittest.TestCase):
         self.setup('install', '--replace')
         done = self.setup('check', '--start')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+
+BLOCKER_SENTENCE = (
+    'When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can '
+    'answer from a card, for example \\"Blocked: fast-checks fail on X; retry, or skip it?\\". A bare \\"needs you\\" is not a report.'
+)
+
+
+class NeedsYouCardsSayWhatIsBlocked(unittest.TestCase):
+    """A needs-you card's title is a static ask, so its body (the worker's --summary) must carry the blocker (software-factory fix-needs-you-summary)."""
+
+    def profiles(self):
+        return sorted((ROOT / 'pane' / 'profiles').glob('*.profile.yaml'))
+
+    def test_every_needs_you_goal_asks_for_the_blocker(self):
+        checked = 0
+        for f in self.profiles():
+            lines = f.read_text().split('\n')
+            for i, line in enumerate(lines):
+                if 'goal:' not in line:
+                    continue
+                if any('outcomes' in x and 'needs you' in x for x in lines[i : i + 3]):
+                    checked += 1
+                    self.assertIn(BLOCKER_SENTENCE, line, f'{f.name}: the goal on line {i + 1} lacks the blocker sentence')
+        self.assertGreaterEqual(checked, 4)
+
+    def test_every_needs_you_sample_is_a_specific_blocker(self):
+        checked = 0
+        for f in self.profiles():
+            lines = f.read_text().split('\n')
+            for i, line in enumerate(lines):
+                if line.strip() != 'needs you:':
+                    continue
+                for sample in lines[i + 1 :]:
+                    if not sample.strip().startswith('- '):
+                        break
+                    text = sample.strip()[2:].strip('"')
+                    checked += 1
+                    self.assertGreaterEqual(len(text.split()), 5, f'{f.name}: sample {text!r} is too short')
+                    self.assertNotEqual(text.lower(), 'needs you', f'{f.name}: bare outcome name as a sample')
+        self.assertGreaterEqual(checked, 8)
+
+    def test_generic_ask_titles_name_the_blocked_thing(self):
+        for f in self.profiles():
+            text = f.read_text()
+            for old in (
+                'Unblock the implementer',
+                'Unblock the builder',
+                "Answer the planner's question",
+                "Answer the researcher's question",
+            ):
+                self.assertNotIn(old, text, f.name)
+
+    # Asks the owner answers by typing content, not by choosing a path. Everything else must be buttons, the first one recommended.
+    TYPED: ClassVar[dict] = {
+        ('sf-matt-batch-review', 'reply'): 'the owner types the per-PR merge decisions',
+        ('sf-matt-batch-review', 'reread'): 'the owner types the per-PR merge decisions again',
+        ('sf-matt-pocock', 'answer-round'): 'the owner types the answers to the grilling questions',
+        ('sf-matt-pocock', 'answer-planner'): "the owner types the answer to the planner's question",
+        ('sf-research', 'answer-research'): "the owner types the answer to the researcher's question",
+        ('sf-research', 'answer-sota-first'): "the owner types the answer to the researcher's question",
+        ('sf-research', 'answer-sota-after-ui'): "the owner types the answer to the researcher's question",
+        ('sf-ticket', 'changes'): 'the owner types what should change in the next round',
+    }
+
+    def steps(self, f):
+        """{step id: its text} for the flow section, block or one-line style."""
+        text = f.read_text().split('\nsamples:')[0]
+        text = text.split('\nflow:', 1)[1]
+        chunks = re.split(r'^  (?=[\w-]+:)', text, flags=re.MULTILINE)[1:]
+        return {c.split(':', 1)[0]: c for c in chunks}
+
+    def choices(self, chunk):
+        found = re.search(r'choices:\s*\{(.*?)\}', chunk, re.DOTALL)
+        if not found:
+            return None
+        return [(a.strip('"'), b) for a, b in re.findall(r'("[^"]*"|[^,{}:]+?)\s*:\s*([\w-]+)', found.group(1))]
+
+    def test_every_ask_is_buttons_with_the_recommended_path_first(self):
+        for f in self.profiles():
+            name = re.search(r'^name:\s*(\S+)', f.read_text(), re.MULTILINE).group(1)
+            steps = self.steps(f)
+            for step, chunk in steps.items():
+                if 'ask:' not in chunk or 'agent:' in chunk or 'run:' in chunk:
+                    continue
+                if (name, step) in self.TYPED:
+                    self.assertIsNone(self.choices(chunk), f'{name}.{step} is allowlisted as typed but has choices')
+                    continue
+                picks = self.choices(chunk)
+                self.assertTrue(picks, f'{name}.{step} is an ask without choices: make it buttons or allowlist it with a reason')
+                for label, target in picks:
+                    self.assertTrue(target == 'end' or target in steps, f'{name}.{step}: choice {label!r} goes to unknown {target}')
+                if len(picks) > 1:
+                    self.assertNotEqual(picks[0][1], 'end', f'{name}.{step}: the first (recommended) choice must not be end')
+        for name, why in self.TYPED.items():
+            self.assertTrue(why)
+
+    def test_every_outcome_a_goal_reports_exists(self):
+        checked = 0
+        for f in self.profiles():
+            for step, chunk in self.steps(f).items():
+                outs = re.search(r'outcomes:\s*\{(.*?)\}', chunk, re.DOTALL)
+                goal = re.search(r'goal:\s*"(.*)"', chunk)
+                if not (outs and goal):
+                    continue
+                names = {a.strip() for a in re.findall(r'([^,{}:]+?)\s*:\s*[\w-]+', outs.group(1))}
+                for said in re.findall(
+                    r'(?:^|\. |then |you )[Rr]eport(?:ing)? ([A-Za-z][A-Za-z -]*?)(?= with| in| instead| only| when|[.,;"]|$)',
+                    goal.group(1),
+                ):
+                    checked += 1
+                    self.assertIn(said, names, f'{f.name} {step}: the goal reports {said!r}, which is not among {sorted(names)}')
+        self.assertGreaterEqual(checked, 6)
 
 
 if __name__ == '__main__':

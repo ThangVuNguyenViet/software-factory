@@ -7,7 +7,7 @@
 # sf#362) over batch-grill-me unchanged; the typed answer-round ask is the fallback when cards are unavailable. The skills are Matt Pocock's, installed by pane/setup.
 format: pane-profile/1
 name: sf-matt-pocock
-version: 0.2.3
+version: 0.2.4
 title: Matt Pocock's flow, from an idea to a batch of tickets
 description: A route step picks the entry; ideas are grilled in rounds you answer on cards, written up as a spec and tickets, and every unblocked ticket starts building in its own Pane, reviewed together on one page.
 loop_limit: 3
@@ -47,7 +47,7 @@ flow:
     next: grill
   spec:
     agent: planner
-    goal: "Turn $PANE_SCRATCH_DIR/grill.md and CONTEXT.md into a spec in $PANE_SCRATCH_DIR/spec.md (if $PANE_SCRATCH_DIR/spec-feedback.md exists, read it first and address every revision note in it). Read ~/.pane/profiles/skills/to-spec/SKILL.md (user-invoked). For a multi-session build include a prominent ## Interfaces & Seams section showing the proposed code look and feel — module boundaries, public types/interfaces, function/widget signatures in fenced language-tagged code blocks, data flow with mdxcn ASCII diagrams where helpful, and prototype snippets when prototype validated a state/UI question. Publish or update the spec issue on the repo's tracker, and STOP before running to-tickets (tickets are filed only after the owner approves the spec). Report spec ready with $PANE_SCRATCH_DIR/spec.md as --summary-file"
+    goal: "Turn $PANE_SCRATCH_DIR/grill.md and CONTEXT.md into a spec in $PANE_SCRATCH_DIR/spec.md (if $PANE_SCRATCH_DIR/spec-feedback.md exists, read it first and address every revision note in it). Read ~/.pane/profiles/skills/to-spec/SKILL.md (user-invoked). For a multi-session build include a prominent ## Interfaces & Seams section showing the proposed code look and feel — module boundaries, public types/interfaces, function/widget signatures in fenced language-tagged code blocks, data flow with mdxcn ASCII diagrams where helpful, and prototype snippets when prototype validated a state/UI question. Publish or update the spec issue on the repo's tracker, and STOP before running to-tickets (tickets are filed only after the owner approves the spec). Report spec ready with $PANE_SCRATCH_DIR/spec.md as --summary-file. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
     outcomes: { spec ready: spec-page, needs you: answer-planner }
   spec-page:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/spec-cards" page'
@@ -65,7 +65,7 @@ flow:
     ask: "Review the spec's Interfaces & Seams section (the proposed module boundaries, public types, signatures and data flow). Approve it to file tickets and plan the batch, or send it back for revision"
     choices: { Approve spec & plan batch: plan-batch, Revise spec: spec }
   answer-planner:
-    ask: Answer the planner's question
+    ask: The planner needs an answer
     next: spec
   plan-batch:
     agent: planner
@@ -95,8 +95,8 @@ samples:
       - "Spec #401 with ## Interfaces & Seams: three modules, the OrderSource interface and its data flow"
       - "Spec ready: one endpoint, its types and the sequence diagram in Interfaces & Seams"
     needs you:
-      - "Q: one spec for both stores, or one each?"
-      - "Q: which tracker, GitHub or the local .scratch folder?"
+      - "Blocked: the request covers two stores; write one spec for both, or one each?"
+      - "Blocked: no tracker is set for this repo; publish the spec on GitHub or in the local .scratch folder?"
   plan-batch:
     batch ready:
       - "Batch: #402, #403 (unblocked), and a fix on PR #480"

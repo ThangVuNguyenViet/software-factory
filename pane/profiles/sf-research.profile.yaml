@@ -4,7 +4,7 @@
 # The owner decides at the end: proceed to sf-matt-pocock, or stop at research only.
 format: pane-profile/1
 name: sf-research
-version: 0.1.1
+version: 0.1.3
 title: Pre-build research — UI competitors, SOTA architecture, or both
 description: Routes a request to UI/product research (crawl competitors, real trials, references), SOTA/architecture research (primary sources, specs, benchmarks, ADRs), or both. The owner reviews the findings and decides whether to proceed to sf-matt-pocock or stop.
 loop_limit: 3
@@ -36,22 +36,22 @@ flow:
     outcomes: { done: research-page, needs sign-in: sign-in, needs architecture: sota-research-after-ui }
   sign-in:
     ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
-    next: ui-research
+    choices: { Signed in - continue: ui-research, Stop here: end }
   # --- SOTA / architecture research ---
   sota-research:
     agent: sota_researcher
-    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you"
+    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
     outcomes: { done: research-page, needs you: answer-research, needs ui: ui-research-after-sota }
   answer-research:
-    ask: Answer the researcher's question
+    ask: The researcher needs an answer
     next: sota-research
   # --- both: SOTA first, then UI ---
   sota-research-first:
     agent: sota_researcher
-    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. This is the first half of a combined research: UI research follows"
+    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. This is the first half of a combined research: UI research follows. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
     outcomes: { done: ui-research-both, needs you: answer-sota-first }
   answer-sota-first:
-    ask: Answer the researcher's question
+    ask: The researcher needs an answer
     next: sota-research-first
   ui-research-both:
     agent: ui_researcher
@@ -59,7 +59,7 @@ flow:
     outcomes: { done: research-page, needs sign-in: sign-in-both }
   sign-in-both:
     ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
-    next: ui-research-both
+    choices: { Signed in - continue: ui-research-both, Stop here: end }
   # --- both: UI first (from sota-research's needs ui), then back ---
   ui-research-after-sota:
     agent: ui_researcher
@@ -67,14 +67,14 @@ flow:
     outcomes: { done: research-page, needs sign-in: sign-in-after-sota }
   sign-in-after-sota:
     ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
-    next: ui-research-after-sota
+    choices: { Signed in - continue: ui-research-after-sota, Stop here: end }
   # --- both: SOTA after UI (from ui-research's needs architecture) ---
   sota-research-after-ui:
     agent: sota_researcher
-    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. UI research is already done"
+    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. UI research is already done. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
     outcomes: { done: research-page, needs you: answer-sota-after-ui }
   answer-sota-after-ui:
-    ask: Answer the researcher's question
+    ask: The researcher needs an answer
     next: sota-research-after-ui
   # --- review & decide ---
   research-page:
@@ -126,8 +126,8 @@ samples:
       - "research.html with three options compared, ADR draft recommends option B"
       - "round-1/index.html and compare.html written; the ADR draft is in docs/decisions/"
     needs you:
-      - "Q: should the comparison include self-hosted options or SaaS only?"
-      - "Q: the spec mentions 'low latency' — what is the target p99?"
+      - "Blocked: the request does not say whether to compare self-hosted options; include them, or SaaS only?"
+      - "Blocked: the spec says 'low latency' with no number; what p99 should the options meet?"
     needs ui:
       - "The architecture research needs UI research to compare competitor implementations"
       - "Need to see how competitors present this feature before deciding the data model"
@@ -136,8 +136,8 @@ samples:
       - "SOTA research done: research.html with three options, ADR draft written; UI research next"
       - "Architecture compared, round-1/index.html ready; handing off to UI research"
     needs you:
-      - "Q: should the comparison include self-hosted options or SaaS only?"
-      - "Q: the spec mentions 'low latency' — what is the target p99?"
+      - "Blocked: the request does not say whether to compare self-hosted options; include them, or SaaS only?"
+      - "Blocked: the spec says 'low latency' with no number; what p99 should the options meet?"
   ui-research-both:
     done:
       - "crawl.json, walkthrough.json, research.md and references.json written after SOTA research"
@@ -157,8 +157,8 @@ samples:
       - "research.html with three options compared, ADR draft recommends option B, after UI research"
       - "round-1/index.html and compare.html written after reviewing competitor UX"
     needs you:
-      - "Q: should the comparison include self-hosted options or SaaS only?"
-      - "Q: the spec mentions 'low latency' — what is the target p99?"
+      - "Blocked: the request does not say whether to compare self-hosted options; include them, or SaaS only?"
+      - "Blocked: the spec says 'low latency' with no number; what p99 should the options meet?"
 
 runs:
   ui-only:
@@ -177,7 +177,7 @@ runs:
     - route: "both #1"
     - sota-research-first: "done #1"
     - ui-research-both: "needs sign-in #1"
-    - sign-in-both: answered
+    - sign-in-both: "Signed in - continue"
     - ui-research-both: "done #1"
     - research-page: built
     - decide-research: decided
