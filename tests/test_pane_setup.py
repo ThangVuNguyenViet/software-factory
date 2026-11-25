@@ -380,6 +380,7 @@ class NeedsYouCardsSayWhatIsBlocked(unittest.TestCase):
         ('sf-matt-batch-review', 'reply'): 'the owner types the per-PR merge decisions',
         ('sf-matt-batch-review', 'reread'): 'the owner types the per-PR merge decisions again',
         ('sf-matt-pocock', 'answer-round'): 'the owner types the answers to the grilling questions',
+        ('sf-improve-architecture', 'answer'): "the owner types the answer to the architect's question",
         ('sf-matt-pocock', 'answer-planner'): "the owner types the answer to the planner's question",
         ('sf-research', 'answer-research'): "the owner types the answer to the researcher's question",
         ('sf-research', 'answer-sota-first'): "the owner types the answer to the researcher's question",
