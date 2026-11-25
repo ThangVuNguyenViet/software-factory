@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
-import { factsBlock, mergeLinks, pageCommits, pageProblem, serverAnswers } from './stamp.mjs';
+import { factsBlock, mergeLinks, pageCommits, pageProblem } from './stamp.mjs';
 
 const script = fileURLToPath(new URL('./stamp.mjs', import.meta.url));
 const head = 'c9680064cd8f84f56f6db1860331d127ce10891a';
@@ -114,7 +114,7 @@ test('stamping is refused without a passed gate on the head or without the Merge
     [{ gate: { ok: false, commit: head } }, /the gate has not passed on c9680064c/],
     [{ gate: { ok: true, commit: old } }, /the gate has not passed on c9680064c/],
     [{ gate: { ok: true, commit: head, staticOnly: true } }, /the gate has not passed/],
-    [{ link: null }, /approval\.md has no Merge link for c9680064c; bin\/ship request-approval --pr 7 writes it/],
+    [{ link: null }, /approval\.md has no Merge link for c9680064c; libexec\/ship-local/],
     [{ link: merge(old) }, /approval\.md has no Merge link for c9680064c/],
   ]) {
     const w = workspace(options);
@@ -133,26 +133,16 @@ test('the commits a page names are read from every stamp bin/ship pr-ready reads
   assert.deepEqual(pageCommits(`<meta name="pr-head" content="${head}">\nCommit \`${old.slice(0, 9)}\``), [head, old.slice(0, 9)]);
 });
 
-test('a Merge button server that does not answer gets a loud line on the page; one that answers gets none', async () => {
+test('the page no longer probes any Merge server: a stamp warns about none', () => {
   const w = workspace();
   try {
     const run = w.stamp();
     assert.equal(run.status, 0, run.stderr);
-    assert.match(run.stderr, /Merge button server is not answering at 127\.0\.0\.1:1; the page says so/);
-    assert.match(readFileSync(w.page, 'utf8'), /data-merge-server="down"><strong>The Merge button server is not answering at 127\.0\.0\.1:1\. Start it/);
-    assert.equal(w.check(), null, 'the page still stands for the head; the line only warns');
+    assert.doesNotMatch(run.stderr, /server/);
+    assert.doesNotMatch(readFileSync(w.page, 'utf8'), /data-merge-server/);
+    assert.equal(w.check(), null);
   } finally {
     w.done();
-  }
-  const server = createServer((request, response) => response.end('ok')).listen(0, '127.0.0.1');
-  await new Promise((resolve) => server.once('listening', resolve));
-  try {
-    const link = `http://127.0.0.1:${server.address().port}/merge?repo=a%2Fb&pr=1&sha=${head}`;
-    assert.equal(await serverAnswers(link), true);
-    assert.equal(await serverAnswers('http://127.0.0.1:1/merge'), false);
-    assert.doesNotMatch(factsBlock({ commit: head, prUrl: 'https://github.com/a/b/pull/1', merge: link, gate: { ok: true }, serverUp: true }), /data-merge-server/);
-  } finally {
-    server.close();
   }
 });
 

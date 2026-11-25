@@ -10,4 +10,4 @@ Explainer: <link; only for a ticket or map labelled use-case, needs-explainer or
 ## Tests
 
 Review page: <link to the published review page for the head commit, named by its sha>
-Ship: `$SOFTWARE_FACTORY/bin/merge-button merge --repo ThangVuNguyenViet/software-factory --sha <head> --checkout . --pr <this PR number>`
+Ship: `$SOFTWARE_FACTORY/bin/ship merge --repo ThangVuNguyenViet/software-factory --commit <head> <this PR number>`

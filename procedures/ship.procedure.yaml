@@ -1,5 +1,5 @@
 # The ship routine as data. `procedure.mjs graph` draws it and `check` validates it. Command steps are bin/ship's one default path
-# (`bin/ship --pr N --page FILE`); the review is AO's native reviewer, at most once per head, and the merge is the owner's Merge button.
+# (`bin/ship --pr N --page FILE`); the review is AO's native reviewer, at most once per head, and the merge is the owner's Merge card in Approvals.
 name: ship
 description: One command runs the gate, posts the page, starts AO's one review of the head and writes the receipt; the owner merges.
 inputs: [reportDir]
@@ -28,8 +28,8 @@ nodes:
       - { label: "changes: notes", to: ship, loop: true, max: 2 }
   - id: merge
     kind: command
-    title: The Merge button merges only the head the receipt names
-    run: merge-button (the owner's click)
+    title: The Merge card merges only the head the receipt names
+    run: ship merge <pr> --commit <head> (after the owner's answer in Approvals)
   - id: done
     kind: end
     depends_on: [merge]

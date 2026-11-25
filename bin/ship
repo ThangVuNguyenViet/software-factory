@@ -15,8 +15,8 @@ An agent's:
 Steps the scripts run (`ship <step> --help` for each):
   path | diff | gate [--static] [--now]             report folder, diff files, the project's checks (ship.json), one gate at a time on the Mac (runpane lock)
   pr-ready  report-review  review-gate  review-page  local-ci
-  merge-button  gate-postgres  ratchet  ui-references  ui-audit  check-explainer  preflight
-Old names (bin/ratchet, bin/merge-button, and `ship gate-run -- cmd`, which now runs cmd directly) still work for one release.
+  gate-postgres  ratchet  ui-references  ui-audit  check-explainer  preflight
+Old names (bin/ratchet, and `ship gate-run -- cmd`, which now runs cmd directly) still work for one release.
 Old GitHub path, deprecated: request-approval, record, merge --report DIR --pr N.
 
 Gate: ship.json "gateMode": "train" makes the full gate wait for `ship train` (gate.json trainWaiting; --now runs it alone; posting it starts the train, and request-approval accepts it); a step with "paths" runs only when the change touches them; ship.json "gateEnv" is set for the steps; a passed gate is
@@ -854,42 +854,10 @@ def request_approval(args):
     # Where the dashboard finds this checkout's approval: inside its git directory, so it never enters a commit.
     Path(sh(['git', 'rev-parse', '--git-path', 'ship-report']).stdout.strip()).write_text(str(report.resolve()))
     document = approval_document(report, args.summary, commit, gate_result, since, documents)
-    merge = merge_link(args.pr, commit, report) if args.pr else None
-    if merge:
-        document += f'\n## Merge\n\nCommit `{commit}`. [Merge this commit]({merge}): it opens a confirm page on this Mac.\n'
     (report / 'approval.md').write_text(document)
     if design and args.pr:
         put_in_pr(args.pr, design)
-    print(f'Review needed: {args.summary} (commit {commit[:9]}); page {report / "approval.md"}.' + (f' Merge: {merge}' if merge else ''))
-
-
-def merge_link(pr, commit, report):
-    """Records in the merge ledger that the page shows `commit`, and returns the local Merge link (bin/ship merge-button), or None."""
-    pull, _ = pull_rest(pr)
-    url = (pull or {}).get('html_url') or ''
-    found = re.match(r'^https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+$', url)
-    if not found:
-        return None  # no PR URL from GitHub: the page goes out without a merge link rather than with a wrong one
-    repo = found.group(1)
-    button = ship_steps.HERE / 'merge-button'
-    made = sh(
-        [
-            sys.executable,
-            str(button),
-            'link',
-            '--repo',
-            repo,
-            '--pr',
-            str(pr_number(url)),
-            '--sha',
-            commit,
-            '--checkout',
-            sh(['git', 'rev-parse', '--show-toplevel']).stdout.strip(),
-            '--page',
-            str(report / 'approval.md'),
-        ]
-    )
-    return made.stdout.strip() if made.returncode == 0 else None
+    print(f'Review needed: {args.summary} (commit {commit[:9]}); page {report / "approval.md"}.')
 
 
 def record(args):
@@ -991,8 +959,8 @@ def merge(args):
 # Steps of the old path: each still runs, after one line on stderr naming what replaces it.
 DEPRECATED = {
     'request-approval': 'the review page and its Merge link come from `bin/ship --pr N --page FILE`',
-    'record': "the owner's verdict is the Merge button or a PR review, not a typed word",
-    'merge': "`ship merge --report DIR` is the old path through the harness's merge; the owner merges with `ship merge <pr> --commit SHA` or the Merge button",
+    'record': "the owner's verdict is the Merge card in Approvals or a PR review, not a typed word",
+    'merge': "`ship merge --report DIR` is the old path through the harness's merge; the owner merges with `ship merge <pr> --commit SHA` after the Merge card",
 }
 SUBCOMMANDS = ('path', 'diff', 'gate', 'status', 'request-approval', 'record', 'merge')
 # Removed: `ship review trigger|status` ran the harness's reviewer in rounds of up to three per PR, a second path beside the one review.
