@@ -3,7 +3,7 @@
   ship     finish and merge a PR (sf#184; bin/ship has its own subcommands too)
   sdlc     the SDLC cycle: its check, page, AGENTS.md block, rule tables and the propose skill's helpers
   loop     the ticket loop's merge watch, the factory's status and setup, and a Pi step's token cost
-  machine  this Mac: capacity, disk, worktrees and sessions
+  machine  this Mac: disk, worktrees and sessions
   harness  adapters per agent harness: AO patches, Pi skills, the agent's gh, the merge guard hook
 
 Every step was its own bin/ command before; the old name is a thin alias in bin/ for one release: it prints its new form once on
@@ -37,7 +37,6 @@ ENTRIES = {
         'check-explainer': 'check-explainer',
         'train': 'ship-train',
         'preflight': 'ship-preflight',
-        'handoff': 'ship-handoff',
     },
     'sdlc': {
         'check': 'sdlc-check',
@@ -63,14 +62,11 @@ ENTRIES = {
         'pi-cost': 'pi-cost',
     },
     'machine': {
-        'capacity': 'capacity',
         'cleanup': 'cleanup',
         'disk-report': 'disk-report',
         'prune-worktrees': 'prune-worktrees',
         'worktree-sweep': 'worktree-sweep',
         'worktree-bootstrap': 'worktree-bootstrap',
-        'reap-orphans': 'reap-orphans',
-        'retire-idle': 'retire-idle',
         'session-archive': 'session-archive',
         'start-context': 'start-context',
     },
@@ -89,7 +85,6 @@ NEW_STEPS = {
     'brief-ledger',
     'reference-verdicts',
     'preflight',
-    'handoff',
     'pi-cost',
     'retro-check',
 }
@@ -113,19 +108,11 @@ def run(entry, verb, argv):
     os.execv(cmd[0], cmd)
 
 
-# Steps that run detached from the session that starts them (libexec/shiprun.py, sf#231), whether started by their new or old name.
-DETACHED = {'ship': {'merge', 'publish', 'local-ci', 'train'}}
-
-
 def alias(old, argv):
     """bin/<old>: says its new form once on stderr, then runs the step."""
     entry, verb = OLD_NAMES[old]
     ticket = 'sf#184' if old in RENAMED_IN_184 else 'sf#185'
     print(f'{old}: renamed to `{entry} {verb}` ({ticket}); `bin/{old}` goes after one release.', file=sys.stderr, flush=True)
-    if verb in DETACHED.get(entry, ()):
-        import shiprun
-
-        shiprun.detach(f'{entry} {verb}')
     run(entry, verb, argv)
 
 

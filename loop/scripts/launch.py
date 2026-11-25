@@ -9,8 +9,8 @@ loop event, with no timer and no retry loop.
 Nothing starts twice: the harness says what runs first, and a task whose ticket or lane already runs is skipped. A harness that cannot
 be read or cannot start anything starts nothing: the run degrades to propose-only, says so in one line (`note`, also on stderr) and
 exits 0, so the merge event and the proposal go on. With the harness `none` the loop only proposes.
-A harness that starts sessions on this Mac sends every start through the Mac's start queue (`bin/machine capacity wait`,
-harness.through_queue): it waits for room instead of being refused.
+Pane's load gate holds a start while the Mac is busy and answers `machine_busy`: the harness reports that start as waiting (not started,
+not failed) and the next event tries it again.
 A ticket starts only when `bin/sdlc check --gate start` lets it (loop.start_refusal): the owner's `start <n>` and the loop's own start
 alike. One it refuses is listed under `refused` with what it lacks and logged to events.jsonl; a check that cannot answer refuses too.
 Nothing starts without the owner's `start <n>` while loop.yaml says `autostart.launch: false`; when it is true, the loop starts tickets by
@@ -106,11 +106,6 @@ def propose_only(name, why, waiting, note=None):
     note = note or f'loop: the {name} harness could not be reached ({why}); proposing only, nothing started'
     print(note, file=sys.stderr)
     return {'launched': [], 'would_launch': waiting, 'harness': name, 'propose_only': True, 'note': note}
-
-
-# The Mac's start queue lives with the harness that runs the starts; kept here under the names callers know.
-QUEUE_MAX_WAIT = harnesses.QUEUE_MAX_WAIT
-through_queue = harnesses.through_queue
 
 
 def log(entry):

@@ -208,7 +208,6 @@ class ApprovalWhileWaitingForTheTrain(unittest.TestCase):
             **os.environ,
             'SHIP_GATE_LOCK': str(root / 'gate.lock'),
             'SHIP_GATE_CACHE': 'off',
-            'SHIP_DETACH': '0',
             'SHIP_REPO': 'o/r',
             'LOCAL_CI_DIR': str(root / 'state'),
             'GIT_AUTHOR_NAME': 't',

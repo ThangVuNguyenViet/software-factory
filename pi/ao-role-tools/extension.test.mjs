@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAoRoleTools } from './role-tools.ts';
-import { CAPACITY_BIN } from './capacity-guard.mjs';
 
 // `codemode`: 'missing' (SDK host such as pi-acp), 'builtin' (Pi CLI) or 'broken'.
-function harness(result = { code: 0, stdout: '{"session":{"kind":"orchestrator"}}' }, { codemode = 'missing', capacity = { code: 0, stdout: 'capacity: room' } } = {}) {
+function harness(result = { code: 0, stdout: '{"session":{"kind":"orchestrator"}}' }, { codemode = 'missing' } = {}) {
   const handlers = {};
   const notices = [];
   const executions = [];
@@ -17,7 +16,6 @@ function harness(result = { code: 0, stdout: '{"session":{"kind":"orchestrator"}
     on: (name, handler) => { handlers[name] = handler; },
     exec: async (...args) => {
       executions.push(args);
-      if (args[0] === CAPACITY_BIN) return capacity;
       if (result instanceof Error) throw result;
       return result;
     },
@@ -109,25 +107,6 @@ test('AO lifecycle and tool_call wiring', async (t) => {
       // role-tools.ts routes every worker call through worker-gate.mjs.
       assert.match((await h.handlers.tool_call({ toolName: 'bash', input: { command: 'gh pr merge 1' } }, { cwd: process.cwd() })).reason, /never merge/u);
       assert.match((await h.handlers.tool_call({ toolName: 'Task', input: {} }, { cwd: process.cwd() })).reason, /owner rule W1/u);
-    });
-    await t.test('every ao spawn asks bin/machine capacity first, from either role, and a refusal blocks it', async () => {
-      const full = { code: 1, stdout: 'capacity: spawn refused: swap is 95% used\nCheapest to retire first:\n  - hackathon-9 (hackathon, 400.0M): exited' };
-      for (const kind of ['orchestrator', 'worker']) {
-        const room = harness({ code: 0, stdout: `{"kind":"${kind}"}` });
-        await room.start();
-        assert.equal(await room.handlers.tool_call({ toolName: 'bash', input: { command: 'ao spawn --project paino --prompt x' } }, { cwd: process.cwd() }), undefined, kind);
-        assert.deepEqual(room.executions.at(-1).slice(0, 2), [CAPACITY_BIN, ['check', '--project', 'paino']]);
-        const h = harness({ code: 0, stdout: `{"kind":"${kind}"}` }, { capacity: full });
-        await h.start();
-        const blocked = await h.handlers.tool_call({ toolName: 'bash', input: { command: 'ao spawn --project paino --prompt x' } }, { cwd: process.cwd() });
-        assert.equal(blocked.block, true, kind);
-        assert.match(blocked.reason, /no room.*swap is 95% used.*hackathon-9/su);
-        const nested = await h.handlers.tool_call({ toolName: 'bash', input: { command: 'ao spawn --project paino' }, parentToolCallId: 'outer' }, { cwd: process.cwd() });
-        assert.equal(nested.block, true, `${kind} codemode script`);
-        const runs = h.executions.length;
-        assert.equal(await h.handlers.tool_call({ toolName: 'bash', input: { command: 'ao status' } }, { cwd: process.cwd() }), undefined);
-        assert.equal(h.executions.length, runs, 'commands without ao spawn do not measure');
-      }
     });
     await t.test('Pi CLI host: codemode is built in; the worker keeps it and the orchestrator loses it', async () => {
       const w = harness({ code: 0, stdout: '{"kind":"worker"}' }, { codemode: 'builtin' });

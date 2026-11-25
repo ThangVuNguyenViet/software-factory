@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""The `post-round` step of sf-matt-pocock (sf#362): one batch-grill-me round on Pane Approvals cards, not one markdown wall in a
+reply box. batch-grill-me is unchanged; its griller also writes the round as $PANE_SCRATCH_DIR/round.json:
+
+    {"round": n, "settled": [...], "facts": [...],
+     "questions": [{"id", "title", "choices": [{"label", "detail", "recommended"}]}]}   exactly one recommended choice each
+
+    grill-cards post
+
+1. renders `settled` and `facts` (and the round's questions) to round-N.html in the scratch, opens it beside the run, and links
+   it on every card;
+2. splits the questions into ⌈N/4⌉ cards of 2 to 4 (`notify --questions`); a round of one question is one card with --choices;
+   every card keeps its note box;
+3. waits for every card: `waiting` goes on with --resume, and when Pane gives up waiting (unavailable after waiting) the card is
+   posted again, never dropped; a typed reply is kept as a note for the griller;
+4. writes the answers to answers-N.json and appends them under the round in grill.md, which the griller reads next.
+
+An empty frontier posts one Confirm / Change something card; answers-N.json records `confirmed`, and the griller reports
+understood only after Confirm. When notify becomes unavailable (Approvals off, Pane not running) the step exits 1 and the
+profile takes its second outcome, the typed answer-round ask; the cards answered before that are written back first, with the
+questions still open listed, so the typed round asks only those. A round the griller wrote wrong (no round.json, a question
+without exactly one recommended choice) posts no card: the problem goes under the round in grill.md and the step exits 0, back
+to the griller, never to the owner. Exit 0 takes the first outcome.
+
+The script parses on Python 3.9 (macOS's /usr/bin/python3), since a Pane tab's PATH may find that one first.
+"""
+
+import html
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+WORKTREE = Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()).resolve()
+SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scratch')
+RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import cards as pane_cards
+from cards import Refused, Unavailable, ask, split
+
+CONFIRM, CHANGE = 'Confirm', 'Change something'
+
+
+class Stop(Exception):
+    pass
+
+
+class Malformed(Exception):
+    """The griller wrote the round wrong: it goes back to the griller, not to the owner."""
+
+    def __init__(self, why, round_number=None, record=None):
+        super().__init__(why)
+        self.round = round_number
+        self.record = record
+
+
+def runpane(*args):
+    done = subprocess.run([RUNPANE, *args, '--json'], capture_output=True, text=True, check=False)
+    try:
+        return json.JSONDecoder().raw_decode(done.stdout.lstrip())[0]
+    except ValueError:
+        raise Stop(f'runpane {args[0]} printed no result: {(done.stderr or done.stdout).strip()[-500:]}') from None
+
+
+# The round ----------------------------------------------------------------------------------------------------------------------
+
+
+def read_round():
+    path = SCRATCH / 'round.json'
+    if not path.is_file():
+        raise Malformed(f'the griller wrote no {path}')
+    try:
+        rnd = json.loads(path.read_text())
+    except ValueError as why:
+        raise Malformed(f'{path} is not JSON ({why})') from None
+    if not isinstance(rnd, dict) or not isinstance(rnd.get('round'), int):
+        raise Malformed(f'{path} has no round number')
+    n = rnd['round']
+    questions = rnd.setdefault('questions', [])
+    if not isinstance(questions, list):
+        raise Malformed(f'{path} questions must be a list', n)
+    for q in questions:
+        if not isinstance(q, dict):
+            raise Malformed(f'question {q!r} must be an object with an id, a title and choices', n)
+        choices = q.get('choices') or []
+        if not q.get('id') or not q.get('title') or not isinstance(choices, list) or len(choices) < 2:
+            raise Malformed(f'question {q.get("id") or q.get("title")!r} needs an id, a title and at least two choices', n)
+        if not all(isinstance(c, dict) and isinstance(c.get('label'), str) and c['label'] for c in choices):
+            raise Malformed(f'question {q["id"]} needs every choice to be an object with a label', n)
+        if sum(1 for c in choices if c.get('recommended')) != 1:
+            raise Malformed(f'question {q["id"]} needs exactly one recommended choice', n)
+    return rnd
+
+
+def title(text):
+    return pane_cards.short(text, pane_cards.TITLE_MAX)
+
+
+# The page -----------------------------------------------------------------------------------------------------------------------
+
+
+def page(rnd):
+    n = rnd['round']
+
+    def items(values):
+        return ''.join(f'<li>{html.escape(str(v))}</li>' for v in values) or '<li>Nothing yet.</li>'
+
+    asked = ''.join(
+        f'<li><strong>{html.escape(q["title"])}</strong><ul>'
+        + ''.join(
+            f'<li>{html.escape(c["label"])}{" <em>(recommended)</em>" if c.get("recommended") else ""}'
+            f'{": " + html.escape(c["detail"]) if c.get("detail") else ""}</li>'
+            for c in q['choices']
+        )
+        + '</ul></li>'
+        for q in rnd['questions']
+    )
+    body = (
+        f'<h1>Grill round {n}</h1>'
+        f'<h2>Settled</h2><ul>{items(rnd.get("settled") or [])}</ul>'
+        f'<h2>Facts found</h2><ul>{items(rnd.get("facts") or [])}</ul>'
+        + (f'<h2>On the cards this round</h2><ol>{asked}</ol>' if asked else '')
+    )
+    style = 'body{font:15px/1.5 -apple-system,system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem}li{margin:.25rem 0}'
+    out = SCRATCH / f'round-{n}.html'
+    out.write_text(f'<!doctype html><meta charset="utf-8"><title>Grill round {n}</title><style>{style}</style>{body}\n')
+    return out
+
+
+# The cards ----------------------------------------------------------------------------------------------------------------------
+
+
+def post_questions(rnd, link):
+    n, cards = rnd['round'], split(rnd['questions'])
+    answers, notes = [], []
+    for k, card in enumerate(cards, 1):
+        args = ['--ui', 'options', '--title', title(f'Grill round {n}, card {k}/{len(cards)}: {card[0]["title"]}')]
+        args += [
+            '--context',
+            'Pick one answer for each question; the recommended one is marked. Settled decisions and facts are on the linked page.',
+        ]
+        shown = [
+            {
+                'title': q['title'],
+                'choices': [{key: c[key] for key in ('label', 'detail', 'recommended') if key in c} for c in q['choices']],
+            }
+            for q in card
+        ]
+        if len(card) == 1:
+            args += ['--choices', json.dumps(shown[0]['choices'])]
+        else:
+            args += ['--questions', json.dumps(shown)]
+        args += ['--links', json.dumps(link)]
+        try:
+            result = ask(args)
+        except (Unavailable, Refused) as stopped:
+            record = None
+            if answers or notes:
+                record = {'round': n, 'answers': answers, 'notes': notes, 'unanswered': [q['id'] for c in cards[k - 1 :] for q in c]}
+            if isinstance(stopped, Refused):
+                raise Malformed(f'card {k}/{len(cards)}: {stopped}', n, record) from None
+            stopped.record = record
+            raise
+        for q, label in zip(card, pane_cards.picks(result, len(card))):
+            chosen = next((c for c in q['choices'] if c['label'] == label), None)
+            answers.append({'id': q['id'], 'title': q['title'], 'answer': label, 'recommended': bool(chosen and chosen.get('recommended'))})
+        notes += pane_cards.notes(result)
+    return {'round': n, 'answers': answers, 'notes': notes}
+
+
+def post_confirm(rnd, link):
+    n = rnd['round']
+    choices = [
+        {'label': CONFIRM, 'detail': 'The settled decisions on the page are the shared understanding; write the spec', 'recommended': True},
+        {'label': CHANGE, 'detail': 'Say what in the note; the griller opens another round'},
+    ]
+    args = ['--ui', 'options', '--title', title(f'Grill round {n}: is this the shared understanding?')]
+    args += ['--context', 'Every question is answered. The page lists what was settled and the facts found.']
+    args += ['--choices', json.dumps(choices), '--links', json.dumps(link)]
+    try:
+        result = ask(args)
+    except Refused as refused:
+        raise Malformed(str(refused), n) from None
+    confirmed = result.get('answer') == CONFIRM and not pane_cards.typed(result)
+    return {'round': n, 'answers': [], 'notes': pane_cards.notes(result), 'confirmed': confirmed}
+
+
+def write_back(record):
+    n = record['round']
+    (SCRATCH / f'answers-{n}.json').write_text(json.dumps(record, indent=1))
+    lines = [f'### Round {n} answers', '']
+    for a in record['answers']:
+        picked = a['answer'] or '(no pick; see the note)'
+        lines.append(f'- {a["id"]} {a["title"]}: {picked}{" (recommended)" if a["recommended"] else ""}')
+    if 'confirmed' in record:
+        lines.append(
+            '- Shared understanding confirmed.' if record['confirmed'] else '- Shared understanding not confirmed: change something.'
+        )
+    lines += [f'- Note: {note}' for note in record['notes']]
+    if record.get('unanswered'):
+        lines.append(f'- Not answered on cards yet: {", ".join(record["unanswered"])}')
+    append_to_grill(lines)
+
+
+def write_problem(n, problem):
+    """A round the griller wrote wrong goes back to the griller, under the round in grill.md, with no card posted."""
+    heading = f'### Round {n} not posted' if n is not None else '### Round not posted'
+    append_to_grill([heading, '', f'- {problem}. Fix round.json and report round ready again.'])
+
+
+def append_to_grill(lines):
+    grill = SCRATCH / 'grill.md'
+    before = grill.read_text() if grill.is_file() else ''
+    grill.write_text(before.rstrip('\n') + ('\n\n' if before.strip() else '') + '\n'.join(lines) + '\n')
+
+
+def post():
+    rnd = read_round()
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    out = page(rnd)
+    try:
+        runpane('panels', 'open', '--url', out.as_uri(), '--title', f'Grill round {rnd["round"]}', '--source', 'agent', '--yes')
+    except Stop as why:
+        print(f'the page did not open beside the run ({why}); it stays linked on every card')
+    link = [{'label': f'Round {rnd["round"]}: settled and facts', 'path': str(out)}]
+    record = post_questions(rnd, link) if rnd['questions'] else post_confirm(rnd, link)
+    write_back(record)
+    n = rnd['round']
+    answers = SCRATCH / f'answers-{n}.json'
+    print(f'round {n}: answers in {answers} and grill.md')
+
+
+def main():
+    if sys.argv[1:] != ['post']:
+        sys.exit('usage: grill-cards post')
+    try:
+        post()
+    except Unavailable as why:
+        if why.record:
+            write_back(why.record)
+        print(f'grill-cards: notify is unavailable ({why}); the round goes to the typed answer-round step', file=sys.stderr)
+        return 1
+    except Malformed as bad:
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        if bad.record:
+            write_back(bad.record)
+        write_problem(bad.round, str(bad))
+        print(f'grill-cards: {bad}; sent back to the griller in grill.md', file=sys.stderr)
+        return 0
+    except Stop as stop:
+        print(f'grill-cards: {stop}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

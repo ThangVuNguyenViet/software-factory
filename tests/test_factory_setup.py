@@ -160,10 +160,7 @@ class Fixture(unittest.TestCase):
             'FAKE_GH_LOG': str(self.root / 'gh.json'),
             'SOFTWARE_FACTORY': '/factory',
             'SOFTWARE_FACTORY_REF': self.factory_ref(),
-            'PI_SETTINGS': str(self.root / 'pi-settings.json'),
         }
-        # Pi on this fake Mac loads software-factory's ao-role-tools, which holds the spawn guard.
-        (self.root / 'pi-settings.json').write_text(json.dumps({'packages': ['npm:other', str(ROOT / 'pi' / 'ao-role-tools')]}))
         self.origin = self.root / 'origin.git'
         self.run_git(self.root, 'init', '--bare', '-b', 'main', str(self.origin))
         self.repo = self.root / 'app'
@@ -490,11 +487,8 @@ class FactorySetupCheck(Fixture):
     def test_a_bare_project_fails_naming_each_gap(self):
         result = self.check()
         self.assertEqual(result.returncode, 1)
-        (self.root / 'pi-settings.json').write_text('{}')
-        result = self.check()
-        self.assertIn('app: lacks 6', result.stdout)
+        self.assertIn('app: lacks 5', result.stdout)
         self.assertIn('preRemove lacks the rescue hook', result.stdout)
-        self.assertIn('spawn guard missing for Pi sessions', result.stdout)
         self.assertIn('orchestratorRulesFile is not set', result.stdout)
         self.assertIn('agentRulesFile is not set', result.stdout)
         self.assertNotIn('ready gate', result.stdout, 'hosted CI is optional: no workflow is a gap (owner, 2026-11-13)')
@@ -528,43 +522,6 @@ class FactorySetupCheck(Fixture):
         self.install_rules()
         self.wire_gate()
         self.state_config(self.configured())
-
-    def test_pi_sessions_without_the_spawn_guard_fail(self):
-        self.ready()
-        (self.root / 'pi-settings.json').write_text(json.dumps({'packages': ['npm:pi-multiprovider']}))
-        result = self.check('app')
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('spawn guard missing for Pi sessions', result.stdout)
-        old = self.root / 'old-checkout' / 'pi' / 'ao-role-tools'
-        old.mkdir(parents=True)
-        (self.root / 'pi-settings.json').write_text(json.dumps({'packages': [{'source': str(old)}]}))
-        self.assertIn('has no capacity-guard.mjs', self.check('app').stdout, 'a checkout from before the guard does not count')
-
-    def test_claude_code_projects_need_the_hook_and_other_harnesses_fail(self):
-        self.ready()
-        self.state_config({'worker': {'agent': 'claude-code'}, 'orchestrator': {'agent': 'claude-code'}})
-        result = self.check('app')
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('.claude/settings.json on origin/main does not run bin/machine capacity claude-hook', result.stdout)
-        dry = subprocess.run([str(SCRIPT), '--dry-run', 'app'], env=self.env, capture_output=True, text=True, check=False)
-        self.assertIn('+++ b/app:.claude/settings.json', dry.stdout, 'the rules PR adds the hook')
-        self.assertIn('/factory/bin/machine capacity claude-hook', dry.stdout)
-        (self.repo / '.claude').mkdir()
-        (self.repo / '.claude' / 'settings.json').write_text(
-            json.dumps(
-                {
-                    'hooks': {
-                        'PreToolUse': [
-                            {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/f/bin/machine capacity claude-hook'}]}
-                        ]
-                    }
-                }
-            )
-        )
-        self.commit('.claude')
-        self.assertEqual(self.check('app').returncode, 0)
-        self.state_config({'worker': {'agent': 'codex'}})
-        self.assertIn('the codex harness has none', self.check('app').stdout)
 
     def test_inline_rules_that_differ_from_main_fail_naming_the_project(self):
         self.install_rules()

@@ -16,7 +16,3 @@ def command(verb):
 
 def run(verb, argv):
     steps.run('ship', verb, argv)
-
-
-# Steps that run detached from the session that starts them, as `bin/ship` runs them (libexec/shiprun.py).
-DETACHED = steps.DETACHED['ship']

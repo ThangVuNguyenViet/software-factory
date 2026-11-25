@@ -1,34 +1,21 @@
-"""What this Mac has left, and how much each project may take: shared by bin/machine capacity, bin/machine reap-orphans, bin/machine retire-idle and
-bin/machine disk-report. Reads only.
+"""What this Mac has left, and what each project may keep: shared by bin/machine cleanup, disk-report and prune-worktrees. Reads only.
 
-Agent sessions are counted from the processes on this Mac (sf#195): every Claude Code process (the `claude` CLI, sessions the
-Claude app or Remote Control starts) and every Pi agent, whoever started it, one per process tree. A session's project is the git
-checkout its working folder sits in (a worktree counts for its main checkout). Nothing here asks AO; `ao_sessions` is the AO adapter
-that bin/machine retire-idle still reads.
+Starting agents is not here: Pane's load gate holds new agent starts (`machine_busy`) and `runpane panes archive` retires finished work.
 
 Limits come from the `capacity` object of a project's ship.json (its checkout on this Mac), over these defaults:
 
-  maxWorkers           6   live agent sessions in the project before a start is refused
-  maxSessionsMachine   12  live agent sessions on this Mac, every project and standalone: memory is shared
-  maxWorktrees         15  AO worktrees of the project ($AO_DATA_DIR/worktrees/<project>) before a spawn is refused; bin/machine prune-worktrees
-                           removes those of exited and terminated sessions
+  maxWorktrees         15  AO worktrees of the project ($AO_DATA_DIR/worktrees/<project>); bin/machine prune-worktrees removes those of
+                           exited and terminated sessions
   previewServers       []  regular expressions for the project's preview servers (hackathon: "serve-studio-preview[.]mjs"); one whose
-                           parent has exited is a leftover that bin/machine reap-orphans stops
-  memoryPressureLevel  3   refuse at this macOS pressure level or above (macOS reports 1 normal, 2 warning, 4 critical)
-  swapPercent          80  refuse when more than this share of swap is in use
-  diskFloorGiB         10  refuse, and bin/machine disk-report alerts, below this much free disk
-  idleHours            2   bin/machine retire-idle archives a worker idle this long with everything pushed and no open PR
+  previewServers       []  regular expressions for the project's preview servers (hackathon: "serve-studio-preview[.]mjs")
+  diskFloorGiB         10  bin/machine disk-report alerts below this much free disk
   softDiskGiB, softSwapPercent   25, 85  bin/machine cleanup's soft line: under this free disk or over this swap, clean up
   hardDiskGiB, hardSwapPercent   10, 95  bin/machine cleanup's hard line: the same clean-up, reported as urgent (owner, item 13, 2026-11-13)
 
-Environment: CAPACITY_PS and CAPACITY_LSOF (the ps and lsof binaries the sessions are read with), CAPACITY_AGENT_PATTERN (a regular
-expression for an agent's command line, replacing AGENT_COMMAND), CAPACITY_WORKSPACE (where project checkouts live, default
-~/Workspace), CAPACITY_SYSCTL and CAPACITY_DF (the sysctl and df binaries), CAPACITY_DISK_PATH (the volume to measure, default HOME),
-CAPACITY_STATE_DIR (where the owner's override lives, default ~/.dsh/state), CAPACITY_NOW (a fixed ISO time, for tests); AO and
-AO_DATA_DIR for the AO adapter only.
+Environment: CAPACITY_WORKSPACE (where project checkouts live, default ~/Workspace), CAPACITY_SYSCTL and CAPACITY_DF (the sysctl and df
+binaries), CAPACITY_DISK_PATH (the volume to measure, default HOME); AO and AO_DATA_DIR for the AO adapter only.
 """
 
-import datetime
 import json
 import os
 import re
@@ -42,17 +29,11 @@ DEFAULTS = {
     'softSwapPercent': 85,
     'hardDiskGiB': 10,
     'hardSwapPercent': 95,
-    'maxWorkers': 6,
-    'maxSessionsMachine': 12,
     'maxWorktrees': 15,
-    'memoryPressureLevel': 3,
-    'swapPercent': 80,
     'diskFloorGiB': 10,
-    'idleHours': 2,
 }
 GIB = 1024**3
 DEAD = {'exited', 'terminated', 'killed'}
-OVERRIDE_MAX_MINUTES = 240
 
 
 class HoldListError(ValueError):
@@ -61,21 +42,6 @@ class HoldListError(ValueError):
 
 class Unavailable(Exception):
     """The sessions, AO or a project could not be read."""
-
-
-# The command line of an agent session, whoever started it: the Claude Code CLI (any install path, the Claude app's own copy under
-# Application Support or inside Claude.app), the Claude Code or Agent SDK cli.js under node, and Pi (its CLI, its npm package, AO's Pi
-# daemon). Only the program is matched, never an argument, so `cat ~/x/claude` is not a session.
-AGENT_COMMAND = (
-    r'^(?:\S*/)?claude(?:\s|$)'
-    r'|^/(?:Users/[^/]+/Library/Application Support/Claude|Applications/Claude\.app)/(?:[^/]+/)*claude(?:\s|$)'
-    r'|^(?:\S*/)?(?:node|bun|bun\.exe) \S*@anthropic-ai/claude-(?:code|agent-sdk)/cli\.(?:js|mjs)(?:\s|$)'
-    r'|^(?:\S*/)?pi(?:\s|$)|^(?:\S*/)?(?:node|bun|bun\.exe) \S*(?:pi-coding-agent|ao-pi-acp)\S*(?:\s|$)'
-)
-# A launcher that only wraps an agent and is never one: the Claude app starts each Code session as
-# `/Applications/Claude.app/Contents/Helpers/disclaimer --pgroup -- <…>/claude` (seen on the owner's Mac, 2026-11-15). The session is
-# the `claude` under it, so a start hook inside that session is not mistaken for a nested agent.
-WRAPPER_COMMAND = r'^/Applications/Claude\.app/Contents/Helpers/disclaimer(?:\s|$)'
 
 
 def ao_data():
@@ -300,155 +266,8 @@ def limits_or_default(project_id):
         return dict(DEFAULTS)
 
 
-def parse_time(text):
-    try:
-        return datetime.datetime.fromisoformat(text or '')
-    except ValueError:
-        return None
-
-
-def now():
-    fixed = os.environ.get('CAPACITY_NOW')
-    return parse_time(fixed) if fixed else datetime.datetime.now(datetime.UTC)
-
-
-def ao_sessions(project_id=None):
-    """The AO adapter: sessions with a live process tree (ao session top), orchestrators included."""
-    args = ['session', 'top', '--all'] + (['--project', project_id] if project_id else [])
-    return [s for s in ao_json(*args).get('data', []) if s.get('rssBytes') and not s.get('isTerminated')]
-
-
-def etime_seconds(etime):
-    """ps etime ([[dd-]hh:]mm:ss) in seconds; 0 when it cannot be read."""
-    days, _, rest = etime.rpartition('-')
-    try:
-        parts = [int(p) for p in rest.split(':')]
-        return int(days or 0) * 86400 + sum(v * 60**i for i, v in enumerate(reversed(parts)))
-    except ValueError:
-        return 0
-
-
-def processes():
-    """[{pid, ppid, uid, rss, age, command}] of every process on this Mac (`ps`, CAPACITY_PS replaces it)."""
-    try:
-        result = subprocess.run(
-            [os.environ.get('CAPACITY_PS', 'ps'), '-axww', '-o', 'pid=,ppid=,uid=,rss=,etime=,command='],
-            text=True, capture_output=True, timeout=20, check=False,
-        )  # fmt: skip
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise Unavailable(f'ps: {error}') from error
-    if result.returncode:
-        raise Unavailable(f'ps failed ({result.returncode}): {result.stderr.strip()[:300]}')
-    found = []
-    for line in result.stdout.splitlines():
-        parts = line.split(None, 5)
-        if len(parts) < 6 or not parts[0].isdigit():
-            continue
-        pid, ppid, uid, rss, etime, command = parts
-        found.append({'pid': int(pid), 'ppid': int(ppid), 'uid': int(uid), 'rss': int(rss) * 1024, 'age': etime_seconds(etime),
-                      'command': command.strip()})  # fmt: skip
-    return found
-
-
-def working_folders(pids):
-    """{pid: working folder} from one `lsof -a -d cwd` call (CAPACITY_LSOF replaces it); a pid it cannot read is left out."""
-    if not pids:
-        return {}
-    try:
-        result = subprocess.run(
-            [os.environ.get('CAPACITY_LSOF', 'lsof'), '-a', '-d', 'cwd', '-p', ','.join(str(p) for p in pids), '-Fpn'],
-            text=True, capture_output=True, timeout=20, check=False,
-        )  # fmt: skip
-    except (OSError, subprocess.TimeoutExpired):
-        return {}
-    found, pid = {}, None
-    for line in result.stdout.splitlines():
-        if line.startswith('p') and line[1:].isdigit():
-            pid = int(line[1:])
-        elif line.startswith('n') and pid is not None:
-            found[pid] = line[1:]
-    return found
-
-
-def checkout_of(folder):
-    """The name of the git checkout a folder sits in: a worktree counts for its main checkout. None outside any checkout."""
-    if not folder:
-        return None
-    path = Path(folder)
-    for here in [path, *path.parents]:
-        marker = here / '.git'
-        if marker.is_dir():
-            return here.name
-        if marker.is_file():
-            # A worktree: `gitdir: <main>/.git/worktrees/<name>`.
-            found = re.search(r'gitdir:\s*(.+?)/\.git/worktrees/', marker.read_text(errors='replace'))
-            return Path(found.group(1)).name if found else here.name
-    return None
-
-
-def agent_pattern():
-    return re.compile(os.environ.get('CAPACITY_AGENT_PATTERN') or AGENT_COMMAND)
-
-
-def is_agent(command, pattern=None):
-    return bool((pattern or agent_pattern()).search(command)) and not re.search(WRAPPER_COMMAND, command)
-
-
-def agent_sessions(procs, folders=None, uid=None):
-    """One session per agent process tree of this user: an agent whose ancestor is an agent (a Pi daemon's `claude -p`, a session's
-    nested `claude`) belongs to that ancestor's session. Each session: id `pid-<n>`, pid, projectId (its checkout, '' outside one),
-    cwd, rssBytes (the whole tree), ageSeconds, command, kind 'worker'."""
-    uid = os.getuid() if uid is None else uid
-    pattern = agent_pattern()
-    by_pid = {p['pid']: p for p in procs}
-    agents = {p['pid'] for p in procs if p['uid'] == uid and is_agent(p['command'], pattern)}
-
-    def root_agent(pid):
-        top, seen = None, set()
-        while pid in by_pid and pid not in seen:
-            seen.add(pid)
-            if pid in agents:
-                top = pid
-            pid = by_pid[pid]['ppid']
-        return top
-
-    roots = {pid for pid in agents if root_agent(pid) == pid}
-    rss = dict.fromkeys(roots, 0)
-    for proc in procs:
-        top = root_agent(proc['pid'])
-        if top is None:
-            # A child of an agent that is not itself one (a test run, a dev server) is part of that agent's tree.
-            parent, seen = proc['ppid'], set()
-            while parent in by_pid and parent not in seen and parent not in roots:
-                seen.add(parent)
-                parent = by_pid[parent]['ppid']
-            top = root_agent(parent) if parent in by_pid else None
-        if top in rss:
-            rss[top] += proc['rss']
-    folders = working_folders(sorted(roots)) if folders is None else folders
-    return [
-        {'id': f'pid-{pid}', 'pid': pid, 'projectId': checkout_of(folders.get(pid)) or '', 'cwd': folders.get(pid), 'rssBytes': rss[pid],
-         'ageSeconds': by_pid[pid]['age'], 'command': by_pid[pid]['command'][:200], 'kind': 'worker'}
-        for pid in sorted(roots)
-    ]  # fmt: skip
-
-
-def live_sessions(project_id=None):
-    """Every live agent session on this Mac, from its processes (no AO); only `project_id`'s when given."""
-    found = agent_sessions(processes())
-    return [s for s in found if not project_id or s['projectId'] == project_id]
-
-
 def is_dead(session):
     return bool(session.get('isTerminated')) or session.get('status') in DEAD
-
-
-def live_workers(sessions):
-    return [s for s in sessions if s.get('kind', s.get('role')) == 'worker' and not is_dead(s)]
-
-
-def open_prs(session):
-    return [pr for pr in session.get('prs') or [] if (pr.get('state') or 'open') not in ('merged', 'closed')]
 
 
 def activity_state(session):
@@ -457,74 +276,9 @@ def activity_state(session):
     return activity.get('state') if isinstance(activity, dict) else activity
 
 
-def idle_hours(session, at=None):
-    activity = session.get('activity') if isinstance(session.get('activity'), dict) else {}
-    last = parse_time(activity.get('lastActivityAt') or session.get('lastActivityAt'))
-    return None if last is None else ((at or now()) - last).total_seconds() / 3600
-
-
-def retirement_block(session, idle_limit, at=None):
-    """Why a live worker may not be retired by the idle rule, or None when it may."""
-    if session.get('kind', session.get('role')) != 'worker':
-        return 'not a worker'
-    state = activity_state(session)
-    if state != 'idle':
-        return f'activity is {state}'
-    hours = idle_hours(session, at)
-    branch = session.get('branchState')
-    if not isinstance(branch, dict) or branch.get('unpushed') is None:
-        return 'push state unknown'
-    if branch['unpushed']:
-        return f'{branch["unpushed"]} commits not pushed'
-    if open_prs(session):
-        return 'open PR ' + ', '.join(f'#{pr.get("number")}' for pr in open_prs(session))
-    if hours is None or hours < idle_limit:
-        return f'idle {hours or 0:.1f} h, under {idle_limit} h'
-    return None
-
-
-def retire_candidates(sessions, idle_limit, at=None):
-    """Cheapest first: exited sessions whose processes still hold memory (no work at stake), then idle workers the idle rule
-    archives, then idle workers with everything pushed and no open PR that are under the idle limit (the owner's call), each
-    tier largest first. [(session, why)]"""
-    orphans = [(s, 'exited, processes still running: bin/machine reap-orphans') for s in sessions if is_dead(s)]
-    idle, recent = [], []
-    for s in sessions:
-        if is_dead(s):
-            continue
-        block = retirement_block(s, idle_limit, at)
-        if block is None:
-            idle.append((s, f'idle {idle_hours(s, at):.1f} h, all pushed, no open PR: bin/machine retire-idle'))
-        elif block.startswith('idle '):
-            recent.append((s, f'{block}, all pushed, no open PR: the owner may retire it'))
-
-    def size(pair):
-        return -(pair[0].get('rssBytes') or 0)
-
-    return sorted(orphans, key=size) + sorted(idle, key=size) + sorted(recent, key=size)
-
-
 def human(count):
     for unit in ('B', 'K', 'M', 'G', 'T'):
         if count < 1024 or unit == 'T':
             return f'{count:.0f}{unit}' if unit in ('B', 'K') else f'{count:.1f}{unit}'
         count /= 1024
     return str(count)
-
-
-def state_dir():
-    return Path(os.environ.get('CAPACITY_STATE_DIR') or Path.home() / '.dsh/state')
-
-
-def override_path():
-    return state_dir() / 'capacity-override.json'
-
-
-def active_override(at=None):
-    """The owner's override record while it lasts, else None."""
-    try:
-        record = json.loads(override_path().read_text())
-    except (OSError, ValueError):
-        return None
-    until = parse_time(record.get('until'))
-    return record if until and until > (at or now()) else None

@@ -262,7 +262,6 @@ class Train(unittest.TestCase):
             'SHIP_GATE_LOCK': str(root / 'gate.lock'),
             'PANE_SESSION_ID': '',
             'SHIP_LEDGER_DIR': str(root / 'ledger'),
-            'SHIP_DETACH': '0',
             'SHIP_GATE_CACHE': 'off',
         }
         self.env.pop('SHIP_GATE_NOW', None)
@@ -418,7 +417,6 @@ class GateWaitsForTheTrain(unittest.TestCase):
         self.env = {
             **os.environ,
             **GIT_ENV,
-            'SHIP_DETACH': '0',
             'SHIP_GATE_CACHE': 'off',
             'SHIP_GATE_LOCK': str(self.root / 'gate.lock'),
             'PANE_SESSION_ID': '',

@@ -32,7 +32,6 @@ class Repo(unittest.TestCase):
             'SHIP_GATE_LOCK': str(self.root / 'gate.lock'),
             'SHIP_GATE_CACHE': str(self.root / 'cache'),
             'PANE_SESSION_ID': '',
-            'SHIP_DETACH': '0',
             'SHIP_REPO': 'o/r',
             'GIT_AUTHOR_NAME': 't',
             'GIT_AUTHOR_EMAIL': 't@t',
