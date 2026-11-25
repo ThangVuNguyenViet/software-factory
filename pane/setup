@@ -9,8 +9,10 @@
                                         names that software-factory keeps (skills/<name>/SKILL.md), else that the person's agent
                                         skills folder has ($AGENT_SKILLS_DIR, by default ~/.agents/skills, where Matt Pocock's skills
                                         live), into <PANE_DIR>/profiles/skills/.
-                                        An installed profile that differs is left as it is unless --replace: Pane reads the file
-                                        live, so a swap changes runs already under way (sf#297)
+                                        An installed profile that differs is swapped only when `runpane profiles runs` shows no
+                                        active run of it (Pane reads the file live and does not pin a run's version, so a swap
+                                        changes runs already under way, sf#297); otherwise the old file stays, the note names the
+                                        runs holding it, and a rerun after they end installs it. --replace swaps it anyway
 
 The full check adds the settings the owner agreed on 2026-11-19 (Autopilot on 2026-11-20), which this script reads and never changes:
   Profiles on                (config.json profilesEnabled; Settings > Advanced > Experimental > Profiles)
@@ -20,8 +22,8 @@ The full check adds the settings the owner agreed on 2026-11-19 (Autopilot on 20
   Headless daemon installed  (a LaunchAgent that runs Pane with --daemon-headless for this PANE_DIR), so runs go on with the app closed
 and compares the Pane version with the one the profiles were last tested on (pane/pane.json, a note only: an update never blocks).
 
-PANE_DIR (default ~/.pane) picks the Pane; SF_RUNPANE, SF_PANE_APP and SF_PANE_LAUNCH_AGENTS replace runpane, the Pane executable and
-~/Library/LaunchAgents (the tests use them). This is the sf-pane binding: software-factory's core never calls runpane itself.
+PANE_DIR (default ~/.pane) picks the Pane; SF_RUNPANE, SF_PANE_APP, SF_PANE_LAUNCH_AGENTS and SF_PANE_PROFILES replace runpane, the Pane executable,
+~/Library/LaunchAgents and pane/profiles (the tests use them). This is the sf-pane binding: software-factory's core never calls runpane itself.
 """
 
 import argparse
@@ -35,7 +37,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROFILES = ROOT / 'pane' / 'profiles'
+PROFILES = Path(os.environ.get('SF_PANE_PROFILES') or ROOT / 'pane' / 'profiles')
 SKILLS = ROOT / 'skills'
 TESTED = ROOT / 'pane' / 'pane.json'
 NAME = re.compile(r'^name:\s*(\S+)\s*$', re.MULTILINE)
@@ -89,6 +91,25 @@ def listed():
 def disabled(source):
     """The person moved this profile to <PANE_DIR>/profiles.disabled: install and check leave it out."""
     return (pane_dir() / 'profiles.disabled' / source.name).is_file()
+
+
+def active_runs(name):
+    """The ids of this profile's runs that have not ended, or None when Pane's runs could not be read (then nothing is swapped)."""
+    try:
+        done = subprocess.run(
+            [runpane_bin(), 'profiles', 'runs', '--json'],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+            env={**os.environ, 'PANE_DIR': str(pane_dir())},
+        )
+        listed = json.loads(done.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    if done.returncode != 0 or not isinstance(listed.get('runs'), list):
+        return None
+    return [run['id'][:8] for run in listed['runs'] if run.get('profile') == name and run.get('state') not in ('ended', 'failed')]
 
 
 def start_problems():
@@ -225,12 +246,15 @@ def install(replace):
         if disabled(source):
             print(f'{name}: disabled in {pane_dir() / "profiles.disabled"}, left out; move it back to install it')
             continue
-        if installed.is_file() and installed.read_bytes() != source.read_bytes() and not replace:
+        differs = installed.is_file() and installed.read_bytes() != source.read_bytes()
+        holding = active_runs(name) if differs and not replace else []
+        if differs and not replace and holding != []:
+            who = f'run {", ".join(holding)} is' if holding else "Pane's runs could not be read, so a run may be"
             kept.append(
-                f'{name}: the installed file differs and was left as it is; pane/setup install --replace swaps it (it changes runs under way)'
+                f'{name}: the installed file differs and was left as it is, since {who} still using it (Pane does not pin a run to its '
+                'version); rerun pane/setup install when it ends, or --replace to swap now'
             )
-            continue
-        if not installed.is_file() or installed.read_bytes() != source.read_bytes():
+        elif not installed.is_file() or differs:
             shutil.copyfile(source, installed)
             print(f'installed {name} into {installed}')
         for skill in sorted(named_skills(source.read_text())):

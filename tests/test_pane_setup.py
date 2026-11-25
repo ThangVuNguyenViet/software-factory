@@ -219,6 +219,10 @@ class InstallInIsolatedPane(unittest.TestCase):
             'competitor-profiling',
             'mdxcn',
             'prototype',
+            'impeccable',
+            'design-os-designer',
+            'visual-critique',
+            'deslop',
         ):
             self.assertTrue((self.pane.pane_dir / 'profiles' / 'skills' / skill / 'SKILL.md').is_file(), skill)
         done = self.setup('check', '--start')
@@ -254,13 +258,70 @@ class InstallInIsolatedPane(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn('- profile sf-ticket is invalid in Pane:', done.stdout)
 
-        # Pane reads a profile live, so a swap changes runs already under way (sf#297): install leaves a changed file unless told.
+        # No run holds it, so the changed file is installed (sf#297); the held case is in InstallKeepsActiveRuns.
         kept = self.setup('install')
-        self.assertIn('sf-ticket: the installed file differs and was left as it is', kept.stdout)
-        self.assertEqual(self.setup('check', '--start').returncode, 1)
-        self.setup('install', '--replace')
+        self.assertIn('installed sf-ticket into', kept.stdout)
         done = self.setup('check', '--start')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+
+@unittest.skipUnless(pane_installed(), 'needs the Pane app (set SF_PANE_APP)')
+class InstallKeepsActiveRuns(unittest.TestCase):
+    """sf#297: Pane does not pin a run to the profile version it started on, so an install that differs waits for the runs using it."""
+
+    V1 = """format: pane-profile/1
+name: sf-pin-probe
+version: 1.0.0
+title: Pin probe
+description: A run waits on one card.
+flow:
+  start: hold
+  hold:
+    ask: Hold this run
+    choices: { Done: end }
+"""
+
+    def setUp(self):
+        self.pane = IsolatedPane()
+        self.addCleanup(self.pane.close)
+        self.pane.start()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.source = Path(folder.name)
+        (self.source / 'sf-pin-probe.profile.yaml').write_text(self.V1)
+        self.repo = self.pane.fixture_repo('pin')
+
+    def install(self, *args):
+        env = {**self.pane.env(), 'SF_RUNPANE': self.pane.runpane_bin(), 'SF_PANE_PROFILES': str(self.source)}
+        return subprocess.run([str(SETUP), 'install', *args], capture_output=True, text=True, env=env, timeout=180, check=False)
+
+    def installed(self):
+        return (self.pane.pane_dir / 'profiles' / 'sf-pin-probe.profile.yaml').read_text()
+
+    def test_a_changed_profile_waits_for_its_active_run_and_installs_after(self):
+        self.assertIn('installed sf-pin-probe', self.install().stdout)
+        run = self.pane.runpane('profiles', 'launch', 'sf-pin-probe', '--prompt', 'x', '--repo', self.repo, '--yes')['run']
+        self.pane.waiting_on(run['id'], 'hold')
+        (self.source / 'sf-pin-probe.profile.yaml').write_text(self.V1.replace('1.0.0', '2.0.0'))
+
+        kept = self.install()
+        self.assertIn('sf-pin-probe: the installed file differs and was left as it is', kept.stdout)
+        self.assertIn(f'run {run["id"][:8]} is still using it', kept.stdout)
+        self.assertIn('1.0.0', self.installed())
+        self.assertEqual(self.pane.run(run['id'])['profileVersion'], '1.0.0')
+
+        self.pane.answer(self.pane.waiting_on(run['id'], 'hold'), choice='Done')
+        self.pane.wait(run['id'], lambda r: r['state'] == 'ended', what='the run to end')
+        self.assertIn('installed sf-pin-probe', self.install().stdout)
+        self.assertIn('2.0.0', self.installed())
+
+    def test_replace_swaps_it_even_with_a_run_active(self):
+        self.install()
+        run = self.pane.runpane('profiles', 'launch', 'sf-pin-probe', '--prompt', 'x', '--repo', self.repo, '--yes')['run']
+        self.pane.waiting_on(run['id'], 'hold')
+        (self.source / 'sf-pin-probe.profile.yaml').write_text(self.V1.replace('1.0.0', '2.0.0'))
+        self.assertIn('installed sf-pin-probe', self.install('--replace').stdout)
+        self.assertIn('2.0.0', self.installed())
 
 
 BLOCKER_SENTENCE = (
