@@ -82,8 +82,8 @@ def current_run():
     return max(mine, key=lambda run: run.get('updatedAt') or '')
 
 
-def latest_summary(run, step):
-    found = [entry.get('summary') for entry in run.get('history') or [] if entry.get('step') == step and entry.get('summary')]
+def latest_summary(run, *steps):
+    found = [entry.get('summary') for entry in run.get('history') or [] if entry.get('step') in steps and entry.get('summary')]
     return found[-1] if found else ''
 
 
@@ -292,7 +292,7 @@ def finish():
         if member is None:
             raise Stop(f'{ref} is not in batch {batch_id}')
         member.update(status='ready', run=run['id'], pr=pr['number'], url=pr['url'], title=pr['title'], head=pr['headRefOid'])
-        member['review'] = latest_summary(run, 'review')
+        member['review'] = latest_summary(run, 'review', 'review-ui')
         member['summary'] = latest_summary(run, 'build')
         member['patch'] = patch_id(pr['number'])
         start_queued(batch)

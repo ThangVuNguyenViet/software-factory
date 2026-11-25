@@ -141,12 +141,12 @@ class MattBatch(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return self.batch()
 
-    def finish(self, ref, pr, head):
+    def finish(self, ref, pr, head, review_step='review'):
         state = self.state()
         run = next(r for r in state['runs'] if f'Member: {ref}' in r['prompt'])
         run['history'] = [
             {'step': 'build', 'took': 'PR ready', 'summary': f'Built {ref} test-first'},
-            {'step': 'review', 'took': 'approved', 'summary': f'## Spec\n\n- None for {ref}.'},
+            {'step': review_step, 'took': 'approved', 'summary': f'## Spec\n\n- None for {ref}.'},
         ]
         state['pr'] = {'number': pr, 'url': f'https://github.com/o/r/pull/{pr}', 'headRefOid': head, 'title': ref}
         self.save(state)
@@ -175,6 +175,11 @@ class MattBatch(unittest.TestCase):
         self.assertEqual(batch['members'][0]['review'], '## Spec\n\n- None for o/r#402.')
         self.assertEqual(self.finish('o/r#405', 13, 'c' * 40).returncode, 0)
         self.assertEqual(len([l for l in self.state()['launched'] if l['profile'] == 'sf-matt-batch-review']), 1)
+
+    def test_a_ui_ticket_reviewed_by_the_ui_reviewer_joins_with_that_review(self):
+        self.launch_four()
+        self.assertEqual(self.finish('o/r#402', 10, 'a' * 40, review_step='review-ui').returncode, 0)
+        self.assertEqual(self.batch()['members'][0]['review'], '## Spec\n\n- None for o/r#402.')
 
     def test_done_registers_a_pr_watch_pinned_to_the_recorded_head(self):
         # sf#343: Pane watches every member PR from the moment the batch records its head; nothing of ours polls GitHub.
