@@ -31,18 +31,17 @@ def sha(ref):
     return subprocess.run(['git', '-C', remote, 'rev-parse', ref], capture_output=True, text=True).stdout.strip()
 head = sha(state['branch'])
 if path.startswith('repos/o/r/pulls?state=open'):
-    body = [{'number': 7}]
+    body = [{'number': n} for n in state.get('open', [7])]
+elif path in ('repos/o/r/pulls/%d' % n for n in state.get('unreadable', [])):
+    print('HTTP/2.0 502 Bad Gateway\n')
+    sys.exit(1)
 elif path == 'repos/o/r/pulls/7':
-    body = {'html_url': 'https://github.com/o/r/pull/7', 'state': 'open', 'merged': False, 'draft': state.get('draft', False),
+    body = {'number': 7, 'html_url': 'https://github.com/o/r/pull/7', 'state': 'open', 'merged': False, 'draft': state.get('draft', False),
             'head': {'ref': state['branch'], 'sha': head}, 'base': {'ref': 'main'}, 'mergeable_state': state['mergeState'],
             'mergeable': True, 'merge_commit_sha': None}
-elif path.endswith('/status'):
-    body = {'statuses': []}
-elif '/check-runs' in path:
-    body = {'check_runs': []}
 else:
     sys.exit(f'fake gh: unexpected path {path}')
-print('HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 4000\nX-Ratelimit-Reset: 9999999999\nEtag: "' + head + state['mergeState'] + '"\n')
+print('HTTP/2.0 200 OK\n')
 print(json.dumps(body))
 '''
 
@@ -72,7 +71,7 @@ class PrRebase(unittest.TestCase):
         self.sessions.write_text(json.dumps({'data': []}))
         self.env = {
             **os.environ,
-            'MERGE_BUTTON_GH': str(fakes / 'gh'),
+            'SF_GH': str(fakes / 'gh'),
             'PR_REBASE_SHIP': str(fakes / 'ship'),
             'PR_REBASE_AO': str(fakes / 'ao'),
             'PR_REBASE_CHECKOUTS': json.dumps({REPO: str(self.checkout)}),
@@ -88,7 +87,7 @@ class PrRebase(unittest.TestCase):
             'GIT_COMMITTER_EMAIL': 't@t',
             'GIT_CONFIG_GLOBAL': '/dev/null',
         }
-        for key in ('FAKE_GATE_FAIL', 'GH_RATE_FLOOR'):
+        for key in ('FAKE_GATE_FAIL',):
             self.env.pop(key, None)
         self.git('init', '-q', '--bare', '-b', 'main', str(self.remote), cwd=root)
         self.git('clone', '-q', str(self.remote), str(self.dev), cwd=root)
@@ -261,6 +260,13 @@ class PrRebase(unittest.TestCase):
         results = self.pr_rebase('sweep', '--repo', REPO)
         self.assertEqual([(r['pr'], r['result']) for r in results], [(7, 'pushed')])
         self.assertTrue(any('repos/o/r/pulls?state=open' in line for line in self.calls('GH')))
+
+    def test_one_pr_github_will_not_answer_for_never_stops_the_sweep(self):
+        self.move_main()
+        self.github('BEHIND', open=[6, 7], unreadable=[6])
+        results = self.pr_rebase('sweep', '--repo', REPO)
+        self.assertEqual([(r['pr'], r['result']) for r in results], [(6, 'skipped'), (7, 'pushed')])
+        self.assertIn('502', results[0]['why'])
 
     def test_dry_run_changes_nothing(self):
         self.move_main()

@@ -9,9 +9,10 @@ Whatever delivers a GitHub event to the Mac runs this script:
   python3 loop/scripts/on_github.py --event done    # a worker session ended
 
 A merge in any repository reaches this script from the main software-factory checkout, so the one loop runs whichever repository merged
-(loop/scripts/merge_event.py): the terminal ship command and the Merge button fire it after their merge, and the Mac's reactor
-(loop/scripts/reactor.py: GitHub's webhooks forwarded by `gh webhook forward`, and its sweep; no GitHub Actions since 2026-11-13) fires
-it for a merge made any other way. The first to run it runs the loop; a second event for the same merge only acknowledges (ledger.loop_ran).
+(loop/scripts/merge_event.py): the terminal ship command and the Merge button fire it after their merge; a merge made any other way
+reaches the PR's Pane as the `pr.merged` event of its watch (`runpane pr watch`, sf#343; no GitHub Actions since 2026-11-13), which
+`merge_event.py follow` turns into this event; the batch merge (pane/steps/matt-batch merge) fires it for each PR it merges. The first
+to run it runs the loop; a second event for the same merge only acknowledges (ledger.loop_ran).
 
 A merge is the owner's ship: after_merge.py records it beside the branch's ship review and removes the branch's worktree when nothing would
 be lost, so no agent turn follows a merge.
@@ -48,7 +49,7 @@ def git(*args):
 
 
 def handle(event, repo=None, pr=None):
-    # One loop run per merge (sf#165): the ship command, the Merge button and the reactor's webhook or sweep can each fire the
+    # One loop run per merge (sf#165): the ship command, the Merge button and a Pane's pr.merged reaction can each fire the
     # same merge; the first runs the loop, the others only acknowledge.
     if event == 'merge' and repo and pr and ledger.loop_ran(repo, pr):
         return {'event': event, 'repo': repo, 'pr': pr, 'already': ledger.loop_ran(repo, pr)}

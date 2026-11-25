@@ -27,6 +27,12 @@ FAKE_RUNPANE = textwrap.dedent("""\
         state['opened'] = args[3]
         json.dump(state, open(state_path, 'w'))
         print(json.dumps({'ok': True}))
+    elif args[:2] == ['pr', 'watch']:
+        state.setdefault('watches', []).append(args[2:])
+        json.dump(state, open(state_path, 'w'))
+        if os.environ.get('FAKE_WATCH_FAILS'):
+            sys.exit('runpane: the daemon is not running')
+        print(json.dumps({'ok': True}))
     elif args[:1] == ['notify']:
         state.setdefault('cards', []).append(args[1:])
         answers = state.get('answers', [])
@@ -119,6 +125,7 @@ class MattBatch(unittest.TestCase):
         for file, content in files.items():
             (scratch / f'{file}.json').write_text(json.dumps(content))
         env = {**os.environ, 'FAKE_STATE': str(self.state_path), 'SF_PANE_PATH_PREFIX': str(self.bin),
+               'SHIP_LEDGER_DIR': str(self.root / 'ledger'), 'MERGE_EVENT_COMMAND': 'true',
                'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'PANE_SESSION_ID': pane, 'PANE_SCRATCH_DIR': str(scratch),
                'PANE_SESSION_DIR': str(self.session), 'PANE_WORKSPACE_PATH': str(self.root)}  # fmt: skip
         return subprocess.run([str(STEP), name], env=env, capture_output=True, text=True, check=False)
@@ -173,6 +180,22 @@ class MattBatch(unittest.TestCase):
         self.launch_four()
         self.assertEqual(self.finish('o/r#402', 10, 'a' * 40, review_step='review-ui').returncode, 0)
         self.assertEqual(self.batch()['members'][0]['review'], '## Spec\n\n- None for o/r#402.')
+
+    def test_done_registers_a_pr_watch_pinned_to_the_recorded_head(self):
+        # sf#343: Pane watches every member PR from the moment the batch records its head; nothing of ours polls GitHub.
+        self.launch_four()
+        self.assertEqual(self.finish('o/r#402', 10, 'a' * 40).returncode, 0)
+        pane = next(r['paneId'] for r in self.state()['runs'] if 'Member: o/r#402' in r['prompt'])
+        self.assertEqual(self.state()['watches'], [['--pane', pane, '--url', 'https://github.com/o/r/pull/10', '--head', 'a' * 40]])
+
+    def test_a_watch_pane_refuses_stops_done_before_the_batch_records_the_member(self):
+        self.launch_four()
+        os.environ['FAKE_WATCH_FAILS'] = '1'
+        self.addCleanup(os.environ.pop, 'FAKE_WATCH_FAILS', None)
+        done = self.finish('o/r#402', 10, 'a' * 40)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('the daemon is not running', done.stderr)
+        self.assertEqual(self.batch()['members'][0]['status'], 'building')
 
     def reviewed_batch(self, harness=None):
         self.launch_four(harness)
@@ -404,6 +427,19 @@ class MattBatch(unittest.TestCase):
             self.state()['merges'], [['10', '--merge', '--match-head-commit', 'a' * 40], ['12', '--merge', '--match-head-commit', 'c' * 40]]
         )
         self.assertEqual([m['status'] for m in self.batch()['members']], ['merged', 'ready', 'merged', 'ready'])
+
+    def fired(self):
+        log = self.root / 'ledger' / 'merge-events.log'
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def test_each_merge_fires_the_ticket_loops_merge_event(self):
+        # sf#343: with the reactor gone, the batch merge itself fires the loop's merge event, once per PR it merged.
+        pane = self.reviewed_batch()
+        state = self.state()
+        state['refuse'] = ['12']
+        self.save(state)
+        self.step('merge', pane, merge={'merge': [10, 11, 12], 'fixes': []})
+        self.assertEqual([(f['repo'], f['pr']) for f in self.fired()], [('o/r', 10), ('o/r', 11)])
 
     def test_merge_stops_at_the_first_refusal_and_says_which(self):
         pane = self.reviewed_batch()

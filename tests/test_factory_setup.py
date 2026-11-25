@@ -566,7 +566,7 @@ class FactorySetupCheck(Fixture):
         self.assertNotIn('.github/workflows', result.stdout)
         self.assertNotIn('ready gate not installed', result.stdout)
 
-    def test_a_project_whose_repo_is_not_on_github_fails_because_factory_status_cannot_read_it(self):
+    def test_a_project_whose_repo_is_not_on_github_fails_because_pane_cannot_watch_it(self):
         self.install_rules()
         self.wire_gate()
         self.state_config({'orchestratorRulesFile': 'ao/orchestrator-rules.md', 'agentRulesFile': 'ao/worker-rules.md'})
@@ -575,7 +575,7 @@ class FactorySetupCheck(Fixture):
         (self.root / 'ao.json').write_text(json.dumps(state))
         result = self.check('app')
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn('bin/loop factory-status cannot read its PRs', result.stdout)
+        self.assertIn('so Pane cannot watch its PRs', result.stdout)
 
     def test_setup_adds_the_rescue_hook_keeping_other_pre_remove_steps_and_check_then_passes_it(self):
         self.state_config({'preRemove': ['make clean']})

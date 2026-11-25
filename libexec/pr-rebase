@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Brings open PRs that GitHub says are DIRTY or BEHIND up to date with their base, so each comes back CLEAN for the owner's Merge.
 
-  pr-rebase sweep [--repo OWNER/NAME ...] [--dry-run]     every open PR of the factory's repositories (the reactor's 5-minute sweep)
-  pr-rebase one --repo OWNER/NAME --pr N [--dry-run]      one PR (the reactor's `conflicting` fact, or a merge-watch receipt)
-  pr-rebase after-merge --repo OWNER/NAME                 the base moved: every open PR of that repository (a merge receipt)
+  pr-rebase sweep [--repo OWNER/NAME ...] [--dry-run]     every open PR of the factory's repositories, run by hand
+  pr-rebase one --repo OWNER/NAME --pr N [--dry-run]      one PR, run by hand or by the PR's agent when its Pane reports
+                                                          `pr.conflicted` or `pr.base_changed` (sf#343); nothing runs it on its own
+  pr-rebase after-merge --repo OWNER/NAME                 the base moved: every open PR of that repository
 
 For each PR whose merge state is DIRTY or BEHIND, holding a per-PR lock:
   1. A throwaway worktree of the repository's checkout at the PR's head; a worker's own worktree is never rebased in place.
@@ -20,7 +21,7 @@ Two attempts per PR head and base (ledger: SHIP_LEDGER_DIR/rebase/<repo>#<pr>.js
 a message to the PR's live session, else to PR_REBASE_ESCALATE (default software-factory-5, the orchestrator). It tries no more until
 the PR's head or its base moves.
 
-GitHub is read through loop/scripts/ghcache.py (REST, shared answer per PR, ETags, the quota floor GH_RATE_FLOOR, backoff); no GraphQL.
+GitHub is read by plain one-shot REST reads (loop/scripts/gh_rest.py); no GraphQL, no cache: Pane's PR watch carries the polling.
 Never merges, never force-pushes without a lease, rebases a draft like any PR (no PR is ever a draft, owner 2026-11-15). Prints one JSON line per PR it looked at. Exit 0 unless a
 PR could not be read; a refused rebase is a result, not an error.
 """
@@ -33,20 +34,26 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
-import ghcache
+import gh_rest
 import ledger
 
 AO = os.environ.get('PR_REBASE_AO') or 'ao'
 SHIP = os.environ.get('PR_REBASE_SHIP', str(ROOT / 'bin' / 'ship'))
 STAMP = os.environ.get('PR_REBASE_STAMP', str(ROOT / 'ship' / 'stamp.mjs'))
 PUBLISH = os.environ.get('PR_REBASE_PUBLISH', str(ROOT / 'ship' / 'publish.mjs'))
-REPOS = [r for r in os.environ.get('REACTOR_REPOS', 'ThangVuNguyenViet/software-factory,ThangVuNguyenViet/hackathon').split(',') if r]
+# SF_REPOS (OWNER/NAME,...); REACTOR_REPOS is its old name, still read.
+REPOS = [
+    r
+    for r in (
+        os.environ.get('SF_REPOS') or os.environ.get('REACTOR_REPOS') or 'ThangVuNguyenViet/software-factory,ThangVuNguyenViet/hackathon'
+    ).split(',')
+    if r
+]
 # Where each repository's own checkout is, to add a throwaway worktree from: PR_REBASE_CHECKOUTS='{"owner/name": "/path"}'.
 CHECKOUTS = json.loads(os.environ.get('PR_REBASE_CHECKOUTS') or '{}')
 MAX_ATTEMPTS = 2
@@ -270,9 +277,9 @@ def follow_in_live(live, pull, new, session):
 
 def one(repo, pr, dry_run=False, every=None):
     """Looks at one PR; rebases it when it is out of date. Returns a JSON-able result."""
-    pull = ghcache.pull_state_or_raise(repo, pr, max_age=60)
+    pull = pull_state(repo, pr)
     result = {'repo': repo, 'pr': int(pr), 'state': pull['mergeStateStatus'], 'head': pull['headRefOid']}
-    if pull['state'] != 'OPEN' or pull['mergeStateStatus'] not in OUT_OF_DATE or pull.get('stale'):
+    if pull['state'] != 'OPEN' or pull['mergeStateStatus'] not in OUT_OF_DATE:
         return {**result, 'result': 'skipped'}
     checkout = checkout_for(repo)
     if not checkout:
@@ -309,27 +316,33 @@ def one(repo, pr, dry_run=False, every=None):
         return result
 
 
+def pull_state(repo, pr):
+    """The PR as the rebase needs it, from one REST read (GET repos/R/pulls/N)."""
+    pull = gh_rest.get_json(f'repos/{repo}/pulls/{pr}')
+    return {
+        'number': pull['number'],
+        'url': pull['html_url'],
+        'state': 'MERGED' if pull.get('merged') else pull['state'].upper(),
+        'headRefName': pull['head']['ref'],
+        'headRefOid': pull['head']['sha'],
+        'baseRefName': pull['base']['ref'],
+        'mergeStateStatus': (pull.get('mergeable_state') or 'unknown').upper(),
+    }
+
+
 def open_prs(repo):
-    """Open PR numbers of `repo`: one REST call, paged at 100, through gh's REST client (no GraphQL)."""
-    status, _, body = ghcache.request(f'repos/{repo}/pulls?state=open&per_page=100')
-    if not 200 <= status < 300:
-        raise RuntimeError(f'GitHub answered {status} for the open PRs of {repo}')
-    return [pull['number'] for pull in json.loads(body)]
+    """Open PR numbers of `repo`: REST, paged at 100 (no GraphQL)."""
+    return [pull['number'] for pull in gh_rest.get_all(f'repos/{repo}/pulls?state=open&per_page=100')]
 
 
 def sweep(repos, dry_run=False):
     results, every = [], sessions()
     for repo in repos:
-        floor = ghcache.rate(repo)
-        if floor and floor[0] < ghcache.RATE_FLOOR and time.time() < floor[1]:
-            results.append({'repo': repo, 'result': 'skipped', 'why': 'GitHub quota below the floor; the next sweep tries again'})
-            continue
         for pr in open_prs(repo):
             try:
                 results.append(one(repo, pr, dry_run, every))
-            except ghcache.RateLimited as limited:
-                results.append({'repo': repo, 'pr': pr, 'result': 'skipped', 'why': str(limited)})
-                break
+            except (RuntimeError, ValueError) as failed:  # one PR GitHub would not answer for never stops the rest
+                results.append({'repo': repo, 'pr': int(pr), 'result': 'skipped', 'why': str(failed)[-300:]})
     return results
 
 
@@ -352,7 +365,7 @@ def main(argv=None):
             results = [one(args.repo, args.pr, args.dry_run)]
         else:
             results = sweep([args.repo] if args.command == 'after-merge' else (args.repo or REPOS), args.dry_run)
-    except (RuntimeError, ghcache.RateLimited) as failed:
+    except (RuntimeError, ValueError) as failed:
         print(json.dumps({'result': 'error', 'why': str(failed)}))
         return 2
     for item in results:

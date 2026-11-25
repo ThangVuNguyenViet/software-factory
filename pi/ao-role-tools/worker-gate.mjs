@@ -119,7 +119,7 @@ function writtenFiles(words) {
 // `ao artifact add`, `ao report --artifact`, `ao preview` and `ao render` only show a file that already exists: never gated.
 
 // Owner, 2026-11-13 (W11): hosted CI is optional and the local gate is the truth. A GitHub Actions job refused for billing or never
-// started is "CI not run" (loop/scripts/ci_state.py), never a blocker, so no worker report may call it one.
+// started is "CI not run", never a blocker, so no worker report may call it one.
 const HOSTED_CI = /\b(billing|spending limit|payments have failed|actions minutes|github actions|hosted ci|ci (?:is )?(?:red|failing|failed|blocked))\b/iu;
 const AS_BLOCKER = /\b(block|blocked|blocker|blocking|stuck|cannot merge|can't merge|waiting on)\b/iu;
 const CI_NOT_RUN =
