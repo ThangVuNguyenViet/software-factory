@@ -30,7 +30,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-import ghcache
+import gh_rest
 import harness
 import ledger
 
@@ -50,10 +50,10 @@ def run(*command, cwd=None):
 
 
 def rest_get(repo, path):
-    """One REST answer through ghcache (shared, ETag, quota floor), or None when GitHub cannot be read. No GraphQL."""
+    """One REST answer (plain `gh api`), or None when GitHub cannot be read. No GraphQL."""
     try:
-        items = ghcache.get_all(repo, path, max_pages=1)[0]
-    except (ghcache.RateLimited, RuntimeError, ValueError):
+        items = gh_rest.get_all(path, max_pages=1)
+    except (RuntimeError, ValueError):
         return None
     # A list path (pulls?…) stays a list; a single object (pulls/7, issues/9) comes back as a list of one.
     return items if '?' in path else (items[0] if items else None)
@@ -214,20 +214,9 @@ def settle_seen(repo, pr, pull):
     return done
 
 
-def recorded_review(repo, pr, head):
-    """The code review state bin/ship review-gate last recorded for `head`: 'waived' when the owner opted out, 'none' when nothing was
-    recorded. Anything but up_to_date and waived is unfinished."""
-    path = ledger.root() / 'reviewed' / f'{ledger.slug(repo, pr)}.review.json'
-    try:
-        seen = json.loads(path.read_text()).get(head) or {}
-    except (OSError, ValueError):
-        seen = {}
-    return 'waived' if seen.get('waived') else seen.get('review', 'none')
-
-
 def review_line(review):
     """The loud line for a merge whose head had no finished code review (owner, 2026-11-12). None when the review finished."""
-    if review in (None, 'up_to_date', 'waived'):
+    if review in (None, 'up_to_date'):
         return None
     return f'Merged without a finished code review (state: {review}).'
 
@@ -243,8 +232,6 @@ def settle(repo, pr, pull, reviewed, checkout, dry=False, source='github', revie
     if not ledger.claim(repo, pr, head, source, reviewed=reviewed, mergeCommit=merge_commit):
         earlier = ledger.claimed(repo, pr, head) or {}
         return {**outcome, 'already': True, 'by': earlier.get('source'), **(earlier.get('outcome') or {})}
-    if review is None:
-        review = recorded_review(repo, pr, head)
     outcome = settle_claimed(repo, pr, head, reviewed, merge_commit, review=review, pull=pull)
     ledger.finish(repo, pr, head, outcome)
     return outcome
@@ -311,7 +298,7 @@ def cleanup(repo, pr, dry):
     """(outcome, the merged PR, the reviewed commit on record here, the repository's checkout)."""
     pull = pull_rest(repo, pr)
     if pull is None:
-        return {'error': f'GitHub could not be read for PR {pr} (REST, through ghcache)'}, None, None, None
+        return {'error': f'GitHub could not be read for PR {pr} (REST)'}, None, None, None
     if not pull['mergeCommit']:
         return {'error': f'PR {pr} is not merged'}, None, None, None
     branch = pull['headRefName']

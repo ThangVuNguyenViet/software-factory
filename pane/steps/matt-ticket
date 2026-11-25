@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""The code nodes of sf-matt-ticket (sf#336; owner 2026-11-26): neither needs a model, so neither is one.
+
+    matt-ticket kind | retest
+
+kind    exit 0 (outcome `ui`) when a changed path matches ship.json `ui.globs`, else exit 1 (`plain`). Changed paths are
+        the branch's commits since its merge-base with origin/main plus the uncommitted and untracked files. A repo whose
+        ship.json has no ui.globs, or none, is plain. The UI skills (impeccable, design-os-designer for the builder,
+        visual-critique for the reviewer) load only on the `ui` path; this check is the only thing that decides it.
+retest  the changed-only checks again after deslop: the repo's fast checks (libexec/fast-checks, one line when they pass) and,
+        when the repo uses vitest, `vitest run --changed <base>`. Exit 0 (`passed`) or 1 (`failed`, with the tail of the failing check).
+        MATT_TICKET_RETEST replaces the vitest command (tests).
+
+Exit 0 takes a step's first outcome, anything else its second.
+"""
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+SF = Path(os.environ.get('SOFTWARE_FACTORY') or Path(__file__).resolve().parent.parent.parent)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'libexec'))
+import carry
+
+WORKTREE = Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()).resolve()
+BASE = os.environ.get('SHIP_BASE') or 'origin/main'
+TAIL = 40
+
+
+def git(*args):
+    done = subprocess.run(['git', '-C', str(WORKTREE), *args], capture_output=True, text=True, check=False)
+    return done.stdout if done.returncode == 0 else ''
+
+
+def changed_paths():
+    base = git('merge-base', BASE, 'HEAD').strip() or BASE
+    paths = set(git('diff', '--name-only', f'{base}...HEAD').split())
+    paths |= set(git('diff', '--name-only', 'HEAD').split())
+    paths |= set(git('ls-files', '--others', '--exclude-standard').split())
+    return sorted(paths)
+
+
+def ui_globs():
+    try:
+        return json.loads((WORKTREE / 'ship.json').read_text()).get('ui', {}).get('globs') or []
+    except (OSError, ValueError):
+        return []
+
+
+def kind():
+    globs = ui_globs()
+    ui = [path for path in changed_paths() if carry.ui_path(path, globs)] if globs else []
+    print('ui: ' + ', '.join(ui[:5]) if ui else 'plain: no changed path matches ship.json ui.globs')
+    return 0 if ui else 1
+
+
+def vitest_command():
+    if os.environ.get('MATT_TICKET_RETEST'):
+        return shlex.split(os.environ['MATT_TICKET_RETEST'])
+    try:
+        package = json.loads((WORKTREE / 'package.json').read_text())
+    except (OSError, ValueError):
+        return None
+    if 'vitest' not in {**package.get('dependencies', {}), **package.get('devDependencies', {})}:
+        return None
+    run = ['pnpm', 'exec'] if (WORKTREE / 'pnpm-lock.yaml').is_file() else ['npx']
+    return [*run, 'vitest', 'run', '--changed', BASE, '--passWithNoTests']
+
+
+def retest():
+    fast = os.environ.get('MATT_TICKET_FAST_CHECKS') or str(SF / 'libexec' / 'fast-checks')
+    commands = [[fast, '--repo', str(WORKTREE)]]
+    if vitest_command():
+        commands.append(vitest_command())
+    for command in commands:
+        done = subprocess.run(command, cwd=WORKTREE, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            print('\n'.join((done.stdout + done.stderr).strip().splitlines()[-TAIL:]))
+            return 1
+    print('retest: passed')
+    return 0
+
+
+def main(argv):
+    if argv[1:2] == ['kind']:
+        return kind()
+    if argv[1:2] == ['retest']:
+        return retest()
+    print(__doc__)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

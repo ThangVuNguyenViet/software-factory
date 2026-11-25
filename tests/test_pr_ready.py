@@ -47,8 +47,8 @@ class Fakes:
             f'open({str(self.calls)!r}, "a").write(json.dumps(sys.argv[1:]) + "\\n")\n'
             'answer = q.pop(0) if len(q) > 1 else q[0]\n'
             f'json.dump(q, open({str(self.queue)!r}, "w"))\n'
-            'if answer is None:\n    sys.stderr.write("HTTP 404: Not Found\\n"); sys.exit(1)\n'
-            'print(json.dumps(answer))\n'
+            'if answer is None:\n    print("HTTP/2.0 404 Not Found\\n\\n{\\"message\\": \\"Not Found\\"}"); sys.exit(1)\n'
+            'print("HTTP/2.0 200 OK\\n\\n" + json.dumps(answer))\n'
         )
         self.gh.chmod(0o755)
         self.ao = self.root / 'ao'
@@ -66,7 +66,6 @@ class Fakes:
             **os.environ,
             'PR_READY_GH': str(self.gh),
             'PR_READY_POLL_SECONDS': '0',
-            'PR_READY_CACHE': str(self.root / 'cache'),
             'REPORT_REVIEW_AO': str(self.ao),
             'REPORT_REVIEW_PAGE': str(self.review_page),
         }
@@ -98,89 +97,6 @@ def load_pr_ready():
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
     return module
-
-
-class RateAware(unittest.TestCase):
-    """bin/ship pr-ready reads GitHub through REST with gh api -i, keeps the ETag, and backs off; it never spends quota on an unchanged PR."""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.script = self.root / 'responses.json'
-        self.log = self.root / 'calls.jsonl'
-        gh = self.root / 'gh'
-        gh.write_text(
-            f'#!{sys.executable}\n'
-            'import json, sys\n'
-            f'q = json.load(open({str(self.script)!r}))\n'
-            f'open({str(self.log)!r}, "a").write(json.dumps(sys.argv[1:]) + "\\n")\n'
-            'status, headers, body = q.pop(0)\n'
-            f'json.dump(q, open({str(self.script)!r}, "w"))\n'
-            'print(f"HTTP/2.0 {status} X")\n'
-            'for k, v in headers.items(): print(f"{k}: {v}")\n'
-            'print()\n'
-            'print(body)\n'
-            'sys.exit(0 if status < 400 else 1)\n'
-        )
-        gh.chmod(0o755)
-        self.env = {'PR_READY_GH': str(gh), 'PR_READY_CACHE': str(self.root / 'cache')}
-        self.saved = {k: os.environ.get(k) for k in self.env}
-        os.environ.update(self.env)
-        self.addCleanup(self.restore)
-        self.module = load_pr_ready()
-
-    def restore(self):
-        for key, value in self.saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
-
-    def respond(self, *responses):
-        self.script.write_text(json.dumps(list(responses)))
-
-    def calls(self):
-        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
-
-    def test_an_unchanged_pr_is_a_304_answered_from_the_cache(self):
-        body = json.dumps(pull('clean'))
-        self.respond(
-            [200, {'ETag': '"e1"', 'X-RateLimit-Remaining': '4000', 'X-RateLimit-Reset': '0'}, body],
-            [304, {'X-RateLimit-Remaining': '4000'}, ''],
-        )
-        first = self.module.gh_api('repos/o/r/pulls/7')
-        second = self.module.gh_api('repos/o/r/pulls/7')
-        self.assertEqual(first, second)
-        self.assertEqual(self.calls()[1][-2:], ['-H', 'If-None-Match: "e1"'])
-
-    def test_below_the_rate_floor_it_asks_nothing_and_uses_the_cache_or_says_when_it_resets(self):
-        import time
-
-        body = json.dumps(pull('clean'))
-        reset = int(time.time()) + 600
-        self.respond([200, {'ETag': '"e1"', 'X-RateLimit-Remaining': '10', 'X-RateLimit-Reset': str(reset)}, body])
-        self.module.gh_api('repos/o/r/pulls/7')
-        self.assertEqual(self.module.gh_api('repos/o/r/pulls/7'), json.loads(body))
-        self.assertEqual(len(self.calls()), 1, 'the second read made no request')
-        with self.assertRaises(self.module.Unreadable) as raised:
-            self.module.gh_api('repos/o/r/pulls/8')
-        self.assertIn('quota is below', str(raised.exception))
-
-    def test_a_secondary_rate_limit_backs_off_and_tries_again(self):
-        pauses = []
-        self.respond(
-            [403, {'Retry-After': '7', 'X-RateLimit-Remaining': '100'}, '{"message":"secondary rate limit"}'],
-            [200, {}, json.dumps(pull('clean'))],
-        )
-        self.assertEqual(self.module.gh_api('repos/o/r/pulls/7', sleep=pauses.append)['mergeable_state'], 'clean')
-        self.assertEqual(pauses, [7.0])
-
-    def test_an_exhausted_quota_is_not_retried(self):
-        self.respond([403, {'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '0'}, '{"message":"API rate limit exceeded"}'])
-        with self.assertRaises(self.module.Unreadable):
-            self.module.gh_api('repos/o/r/pulls/7', sleep=lambda s: self.fail('slept on an exhausted quota'))
-        self.assertEqual(len(self.calls()), 1)
 
 
 class PrReady(unittest.TestCase):
@@ -231,34 +147,20 @@ class PrReady(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn('UNSTABLE', done.stderr)
 
-    def test_unstable_from_a_job_github_never_started_is_ci_not_run_and_ready(self):
-        # software-factory PR 121, 2026-11-12: Actions refused both jobs for billing; zero steps, conclusion failure.
-        refused = {
-            'id': 9,
-            'name': 'static / static',
-            'status': 'completed',
-            'conclusion': 'failure',
-            'app': {'slug': 'github-actions'},
-            'output': {'annotations_count': 1},
+    def test_unstable_from_a_check_with_no_verdict_is_ready(self):
+        runs = {
+            'check_runs': [
+                {'name': 'static / static', 'conclusion': 'cancelled'},
+                {'name': 'reviewed / reviewed', 'conclusion': 'startup_failure'},
+            ]
         }
-        billing = [
-            {'message': 'The job was not started because recent account payments have failed or your spending limit needs to be increased.'}
-        ]
-        self.fake.answers(pull('unstable'), {'check_runs': [refused]}, billing, {'statuses': []})
+        self.fake.answers(pull('unstable'), runs, {'statuses': []})
         done = self.ready()
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn('CI not run', done.stdout)
+        self.assertIn('checks with no verdict', done.stdout)
 
     def test_a_job_that_ran_and_failed_still_refuses(self):
-        ran = {
-            'id': 9,
-            'name': 'static / static',
-            'status': 'completed',
-            'conclusion': 'failure',
-            'app': {'slug': 'github-actions'},
-            'output': {'annotations_count': 1},
-        }
-        self.fake.answers(pull('unstable'), {'check_runs': [ran]}, [{'message': 'Process completed with exit code 1.'}], {'statuses': []})
+        self.fake.answers(pull('unstable'), {'check_runs': [{'name': 'static / static', 'conclusion': 'failure'}]}, {'statuses': []})
         done = self.ready()
         self.assertEqual(done.returncode, 1)
         self.assertIn('UNSTABLE', done.stderr)
@@ -298,8 +200,7 @@ class PrReady(unittest.TestCase):
         self.fake.answers(pull('unknown'), pull('clean'))
         self.ready()
         for call in self.fake.gh_calls():
-            self.assertEqual(call[:4], ['api', '-X', 'GET', '-i'], call)
-            self.assertEqual(call[4], 'repos/o/r/pulls/7')
+            self.assertEqual(call, ['api', '-i', 'repos/o/r/pulls/7'], call)
 
     def test_a_page_at_the_head_is_ready_in_every_stamp(self):
         for stamp in (

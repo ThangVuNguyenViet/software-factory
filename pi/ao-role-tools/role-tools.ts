@@ -98,8 +98,7 @@ export function createAoRoleTools(registerCodemode: Registrar, helpers: PiHelper
       return { action: 'transform', text: split.deliveries };
     });
 
-    // Worker reports reach the orchestrator as prompts; each is shown once, and marked STALE when factory-status has read a newer
-    // state of the PR it describes (reports.mjs says why).
+    // Worker reports reach the orchestrator as prompts; each is shown once (reports.mjs says why).
     const reports = new ReportFilter({ sessionId: process.env.AO_SESSION_ID });
     pi.on('input', (event: { text: string }) => {
       if (!orchestrator || typeof event.text !== 'string') return;

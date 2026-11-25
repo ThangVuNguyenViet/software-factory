@@ -41,8 +41,6 @@ export const allowed = [
   "ao spawn --prompt 'Fix bug' 2>&1",
   'ao report --checkpoint --note "Two workers running"',
   // Status.
-  'orchestrator-status', 'orchestrator-status --project hackathon', 'orchestrator-status --project braise --project paino --hours 48',
-  'orchestrator-status 2>&1', 'factory-status', 'factory-status --project hackathon --hours 48',
   'ao status', 'ao status 2>&1', 'ao session ls', 'ao session ls --json', 'ao session list', 'ao session get worker-1 --json',
   'ao session restore worker-1',
   // O9: retire a worker through session-archive, which saves its unsaved work first.
@@ -64,15 +62,13 @@ export const denied = [
   'ao browser screenshot', 'ao preview README.md', 'ao render page.html', 'ao artifact add x', 'ao review submit worker-1',
   'ao cue create', 'ao project add .', 'ao project set-config x --model y', 'ao project rm x', 'ao doctor', 'ao stop', 'ao start',
   'ao automation list', 'ao agent ls', 'ao orchestrator ls', 'ao version', 'ao', 'ao --help',
-  // factory-status: read flags only, and no full JSON into context.
-  'factory-status --json', 'factory-status --apply', 'factory-status --project', 'factory-status --project "a b"',
-  'factory-status --hours x', 'factory-status extra', 'orchestrator-status --json', 'orchestrator-status --project',
-  'bin/factory-status', './orchestrator-status', '/usr/bin/orchestrator-status',
+  // Any other program, even one software-factory once had, is refused by name.
+  'status', 'ship status', 'bin/ship status', './status',
   // Wrappers, paths and environment tricks.
   'bash -c "ao session ls"', 'env ao session ls', '/usr/bin/ao session ls', 'command ao session ls',
   'AO_SESSION_ID=x ao session ls', 'sh -c ao', 'exec ao status',
   // Pipes, chaining, redirection and expansion.
-  'ao status | head -20', 'ao status 2>&1 | head -20', 'ao session ls --json | jq -r ".[].id"', 'orchestrator-status | grep hackathon',
+  'ao status | head -20', 'ao status 2>&1 | head -20', 'ao session ls --json | jq -r ".[].id"', 'ao status | grep hackathon',
   'ao session ls; npm test', 'ao session ls && npm test', 'ao session ls || npm test', 'ao session ls | bash', 'ao session ls &',
   'ao session ls > out', 'ao session ls < in', 'ao status 2>&1 > out', 'ao status 2>/dev/null', 'ao status 1>&2',
   'ao status 2>&1x', 'ao status |& head', 'ao status 2>&1 2>&1',
@@ -96,7 +92,6 @@ export const denied = [
 // `script` rows also run in a real Pi session (e2e.test.mjs).
 export const toolCalls = [
   { label: 'bash ao status', toolName: 'bash', input: { command: 'ao status' }, allowed: true },
-  { label: 'bash orchestrator-status', toolName: 'bash', input: { command: 'orchestrator-status' }, allowed: true },
   { label: 'read', toolName: 'read', input: { path: 'README.md' }, allowed: false, reason: /read is not available to the orchestrator/u },
   { label: 'grep', toolName: 'grep', input: { pattern: 'x' }, allowed: false, reason: /grep is not available/u },
   { label: 'find', toolName: 'find', input: { pattern: '*.md' }, allowed: false, reason: /find is not available/u },

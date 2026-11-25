@@ -12,7 +12,10 @@ ticket scripts, unchanged, and merges their outputs back. An agent step reads wh
 
 A step that stops the round writes the outcome record first, then exits non-zero for the profile's one stop card. The outcome record is
 `$PANE_SESSION_DIR/sf-runs/<run id>/outcome.json`: the round's outcome (reviewed, gate-failed, ui-fix, stale, changes, refused,
-review-failed, merge-failed), what the owner does next, and the page, PR and reviewed head once there is a page.
+review-failed, watch-failed, merge-failed), what the owner does next, and the page, PR and reviewed head once there is a page.
+
+Once the PR exists, Pane watches it (`runpane pr watch`, pinned to the reviewed head, sf#343): a push, a check, a review, a conflict or
+a merge made elsewhere reaches this Pane as an event. No poller of ours reads GitHub.
 
 Only this binding calls runpane; the scripts it runs know no workbench.
 """
@@ -302,12 +305,23 @@ def page(state):
     script('page', state)
     state['reviewed_head'] = git('rev-parse', 'HEAD')
     closed(state)
+    watch(state)
     write(
         'page.md', f'# The review page\n\n{state["page"]}\n\nPR #{state["pr"]} at {state["reviewed_head"]}\n\n`{state["merge_command"]}`\n'
     )
     runpane('panels', 'open', '--url', Path(state['page']).as_uri(), '--title', f'Review #{state["pr"]}', '--no-focus', '--yes')
     # The page is on the ticket's to-do, where the owner's list and its Accept card are (sf#344).
     pane_todos.attach(runpane, pane_todos.find(runpane, f'{state["repo"]}#{state["number"]}'), state['page'], f'Review page #{state["pr"]}')
+
+
+def watch(state):
+    """Pane's durable watch of the PR, pinned to the head the page shows: a later push is a `pr.head` event, never a silent move."""
+    url = f'https://github.com/{state["repo"]}/pull/{state["pr"]}'
+    pane = ['--pane', os.environ['PANE_SESSION_ID']] if os.environ.get('PANE_SESSION_ID') else []
+    _, done = runpane('pr', 'watch', *pane, '--url', url, '--head', state['reviewed_head'])
+    if done.returncode != 0:
+        raise Stop('watch-failed', f'Pane could not watch {url}: {(done.stderr or done.stdout).strip()[-600:]}')
+    state['watched'] = url
 
 
 def changes(state):

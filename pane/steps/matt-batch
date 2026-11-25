@@ -6,7 +6,8 @@ batch of tickets is one sf-matt-ticket run per ticket, and this script is the jo
 
 launch  (sf-matt-pocock)        reads $PANE_SCRATCH_DIR/batch.json, which the planner wrote, saves the batch to
                                 $PANE_SESSION_DIR/matt-batches/<id>.json, and launches sf-matt-ticket runs, CAP at a time.
-done    (sf-matt-ticket)        records this run's PR, head sha and two-axis review in the batch, launches the next queued
+done    (sf-matt-ticket)        has Pane watch this run's PR at its head (`runpane pr watch`, sf#343), records the PR, head
+                                sha and two-axis review in the batch, launches the next queued
                                 ticket, and when no ticket is left launches sf-matt-batch-review: the batch is reviewed once.
 page    (sf-matt-batch-review)  draws one page for the batch from each PR's real diff (pane/batch_page.py, sf#367): a system
                                 view of the modules each PR touches, then each PR's diff per file, a one-line verdict each,
@@ -18,7 +19,8 @@ apply   (sf-matt-batch-review)  only when notify is unavailable or refused a car
                                 `merge 1,3; 2: fix X`, `hold`) into merge.json for the PRs no card decided (cards.json);
                                 a reply it can't read fails, and the card asks again.
 merge   (sf-matt-batch-review)  merges each PR in $PANE_SCRATCH_DIR/merge.json at the head the batch recorded
-                                (gh pr merge --match-head-commit), one at a time, and stops at the first that refuses. A PR
+                                (gh pr merge --match-head-commit), one at a time, fires the ticket loop's merge event for
+                                each (loop/scripts/merge_event.py), and stops at the first that refuses. A PR
                                 whose head moved with the same patch (git patch-id --verbatim, as pstack reuses a verdict:
                                 a rebase onto main) merges at its new head; any other change stops it.
 next    (sf-matt-batch-review)  launches sf-matt-pocock for the next batch of the map, carrying the PRs sent back for changes.
@@ -241,6 +243,15 @@ def pull_request():
     return found[0]
 
 
+def watch(pr):
+    """Pane's durable watch of the member's PR, pinned to the head the batch records (sf#343): a push, a check, a conflict or a
+    merge made elsewhere reaches this Pane as an event. No poller of ours reads GitHub."""
+    pane = ['--pane', os.environ['PANE_SESSION_ID']] if os.environ.get('PANE_SESSION_ID') else []
+    _, done = runpane('pr', 'watch', *pane, '--url', pr['url'], '--head', pr['headRefOid'])
+    if done.returncode != 0:
+        raise Stop(f'Pane could not watch {pr["url"]}: {(done.stderr or done.stdout).strip()[-400:]}')
+
+
 def patch_id(number):
     """The PR's change as git patch-id --verbatim: equal across a rebase that changed no line, '' when GitHub can't say."""
     diff = subprocess.run(['gh', 'pr', 'diff', str(number)], cwd=WORKTREE, capture_output=True, text=True, check=False)
@@ -272,6 +283,7 @@ def finish():
     run = current_run()
     batch_id, ref = named(run, BATCH_LINE, 'Batch'), named(run, MEMBER_LINE, 'Member')
     pr = pull_request()
+    watch(pr)
     with locked(batch_id) as held:
         batch = held['batch']
         if batch is None:
@@ -570,6 +582,20 @@ def merge():
                 raise Stop(batch['stopped'])
             member['status'] = 'merged'
             print(f'merged #{number} at {member["head"][:12]}')
+            fire_merge_event(member)
+
+
+def fire_merge_event(member):
+    """The ticket loop's merge event for a PR this step merged (sf#343: no reactor catches it any more), detached; once per merge
+    whoever else fires it (ledger.loop_ran)."""
+    found = re.match(r'https://github\.com/([^/]+/[^/]+)/pull/\d+', member.get('url') or '')
+    if not found:
+        print(f"#{member['pr']}: no GitHub URL recorded, so the loop's merge event was not fired", file=sys.stderr)
+        return
+    sys.path.insert(0, str(SF / 'loop' / 'scripts'))
+    import merge_event
+
+    merge_event.fire(found.group(1), member['pr'])
 
 
 def next_batch():

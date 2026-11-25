@@ -11,8 +11,6 @@ export const ORCHESTRATOR_TOOLS = Object.freeze(['bash']);
 
 /** software-factory's own scripts, beside this package. The orchestrator types the bare name; the guard runs this copy. */
 export const FACTORY_BIN = Object.freeze({
-  'orchestrator-status': fileURLToPath(new URL('../../libexec/orchestrator-status', import.meta.url)),
-  'factory-status': fileURLToPath(new URL('../../libexec/factory-status', import.meta.url)),
   'session-archive': fileURLToPath(new URL('../../libexec/session-archive', import.meta.url)),
 });
 
@@ -31,11 +29,11 @@ const AO_COMMANDS = Object.freeze({
 const TRANSCRIPT_FLAGS = ['--transcript', '--before', '--cap'];
 
 const DELEGATE = 'Delegate it: start a worker with ao spawn, or hand it to a running worker with ao send.';
-export const ALLOWED_FORMS = 'Bash runs one command: orchestrator-status [--project ID] [--hours N] (the status view), factory-status [--project ID] [--hours N], '
+export const ALLOWED_FORMS = 'Bash runs one command: ao status (the status view), '
   + 'session-archive [--apply] [--json] ID... (retire a worker), ao spawn, ao send, ao status, ao report, ao session ls|get|restore, ao review ls|trigger|cancel, ao project ls|get, '
   + 'ao pr merge N --url URL --expected-head-sha <40 hex>.';
 const REDIRECT = 'Redirection is not allowed except one trailing 2>&1.';
-const PIPE = 'Pipes are not allowed. Run the command on its own; orchestrator-status is already short.';
+const PIPE = 'Pipes are not allowed. Run the command on its own; ao status is already short.';
 const CHAIN = 'Run one command per call: ;, &&, ||, & and unquoted newlines are not allowed. Put multi-line text inside quotes.';
 const EXPANSION = 'Shell expansion ($VAR, ${…}, $(…), backticks) is not allowed, including inside double quotes. Use single quotes for literal text and pass explicit values.';
 const GLOB = 'Unquoted globs, braces, ~ and # are not allowed. Quote them.';
@@ -141,7 +139,7 @@ function checkAo(args) {
     fail('ao spawn --mode tui starts a Pi session that can never switch to Chat (owner rule O7). Spawn without --mode, or with --mode chat.');
   }
   if (command === 'session' && rest.some((arg) => TRANSCRIPT_FLAGS.some((flag) => arg === flag || arg.startsWith(`${flag}=`)))) {
-    fail(`Reading a worker's transcript is a worker's job, not the orchestrator's. Use orchestrator-status for state; ask the worker with ao send if you need more.`);
+    fail(`Reading a worker's transcript is a worker's job, not the orchestrator's. Use ao status for state; ask the worker with ao send if you need more.`);
   }
 }
 
@@ -155,18 +153,10 @@ function checkArchive(args) {
   }
 }
 
-/** orchestrator-status and factory-status take only their read flags, with plain values; session-archive its own. */
+/** session-archive takes only its own flags, and runs only when this checkout has it. */
 function checkFactory(program, args) {
-  if (program === 'session-archive') checkArchive(args);
-  const form = `${program} [--project <id>]... [--hours <number>]`;
-  for (let i = 0; i < args.length && program !== 'session-archive'; i++) {
-    const arg = args[i];
-    if (arg === '--project' && PROJECT_ID.test(args[i + 1] ?? '')) { i++; continue; }
-    if (arg === '--hours' && /^[0-9]+(\.[0-9]+)?$/u.test(args[i + 1] ?? '')) { i++; continue; }
-    if (program === 'factory-status' && arg === '--json') fail('factory-status --json prints every row as JSON into your context. Run orchestrator-status, the short view.');
-    fail(`${program} takes only: ${form}. ${arg} is not allowed here.`);
-  }
-  if (!existsSync(FACTORY_BIN[program])) fail(`${program} is not installed in this software-factory checkout (${FACTORY_BIN[program]}). Run orchestrator-status, or ask a worker.`);
+  checkArchive(args);
+  if (!existsSync(FACTORY_BIN[program])) fail(`${program} is not installed in this software-factory checkout (${FACTORY_BIN[program]}). Ask a worker.`);
 }
 
 /** Undefined when allowed, otherwise the specific reason. */
@@ -185,7 +175,7 @@ export function commandBlockReason(command) {
 
 export const isAllowedCommand = (command) => commandBlockReason(command) === undefined;
 
-/** The allowed bare `orchestrator-status` and `factory-status` run software-factory's copies beside this package, whatever the PATH. */
+/** The allowed bare `session-archive` runs software-factory's copy beside this package, whatever the PATH. */
 export function resolveFactoryCommand(command, bins = FACTORY_BIN) {
   const { words, stderr } = parseCommand(command);
   if (!Object.hasOwn(bins, words[0])) return command;
@@ -226,6 +216,6 @@ export function capToolOutput(event, limit = OUTPUT_LIMIT) {
   if (!Array.isArray(event.content)) return undefined;
   const text = event.content.filter((block) => block?.type === 'text').map((block) => block.text).join('\n');
   if (text.length <= limit) return undefined;
-  const note = `\n[output cut at ${limit} of ${text.length} characters: the orchestrator keeps only short status. Run orchestrator-status, or ask a worker.]`;
+  const note = `\n[output cut at ${limit} of ${text.length} characters: the orchestrator keeps only short status. Run ao status, or ask a worker.]`;
   return { content: [{ type: 'text', text: text.slice(0, limit) + note }] };
 }

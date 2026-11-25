@@ -36,9 +36,9 @@ What a factory project gets:
     project's files (software-factory itself: its files on main, and no inline rules, which would give its sessions every rule twice);
   - no GitHub Actions workflow (owner, 2026-11-13): hosted CI is optional and the local gate and its signed receipt are the truth, so
     a project needs no workflow and setup installs none;
-  - an AO repo that is a GitHub remote, so bin/loop factory-status (the one fresh read of PR state) can list the project's PRs;
+  - an AO repo that is a GitHub remote, so Pane can watch the project's PRs (`runpane pr watch`, sf#343);
   - the rescue hook (session-archive --pre-remove) in preRemove, so AO's own workspace removal cannot lose unsaved work;
-  - and, as a warning, ship.json ui.globs, without which the worker gate and bin/ship ui-references know no UI file but artifact pages.
+  - and, as a warning, ship.json ui.globs, without which the worker gate and bin/ship ui-references know no UI file but artifact pages (they ask for research and references on BIG UI work only: ship.json ui.big, a new UI file, 4 files or 150 lines by default).
 
 Config is written only with field flags of `ao project set-config`. --config-json and --clear are refused. After writing, the config is
 read back and every field this script does not own is compared with the original. A difference is an error.
@@ -527,7 +527,7 @@ def check_project(project):
             failures.append(f'{field} names {value}, which is not on {ref}')
     failures += rules_problems(project, repo, ref)
     if not github_slug(project.get('repo') or ''):
-        failures.append(f'its AO repo {project.get("repo")!r} is not a GitHub remote, so bin/loop factory-status cannot read its PRs')
+        failures.append(f'its AO repo {project.get("repo")!r} is not a GitHub remote, so Pane cannot watch its PRs')
     if not any(str(step).endswith(RESCUE_HOOK) for step in config.get('preRemove') or []):
         failures.append(
             f'preRemove lacks the rescue hook <software-factory>/{RESCUE_HOOK}, so AO can delete unsaved work (bin/loop factory-setup {project["id"]} adds it)'
@@ -538,7 +538,7 @@ def check_project(project):
         ui = {}
     if not ui.get('globs'):
         warnings.append(
-            'ship.json has no ui.globs, so only session artifact pages count as UI for the worker gate and bin/ship ui-references'
+            'ship.json has no ui.globs, so only session artifact pages count as UI for the worker gate and bin/ship ui-references (which ask for research and references on BIG UI work only, ship.json ui.big)'
         )
     return failures, warnings
 
