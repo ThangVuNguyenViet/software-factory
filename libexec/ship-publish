@@ -1,6 +1,6 @@
 #!/bin/sh
-# The one publish step of a ship review, the same call from every harness: publishes the stamped page through the adapter for the
-# harness it runs in and links it, with the terminal merge command and the gate, at the top of the PR. See ship/publish-review.mjs.
-#   bin/ship publish --pr N --commit SHA --page FILE [--report DIR]
+# The review-link step of a ship review: links the page (opened in Pane), with the terminal merge command and the gate, at the top of
+# the PR. See ship/publish-review.mjs.
+#   bin/ship publish --pr N --commit SHA --page FILE [--link URL] [--report DIR]
 #   bin/ship publish --record --pr N --commit SHA --link URL [--report DIR]
 exec node "$(dirname "$0")/../ship/publish-review.mjs" "$@"

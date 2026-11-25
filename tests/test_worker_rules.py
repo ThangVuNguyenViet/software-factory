@@ -62,7 +62,6 @@ class ReviewPageRules(unittest.TestCase):
         text = RULES.read_text()
         self.assertIn('posts the page with the local Merge link for that head to this thread while the gate waits', text)
         self.assertIn('posts the page again with the result', text)
-        self.assertIn('ship/publish.mjs', text)
         self.assertIn('--pr <N>', text)
 
 
@@ -82,8 +81,8 @@ class NoCloudRule(unittest.TestCase):
 
     SENTENCE = (
         'In Orchestrator, nothing goes through the cloud: no hosted artifact, no CDN, no hosted CI dependency; '
-        'the review page and its Merge button are local. A session publishes the page through the publisher '
-        "ship.json's `review.publisher` names (SHIP_PUBLISHER wins); the adapters live in `ship/publishers/`."
+        'the review page and its Merge button are local. A session '
+        'opens the page beside its run in Pane (`runpane panels open`) and links it with `bin/ship publish --record`.'
     )
 
     def test_the_rule_is_in_the_first_section_word_for_word(self):

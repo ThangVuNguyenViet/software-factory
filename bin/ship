@@ -8,7 +8,7 @@ An agent's:
   ship <pr> --page FILE [--summary T] [--base B] [--no-gate]   finish a PR: gate, stamped page, Merge link, signed receipt
                                                     (also `ship --pr N --page FILE`)
   ship status [--repo OWNER/NAME] [--json]          open PRs and their next SDLC stage
-  ship publish --pr N --commit SHA --page FILE      publish the page and link it, with the merge command, at the top of the PR
+  ship publish --pr N --commit SHA --page FILE      link the page, with the merge command and gate, at the top of the PR (Pane opens it)
   ship train --repo OWNER/NAME [--dry-run]          one full gate for every open PR to main whose head has none: their heads merged onto
                                                     main, gated once, local/gate posted on each head on a pass (local-ci train)
 

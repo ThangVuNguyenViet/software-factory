@@ -35,7 +35,6 @@ ENTRIES = {
     },
     'sdlc': {
         'check': 'sdlc-check',
-        'page': 'sdlc-page',
         'sync': 'sdlc-sync',
         'rule-table': 'rule-table',
         'rule-inventory': 'rule-inventory',

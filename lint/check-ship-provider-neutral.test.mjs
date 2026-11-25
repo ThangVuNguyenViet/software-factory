@@ -19,37 +19,29 @@ function tree(files) {
   return root;
 }
 
-test('this checkout names no provider outside ship/publishers/', () => {
+test('this checkout names no provider outside the adapters', () => {
   assert.deepEqual(findings(repo), []);
 });
 
-test('provider names pass under ship/publishers/ and fail anywhere else in ship/', () => {
+test('provider names fail anywhere in ship/ and pass only in the loop adapter', () => {
   const provider = "// Claude Code's Artifact tool publishes the page; its links live on claude.ai.\n";
   const root = tree({
-    'ship/publishers/claude-artifact.mjs': provider,
-    'ship/publishers/index.mjs': "import * as codex from './codex.mjs'; // Codex\n",
-    'ship/publish.mjs': provider,
+    'ship/publish-review.mjs': provider,
     'ship/stamp.mjs': 'if (env.CLAUDECODE) {}\n',
     'ship/nested/tool.mjs': '// Cursor runs this\n',
-    'ship/publish.test.mjs': provider,
+    'ship/publish-review.test.mjs': provider,
+    'loop/scripts/harness.py': '# Claude Code adapter\n',
     'loop/scripts/loop.py': 'after: $endCursor # .claude/skills\n',
   });
   try {
     const found = findings(root);
-    assert.ok(!found.some((line) => line.startsWith('ship/publishers/')), found.join('\n'));
-    for (const file of ['ship/publish.mjs:1:', 'ship/stamp.mjs:1:', 'ship/nested/tool.mjs:1:']) {
+    for (const file of ['ship/publish-review.mjs:1:', 'ship/stamp.mjs:1:', 'ship/nested/tool.mjs:1:']) {
       assert.ok(found.some((line) => line.startsWith(file)), `${file} should fail:\n${found.join('\n')}`);
     }
-    assert.ok(!found.some((line) => line.startsWith('ship/publish.test.mjs') || line.startsWith('loop/')), found.join('\n'));
+    assert.ok(!found.some((line) => line.startsWith('ship/publish-review.test.mjs') || line.startsWith('loop/')), found.join('\n'));
     const run = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
     assert.equal(run.status, 1);
-    assert.match(run.stderr, /ship\/publish\.mjs:1: a link to one provider/);
-    const clean = tree({ 'ship/publishers/claude-artifact.mjs': provider, 'ship/publish.mjs': '// publishes through ship/publishers/\n' });
-    try {
-      assert.equal(spawnSync(process.execPath, [script, clean], { encoding: 'utf8' }).status, 0);
-    } finally {
-      rmSync(clean, { recursive: true, force: true });
-    }
+    assert.match(run.stderr, /ship\/publish-review\.mjs:1: a link to one provider/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -73,15 +65,14 @@ test('the loop, the skills and the shared rules may not name a provider either',
   }
 });
 
-test('the publish core names no harness, AO and Pi included; a publisher may', () => {
+test('the publish core names no harness, AO and Pi included', () => {
   const root = mkdtempSync(join(tmpdir(), 'ship-core-'));
   try {
-    mkdirSync(join(root, 'ship', 'publishers'), { recursive: true });
+    mkdirSync(join(root, 'ship'), { recursive: true });
     mkdirSync(join(root, 'libexec'));
     writeFileSync(join(root, 'ship', 'publish-review.mjs'), "if (env.AO_SESSION_ID) run('ao', ['report']);\n");
     writeFileSync(join(root, 'ship', 'review-link.mjs'), '// the link block\n');
     writeFileSync(join(root, 'libexec', 'ship-publish'), 'exec node ship/publish-review.mjs\n');
-    writeFileSync(join(root, 'ship', 'publishers', 'ao.mjs'), "export const applies = (env) => Boolean(env.AO_SESSION_ID);\n");
     const found = coreFindings(root);
     assert.equal(found.length, 1);
     assert.match(found[0], /^ship\/publish-review\.mjs:1: one harness \(AO\) named in the core/);
