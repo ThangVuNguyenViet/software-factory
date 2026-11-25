@@ -3,9 +3,8 @@
 //
 //   "review": {
 //     "context": "ship/reviewed",     the commit status that says the review page shows that commit
-//     "project": "<id>",              the harness project whose sessions register the review pages (its publisher may read its own)
+//     "project": "<id>",              the harness project the review belongs to
 //     "build": "<command>",           what builds the page, named in messages that ask for a new one
-//     "publisher": "<name>",          the ship/publishers/ adapter to ask for; SHIP_PUBLISHER wins. Empty: the session's, else local
 //     "skip": ["*.md", ...],          files whose change needs no code review
 //     "effort": "medium",             the code reviewer's effort for this project's one review per head
 //     "merge": "<command>",           the terminal command that merges only the reviewed commit, with {pr}, {commit}, {repo}, {root}
@@ -22,7 +21,6 @@ export const DEFAULTS = Object.freeze({
   context: 'ship/reviewed',
   project: null,
   build: "the project's ship procedure",
-  publisher: '',
   // Kept so a project may set them without failing this check.
   skip: null,
   effort: 'medium',

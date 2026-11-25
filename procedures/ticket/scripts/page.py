@@ -1,6 +1,6 @@
 """The owner's review page, by script: pushes the branch, opens the ticket's PR when it has none (ready, never a draft), builds the page
 (`ship review-page build --ship`: the merge command for this head at the top, the gate, the graphs, the before/after pairs, the code
-review) and publishes it with `ship publish`, which links it with the merge command at the top of the PR."""
+review) and records it with `ship publish`, which links it with the merge command at the top of the PR (Pane opens the page beside the run)."""
 
 import html
 import json
@@ -68,5 +68,7 @@ if done.returncode != 0 and diagrams:
     done = build(note + ''.join(f'<pre><code>{html.escape(diagram)}</code></pre>' for diagram in diagrams))
 if done.returncode != 0:
     sys.exit(f'review-page build refused the page:\n{(done.stdout + done.stderr).strip()[-3000:]}')
-published = json.loads(ship('publish', '--pr', str(pr), '--commit', head, '--page', str(page), '--report', str(report)).stdout)
+published = json.loads(
+    ship('publish', '--pr', str(pr), '--commit', head, '--page', str(page), '--report', str(report)).stdout
+)  # records the file:// link in the PR; sf-step opens the page in Pane
 answer(pr=pr, page=str(page), merge_command=published.get('merge_command') or '')

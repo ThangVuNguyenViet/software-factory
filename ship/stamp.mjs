@@ -88,39 +88,6 @@ export function pageProblem(file, head, { repo, pr } = {}) {
   return null;
 }
 
-/** The receipt ship/publish.mjs writes beside a page once it reported it to the worker's session: FILE.reported.json. */
-export const receiptPath = (file) => `${file}.reported.json`;
-
-/** A signed receipt that `file` (as it is now) was registered and reported to `session` with `merge`, the Merge link for `head`. */
-export function writeReceipt(file, { head, session, merge }) {
-  const key = pageKey(false);
-  if (!key) throw new Error(`this machine has no page key at ${keyFile()}`);
-  const page = createHmac('sha256', key).update(readFileSync(file)).digest('hex');
-  const body = { head, session, merge, page, at: new Date().toISOString() };
-  writeFileSync(receiptPath(file), `${JSON.stringify({ ...body, sig: receiptSig(key, body) }, null, 1)}\n`);
-}
-
-const receiptSig = (key, { head, session, merge, page }) => createHmac('sha256', key).update(`receipt\0${head}\0${session}\0${merge}\0${page}`).digest('hex');
-
-/** Why `file` was not registered and reported to a session for `head` by ship/publish.mjs, or null when it was. */
-export function reportProblem(file, head) {
-  const where = receiptPath(file);
-  if (!existsSync(where)) return `${file} was not reported to its session (no ${where}); run node ship/publish.mjs, which reports it`;
-  let receipt;
-  try {
-    receipt = JSON.parse(readFileSync(where, 'utf8'));
-  } catch {
-    return `${where} is not a receipt ship/publish.mjs wrote`;
-  }
-  const key = pageKey(false);
-  if (!key) return `this machine has no page key at ${keyFile()}, so no report can be verified`;
-  if (receipt.sig !== receiptSig(key, receipt)) return `${where} is not a receipt ship/publish.mjs wrote on this machine`;
-  if (receipt.head !== head) return `${file} was reported for ${String(receipt.head).slice(0, 9)}, not ${String(head).slice(0, 9)}; publish it again`;
-  if (receipt.page !== createHmac('sha256', key).update(readFileSync(file)).digest('hex')) return `${file} changed after it was reported; publish it again`;
-  if (!mergeLinks(receipt.merge).some((link) => link.sha === head)) return `${where} reported no Merge link for ${String(head).slice(0, 9)}`;
-  return null;
-}
-
 /** The states of the one code review a head gets, as the receipt and the page name them. */
 export const REVIEW_STATES = ['skipped', 'started', 'running', 'approved', 'changes_requested', 'failed'];
 
