@@ -30,7 +30,7 @@
     ]
   },
   "localCi": {
-    "onPush": ["node ship/ready-gate.mjs --repo {repo} --pr {pr}"],
+    "onPush": [],
     "onPushPaths": ["ship.json", "ship", "bin", "libexec", "loop/scripts"]
   }
 }

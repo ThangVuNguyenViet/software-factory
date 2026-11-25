@@ -34,8 +34,7 @@ What a factory project gets:
   - orchestratorRules and agentRules equal to software-factory's rules on its origin/main, and no line of those rules in the
     project's files (software-factory itself: its files on main, and no inline rules, which would give its sessions every rule twice);
   - no GitHub Actions workflow (owner, 2026-11-13): hosted CI is optional and the local gate and its signed receipt are the truth, so
-    a project needs no ready-gate workflow and setup installs none. A ship-reviewed caller a project still has is only checked, as a
-    warning, for the permissions without which its runs fail at startup;
+    a project needs no workflow and setup installs none;
   - an AO repo that is a GitHub remote, so bin/loop factory-status (the one fresh read of PR state) can list the project's PRs;
   - the rescue hook (session-archive --pre-remove) in preRemove, so AO's own workspace removal cannot lose unsaved work;
   - and, as a warning, ship.json ui.globs, without which the worker gate and bin/ship ui-references know no UI file but artifact pages.
@@ -82,7 +81,6 @@ AUTOMATION_NAME = 'Weekly research scan'
 AUTOMATION_CRON = '0 9 * * 1'
 AUTOMATION_TZ = 'Asia/Ho_Chi_Minh'
 RULES_BRANCH_PREFIX = 'factory-setup/rules-'
-READY_GATE_MARKERS = ('ship-reviewed.yml', 'ready-gate.mjs', 'ready-gate')
 
 RESEARCH_PROMPT = """\
 Weekly research scan for the {project} project. Research only: never start implementation, never open a PR, never spawn workers.
@@ -230,66 +228,6 @@ def is_source(repo):
     return normalize_url(remote_url(repo)) == normalize_url(remote_url(ROOT))
 
 
-READY_GATE_CALLER_PATH = '.github/workflows/ship-reviewed-checks.yml'
-READY_GATE_WORKFLOW = '.github/workflows/ship-reviewed.yml'
-READY_GATE_CALLER = """\
-# Managed by software-factory bin/loop factory-setup: a PR stays a draft until its head is reviewed (owner, 2026-11-12).
-name: ship reviewed checks
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-  workflow_dispatch:
-# A called workflow gets no more than its caller grants; without these every run fails at startup.
-permissions:
-  statuses: write
-  pull-requests: write
-  contents: read
-jobs:
-  reviewed:
-    uses: {owner}/software-factory/{workflow}@main
-    secrets: inherit
-"""
-CALLER_PERMISSIONS = ('statuses: write', 'pull-requests: write')
-
-
-def caller_problems(repo, ref):
-    """Callers of the ready gate on `ref` that do not grant what it needs: a reusable workflow gets no more than its caller allows, and
-    a repository whose default token is read-only fails every run at startup (software-factory#106, hackathon#707)."""
-    problems = []
-    for path in ready_gate_wired(repo, ref):
-        text = file_on(repo, ref, path) or ''
-        if 'uses:' not in text or 'ship-reviewed.yml' not in text.split('uses:', 1)[1].split('\n', 1)[0]:
-            continue
-        missing = [grant for grant in CALLER_PERMISSIONS if grant not in text]
-        if missing:
-            problems.append(f'{path} calls the ready gate without {", ".join(missing)}; its runs fail at startup')
-    return problems
-
-
-def ready_gate_wired(repo, ref):
-    """The workflows on `ref` that run the ready gate."""
-    workflows = [f for f in tracked_files(repo, ref) if f.startswith('.github/workflows/') and f.endswith(('.yml', '.yaml'))]
-    return [f for f in workflows if any(marker in (file_on(repo, ref, f) or '') for marker in READY_GATE_MARKERS)]
-
-
-def ready_gate_plan(repo, ref, install=False):
-    """({path: text} to add, note): a caller of software-factory's ready-gate workflow, only when asked for (`install`). Setup asks for
-    none (owner, 2026-11-13): the local receipt is the ready gate, and no part of the workflow may depend on GitHub Actions."""
-    if not install or ready_gate_wired(repo, ref):
-        return {}, None
-    # The gate must be on software-factory's default branch before a project calls it; the last fetch is enough to know.
-    if file_on(ROOT, factory_ref(), READY_GATE_WORKFLOW) is None:
-        return {}, f'! ready gate not installed: {READY_GATE_WORKFLOW} is not on software-factory {factory_ref()} yet (software-factory#89)'
-    factory_owner = (github_slug(remote_url(ROOT)) or '/').split('/')[0]
-    owner = (github_slug(remote_url(repo)) or '/').split('/')[0]
-    if owner != factory_owner:
-        return {}, (
-            f'! ready gate not installed: {owner} cannot call a private workflow of {factory_owner}; '
-            "copy ship-reviewed.yml into the owner's shared repository, as static.yml was (Braise-Lab/nestle-vn)"
-        )
-    return {READY_GATE_CALLER_PATH: READY_GATE_CALLER.format(owner=factory_owner, workflow=READY_GATE_WORKFLOW)}, None
-
-
 def text_diff(label, before, after):
     return ''.join(
         difflib.unified_diff(
@@ -381,11 +319,6 @@ def plan_rules(project, dry_run, out):
         out.append(f"! rules files left alone: software-factory's rules are not on {factory_ref()}, so no line can be told shared")
         return all(current[path] is not None for path in RULES.values())
     wanted = wanted_rules(current)
-    gate, note = ready_gate_plan(repo, ref)
-    if note:
-        out.append(note)
-    wanted.update(gate)
-    current.update({path: file_on(repo, ref, path) for path in gate})
     stale = {path: text for path, text in wanted.items() if current[path] != text}
     if not stale:
         out.append(f'= rules files: {", ".join(RULES.values())} on {ref} hold only project rules')
@@ -596,8 +529,6 @@ def check_project(project):
         failures.append(
             f'preRemove lacks the rescue hook <software-factory>/{RESCUE_HOOK}, so AO can delete unsaved work (bin/loop factory-setup {project["id"]} adds it)'
         )
-    # No workflow is required: a missing ready-gate workflow is no gap (the local receipt is the gate), and a broken one only warns.
-    warnings += caller_problems(repo, ref)
     try:
         ui = json.loads(file_on(repo, ref, 'ship.json') or '{}').get('ui') or {}
     except ValueError:
@@ -650,7 +581,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('project_id', nargs='*')
     parser.add_argument('--dry-run', action='store_true', help='print the diff and change nothing')
-    parser.add_argument('--check', action='store_true', help='change nothing; fail for each project that lacks the rules or the ready gate')
+    parser.add_argument('--check', action='store_true', help='change nothing; fail for each project that lacks the rules')
     parser.add_argument('--sync-rules', action='store_true', help='only the shared rules, for the named or every set-up project')
     args = parser.parse_args(argv)
     if args.check:

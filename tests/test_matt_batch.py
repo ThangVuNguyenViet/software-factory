@@ -42,6 +42,12 @@ FAKE_RUNPANE = textwrap.dedent("""\
         state['launched'].append({'profile': profile, 'prompt': prompt, 'args': args})
         json.dump(state, open(state_path, 'w'))
         print(json.dumps({'ok': True, 'run': run}))
+    elif args[:2] == ['todos', 'list']:
+        print(json.dumps({'ok': True, 'todos': state.get('todos', [])}))
+    elif args[:2] == ['todos', 'attach']:
+        state.setdefault('attached', []).append(args[2:])
+        json.dump(state, open(state_path, 'w'))
+        print(json.dumps({'ok': True}))
     else:
         sys.exit(f'fake runpane: {args}')
 """)
@@ -345,6 +351,25 @@ class MattBatch(unittest.TestCase):
         self.assertNotIn('--questions', card)
         self.assertEqual([c['label'] for c in json.loads(card[card.index('--choices') + 1])], ['Merge', 'Send back', 'Hold'])
         self.assertEqual(json.loads((scratch / 'merge.json').read_text())['merge'], [10])
+
+    def test_the_page_is_attached_to_the_batchs_todo_when_there_is_one(self):
+        pane = self.reviewed_batch()
+        batch_id = self.batch()['id']
+        state = self.state()
+        state['todos'] = [{'ref': 'T-3', 'title': 'Another', 'summary': 'unrelated', 'state': 'started'},
+                          {'ref': 'T-9', 'title': f'Matt batch {batch_id}', 'summary': '', 'state': 'started'}]  # fmt: skip
+        self.save(state)
+        scratch = self.root / 'scratch-attach'
+        self.assertEqual(self.step('page', pane, scratch=scratch).returncode, 0)
+        self.assertEqual(
+            self.state()['attached'], [['T-9', str(scratch / 'batch-review.html'), '--label', f'Batch {batch_id} review page']]
+        )
+
+    def test_no_todo_means_nothing_is_attached_and_the_page_still_builds(self):
+        pane = self.reviewed_batch()
+        scratch = self.root / 'scratch-none'
+        self.assertEqual(self.step('page', pane, scratch=scratch).returncode, 0)
+        self.assertNotIn('attached', self.state())
 
     def test_the_reply_is_read_by_code_into_merges_and_fixes(self):
         pane = self.reviewed_batch()

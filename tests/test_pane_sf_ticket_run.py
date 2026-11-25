@@ -63,7 +63,7 @@ class SfTicketRun(unittest.TestCase):
         shutil.copytree(ROOT / 'procedures' / 'ticket', self.sf / 'procedures' / 'ticket', ignore=shutil.ignore_patterns('__pycache__'))
         # The capture and UI check scripts share the change-id carry (sf#320) with bin/ship.
         (self.sf / 'libexec').mkdir()
-        for module in ('carry.py', 'gate_ledger.py'):
+        for module in ('carry.py',):
             shutil.copy(ROOT / 'libexec' / module, self.sf / 'libexec' / module)
         (self.sf / 'review').mkdir()
         for name in ('ui-review.mjs', 'ui-review-brief.md'):

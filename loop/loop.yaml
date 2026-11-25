@@ -12,11 +12,11 @@
 
 # What wakes the loop. Each event runs its steps in order; state accumulates from one step's output to the next.
 events:
-  ship:        [housekeep, sweep, list, dispatch]   # the owner pressed Merge on a review page's local Merge link (bin/ship merge-button)
-  merge:       [housekeep, sweep, list, dispatch]   # a merge seen on GitHub
-  ci:          [housekeep, sweep, list, dispatch]   # a subscribed PR's CI finished
-  thread-done: [housekeep, sweep, list, dispatch]   # a worker session ended, so room and blockers changed
-  accept:      [housekeep, sweep, list, dispatch]   # the owner pressed Accept on a research, plan or explainer page; with tickets named it runs --start instead
+  ship:        [housekeep, sweep, dispatch]   # the owner pressed Merge on a review page's local Merge link (bin/ship merge-button)
+  merge:       [housekeep, sweep, dispatch]   # a merge seen on GitHub
+  ci:          [housekeep, sweep, dispatch]   # a subscribed PR's CI finished
+  thread-done: [housekeep, sweep, dispatch]   # a worker session ended, so room and blockers changed
+  accept:      [housekeep, sweep, dispatch]   # the owner pressed Accept on a research, plan or explainer page; with tickets named it runs --start instead
 
 # What the loop may start by itself (owner, 2026-11-12: yes to autostart, at most 4 running). With `launch: false`, everything waits for the owner's `start <n>`.
 autostart:
@@ -47,9 +47,6 @@ run:
   sweep:
     script: scripts/sweep.py          # open, unassigned ready-for-agent issues, then legacy ticket files no issue carries, whose blockers are resolved or built (stack on that branch), checked by scripts/eligibility.py, split into the proposal, the stale list, the parked list and the tickets proposed to close
     adds: [proposal, stale, parked, running, queue_state, to_close, not_checked]
-  list:
-    script: scripts/needs_review.py   # the owner's single list: review pages to approve, tickets waiting on them, then the proposal
-    adds: [review]
   dispatch:
     script: scripts/dispatch.py       # writes the proposal and the `start`/`propose` tasks that fit the room to dispatch.json
     adds: [dispatch]

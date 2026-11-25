@@ -111,7 +111,7 @@ def workflow(cycle):
         '- Ready for review (no PR is ever a draft): a PR is up for review only when '
         + ', '.join(titles[s] for s in cycle['gate_ready'])
         + ' have their artifacts '
-        '(`bin/sdlc check --gate ready`, run by `ship/ready-gate.mjs`).',
+        '(`bin/sdlc check --gate ready`).',
         '- Ship (owner gate 2): the Merge button and the terminal ship command merge only when '
         + ', '.join(titles[s] for s in cycle['gate_merge'])
         + ' have theirs (`bin/sdlc check --gate merge`). The start items show in the PR table but never block ready or merge.',

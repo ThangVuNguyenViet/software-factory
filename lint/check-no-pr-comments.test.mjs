@@ -25,7 +25,7 @@ test('no script in this checkout posts a PR or issue comment', () => {
 
 test('every way a script posted a comment fails: one line, split argv, a POST a line away, fields with no -X, the API helpers', () => {
   const root = tree({
-    'ship/ready-gate.mjs': "ghCall(['api', '-X', 'POST', `repos/${repo}/issues/${n}/comments`, '-f', `body=${text}`]);\n",
+    'ship/notify.mjs': "ghCall(['api', '-X', 'POST', `repos/${repo}/issues/${n}/comments`, '-f', `body=${text}`]);\n",
     'ship/hack.mjs': "gh('pr', 'comment', pr, '--repo', repo, '--body', text);\n",
     'bin/note': "#!/bin/sh\ngh issue comment 5 --body-file note.md\n",
     'libexec/merge-button': "#!/usr/bin/env python3\nstatus, _ = gh(\n    'POST',\n    f'repos/{repo}/issues/{pr}/comments',\n    'body=x',\n)\n",
@@ -35,7 +35,7 @@ test('every way a script posted a comment fails: one line, split argv, a POST a 
   try {
     const found = findings(root).map((line) => line.split(': ')[0]);
     assert.deepEqual(found.sort(), [
-      'bin/note:2', 'libexec/merge-button:4', 'loop/scripts/fields.py:1', 'pi/tool.ts:1', 'ship/hack.mjs:1', 'ship/ready-gate.mjs:1',
+      'bin/note:2', 'libexec/merge-button:4', 'loop/scripts/fields.py:1', 'pi/tool.ts:1', 'ship/hack.mjs:1', 'ship/notify.mjs:1',
     ]);
     const run = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
     assert.equal(run.status, 1);

@@ -16,7 +16,6 @@ from common import PIN, WORKDIR, answer, base, git, state
 
 sys.path.insert(0, str(PIN / 'libexec'))
 import carry
-import gate_ledger
 
 report = Path(state()['report'])
 config_file = WORKDIR / 'ship.json'
@@ -24,7 +23,7 @@ ui = (json.loads(config_file.read_text()) if config_file.exists() else {}).get('
 changed = git('-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', f'{base()}...HEAD').splitlines()
 touched = [path for path in changed if carry.ui_path(path, ui.get('globs'))]
 os.chdir(WORKDIR)
-change = gate_ledger.change_of(base())
+change = carry.change_of(base())
 earlier = carry.earlier_ui(change) if ui.get('capture') and touched else None
 # A main move into ship.json may change the screens' globs or the capture itself, so it carries nothing.
 if earlier and 'ship.json' not in earlier['moved'] and not any(carry.ui_path(path, ui.get('globs')) for path in earlier['moved']):

@@ -32,6 +32,7 @@ class GateReuse(unittest.TestCase):
             **os.environ,
             'SHIP_SYSCTL': str(sysctl),
             'SHIP_GATE_LOCK': str(root / 'gate.lock'),
+            'PANE_SESSION_ID': '',
             'SHIP_GATE_CACHE': str(root / 'cache'),
             'SHIP_MEMORY_POLL_SECONDS': '0.1',
             'GIT_AUTHOR_NAME': 't',

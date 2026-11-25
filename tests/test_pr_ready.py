@@ -391,44 +391,5 @@ class ReportReview(unittest.TestCase):
         self.assertIn('Mermaid checks were skipped', done.stderr)
 
 
-def load_loop():
-    scripts = ROOT / 'loop' / 'scripts'
-    sys.path.insert(0, str(scripts))
-    try:
-        loader = importlib.machinery.SourceFileLoader('loop_for_pr_ready', str(scripts / 'loop.py'))
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        module = importlib.util.module_from_spec(spec)
-        loader.exec_module(module)
-        return module
-    finally:
-        sys.path.remove(str(scripts))
-
-
-class ReadyList(unittest.TestCase):
-    """The owner's list (loop/scripts/needs_review.py) offers to ship only pages whose PR pr-ready passes."""
-
-    def test_a_blocked_page_is_listed_apart_and_never_as_ship(self):
-        loop = load_loop()
-        with tempfile.TemporaryDirectory() as root:
-            for name, pr in (('ship-a', 1), ('ship-b', 2)):
-                folder = Path(root, 'plans/reports', name)
-                folder.mkdir(parents=True)
-                (folder / 'request.json').write_text(json.dumps({'pr': pr, 'summary': name, 'commit': 'abc'}))
-            asked = []
-
-            def ready(folder, pr, page):
-                asked.append(pr)
-                return 'PR 2 is DIRTY: it conflicts with its base' if pr == 2 else None
-
-            pages = loop.pending_pages(Path(root), everywhere=False, pulls=[], ready=ready)
-            self.assertEqual(sorted(asked), [1, 2])
-            text = loop.review_list([], pages)
-        self.assertIn('**Ship?** ship-a', text)
-        self.assertNotIn('**Ship?** ship-b', text)
-        self.assertIn('Not ready to ship', text)
-        self.assertIn('ship-b (PR 2): PR 2 is DIRTY', text)
-        self.assertIn('1 review page to ship', text)
-
-
 if __name__ == '__main__':
     unittest.main()

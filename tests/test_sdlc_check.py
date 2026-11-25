@@ -93,7 +93,7 @@ class SdlcCheck(unittest.TestCase):
             answers[f'repos/{REPO}/pulls/{p["number"]}'] = p
         return answers
 
-    def test_a_pr_with_every_artifact_passes_the_ready_gate(self):
+    def test_a_pr_with_every_artifact_passes_the_ready_stage(self):
         answers = self.base_answers(pull(5, GOOD_BODY, draft=True))
         done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '5')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -541,7 +541,7 @@ class Gaps(unittest.TestCase):
         done, _ = self.run_check(answers, '--gate', 'ready', '--repo', REPO, '--pr', '5')
         return done
 
-    def test_a_still_missing_bullet_with_no_ticket_link_fails_the_ready_gate(self):
+    def test_a_still_missing_bullet_with_no_ticket_link_fails_the_ready_stage(self):
         done = self.ready('\n## Still missing\n\n- Replies are not yet written by the model.\n')
         self.assertEqual(done.returncode, 1)
         self.assertIn('Every stated gap and stub has a ticket: "Replies are not yet written by the model." (under Not done', done.stdout)

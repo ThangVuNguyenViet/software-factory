@@ -7,20 +7,20 @@ The owner's command:
 An agent's:
   ship <pr> --page FILE [--summary T] [--base B] [--no-gate]   finish a PR: gate, stamped page, Merge link, signed receipt
                                                     (also `ship --pr N --page FILE`)
-  ship status [--repo OWNER/NAME] [--json]          open PRs and their next SDLC stage, then who holds the machine's gate and who waits
+  ship status [--repo OWNER/NAME] [--json]          open PRs and their next SDLC stage
   ship publish --pr N --commit SHA --page FILE      publish the page and link it, with the merge command, at the top of the PR
   ship train --repo OWNER/NAME [--dry-run]          one full gate for every open PR to main whose head has none: their heads merged onto
                                                     main, gated once, local/gate posted on each head on a pass (local-ci train)
 
 Steps the scripts run (`ship <step> --help` for each):
-  path | diff | gate [--static] [--now]             report folder, diff files, the project's checks (ship.json) in the machine queue
+  path | diff | gate [--static] [--now]             report folder, diff files, the project's checks (ship.json), one gate at a time on the Mac (runpane lock)
   pr-ready  pr-rebase  report-review  review-gate  review-page  local-ci  ci-state
-  merge-button  gate-run  gate-census  gate-report  gate-postgres  ratchet  ui-references  ui-audit  check-explainer  preflight
-Old names (bin/ship-merge, bin/pr-ready, ...) still run their step for one release and say the new form on stderr.
+  merge-button  gate-postgres  ratchet  ui-references  ui-audit  check-explainer  preflight
+Old names (bin/ship-merge, bin/pr-ready, ..., and `ship gate-run -- cmd`, which now runs cmd directly) still work for one release.
 Old GitHub path, deprecated: request-approval, record, merge --report DIR --pr N.
 
 Gate: ship.json "gateMode": "train" makes the full gate wait for `ship train` (gate.json trainWaiting; --now runs it alone; posting it starts the train, and request-approval accepts it); a step with "paths" runs only when the change touches them; ship.json "gateEnv" is set for the steps; a passed gate is
-reused for the same HEAD and merge-base trees (SHIP_GATE_CACHE, "off" to turn off; SHIP_GATE_TIMEOUT_SECONDS ends a stuck one); a main merge that leaves the PR's diff alone runs static steps and carries the rest (sf#320); `ship gate-report` counts gates per PR with causes (sf#319).
+reused for the same HEAD and merge-base trees (SHIP_GATE_CACHE, "off" to turn off; SHIP_GATE_TIMEOUT_SECONDS ends a stuck one); a main merge that leaves the PR's diff alone runs static steps and carries the rest (sf#320). In a Pane the heavy steps hold `runpane lock` ship-gate (SHIP_GATE_LOCK_NAME), so one gate runs at a time on the Mac.
 Environment: SHIP_GH, SHIP_PR_READY, SHIP_REPO replace gh, pr-ready and the repo. The worker's session, its code review and the old
 merge path go through the harness adapter (loop/scripts/harness.py: the session's own harness, else SF_HARNESS or the Mac's choice).
 """
@@ -29,6 +29,7 @@ import argparse
 import contextlib
 import fnmatch
 import json
+import math
 import os
 import re
 import shutil
@@ -42,7 +43,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
 sys.path.append(str(Path(__file__).resolve().parent.parent / 'loop' / 'scripts'))
 import carry
-import gate_ledger
 import harness
 import ship_steps
 import shipgate
@@ -94,24 +94,29 @@ def verdicts(report):
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
 
 
-MEMORY_POLL_SECONDS = float(os.environ.get('SHIP_MEMORY_POLL_SECONDS', 5))
-# Three readings in a row, so a passing peak does not stop a gate.
-MEMORY_CRITICAL_POLLS = 3
-# EX_TEMPFAIL: run it again later.
-EXIT_TRY_LATER = 75
+POLL_SECONDS = 5
 # What timeout(1) exits with when it ends a command.
 EXIT_TIMED_OUT = 124
 GATE_TIMEOUT_SECONDS = 3600
-memory_level = shipgate.memory_level
+# The gate's one-at-a-time lock in Pane (runpane lock): the name, how long it may be held, how long a gate waits for it.
+GATE_LOCK_NAME = os.environ.get('SHIP_GATE_LOCK_NAME') or 'ship-gate'
+GATE_LOCK_WAIT_MS = 45 * 60 * 1000
+# The lock outlives the gate's own timeout by this much, so a gate that runs its full time never loses the lock to a second one.
+GATE_LOCK_MARGIN_MINUTES = 5
 
 
 def gate_timeout(config):
-    """Seconds a whole gate may hold the machine's gate: SHIP_GATE_TIMEOUT_SECONDS, else ship.json's timeoutMinutes, else an hour."""
+    """Seconds a whole gate may run: SHIP_GATE_TIMEOUT_SECONDS, else ship.json's timeoutMinutes, else an hour."""
     raw = os.environ.get('SHIP_GATE_TIMEOUT_SECONDS')
     if raw:
         return float(raw)
     minutes = (config or {}).get('timeoutMinutes')
     return float(minutes) * 60 if isinstance(minutes, (int, float)) and minutes > 0 else float(GATE_TIMEOUT_SECONDS)
+
+
+def gate_lock_ttl(config):
+    """How long the gate's lock may be held, for `runpane lock --ttl`: the gate's timeout plus a margin, in whole minutes."""
+    return f'{math.ceil(gate_timeout(config) / 60) + GATE_LOCK_MARGIN_MINUTES}m'
 
 
 class Deadline:
@@ -202,7 +207,7 @@ def running(pid):
 
 def run_gate(command, deadline=None):
     """Runs the gate at low priority in a process group of its own, and ends whatever it left running, also when this is stopped.
-    When `deadline` (a Deadline) runs out the step is ended and EXIT_TIMED_OUT returned, so a hung suite frees the machine's gate."""
+    When `deadline` (a Deadline) runs out the step is ended and EXIT_TIMED_OUT returned, so a hung suite frees the gate lock."""
     if deadline is not None and deadline.left() <= 0:
         print('ship: did not start this step because the gate ran past its time limit.', flush=True)
         return EXIT_TIMED_OUT
@@ -215,16 +220,16 @@ def run_gate(command, deadline=None):
         raise SystemExit(143)
 
     signal.signal(signal.SIGTERM, stop)
-    critical, tree = 0, set()
+    tree = set()
     try:
         while True:
             try:
-                wait = MEMORY_POLL_SECONDS if deadline is None else max(0.01, min(MEMORY_POLL_SECONDS, deadline.left()))
+                wait = POLL_SECONDS if deadline is None else max(0.01, min(POLL_SECONDS, deadline.left()))
                 return child.wait(timeout=wait)
             except subprocess.TimeoutExpired:
                 if deadline is not None and deadline.left() <= 0:
                     print(
-                        'ship: stopped the gate because it ran past its time limit and the other gates on this machine wait for it.',
+                        'ship: stopped the gate because it ran past its time limit and the gates behind it wait for its lock.',
                         flush=True,
                     )
                     # A hung step may ignore SIGTERM; the slot is freed either way.
@@ -234,13 +239,7 @@ def run_gate(command, deadline=None):
                     except (ProcessLookupError, PermissionError):
                         pass
                     return EXIT_TIMED_OUT
-                critical = critical + 1 if memory_level() >= 4 else 0
-                if critical >= MEMORY_CRITICAL_POLLS:
-                    print(
-                        'ship: stopped the gate because memory pressure on this machine is critical. This is not a failure of the code; run `ship gate` again.',
-                        flush=True,
-                    )
-                    return EXIT_TRY_LATER
+                continue
     finally:
         tree |= descendants(child.pid)
         try:
@@ -276,12 +275,11 @@ def open_prs(repo):
 
 def status(args):
     """One read of where things stand: the open PRs of this checkout's repository (or --repo) with the next stage each lacks, from
-    GitHub; then the machine's gate from its local files only. Outside a GitHub checkout only the gate is shown."""
-    state = shipgate.snapshot()
+    GitHub. Outside a GitHub checkout it prints nothing."""
     repo = args.repo or repo_slug()
     prs, why = open_prs(repo) if repo else (None, None)
     if args.json:
-        print(json.dumps({**state, 'repo': repo, 'prs': prs, 'prsUnreadable': why}, indent=1))
+        print(json.dumps({'repo': repo, 'prs': prs, 'prsUnreadable': why}, indent=1))
         return
     if repo:
         print(f'open PRs of {repo}:' if prs or why else f'open PRs of {repo}: none')
@@ -290,8 +288,6 @@ def status(args):
         for row in prs or []:
             stage = row.get('not_in_cycle') and 'not in the cycle' or (f'next: {row["next"]}' if row.get('next') else 'ready to merge')
             print(f'  #{row["pr"]} {row["title"][:60]}: {stage}  {row["url"]}')
-        print()
-    print(shipgate.status_text(state))
 
 
 def path(_args):
@@ -338,14 +334,12 @@ def gate(args):
         and previous.get('commit') == head()
         and previous.get('base') == base
     ):
-        note_cause(args, base, 'cached')
         print(f'gate already passed for {head()[:9]}; report {report}')
         return
     cached = None if (args.unrunnable or args.static) else gate_cache_read(base)
     if cached:
         (report / 'gate.json').write_text(json.dumps({**cached, 'commit': head(), 'base': base, 'cachedFrom': cached['commit']}, indent=1))
         write_diff(report, base)
-        note_cause(args, base, 'cached')
         print(f'gate already passed on the same files ({cached["commit"][:9]}, same base files); report {report}')
         return
     write_diff(report, base)
@@ -354,14 +348,12 @@ def gate(args):
         (report / 'gate.json').write_text(
             json.dumps({'ok': True, 'unrunnable': args.unrunnable, 'commit': head(), 'base': base, 'steps': []}, indent=1)
         )
-        note_cause(args, base, 'unrunnable')
         print(f'gate marked unrunnable: {args.unrunnable}')
         return
     if markdown_only_changes(base):
         (report / 'gate.json').write_text(
             json.dumps({'ok': True, 'commit': head(), 'base': base, 'steps': [], 'markdownOnly': True}, indent=1)
         )
-        note_cause(args, base, 'markdown')
         print(f'only Markdown changed, so no suite ran; report {report}')
         return
     config = read_json('ship.json')
@@ -369,7 +361,6 @@ def gate(args):
     passed = None if (args.static or args.now or os.environ.get('SHIP_GATE_NOW') == '1') else train_passed(head())
     if passed:
         (report / 'gate.json').write_text(json.dumps({**passed, 'commit': head()}, indent=1))
-        note_cause(args, base, 'train-passed')
         print(f'the train gate already passed {head()[:9]} (train {passed["train"]["commit"][:9]}); report {report}')
         return
     if waits_for_train(config, args):
@@ -381,10 +372,9 @@ def gate(args):
         print(
             f'ship.json gateMode is "train": {head()[:9]} waits for the train gate (`ship train`); `ship gate --now` runs it alone; report {report}'
         )
-        note_cause(args, base, 'waits-for-train')
         return
     planned = gate_steps(config)
-    change = gate_ledger.change_of(base)
+    change = carry.change_of(base)
     carried = None if args.static else carried_steps(change, planned)
     if args.static:
         planned = [step for step in planned if step['static']]
@@ -393,20 +383,18 @@ def gate(args):
                 'ship: ship.json lists no static steps, so `ship gate --static` would pass without checking anything; mark the lint, type and rule steps "static": true.'
             )
     code, steps = 0, []
-    ticket = {'pr': args.pr, 'head': head(), 'static': bool(args.static), 'report': str(report.resolve())}
     try:
         guard = shipgate.worktree_guard(' '.join(sys.argv)).__enter__()
+        shipgate.require_free_disk([os.getcwd()])
     except shipgate.GateAlreadyRunning as error:
+        sys.exit(f'ship: {error}')
+    except shipgate.DiskTooFull as error:
+        guard.__exit__()
         sys.exit(f'ship: {error}')
     stack = contextlib.ExitStack()
     stack.push(guard)
-    try:
-        slot = stack.enter_context(shipgate.machine_gate(ticket))
-    except shipgate.DiskTooFull as error:
-        stack.close()
-        sys.exit(f'ship: {error}')
-    with stack:
-        # A step that calls bin/gate-run (a project's own gate script) runs inside this slot instead of queueing behind it.
+    with stack, gate_lock(gate_lock_ttl(config)):
+        # A step that runs a project's own gate script, or ship itself, runs in place instead of detaching again.
         os.environ['SHIP_GATE_HELD'] = str(os.getpid())
         # The ref this change is measured against, for steps that diff (ticket trailers, new clones): the PR's own base on a stack.
         os.environ['SHIP_BASE'] = base
@@ -441,12 +429,9 @@ def gate(args):
                     'static': step['static'],
                     'exitCode': code,
                     'seconds': round(time.time() - started),
-                    **({'stoppedForMemory': True} if code == EXIT_TRY_LATER else {}),
                     **({'timedOut': True} if code == EXIT_TIMED_OUT else {}),
                 }
             )
-            if code == EXIT_TIMED_OUT:
-                slot.timed_out = True
     result = {
         'ok': code == 0,
         'commit': head(),
@@ -455,52 +440,45 @@ def gate(args):
         **({'staticOnly': True} if args.static else {}),
         **({'carriedFrom': carried['commit']} if any(step.get('carried') for step in steps) else {}),
         **({'timedOut': True} if code == EXIT_TIMED_OUT else {}),
-        **({'ranUnderMemoryPressure': slot.ran_under_pressure} if slot.ran_under_pressure else {}),
     }
     (report / 'gate.json').write_text(json.dumps(result, indent=1))
     if result['ok'] and not args.static:
         gate_cache_write(base, result)
         carry.keep_gate(change, result)
     failed = next((step['step'] for step in steps if step.get('exitCode')), None)
-    ran_full = any('exitCode' in step and not step['static'] for step in steps)
-    ran = 'static' if args.static else ('carried' if result.get('carriedFrom') and not ran_full else 'full')
-    note_cause(args, base, ran, ok=code == 0, **({'mainTouchedChange': carried['mainTouchedChange']} if carried else {}))
     print(f'gate {"passed" if code == 0 else f"FAILED at {failed}"}; report {report}')
     sys.exit(code)
 
 
-def note_cause(args, base, ran, ok=None, **extra):
-    """One line in the gate ledger (libexec/gate_ledger.py, sf#319): why this gate ran and what it did. Warns on stderr when this change
-    has executed more gates in a day than ship.json gateBudget.maxRuns (default 4), or when a main merge alone ran the full suite."""
-    try:
-        branch = sh(['git', 'rev-parse', '--abbrev-ref', 'HEAD']).stdout.strip() or None
-        change = gate_ledger.change_of(base)
-        entry = gate_ledger.record(
-            {
-                'repo': repo_slug(),
-                'branch': branch,
-                'pr': str(args.pr) if args.pr else None,
-                'head': head(),
-                'base': base,
-                **{name: value for name, value in change.items() if name != 'files'},
-                'files': len(change['files']),
-                'static': bool(args.static),
-                'ran': ran,
-                **({'ok': ok} if ok is not None else {}),
-                **extra,
-            }
-        )
-        limit = int(((read_json('ship.json') or {}).get('gateBudget') or {}).get('maxRuns') or gate_ledger.DEFAULT_MAX_RUNS)
-    except (OSError, ValueError, TypeError):
+@contextlib.contextmanager
+def gate_lock(ttl):
+    """One gate at a time on this Mac: `runpane lock` named ship-gate, held while the steps run and released after them. Outside a Pane
+    (no PANE_SESSION_ID, or no runpane) there is nothing to take and the gate runs at once."""
+    binary = (os.environ.get('PANE_RUNPANE_BIN') or shutil.which('runpane')) if os.environ.get('PANE_SESSION_ID') else None
+    if not binary:
+        yield
         return
-    if ran == 'full' and entry['cause'] == 'main-merge' and not entry.get('mainTouchedChange'):
-        print('ship: warning: only main moved under this change since its last gate, yet the full gate ran (sf#319)', file=sys.stderr)
-    runs = gate_ledger.runs_for(entry, time.time() - 86400)
-    if ran in gate_ledger.EXECUTED and runs > limit:
-        print(
-            f'ship: warning: {gate_ledger.key_of(entry)} has run {runs} gates in 24 h, over gateBudget.maxRuns {limit}; `ship gate-report` shows why',
-            file=sys.stderr,
-        )
+    taken = sh(
+        [
+            binary,
+            'lock',
+            'acquire',
+            '--name',
+            GATE_LOCK_NAME,
+            '--ttl',
+            ttl,
+            '--wait',
+            str(GATE_LOCK_WAIT_MS),
+            '--note',
+            'ship gate',
+        ]
+    )
+    if taken.returncode:
+        sys.exit(f'ship: could not take the {GATE_LOCK_NAME} lock: {(taken.stderr or taken.stdout).strip()[-300:]}')
+    try:
+        yield
+    finally:
+        sh([binary, 'lock', 'release', '--name', GATE_LOCK_NAME])
 
 
 def carried_steps(change, planned):
@@ -731,15 +709,6 @@ def approval_document(report, summary, commit, gate_result, since, documents):
         ]
     if gate_result.get('unrunnable'):
         lines += [f'**Checks not run here:** {gate_result["unrunnable"]}', '']
-    pressure = gate_result.get('ranUnderMemoryPressure')
-    if pressure:
-        lines += [
-            (
-                f'**Checks ran under critical memory pressure** (level {pressure["level"]}) after waiting '
-                f'{round(pressure["waitedSeconds"] / 60)} min for it to fall.'
-            ),
-            '',
-        ]
     asked = [item['notes'] for item in verdicts(report) if item['verdict'] == 'changes' and item.get('notes')]
     if asked:
         lines += ['## What you asked for last time', '', asked[-1], '']
@@ -1041,11 +1010,23 @@ def default_path(argv):
     return module.main(argv, prog='ship')
 
 
+def gate_run(argv):
+    """`ship gate-run [flags] -- command...`, kept for one release (sf#344) because hackathon's ship-gate.mjs, ship/run.sh and
+    capture.py still call it: there is no machine queue any more, so it drops its flags and runs the command in place."""
+    command = argv[argv.index('--') + 1 :] if '--' in argv else argv
+    if not command:
+        sys.exit('ship gate-run: no command after --')
+    print('ship: `ship gate-run` is retired (sf#344) and runs the command directly; call it without the wrapper.', file=sys.stderr)
+    os.execvp(command[0], command)
+
+
 def main():
     argv = sys.argv[1:]
     if not argv or argv[0] in ('-h', '--help'):
         print(__doc__)
         sys.exit(0 if argv else 2)
+    if argv[0] == 'gate-run':
+        gate_run(argv[1:])
     if argv[0] in REMOVED:
         sys.exit(f'ship: `ship {argv[0]}` is {REMOVED[argv[0]]}.')
     if argv[0].isdigit():

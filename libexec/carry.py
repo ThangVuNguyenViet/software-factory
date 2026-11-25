@@ -1,7 +1,7 @@
 """Skip unchanged (sf#320): a main merge that leaves a PR's own diff alone keeps its gate, its captures and its UI review.
 
 Owner, 2026-11-20: "every main merge -> rebase SHOULD NOT CAUSE A RE-REVIEW OR RE-GATE". Merge queues gate a change once on top of the
-queue, and Chromatic's TurboSnap carries a baseline whose files did not change; this does the same per change id (gate_ledger.change_of:
+queue, and Chromatic's TurboSnap carries a baseline whose files did not change; this does the same per change id (`change_of` below:
 `git patch-id --stable` of the PR's diff over its merge base).
 
 The machine keeps, per project under the gate cache (SHIP_GATE_CACHE, "off" turns this off too):
@@ -25,6 +25,20 @@ def git(*args):
     # Paths as they are, never quoted: a quoted non-ASCII name would match no glob (core.quotePath).
     done = subprocess.run(['git', '-c', 'core.quotePath=false', *args], capture_output=True, text=True, check=False)
     return done.stdout.strip() if done.returncode == 0 else ''
+
+
+def change_of(base):
+    """{mergeBase, changeId, files} of HEAD against `base`: the PR's own diff, whatever main did since."""
+    merge_base = git('merge-base', 'HEAD', base)
+    if not merge_base:
+        return {'mergeBase': None, 'changeId': None, 'files': []}
+    patch = subprocess.run(['git', 'diff', '--binary', merge_base, 'HEAD'], capture_output=True, check=False).stdout
+    change_id = None
+    if patch:
+        done = subprocess.run(['git', 'patch-id', '--stable'], input=patch, capture_output=True, check=False)
+        change_id = (done.stdout.decode().split() or [None])[0]
+    files = [name for name in git('diff', '--name-only', '--no-renames', merge_base, 'HEAD').split('\n') if name]
+    return {'mergeBase': merge_base, 'changeId': change_id or 'empty', 'files': files}
 
 
 def expand(glob):

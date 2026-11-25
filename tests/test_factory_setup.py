@@ -577,24 +577,6 @@ class FactorySetupCheck(Fixture):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('bin/loop factory-status cannot read its PRs', result.stdout)
 
-    def test_a_caller_without_write_permissions_fails(self):
-        self.install_rules()
-        self.state_config(self.configured())
-        workflows = self.repo / '.github' / 'workflows'
-        workflows.mkdir(parents=True)
-        (workflows / 'ship-reviewed-checks.yml').write_text(
-            'jobs:\n  r:\n    uses: acme/software-factory/.github/workflows/ship-reviewed.yml@main\n'
-        )
-        self.commit('.github')
-        result = self.check('app')
-        self.assertIn('calls the ready gate without statuses: write, pull-requests: write', result.stdout)
-        self.assertNotIn('app: lacks', result.stdout, 'a broken workflow is a warning, never a gap')
-
-    def test_the_caller_it_installs_grants_the_permissions(self):
-        fs = load_factory_setup()
-        for grant in fs.CALLER_PERMISSIONS:
-            self.assertIn(grant, fs.READY_GATE_CALLER)
-
     def test_setup_adds_the_rescue_hook_keeping_other_pre_remove_steps_and_check_then_passes_it(self):
         self.state_config({'preRemove': ['make clean']})
         self.setup()

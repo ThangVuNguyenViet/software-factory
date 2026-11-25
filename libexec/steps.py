@@ -30,9 +30,6 @@ ENTRIES = {
         'local-ci': 'local-ci',
         'ci-state': 'ci-state',
         'merge-button': 'merge-button',
-        'gate-run': 'gate-run',
-        'gate-census': 'gate-census',
-        'gate-report': 'gate-report',
         'gate-postgres': 'gate-postgres',
         'ratchet': 'ratchet',
         'ui-references': 'ui-references',
@@ -89,7 +86,6 @@ NEW_STEPS = {
     'reference-verdicts',
     'preflight',
     'pi-cost',
-    'gate-report',
     'retro-check',
 }
 # Old bin/ name -> (entry, verb).

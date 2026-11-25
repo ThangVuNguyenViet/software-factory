@@ -8,7 +8,7 @@
    "merge_commit_sha": "98541482fdd34bde5c4d83ebe8c60ea0dd07bae3",
    "html_url": "https://github.com/ThangVuNguyenViet/software-factory/pull/116",
    "head": {
-    "ref": "ao/ship-gate-fifo/gate-run",
+    "ref": "ao/ship-gate-fifo/gate-lock",
     "sha": "e83569b7a93513bebd9538f01856ede134d6777e"
    },
    "base": {

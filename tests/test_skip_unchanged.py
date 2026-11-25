@@ -22,7 +22,6 @@ class Repo(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.repo, self.report, self.ran = self.root / 'repo', self.root / 'report', self.root / 'ran'
-        self.ledger = self.root / 'causes.jsonl'
         self.repo.mkdir()
         sysctl = self.root / 'sysctl'
         sysctl.write_text('#!/bin/sh\necho 1\n')
@@ -32,8 +31,7 @@ class Repo(unittest.TestCase):
             'SHIP_SYSCTL': str(sysctl),
             'SHIP_GATE_LOCK': str(self.root / 'gate.lock'),
             'SHIP_GATE_CACHE': str(self.root / 'cache'),
-            'SHIP_GATE_CAUSES': str(self.ledger),
-            'SHIP_MEMORY_POLL_SECONDS': '0.1',
+            'PANE_SESSION_ID': '',
             'SHIP_REPO': 'o/r',
             'GIT_AUTHOR_NAME': 't',
             'GIT_AUTHOR_EMAIL': 't@t',
@@ -96,9 +94,6 @@ class Repo(unittest.TestCase):
         self.ran.unlink(missing_ok=True)
         return found
 
-    def last(self):
-        return json.loads(self.ledger.read_text().splitlines()[-1])
-
 
 class GateCarry(Repo):
     def setUp(self):
@@ -117,7 +112,6 @@ class GateCarry(Repo):
         self.assertEqual(self.runs(), ['lint'])
         self.assertEqual(gate['carriedFrom'], self.first)
         self.assertEqual({s['step']: s.get('carried') for s in gate['steps']}, {'lint': None, 'tests': self.first, 'web tests': self.first})
-        self.assertEqual((self.last()['cause'], self.last()['ran']), ('main-merge', 'carried'))
         # A second main merge carries again, from the head the first carry passed on.
         second = self.git('rev-parse', 'HEAD')
         self.main_moves('c.py', text='c = 1\n')
@@ -126,15 +120,10 @@ class GateCarry(Repo):
 
     def test_a_main_merge_into_a_file_the_change_touches_runs_that_suite(self):
         self.main_moves('a.py', 30, 'a30 = "main"\n')  # far from the PR's hunk, so the PR's diff is unchanged
-        self.assertEqual(self.last()['changeId'], json.loads(self.ledger.read_text().splitlines()[0])['changeId'])
         gate = self.gate()
         self.assertEqual(self.runs(), ['lint', 'tests'])
         self.assertEqual(gate['carriedFrom'], self.first)  # web tests: main did not touch web/
-        self.assertEqual((self.last()['ran'], self.last()['mainTouchedChange']), ('full', True))
-        report = subprocess.run(
-            [sys.executable, str(ROOT / 'libexec' / 'gate-report'), '--check'], env=self.env, capture_output=True, check=False
-        )
-        self.assertEqual(report.returncode, 0, report.stderr)
+        self.assertEqual({s['step']: s.get('carried') for s in gate['steps']}, {'lint': None, 'tests': None, 'web tests': self.first})
 
     def test_a_main_merge_under_a_steps_paths_runs_that_step(self):
         self.main_moves('web/other.ts', text='main\n')
@@ -145,7 +134,6 @@ class GateCarry(Repo):
         self.edit_line('a.py', 1, 'a1 = "fix"\n')
         self.gate()
         self.assertEqual(self.runs(), ['lint', 'tests', 'web'])
-        self.assertEqual(self.last()['cause'], 'fix')
         self.git('switch', '-q', 'main')
         self.write_config({'timeoutMinutes': 30})
         self.git('commit', '-qam', 'config')
@@ -207,7 +195,6 @@ class UiCarry(Repo):
     def ship_review(self, report):
         """What ui_check.py does on a shipped review: keep the pairs and the review under the change id."""
         import carry
-        import gate_ledger
 
         head = self.git('rev-parse', 'HEAD')
         (report / 'ui-review.md').write_text(self.REVIEW.format(commit=head))
@@ -215,7 +202,7 @@ class UiCarry(Repo):
         os.chdir(self.repo)
         try:
             os.environ['SHIP_GATE_CACHE'] = self.env['SHIP_GATE_CACHE']
-            carry.keep_ui(gate_ledger.change_of('main'), report, head)
+            carry.keep_ui(carry.change_of('main'), report, head)
         finally:
             os.chdir(cwd)
             os.environ.pop('SHIP_GATE_CACHE', None)

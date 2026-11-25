@@ -608,18 +608,6 @@ def build_steps(items, tree, binary, ldflags):
     return steps
 
 
-# The steps that load the machine like a test suite; they wait their turn in the machine's gate (bin/ship gate-run) like any `ship gate`.
-GATED_STEPS = ('go test', 'typecheck', 'vitest')
-
-
-def gated(name, cmd):
-    """`cmd` run through bin/ship gate-run when it is a heavy step, so it waits for the machine's gate instead of running beside a project's
-    gate. AO_PATCH_NO_GATE=1 runs it directly (the tests, which fake every command)."""
-    if name not in GATED_STEPS or os.environ.get('AO_PATCH_NO_GATE'):
-        return cmd
-    return [sys.executable, str(ROOT / 'libexec' / 'gate-run'), '--label', f'ao-patch {name}', '--', *map(str, cmd)]
-
-
 def vitest_failed_files(output):
     """The test files vitest reported as failed (` FAIL  path > test`), in order, without duplicates."""
     files = re.findall(r'^\s*FAIL\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\b', re.sub(r'\x1b\[[0-9;]*m', '', output), re.MULTILINE)
@@ -653,13 +641,13 @@ def build(tag=None, respawn=False):
         ldflags.append(f'-X {CLI_PKG}.defaultWorkOSClientID={client}')
     env = {**build_env(), 'CGO_ENABLED': '0'}
     for name, cmd, cwd in build_steps(items, tree, binary, ldflags):
-        p = run(gated(name, cmd), cwd=cwd, env=env)
+        p = run(cmd, cwd=cwd, env=env)
         output = LOGS / tag / f'{re.sub(r"[ /]", "-", name)}.log'
         output.write_text(f'$ (cd {cwd} && {" ".join(map(str, cmd))})\n{p.stdout}{p.stderr}')
         if p.returncode and name == 'vitest' and (failed := vitest_failed_files(p.stdout + p.stderr)):
             # A timeout under load is not a patch failure: run only the failed files once more before handing off.
             again = ['npx', 'vitest', 'run', '--no-file-parallelism', *failed]
-            p = run(gated(name, again), cwd=cwd, env=env)
+            p = run(again, cwd=cwd, env=env)
             with open(output, 'a') as f:
                 f.write(f'\n$ (cd {cwd} && {" ".join(again)})  # retry of the failed files\n{p.stdout}{p.stderr}')
             print(f'  retried   vitest on {len(failed)} failed file(s): {"passed" if p.returncode == 0 else "failed again"}')

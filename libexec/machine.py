@@ -7,7 +7,7 @@ Limits come from the `capacity` object of a project's ship.json (its checkout on
   maxWorktrees         15  AO worktrees of the project ($AO_DATA_DIR/worktrees/<project>); bin/machine prune-worktrees removes those of
                            exited and terminated sessions
   previewServers       []  regular expressions for the project's preview servers (hackathon: "serve-studio-preview[.]mjs"); one whose
-                           parent has exited is a leftover that bin/ship gate-census lists
+  previewServers       []  regular expressions for the project's preview servers (hackathon: "serve-studio-preview[.]mjs")
   diskFloorGiB         10  bin/machine disk-report alerts below this much free disk
   softDiskGiB, softSwapPercent   25, 85  bin/machine cleanup's soft line: under this free disk or over this swap, clean up
   hardDiskGiB, hardSwapPercent   10, 95  bin/machine cleanup's hard line: the same clean-up, reported as urgent (owner, item 13, 2026-11-13)

@@ -26,6 +26,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pane_todos
+
 # A tab's shell rebuilds PATH from the login profile; a test puts its fakes first here.
 if os.environ.get('SF_PANE_PATH_PREFIX'):
     os.environ['PATH'] = f'{os.environ["SF_PANE_PATH_PREFIX"]}:{os.environ.get("PATH", "")}'
@@ -303,6 +306,8 @@ def page(state):
         'page.md', f'# The review page\n\n{state["page"]}\n\nPR #{state["pr"]} at {state["reviewed_head"]}\n\n`{state["merge_command"]}`\n'
     )
     runpane('panels', 'open', '--url', Path(state['page']).as_uri(), '--title', f'Review #{state["pr"]}', '--no-focus', '--yes')
+    # The page is on the ticket's to-do, where the owner's list and its Accept card are (sf#344).
+    pane_todos.attach(runpane, pane_todos.find(runpane, f'{state["repo"]}#{state["number"]}'), state['page'], f'Review page #{state["pr"]}')
 
 
 def changes(state):

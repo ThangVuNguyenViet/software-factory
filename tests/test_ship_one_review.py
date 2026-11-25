@@ -59,6 +59,7 @@ class OneReviewPerHead(unittest.TestCase):
             'SHIP_PAGE_KEY': str(self.state / 'key'),
             'SHIP_LEDGER_DIR': str(self.state / 'ledger'),
             'SHIP_GATE_LOCK': str(self.state / 'gate.lock'),
+            'PANE_SESSION_ID': '',
             'SHIP_SYSCTL': 'true',
             'MERGE_BUTTON_PORT': '1',
             'GIT_AUTHOR_NAME': 't',

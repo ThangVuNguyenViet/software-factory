@@ -5,7 +5,7 @@
   ao              Agent Orchestrator: `ao spawn --project <p> --issue <n>` starts a worker session; `ao session ls --json` says what runs.
   claude-project  a Claude Code Project: its coordinator starts each thread. The loop writes what can start and each start request to
                   the start queue (below); the coordinator reads it, opens a thread per request and marks it started, then done.
-  none            propose only: nothing starts; the proposal stays in plans/reports/loop/needs-review.md and dispatch.json.
+  none            propose only: nothing starts; the proposal stays in dispatch.json.
 
 The harness is SF_HARNESS, else the one word in <ledger>/loop/harness (this Mac's choice, no PR needed; the merge reaction runs
 detached from launchd, so a shell's SF_HARNESS never reaches it), else loop.yaml `harness.use`. <ledger> is SHIP_LEDGER_DIR, default
