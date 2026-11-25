@@ -9,8 +9,8 @@ flowchart LR
   C[issue labelled or closed] --> G
   G -- pushes the job --> R[runner on the Mac, label ticket-loop]
   R --> O[on_github.py: fast-forward software-factory main, log event]
-  O --> L[run_loop.py: housekeep, sweep, list, dispatch]
-  L --> N[needs-review.md: what can start, nothing posted on GitHub]
+  O --> L[run_loop.py: housekeep, sweep, dispatch]
+  L --> N[dispatch.json: what can start, nothing posted on GitHub]
   N -- owner: start n --> S[run_loop.py --start n]
   S --> AO[launch.py: ao session ls, then ao spawn --project p --issue n]
   AO --> W[AO worker: build, review page, ao review trigger]

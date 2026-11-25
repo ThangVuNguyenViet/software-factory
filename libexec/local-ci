@@ -12,8 +12,8 @@ and should not rely on github actions & things at all. Issues and PRs are meant 
   local-ci train --repo OWNER/NAME [--pr N ...] [--exclude N ...] [--dry-run] [--json]     (also `ship train`)
         One full gate for every open PR to the default branch whose head has no passing local/gate (owner, 2026-11-18, sf#239). Takes
         each non-draft PR whose head has no local/gate, or one that waits for the train or could not run; leaves out a head that passed,
-        failed its own gate, or is running or queued in the machine gate. Merges the heads in PR order onto the default branch in a
-        throwaway worktree (a PR that conflicts is left out and named), runs `ship gate --now` there once through the machine queue,
+        or failed its own gate. Merges the heads in PR order onto the default branch in a
+        throwaway worktree (a PR that conflicts is left out and named), runs `ship gate --now` there once,
         and on a pass posts local/gate success, naming the train commit, on each head that has not moved, and records it as that head's
         full result. On a failure no head is blamed: each goes back to waiting, and the output names the failed step and, when only one
         PR touches that step's paths, that PR. --dry-run lists what it would take and stops. The report stays in
@@ -378,21 +378,7 @@ def gate_status(repo, sha):
     return next((s for s in combined.get('statuses', []) if s.get('context') == CONTEXTS['full']), None)
 
 
-def gated_heads():
-    """Heads that hold or wait for a place in the machine gate: a gate already runs or will run for them."""
-    sys.path.insert(0, str(ROOT / 'libexec'))
-    try:
-        import shipgate
-
-        view = shipgate.snapshot()
-    except (ImportError, OSError, ValueError, KeyError) as error:  # the queue is advice here; a train still runs without it
-        print(f'local-ci train: could not read the machine gate queue: {error}', file=sys.stderr)
-        return set()
-    # Only a ship gate's own place counts; a capture or other gate-run (it has a label) runs no gate for the head.
-    return {str(who['head']) for who in view.get('holders', []) + view.get('queue', []) if who.get('head') and not who.get('label')}
-
-
-def train_candidates(repo, pulls, only=(), exclude=(), queued=frozenset(), status_of=None):
+def train_candidates(repo, pulls, only=(), exclude=(), status_of=None):
     """Splits the open PRs into those the train takes and those it leaves, each left one with why."""
     status_of = status_of or (lambda sha: gate_status(repo, sha))
     take, leave = [], []
@@ -404,8 +390,6 @@ def train_candidates(repo, pulls, only=(), exclude=(), queued=frozenset(), statu
             why = 'excluded'
         elif pull['draft']:
             why = 'draft'
-        elif any(pull['head'].startswith(head) or head.startswith(pull['head']) for head in queued):
-            why = 'its own gate is running or queued on the Mac'
         else:
             status = status_of(pull['head'])
             state, text = (status or {}).get('state'), (status or {}).get('description') or ''
@@ -474,7 +458,7 @@ MAX_TRAINS_IN_A_ROW = 5
 def waiting_pulls(repo, only=(), exclude=()):
     """(the PRs a train takes now, those it leaves with why, the default branch)."""
     default = (gh_api(f'repos/{repo}') or {}).get('default_branch', 'main')
-    take, leave = train_candidates(repo, open_pulls(repo, default), set(only), set(exclude), gated_heads())
+    take, leave = train_candidates(repo, open_pulls(repo, default), set(only), set(exclude))
     return take, leave, default
 
 

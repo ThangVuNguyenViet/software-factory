@@ -1,6 +1,5 @@
 #!/bin/sh
-# git pre-push hook (sf#336), for every agent whatever its harness: refuses a push to main (work lands through a PR the owner
-# merges), and runs the repo's fast checks (libexec/fast-checks) on the commit being pushed, unless that commit's tree already
+# git pre-push hook (sf#336), for every agent whatever its harness: allows a push to main (software-factory merges locally, no PR; owner, 2026-11-26), and runs the repo's fast checks (libexec/fast-checks) on the commit being pushed, unless that commit's tree already
 # passed them. Install per clone with a one-line .git/hooks/pre-push that runs this file with "$@" and stdin.
 
 sf="${SOFTWARE_FACTORY:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -8,10 +7,6 @@ head_sha=$(git rev-parse HEAD 2>/dev/null)
 check=0
 
 while read -r local_ref local_sha remote_ref remote_sha; do
-  if [ "$remote_ref" = "refs/heads/main" ] && [ "$local_sha" != "0000000000000000000000000000000000000000" ]; then
-    echo "pre-push: refusing a push to main; push a branch and open a PR" >&2
-    exit 1
-  fi
   [ "$local_sha" = "$head_sha" ] && check=1
 done
 

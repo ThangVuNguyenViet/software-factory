@@ -8,7 +8,7 @@
 # the page; a stopped round records its outcome and ends on one card; the owner's changes start a new run.
 format: pane-profile/1
 name: sf-ticket
-version: 0.2.0
+version: 0.2.2
 extends: greenfield@^1.0
 title: Build a ticket, review it, and wait for the owner's Merge
 description: The survey checks the run's worktree, the builder builds test-first, scripts run the preflight, the gate and the page, the reviewers read the head, QA tries it, and the owner merges from the review page.
@@ -45,9 +45,9 @@ flow:
   survey:    { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" survey', title: In-flight survey,
                outcomes: { clear: implement, refused: stopped } }
   implement: { agent: implementer,
-               goal: "Build the ticket test-first and commit it: read .pane/scratch/survey.md (the ticket, the work in flight and the method) and, when it exists, .pane/scratch/preflight.md (a failed preflight to fix first)",
+               goal: "Build the ticket test-first and commit it: read .pane/scratch/survey.md (the ticket, the work in flight and the method) and, when it exists, .pane/scratch/preflight.md (a failed preflight to fix first). When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report.",
                outcomes: { pushed: preflight, needs you: unblock-builder } }
-  unblock-builder: { ask: Unblock the builder, next: implement }
+  unblock-builder: { ask: The builder is blocked; its summary says what it needs, choices: { Retry the build: implement, Stop this ticket: end } }
   preflight: { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" preflight', title: Preflight,
                outcomes: { green: gate, red: implement } }
   gate:      { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" gate', title: Gate and captures,

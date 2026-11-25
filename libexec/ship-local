@@ -6,11 +6,11 @@ no GitHub REST or GraphQL call. `libexec/ship-local` is the old name: run direct
 
 Run in the PR's worktree, with the review page FILE built (bin/ship review-page build) and everything committed. It:
   1. writes the local Merge link for HEAD (bin/ship merge-button's link: the ledger records that the page shows HEAD), and
-     a signed receipt (ship-local-receipt/1, below) with the gate queued at its place in the machine queue;
+     a signed receipt (ship-local-receipt/1, below) with the gate not yet started (state queued: waiting for the ship-gate lock);
   2. stamps FILE (ship/stamp.mjs) with the head sha, the PR link, the Merge link and the gate's state, and posts it to the worker's
      thread through the worker's harness (loop/scripts/harness.py post_page; a harness without a thread says where the page is), so
      the owner has the page while the gate waits;
-  3. runs `bin/ship gate` (the machine queue, which starts gates while the Mac has room), and when it ends restamps the page, rewrites the receipt with the
+  3. runs `bin/ship gate` (one gate at a time on the Mac, through runpane lock ship-gate), and when it ends restamps the page, rewrites the receipt with the
      gate's result and posts the page once more with that result;
   4. when the gate passed, the one code review (libexec/ship_review.py): the harness's own reviewer, started at most once per head, skipped
      for a change of docs, lock or generated files only (ship.json review.skip), at ship.json review.effort (default medium). The
@@ -48,7 +48,6 @@ sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 import harness
 import ledger
 import ship_review
-import shipgate
 
 SCHEMA = 'ship-local-receipt/1'
 PORT = int(os.environ.get('MERGE_BUTTON_PORT', '8765'))
@@ -137,15 +136,6 @@ def merge_link(repo, pr, head, page):
     ledger.record_reviewed(repo, pr, head, page=str(page), via='ship-local')
     query = '&'.join(f'{k}={v}' for k, v in (('repo', repo.replace('/', '%2F')), ('pr', pr), ('sha', head)))
     return f'http://127.0.0.1:{PORT}/merge?{query}'
-
-
-def queue_position():
-    """This checkout's place in the machine queue, or None (running, or not queued)."""
-    top = git('rev-parse', '--show-toplevel')
-    for ticket in shipgate.snapshot()['queue']:
-        if ticket.get('checkout') == top:
-            return ticket['position']
-    return None
 
 
 def stamp(report, page, gate_state, position, review=None):
@@ -267,10 +257,9 @@ def main(argv=None, prog=None):
         reviewed(gate)
         done = publish(gate, note(gate))
         return result(done, gate['state'] != 'failed')
-    position = queue_position()
     publish(
-        {'state': 'queued', 'position': position, 'commit': None, 'steps': []},
-        f'Review page for {head} (PR #{args.pr}): gate queued' + (f', position {position}.' if position else '.'),
+        {'state': 'queued', 'position': None, 'commit': None, 'steps': []},
+        f'Review page for {head} (PR #{args.pr}): gate starting.',
     )
     ran = subprocess.run([sys.executable, str(ROOT / 'bin' / 'ship'), 'gate', '--report', str(report), '--base', base_branch], check=False)
     gate = gate_from(report, head) or {'state': 'failed', 'position': None, 'commit': head, 'steps': []}

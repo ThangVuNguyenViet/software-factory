@@ -97,7 +97,7 @@
     },
     {
       "id": "reviewed", "title": "Reviewed head marked (ready)", "who": "script", "applies": "pr",
-      "artifact": "Commit status `ship/reviewed` success on the head. No PR is ever a draft (owner, 2026-11-15); the ready gate marks any draft ready.",
+      "artifact": "Commit status `ship/reviewed` success on the head. No PR is ever a draft (owner, 2026-11-15): open it ready, or run `gh pr ready`.",
       "check": "status",
       "contexts": ["ship/reviewed"]
     },
@@ -111,7 +111,7 @@
     },
     {
       "id": "startable", "title": "Unlocked tickets proposed", "who": "script", "applies": "merged",
-      "artifact": "The loop wrote what the merge unlocked to plans/reports/loop/needs-review.md (its ledger `loop-ran` record counts it), each ticket as its GitHub link with any start item it lacks; the agent proposes them and nothing starts without `start <n>`.",
+      "artifact": "The loop wrote what the merge unlocked to dispatch.json (its ledger `loop-ran` record counts it), each ticket as its GitHub link with any start item it lacks; the agent proposes them and nothing starts without `start <n>`.",
       "check": "loop_record",
       "field": "proposal",
       "pattern": "(?i)ready to start|nothing can start|reply `start"

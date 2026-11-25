@@ -5,7 +5,7 @@
   ao              Agent Orchestrator: `ao spawn --project <p> --issue <n>` starts a worker session; `ao session ls --json` says what runs.
   claude-project  a Claude Code Project: its coordinator starts each thread. The loop writes what can start and each start request to
                   the start queue (below); the coordinator reads it, opens a thread per request and marks it started, then done.
-  none            propose only: nothing starts; the proposal stays in plans/reports/loop/needs-review.md and dispatch.json.
+  none            propose only: nothing starts; the proposal stays in dispatch.json.
 
 The harness is SF_HARNESS, else the one word in <ledger>/loop/harness (this Mac's choice, no PR needed; the merge reaction runs
 detached from launchd, so a shell's SF_HARNESS never reaches it), else loop.yaml `harness.use`. <ledger> is SHIP_LEDGER_DIR, default
@@ -279,21 +279,9 @@ def running_sessions(sessions, sources, every=()):
     return list(dict.fromkeys(running))
 
 
-# How long one start waits in the Mac's start queue before the loop reports it as not started (bin/machine capacity wait exits 3).
-QUEUE_MAX_WAIT = 600
-
-
-def through_queue(command):
-    """The start, sent through the Mac's start queue (bin/machine capacity wait, sf#197): it runs once the Mac has room, at least the launch
-    gap after the start before it, and a launch that fails at once is queued again once. No fixed one-at-a-time."""
-    project = command[command.index('--project') + 1]
-    return [sys.executable, str(ROOT / 'bin/machine'), 'capacity', 'wait', '--project', project, '--max-wait', str(QUEUE_MAX_WAIT), '--', *command]
-
-
 class Ao:
-    """Each task is one `ao spawn`: AO makes the worktree and runs the worker. Every spawn goes through the Mac's start queue
-    (through_queue; `queue` replaces it in tests), and `capacity` is an extra refusal before queueing (tests, or a caller that must not
-    wait)."""
+    """Each task is one `ao spawn`: AO makes the worktree and runs the worker. Pane's load gate holds a start while the Mac is busy: a
+    `machine_busy` answer is a wait (the ticket is not started and the next event tries again), never a failure."""
 
     name = 'ao'
     keeps_sessions = True
@@ -301,14 +289,12 @@ class Ao:
     # The session states that can take a message.
     LIVE = ('working', 'idle', 'needs_input', 'stuck', 'waiting', 'blocked')
 
-    def __init__(self, agent=None, sessions=None, spawn=None, capacity=None, queue=None, binary=None, session=None):
+    def __init__(self, agent=None, sessions=None, spawn=None, binary=None, session=None):
         self.agent = agent
         self.sessions = sessions
         self.binary = binary
         self.session = session
-        queue = queue or through_queue
-        self.spawn = spawn or (lambda command: subprocess.run(queue(command), text=True, capture_output=True, cwd=ROOT))
-        self.capacity = capacity or (lambda project: None)
+        self.spawn = spawn or (lambda command: subprocess.run(command, text=True, capture_output=True, cwd=ROOT))
 
     def taken(self, sources, every=(), strict=False):
         return self.running(sources, every, strict)
@@ -345,15 +331,13 @@ class Ao:
     def start(self, task, name, prompt, sources, owner):
         """(started, detail): the session line on a start, else why it did not start. Unreachable when `ao` cannot run at all."""
         command = self.command(task, name, sources) + ['--prompt', prompt]
-        refused = self.capacity(command[command.index('--project') + 1])
-        if refused:
-            return False, refused
         try:
             done = self.spawn(command)
         except OSError as failed:
             raise Unreachable(f'could not run `ao spawn` ({failed})') from None
-        if done.returncode == 3 and 'start queue' in (done.stderr or ''):
-            return False, f'no room on the Mac within {QUEUE_MAX_WAIT} s: ' + done.stderr.strip()[-300:]
+        said = ((done.stderr or '') + (done.stdout or '')).strip()
+        if done.returncode and 'machine_busy' in said:
+            return False, "waiting: Pane's load gate holds new starts while the Mac is busy (machine_busy); the next event starts it: " + said[-300:]
         if done.returncode:
             return False, (done.stderr or done.stdout).strip()[-300:]
         return True, done.stdout.strip()[-200:]
@@ -633,7 +617,7 @@ class ClaudeProject(Recorder):
         entry = {'step': task['step'], 'name': name}
         if task['step'] == 'start':
             ticket = task['ticket']
-            entry['ticket'] = {k: ticket[k] for k in ('source', 'repo', 'number', 'title', 'stack_on', 'continue_pr') if k in ticket}
+            entry['ticket'] = {k: ticket[k] for k in ('source', 'repo', 'number', 'title', 'stack_on') if k in ticket}
             source = (sources or {}).get(ticket['repo']) or {}
             entry['project'] = source.get('project', ticket['repo'])
             entry['checkout'] = str(Path(source['checkout']).expanduser()) if source.get('checkout') else str(ROOT)

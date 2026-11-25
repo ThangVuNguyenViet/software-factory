@@ -21,6 +21,8 @@ FAKE_RUNPANE = textwrap.dedent("""\
     args = [a for a in sys.argv[1:] if a != '--json']
     if args[:2] == ['profiles', 'runs']:
         print(json.dumps({'ok': True, 'runs': state['runs']}))
+    elif args[:2] == ['panes', 'list']:
+        print(json.dumps({'ok': True, 'panes': state.get('panes', [])}))
     elif args[:2] == ['panels', 'open']:
         state['opened'] = args[3]
         json.dump(state, open(state_path, 'w'))
@@ -31,6 +33,12 @@ FAKE_RUNPANE = textwrap.dedent("""\
         if os.environ.get('FAKE_WATCH_FAILS'):
             sys.exit('runpane: the daemon is not running')
         print(json.dumps({'ok': True}))
+    elif args[:1] == ['notify']:
+        state.setdefault('cards', []).append(args[1:])
+        answers = state.get('answers', [])
+        result = answers.pop(0) if answers else {'unavailable': True, 'next': 'Pane is not running'}
+        json.dump(state, open(state_path, 'w'))
+        print(json.dumps(result))
     elif args[:2] == ['profiles', 'launch']:
         profile, prompt = args[2], args[args.index('--prompt') + 1]
         run = {'id': f'run-{len(state["runs"]) + 1}', 'profile': profile, 'prompt': prompt, 'state': 'running',
@@ -40,6 +48,12 @@ FAKE_RUNPANE = textwrap.dedent("""\
         state['launched'].append({'profile': profile, 'prompt': prompt, 'args': args})
         json.dump(state, open(state_path, 'w'))
         print(json.dumps({'ok': True, 'run': run}))
+    elif args[:2] == ['todos', 'list']:
+        print(json.dumps({'ok': True, 'todos': state.get('todos', [])}))
+    elif args[:2] == ['todos', 'attach']:
+        state.setdefault('attached', []).append(args[2:])
+        json.dump(state, open(state_path, 'w'))
+        print(json.dumps({'ok': True}))
     else:
         sys.exit(f'fake runpane: {args}')
 """)
@@ -53,6 +67,10 @@ FAKE_GH = textwrap.dedent("""\
     DIFF = 'diff --git a/f{0}.ts b/f{0}.ts\\n--- a/f{0}.ts\\n+++ b/f{0}.ts\\n@@ -1 +1 @@\\n-old\\n+new {0}\\n'
     if args[:2] == ['pr', 'diff']:
         print(state.get('diffs', {}).get(args[2], DIFF.format(args[2])))
+    elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit() and 'headRefName' in args:
+        print(json.dumps({'headRefName': state.get('branches', {}).get(args[2], 'pr-' + args[2])}))
+    elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit() and 'mergeable' in args:
+        print(json.dumps({'mergeable': 'CONFLICTING' if args[2] in state.get('conflicting', []) else 'MERGEABLE'}))
     elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit() and 'headRefOid' in args:
         print(json.dumps({'headRefOid': state.get('heads', {}).get(args[2], '')}))
     elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit():
@@ -184,26 +202,197 @@ class MattBatch(unittest.TestCase):
     def answer(self, pane, reply):
         state = self.state()
         run = next(r for r in state['runs'] if r['paneId'] == pane)
-        run['history'].append({'step': 'decide', 'took': 'answered', 'answer': reply})
+        run['history'].append({'step': 'reply', 'took': 'answered', 'answer': reply})
         self.save(state)
 
-    def test_the_page_is_built_by_code_and_opened_beside_the_run(self):
+    def test_the_page_is_the_batch_diff_drawn_by_code(self):
         pane = self.reviewed_batch()
+        state = self.state()
+        state['conflicting'] = ['12']
+        self.save(state)
         scratch = self.root / 'scratch-page'
         done = self.step('page', pane, scratch=scratch)
         self.assertEqual(done.returncode, 0, done.stderr)
-        source = (scratch / 'batch-review.md').read_text()
-        for expected in (
-            '## 1. [#10]',
-            '## 4. [#13]',
-            'Built o/r#402 test-first',
-            '- None for o/r#403.',
-            '"services" : 24',
-            '`aaaaaaaaaaaa`',
-        ):
-            self.assertIn(expected, source)
-        self.assertTrue((scratch / 'batch-review.html').is_file())
+        page = (scratch / 'batch-review.html').read_text()
+        self.assertIn('id="system"', page)
+        for number in (10, 11, 12, 13):
+            self.assertIn(f'id="pr-{number}"', page)
+            self.assertIn(f'f{number}.ts', page)
+            self.assertIn(f'<span class="tok-num">{number}</span>', page)
+        self.assertIn('Conflicts with main', page[page.index('id="pr-12"') : page.index('id="pr-13"')])
+        self.assertNotIn('<script', page)
+        self.assertNotIn('opened', self.state(), "the page is the cards' Summary, not a tab of its own")
+        self.assertEqual([m['conflicts'] for m in self.batch()['members']], [False, False, True, False])
+
+    def decide(self, pane, answers, scratch, conflicting=()):
+        state = self.state()
+        state['conflicting'] = list(conflicting)
+        self.save(state)
+        self.assertEqual(self.step('page', pane, scratch=scratch).returncode, 0)
+        state = self.state()
+        state['answers'] = answers
+        self.save(state)
+        return self.step('decide', pane, scratch=scratch)
+
+    def five_ready(self):
+        """Five PRs: two cards, of three and two, never four and one."""
+        self.add_run('entry', 'Build the map in #401')
+        members = [{'ref': f'o/r#{n}', 'kind': 'build', 'note': ''} for n in (402, 403, 404, 405, 406)]
+        self.step('launch', 'entry', batch={'map': '#401', 'members': members})
+        for ref, pr in (('o/r#402', 10), ('o/r#403', 11), ('o/r#404', 12), ('o/r#405', 13), ('o/r#406', 14)):
+            self.finish(ref, pr, str(pr % 10) * 40)
+        return next(r for r in self.state()['runs'] if r.get('profile') == 'sf-matt-batch-review')['paneId']
+
+    def questions(self, card):
+        return json.loads(card[card.index('--questions') + 1])
+
+    def test_the_decision_is_one_button_question_per_pr_with_the_page_as_summary(self):
+        pane = self.five_ready()
+        scratch = self.root / 'scratch-decide'
+        answers = [{'answers': ['Merge', 'Send back', 'Hold'], 'note': 'handle the timeout'}, {'answers': ['Merge', 'Merge']}]
+        done = self.decide(pane, answers, scratch, conflicting=['11'])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        cards = self.state()['cards']
+        self.assertEqual([len(self.questions(c)) for c in cards], [3, 2])
+        page = str(scratch / 'batch-review.html')
+        for card in cards:
+            self.assertEqual(card[card.index('--ui') + 1], 'options')
+            context = json.loads(card[card.index('--context') + 1])
+            self.assertEqual(context['needs_you']['summary'], page, "the batch diff is the card's Summary")
+            links = json.loads(card[card.index('--links') + 1])
+            self.assertEqual(links[0], {'label': 'Batch diff', 'path': page})
+            self.assertLessEqual(len(card[card.index('--title') + 1]), 160)
+            for q in self.questions(card):
+                self.assertEqual([c['label'] for c in q['choices']], ['Merge', 'Send back', 'Hold'])
+                self.assertEqual(sum(1 for c in q['choices'] if c.get('recommended')), 1)
+        first = self.questions(cards[0])
+        self.assertTrue(first[0]['title'].startswith('#10 '))
+        self.assertEqual([c['label'] for c in first[0]['choices'] if c.get('recommended')], ['Merge'])
+        self.assertEqual([c['label'] for c in first[1]['choices'] if c.get('recommended')], ['Send back'], 'a conflict goes back')
+        self.assertIn('no longer merges cleanly', first[1]['why'])
+        self.assertIn('0' * 7, first[0]['choices'][0]['detail'])
+        self.assertEqual(
+            json.loads((scratch / 'merge.json').read_text()),
+            {'merge': [10, 13, 14], 'fixes': [{'pr': 11, 'ref': 'o/r#403', 'note': 'handle the timeout'}], 'hold': [12]},
+        )
+
+    def test_a_pr_with_must_fix_items_is_recommended_back_with_them_as_its_note(self):
+        pane = self.reviewed_batch()
+        batch_file = next((self.session / 'matt-batches').glob('*.json'))
+        batch = json.loads(batch_file.read_text())
+        batch['members'][0]['review'] = '## Spec\n\n- Must-Fix: a late timeout can answer twice.'
+        batch_file.write_text(json.dumps(batch))
+        scratch = self.root / 'scratch-mustfix'
+        done = self.decide(pane, [{'answers': ['Send back', 'Merge', 'Merge', 'Merge']}], scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (card,) = self.state()['cards']
+        first = self.questions(card)[0]
+        self.assertEqual([c['label'] for c in first['choices'] if c.get('recommended')], ['Send back'])
+        self.assertIn('a late timeout can answer twice', first['why'])
+        plan = json.loads((scratch / 'merge.json').read_text())
+        self.assertEqual(plan['fixes'], [{'pr': 10, 'ref': 'o/r#402', 'note': 'fix the Must-Fix list: a late timeout can answer twice.'}])
+        self.assertEqual(plan['merge'], [11, 12, 13])
+
+    def test_a_typed_reply_with_no_picks_holds_every_pr_on_the_card(self):
+        pane = self.reviewed_batch()
+        scratch = self.root / 'scratch-typed'
+        done = self.decide(pane, [{'reply': 'not sure yet', 'id': 'Q-1'}], scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads((scratch / 'merge.json').read_text()), {'merge': [], 'fixes': [], 'hold': [10, 11, 12, 13]})
+
+    def test_a_card_pane_stopped_waiting_on_is_posted_again_and_waiting_resumes(self):
+        pane = self.reviewed_batch()
+        scratch = self.root / 'scratch-wait'
+        answers = [{'waiting': True, 'id': 'Q-1'}, {'unavailable': True}, {'waiting': True, 'id': 'Q-2'},
+                   {'answers': ['Merge', 'Merge', 'Merge', 'Merge']}]  # fmt: skip
+        done = self.decide(pane, answers, scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([c[0] for c in self.state()['cards']], ['--ui', '--resume', '--ui', '--resume'])
+        self.assertEqual(json.loads((scratch / 'merge.json').read_text())['merge'], [10, 11, 12, 13])
+
+    def test_with_notify_unavailable_the_page_opens_and_the_typed_reply_takes_over(self):
+        pane = self.reviewed_batch()
+        scratch = self.root / 'scratch-off'
+        done = self.decide(pane, [], scratch)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('notify is unavailable', done.stderr)
         self.assertEqual(self.state()['opened'], str(scratch / 'batch-review.html'))
+        self.assertFalse((scratch / 'merge.json').exists())
+
+    def test_a_card_pane_refuses_says_so_and_is_not_called_approvals_off(self):
+        pane = self.reviewed_batch()
+        scratch = self.root / 'scratch-refused'
+        refused = {'ok': False, 'error': {'code': 'ERR_NOTIFY_TITLE', 'message': 'title over 160 characters'}}
+        done = self.decide(pane, [refused], scratch)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('Pane refused the card: title over 160 characters', done.stderr)
+        self.assertNotIn('notify is unavailable', done.stderr)
+        self.assertFalse((scratch / 'merge.json').exists())
+
+    def test_a_note_naming_prs_goes_to_each_pr_it_names(self):
+        pane = self.reviewed_batch()
+        scratch = self.root / 'scratch-notes'
+        note = '#10: handle the timeout\n#12: drop the retry'
+        done = self.decide(pane, [{'answers': ['Send back', 'Merge', 'Send back', 'Send back'], 'note': note}], scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        fixes = json.loads((scratch / 'merge.json').read_text())['fixes']
+        self.assertEqual(
+            [(f['pr'], f['note']) for f in fixes],
+            [(10, 'handle the timeout'), (12, 'drop the retry'), (13, 'sent back from the batch review; see the PR')],
+        )
+
+    def test_cards_answered_before_notify_went_away_are_kept_for_the_typed_reply(self):
+        pane = self.five_ready()
+        scratch = self.root / 'scratch-partial'
+        done = self.decide(pane, [{'answers': ['Merge', 'Send back', 'Hold'], 'note': 'rename it'}], scratch)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('#10, #11, #12 are decided on cards', done.stderr)
+        self.assertIn('reply for 4 (#13), 5 (#14)', done.stderr)
+        self.answer(pane, 'merge all')
+        done = self.step('apply', pane, scratch=scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        plan = json.loads((scratch / 'merge.json').read_text())
+        self.assertEqual(plan['merge'], [10, 13, 14], 'merge all is every PR the cards left open')
+        self.assertEqual(plan['fixes'], [{'pr': 11, 'ref': 'o/r#403', 'note': 'rename it'}])
+        self.assertEqual(plan['hold'], [12])
+        self.answer(pane, 'merge 2; 5: one more test')
+        self.step('apply', pane, scratch=scratch)
+        plan = json.loads((scratch / 'merge.json').read_text())
+        self.assertEqual(plan['merge'], [10, 11], 'a PR the reply names takes the reply over its card')
+        self.assertEqual(plan['fixes'], [{'pr': 14, 'ref': 'o/r#406', 'note': 'one more test'}])
+        self.assertEqual(plan['hold'], [12, 13])
+
+    def test_one_pr_is_one_card_with_its_choices(self):
+        self.add_run('entry', 'Build #402')
+        self.step('launch', 'entry', batch={'map': '#401', 'members': [{'ref': 'o/r#402', 'kind': 'build'}]})
+        self.finish('o/r#402', 10, 'a' * 40)
+        pane = next(r for r in self.state()['runs'] if r.get('profile') == 'sf-matt-batch-review')['paneId']
+        scratch = self.root / 'scratch-one'
+        done = self.decide(pane, [{'answer': 'Merge'}], scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (card,) = self.state()['cards']
+        self.assertNotIn('--questions', card)
+        self.assertEqual([c['label'] for c in json.loads(card[card.index('--choices') + 1])], ['Merge', 'Send back', 'Hold'])
+        self.assertEqual(json.loads((scratch / 'merge.json').read_text())['merge'], [10])
+
+    def test_the_page_is_attached_to_the_batchs_todo_when_there_is_one(self):
+        pane = self.reviewed_batch()
+        batch_id = self.batch()['id']
+        state = self.state()
+        state['todos'] = [{'ref': 'T-3', 'title': 'Another', 'summary': 'unrelated', 'state': 'started'},
+                          {'ref': 'T-9', 'title': f'Matt batch {batch_id}', 'summary': '', 'state': 'started'}]  # fmt: skip
+        self.save(state)
+        scratch = self.root / 'scratch-attach'
+        self.assertEqual(self.step('page', pane, scratch=scratch).returncode, 0)
+        self.assertEqual(
+            self.state()['attached'], [['T-9', str(scratch / 'batch-review.html'), '--label', f'Batch {batch_id} review page']]
+        )
+
+    def test_no_todo_means_nothing_is_attached_and_the_page_still_builds(self):
+        pane = self.reviewed_batch()
+        scratch = self.root / 'scratch-none'
+        self.assertEqual(self.step('page', pane, scratch=scratch).returncode, 0)
+        self.assertNotIn('attached', self.state())
 
     def test_the_reply_is_read_by_code_into_merges_and_fixes(self):
         pane = self.reviewed_batch()
@@ -212,7 +401,7 @@ class MattBatch(unittest.TestCase):
         done = self.step('apply', pane, scratch=scratch)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads((scratch / 'merge.json').read_text()),
-                         {'merge': [10, 12], 'fixes': [{'pr': 11, 'ref': 'o/r#403', 'note': 'handle the timeout'}]})  # fmt: skip
+                         {'merge': [10, 12], 'fixes': [{'pr': 11, 'ref': 'o/r#403', 'note': 'handle the timeout'}], 'hold': [13]})  # fmt: skip
         self.answer(pane, 'merge all')
         self.step('apply', pane, scratch=scratch)
         self.assertEqual(json.loads((scratch / 'merge.json').read_text())['merge'], [10, 11, 12, 13])
@@ -295,6 +484,56 @@ class MattBatch(unittest.TestCase):
         self.assertEqual(last['profile'], 'sf-matt-pocock')
         self.assertIn('on map #401', last['prompt'])
         self.assertIn('fix PR #11 (o/r#403): handle the timeout', last['prompt'])
+
+    def pane_on_branch(self, branch, run_state):
+        """A Pane whose worktree has `branch` checked out, pushed and clean, with a run in `run_state`."""
+        origin, folder = self.root / 'origin.git', self.root / 'wt-fix'
+        subprocess.run(['git', 'init', '-q', '--bare', str(origin)], check=True)
+        subprocess.run(['git', 'clone', '-q', str(origin), str(folder)], check=True, capture_output=True)
+        for args in (['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x'],
+                     ['checkout', '-q', '-b', branch], ['push', '-q', '-u', 'origin', branch]):  # fmt: skip
+            subprocess.run(['git', '-C', str(folder), *args], check=True, capture_output=True)
+        state = self.state()
+        state['panes'] = [{'id': 'pane-fix', 'name': 'o/r#403: build', 'worktreePath': str(folder)}]
+        state['runs'].append({'id': 'old', 'paneId': 'pane-fix', 'prompt': 'o/r#403', 'state': run_state, 'history': []})
+        self.save(state)
+        return folder
+
+    def test_a_fix_run_opens_on_the_prs_branch_handed_over_by_its_finished_pane(self):
+        folder = self.pane_on_branch('pr-11', 'ended')
+        self.add_run('entry', 'Fix PR #11')
+        members = [{'ref': 'o/r#403', 'kind': 'fix', 'note': 'handle the timeout', 'pr': 11}]
+        done = self.step('launch', 'entry', batch={'map': '#401', 'members': members})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        launched = self.state()['launched'][-1]
+        self.assertIn('PR: #11 (check out its branch with gh pr checkout 11)', launched['prompt'])
+        branch = subprocess.run(['git', '-C', str(folder), 'branch', '--show-current'], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(branch.strip(), '', 'the old Pane let go of the branch, so the fix run holds it alone')
+
+    def test_a_fix_whose_branch_a_working_pane_keeps_is_held_and_carried_to_the_next_batch(self):
+        self.pane_on_branch('pr-11', 'running')
+        self.add_run('entry', 'Fix PR #11 and build #402')
+        members = [{'ref': 'o/r#403', 'kind': 'fix', 'note': 'fix PR #11: handle the timeout'},
+                   {'ref': 'o/r#402', 'kind': 'build', 'note': ''}]  # fmt: skip
+        done = self.step('launch', 'entry', batch={'map': '#401', 'members': members})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([l['prompt'].split(':')[0] for l in self.state()['launched']], ['o/r#402'], 'no second branch for #11')
+        held = self.batch()['members'][0]
+        self.assertEqual(held['status'], 'held')
+        self.assertIn('already has Pane "o/r#403: build" (pane-fix)', held['held'])
+        self.finish('o/r#402', 10, 'a' * 40)
+        review = next(r for r in self.state()['runs'] if r.get('profile') == 'sf-matt-batch-review')
+        scratch = self.root / 'scratch-held'
+        self.step('merge', review['paneId'], scratch=scratch, merge={'merge': [10], 'fixes': []})
+        self.assertEqual(self.step('next', review['paneId'], scratch=scratch).returncode, 0)
+        self.assertIn('fix PR #11 (o/r#403): fix PR #11: handle the timeout (held: ', self.state()['launched'][-1]['prompt'])
+
+    def test_a_batch_with_every_ticket_held_fails_saying_why(self):
+        self.pane_on_branch('pr-11', 'running')
+        self.add_run('entry', 'Fix PR #11')
+        done = self.step('launch', 'entry', batch={'members': [{'ref': 'o/r#403', 'kind': 'fix', 'note': '', 'pr': 11}]})
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('every ticket of the batch is held back; o/r#403: ', done.stderr)
 
     def test_every_run_the_batch_starts_runs_on_the_harness_it_was_launched_with(self):
         pane = self.reviewed_batch({'router': 'pi', 'griller': 'pi', 'planner': 'pi'})

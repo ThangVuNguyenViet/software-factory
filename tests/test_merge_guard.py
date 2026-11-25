@@ -90,11 +90,7 @@ class MergeGuard(unittest.TestCase):
                 json.dumps(
                     {
                         'permissions': {'defaultMode': 'bypassPermissions'},
-                        'hooks': {
-                            'PreToolUse': [
-                                {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/f/bin/machine capacity claude-hook'}]}
-                            ]
-                        },
+                        'hooks': {'PreToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/f/bin/other-hook'}]}]},
                     }
                 )
             )

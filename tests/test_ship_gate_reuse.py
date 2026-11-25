@@ -32,6 +32,7 @@ class GateReuse(unittest.TestCase):
             **os.environ,
             'SHIP_SYSCTL': str(sysctl),
             'SHIP_GATE_LOCK': str(root / 'gate.lock'),
+            'PANE_SESSION_ID': '',
             'SHIP_GATE_CACHE': str(root / 'cache'),
             'SHIP_MEMORY_POLL_SECONDS': '0.1',
             'GIT_AUTHOR_NAME': 't',
@@ -94,6 +95,24 @@ class GateReuse(unittest.TestCase):
         self.assertTrue(result['ok'])
         api = next(step for step in result['steps'] if step['step'] == 'api tests')
         self.assertEqual(api, {'step': 'api tests', 'static': False, 'notAffected': True})
+
+    def test_a_merge_time_gate_tells_the_steps_it_is_a_full_run(self):
+        config = json.loads((self.repo / 'ship.json').read_text())
+        config['steps'] = [{'name': 'env', 'run': f'echo "now=$SHIP_GATE_NOW" >> {self.ran}', 'static': True}]
+        self.change('ship.json', json.dumps(config))
+        self.env.pop('SHIP_GATE_NOW', None)
+        self.assertEqual(self.gate_with(['--now']).returncode, 0)
+        self.assertEqual(self.runs(), ['now=1'])
+
+    def gate_with(self, flags):
+        return subprocess.run(
+            [str(SHIP), 'gate', '--report', str(self.report), '--base', 'main', *flags],
+            cwd=self.repo,
+            env=self.env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
 
     def test_a_glob_crosses_folders_and_a_changed_ship_json_runs_every_step(self):
         (self.repo / 'api' / 'v1').mkdir()

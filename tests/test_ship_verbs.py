@@ -4,7 +4,6 @@ libexec/, and each old bin/ name still runs it for one release after one line on
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -14,13 +13,9 @@ sys.path.insert(0, str(ROOT / 'libexec'))
 import ship_steps
 import steps
 
-# A ship run's files go to a folder of the test's own, never the Mac's ~/.dsh/state/ship-runs (libexec/shiprun.py).
-RUNS = tempfile.TemporaryDirectory()
-
 
 def run(*argv):
-    env = {**os.environ, 'SHIP_RUNS_DIR': RUNS.name}
-    return subprocess.run([sys.executable, *map(str, argv)], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+    return subprocess.run([sys.executable, *map(str, argv)], cwd=ROOT, capture_output=True, text=True, check=False)
 
 
 class ShipVerbs(unittest.TestCase):

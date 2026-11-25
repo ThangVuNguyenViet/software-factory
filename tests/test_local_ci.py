@@ -83,6 +83,7 @@ class OnAPullRequest(unittest.TestCase):
             'LOCAL_CI_DIR': str(root / 'state'),
             'LOCAL_CI_CHECKOUTS': json.dumps({'o/r': str(self.checkout)}),
             'SHIP_GATE_LOCK': str(root / 'gate.lock'),
+            'PANE_SESSION_ID': '',
             'SHIP_LEDGER_DIR': str(root / 'ledger'),
         }
         self.git(root, 'init', '-q', '--bare', str(self.origin))
@@ -188,9 +189,9 @@ class TrainCandidates(unittest.TestCase):
             '8' * 40: None,
             '9' * 40: {'state': 'pending', 'description': local_ci.TRAIN_RUNNING + ' at ccccccccc with #9'},
         }
-        take, leave = local_ci.train_candidates('o/r', pulls, queued={'8' * 9}, status_of=statuses.get)
-        self.assertEqual([p['pr'] for p in take], [1, 2, 3, 9], 'a stopped train leaves its heads to the next one')
-        self.assertEqual({p['pr']: p['why'].split(' ')[0] for p in leave}, {4: 'local/gate', 5: 'its', 6: 'draft', 7: 'a', 8: 'its'})
+        take, leave = local_ci.train_candidates('o/r', pulls, status_of=statuses.get)
+        self.assertEqual([p['pr'] for p in take], [1, 2, 3, 8, 9], 'a stopped train leaves its heads to the next one')
+        self.assertEqual({p['pr']: p['why'].split(' ')[0] for p in leave}, {4: 'local/gate', 5: 'its', 6: 'draft', 7: 'a'})
         take, _ = local_ci.train_candidates('o/r', pulls, only={1, 2}, exclude={2}, status_of=statuses.get)
         self.assertEqual([p['pr'] for p in take], [1])
 
@@ -238,8 +239,8 @@ class Train(unittest.TestCase):
             'LOCAL_CI_DIR': str(root / 'state'),
             'LOCAL_CI_CHECKOUTS': json.dumps({'o/r': str(self.checkout)}),
             'SHIP_GATE_LOCK': str(root / 'gate.lock'),
+            'PANE_SESSION_ID': '',
             'SHIP_LEDGER_DIR': str(root / 'ledger'),
-            'SHIP_DETACH': '0',
             'SHIP_GATE_CACHE': 'off',
         }
         self.env.pop('SHIP_GATE_NOW', None)
@@ -395,9 +396,9 @@ class GateWaitsForTheTrain(unittest.TestCase):
         self.env = {
             **os.environ,
             **GIT_ENV,
-            'SHIP_DETACH': '0',
             'SHIP_GATE_CACHE': 'off',
             'SHIP_GATE_LOCK': str(self.root / 'gate.lock'),
+            'PANE_SESSION_ID': '',
             'LOCAL_CI_DIR': str(self.root / 'state'),
             'SHIP_REPO': 'o/r',
         }

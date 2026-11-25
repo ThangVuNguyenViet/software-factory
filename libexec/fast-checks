@@ -22,6 +22,23 @@ import time
 from pathlib import Path
 
 TAIL = 40
+# Git exports these inside a hook (pre-push). A step's tests that run `git init` or `git clone --bare` in a temp dir would act on the
+# real repository instead and write core.bare=true into the shared .git/config (sf#372), so no step inherits them.
+GIT_LOCATION = (
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_COMMON_DIR',
+    'GIT_INDEX_FILE',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_PREFIX',
+    'GIT_NAMESPACE',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    'GIT_CEILING_DIRECTORIES',
+)
+
+
+def clean_env(env):
+    return {k: v for k, v in env.items() if k not in GIT_LOCATION}
 
 
 def declared(repo):
@@ -39,7 +56,7 @@ def declared(repo):
 
 
 def git(repo, *args):
-    done = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True, check=False)
+    done = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True, check=False, env=clean_env(os.environ))
     return done.stdout.strip() if done.returncode == 0 else ''
 
 
@@ -69,7 +86,7 @@ def main(argv=None):
     if not checks:
         print('fast checks: none declared (no static steps in ship.json, no lint or typecheck script)')
         return 0
-    env = {**os.environ, 'SHIP_BASE': os.environ.get('SHIP_BASE') or 'origin/main'}
+    env = {**clean_env(os.environ), 'SHIP_BASE': os.environ.get('SHIP_BASE') or 'origin/main'}
     started, took = time.monotonic(), []
     for name, command in checks:
         began = time.monotonic()

@@ -29,23 +29,14 @@ What a factory project gets:
      is reported and never written.
   5. A worker automation named "Weekly research scan", created only when the project has no automation with that name.
 
---mac installs what every Claude Code session on this Mac runs, whatever project or harness started it: the SessionStart hook
-`bin/machine capacity session-start`, so each new session waits in the Mac's start queue until there is room (sf#197). `--mac --check` exits 1
-when ~/.claude/settings.json lacks it.
-
 --check is what every project must have before an agent works there, read from AO and origin's default branch:
   - orchestratorRulesFile and agentRulesFile set, and both files on the default branch;
   - orchestratorRules and agentRules equal to software-factory's rules on its origin/main, and no line of those rules in the
     project's files (software-factory itself: its files on main, and no inline rules, which would give its sessions every rule twice);
   - no GitHub Actions workflow (owner, 2026-11-13): hosted CI is optional and the local gate and its signed receipt are the truth, so
-    a project needs no ready-gate workflow and setup installs none. A ship-reviewed caller a project still has is only checked, as a
-    warning, for the permissions without which its runs fail at startup;
+    a project needs no workflow and setup installs none;
   - an AO repo that is a GitHub remote, so Pane can watch the project's PRs (`runpane pr watch`, sf#343);
   - the rescue hook (session-archive --pre-remove) in preRemove, so AO's own workspace removal cannot lose unsaved work;
-  - the spawn guard (bin/machine capacity) on every agent harness the project's roles use: for Pi, the Pi settings (PI_SETTINGS, default
-    ~/.pi/agent/settings.json, read only) load a software-factory pi/ao-role-tools whose checkout has capacity-guard.mjs; for Claude
-    Code, .claude/settings.json on the default branch runs `bin/machine capacity claude-hook` before Bash. Other harnesses have no guard
-    yet and fail. The rules PR adds the Claude Code hook where it is missing;
   - and, as a warning, ship.json ui.globs, without which the worker gate and bin/ship ui-references know no UI file but artifact pages.
 
 Config is written only with field flags of `ao project set-config`. --config-json and --clear are refused. After writing, the config is
@@ -90,7 +81,6 @@ AUTOMATION_NAME = 'Weekly research scan'
 AUTOMATION_CRON = '0 9 * * 1'
 AUTOMATION_TZ = 'Asia/Ho_Chi_Minh'
 RULES_BRANCH_PREFIX = 'factory-setup/rules-'
-READY_GATE_MARKERS = ('ship-reviewed.yml', 'ready-gate.mjs', 'ready-gate')
 
 RESEARCH_PROMPT = """\
 Weekly research scan for the {project} project. Research only: never start implementation, never open a PR, never spawn workers.
@@ -238,124 +228,6 @@ def is_source(repo):
     return normalize_url(remote_url(repo)) == normalize_url(remote_url(ROOT))
 
 
-READY_GATE_CALLER_PATH = '.github/workflows/ship-reviewed-checks.yml'
-READY_GATE_WORKFLOW = '.github/workflows/ship-reviewed.yml'
-READY_GATE_CALLER = """\
-# Managed by software-factory bin/loop factory-setup: a PR stays a draft until its head is reviewed (owner, 2026-11-12).
-name: ship reviewed checks
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-  workflow_dispatch:
-# A called workflow gets no more than its caller grants; without these every run fails at startup.
-permissions:
-  statuses: write
-  pull-requests: write
-  contents: read
-jobs:
-  reviewed:
-    uses: {owner}/software-factory/{workflow}@main
-    secrets: inherit
-"""
-CALLER_PERMISSIONS = ('statuses: write', 'pull-requests: write')
-
-
-def caller_problems(repo, ref):
-    """Callers of the ready gate on `ref` that do not grant what it needs: a reusable workflow gets no more than its caller allows, and
-    a repository whose default token is read-only fails every run at startup (software-factory#106, hackathon#707)."""
-    problems = []
-    for path in ready_gate_wired(repo, ref):
-        text = file_on(repo, ref, path) or ''
-        if 'uses:' not in text or 'ship-reviewed.yml' not in text.split('uses:', 1)[1].split('\n', 1)[0]:
-            continue
-        missing = [grant for grant in CALLER_PERMISSIONS if grant not in text]
-        if missing:
-            problems.append(f'{path} calls the ready gate without {", ".join(missing)}; its runs fail at startup')
-    return problems
-
-
-def ready_gate_wired(repo, ref):
-    """The workflows on `ref` that run the ready gate."""
-    workflows = [f for f in tracked_files(repo, ref) if f.startswith('.github/workflows/') and f.endswith(('.yml', '.yaml'))]
-    return [f for f in workflows if any(marker in (file_on(repo, ref, f) or '') for marker in READY_GATE_MARKERS)]
-
-
-def ready_gate_plan(repo, ref, install=False):
-    """({path: text} to add, note): a caller of software-factory's ready-gate workflow, only when asked for (`install`). Setup asks for
-    none (owner, 2026-11-13): the local receipt is the ready gate, and no part of the workflow may depend on GitHub Actions."""
-    if not install or ready_gate_wired(repo, ref):
-        return {}, None
-    # The gate must be on software-factory's default branch before a project calls it; the last fetch is enough to know.
-    if file_on(ROOT, factory_ref(), READY_GATE_WORKFLOW) is None:
-        return {}, f'! ready gate not installed: {READY_GATE_WORKFLOW} is not on software-factory {factory_ref()} yet (software-factory#89)'
-    factory_owner = (github_slug(remote_url(ROOT)) or '/').split('/')[0]
-    owner = (github_slug(remote_url(repo)) or '/').split('/')[0]
-    if owner != factory_owner:
-        return {}, (
-            f'! ready gate not installed: {owner} cannot call a private workflow of {factory_owner}; '
-            "copy ship-reviewed.yml into the owner's shared repository, as static.yml was (Braise-Lab/nestle-vn)"
-        )
-    return {READY_GATE_CALLER_PATH: READY_GATE_CALLER.format(owner=factory_owner, workflow=READY_GATE_WORKFLOW)}, None
-
-
-CLAUDE_SETTINGS = '.claude/settings.json'
-CLAUDE_HOOK_MARK = 'bin/machine capacity claude-hook'
-OLD_CLAUDE_HOOK_MARK = 'bin/capacity claude-hook'
-GUARDED_HARNESSES = ('pi', 'claude-code')
-
-
-def harnesses(project):
-    """The agent harnesses the project's roles start. AO's default (pi) when the config names none."""
-    config = project.get('config') or {}
-    found = {(config.get(role) or {}).get('agent') for role in ('orchestrator', 'worker')} - {None, ''}
-    return sorted(found) or ['pi']
-
-
-def pi_guard_problem():
-    """Why Pi sessions on this Mac lack the spawn guard, or None."""
-    settings = Path(os.environ.get('PI_SETTINGS') or Path.home() / '.pi/agent/settings.json')
-    try:
-        packages = json.loads(settings.read_text()).get('packages') or []
-    except (OSError, ValueError):
-        return f'{settings} cannot be read, so no Pi package is known to load the spawn guard'
-    for package in packages:
-        source = package.get('source') if isinstance(package, dict) else package
-        if isinstance(source, str) and source.rstrip('/').endswith('pi/ao-role-tools'):
-            if (Path(source) / 'capacity-guard.mjs').exists():
-                return None
-            return f'{source} has no capacity-guard.mjs: pull software-factory main there'
-    return f'{settings} loads no software-factory pi/ao-role-tools package, which holds the spawn guard'
-
-
-def claude_hook_settings(current, factory):
-    """The project's .claude/settings.json text with the spawn guard hook added, or None when it already has one."""
-    if current and (CLAUDE_HOOK_MARK in current or OLD_CLAUDE_HOOK_MARK in current):
-        return None
-    try:
-        settings = json.loads(current) if current else {}
-    except ValueError:
-        return None
-    hook = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': f'{factory}/{CLAUDE_HOOK_MARK}'}]}
-    settings.setdefault('hooks', {}).setdefault('PreToolUse', []).append(hook)
-    return json.dumps(settings, indent=2) + '\n'
-
-
-def guard_problems(project, repo, ref):
-    problems = []
-    for harness in harnesses(project):
-        if harness == 'pi':
-            problem = pi_guard_problem()
-            if problem:
-                problems.append(f'spawn guard missing for Pi sessions: {problem}')
-        elif harness == 'claude-code':
-            settings_text = file_on(repo, ref, CLAUDE_SETTINGS) or ''
-            if CLAUDE_HOOK_MARK not in settings_text and OLD_CLAUDE_HOOK_MARK not in settings_text:
-                problems.append(f'spawn guard missing for Claude Code sessions: {CLAUDE_SETTINGS} on {ref} does not run {CLAUDE_HOOK_MARK}')
-        else:
-            problems.append(f'spawn guard missing: the {harness} harness has none (guarded: {", ".join(GUARDED_HARNESSES)})')
-    return problems
-
-
 def text_diff(label, before, after):
     return ''.join(
         difflib.unified_diff(
@@ -428,9 +300,8 @@ def push_rules_branch(repo, branch, base, files):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def plan_rules(project, dry_run, out, guard=True):
-    """Returns True when both rules files are on the default branch, so the config may point at them. guard=False (--sync-rules)
-    leaves the Claude Code spawn-guard hook to a full setup, so a rules sync opens no PR for it."""
+def plan_rules(project, dry_run, out):
+    """Returns True when both rules files are on the default branch, so the config may point at them."""
     repo = Path(project['path'])
     base = project.get('defaultBranch') or 'main'
     fetched = git(repo, 'fetch', '--quiet', 'origin', base, check=False)
@@ -448,15 +319,6 @@ def plan_rules(project, dry_run, out, guard=True):
         out.append(f"! rules files left alone: software-factory's rules are not on {factory_ref()}, so no line can be told shared")
         return all(current[path] is not None for path in RULES.values())
     wanted = wanted_rules(current)
-    gate, note = ready_gate_plan(repo, ref)
-    if note:
-        out.append(note)
-    if guard and 'claude-code' in harnesses(project):
-        hook = claude_hook_settings(file_on(repo, ref, CLAUDE_SETTINGS), factory_path())
-        if hook:
-            gate[CLAUDE_SETTINGS] = hook
-    wanted.update(gate)
-    current.update({path: file_on(repo, ref, path) for path in gate})
     stale = {path: text for path, text in wanted.items() if current[path] != text}
     if not stale:
         out.append(f'= rules files: {", ".join(RULES.values())} on {ref} hold only project rules')
@@ -634,7 +496,7 @@ def sync_rules(project_ids, dry_run):
         project = get_project(project_id)
         before = project.get('config') or {}
         out.append(f'## {project_id}')
-        rules_ready = plan_rules(project, dry_run, out, guard=False)
+        rules_ready = plan_rules(project, dry_run, out)
         changes = {key: value for key, value in wanted_inline(project).items() if before.get(key) != value}
         if rules_ready:
             changes.update({key: value for key, value in RULES.items() if before.get(key) != value})
@@ -667,9 +529,6 @@ def check_project(project):
         failures.append(
             f'preRemove lacks the rescue hook <software-factory>/{RESCUE_HOOK}, so AO can delete unsaved work (bin/loop factory-setup {project["id"]} adds it)'
         )
-    # No workflow is required: a missing ready-gate workflow is no gap (the local receipt is the gate), and a broken one only warns.
-    warnings += caller_problems(repo, ref)
-    failures += guard_problems(project, repo, ref)
     try:
         ui = json.loads(file_on(repo, ref, 'ship.json') or '{}').get('ui') or {}
     except ValueError:
@@ -722,16 +581,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('project_id', nargs='*')
     parser.add_argument('--dry-run', action='store_true', help='print the diff and change nothing')
-    parser.add_argument(
-        '--check', action='store_true', help='change nothing; fail for each project that lacks the rules, the ready gate or the spawn guard'
-    )
+    parser.add_argument('--check', action='store_true', help='change nothing; fail for each project that lacks the rules')
     parser.add_argument('--sync-rules', action='store_true', help='only the shared rules, for the named or every set-up project')
-    parser.add_argument('--mac', action='store_true', help="this Mac's hooks for every Claude Code session: the start queue (sf#197)")
     args = parser.parse_args(argv)
-    if args.mac:
-        # Every new session on this Mac, whoever starts it, waits in bin/machine capacity's start queue; with --check, only says if it is missing.
-        step = 'installed' if args.check else 'install'
-        return subprocess.run([sys.executable, str(Path(__file__).resolve().parent / 'capacity'), step], check=False).returncode
     if args.check:
         return check(args.project_id)
     if args.sync_rules:

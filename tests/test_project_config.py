@@ -15,8 +15,8 @@ class OwnConfig(unittest.TestCase):
     def test_software_factorys_own_ship_json_is_a_valid_project_config(self):
         self.assertEqual(project_config.problems(json.loads((ROOT / 'ship.json').read_text()), ROOT), [])
 
-    def test_the_build_step_is_a_step_a_project_may_tune(self):
-        self.assertIn('build', project_config.agent_steps(ROOT))
+    def test_the_profiles_agents_are_the_agents_a_project_may_tune(self):
+        self.assertEqual(project_config.profile_agents(ROOT), ['implementer', 'code-reviewer', 'qa-lead'])
 
     def test_every_fixture_config_names_only_known_keys_or_fails_for_them(self):
         fixtures = ROOT / 'tests' / 'fixtures' / 'project-config'

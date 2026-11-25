@@ -29,9 +29,9 @@ def run(*argv, check=True, env=None):
 
 def ship(*args, check=True):
     """software-factory's bin/ship from the checkout the run was started from (it carries the installed node packages the page needs),
-    run in place: a step is already detached from every session."""
+    run in place: a step is a tab's own process."""
     factory = Path(os.environ.get('SOFTWARE_FACTORY') or PIN)
-    return run(sys.executable, str(factory / 'bin' / 'ship'), *args, check=check, env={'SHIP_DETACH': '0'})
+    return run(sys.executable, str(factory / 'bin' / 'ship'), *args, check=check)
 
 
 def git(*args):

@@ -19,8 +19,8 @@ be lost, so no agent turn follows a merge.
 
 It fast-forwards this checkout to origin/main, logs the event to this checkout's events.jsonl, runs the loop, then hands the tasks that have
 room to launch.py, which starts them through the harness in use (harness.py) and starts nothing while loop.yaml says
-`autostart.launch: false`. A harness that cannot be reached leaves one line in the merge-events log and the run proposes only. It posts nothing on GitHub (owner, 2026-11-14): what can start is proposed
-in the agent chat from plans/reports/loop/needs-review.md, and the after-merge notes (reviewed commit, worktree) go to the printed outcome
+`autostart.launch: false`. A harness that cannot be reached leaves one line in the merge-events log and the run proposes only. It posts nothing on GitHub (owner, 2026-11-14): what can start is written
+to dispatch.json, and the after-merge notes (reviewed commit, worktree) go to the printed outcome
 and the merge-events log. `--event done` is a worker session that ended, so room and blockers are read again. Nothing here asks GitHub on
 a schedule. One event runs at a time: two repositories can merge at once.
 """

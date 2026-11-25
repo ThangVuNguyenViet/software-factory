@@ -114,7 +114,7 @@ class AoHarness(Base):
     def test_the_owners_start_spawns_through_ao_and_reads_its_sessions_first(self):
         calls = self.stub_ao([{'id': 'h-1', 'projectId': 'hackathon', 'issueId': '7', 'displayName': 'x'}])
         self.dispatch([ticket(7), ticket(8)])
-        adapter = harness.chosen(spec_with('ao'), capacity=lambda project: None, queue=lambda command: command)
+        adapter = harness.chosen(spec_with('ao'))
         done = launch.launch(owner=True, sources=SOURCES, harness=adapter, spec=spec_with('ao'))
         self.assertEqual((done['harness'], done['launched'], done['already_running']), ('ao', ['hackathon#8'], ['hackathon#7']))
         lines = calls.read_text().splitlines()
@@ -243,7 +243,7 @@ class Unreachable(Base):
             except StopIteration:
                 raise FileNotFoundError('ao') from None
 
-        adapter = harness.Ao(sessions=[], capacity=lambda project: None, spawn=spawn)
+        adapter = harness.Ao(sessions=[], spawn=spawn)
         with mock.patch('sys.stderr'):
             done = launch.launch(owner=True, sources=SOURCES, harness=adapter, spec=spec_with('ao'))
         self.assertEqual((done['launched'], done['would_launch'], done['propose_only']), (['hackathon#1'], ['hackathon#2'], True))

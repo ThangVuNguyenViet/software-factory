@@ -193,24 +193,6 @@ class Sweep(unittest.TestCase):
         finally:
             os.environ.pop('LOOP_AO') if saved is None else os.environ.__setitem__('LOOP_AO', saved)
 
-    def test_review_list_names_pages_and_waiting_tickets(self):
-        text = loop.review_list([{'effort': 'a', 'number': 5, 'title': 'Q', 'status': 'needs-info'}], [{'summary': 'S', 'report': 'r', 'pr': 9, 'commit': 'abc'}])
-        self.assertIn('**Ship?** S (PR 9, abc)', text)
-        self.assertIn('a #5: Q (needs-info)', text)
-
-    def test_the_ship_scripts_notes_are_listed_as_pr_links_in_place_of_comments(self):
-        note = {'repo': 'o/r', 'pr': 7, 'kind': 'ready-gate', 'head': 'b' * 40, 'text': 'Not ready to merge yet:\nno `ship/reviewed`.'}
-        text = loop.review_list([], [], notes=[note])
-        self.assertIn('### From the ship scripts', text)
-        self.assertIn('- [o/r#7](https://github.com/o/r/pull/7) (ready-gate, `bbbbbbbbb`): Not ready to merge yet: no `ship/reviewed`.', text)
-        self.assertNotIn('From the ship scripts', loop.review_list([], []))
-
-    def test_review_list_leads_with_bluf_and_the_owners_request_and_passes_the_status_check(self):
-        text = loop.review_list([{'effort': 'a', 'number': 5, 'title': 'Q', 'status': 'needs-info'}], [{'summary': 'S', 'report': 'r', 'pr': 9, 'commit': 'abc'}])
-        lines = text.splitlines()
-        self.assertEqual(lines[0], 'BLUF: 1 review page to ship, 1 ticket waiting on you, 0 tickets ready to start.')
-        self.assertTrue(lines[1].startswith('R: owner: press Merge on each review page'))
-
 
 def startable(number, repo='here', **extra):
     return {'repo': repo, 'base': '/b', 'effort': 'e', 'number': number, 'path': f'docs/wayfinder/e/issues/{number}-t.md', 'title': 'T', 'why': 'Nothing blocks it', 'stack_on': None, **extra}
@@ -226,7 +208,6 @@ class Proposal(unittest.TestCase):
         fresh, stale = self.split([startable(5)], [{'number': 9, 'state': 'OPEN', 'title': 'x', 'body': 'Ticket: 5', 'headRefName': 'b'}])
         self.assertEqual(stale, [])
         self.assertEqual(fresh[0]['open_pulls'], [9])
-        self.assertIn('File changed 1 days ago, effort 1 days ago, open PR 9', loop.signal_text(fresh[0]))
 
     def test_an_old_file_an_idle_effort_or_a_merged_pr_moves_it_to_the_stale_list(self):
         self.assertEqual(self.split([startable(5)], ticket_days=15)[0], [])
@@ -241,45 +222,9 @@ class Proposal(unittest.TestCase):
         self.assertEqual(self.split([startable(5)], [pull])[1], [])
 
     def test_an_unread_pr_list_says_unknown_and_is_not_stale(self):
-        fresh, _ = loop.proposal([startable(5)], None, lambda base, path: 1)
-        self.assertIn('PRs unknown', loop.signal_text(fresh[0]))
+        fresh, stale = loop.proposal([startable(5)], None, lambda base, path: 1)
+        self.assertEqual((len(fresh), stale, fresh[0]['pulls_known']), (1, [], False))
 
-    def test_the_review_list_says_the_loop_starts_them_and_lists_running_and_parked(self):
-        fresh, stale = self.split([startable(5)])
-        text = loop.review_list([], [], fresh, stale, [{'number': 9, 'repo': 'here', 'effort': 'e', 'title': 'Per-key counts'}], ['here#7'], 4)
-        self.assertIn('The loop starts these by itself', text)
-        self.assertIn('**here ticket file 5**, e: T', text)
-        self.assertIn('- here#7', text.split('## Running now')[1])
-        self.assertIn('**9** here, e: Per-key counts', text.split('## Parked')[1])
-
-
-    def test_ready_to_start_names_each_ticket_by_its_link_with_what_it_lacks_before_start(self):
-        # Owner, 2026-11-15: every ticket mentioned is its GitHub link, and the start items are checked on the ticket (sdlc.json gate_start).
-        issue = {**startable(5), 'source': 'github', 'repo': 'here', 'path': 'https://github.com/o/r/issues/5'}
-        calls = []
-
-        def run(command, **_):
-            calls.append(command[-4:])
-            return subprocess.CompletedProcess(command, 1, 'o/r#5 may not start yet:\n- research not saved: add a `Research:` line\n', '')
-
-        gaps = loop.start_gaps([issue, startable(6)], run=run)
-        self.assertEqual(calls, [['--repo', 'o/r', '--ticket', '5']], 'a legacy file is not asked')
-        text = loop.review_list([], [], [{**issue, 'open_pulls': [], 'pulls_known': True, 'ticket_days': 1}], gaps=gaps)
-        self.assertIn('**[here#5](https://github.com/o/r/issues/5)**', text)
-        self.assertIn('Before `start`: research not saved: add a `Research:` line.', text)
-        unreadable = loop.start_gaps([issue], run=lambda command, **_: subprocess.CompletedProcess(command, 2, '', 'no network'))
-        self.assertEqual(unreadable, {})
-
-    def test_ready_to_start_shows_the_brief_lines_a_ticket_leaves_out(self):
-        # sf#205: before `start <n>` the owner sees what of the use case no open ticket covers; it never blocks the start.
-        issue = {**startable(5), 'source': 'github', 'repo': 'here', 'path': 'https://github.com/o/r/issues/5'}
-        said = ('o/r#5: every start item is on the ticket\n'
-                'Left out of SALES-1: 2 lines no open ticket covers and the owner has not parked\n  · SALES-1.L01: ranks\n  · SALES-1.L02: CR\n')
-        gaps = loop.start_gaps([issue], run=lambda command, **_: subprocess.CompletedProcess(command, 0, said, ''))
-        self.assertEqual(gaps, {loop.label(issue): ['Left out of SALES-1: 2 lines']})
-        text = loop.review_list([], [], [{**issue, 'open_pulls': [], 'pulls_known': True, 'ticket_days': 1}], gaps=gaps)
-        self.assertIn('Left out of SALES-1: 2 lines no open ticket covers.', text)
-        self.assertNotIn('Before `start`', text)
 
 class Autostart(unittest.TestCase):
     AGENT = {'start': {'template': 'assets/start.md'}, 'propose': {'template': 'assets/propose.md'}}
@@ -415,6 +360,17 @@ class Housekeep(unittest.TestCase):
         own = {'source': 'github', 'own': True, 'repo': 'hackathon', 'number': 35}
         self.assertTrue(loop.mentions({'title': 'x', 'body': 'Fixes #35'}, own))
 
+    def test_a_link_under_not_done_is_a_gap_not_a_ticket_the_pr_carries(self):
+        # sf#284: the gaps stage makes a PR link an open ticket it does not carry under Not done; that link never names the ticket.
+        ticket = {'source': 'github', 'own': True, 'repo': 'software-factory', 'number': 257}
+        url = 'https://github.com/ThangVuNguyenViet/software-factory/issues/257'
+        for body in (f'Closes #282\n\n## Not done\n\n- the pilot: {url}\n', 'Closes #282\n\n## Still missing\n\n- replies, software-factory#257\n',
+                     'Closes #282\n\n**Not done here**\n- replies, Ticket: 257\n'):
+            with self.subTest(body=body):
+                self.assertFalse(loop.mentions({'title': 'x', 'body': body, 'repo': 'software-factory'}, ticket))
+        outside = f'Ticket: 257\n\n## Not done\n\n- the pilot: {url}/258\n\n## Tests\n\n- ok\n'
+        self.assertTrue(loop.mentions({'title': 'x', 'body': outside, 'repo': 'software-factory'}, ticket), 'a name outside the gaps still counts')
+
     def test_a_legacy_file_a_merged_pr_names_is_settled(self):
         import housekeep
         every = [{'source': 'file', 'number': 312, 'status': 'needs-triage', 'title': 'A job plans', 'path': 'docs/wayfinder/e/issues/312-a-job-plans.md'},
@@ -434,23 +390,6 @@ class Housekeep(unittest.TestCase):
         self.assertEqual(housekeep.files_to_settle(every, here), [])
         there = [{**here[0], 'repo': 'hackathon'}]
         self.assertEqual([(t['repo'], t['number']) for t in housekeep.files_to_settle(every, there)], [('hackathon', 312)])
-
-
-class Pages(unittest.TestCase):
-    def page(self, root, name, pr, merged=False):
-        folder = Path(root, 'plans/reports', name)
-        folder.mkdir(parents=True)
-        Path(folder, 'request.json').write_text(json.dumps({'pr': pr, 'summary': name, 'commit': 'abc'}))
-        if merged:
-            Path(folder, 'merged.json').write_text('{}')
-
-    def test_a_page_merged_on_github_or_by_the_button_is_not_pending(self):
-        with tempfile.TemporaryDirectory() as root:
-            self.page(root, 'ship-1', 1)
-            self.page(root, 'ship-2', 2, merged=True)
-            self.page(root, 'ship-3', 3)
-            pending = loop.pending_pages(Path(root), everywhere=False, pulls=[{'number': 3, 'state': 'MERGED'}])
-            self.assertEqual([p['pr'] for p in pending], [1])
 
 
 class Launch(unittest.TestCase):
@@ -473,7 +412,7 @@ class Launch(unittest.TestCase):
         import launch
         self.dispatch([self.ticket(433), self.ticket(9, 'software-factory')])
         calls = []
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[], capacity=lambda p: None,
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[],
                              spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='Spawned hackathon-9', stderr='')))
         self.assertEqual(done['launched'], ['hackathon#433', 'software-factory#9'])
         first = calls[0]
@@ -482,35 +421,25 @@ class Launch(unittest.TestCase):
         self.assertIn('"number": 433', first[first.index('--prompt') + 1])
         self.assertEqual(calls[1][1:6], ['spawn', '--project', 'software-factory', '--issue', '9'])
 
-    def test_a_spawn_the_capacity_guard_refuses_is_not_started(self):
+    def test_a_machine_busy_answer_is_a_wait_not_a_failure(self):
         import launch
         self.dispatch([self.ticket(433), self.ticket(9, 'software-factory')])
-        asked, calls = [], []
-        refuse = lambda project: asked.append(project) or ('capacity: spawn refused: swap is 95% used' if project == 'hackathon' else None)  # noqa: E731
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[], capacity=refuse,
-                             spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='Spawned', stderr='')))
-        self.assertEqual(asked, ['hackathon', 'software-factory'], 'asked once per spawn, for its project')
+        calls = []
+        busy = SimpleNamespace(returncode=1, stdout='', stderr='machine_busy: swap is 95% used')
+        ok = SimpleNamespace(returncode=0, stdout='Spawned', stderr='')
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[],
+                             spawn=lambda c: calls.append(c) or (busy if c[3] == 'hackathon' else ok)))
         self.assertEqual(done['launched'], ['software-factory#9'])
-        self.assertIn('swap is 95% used', done['failed']['hackathon#433'])
-        self.assertEqual([c[3] for c in calls], ['software-factory'])
-
-    def test_every_start_goes_through_the_macs_start_queue(self):
-        import launch
-        command = ['ao', 'spawn', '--project', 'hackathon', '--issue', '433', '--prompt', 'go']
-        queued = launch.through_queue(command)
-        self.assertEqual(queued[1:6], [str(launch.ROOT / 'bin/machine'), 'capacity', 'wait', '--project', 'hackathon'])
-        self.assertEqual(queued[queued.index('--') + 1:], command)
-        self.dispatch([self.ticket(433)])
-        full = SimpleNamespace(returncode=3, stdout='', stderr='capacity: gave up after 600 s in the start queue: swap is 95% used')
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[], spawn=lambda c: full))
-        self.assertIn('no room on the Mac', done['failed']['hackathon#433'])
+        self.assertIn('waiting', done['failed']['hackathon#433'])
+        self.assertIn('machine_busy', done['failed']['hackathon#433'])
+        self.assertEqual([c[3] for c in calls], ['hackathon', 'software-factory'], 'a busy Mac does not stop the next start')
 
     def test_a_ticket_with_a_live_ao_session_is_skipped(self):
         import launch
         self.dispatch([self.ticket(433), self.ticket(434)])
         calls = []
         live = [{'id': 'hackathon-7', 'projectId': 'hackathon', 'issueId': '433', 'displayName': 'x'}]
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=live, capacity=lambda p: None,
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=live,
                              spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='', stderr='')))
         self.assertEqual((done['launched'], done['already_running']), (['hackathon#434'], ['hackathon#433']))
         self.assertEqual(len(calls), 1)
@@ -549,11 +478,11 @@ class Launch(unittest.TestCase):
         import launch
         self.dispatch([self.ticket(1), self.ticket(2)])
         answers = iter([SimpleNamespace(returncode=1, stdout='', stderr='project not found'), SimpleNamespace(returncode=0, stdout='', stderr='')])
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[], capacity=lambda p: None, spawn=lambda c: next(answers)))
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[], spawn=lambda c: next(answers)))
         self.assertEqual((done['launched'], list(done['failed'])), (['hackathon#2'], ['hackathon#1']))
 
-    def test_a_merge_posts_nothing_on_github_and_proposes_in_needs_review(self):
-        # Owner, 2026-11-14: what can start is proposed in the agent chat (needs-review.md), never as a comment on the merged PR.
+    def test_a_merge_posts_nothing_on_github_and_runs_the_loop(self):
+        # Owner, 2026-11-14: what can start is proposed in dispatch.json, never as a comment on the merged PR.
         import on_github
         calls = []
 
@@ -710,7 +639,6 @@ class Issues(unittest.TestCase):
         fresh, stale = loop.proposal(startable, [{'number': 9, 'state': 'OPEN', 'title': 't', 'body': 'Closes #5', 'headRefName': 'x'}, {'number': 8, 'state': 'OPEN', 'title': 'about 15 and 500', 'body': '', 'headRefName': 'y'}])
         ticket = (fresh + stale)[0]
         self.assertEqual(ticket['open_pulls'], [9])
-        self.assertIn('Issue updated', loop.signal_text(ticket))
 
     def test_an_issue_and_a_file_with_one_number_start_the_issue(self):
         with tempfile.TemporaryDirectory() as root:
@@ -719,15 +647,10 @@ class Issues(unittest.TestCase):
             tasks = loop.start_tasks(['5'], loop.every_ticket(Path(root), OWN), {'start': {'template': 'x'}})
         self.assertEqual(tasks[0]['ticket']['source'], 'github')
 
-    def test_an_issue_waiting_on_the_owner_reaches_the_owners_list(self):
-        with_issues([issue(5, labels=('needs-info',), parent='The map')])
-        with tempfile.TemporaryDirectory() as root:
-            self.assertIn('The map #5: Issue 5 (needs-info)', loop.review_list(loop.every_ticket(Path(root), OWN), []))
-
     def test_the_loop_reads_github_through_rest_only(self):
         # 2026-11-12: the GraphQL quota ran out and stopped every loop run. The stand-in gh refuses GraphQL and any `gh pr`/`gh issue`
         # read (those go through GraphQL); this checks no script of the sweep or the merge reaction names one again.
-        for name in ('loop.py', 'sweep.py', 'after_merge.py', 'eligibility.py', 'needs_review.py'):
+        for name in ('loop.py', 'sweep.py', 'after_merge.py', 'eligibility.py'):
             text = (loop.SKILL / 'scripts' / name).read_text()
             for read in ("'graphql'", "'pr', 'view'", "'pr', 'list'", "'issue', 'view'", "'issue', 'list'"):
                 self.assertNotIn(read, text, f'{name} reads GitHub through GraphQL ({read})')
@@ -761,7 +684,7 @@ class Spec(unittest.TestCase):
     def test_an_event_writes_a_proposal_and_start_tasks_within_the_room(self):
         import run_loop
         done = run_loop.run_event('ship')
-        self.assertTrue({'housekept', 'proposal', 'stale', 'parked', 'running', 'review', 'dispatch', 'to_close', 'not_checked'} <= set(done))
+        self.assertTrue({'housekept', 'proposal', 'stale', 'parked', 'running', 'dispatch', 'to_close', 'not_checked'} <= set(done))
         self.assertTrue(json.loads(done['housekept'])['dry'])
         written = json.loads(Path(done['dispatch']).read_text())
         room = loop.load_spec()['autostart']['max_running']
@@ -771,7 +694,6 @@ class Spec(unittest.TestCase):
         self.assertIn('to_close', written)
         parked = {(t['repo'], t['number']) for t in written['parked']}
         self.assertFalse(parked & {(t['ticket']['repo'], t['ticket']['number']) for t in written['tasks'] if t['step'] == 'start'})
-        self.assertIn('The loop starts these by itself', Path(done['review']).read_text())
 
     def test_an_event_never_changes_a_ticket(self):
         import run_loop

@@ -9,8 +9,8 @@
 For each PR whose merge state is DIRTY or BEHIND, holding a per-PR lock:
   1. A throwaway worktree of the repository's checkout at the PR's head; a worker's own worktree is never rebased in place.
   2. `git rebase origin/<base>`. A conflict stops the rebase (`--abort`), nothing is pushed, and the attempt counts.
-  3. The gate on the rebased commit: `bin/ship gate`, which waits its turn in the machine's gate queue (libexec/shipgate.py), like every
-     other gate (bin/ship gate-run). A failed gate pushes nothing and counts as an attempt.
+  3. The gate on the rebased commit: `bin/ship gate`, which holds the Mac's gate lock (`runpane lock`) like every
+     other gate. A failed gate pushes nothing and counts as an attempt.
   4. Push with --force-with-lease pinned to the PR's old head: a branch someone moved meanwhile is never overwritten.
   5. The live session's worktree follows: when it has the branch checked out, is clean and still at the old head, `git reset --keep`
      moves it to the new head (it refuses rather than lose a change). Otherwise its session is told to pull the rebased branch.

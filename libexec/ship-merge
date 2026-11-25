@@ -11,7 +11,7 @@ I merge"), so it refuses only what would merge something the owner did not see:
 It runs `bin/sdlc check --gate merge` and says each stage the PR lacks; a missing stage is a note on the PR, not a refusal, as a draft,
 a missing `ship/reviewed` or a failed `local/gate` are (owner, 2026-11-14). A draft is marked ready first. The merge is one REST call
 pinned to the head (sha=<head>, so a push after the read fails it), as a merge commit. Then the loop's merge event runs
-(loop/scripts/merge_event.py, detached unless --wait): the loop lists what can start in needs-review.md, once per merge.
+(loop/scripts/merge_event.py, detached unless --wait): the loop writes what can start to dispatch.json, once per merge.
 
 It always merges (owner, 2026-11-14, sf#172: "whenever I use the merge command, it ALWAYS WORKS"). When the PR conflicts with its base
 (or GitHub refuses the merge as not mergeable), it brings the base in, in a temporary worktree of the repository's main checkout
@@ -23,7 +23,7 @@ It always merges (owner, 2026-11-14, sf#172: "whenever I use the merge command, 
   3. The local gate (`bin/ship gate`, SHIP_MERGE_GATE overrides) on the new head; when it fails, one more resolver round with the
      gate's output, then the gate again.
   4. A push pinned to the reviewed head (--force-with-lease=<branch>:<reviewed>), and the merge of the new head by its sha.
-The run prints, and keeps as the PR's note in the ship ledger (listed in the loop's needs-review.md), the reviewed commit, the merged
+The run prints, and keeps as the PR's note in the ship ledger the reviewed commit, the merged
 commit, the compare link, the files the agent resolved and where its log is: the owner reviews the fix after (the bounded exception to the no-unattended-agent rule, sf#172). It refuses, saying which
 file or step, only when the agent left a conflict or the gate still fails. The worktree is removed whatever happens.
 GitHub is read and written over REST as the owner's gh login, except `gh pr ready` (REST cannot leave draft). Never reverts.

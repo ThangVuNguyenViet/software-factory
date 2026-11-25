@@ -3,7 +3,7 @@
 
   prune-worktrees [--project ID ...] [--apply] [--json]
 
-The cap is ship.json `capacity.maxWorktrees` (15, libexec/machine.py); bin/machine capacity refuses a spawn at it. For each folder under
+The cap is ship.json `capacity.maxWorktrees` (15, libexec/machine.py). For each folder under
 $AO_DATA_DIR/worktrees/<project>/ (every AO project by default):
   - a live session (AO lists it as neither exited nor terminated) is never touched;
   - a folder AO does not list is reported and left: no session can say whose work it holds;

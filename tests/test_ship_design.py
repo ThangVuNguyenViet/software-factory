@@ -66,6 +66,7 @@ class ShipDesignDiff(unittest.TestCase):
             **os.environ,
             'SHIP_SYSCTL': str(sysctl),
             'SHIP_GATE_LOCK': str(root / 'gate.lock'),
+            'PANE_SESSION_ID': '',
             'SHIP_GH': str(gh),
             'SHIP_PR_READY': str(ready),
             'SHIP_REPO': 'o/r',

@@ -12,7 +12,6 @@ from common import PIN, WORKDIR, answer, base, git, run, state
 
 sys.path.insert(0, str(PIN / 'libexec'))
 import carry
-import gate_ledger
 
 given = state()
 report = Path(given['report'])
@@ -25,5 +24,5 @@ if done.returncode != 0:
 disposition = json.loads(done.stdout)['disposition']
 if disposition == 'ship':
     os.chdir(WORKDIR)
-    carry.keep_ui(gate_ledger.change_of(base()), report, git('rev-parse', 'HEAD'))
+    carry.keep_ui(carry.change_of(base()), report, git('rev-parse', 'HEAD'))
 answer(ui_review=disposition)
