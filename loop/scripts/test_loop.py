@@ -52,7 +52,7 @@ stub = None
 def setUpModule():
     global stub
     os.environ['LOOP_DRY'] = '1'  # an event in a test never closes an issue or removes a worktree
-    os.environ['SKILL_RUN'] = '/nonexistent/skill-run'  # an event in a test never asks the decision model
+    os.environ['SF_RUNPANE'] = '/nonexistent/runpane'  # an event in a test never asks the decision model
     os.environ['LOOP_AO'] = '/nonexistent/ao'  # an event in a test never reads or starts an AO session
     os.environ['SDLC_CHECK'] = 'true'  # every ticket here passes `bin/sdlc check --gate start`
     stub = tempfile.TemporaryDirectory()
@@ -165,33 +165,11 @@ class Sweep(unittest.TestCase):
             sources = {**OWN, 'software-factory': {'checkout': str(Path(root, 'absent')), 'trackers': ['docs/wayfinder']}}
             self.assertEqual([t['repo'] for t in loop.tickets(Path(root), sources)], ['here'])
 
-    def test_ao_sessions_of_the_loop_use_up_the_room_and_others_do_not(self):
-        sources = {'here': {'project': 'here-p', 'trackers': []}, 'software-factory': {'trackers': []}}
-        sessions = [{'id': 'a', 'projectId': 'here-p', 'issueId': '1', 'displayName': 'x'},
-                    {'id': 'b', 'projectId': 'software-factory', 'issueId': '7', 'displayName': 'y'},
-                    {'id': 'c', 'projectId': 'here-p', 'displayName': 'propose kfc'},
-                    {'id': 'd', 'projectId': 'here-p', 'displayName': 'something else'},
-                    {'id': 'e', 'projectId': 'elsewhere', 'issueId': '1', 'displayName': 'z'},
-                    {'id': 'f', 'projectId': 'here-p', 'displayName': 'here ticket file 12: A file'}]
-        every = [{'source': 'file', 'repo': 'here', 'number': 12}]
-        self.assertEqual(harness.running_sessions(sessions, sources, every), ['here#1', 'software-factory#7', 'propose:kfc', 'here#12'])
-        self.assertEqual(harness.running_sessions(None, sources), [])
-
     def test_the_room_left_by_running_sessions_holds_tickets_back(self):
         def build(root):
             make(root, 'a', 4, 'ready-for-agent')
         found = self.run_sweep(build, active=loop.MAX_ACTIVE)
         self.assertEqual((found['queue'], found['held_for_room']), ([], 1))
-
-    def test_an_ao_that_cannot_be_read_stops_a_start_but_not_a_proposal(self):
-        saved = os.environ.get('LOOP_AO')
-        os.environ['LOOP_AO'] = '/nonexistent/ao'
-        try:
-            self.assertIsNone(harness.ao_sessions())
-            with self.assertRaises(SystemExit):
-                harness.ao_sessions(strict=True)
-        finally:
-            os.environ.pop('LOOP_AO') if saved is None else os.environ.__setitem__('LOOP_AO', saved)
 
 
 def startable(number, repo='here', **extra):
@@ -408,77 +386,88 @@ class Launch(unittest.TestCase):
         return {'step': 'start', 'template': 'assets/start.md',
                 'ticket': {'source': source, 'repo': repo, 'number': number, 'title': f'T{number}', 'path': f'u/{number}'}}
 
-    def test_the_owners_start_spawns_an_ao_session_for_the_issue_in_its_project(self):
+    def pane(self, runs=(), answers=None):
+        """A Pane adapter whose runpane is a fake: it lists `runs`, answers each launch from `answers` (a callable of the arguments)."""
+        calls = []
+
+        class Fake(harness.Pane):
+            def call(inner, *args, timeout=120):
+                calls.append(args)
+                if args[:2] == ('profiles', 'runs'):
+                    return SimpleNamespace(returncode=0, stdout=json.dumps({'runs': list(runs)}), stderr='')
+                return (answers or (lambda a: SimpleNamespace(returncode=0, stdout='{"run":{"id":"r"}}', stderr='')))(args)
+
+        adapter = Fake()
+        adapter.calls = calls
+        return adapter
+
+    def launches(self, adapter):
+        return [c for c in adapter.calls if c[:2] == ('profiles', 'launch')]
+
+    def test_the_owners_start_launches_a_profile_run_for_each_ticket(self):
         import launch
         self.dispatch([self.ticket(433), self.ticket(9, 'software-factory')])
-        calls = []
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[],
-                             spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='Spawned hackathon-9', stderr='')))
+        adapter = self.pane()
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=adapter)
         self.assertEqual(done['launched'], ['hackathon#433', 'software-factory#9'])
-        first = calls[0]
-        self.assertEqual(first[1:6], ['spawn', '--project', 'hackathon', '--issue', '433'])
-        self.assertEqual(first[first.index('--name') + 1], 'hackathon#433: T433')
+        first = self.launches(adapter)[0]
+        self.assertEqual(first[:3], ('profiles', 'launch', 'sf-ticket'))
+        self.assertTrue(first[first.index('--prompt') + 1].startswith('Ticket: hackathon#433\n'))
         self.assertIn('"number": 433', first[first.index('--prompt') + 1])
-        self.assertEqual(calls[1][1:6], ['spawn', '--project', 'software-factory', '--issue', '9'])
 
     def test_a_machine_busy_answer_is_a_wait_not_a_failure(self):
         import launch
         self.dispatch([self.ticket(433), self.ticket(9, 'software-factory')])
-        calls = []
         busy = SimpleNamespace(returncode=1, stdout='', stderr='machine_busy: swap is 95% used')
-        ok = SimpleNamespace(returncode=0, stdout='Spawned', stderr='')
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[],
-                             spawn=lambda c: calls.append(c) or (busy if c[3] == 'hackathon' else ok)))
+        ok = SimpleNamespace(returncode=0, stdout='{}', stderr='')
+        adapter = self.pane(answers=lambda a: busy if 'Ticket: hackathon#433' in a[a.index('--prompt') + 1] else ok)
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=adapter)
         self.assertEqual(done['launched'], ['software-factory#9'])
         self.assertIn('waiting', done['failed']['hackathon#433'])
         self.assertIn('machine_busy', done['failed']['hackathon#433'])
-        self.assertEqual([c[3] for c in calls], ['hackathon', 'software-factory'], 'a busy Mac does not stop the next start')
+        self.assertEqual(len(self.launches(adapter)), 2, 'a busy Mac does not stop the next start')
 
-    def test_a_ticket_with_a_live_ao_session_is_skipped(self):
+    def test_a_ticket_with_a_live_run_is_skipped(self):
         import launch
         self.dispatch([self.ticket(433), self.ticket(434)])
-        calls = []
-        live = [{'id': 'hackathon-7', 'projectId': 'hackathon', 'issueId': '433', 'displayName': 'x'}]
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=live,
-                             spawn=lambda c: calls.append(c) or SimpleNamespace(returncode=0, stdout='', stderr='')))
+        adapter = self.pane(runs=[{'state': 'running', 'prompt': 'Ticket: hackathon#433\nx'}])
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=adapter)
         self.assertEqual((done['launched'], done['already_running']), (['hackathon#434'], ['hackathon#433']))
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.launches(adapter)), 1)
 
     def test_the_loop_starts_nothing_by_itself_while_launch_is_off(self):
         import launch
         self.dispatch([self.ticket(433)])
         off = {**loop.load_spec(), 'autostart': {**loop.load_spec()['autostart'], 'launch': False}}
+        adapter = self.pane()
         with mock.patch.object(launch, 'load_spec', return_value=off):
-            done = launch.launch(sources=self.SOURCES, harness=harness.Ao(sessions=[], spawn=lambda c: self.fail('spawned without start <n>')))
+            done = launch.launch(sources=self.SOURCES, harness=adapter)
         self.assertEqual((done['launched'], done['off'], done['would_launch']), ([], True, ['hackathon#433']))
+        self.assertEqual(self.launches(adapter), [])
 
     def test_the_loop_starts_only_within_the_room_when_launch_is_on(self):
         import launch
         tasks = [self.ticket(n) for n in (1, 2, 3)] + [{'step': 'eligibility', 'template': 'assets/eligibility.md', 'pending': {}}]
-        live = [{'projectId': 'hackathon', 'issueId': '9', 'displayName': 'x'}]
-        picked = launch.todo({'tasks': tasks}, harness.running_sessions(live, self.SOURCES), {'max_running': 2}, owner=False)
+        picked = launch.todo({'tasks': tasks}, ['hackathon#9'], {'max_running': 2}, owner=False)
         self.assertEqual([launch.key(t) for t in picked], ['hackathon#1', 'eligibility'])
         self.assertEqual(len(launch.todo({'tasks': tasks}, [], {}, owner=True)), 4)
 
-    def test_a_legacy_file_and_a_lane_start_without_an_issue_and_are_read_back_by_name(self):
+    def test_a_lane_starts_with_its_name_and_is_read_back_by_it(self):
         import launch
-        file = self.ticket(12, source='file')
-        command = harness.Ao().command(file, launch.session_name(file), self.SOURCES)
-        self.assertNotIn('--issue', command)
-        name = command[command.index('--name') + 1]
-        self.assertEqual(name, 'hackathon ticket file 12: T12')
         lane = {'step': 'propose', 'template': 'assets/propose.md', 'lane': 'kfc', 'project': 'hackathon'}
-        command = harness.Ao(agent='pi').command(lane, launch.session_name(lane), self.SOURCES)
-        self.assertEqual(command[1:4] + command[command.index('--name'):command.index('--name') + 4], ['spawn', '--project', 'hackathon', '--name', 'propose kfc', '--agent', 'pi'])
-        every = [{'source': 'file', 'repo': 'hackathon', 'number': 12}]
-        back = harness.running_sessions([{'projectId': 'hackathon', 'displayName': name}, {'projectId': 'hackathon', 'displayName': 'propose kfc'}], self.SOURCES, every)
-        self.assertEqual(back, ['hackathon#12', 'propose:kfc'])
+        adapter = self.pane()
+        started, _ = adapter.start(lane, launch.session_name(lane), 'body', self.SOURCES, owner=True)
+        self.assertTrue(started)
+        launched = self.launches(adapter)[0]
+        self.assertTrue(launched[launched.index('--prompt') + 1].startswith('Lane: kfc\n'))
+        back = self.pane(runs=[{'state': 'running', 'prompt': 'Lane: kfc\nbody'}])
+        self.assertEqual(back.running(self.SOURCES), ['propose:kfc'])
 
-    def test_a_failed_spawn_is_reported_and_the_rest_still_start(self):
+    def test_a_failed_launch_is_reported_and_the_rest_still_start(self):
         import launch
         self.dispatch([self.ticket(1), self.ticket(2)])
-        answers = iter([SimpleNamespace(returncode=1, stdout='', stderr='project not found'), SimpleNamespace(returncode=0, stdout='', stderr='')])
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=harness.Ao(sessions=[], spawn=lambda c: next(answers)))
+        answers = iter([SimpleNamespace(returncode=1, stdout='', stderr='no such profile'), SimpleNamespace(returncode=0, stdout='{}', stderr='')])
+        done = launch.launch(owner=True, sources=self.SOURCES, harness=self.pane(answers=lambda a: next(answers)))
         self.assertEqual((done['launched'], list(done['failed'])), (['hackathon#2'], ['hackathon#1']))
 
     def test_a_merge_posts_nothing_on_github_and_runs_the_loop(self):
@@ -523,7 +512,7 @@ class Launch(unittest.TestCase):
     def test_a_ui_ticket_starts_with_the_ui_research_procedure(self):
         import launch
         ui = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 2, 'title': 'CareHub landing page', 'body': ''}})
-        self.assertTrue(ui.startswith('This ticket builds UI. Start with the ui-research procedure'))
+        self.assertTrue(ui.startswith('This ticket builds UI. Start with the ui-research skill'))
         self.assertIn('procedures/ui-research', ui)
         api = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 3, 'title': 'Retry the webhook', 'body': 'queue'}})
         self.assertNotIn('ui-research', api)

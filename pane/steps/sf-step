@@ -244,9 +244,35 @@ def gate(state):
     write('review.md', review + handoff(state) + PANE_NOTE)
 
 
+ASK_AGENTS = ('claude', 'codex')
+_HARNESS = []
+
+
+def run_harness():
+    """The run's harness, read once: the two asks run side by side."""
+    if not _HARNESS:
+        _HARNESS.append(current_run().get('harness'))
+    return _HARNESS[0]
+
+
+def ask_agent(harness):
+    """The agent for a read-only `runpane ask` (sf#345): the run's own harness when `ask` can take it (claude or codex; it refuses Pi),
+    else claude, the profile default, with a note. `harness` is the run's {agent: cli[/model]}; the reviewer's own entry comes first."""
+    clis = [str(cli).split('/')[0] for agent, cli in sorted((harness or {}).items(), key=lambda item: item[0] != 'code-reviewer')]
+    if not clis:
+        return 'claude'
+    if clis[0] in ASK_AGENTS:
+        return clis[0]
+    print(
+        f"sf-step: the run's harness {clis[0]} cannot answer a read-only ask (runpane ask takes claude or codex); asking claude",
+        file=sys.stderr,
+    )
+    return 'claude'
+
+
 def ask(name, prompt):
-    """One read-only `runpane ask` (Read, Grep, Glob): its answer text, or the error."""
-    answer, done = runpane('ask', '--agent', 'claude', '--timeout', '10m', '--prompt', prompt)
+    """One read-only `runpane ask` (Read, Grep, Glob), on the run's harness: its answer text, or the error."""
+    answer, done = runpane('ask', '--agent', ask_agent(run_harness()), '--timeout', '10m', '--prompt', prompt)
     if done.returncode != 0 or not answer.get('ok', True) or 'answer' not in answer:
         raise RuntimeError(f'{name}: runpane ask failed ({done.returncode}): {(done.stderr or done.stdout).strip()[-600:]}')
     return answer['answer']

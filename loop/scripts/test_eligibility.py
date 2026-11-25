@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import eligibility as e
 import loop
@@ -149,10 +150,10 @@ class Model(unittest.TestCase):
 
     def test_a_pause_goes_to_the_agent_and_is_not_asked_again(self):
         pending = {}
-        pause = {'run_id': 'r1', 'proposed': 'obsolete'}
+        pause = {'proposed': 'obsolete'}
         fresh, _, _, unchecked = run([issue(50)], ask=lambda t, x: (None, pause), pending=pending)
         key = e.cache_key(issue(50), e.digest(issue(50), '', []))
-        self.assertEqual(pending[key], {'ticket': 'hackathon#50', 'title': 'Add a thing', 'url': issue(50)['path'], 'run_id': 'r1', 'proposed': 'obsolete'})
+        self.assertEqual(pending[key], {'ticket': 'hackathon#50', 'title': 'Add a thing', 'url': issue(50)['path'], 'proposed': 'obsolete'})
         self.assertEqual((len(fresh), unchecked), (1, ['hackathon#50']))
         run([issue(50)], pending=pending)  # waiting on the agent: never_asked would raise
 
@@ -160,10 +161,8 @@ class Model(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             cache_path, pending_path = Path(folder, 'cache.json'), Path(folder, 'pending.json')
             key = e.cache_key(issue(51), e.digest(issue(51), '', []))
-            e.save_json({key: {'ticket': 'hackathon#51', 'run_id': 'r9'}}, pending_path)
-            resumed = []
-            e.answer(key, 'obsolete', cache_path, pending_path, resume=lambda run_id, verdict: resumed.append((run_id, verdict)))
-            self.assertEqual(resumed, [('r9', 'obsolete')])
+            e.save_json({key: {'ticket': 'hackathon#51'}}, pending_path)
+            e.answer(key, 'obsolete', cache_path, pending_path)
             self.assertEqual(e.load_json(pending_path), {})
             _, _, close, _ = run([issue(51)], cache=e.load_json(cache_path))
             self.assertIn('The agent reads the ticket text as out of date or no longer wanted.', close[0]['reason'])
@@ -171,22 +170,27 @@ class Model(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 e.answer(key, 'maybe', cache_path, pending_path)
 
-    def test_skill_run_output_is_read_as_a_verdict_or_a_pause(self):
-        self.assertEqual(e.read_run(0, json.dumps({'state': {'verdict': 'done'}})), ('done', None))
-        unsure = ('The decision model is unsure about step verdict. It proposes {"verdict": "done"} for this state:\n{}\n'
-                  '---\nAnswer {} to accept, then run: skill-run --resume ab12 --input <answer.json>')
-        self.assertEqual(e.read_run(0, unsure), (None, {'run_id': 'ab12', 'proposed': 'done'}))
-        failed = 'The decision model could not answer step verdict (X), so answer it yourself.\n then run: skill-run --resume cd34 --input <a>'
-        self.assertEqual(e.read_run(0, failed), (None, {'run_id': 'cd34', 'proposed': None}))
-        self.assertEqual(e.read_run(1, ''), (None, None))
-        self.assertEqual(e.read_run(0, 'garbage'), (None, None))
+    def test_a_runpane_answer_is_read_as_a_verdict_or_a_pause(self):
+        self.assertEqual(e.read_answer(0, json.dumps({'answer': 'Done.'})), ('done', None))
+        self.assertEqual(e.read_answer(0, json.dumps({'answer': '`obsolete`'})), ('obsolete', None))
+        self.assertEqual(e.read_answer(0, json.dumps({'answer': 'It looks done to me, but see #4'})), (None, {'proposed': 'done'}))
+        self.assertEqual(e.read_answer(0, json.dumps({'answer': 'done or ready?'})), (None, {'proposed': None}))
+        self.assertEqual(e.read_answer(1, ''), (None, None))
+        self.assertEqual(e.read_answer(0, 'garbage'), (None, None))
 
-    def test_the_procedure_asks_one_choice_with_the_three_verdicts(self):
-        import yaml
-        text = (loop.SKILL / 'eligibility/SKILL.md').read_text()
-        procedure = yaml.safe_load(text.split('```yaml')[-1].split('```')[0])
-        step = procedure['steps'][0]
-        self.assertEqual((step['kind'], set(step['questions']['verdict']['criteria'])), ('decision', set(e.VERDICTS)))
+    def test_ask_model_makes_one_read_only_runpane_ask(self):
+        seen = []
+
+        def fake(command, **kw):
+            seen.append(command)
+            return SimpleNamespace(returncode=0, stdout=json.dumps({'answer': 'ready'}), stderr='')
+
+        with mock.patch.object(e.subprocess, 'run', fake):
+            self.assertEqual(e.ask_model(issue(50), 'Add a thing'), ('ready', None))
+        self.assertEqual(seen[0][1:3], ['ask', '--agent'])
+        self.assertIn('Add a thing', seen[0][seen[0].index('--prompt') + 1])
+        with mock.patch.object(e.subprocess, 'run', side_effect=OSError('no runpane')):
+            self.assertEqual(e.ask_model(issue(50), 'x'), (None, None))
 
 
 class Close(unittest.TestCase):

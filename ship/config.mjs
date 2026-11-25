@@ -5,7 +5,7 @@
 //     "context": "ship/reviewed",     the commit status that says the review page shows that commit
 //     "project": "<id>",              the harness project the review belongs to
 //     "build": "<command>",           what builds the page, named in messages that ask for a new one
-//     "skip": ["*.md", ...],          files whose change needs no code review (libexec/ship_review.py DEFAULT_SKIP when absent)
+//     "skip": ["*.md", ...],          files whose change needs no code review
 //     "effort": "medium",             the code reviewer's effort for this project's one review per head
 //     "merge": "<command>",           the terminal command that merges only the reviewed commit, with {pr}, {commit}, {repo}, {root}
 //                                     (the main checkout) and {factory} (software-factory's), so it runs from any folder; shown on the PR
@@ -21,7 +21,7 @@ export const DEFAULTS = Object.freeze({
   context: 'ship/reviewed',
   project: null,
   build: "the project's ship procedure",
-  // Read by libexec/ship_review.py, which owns their defaults; here so a project may set them without failing this check.
+  // Kept so a project may set them without failing this check.
   skip: null,
   effort: 'medium',
   // Pinned to the reviewed head, so a later push cannot slip in, and through the SDLC merge gate and the loop's merge event (sf#165):

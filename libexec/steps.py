@@ -35,30 +35,24 @@ ENTRIES = {
     },
     'sdlc': {
         'check': 'sdlc-check',
-        'page': 'sdlc-page',
         'sync': 'sdlc-sync',
         'rule-table': 'rule-table',
-        'rule-inventory': 'rule-inventory',
         'find-prior-research': 'find-prior-research',
         'grill-log': 'grill-log',
         'file-tickets': 'file-tickets',
         'wayfinder-frontier': 'wayfinder-frontier',
-        'skill-run': 'skill-run',
         'brief-ledger': 'brief-ledger',
         'reference-verdicts': 'reference-verdicts',
         'retro-check': 'retro-check',
     },
     'loop': {
-        'factory-setup': 'factory-setup',
         'pi-cost': 'pi-cost',
         'start-context': 'start-context',
     },
     'harness': {
-        'ao-patch': 'ao-patch',
         'agent-skills': 'agent-skills',
         'gh-agent': 'gh-agent',
         'merge-guard': 'merge-guard',
-        'session-archive': 'session-archive',
     },
 }
 # Steps added after the rename have no old name in bin/.

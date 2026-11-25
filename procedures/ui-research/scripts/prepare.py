@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opens the topic's research folder: the project's ui.research folder, or the AO session folder in an AO session (common.py).
+"""Opens the topic's research folder: the project's ui.research folder (common.py).
 
 stdin:  {"state": {"topic": str, "screen": str}}
 stdout: {"folder": str, "references_file": str}

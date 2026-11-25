@@ -20,7 +20,13 @@ A finding can be suppressed by a comment on its line or the line above, which ne
 A suppression past its date, or without a date and a reason, fails. RATCHET_TODAY replaces today's date, for tests.
 """
 
-import argparse, datetime, json, os, re, subprocess, sys
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 

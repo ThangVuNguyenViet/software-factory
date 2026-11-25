@@ -9,6 +9,6 @@ This skill is a procedure in the software-factory repository: you write the page
 
 1. Get a software-factory checkout. In a cloud thread, clone `https://github.com/ThangVuNguyenViet/software-factory`.
 2. If `aip` is missing, install it with `uv tool install agent-instruction-protocol`.
-3. From the checkout, write `start.json` with `case` (a short name such as `sc-4`) and `brief` (what to explain, with links to the primary source), then run `bin/skill-run skills/domain-explainer --input start.json`. Do what each pause asks, and continue with the `skill-run --resume` command it prints.
+3. From the checkout, write `start.json` with `case` (a short name such as `sc-4`) and `brief` (what to explain, with links to the primary source), then follow `skills/domain-explainer/SKILL.md` step by step.
 
 If `aip` cannot be installed, follow the same steps by hand. Write `explainers/<case>/explainer.json` as `skills/domain-explainer/assets/write.md` says. Check it with `node explainer/check-explainer.mjs <file>` until it prints `ok`. Draw it with `node explainer/render-explainer.mjs <file> --out <its folder>`, then publish as `skills/domain-explainer/assets/publish.md` says.

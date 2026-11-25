@@ -105,26 +105,3 @@ class SdlcSync(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
-
-class SdlcPage(unittest.TestCase):
-    def test_the_page_marks_where_prs_are_stuck(self):
-        report = {
-            'checked_at': '2026-11-13T09:40:00+00:00',
-            'rows': [],
-            'summary': {
-                'ThangVuNguyenViet/hackathon': {'prs': 2, 'conforming': 0, 'not_in_cycle': 0, 'missing': {'review': 2}, 'at': {'review': 2}}
-            },
-            'unreadable': {},
-        }
-        with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp) / 'r.json'
-            src.write_text(__import__('json').dumps(report))
-            done = subprocess.run(
-                [str(ROOT / 'libexec' / 'sdlc-page'), str(src), str(Path(tmp) / 'b.html')], capture_output=True, text=True, check=False
-            )
-            self.assertEqual(done.returncode, 0, done.stderr)
-            text = (Path(tmp) / 'b.html').read_text()
-        self.assertIn('Linked ship review page for the head (hackathon 2 stuck)', text)
-        self.assertIn('class review bad', text)
-        self.assertIn('class ticket good', text)

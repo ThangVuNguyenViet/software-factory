@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// node references-check.mjs <references.json> [minimum]: the worker gate's check of one file, as JSON
-// {"complete": <complete references>, "problems": [...]}. procedures/ui-research runs it, so the procedure cannot write a file the gate refuses.
+// node references-check.mjs <references.json> [minimum]: the check of one file, as JSON
+// {"complete": <complete references>, "problems": [...]}. procedures/ui-research runs it, so the procedure cannot write a file the ship check refuses.
 import { MIN_REFERENCES, readReferences } from './references.mjs';
 
 const [file, minimum] = process.argv.slice(2);
