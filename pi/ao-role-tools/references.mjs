@@ -45,17 +45,51 @@ export const DEFAULT_EXPLAINERS = Object.freeze(['**/*explainer*.html', '**/*wal
 export const hasPageMarker = (html) =>
   /<meta\s+name=["']?(?:review-page|explainer)["'\s>]/iu.test(html) || /<style\s+data-review-shared[\s>]/iu.test(html);
 
+/**
+ * What makes a UI change BIG, the only UI work that needs research and references (owner, 2026-11-26: a small UI edit goes straight
+ * through). ship.json ui.big { newFiles, files, lines }: a change is big when it adds a UI file (newFiles, default true), changes
+ * `files` or more UI files (default 4), or changes `lines` or more lines in them (default 150). Code, never a judgement.
+ */
+export const BIG_UI = Object.freeze({ newFiles: true, files: 4, lines: 150 });
+
+const bigConfig = (big) => ({
+  newFiles: typeof big?.newFiles === 'boolean' ? big.newFiles : BIG_UI.newFiles,
+  files: Number.isInteger(big?.files) && big.files > 0 ? big.files : BIG_UI.files,
+  lines: Number.isInteger(big?.lines) && big.lines > 0 ? big.lines : BIG_UI.lines,
+});
+
+/**
+ * Why a change is big, or undefined when it is small. `changes` is [{ file, status ('A' added, 'M' modified, 'R' renamed ...),
+ * lines (added + deleted) }] for every changed file; only the ones uiGlob accepts count.
+ */
+export function bigUiReason(changes, config) {
+  const ui = changes.filter((change) => uiGlob(change.file, config));
+  const { newFiles, files, lines } = config.big;
+  const added = ui.find((change) => change.status === 'A');
+  if (newFiles && added) return `it adds the UI file ${added.file}`;
+  if (ui.length >= files) return `it changes ${ui.length} UI files (ui.big.files is ${files})`;
+  const total = ui.reduce((sum, change) => sum + (change.lines || 0), 0);
+  if (total >= lines) return `it changes ${total} lines in UI files (ui.big.lines is ${lines})`;
+  return undefined;
+}
+
 /** The project's UI settings from ship.json `ui`. */
 export function uiConfig(root) {
   let ui = {};
   try {
     ui = JSON.parse(readFileSync(join(root, 'ship.json'), 'utf8')).ui ?? {};
   } catch { /* no ship.json, or no ui: only the session-artifact rule applies */ }
+  return uiConfigOf(ui);
+}
+
+/** The same settings from a ship.json `ui` object already read. */
+export function uiConfigOf(ui = {}) {
   return {
     globs: Array.isArray(ui.globs) ? ui.globs : [],
     exempt: Array.isArray(ui.exempt) ? [...DEFAULT_EXEMPT, ...ui.exempt] : [...DEFAULT_EXEMPT],
     explainers: Array.isArray(ui.explainers) ? [...DEFAULT_EXPLAINERS, ...ui.explainers] : [...DEFAULT_EXPLAINERS],
     minReferences: Number.isInteger(ui.minReferences) && ui.minReferences > 0 ? ui.minReferences : MIN_REFERENCES,
+    big: bigConfig(ui.big),
     research: typeof ui.research === 'string' && ui.research ? ui.research : 'docs/research/ui',
   };
 }

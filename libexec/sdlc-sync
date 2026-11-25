@@ -81,7 +81,9 @@ def workflow(cycle):
         'pr': 'every PR',
         'idea': 'a new idea (labels: ' + ', '.join(f'`{x}`' for x in cycle['idea_labels']) + ', or its map)',
         'merged': 'after the merge',
-        'ui': 'a ticket that builds UI (labels: ' + ', '.join(f'`{x}`' for x in cycle.get('ui_labels', [])) + ')',
+        'ui': 'a ticket that builds BIG UI (label: '
+        + ', '.join(f'`{x}`' for x in cycle.get('ui_labels', []))
+        + ', or a PR with a new UI file, 4 UI files or 150 UI lines, ship.json `ui.big`; a small UI edit is exempt)',
         'use_case': 'a client use case with a brief ledger (`' + cycle.get('ledger_dir', 'requirements') + '/<case>.json`)',
     }
     for i, stage in enumerate(cycle['stages'], 1):

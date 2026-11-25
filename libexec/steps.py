@@ -82,8 +82,16 @@ NEW_STEPS = {
     'pi-cost',
     'retro-check',
 }
+# The old bin/ names still in bin/ (sf#355 deleted the rest): other repositories' ship.json, launchd plists and PR templates still call
+# these. Each goes with the retirement that replaces it (merge-button #347, worktree-sweep #349).
+KEPT_OLD_NAMES = {'sdlc-sync', 'ratchet', 'merge-button', 'worktree-sweep'}
 # Old bin/ name -> (entry, verb).
-OLD_NAMES = {script: (entry, verb) for entry, verbs in ENTRIES.items() for verb, script in verbs.items() if verb not in NEW_STEPS}
+OLD_NAMES = {
+    script: (entry, verb)
+    for entry, verbs in ENTRIES.items()
+    for verb, script in verbs.items()
+    if verb not in NEW_STEPS and script in KEPT_OLD_NAMES
+}
 # The ship steps sf#184 renamed; every other old name was renamed by sf#185. The alias's one line names the ticket.
 RENAMED_IN_184 = set(ENTRIES['ship'].values()) - {'ui-audit'} - NEW_STEPS
 

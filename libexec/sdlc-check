@@ -146,6 +146,38 @@ def is_ui(cycle, ticket):
     return bool(ticket) and bool(labels(ticket['issue']) & {x.lower() for x in cycle.get('ui_labels', [])})
 
 
+def big_ui_pr(gh, repo, pull):
+    """Whether the PR is BIG UI work under the project's ship.json ui.big (references.mjs `bigUiReason`: a new UI file, 4 UI files, 150 UI
+    lines by default). Code, never a judgement; a small UI edit needs no research or references. False when ship.json or the files are unreadable."""
+    blob = gh.maybe(f'repos/{repo}/contents/ship.json')
+    try:
+        ui = json.loads(base64.b64decode((blob or {}).get('content') or '').decode()).get('ui') or {}
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        return False
+    if not ui.get('globs'):
+        return False
+    changes = [
+        {
+            'file': i.get('filename') or '',
+            'status': 'A' if i.get('status') == 'added' else 'M',
+            'lines': (i.get('additions') or 0) + (i.get('deletions') or 0),
+        }
+        for i in gh.maybe(f'repos/{repo}/pulls/{pull["number"]}/files?per_page=100') or []
+    ]
+    try:
+        done = subprocess.run(
+            ['node', str(ROOT / 'pi' / 'ao-role-tools' / 'ui-big.mjs')],
+            input=json.dumps({'ui': ui, 'changes': changes}),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        return bool(json.loads(done.stdout)['big'])
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError):
+        return False
+
+
 def verdict_problems(ticket):
     """What a UI ticket lacks of its judged references: the page link, the verdicts, a verdict on every reference."""
     texts = [ticket['issue'].get('body') or ''] + [c.get('body') or '' for c in ticket['comments']]
@@ -362,7 +394,7 @@ def check_pr(gh, cycle, repo, pull, open_heads, default):
     head = pull['head']['sha']
     ticket = ticket_of(gh, pull, repo)
     idea = is_idea(cycle, ticket)
-    ui = is_ui(cycle, ticket)
+    ui = is_ui(cycle, ticket) or big_ui_pr(gh, repo, pull)
     pr_comments = (gh.maybe(f'repos/{repo}/issues/{pull["number"]}/comments?per_page=100') or []) if pull.get('comments', 1) else []
     pr_text = filled('\n'.join([pull.get('title') or '', pull.get('body') or ''] + [c.get('body') or '' for c in pr_comments]))
     text_of_ticket = ticket_text(ticket)

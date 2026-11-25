@@ -5,7 +5,7 @@
 //   ui-references [--base REF] [--body FILE]
 //
 // Run from a project checkout. The UI files are ship.json → "ui": {"globs": [...]} (repository paths; "exempt" adds files that are
-// not UI). When the change from the merge base with REF (default origin/main) to HEAD touches a UI file, it fails unless:
+// not UI; "big" tunes ui.big, see references.mjs). A small UI change passes. When a big change from the merge base with REF (default origin/main) to HEAD touches UI files, it fails unless:
 //   - the change adds or updates a references.json under ui.research (default docs/research/ui), one per topic folder, with at least
 //     ui.minReferences (default 3) complete references: an http(s) "url", a "screenshot" file committed beside it, and one-line
 //     "takeaway" and "avoid";
@@ -19,7 +19,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
 const posixJoin = (folder, file) => posix.normalize(posix.join(folder, file));
-import { RESEARCH_PROCEDURE, readReferences, uiConfig, uiGlob } from './references.mjs';
+import { RESEARCH_PROCEDURE, bigUiReason, readReferences, uiConfig, uiGlob } from './references.mjs';
 
 const args = process.argv.slice(2);
 const option = (name) => { const at = args.indexOf(name); return at >= 0 ? args[at + 1] : undefined; };
@@ -60,11 +60,20 @@ function main() {
     console.log(`ui-references: no UI file changed (${changed.length} files checked against ui.globs).`);
     return 0;
   }
+  // Research and references are for BIG UI work only (ship.json ui.big); a small edit goes straight through.
+  const numstat = git('diff', '--numstat', base, 'HEAD').split('\n').filter(Boolean).map((row) => row.split('\t'));
+  const lines = new Map(numstat.map(([add, del, ...name]) => [name.join('\t'), (Number(add) || 0) + (Number(del) || 0)]));
+  const status = git('diff', '--name-status', '--diff-filter=AMR', base, 'HEAD').split('\n').filter(Boolean).map((row) => row.split('\t'));
+  const big = bigUiReason(status.map(([code, ...names]) => ({ file: names.at(-1), status: code[0], lines: lines.get(names.at(-1)) ?? 0 })), config);
+  if (!big) {
+    console.log(`ui-references: a small UI change (${ui.length} UI file(s), under ship.json ui.big), so no references are needed.`);
+    return 0;
+  }
   const shown = ui.slice(0, 5).map(([file, glob]) => `${file} (${glob})`).join(', ');
   const research = config.research.replace(/\/$/u, '');
   const files = changed.filter((file) => file.startsWith(`${research}/`) && file.endsWith('/references.json') || file === `${research}/references.json`);
   const fail = (why) => {
-    console.error(`ui-references: this change touches UI: ${shown}${ui.length > 5 ? ` and ${ui.length - 5} more` : ''}.`);
+    console.error(`ui-references: this is a big UI change (${big}): ${shown}${ui.length > 5 ? ` and ${ui.length - 5} more` : ''}.`);
     console.error(why);
     console.error(`Run software-factory ${RESEARCH_PROCEDURE}, commit its references.json and screenshots under ${research}/<topic>/, and cite each reference's url in the PR description.`);
     return 1;

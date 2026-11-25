@@ -65,6 +65,9 @@ export function uiReason(path, { cwd, root, artifacts, config }, content) {
   if (!inside(absolute, root)) return undefined;
   const rel = posix(relative(root, absolute));
   const glob = uiGlob(rel, config);
+  // Research is for BIG UI work (ship.json ui.big): a new UI file is big, so it needs it; an edit of an existing file goes through,
+  // and `bin/ship ui-references` counts the files and lines of the whole change where it ships.
+  if (glob && existsSync(absolute)) return undefined;
   return glob ? `${rel} is a UI file (ship.json ui.globs: ${glob})` : undefined;
 }
 
