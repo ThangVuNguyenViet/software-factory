@@ -1,6 +1,5 @@
 """procedures/ui-research: its script steps capture each page with headless Chrome into the project's ui.research folder under any
-harness, write a references.json the gates accept, refuse one they would refuse, and draw the owner's page. In an AO session the
-session browser is a fallback adapter. Fake `chrome` and `ao` binaries write the screenshot the real ones would."""
+harness, write a references.json the gates accept, refuse one they would refuse, and draw the owner's page. A fake `chrome` binary writes the screenshot the real one would."""
 
 import json
 import os
@@ -10,11 +9,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import node_deps
 
 
 def load_tool(name):
@@ -30,27 +28,20 @@ def load_tool(name):
 
 ROOT = Path(__file__).resolve().parent.parent
 PROCEDURE = ROOT / 'procedures' / 'ui-research'
-GATE = ROOT / 'pi' / 'ao-role-tools' / 'worker-gate.mjs'
 
 
 class UiResearch(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        node_deps.ensure('pi/ao-role-tools')  # worker-gate.mjs imports shell-quote
-
     def setUp(self):
         self.base = Path(tempfile.mkdtemp())
-        fake = self.base / 'ao'
+        fake = self.base / 'chrome'
         fake.write_text(
             f'#!{sys.executable}\nimport sys, pathlib\n'
-            "if sys.argv[1:3] == ['browser', 'screenshot']: pathlib.Path(sys.argv[3]).write_bytes(b'png')\n"
-            "if 'fails.example' in ' '.join(sys.argv): sys.exit(1)\n"
+            "if 'fails.example' in sys.argv[-1]: sys.exit(1)\n"
+            "out = next(a for a in sys.argv if a.startswith('--screenshot='))\n"
+            "pathlib.Path(out.split('=', 1)[1]).write_bytes(b'png')\n"
         )
         fake.chmod(0o755)
-        self.env = {
-            **os.environ, 'AO': str(fake), 'AO_SESSION_ID': 'hackathon-138', 'AO_DATA_DIR': str(self.base / 'ao-data'),
-            'UI_RESEARCH_CHROME': str(self.base / 'no-chrome'),
-        }  # fmt: skip
+        self.env = {**os.environ, 'UI_RESEARCH_CHROME': str(fake), 'UI_RESEARCH_HOME': str(self.base / 'research')}
 
     def step(self, script, state, ok=True):
         run = subprocess.run(
@@ -82,21 +73,9 @@ class UiResearch(unittest.TestCase):
         path.write_text(json.dumps({'jobs': jobs, 'products': products, 'matrix': matrix}))
         return str(path), studied
 
-    def gate(self, path):
-        code = (
-            f'import {{ guardWorkerCall }} from {json.dumps(str(GATE))};'
-            f"const r = guardWorkerCall({{ toolName: 'write', input: {{ path: {json.dumps(path)} }} }}, {{ cwd: {json.dumps(str(self.base))}, env: process.env }});"
-            'console.log(JSON.stringify(r ?? null));'
-        )
-        return json.loads(
-            subprocess.run(['node', '--input-type=module', '-e', code], capture_output=True, text=True, env=self.env, check=True).stdout
-        )
-
-    def test_a_run_unblocks_the_gate(self):
-        page = str(self.base / 'ao-data/artifacts/hackathon-138/carehub-landing-en.html')
-        self.assertTrue(self.gate(page)['block'], 'the replayed page is blocked before research')
+    def test_a_run_writes_references_the_ship_check_accepts(self):
         prepared = self.step('prepare.py', {'topic': 'CareHub landing page', 'screen': 'Sells CareHub to shop owners.', 'minimum': 3})
-        self.assertTrue(prepared['folder'].endswith('artifacts/hackathon-138/research/carehub-landing-page'))
+        self.assertTrue(prepared['folder'].endswith('research/carehub-landing-page'))
         candidates = [{'name': f'Product {i}', 'url': f'https://p{i}.example/'} for i in range(3)]
         candidates.append({'name': 'Broken', 'url': 'https://fails.example/'})
         captured = self.step('capture.py', {'folder': prepared['folder'], 'candidates': candidates})['captured']
@@ -118,12 +97,10 @@ class UiResearch(unittest.TestCase):
         state['studied'] = studied
         written = self.step('write_references.py', state)
         self.assertEqual(written['complete'], 3)
-        self.assertIsNone(self.gate(page), 'the gate lets the page through once research is done')
         drawn = self.step('page.py', {**state, 'references_file': written['written'], 'direction': 'Follow Product 0.'})
         text = Path(drawn['page']).read_text()
         self.assertIn('https://product-1.example/app', text)
         self.assertIn('Price beside the call to action', text)
-        self.assertIsNone(self.gate(drawn['page']), 'the references page itself is exempt')
 
     def test_each_reference_is_labelled_a_product_screen_or_a_docs_page(self):
         """sf#307: the four references of hackathon PR #950 were docs and help pages. The write step labels them `docs`, a walked
@@ -184,36 +161,24 @@ class UiResearch(unittest.TestCase):
         self.assertEqual(common.screen_kind({'url': 'https://admin.shopify.com/store/x/orders'}), 'product')
         self.assertEqual(common.screen_kind({'url': 'https://admin.shopify.com/x'}, 'https://shopify.dev/docs/apps'), 'docs')
 
-    def test_the_write_step_refuses_what_the_gate_would(self):
+    def test_the_write_step_refuses_what_ui_references_would(self):
         prepared = self.step('prepare.py', {'topic': 'Landing', 'screen': 'x', 'minimum': 3})
         walkthrough, screens = self.walked(prepared['folder'], ['A'])
         (Path(prepared['folder']) / screens[0]['screenshot']).unlink()
         studied = [{**screens[0], 'takeaway': 't', 'avoid': 'a'}]
         state = {'folder': prepared['folder'], 'topic': 'Landing', 'walkthrough_file': walkthrough, 'studied': studied, 'minimum': 3}
         error = self.step('write_references.py', state, ok=False)
-        self.assertIn('the worker gate would refuse', error)
+        self.assertIn('ui-references would refuse', error)
         self.assertIn('0 complete reference(s); at least 3', error)
 
     def test_without_a_harness_chrome_captures_into_the_project(self):
-        """No AO, no session: the folder is the project's ship.json ui.research, Chrome captures, and `ao` is never called."""
+        """With no UI_RESEARCH_HOME the folder is the project's ship.json ui.research, and Chrome captures."""
         project = self.base / 'project'
         project.mkdir()
         subprocess.run(['git', 'init', '-q', str(project)], check=True)
         (project / 'ship.json').write_text(json.dumps({'ui': {'research': 'design/refs'}}))
-        chrome = self.base / 'chrome'
-        chrome.write_text(
-            f'#!{sys.executable}\nimport sys, pathlib\n'
-            "if 'fails.example' in sys.argv[-1]: sys.exit(1)\n"
-            "out = next(a for a in sys.argv if a.startswith('--screenshot='))\n"
-            "pathlib.Path(out.split('=', 1)[1]).write_bytes(b'png')\n"
-        )
-        chrome.chmod(0o755)
-        calls = self.base / 'ao-calls'
-        tripwire = self.base / 'ao-tripwire'
-        tripwire.write_text(f'#!{sys.executable}\nimport pathlib; pathlib.Path({str(calls)!r}).write_text("called")\n')
-        tripwire.chmod(0o755)
-        self.env = {k: v for k, v in self.env.items() if not k.startswith('AO_')}
-        self.env.update(AO=str(tripwire), UI_RESEARCH_CHROME=str(chrome), AIP_WORKDIR=str(project / 'sub'))
+        self.env = {k: v for k, v in self.env.items() if k != 'UI_RESEARCH_HOME'}
+        self.env.update(AIP_WORKDIR=str(project / 'sub'))
         (project / 'sub').mkdir()
         prepared = self.step('prepare.py', {'topic': 'Order panel', 'screen': 'Staff see an order.', 'minimum': 3})
         self.assertEqual(Path(prepared['folder']).resolve(), (project / 'design/refs/order-panel').resolve())
@@ -226,7 +191,6 @@ class UiResearch(unittest.TestCase):
         )
         self.assertEqual([c.get('error') for c in captured[:3]], [None, None, None])
         self.assertIn('error', captured[3])
-        self.assertFalse(calls.exists(), 'outside an AO session the AO adapter is never called')
         walkthrough, screens = self.walked(prepared['folder'], [c['name'] for c in captured[:3]])
         shot = {c['name']: {'phone': c['phone'], 'fit': c['fit']} for c in captured[:3]}
         studied = [{**s, **shot[s['name']], 'takeaway': 'Totals above the line items', 'avoid': 'A modal over the list'} for s in screens]

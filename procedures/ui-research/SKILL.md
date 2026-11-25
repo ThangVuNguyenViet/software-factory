@@ -1,6 +1,6 @@
 ---
 name: ui-research
-description: "Stage 1 of the SDLC, for BIG UI work only (a new UI file, 4 or more UI files, or 150 or more UI lines, ship.json ui.big; a small UI edit skips it), before building such a screen or page: study real products. Crawl every page of each product's site into crawl.json with every visited and unread url and why, screenshot each layout, list the four to six jobs on the screen, try each product for real (the owner signs in) and do every job in every product, with its empty, filled, error and settings screens, into walkthrough.json with a job-by-product comparison, write research.md citing every page read, write the best walked screen per job into references.json in the ui.research folder, and open a references page in Pane, the owner marking each good, bad or neutral on Approvals cards (bin/sdlc reference-verdicts copies them onto the ticket; bin/sdlc-check --gate start refuses a UI ticket until each is judged). bin/ship ui-references and, in AO, the Pi worker gate refuse UI work until references.json exists."
+description: "Stage 1 of the SDLC, for BIG UI work only (a new UI file, 4 or more UI files, or 150 or more UI lines, ship.json ui.big; a small UI edit skips it), before building such a screen or page: study real products. Crawl every page of each product's site into crawl.json with every visited and unread url and why, screenshot each layout, list the four to six jobs on the screen, try each product for real (the owner signs in) and do every job in every product, with its empty, filled, error and settings screens, into walkthrough.json with a job-by-product comparison, write research.md citing every page read, write the best walked screen per job into references.json in the ui.research folder, and open a references page in Pane, the owner marking each good, bad or neutral on Approvals cards (bin/sdlc reference-verdicts copies them onto the ticket; bin/sdlc-check --gate start refuses a UI ticket until each is judged). bin/ship ui-references refuses UI work until references.json exists."
 metadata:
   aip-version: "0.6a1"
 ---
@@ -33,16 +33,15 @@ purpose: >
   check the main step, the agent's real trial of each product on the same four to six jobs (signed up by the owner, every job done
   start to finish with its end, empty, filled, error and settings screens in flow order into shots/<product>/, what blocked it and why)
   into walkthrough.json with its job-by-product matrix, write research.md checking that each claim cites a page the crawl read, write references.json from the best walked screen per job, through the gate's own check and draw
-  the owner's page; the agent picks the products, lists the jobs, tries each product on every job, reads the pages, studies each screenshot and chooses the direction. It runs the same under any agent harness: the folder is the
-  project's ship.json ui.research (aip's --workdir is the project), and bin/ship ui-references refuses the PR until it commits that file and
-  its description cites the references. In an AO session the folder is the session's, the session browser is a capture adapter, and
-  the Pi worker gate (pi/ao-role-tools/worker-gate.mjs) refuses the screen's files until the file exists.
+  the owner's page; the agent picks the products, lists the jobs, tries each product on every job, reads the pages, studies each screenshot and chooses the direction. The folder is the
+  project's ship.json ui.research (the workdir is the project), and bin/ship ui-references refuses the PR until it commits that file and
+  its description cites the references.
 
 trigger_when:
   - "A ticket needs its stage 1 research (sdlc/sdlc.json, Research checked and saved): competitors, similar products, how they work."
   - The owner asks to research a product, a competitor or a market of products.
   - A task builds or redesigns a screen, page, landing page, email or any other UI a person sees.
-  - The worker gate blocked a write with "UI is built only after its references are studied".
+  - "`bin/ship ui-references` refused a UI change for lack of references."
 
 do_not_use_when:
   - "The ticket's research is already saved with its crawl.json and walkthrough.json, or the ticket says `Research: none needed, <why>`."
@@ -59,7 +58,7 @@ requires:
 steps:
   - name: prepare
     kind: execution
-    description: Open the topic's folder under the project's ui.research folder (the session's research folder in AO).
+    description: Open the topic's folder under the project's ui.research folder.
     inputs:
       - name: topic
         type: string
@@ -75,7 +74,7 @@ steps:
     outputs:
       - name: folder
         type: string
-        description: <ui.research>/<topic>/ in the project (research/<topic>/ in the AO session folder).
+        description: <ui.research>/<topic>/ in the project.
       - name: references_file
         type: string
         description: Where references.json will be written.
@@ -117,7 +116,7 @@ steps:
 
   - name: capture
     kind: execution
-    description: Screenshot each page with headless Chrome (the AO session browser as a fallback adapter in AO).
+    description: Screenshot each page with headless Chrome.
     inputs:
       - name: folder
         type: string

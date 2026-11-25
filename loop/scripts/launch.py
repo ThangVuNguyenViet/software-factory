@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Starts the tasks of plans/reports/loop/dispatch.json through the harness in use (harness.py: ao, claude-project or none), once per
+"""Starts the tasks of plans/reports/loop/dispatch.json through Pane (harness.py: `runpane profiles launch`), once per
 loop event, with no timer and no retry loop.
 
   python3 loop/scripts/launch.py            # start what the loop may start by itself (only when loop.yaml autostart.launch is true)
@@ -8,7 +8,7 @@ loop event, with no timer and no retry loop.
 
 Nothing starts twice: the harness says what runs first, and a task whose ticket or lane already runs is skipped. A harness that cannot
 be read or cannot start anything starts nothing: the run degrades to propose-only, says so in one line (`note`, also on stderr) and
-exits 0, so the merge event and the proposal go on. With the harness `none` the loop only proposes.
+exits 0, so the merge event and the proposal go on.
 Pane's load gate holds a start while the Mac is busy and answers `machine_busy`: the harness reports that start as waiting (not started,
 not failed) and the next event tries it again.
 A ticket starts only when `bin/sdlc check --gate start` lets it (loop.start_refusal): the owner's `start <n>` and the loop's own start
@@ -43,9 +43,8 @@ def ui_research_first(ticket):
     if not is_ui(ticket):
         return ''
     return (
-        f'This ticket builds UI. Start with the ui-research procedure, before any UI file: '
-        f'`{ROOT}/bin/sdlc skill-run {ROOT}/procedures/ui-research --workdir <the project checkout> --input start.json` with topic, screen '
-        'and minimum. bin/ship ui-references fails the PR unless it commits the references.json with the studied references and its '
+        f'This ticket builds UI. Start with the ui-research skill (`{ROOT}/procedures/ui-research/SKILL.md`; follow its steps yourself, '
+        'with topic, screen and minimum), before any UI file. bin/ship ui-references fails the PR unless it commits the references.json with the studied references and its '
         'description cites them, and bin/ship ui-audit fails the UI it touches on design findings.\n\n'
     )
 
@@ -137,15 +136,8 @@ def launch(dry_run=False, owner=False, harness=None, sources=None, spec=None, ga
     harness = harness or harnesses.chosen(spec)
     if getattr(harness, 'unreachable', None):
         return propose_only(harness.name, harness.unreachable, every, note=f'loop: {harness.unreachable}; proposing only, nothing started')
-    if harness.name == 'claude-project' and 'proposal' in dispatch and not dry_run:
-        try:
-            harness.publish_startable(dispatch['proposal'])
-        except harnesses.Unreachable as failed:
-            return propose_only(harness.name, failed, every)
     if not owner and not autostart.get('launch'):
         return {'launched': [], 'would_launch': every, 'off': True, 'harness': harness.name}
-    if harness.name == 'none':
-        return {'launched': [], 'would_launch': every, 'harness': 'none', 'propose_only': True}
     sources = json.loads(SOURCES.read_text()) if sources is None else sources
     try:
         running = harness.taken(sources, strict=True)

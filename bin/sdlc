@@ -4,12 +4,10 @@
   sdlc check --gate start|ready|merge --repo R --pr N    does the PR have every stage's artifact (--open: every open PR)
   sdlc sync workflow|check|pull|template ...               the AGENTS.md block that points at the cycle, in every repository
   sdlc rule-table --check|--strict FILE                    every rule row names what enforces it, and that file exists
-  sdlc rule-inventory                                      every rule the repositories state, in one list
   sdlc find-prior-research TERMS...                        saved research and issues that already answer a question
   sdlc grill-log                                           record the grill's questions and answers
   sdlc file-tickets                                        file the proposal's tickets on GitHub
   sdlc wayfinder-frontier                                  the map's tickets whose blockers are all done
-  sdlc skill-run SKILL ...                                 run a skill headless, as the loop does
   sdlc brief-ledger init|diff|check|stubs|coverage ...     every line of a client's brief as a ledger row (sf#204)
   sdlc reference-verdicts --references F --verdicts DIR    copy the owner's UI reference verdicts onto the ticket (sf#221)
   sdlc retro-check REPORT.md                               a retro is done: each recommendation a ticket or won't do (sf#321)

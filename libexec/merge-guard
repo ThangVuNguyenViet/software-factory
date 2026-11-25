@@ -10,7 +10,7 @@ merged by direct API calls with no gate and no loop (sf#165). Refused, before th
   - `git push` to main or master.
 The scripts' own merges are not tool calls, so the ship command and the profiles' merge steps pass. Bash is read as shell words split at
 operators; a command that hides its target (eval, variables, a script of its own) is not caught: the hook stops the plain path, and
-bin/sdlc check reports any merge that skipped the cycle. Pi workers have the same rule in pi/ao-role-tools/worker-gate.mjs.
+bin/sdlc check reports any merge that skipped the cycle.
 
   merge-guard claude-hook        the hook (JSON on stdin; exit 2 with the reason on stderr refuses the call)
   merge-guard install            adds the hook to ~/.claude/settings.json (CLAUDE_SETTINGS overrides), once; every Claude Code session

@@ -12,7 +12,7 @@ It prints the rules enforced by none, which are the candidates for the `correct`
 file has no table, when a row names no path and is not `none`, or when a path it names no longer exists, so an enforcer that
 was deleted or moved cannot leave its rule looking enforced.
 
---strict (implies --check) is for owner rules that the harness must enforce, such as ao/owner-rules.md:
+--strict (implies --check) is for owner rules that the harness must enforce, such as a project's owner-rules.md:
   - a plain `none` fails. A rule not enforced yet is written `none until YYYY-MM-DD: <reason>`, the same form as a ratchet
     suppression; it passes until that date, and a date more than 30 days ahead fails.
   - an enforced row also names, in a third column "Tested by", the test that fails when the enforcer is removed. The test file must

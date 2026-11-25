@@ -23,7 +23,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { uiConfig, uiGlob } from '../pi/ao-role-tools/references.mjs';
+import { uiConfig, uiGlob } from './references.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const CHECKS = ['impeccable', 'design-os', 'axe'];

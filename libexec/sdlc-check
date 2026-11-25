@@ -166,7 +166,7 @@ def big_ui_pr(gh, repo, pull):
     ]
     try:
         done = subprocess.run(
-            ['node', str(ROOT / 'pi' / 'ao-role-tools' / 'ui-big.mjs')],
+            ['node', str(ROOT / 'ui' / 'ui-big.mjs')],
             input=json.dumps({'ui': ui, 'changes': changes}),
             capture_output=True,
             text=True,

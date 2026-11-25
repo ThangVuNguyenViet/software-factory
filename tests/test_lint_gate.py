@@ -27,7 +27,7 @@ class Planted(unittest.TestCase):
         self.addCleanup(target.unlink)
 
     def test_steps_are_static(self):
-        for name in ('ruff check', 'ruff format', 'procedures'):
+        for name in ('ruff check', 'ruff format'):
             self.assertTrue(step(name)['static'], name)
 
     def test_ruff_check_passes_on_the_committed_tree(self):
@@ -58,12 +58,6 @@ class Planted(unittest.TestCase):
     def test_ruff_format_fails_on_unformatted_code(self):
         self.plant('tests/lint_probe_format.py', 'x  =  {  "a":1 }\n')
         self.assertNotEqual(run('ruff format').returncode, 0)
-
-    def test_procedures_step_fails_on_a_failing_test(self):
-        self.plant(
-            'procedures/lint-probe.test.mjs', "import test from 'node:test';\ntest('fails', () => { throw new Error('planted'); });\n"
-        )
-        self.assertNotEqual(run('procedures').returncode, 0)
 
     def test_review_page_step_fails_on_a_page_with_its_own_colours(self):
         # A hand-written page with light colours was unreadable in AO's dark mode (pi-steer-review.html, 2026-11-12).

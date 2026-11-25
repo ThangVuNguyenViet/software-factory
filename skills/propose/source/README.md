@@ -18,4 +18,4 @@ AIP has no step kind for a person, so the two places the owner answers (`grill`,
 
 `references/issue-tracker.md` is a copy of `docs/agents/issue-tracker.md`; `tests/test_propose_skill.py` fails when they differ.
 
-Run it with `bin/skill-run skills/propose --workdir <project checkout> --input start.json`, where `start.json` holds `signal` and `map`. `aip validate skills/propose` checks the format.
+Follow `skills/propose/SKILL.md`; its input holds `signal` and `map`. `aip validate skills/propose` checks the format.

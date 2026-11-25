@@ -9,7 +9,6 @@ import { basename, dirname, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import { parse } from 'yaml'
-import { edges as procedureEdges } from '../procedures/procedure.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 /** grimp is pinned here and run through uv, the way ship.json pins ruff, since software-factory has no Python project file. */
@@ -184,7 +183,14 @@ export function drizzleAst(sources) {
   return { nodes, edges: dedupe(edges) }
 }
 
-/** Procedures as YAML (software-factory's procedure format): each step is a node, `depends_on` and outcomes are edges. */
+/** Every edge of a YAML procedure: declared dependencies, and the labelled outcomes of a step. */
+const procedureEdges = (doc) =>
+  doc.nodes.flatMap((node) => [
+    ...(node.depends_on ?? []).map((from) => ({ from, to: node.id })),
+    ...(node.outcomes ?? []).map((outcome) => ({ from: node.id, to: outcome.to, label: outcome.label })),
+  ])
+
+/** Procedures as YAML (a project's `*.procedure.yaml`: each step is a node, `depends_on` and outcomes are edges. */
 export function procedure(layer, { root }) {
   const nodes = []
   const edges = []

@@ -1,10 +1,9 @@
 """Before the loop lists a ticket as startable, this sorts each candidate into Ready to start or Propose to close, with a reason.
 The loop never closes a ticket: closing is the owner's reply (`close <n>`, run_loop.py --close) or the merge of a PR that marks it.
 
-Deterministic checks come first, each in its own function. What they leave undecided goes to the decision model (Fastino), through the
-`eligibility` procedure (../eligibility/SKILL.md) run by bin/sdlc skill-run. When the model is unsure, fails or has no key,
-skill-run pauses the run for the agent: the ticket goes to eligibility-pending.json, dispatch.json carries one `eligibility` task for the
-agent (assets/eligibility.md), and the agent answers with `eligibility.py --answer <key> <verdict>`, which resumes that run and caches the
+Deterministic checks come first, each in its own function. What they leave undecided goes to one read-only `runpane ask` (the only
+node that needs judgement). When the answer is not one verdict word, the ticket goes to eligibility-pending.json, dispatch.json carries one `eligibility` task for the
+agent (assets/eligibility.md), and the agent answers with `eligibility.py --answer <key> <verdict>`, which caches the
 answer. Until then the ticket is "not checked" and stays in Ready to start. Answers are cached by ticket and last update, and each event
 asks the model at most `model_calls` times.
 
@@ -17,19 +16,15 @@ import json
 import os
 import re
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
-from loop import ROOT, SKILL, label
+from loop import ROOT, label
 
 LOOP = ROOT / 'plans/reports/loop'
 CACHE = LOOP / 'eligibility-cache.json'
 PENDING = LOOP / 'eligibility-pending.json'
-RUNS = LOOP / 'eligibility-runs'
-SKILL_RUN = os.environ.get('SKILL_RUN') or str(ROOT / 'libexec/skill-run')
-RESUME = re.compile(r'skill-run --resume ([0-9a-zA-Z_-]+)')
-PROPOSED = re.compile(r'It proposes (\{.*?\}) for this state')
+RUNPANE = os.environ.get('SF_RUNPANE') or 'runpane'
 DEFAULTS = {'close_after_days': 60, 'model_calls': 30, 'model_timeout': 90, 'model_retry_minutes': 60}
 VERDICTS = {
     'ready': None,
@@ -213,66 +208,43 @@ def save_json(data, path):
 
 
 def ask_model(ticket, text, timeout=DEFAULTS['model_timeout']):
-    """Runs the `eligibility` procedure through skill-run. Returns (verdict, None) when the model answered, or (None, pause) when the run
-    paused for the agent. (None, None) when skill-run is missing, failed or took too long. Nothing of the run's output is printed."""
-    runner = Path(SKILL_RUN).expanduser()
-    if not runner.exists():
-        return None, None
-    RUNS.mkdir(parents=True, exist_ok=True)  # kept, so the agent can resume a paused run in the same folder
-    with tempfile.NamedTemporaryFile('w', suffix='.json', dir=RUNS, delete=False) as given:
-        json.dump({'ticket_text': text}, given)
+    """One read-only `runpane ask` for the ticket's verdict. Returns (verdict, None) when the model answered with one of VERDICTS, or
+    (None, pause) when it answered anything else (the agent decides; `proposed` is its word if it was a verdict). (None, None) when
+    runpane is missing, failed or took too long. Nothing of the answer is printed."""
+    question = (
+        'You sort tickets for a ticket loop. Answer with exactly one word: ready (the work is not built yet and nothing says it was '
+        'replaced or dropped), done (the work is already built, merged or shipped) or obsolete (replaced, superseded, dropped or no '
+        'longer wanted).\n\nTicket: ' + label(ticket) + '\n\n' + (text or '')[:4000]
+    )
+    command = [RUNPANE, 'ask', '--agent', 'claude', '--model', 'haiku', '--prompt', question, '--timeout', f'{int(timeout)}s', '--json']
     try:
-        run = subprocess.run([str(runner), str(SKILL / 'eligibility'), '--input', given.name, '--workdir', str(RUNS)], text=True,
-                             capture_output=True, timeout=timeout)
+        run = subprocess.run(command, text=True, capture_output=True, timeout=timeout + 30)
     except (subprocess.TimeoutExpired, OSError):
         return None, None
-    finally:
-        Path(given.name).unlink(missing_ok=True)
-    return read_run(run.returncode, run.stdout)
+    return read_answer(run.returncode, run.stdout)
 
 
-def read_run(code, out):
-    """What one skill-run of the procedure said: (verdict, None), or (None, {'run_id', 'proposed'}) when it paused for the agent, with the
-    model's unsure guess if it had one, or (None, None)."""
+def read_answer(code, out):
+    """What one `runpane ask --json` said: (verdict, None) for a one-word verdict, (None, {'proposed'}) for any other answer, else (None, None)."""
     if code:
         return None, None
     try:
-        verdict = json.loads(out)['state']['verdict']
-        return (verdict, None) if verdict in VERDICTS else (None, None)
+        said = str(json.loads(out)['answer']).strip().lower().strip('.`*\'" \n')
     except (ValueError, KeyError, TypeError):
-        pass
-    paused = RESUME.search(out)
-    if not paused:
         return None, None
-    guess = PROPOSED.search(out)
-    try:
-        proposed = json.loads(guess.group(1)).get('verdict') if guess else None
-    except ValueError:
-        proposed = None
-    return None, {'run_id': paused.group(1), 'proposed': proposed}
+    if said in VERDICTS:
+        return said, None
+    found = [word for word in VERDICTS if re.search(rf'\b{word}\b', said)]
+    return None, {'proposed': found[0] if len(found) == 1 else None}
 
 
-def resume_run(run_id, verdict):
-    """Resumes a paused run with the agent's answer, so skill-run logs it as the agent's."""
-    with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as given:
-        json.dump({'verdict': verdict}, given)
-    try:
-        subprocess.run([str(Path(SKILL_RUN).expanduser()), '--resume', run_id, '--input', given.name], text=True, capture_output=True, timeout=120)
-    except (subprocess.TimeoutExpired, OSError):
-        pass  # the cached answer is what the loop reads; a run that cannot resume stays listed by skill-run --report
-    finally:
-        Path(given.name).unlink(missing_ok=True)
-
-
-def answer(key, verdict, cache_path=CACHE, pending_path=PENDING, resume=resume_run):
+def answer(key, verdict, cache_path=CACHE, pending_path=PENDING):
     """The agent's verdict for a ticket waiting in eligibility-pending.json: resumes its paused run and caches the answer for the next event."""
     if verdict not in VERDICTS:
         raise SystemExit(f"eligibility: the verdict must be one of {', '.join(VERDICTS)}")
     pending = load_json(pending_path)
     if key not in pending:
         raise SystemExit(f'eligibility: nothing waits for {key}; see --pending')
-    if pending[key].get('run_id'):
-        resume(pending[key]['run_id'], verdict)
     cache = load_json(cache_path)
     cache[key] = {'verdict': verdict, 'by': 'agent'}
     save_json(cache, cache_path)

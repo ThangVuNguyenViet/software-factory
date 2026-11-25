@@ -47,18 +47,18 @@ test('provider names fail anywhere in ship/ and pass only in the loop adapter', 
   }
 });
 
-test('the loop, the skills and the shared rules may not name a provider either', () => {
+test('the loop and the skills may not name a provider either', () => {
   const root = tree({
     'loop/scripts/step.py': '# hand this to Claude\n',
     'skills/propose/SKILL.md': 'Open it on claude.ai.\n',
     'skills/propose/source/README.md': 'Compiled from https://claude.ai/artifact/x\n',
-    'ao/worker-rules.md': 'Use the Artifact tool.\n',
+    'skills/propose/assets/verdict.md': 'Use the Artifact tool.\n',
   });
   try {
     const found = findings(root);
     assert.ok(found.some((line) => line.startsWith('loop/scripts/step.py:1:')), found.join('\n'));
     assert.ok(found.some((line) => line.startsWith('skills/propose/SKILL.md:1:')), found.join('\n'));
-    assert.ok(found.some((line) => line.startsWith('ao/worker-rules.md:1:')), found.join('\n'));
+    assert.ok(found.some((line) => line.startsWith('skills/propose/assets/verdict.md:1:')), found.join('\n'));
     assert.ok(!found.some((line) => line.includes('/source/')), 'a skill\'s provenance copy is kept as it was');
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -82,14 +82,14 @@ test('the publish core names no harness, AO and Pi included', () => {
   }
 });
 
-test('the loop calls no harness directly: only its adapter, loop/scripts/harness.py, may', () => {
+test('the loop calls no harness directly: its one adapter, loop/scripts/harness.py, is Pane and no exception', () => {
   const root = tree({
     'loop/scripts/launch.py': "command = [ao_command(), 'spawn', '--project', p]\n",
     'loop/scripts/sweep.py': "run(['ao', 'session', 'ls', '--json'])\n",
     'loop/scripts/loop.py': "AO = os.environ.get('LOOP_AO')\n",
     'loop/scripts/dispatch.py': '# the harness in use starts it (harness.py)\n',
-    'loop/loop.yaml': 'harness:\n  use: claude-project\n  ao:\n    agent:\n',
-    'loop/scripts/harness.py': "# Agent Orchestrator and a Claude Code Project\nrun([ao_command(), 'session', 'ls', '--json'])\n",
+    'loop/loop.yaml': 'harness:\n  pane:\n    profile: sf-ticket\n',
+    'loop/scripts/harness.py': "# Pane: runpane profiles launch\n",
     'loop/scripts/test_harness.py': "os.environ['LOOP_AO'] = '/nonexistent/ao'\n",
     'loop/scripts/after_merge.py': "ao('send', '--session', s)  # AO session close-out\n",
   });
@@ -101,14 +101,13 @@ test('the loop calls no harness directly: only its adapter, loop/scripts/harness
     for (const file of ['loop/scripts/dispatch.py', 'loop/loop.yaml', 'loop/scripts/harness.py', 'loop/scripts/test_harness.py']) {
       assert.ok(!found.some((line) => line.startsWith(file)), `${file} should pass:\n${found.join('\n')}`);
     }
-    assert.ok(!findings(root).some((line) => line.startsWith('loop/scripts/harness.py')), 'the adapter may name a provider');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test('the core covers ship/, the ship command and its steps, the merge scripts and loop/, and this checkout\'s core is clean', () => {
-  for (const path of ['ship', 'loop', 'bin/ship', 'libexec/ship-local', 'libexec/ship_review.py', 'libexec/shipgate.py']) {
+  for (const path of ['ship', 'loop', 'bin/ship', 'libexec/ship-local', 'libexec/shipgate.py']) {
     assert.ok(CORE.includes(path), `${path} is not in CORE`);
   }
   for (const [path, why] of Object.entries(NOT_YET_NEUTRAL)) assert.ok(why.length > 20, `${path} stays listed without a reason`);
