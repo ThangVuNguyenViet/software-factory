@@ -1,6 +1,6 @@
 # Show the owner
 
-The references page is {page}.
+The references page is {page}. It is read-only: the verdicts are given on Pane Approvals cards, never on the page and never in a claude.ai artifact.
 
 Look at it first: screenshot it with headless Chrome (`<chrome> --headless=new --window-size=1440,1800 --screenshot=<png> file://{page}`)
 and read the image: every screenshot shows, every link works.
@@ -10,16 +10,20 @@ visited-url list):
 
 {research_line}
 
-Publish it as a hosted page the owner can judge each reference on, through your harness's page adapter (source/README.md names
-each): the page step's `files` are its screenshots and its `capabilities` the shared database the page needs. The owner marks each reference good, bad or neutral with a note;
-the page keeps the verdicts in its shared database (collection `verdicts`), never in browser storage, and only the owner writes them.
+Open the page beside the run: `runpane panels open --file {page} --source agent --yes`; when the ticket has a Pane to-do, attach it:
+`runpane todos attach <T-n> {page} --label "UI references"`.
 
-Put the page on the ticket now, every reference still pending: save the page's `verdicts` collection (to a folder of
-<id>.json files, or one JSON file; empty before the owner has looked) and run
-`$SOFTWARE_FACTORY/bin/sdlc reference-verdicts --references {references_file} --verdicts <out_dir> --page <page link> --repo <owner/name> --ticket <n>`.
-Do not wait for the verdicts: the owner gives them before `start <n>`, and `bin/sdlc-check --gate start` refuses a UI ticket until
-every reference is judged. Once they are in, run the same command again; it writes each verdict into {references_file} and onto the
-ticket. From then on build only from the references marked good, avoid what the bad ones do, and ignore the neutral ones.
+Ask for the verdicts on cards, which is code and needs no model:
+`python3 $SOFTWARE_FACTORY/procedures/ui-research/scripts/ask_verdicts.py --references {references_file} --out <verdicts folder> --page {page}`.
+It posts one card per 4 references, each reference a question with Good, Bad and Neutral and a note box, and writes the answers as
+`<verdicts folder>/verdicts/<id>.json`. It exits 1 when Approvals is unavailable and names the references not yet judged; ask the owner for
+those in this conversation instead, and write each answer as `{{"verdict": "good|bad|neutral", "note": "..."}}` in that folder.
+
+Put the verdicts on the ticket:
+`$SOFTWARE_FACTORY/bin/sdlc reference-verdicts --references {references_file} --verdicts <verdicts folder> --page file://{page} --repo <owner/name> --ticket <n>`.
+`bin/sdlc-check --gate start` refuses a UI ticket until every reference is judged. The command writes each verdict into {references_file}
+and onto the ticket. From then on build only from the references marked good, avoid what the bad ones do, and ignore the neutral ones.
+A folder of verdicts saved from an older claude.ai page is still read by the same command.
 
 Link the page from the review page of the change that builds this screen, and carry the reference URLs into the PR description:
 `bin/ship ui-references` fails a UI PR whose description does not cite them. Commit {references_file} with its shots/ (the walked screens and the captures), research.md, crawl.json,
@@ -27,4 +31,4 @@ walkthrough.json and the page;
 when they are not already under the project's ui.research folder (an AO session writes them in its own folder), copy them to
 <ui.research>/<topic>/ first (default docs/research/ui/<topic>/).
 
-Return JSON with `shown`: true once the page is published and linked on the ticket.
+Return JSON with `shown`: true once the page is open in Pane and the verdicts are on the ticket.

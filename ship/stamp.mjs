@@ -8,7 +8,7 @@
 // signs the page:
 //   - the full head sha the page shows (request.json),
 //   - the PR link (https://github.com/<owner>/<name>/pull/<n>),
-//   - the local Merge link for that exact sha (bin/ship merge-button link, which request-approval put in approval.md),
+//   - the local Merge link for that exact sha (libexec/ship-local writes it to merge-link.txt),
 //   - the gate state: passed on that sha (gate.json), with its steps.
 // The signature is an HMAC over the whole page with a key kept only on this machine (SHIP_PAGE_KEY, default ~/.dsh/state/ship-page.key,
 // made on first use with mode 0600, outside every repository, never committed; a key file inside a git checkout is refused). With no
@@ -18,9 +18,6 @@
 // place in the machine queue, so the owner has the page while the gate waits; such a page never passes pageProblem until the gate
 // passes and the page is stamped again. The Merge link comes from merge-link.txt (libexec/ship-local) or approval.md (request-approval). Only this
 // repository's bin/ship request-approval writes that link, so a page made with an older copy of ship cannot be stamped.
-// It asks the Merge link's address whether the merge-button server answers (bin/ship merge-button serve, kept running by launchd). When it
-// does not, the page says so in a loud line above the link, rather than linking to a dead address in silence; the server is the owner's
-// to start (it merges as their account), so this never starts it.
 // Stamping again replaces the block and the signature, so a rebuilt page is stamped the same way.
 import { spawnSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
@@ -91,44 +88,11 @@ export function pageProblem(file, head, { repo, pr } = {}) {
   return null;
 }
 
-/** The receipt ship/publish.mjs writes beside a page once it reported it to the worker's session: FILE.reported.json. */
-export const receiptPath = (file) => `${file}.reported.json`;
-
-/** A signed receipt that `file` (as it is now) was registered and reported to `session` with `merge`, the Merge link for `head`. */
-export function writeReceipt(file, { head, session, merge }) {
-  const key = pageKey(false);
-  if (!key) throw new Error(`this machine has no page key at ${keyFile()}`);
-  const page = createHmac('sha256', key).update(readFileSync(file)).digest('hex');
-  const body = { head, session, merge, page, at: new Date().toISOString() };
-  writeFileSync(receiptPath(file), `${JSON.stringify({ ...body, sig: receiptSig(key, body) }, null, 1)}\n`);
-}
-
-const receiptSig = (key, { head, session, merge, page }) => createHmac('sha256', key).update(`receipt\0${head}\0${session}\0${merge}\0${page}`).digest('hex');
-
-/** Why `file` was not registered and reported to a session for `head` by ship/publish.mjs, or null when it was. */
-export function reportProblem(file, head) {
-  const where = receiptPath(file);
-  if (!existsSync(where)) return `${file} was not reported to its session (no ${where}); run node ship/publish.mjs, which reports it`;
-  let receipt;
-  try {
-    receipt = JSON.parse(readFileSync(where, 'utf8'));
-  } catch {
-    return `${where} is not a receipt ship/publish.mjs wrote`;
-  }
-  const key = pageKey(false);
-  if (!key) return `this machine has no page key at ${keyFile()}, so no report can be verified`;
-  if (receipt.sig !== receiptSig(key, receipt)) return `${where} is not a receipt ship/publish.mjs wrote on this machine`;
-  if (receipt.head !== head) return `${file} was reported for ${String(receipt.head).slice(0, 9)}, not ${String(head).slice(0, 9)}; publish it again`;
-  if (receipt.page !== createHmac('sha256', key).update(readFileSync(file)).digest('hex')) return `${file} changed after it was reported; publish it again`;
-  if (!mergeLinks(receipt.merge).some((link) => link.sha === head)) return `${where} reported no Merge link for ${String(head).slice(0, 9)}`;
-  return null;
-}
-
 /** The states of the one code review a head gets (libexec/ship_review.py), as the receipt and the page name them. */
 export const REVIEW_STATES = ['skipped', 'started', 'running', 'approved', 'changes_requested', 'failed'];
 
 /** The facts block the page carries. */
-export function factsBlock({ commit, prUrl, merge, gate, serverUp = true, gateState = 'passed', gatePosition = null, reviewState = null, reviewText = null }) {
+export function factsBlock({ commit, prUrl, merge, gate, gateState = 'passed', gatePosition = null, reviewState = null, reviewText = null }) {
   const steps = (gate?.steps ?? []).filter((step) => !step.skipped && !step.notAffected).map((step) => step.step);
   const gateText = {
     passed: gate?.markdownOnly ? 'passed: only Markdown changed, so no test ran' : `passed${steps.length ? ` (${steps.join(', ')})` : ''}`,
@@ -140,7 +104,7 @@ export function factsBlock({ commit, prUrl, merge, gate, serverUp = true, gateSt
 <h2>Merge</h2>
 <p>This page shows commit <code data-head-sha="${commit}">${commit}</code>. Pull request: <a href="${escape(prUrl)}">${escape(prUrl)}</a>.</p>
 <p>Gate: <span data-gate="${gateState}" data-gate-commit="${commit}">${escape(gateText)}</span> on <code>${commit.slice(0, 9)}</code>.</p>
-${reviewState ? `<p>Code review: <span data-review="${escape(reviewState)}">${escape(reviewText ?? reviewState)}</span>.</p>\n` : ''}${serverUp ? '' : `<p data-merge-server="down"><strong>The Merge button server is not answering at ${escape(new URL(merge).host)}. Start it on this Mac (bin/ship merge-button serve) before you press Merge.</strong></p>\n`}<p><a href="${escape(merge)}">Merge this commit</a>: it opens a confirm page on this Mac and merges only <code>${commit.slice(0, 9)}</code>.</p>
+${reviewState ? `<p>Code review: <span data-review="${escape(reviewState)}">${escape(reviewText ?? reviewState)}</span>.</p>\n` : ''}<p><a href="${escape(merge)}">Merge this commit</a>: it opens a confirm page on this Mac and merges only <code>${commit.slice(0, 9)}</code>.</p>
 </section>`;
 }
 
@@ -166,20 +130,9 @@ export function factsFrom(report, gateState = 'passed') {
   const merge = read('merge-link.txt').trim() || (read('approval.md').match(/\]\((https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/merge\?[^)\s]+)\)/) ?? [])[1];
   const link = merge && mergeLinks(merge)[0];
   if (!link || link.sha !== request.commit || !link.repo) {
-    throw new Error(`${report}/approval.md has no Merge link for ${request.commit.slice(0, 9)}; bin/ship request-approval --pr ${request.pr} writes it (bin/ship merge-button link).`);
+    throw new Error(`${report}/approval.md has no Merge link for ${request.commit.slice(0, 9)}; libexec/ship-local (bin/ship --pr ${request.pr} --page FILE) writes it.`);
   }
   return { commit: request.commit, merge, gate: gate?.commit === request.commit ? gate : null, prUrl: `https://github.com/${link.repo}/pull/${link.pr}`, gateState };
-}
-
-/** Whether the merge-button server answers at the link's address within two seconds. */
-export async function serverAnswers(link, fetcher = fetch) {
-  try {
-    const url = new URL(link);
-    await fetcher(`${url.protocol}//${url.host}/`, { signal: AbortSignal.timeout(2000) });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 async function main(argv) {
@@ -196,14 +149,12 @@ async function main(argv) {
   const reviewState = value('--review-state') ?? null;
   if (reviewState && !REVIEW_STATES.includes(reviewState)) throw new Error(`--review-state is one of ${REVIEW_STATES.join(', ')}, not ${reviewState}`);
   const facts = { ...factsFrom(report, gateState), gatePosition: value('--gate-position') ?? null, reviewState, reviewText: value('--review-text') ?? null };
-  facts.serverUp = await serverAnswers(facts.merge);
-  if (!facts.serverUp) console.error(`stamp: the Merge button server is not answering at ${new URL(facts.merge).host}; the page says so.`);
   writeFileSync(page, stamped(readFileSync(page, 'utf8'), factsBlock(facts), facts.commit, pageKey(true)));
   const link = mergeLinks(facts.merge)[0];
   const problem = pageProblem(page, facts.commit, link);
   // A page for a gate that has not passed yet is stamped and posted, but never counts as reviewed (pageProblem names the gate).
   if (problem && !(gateState !== 'passed' && /shows the gate/.test(problem))) throw new Error(problem);
-  console.log(JSON.stringify({ page, commit: facts.commit, pr: facts.prUrl, merge: facts.merge, mergeServer: facts.serverUp ? 'answering' : 'not answering' }));
+  console.log(JSON.stringify({ page, commit: facts.commit, pr: facts.prUrl, merge: facts.merge}));
 }
 
 if (isMain(import.meta)) {

@@ -3,10 +3,10 @@
 
   reference-verdicts --references FILE --verdicts FILE --page URL [--repo OWNER/NAME --ticket N]
 
-The references page (procedures/ui-research, page.py) keeps each verdict in its shared database, collection `verdicts`, one document per
-reference, keyed by the reference's id (`slug(name)`), body {"verdict": "good"|"bad"|"neutral", "note": str}. The agent saves that
-collection to --verdicts: the folder ArtifactData `list` writes with `out_dir` (one <id>.json per reference), or one JSON file holding
-a list of {"id", "data"} or an {id: body} object. This
+The owner gives the verdicts on Pane Approvals cards (procedures/ui-research/scripts/ask_verdicts.py), which writes one <id>.json per
+reference into a `verdicts` folder, keyed by the reference's id (`slug(name)`), body {"verdict": "good"|"bad"|"neutral", "note": str}.
+--verdicts is that folder. Verdicts saved from an older claude.ai references page (a folder from ArtifactData `list` with `out_dir`, or one
+JSON file holding a list of {"id", "data"} or an {id: body} object) are still read, so nothing already judged is judged again. This
 script writes each verdict and note into references.json, the record committed with the change, and prints the ticket block that
 bin/sdlc-check reads at `start <n>`. With --repo and --ticket it also writes that block into the ticket's description, between its marks,
 replacing the block it wrote before; it posts no comment (owner, 2026-11-17: no PR or issue comments from scripts). A reference with no
@@ -96,8 +96,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if bool(args.repo) != bool(args.ticket):
         parser.error('--repo and --ticket go together')
-    if not args.page.startswith('https://'):
-        parser.error('--page must be the published page link (https)')
+    if not args.page.startswith(('https://', 'file://')):
+        parser.error(
+            '--page must be the references page link (a file:// link to the page opened in Pane, or an https link to an older artifact)'
+        )
     path = Path(args.references)
     data = json.loads(path.read_text())
     references = data['references'] if isinstance(data, dict) else data

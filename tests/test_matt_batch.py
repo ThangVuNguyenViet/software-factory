@@ -29,7 +29,7 @@ FAKE_RUNPANE = textwrap.dedent("""\
                 kind = job.get('kind', 'pr')
                 run['history'] = [{'step': 'build', 'took': 'PR ready', 'summary': f'Built {job["ref"]} test-first'}]
                 if kind == 'pr':
-                    run['history'].append({'step': 'review', 'took': 'approved', 'summary': f'## Spec\\n\\n- None for {job["ref"]}.'})
+                    run['history'].append({'step': job.get('review_step', 'review'), 'took': 'approved', 'summary': f'## Spec\\n\\n- None for {job["ref"]}.'})
                     state['pr'] = {'number': job['pr'], 'url': f'https://github.com/o/r/pull/{job["pr"]}', 'headRefOid': job['head'], 'title': job['ref']}
                 else:
                     run['history'][0]['summary'] = f'No change needed: {job["ref"]} already ships'
@@ -189,6 +189,15 @@ class MattBatch(unittest.TestCase):
         self.assertEqual({m['status'] for m in batch['members']}, {'ready'})
         self.assertEqual(batch['members'][0]['review'], '## Spec\n\n- None for o/r#402.')
         self.assertEqual(batch['members'][0]['pr'], 10)
+
+    def test_a_ui_tickets_review_is_the_one_its_review_ui_step_wrote(self):
+        self.add_run('entry', 'Build #402')
+        state = self.state()
+        state['complete'] = [{'ref': 'o/r#402', 'pr': 10, 'head': 'a' * 40, 'review_step': 'review-ui'}]
+        self.save(state)
+        done = self.step('launch', 'entry', batch={'members': [{'ref': 'o/r#402', 'kind': 'build'}]})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.batch()['members'][0]['review'], '## Spec\n\n- None for o/r#402.')
 
     def test_launch_ends_with_the_review_page_built_and_opened_in_the_same_step(self):
         scratch = self.root / 'scratch-launch'

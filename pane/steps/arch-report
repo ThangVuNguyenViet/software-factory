@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""The one code node of sf-improve-architecture (sf#378): after the architect writes its HTML report, open it beside the run in Pane and
+attach it to the run's to-do when there is one. Exit 0 (outcome `opened`) when the report exists and is a page; exit 1 (`missing`) when
+it is absent, empty or not HTML, so the owner is asked instead of being handed nothing.
+
+    arch-report open [--report FILE]
+
+The report is $PANE_SCRATCH_DIR/architecture-review.html by default. No model runs here.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pane_todos
+
+SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()) / '.pane' / 'scratch')
+RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
+
+
+def runpane(*args):
+    done = subprocess.run([RUNPANE, *args, '--json'], capture_output=True, text=True, check=False, timeout=120)
+    try:
+        return json.JSONDecoder().raw_decode(done.stdout.lstrip())[0], done
+    except ValueError:
+        return {}, done
+
+
+def report_problem(path):
+    if not path.is_file():
+        return f'the architect wrote no report at {path}'
+    text = path.read_text(errors='replace')
+    if '<html' not in text.lower() or len(text.strip()) < 500:
+        return f'{path} is not a finished HTML page ({len(text)} characters)'
+    return ''
+
+
+def open_report(path):
+    problem = report_problem(path)
+    if problem:
+        print(problem)
+        return 1
+    opened, done = runpane(
+        'panels', 'open', '--url', path.resolve().as_uri(), '--title', 'Architecture review', '--source', 'agent', '--yes'
+    )
+    if done.returncode != 0 or opened.get('ok') is False:
+        print(f'the page did not open beside the run: {(done.stderr or done.stdout).strip()[:300]}')
+    todo = pane_todos.find(runpane, 'Architecture review')
+    if pane_todos.attach(runpane, todo, path.resolve(), 'Architecture review'):
+        print(f'attached to {todo}')
+    print(f'opened {path}')
+    return 0
+
+
+def main(argv):
+    if argv[1:2] != ['open']:
+        print(__doc__)
+        return 2
+    report = Path(argv[argv.index('--report') + 1]) if '--report' in argv else SCRATCH / 'architecture-review.html'
+    return open_report(report)
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

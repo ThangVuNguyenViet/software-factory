@@ -25,7 +25,6 @@ ENTRIES = {
         'report-review': 'report-review',
         'review-page': 'review-page',
         'local-ci': 'local-ci',
-        'merge-button': 'merge-button',
         'gate-postgres': 'gate-postgres',
         'ratchet': 'ratchet',
         'ui-references': 'ui-references',
@@ -74,8 +73,8 @@ NEW_STEPS = {
     'retro-check',
 }
 # The old bin/ names still in bin/ (sf#355 deleted the rest): other repositories' ship.json, launchd plists and PR templates still call
-# these. Each goes with the retirement that replaces it (merge-button #347).
-KEPT_OLD_NAMES = {'sdlc-sync', 'ratchet', 'merge-button'}
+# these. Each goes with the retirement that replaces it.
+KEPT_OLD_NAMES = {'sdlc-sync', 'ratchet'}
 # Old bin/ name -> (entry, verb).
 OLD_NAMES = {
     script: (entry, verb)

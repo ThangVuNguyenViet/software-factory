@@ -24,7 +24,7 @@ For any retro about cost, time, waiting or tokens, read these before any transcr
 - **The procedure that started each run.** These are the places that call `bin/ship gate`. For each gate run you counted, find the line that fired it and ask why it fires, not only how to make it cheaper.
   - `$SF/procedures/ticket/SKILL.md` and its `scripts/`
   - `$SF/bin/ship`: `gate()`, the tree cache and the change-id carry
-  - `$SF/libexec/ship-merge`, `$SF/libexec/merge-button`
+  - `$SF/libexec/ship-merge`
   - the project's own `scripts/ship/`, if it has one
 - **Then the transcripts, across sessions.** Look in `~/.claude/projects/*/*.jsonl` or the session search tool. Count each restart with its cause. Never count restarts in only one session.
 

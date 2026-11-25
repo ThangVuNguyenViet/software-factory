@@ -148,51 +148,10 @@ class ShipDesignDiff(unittest.TestCase):
         self.assertIn('Not drawn: design-diff:', (self.report / 'approval.md').read_text())
         self.assertIn('needs a name and a kind', (self.report / 'design.md').read_text())
 
-    def test_the_page_ends_with_the_local_merge_link_and_the_ledger_records_its_commit(self):
-        ledger_dir = Path(self.tmp.name) / 'ledger'
-        gh = Path(self.env['SHIP_GH'])
-        self.env.update(SHIP_GH=str(gh), SHIP_LEDGER_DIR=str(ledger_dir), MERGE_BUTTON_PORT='8765')
-        done = self.request('--pr', '7')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, text=True, capture_output=True, check=True).stdout.strip()
-        approval = (self.report / 'approval.md').read_text()
-        self.assertIn(f'Commit `{commit}`. [Merge this commit](http://127.0.0.1:8765/merge?repo=o%2Fr&pr=7&sha={commit}', approval)
-        self.assertEqual(json.loads((ledger_dir / 'reviewed' / 'o__r#7.json').read_text())['sha'], commit)
-        self.assertIn('Merge: http://127.0.0.1:8765/merge?', done.stdout)
-
-    def test_a_page_stamped_after_request_approval_passes_and_a_hand_written_one_names_the_missing_merge_link(self):
-        # End to end with this repository's bin/ship (PR #82: a hand-written page with no Merge link was shown to the owner).
-        root = Path(self.tmp.name)
-        gh = Path(self.env['SHIP_GH'])
-        self.env.update(SHIP_GH=str(gh), SHIP_LEDGER_DIR=str(root / 'ledger'), MERGE_BUTTON_PORT='1', SHIP_PAGE_KEY=str(root / 'key'))
-        self.assertEqual(self.request('--pr', '7').returncode, 0)
-        commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, text=True, capture_output=True, check=True).stdout.strip()
-        tools = SHIP.parent.parent / 'ship'
-        page, hand = root / 'review.html', root / 'hand.html'
-        page.write_text('<html><head></head><body><h1>Adds a review step</h1></body></html>')
-        hand.write_text(f'<html><body><p>Commit {commit}</p><p>https://github.com/o/r/pull/7</p><p>Gate passed.</p></body></html>')
-        stamped = subprocess.run(
-            ['node', str(tools / 'stamp.mjs'), '--report', str(self.report), '--page', str(page)],
-            env=self.env,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(stamped.returncode, 0, stamped.stderr)
-        check = (
-            f"import('{tools / 'stamp.mjs'}').then((m) => console.log(JSON.stringify([m.pageProblem('{page}', '{commit}', {{ repo: 'o/r', pr: 7 }}),"
-            f" m.pageProblem('{hand}', '{commit}', {{ repo: 'o/r', pr: 7 }})])))"
-        )
-        built, written = json.loads(subprocess.run(['node', '-e', check], env=self.env, text=True, capture_output=True, check=True).stdout)
-        self.assertIsNone(built)
-        self.assertIn(f'lacks the Merge link for {commit[:9]}', written)
-
-    def test_the_pr_description_and_merge_link_use_rest_only(self):
-        self.env.update(SHIP_LEDGER_DIR=str(Path(self.tmp.name) / 'ledger'), MERGE_BUTTON_PORT='8765')
+    def test_the_pr_description_uses_rest_only(self):
         done = self.request('--pr', '7')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('<!-- design-diff:start -->', self.body.read_text())
-        self.assertIn('Merge: http://127.0.0.1:8765/merge?', done.stdout)
         self.assertFalse(
             self.graphql.exists() and self.graphql.read_text().strip(), self.graphql.read_text() if self.graphql.exists() else ''
         )

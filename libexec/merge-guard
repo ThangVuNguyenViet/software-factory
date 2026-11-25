@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Agents never merge around the ship gate (sf#165): a Claude Code PreToolUse hook that refuses a direct merge and names the command.
 
-Every merge goes through the terminal ship command (`bin/ship merge`, or the project's own, shown at the top of the PR) or the Merge
-button (`bin/ship merge-button`): they run `bin/sdlc check --gate merge` and fire the ticket loop's merge event. 34 software-factory PRs were
+Every merge goes through the terminal ship command (`bin/ship merge`, which the profiles' merge step runs after an answer in Approvals,
+or the project's own) or the batch merge step (`matt-batch merge`): they run `bin/sdlc check --gate merge` and fire the ticket loop's merge event. 34 software-factory PRs were
 merged by direct API calls with no gate and no loop (sf#165). Refused, before the tool runs:
   - `gh pr merge`, `ao pr merge`, and `gh pr merge --auto`;
   - a write to the merge API: `gh api ... repos/O/N/pulls/N/merge` other than a plain GET, `curl -X PUT .../pulls/N/merge`;
   - the GitHub MCP tools merge_pull_request and enable_pr_auto_merge;
   - `git push` to main or master.
-The scripts' own merges are not tool calls, so the ship command and the Merge button pass. Bash is read as shell words split at
+The scripts' own merges are not tool calls, so the ship command and the profiles' merge steps pass. Bash is read as shell words split at
 operators; a command that hides its target (eval, variables, a script of its own) is not caught: the hook stops the plain path, and
 bin/sdlc check reports any merge that skipped the cycle. Pi workers have the same rule in pi/ao-role-tools/worker-gate.mjs.
 
@@ -37,7 +37,7 @@ OPERATORS = {';', '&&', '||', '|', '&', '\n', '(', ')'}
 PROTECTED = re.compile(r'^(?:\+?(?:HEAD|[\w./-]+)?:)?(?:refs/heads/)?(main|master)$')
 HOW = (
     'Every merge goes through the terminal ship command, `bin/ship merge <pr> --repo OWNER/NAME --commit <reviewed sha>` in '
-    "software-factory (or the project's own, shown at the top of the PR), or the review page's Merge button: they run the SDLC "
+    "software-factory (or the project's own, shown at the top of the PR), after an answer on the Merge card in Approvals: they run the SDLC "
     "merge gate (bin/sdlc check --gate merge) and fire the ticket loop. Merging is the owner's: run it when the owner says "
     '`ship <n>`, otherwise push the branch and report the PR head (sf#165).'
 )

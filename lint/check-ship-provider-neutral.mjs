@@ -4,9 +4,8 @@
 //
 //   node lint/check-ship-provider-neutral.mjs [root]
 //
-// ship/publishers/ is the one place a provider may be named: each publisher adapts the publish step to one harness, and
-// ship/publishers/index.mjs falls back to the local one, so no step depends on it. loop/scripts/harness.py is the same for the ticket
-// loop: one adapter per harness for what runs and what starts, with propose-only when none can be reached. Tests are not scanned, and neither are
+// loop/scripts/harness.py is the one place a provider may be named (the publishers it used to share were retired with sf#351: review pages
+// open in Pane): one adapter per harness for what runs and what starts, with propose-only when none can be reached. Tests are not scanned, and neither are
 // skills/*/source/, the verbatim copies a skill was compiled from, kept as they were for provenance. Only files git tracks or would
 // track are read (lint/listed-files.mjs): an ignored .pyc a test run left behind is not source.
 //
@@ -24,11 +23,9 @@ export const SCANNED = ['ship', 'loop', 'skills', 'ao/worker-rules.md', 'ao/orch
 /** The workbench every run needs (sf#287): never a finding, in the core or anywhere scanned. */
 export const WORKBENCH = 'Pane';
 
-/** Where provider names are allowed: the publishers, one per harness. */
-export const PUBLISHERS = 'ship/publishers/';
 /** The ticket loop's harness adapters, the loop's one place for harness and provider names. */
 export const ADAPTERS = ['loop/scripts/harness.py'];
-const adapter = (path) => path.startsWith(PUBLISHERS) || ADAPTERS.includes(path);
+const adapter = (path) => ADAPTERS.includes(path);
 
 const SKIPPED = [/(^|\/)node_modules\//, /(^|\/)__pycache__\//, /\.test\.(mjs|js|ts)$/, /(^|\/)test_[^/]*\.py$/, /^skills\/[^/]+\/source\//, /\.(png|jpe?g|gif|webp|pdf)$/];
 
@@ -43,7 +40,7 @@ export const FORBIDDEN = [
 // harness"). It names no harness either, Orchestrator (AO) and Pi included: while AO was the board, AO-only steps crept into ship/ and
 // loop/ unchecked because only model providers were forbidden. A folder here covers every file in it but the adapters and tests.
 // Since software-factory#212 the core is all of ship/ and loop/, the ship command and its steps in libexec/, and the merge scripts
-// (the Merge button and the merge poller); each reaches a harness only through ship/publishers/ or loop/scripts/harness.py. The old
+// (the merge command and the merge poller); each reaches a harness only through loop/scripts/harness.py. The old
 // bin/ names of those steps are listed too, so an alias never brings a harness back.
 // The shared design check (software-factory#176) runs the same under every harness too.
 export const CORE = [
@@ -53,14 +50,12 @@ export const CORE = [
   'bin/ship-local',
   'bin/ship-merge',
   'bin/ship-publish',
-  'bin/merge-button',
   'libexec/ship-local',
   'libexec/ship-merge',
   'libexec/ship-publish',
   'libexec/ship_review.py',
   'libexec/ship_steps.py',
   'libexec/shipgate.py',
-  'libexec/merge-button',
   'ui/audit.mjs',
   'ui/axe.mjs',
   'libexec/ui-audit',
@@ -90,7 +85,7 @@ export function coreFindings(root) {
   return found;
 }
 
-/** Every line outside ship/publishers/ that names a provider, as "file:line: why: text". */
+/** Every line outside the adapters that names a provider, as "file:line: why: text". */
 export function findings(root) {
   const found = [];
   for (const path of listedFiles(root, SCANNED)) {
@@ -108,8 +103,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const root = process.argv[2] ?? process.cwd();
   const found = [...findings(root), ...coreFindings(root)];
   if (found.length) {
-    console.error(`Shipping and the loop may depend on ${WORKBENCH} but on no single agent harness. Name a provider only in ship/publishers/ or loop/scripts/harness.py. Remove:\n${found.join('\n')}`);
+    console.error(`Shipping and the loop may depend on ${WORKBENCH} but on no single agent harness. Name a provider only in loop/scripts/harness.py. Remove:\n${found.join('\n')}`);
     process.exit(1);
   }
-  console.log(`Outside ship/publishers/ and loop/scripts/harness.py, the ship scripts, loop, skills and rules name no provider; ${WORKBENCH} is the one dependency they may name.`);
+  console.log(`Outside loop/scripts/harness.py, the ship scripts, loop, skills and rules name no provider; ${WORKBENCH} is the one dependency they may name.`);
 }

@@ -33,14 +33,13 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 const args = (...extra) => ['--pr', '7', '--commit', commit, '--repo', 'acme/widgets', ...extra];
 
-test('inside Claude Code the step prints the one tool call and the record command, and changes nothing yet', () => {
-  const out = main(args('--page', page), { env: { ...bare, CLAUDECODE: '1' }, call: fakeGh(), root });
-  assert.equal(out.publisher, 'claude-artifact');
-  assert.deepEqual(out.call, { tool: 'Artifact', file_path: page, files: {}, capabilities: {} });
-  assert.match(out.record, /bin\/ship publish --record --pr 7 --commit c9680064c\S* --link <link> --report \S+\/report --repo acme\/widgets$/);
+test('a page is linked by its file URL and the step changes only the PR description', () => {
+  const out = main(args('--page', page), { env: bare, call: fakeGh(), root });
+  assert.equal(out.link, `file://${page}`);
   assert.equal(out.merge_command, `node ${realpathSync(root)}/scripts/ship/merge.mjs 7 --repo acme/widgets`, 'runs from any folder');
   assert.equal(out.gate, 'passed on `c9680064c`');
-  assert.equal(edits.length, 0);
+  assert.equal(out.recorded, true);
+  assert.equal(edits.length, 1);
 });
 
 test('a page that shows no terminal command for its PR is refused, so the owner is never left without one', () => {
@@ -50,11 +49,9 @@ test('a page that shows no terminal command for its PR is refused, so the owner 
   assert.throws(() => main(args('--page', page), { env: bare, call: fakeGh(), root }), /does not name PR 7/);
 });
 
-test('a harness that publishes by itself is recorded at once: Pi links the file, the block goes on top of the PR', () => {
-  const out = main(args('--page', page), { env: { ...bare, PI_SESSION_ID: 'p-1' }, call: fakeGh(), root });
-  assert.equal(out.publisher, 'pi');
-  assert.equal(out.link, `file://${page}`);
-  assert.equal(out.recorded, true);
+test('the block goes on top of the PR with the link, the merge command and the gate', () => {
+  const out = main(args('--page', page, '--link', 'https://pages.example/r7'), { env: bare, call: fakeGh(), root });
+  assert.equal(out.link, 'https://pages.example/r7');
   assert.equal(edits.length, 1);
   assert.match(edits[0], /^<!-- ship-page commit=c9680064c/);
   assert.match(edits[0], /run `node \/\S+\/scripts\/ship\/merge\.mjs 7 --repo acme\/widgets` in a terminal: it merges only this commit/);
@@ -62,14 +59,7 @@ test('a harness that publishes by itself is recorded at once: Pi links the file,
   assert.match(edits[0], /What this changes\.$/);
 });
 
-test('with no harness to show the page nothing is linked, so the PR stays not ready', () => {
-  const out = main(args('--page', page), { env: bare, call: fakeGh(), root });
-  assert.equal(out.publisher, 'local');
-  assert.equal(out.link, null);
-  assert.equal(edits.length, 0);
-});
-
-test('--record writes the link the agent got back, replacing an older block and keeping the rest', () => {
+test('--record writes the link of the page open in Pane, replacing an older block and keeping the rest', () => {
   const older = withPageBlock('Body text.', pageBlock({ link: 'https://old', commit: 'a'.repeat(40), merge: 'm', gate: 'g' }));
   const out = main(args('--record', '--link', 'https://pages.example/r7', '--report', join(root, 'report')), { env: bare, call: fakeGh(commit, older), root });
   assert.equal(out.recorded, true);

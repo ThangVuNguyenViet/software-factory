@@ -3,7 +3,7 @@
 
   bin/ship merge <pr> [--repo OWNER/NAME] [--commit SHA] [--checkout DIR] [--wait]
 
-Every merge goes through this command or the Merge button (bin/ship merge-button), never a bare `gh pr merge` or `PUT pulls/N/merge`
+Every merge goes through this command (the profiles' merge steps run it after an answer in Approvals), never a bare `gh pr merge` or `PUT pulls/N/merge`
 (sf#165; bin/harness merge-guard refuses those for agents). Running it is the owner's approval (owner, 2026-11-14: "I use command merge means
 I merge"), so it refuses only what would merge something the owner did not see:
   - a PR that is closed (a merged one only gets its loop event, so a merge made another way still reaches the loop);

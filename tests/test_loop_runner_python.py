@@ -1,4 +1,4 @@
-"""The ticket loop runs on the Mac under macOS's /usr/bin/python3 (3.9; the Merge button that fires it, launchd/dev.dartdesk.merge-button.plist), not the gate's
+"""The ticket loop runs on the Mac under macOS's /usr/bin/python3 (3.9; launchd and Pane steps start it), not the gate's
 Python. PR 70 used `datetime.UTC` (3.11+), so on_github.py stopped importing and every loop run failed. This imports
 each loop script with the runner's Python."""
 
@@ -9,7 +9,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / 'loop' / 'scripts'
-PLIST = ROOT / 'launchd' / 'dev.dartdesk.merge-button.plist'
 RUNNER_PYTHON = '/usr/bin/python3'
 # Modules that run their step on import; they are only compiled.
 STEPS = {'sweep', 'dispatch', 'housekeep'}
@@ -17,9 +16,6 @@ STEPS = {'sweep', 'dispatch', 'housekeep'}
 
 @unittest.skipUnless(Path(RUNNER_PYTHON).exists() and shutil.which(RUNNER_PYTHON), 'no /usr/bin/python3 here')
 class RunsOnTheRunnersPython(unittest.TestCase):
-    def test_the_merge_button_runs_the_loop_with_this_python(self):
-        self.assertIn(f'<string>{RUNNER_PYTHON}</string>', PLIST.read_text())
-
     def test_every_loop_script_imports_or_compiles_on_it(self):
         for script in sorted(SCRIPTS.glob('*.py')):
             if script.stem.startswith('test_'):
