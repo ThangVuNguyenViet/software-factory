@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes references.json from the studied references and checks it with the worker gate's own check.
+"""Writes references.json from the studied references and checks it with the ship check.
 
 stdin:  {"state": {"folder": str, "topic": str, "walkthrough_file": str,
                    "studied": [{"name", "job", "url", "screenshot", "phone"?, "fit"?, "takeaway", "avoid"}], "minimum": int}}
@@ -9,7 +9,7 @@ from its url and the walked step's url; a `screenshot_source` naming the app url
 `product`). A docs-labelled reference is written and named on stderr, so the study step replaces it with the product's screen (sf#307).
 A reference is the best screen for one job: its screenshot must be a step of that product's walked flow for that job in walkthrough.json,
 past its sign-in (not a `gate` step), never a marketing page or a login. Every job some product did gets at least one reference. A file
-the gate would refuse fails this step too, with the gate's reasons.
+ui-references would refuse fails this step too, with its reasons.
 """
 
 import json
@@ -59,5 +59,5 @@ if docs:
 path.write_text(json.dumps({'topic': current['topic'], 'references': references}, indent=1, ensure_ascii=False) + '\n')
 result = check(path, current.get('minimum') or 3)
 if result['problems']:
-    sys.exit('ui-research: the worker gate would refuse this references.json:\n' + '\n'.join(result['problems']))
+    sys.exit('ui-research: bin/ship ui-references would refuse this references.json:\n' + '\n'.join(result['problems']))
 finish(written=str(path), complete=result['complete'])

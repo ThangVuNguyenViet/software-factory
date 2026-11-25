@@ -3,7 +3,6 @@
     { "name": "no GitHub Actions", "run": "bin/ship local-ci no-actions", "static": true },
     { "name": "ruff check", "run": "bin/ship ratchet --name ruff --baseline lint/ruff-baseline.json -- uvx ruff@0.17.4 check --output-format=json .", "static": true },
     { "name": "SDLC page and AGENTS.md block", "run": "bin/sdlc sync workflow --check && bin/sdlc sync check . && python3 bin/sdlc rule-table --check AGENTS.md", "static": true },
-    { "name": "owner rules", "run": "python3 bin/sdlc rule-table --strict ao/owner-rules.md", "static": true },
     { "name": "UI references", "run": "bin/ship ui-references --base origin/main", "static": true },
     { "name": "UI audit", "run": "bin/ship ui-audit --base origin/main", "static": true },
     { "name": "UI audit tests", "run": "cd ui && pnpm install --frozen-lockfile --silent && node --test", "static": true },
@@ -18,8 +17,7 @@
     { "name": "Pi sees every skill", "run": "bin/harness agent-skills --check && node --test pi/agent-skills/*.test.mjs", "static": true },
     { "name": "ship scripts", "run": "node --test ship/*.test.mjs", "static": true },
     { "name": "no PR or issue comments from scripts", "run": "node lint/check-no-pr-comments.mjs", "static": true },
-    { "name": "provider-neutral ship", "run": "node lint/check-ship-provider-neutral.mjs && node --test lint/*.test.mjs", "static": true },
-    { "name": "AO role tools", "run": "cd review && pnpm install --frozen-lockfile --silent && cd ../pi/ao-role-tools && npm ci --ignore-scripts --legacy-peer-deps && node --test *.test.mjs", "static": true }
+    { "name": "provider-neutral ship", "run": "node lint/check-ship-provider-neutral.mjs && node --test lint/*.test.mjs", "static": true }
   ],
   "ui": { "globs": [] },
   "design": {

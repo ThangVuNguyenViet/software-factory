@@ -19,7 +19,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listedFiles } from './listed-files.mjs';
 
-export const SCANNED = ['ship', 'loop', 'skills', 'ao/worker-rules.md', 'ao/orchestrator-rules.md', 'ao/owner-rules.md'];
+export const SCANNED = ['ship', 'loop', 'skills'];
 
 /** The workbench every run needs (sf#287): never a finding, in the core or anywhere scanned. */
 export const WORKBENCH = 'Pane';
@@ -71,7 +71,6 @@ export const CORE = [
 // Files in a CORE folder that still name AO, each with why it stays for now. Anything new is neutral from the start.
 export const NOT_YET_NEUTRAL = {
   'loop/scripts/reactor.py': "the reactor reads the Orchestrator's own event stream as one of its sources; a stream adapter per harness is its own change",
-  'loop/assets/routine.md': "the worker's Docker label is the one AO removes with its session; a harness-neutral label needs that harness's cleanup first",
   'loop/runner.md': 'retired notes (2026-11-13) kept as history of the AO-era runner; nothing reads them',
 };
 export const HARNESSES = [

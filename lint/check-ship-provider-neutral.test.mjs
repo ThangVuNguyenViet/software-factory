@@ -55,18 +55,18 @@ test('provider names pass under ship/publishers/ and fail anywhere else in ship/
   }
 });
 
-test('the loop, the skills and the shared rules may not name a provider either', () => {
+test('the loop and the skills may not name a provider either', () => {
   const root = tree({
     'loop/scripts/step.py': '# hand this to Claude\n',
     'skills/propose/SKILL.md': 'Open it on claude.ai.\n',
     'skills/propose/source/README.md': 'Compiled from https://claude.ai/artifact/x\n',
-    'ao/worker-rules.md': 'Use the Artifact tool.\n',
+    'skills/propose/assets/verdict.md': 'Use the Artifact tool.\n',
   });
   try {
     const found = findings(root);
     assert.ok(found.some((line) => line.startsWith('loop/scripts/step.py:1:')), found.join('\n'));
     assert.ok(found.some((line) => line.startsWith('skills/propose/SKILL.md:1:')), found.join('\n'));
-    assert.ok(found.some((line) => line.startsWith('ao/worker-rules.md:1:')), found.join('\n'));
+    assert.ok(found.some((line) => line.startsWith('skills/propose/assets/verdict.md:1:')), found.join('\n'));
     assert.ok(!found.some((line) => line.includes('/source/')), 'a skill\'s provenance copy is kept as it was');
   } finally {
     rmSync(root, { recursive: true, force: true });

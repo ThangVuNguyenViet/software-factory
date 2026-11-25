@@ -12,7 +12,6 @@
 //   - the PR description cites the url of each of those references. The description is the pull_request event's body in CI
 //     (GITHUB_EVENT_PATH), the file --body names, or `gh pr view --json body` for the branch. Before a PR exists the description
 //     check is skipped and said so.
-// The worker gate (pi/ao-role-tools/worker-gate.mjs) refuses the UI write itself; this is the same rule where the change ships.
 // procedures/ui-research writes the file. Exit 0 passes, 1 fails, 2 bad usage.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';

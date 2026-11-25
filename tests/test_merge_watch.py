@@ -101,7 +101,7 @@ class WithWatch(unittest.TestCase):
         for target, name, value in (
             (after_merge, 'settle_seen', seen),
             (after_merge, 'reviewed_on_github', lambda repo, pr: None),
-            # REPO is software-factory itself, so the reaction would run the real `bin/loop factory-setup --sync-rules` against AO (#136).
+            # REPO is software-factory itself, so the reaction would run the real `bin/sdlc sync pull` (#136).
             (after_merge, 'sync_shared_rules', lambda repo: None),
             (harness.Ao, 'send', lambda adapter, session, message: self.record_send(session, message)),
             # Any other AO call goes through the merge button's `run`, which a test fakes; outside one it fails.

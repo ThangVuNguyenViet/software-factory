@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Draws the owner's UI references review page: each reference's desktop and phone screenshots, its site name and link and what we
 take from it, labelled product screen or docs page, product screens first, then best fit to the product's style, with the owner's
-verdict (good / bad / neutral) and a note beside it. Few words, mostly screenshots. It is written beside references.json, which the worker gate exempts, so drawing it needs no research first.
+verdict (good / bad / neutral) and a note beside it. Few words, mostly screenshots. It is written beside references.json, which the ship check exempts, so drawing it needs no research first.
 
 stdin:  {"state": {"folder": str, "topic": str, "references_file": str, "direction": str}}
 stdout: {"page": str, "files": {published path: source path}, "capabilities": {...}}

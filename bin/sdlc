@@ -5,7 +5,6 @@
   sdlc page SRC OUT                                        render sdlc/WORKFLOW.md as the SDLC page
   sdlc sync workflow|check|pull|template ...               the AGENTS.md block that points at the cycle, in every repository
   sdlc rule-table --check|--strict FILE                    every rule row names what enforces it, and that file exists
-  sdlc rule-inventory                                      every rule the repositories state, in one list
   sdlc find-prior-research TERMS...                        saved research and issues that already answer a question
   sdlc grill-log                                           record the grill's questions and answers
   sdlc file-tickets                                        file the proposal's tickets on GitHub

@@ -43,7 +43,6 @@ ENTRIES = {
         'page': 'sdlc-page',
         'sync': 'sdlc-sync',
         'rule-table': 'rule-table',
-        'rule-inventory': 'rule-inventory',
         'find-prior-research': 'find-prior-research',
         'grill-log': 'grill-log',
         'file-tickets': 'file-tickets',
@@ -58,7 +57,6 @@ ENTRIES = {
         'merge-events': 'merge-events',
         'factory-status': 'factory-status',
         'orchestrator-status': 'orchestrator-status',
-        'factory-setup': 'factory-setup',
         'pi-cost': 'pi-cost',
     },
     'machine': {
@@ -71,7 +69,6 @@ ENTRIES = {
         'start-context': 'start-context',
     },
     'harness': {
-        'ao-patch': 'ao-patch',
         'agent-skills': 'agent-skills',
         'gh-agent': 'gh-agent',
         'merge-guard': 'merge-guard',

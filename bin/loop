@@ -5,10 +5,9 @@
   loop merge-events                               the merge events fired so far
   loop factory-status [--project ID] [--json]     every project's PRs and sessions, in one fresh read
   loop orchestrator-status [--project ID]         what the orchestrator needs: its workers and their PRs
-  loop factory-setup [PROJECT] [--mac] [--check]  set a project (or this Mac) up for the factory: hooks, rules, queue
   loop pi-cost RESUMEID|FILE [--sessions-dir D]   a Pi step's tokens by model from its session file (JSON)
 
-`loop <step> --help` explains each step. Old names (bin/merge-watch, bin/factory-setup, ...) still run for one release and say
+`loop <step> --help` explains each step. Old names (bin/merge-watch, ...) still run for one release and say
 the new form on stderr.
 """
 

@@ -15,8 +15,7 @@ report's request.json, else the newest PR commit GitHub marks `ship/reviewed` su
            (owner, 2026-11-12, every project).
   unknown  no review page is on record: one plain note. Nothing is reverted.
 A merge whose code review had not finished gets one more plain line, and nothing else. No path in this file reverts anything.
-A software-factory merge also runs `bin/loop factory-setup --sync-rules`, which writes software-factory's rules on its origin/main into
-every set-up project's inline harness rules and leaves a project that already matches untouched, so no project needs a rules PR.
+A software-factory merge also runs `bin/sdlc sync pull`, which brings the main checkout's sdlc/WORKFLOW.md up to the merge.
 Each merge is handled once (loop/scripts/ledger.py, keyed repo, PR and merged head), whether the owner's local merge button
 or GitHub's merge event sees it first; the other path only acknowledges it.
 """
@@ -251,16 +250,15 @@ def settle(repo, pr, pull, reviewed, checkout, dry=False, source='github', revie
 
 
 def sync_shared_rules(repo, root=ROOT):
-    """After a software-factory merge: bring every factory project's inline rules up to software-factory's main. None for other repos."""
+    """After a software-factory merge: bring the main checkout's sdlc/WORKFLOW.md up to the merge. None for other repos."""
     if repo_slug(root).lower() != (repo or '').lower():
         return None
-    done = run(sys.executable, str(root / 'bin' / 'loop'), 'factory-setup', '--sync-rules', cwd=root)
-    lines = (done.stdout + done.stderr).strip().splitlines()
     # The SDLC (sf#162): bring the main checkout's sdlc/WORKFLOW.md, which every repository's AGENTS.md points at, up to this merge,
-    # and say which repository's block is missing or edited. Harness-agnostic, like the rules above.
+    # and say which repository's block is missing or edited.
+    lines = []
     sdlc = run(sys.executable, str(root / 'bin' / 'sdlc'), 'sync', 'pull', cwd=root)
     lines += ['SDLC: ' + line for line in (sdlc.stdout + sdlc.stderr).strip().splitlines()]
-    return {'ok': done.returncode == 0 and sdlc.returncode == 0, 'lines': lines[-40:]}
+    return {'ok': sdlc.returncode == 0, 'lines': lines[-40:]}
 
 
 def settle_claimed(repo, pr, head, reviewed, merge_commit, review=None, rebased=None, pull=None):
