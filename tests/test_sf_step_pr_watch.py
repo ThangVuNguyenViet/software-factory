@@ -68,6 +68,8 @@ class PageWatchesThePr(unittest.TestCase):
         (self.sf / 'pane').mkdir()
         for module in ('branches.py', 'page_opened.py', 'workers.py', 'proposals.py', 'cards.py', 'review_card.py', 'choices.py'):
             (self.sf / 'pane' / module).write_text((ROOT / 'pane' / module).read_text())
+        (self.sf / 'libexec').mkdir()
+        (self.sf / 'libexec' / 'same_change.py').write_text((ROOT / 'libexec' / 'same_change.py').read_text())
 
         self.work = self.root / 'work'
         self.work.mkdir()

@@ -156,6 +156,16 @@ class OnePr(unittest.TestCase):
         self.assertNotIn('Batch', page)
         self.assertIn('id="pr-10"', page)
 
+    def test_measured_tables_come_after_the_graphs_and_before_the_diff(self):
+        graphs = [{'title': 'Flow', 'source': 'flowchart TD\n  a --> b', 'animated': ''}]
+        tables = [{'title': 'Cards per PR', 'head': ['PR', 'Before', 'After'], 'rows': [['#383', 2, 1]], 'note': 'Replayed <live>'}]
+        page = batch_page.render('', '', [pr(10, CHANGE, graphs=graphs, tables=tables)], title='#10 X', lead='')
+        self.assertIn('<h3>Cards per PR</h3><table><thead><tr><th>PR</th><th>Before</th><th>After</th></tr></thead>', page)
+        self.assertIn('<td>#383</td><td>2</td><td>1</td>', page)
+        self.assertIn('Replayed &lt;live&gt;', page)
+        self.assertLess(page.index('Flow'), page.index('Cards per PR'))
+        self.assertLess(page.index('Cards per PR'), page.index('class="diffs"'))
+
 
 class Page(unittest.TestCase):
     def setUp(self):

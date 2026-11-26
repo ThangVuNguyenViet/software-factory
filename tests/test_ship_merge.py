@@ -102,6 +102,58 @@ class ShipMerge(unittest.TestCase):
         self.assertEqual([c[0] for c in gh.calls], ['GET'])
         self.assertEqual(self.fired, [])
 
+    DIFF = 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -1 +1 @@\n-a\n+b\n'
+    REBASED = 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -9 +9 @@\n-a\n+b\n'
+    GREEN = ({'name': 'local/gate', 'state': 'SUCCESS', '__typename': 'StatusContext'},)
+
+    def rebased(self, diff, checks):
+        """Approved at bbbb with the patch-id of DIFF; the PR is now at aaaa (HEAD) with `diff` and `checks`."""
+        gh = FakeGitHub()
+        self.fired, self.said = [], []
+        approved = ship_merge.same_change.patch_id(self.DIFF)
+        run = lambda: ship_merge.ship('o/r', 7, 'b' * 40, gh=gh, notes_of=lambda repo, pr: [], out=self.said.append,
+                                      fire=lambda repo, pr, wait=False: self.fired.append(pr) or {}, checkout='/checkout',
+                                      sleep=lambda seconds: None, patch_id=approved, diff_of=lambda repo, pr: diff,
+                                      checks_of=lambda repo, pr: checks)  # fmt: skip
+        return gh, run
+
+    def test_a_same_content_rebase_with_green_checks_merges_at_the_new_head(self):
+        gh, run = self.rebased(self.REBASED, self.GREEN)
+        done = run()
+        self.assertEqual(done['merged'], HEAD)
+        self.assertEqual([c[2]['sha'] for c in gh.calls if c[1].endswith('/merge')], [HEAD])
+        line = next(said for said in self.said if 'only rebased' in said)
+        self.assertRegex(
+            line, r'^Merged at aaaaaaaaaaaa: same content as approved at bbbbbbbbbbbb, only rebased \(patch-id [0-9a-f]{12}\)\.$'
+        )
+        self.assertIn('only rebased', self.notes()['ship-merge']['text'])
+        self.assertNoComment(gh)
+
+    def test_a_same_content_rebase_merges_on_the_merge_kept_for_the_approved_head(self):
+        # fix 8 with token retro 1: the person answered Merge on the page for bbbb; the rebased head aaaa has no card of its own.
+        import ledger
+
+        ledger.decision_path('o/r', 7, HEAD).unlink()
+        ledger.record_decision('o/r', 7, 'b' * 40, 'Merge', via='card')
+        _, run = self.rebased(self.REBASED, self.GREEN)
+        self.assertEqual(run()['merged'], HEAD)
+        ledger.record_decision('o/r', 7, 'b' * 40, 'Send back', via='card')
+        _, run = self.rebased(self.REBASED, self.GREEN)
+        with self.assertRaisesRegex(ship_merge.Refused, 'decided Send back, not Merge'):
+            run()
+
+    def test_a_changed_diff_or_red_checks_after_the_approval_are_refused(self):
+        changed = self.DIFF.replace('+b', '+c')
+        for diff, checks, why in ((changed, self.GREEN, 'content changed'), (self.REBASED, [{'name': 'tests', 'status': 'COMPLETED',
+                                  'conclusion': 'FAILURE'}], 'not green: tests failure')):  # fmt: skip
+            with self.subTest(why=why):
+                gh, run = self.rebased(diff, checks)
+                with self.assertRaises(ship_merge.Refused) as refused:
+                    run()
+                self.assertIn(why, str(refused.exception))
+                self.assertFalse([c for c in gh.calls if c[1].endswith('/merge')])
+                self.assertEqual(self.fired, [])
+
     def test_a_closed_pr_is_refused_and_a_merged_one_only_fires_the_loop(self):
         with self.assertRaisesRegex(ship_merge.Refused, 'the PR is closed'):
             self.ship(FakeGitHub(state='closed'))

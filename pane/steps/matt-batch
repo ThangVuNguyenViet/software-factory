@@ -35,8 +35,11 @@ is-merge      exit 0 when decision.json says Merge; is-send-back the same for Se
 remains       (sf-matt-pocock) the batch's report (remains.md: each ticket's outcome, PR and page) ends with its card: plan the next
               batch, start the failed tickets again (`retry` queues them for `launch`), or stop. is-next / is-retry read its answer.
 merge         (sf-matt-ticket) refused unless the page ended with its card (final-card.json) and was opened (page-opened.json); merges
-              this ONE PR at the head its page showed (gh pr merge --match-head-commit), refused when the PR moved since, and fires the
-              ticket loop's merge event (loop/scripts/merge_event.py).
+              this ONE PR at the head its page showed (gh pr merge --match-head-commit) and fires the ticket loop's merge event
+              (loop/scripts/merge_event.py). A PR that moved since merges at its new head with no new card only when the patch-id of
+              its diff is the one decision.json recorded with the approval and its checks are green (libexec/same_change.py, token
+              retro 1), printing and keeping "Merged at <new>: same content as approved at <old>, only rebased (patch-id <id>)";
+              any other move is refused, so the person is asked again.
 
 A command step gets no input but its environment, so this reads its own run from `runpane profiles runs`; batch files are locked
 while written, since two tickets can finish together. Exit 0 takes a step's first outcome, anything else its second.
@@ -67,6 +70,7 @@ SF = Path(__file__).resolve().parent.parent.parent
 CAP = int(os.environ.get('MATT_BATCH_CAP') or 3)
 POLL = float(os.environ.get('MATT_BATCH_POLL') or 20)  # seconds between looks at the ticket runs while `launch` waits
 sys.path.insert(0, str(SF / 'pane'))
+sys.path.insert(0, str(SF / 'libexec'))
 import batch_page
 import branches
 import cards
@@ -76,6 +80,7 @@ import page_opened
 import proposals
 import review_assets
 import review_card
+import same_change
 import screens
 import workers
 
@@ -568,6 +573,7 @@ def ticket_page(pr, ref, folder, review, summary, shots=None):
     Returns its path."""
     diff = pr_diff(pr['number'])
     head = pr['headRefOid']
+    pr['patchId'] = same_change.patch_id(diff)
     size = f' Screens: {screens.size_line(shots)}.' if shots and shots.get('pairs') else ''
     lead = f'Ticket {ref}.{size}'
     title = f'#{pr["number"]} {pr.get("title", "")}'
@@ -651,7 +657,7 @@ def finish():
     review, summary = latest_summary(run, 'review', 'review-ui'), latest_summary(run, 'build')
     page_path = ticket_page(pr, ref, folder, review, summary, shots)
     record = {'ref': ref, 'pr': pr['number'], 'url': pr['url'], 'title': pr['title'], 'head': pr['headRefOid'], 'review': review,
-              'page': str(page_path), 'conflicts': conflicts(pr['number']), 'screens': shots}  # fmt: skip
+              'page': str(page_path), 'conflicts': conflicts(pr['number']), 'screens': shots, 'patchId': pr.get('patchId')}  # fmt: skip
     for stale in ('decision.json', review_card.RECORD):  # a new page (a send-back's fix, a new head) starts with no decision
         (SCRATCH / stale).unlink(missing_ok=True)
     (SCRATCH / 'ticket.json').write_text(json.dumps(record, indent=1))
@@ -768,7 +774,9 @@ def repo_of(t):
 def record_pick(t, pick, note, via):
     """The person's answer for THIS head (decision.json, and the ledger's decisions/ for every merge script, fix 8): a later head,
     a send-back's fix pushed to the same PR or a new PR, has none until its own page gets its own card."""
-    (SCRATCH / 'decision.json').write_text(json.dumps({'pick': pick, 'note': note, 'head': t['head'], 'pr': t['pr']}, indent=1))
+    # with the head and patch-id the person approved (token retro 1), so a later same-content rebase merges with no new card
+    record = {'pick': pick, 'note': note, 'head': t['head'], 'pr': t['pr'], **same_change.approved(t['head'], t.get('patchId'))}
+    (SCRATCH / 'decision.json').write_text(json.dumps(record, indent=1))
     ledger.record_decision(repo_of(t), t['pr'], t['head'], pick, page=t.get('page'), via=via, note=note)
 
 
@@ -855,15 +863,50 @@ def merge():
     problem = review_card.require(SCRATCH, t['page']) or ledger.merge_decision_problem(repo_of(t), t['pr'], t['head'])
     if problem:
         raise Stop(f'#{t["pr"]} is not merged: {problem}')
-    now = head_now(t['pr'])
-    if now and now != t['head']:
-        raise Stop(f'#{t["pr"]} moved to {now[:12]} since its page showed {t["head"][:12]}; nothing merged')
-    done = subprocess.run(['gh', 'pr', 'merge', str(t['pr']), '--merge', '--match-head-commit', t['head']],
+    at, same = merge_head(t)
+    done = subprocess.run(['gh', 'pr', 'merge', str(t['pr']), '--merge', '--match-head-commit', at],
                           cwd=WORKTREE, capture_output=True, text=True, check=False)  # fmt: skip
     if done.returncode != 0:
-        raise Stop(f'#{t["pr"]} did not merge at {t["head"][:12]}: {(done.stderr or done.stdout).strip()[-400:]}')
-    print(f'merged #{t["pr"]} at {t["head"][:12]}')
+        raise Stop(f'#{t["pr"]} did not merge at {at[:12]}: {(done.stderr or done.stdout).strip()[-400:]}')
+    if same:
+        # No PR comment (owner, 2026-11-17): the sentence is printed and kept as the PR's note in the ship ledger.
+        print(same)
+        keep_note(t, same, at)
+    print(f'merged #{t["pr"]} at {at[:12]}')
     fire_merge_event(t)
+
+
+def merge_head(t):
+    """(head to merge at, the same-content sentence or ''): the approved head; or, when the PR moved since, the new head when its
+    patch-id is the approved one and its checks are green (token retro 1). Anything else stops, so the person is asked again."""
+    now = head_now(t['pr'])
+    if not now or now == t['head']:
+        return t['head'], ''
+    approved = json.loads((SCRATCH / 'decision.json').read_text()) if (SCRATCH / 'decision.json').is_file() else {}
+    approved_pid = approved.get('approvedPatchId') if approved.get('approvedHead') == t['head'] else None
+    green, why = same_change.checks_green(check_rollup(t['pr']))
+    outcome, said = same_change.rule(t['head'], approved_pid, now, same_change.patch_id(pr_diff(t['pr'])), green, why)
+    if outcome != same_change.SAME:
+        raise Stop(f'#{t["pr"]} moved since its page showed {t["head"][:12]}, so you are asked again: {said}; nothing merged')
+    return now, said
+
+
+def check_rollup(number):
+    done = subprocess.run(['gh', 'pr', 'view', str(number), '--json', 'statusCheckRollup'], cwd=WORKTREE, capture_output=True,
+                          text=True, check=False)  # fmt: skip
+    if done.returncode != 0:
+        return [{'name': 'checks', 'state': 'UNREADABLE'}]
+    return json.loads(done.stdout).get('statusCheckRollup') or []
+
+
+def keep_note(t, text, head):
+    found = re.match(r'https://github\.com/([^/]+/[^/]+)/pull/\d+', t.get('url') or '')
+    if not found:
+        return
+    sys.path.insert(0, str(SF / 'loop' / 'scripts'))
+    import ledger
+
+    ledger.add_note(found.group(1), t['pr'], 'same-content merge', text, head=head)
 
 
 def fire_merge_event(t):

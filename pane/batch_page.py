@@ -22,7 +22,7 @@ graph and no slider runs no script and loads nothing. Each `pr` is a dict with n
 diff and conflicts, and optionally findings ([{title, why, change, smaller, keep}]), graphs ([{title, source, animated}]), pairs ([{screen, before, after}], image data URIs),
 reference ({shots: [{name, reference, built}], drift: [{where, what, width, status}]}: the Base's screen and the built screen at
 the same width, and the drift list), reuse ({base: [{value, path, where}], numbers: {base_lines, kept, deleted, new, share}, max_rewrite, rewrite_reason})
-and updated (a revised page, after the
+tables ([{title, head, rows, note}], measured numbers drawn after the graphs) and updated (a revised page, after the
 owner sent changes back). `unchanged` lists the tickets whose work was already in place: [{ref, summary}]. The module parses on
 Python 3.9 (macOS's /usr/bin/python3).
 """
@@ -421,6 +421,20 @@ def graphs_html(pr):
     return ''.join(out)
 
 
+def tables_html(pr):
+    """A PR's measured numbers, after its graphs (token retro 1: the measure on the page): pr['tables'] is [{title, head: [..],
+    rows: [[..]], note}], drawn as given."""
+    parts = []
+    for table in pr.get('tables') or []:
+        head = ''.join(f'<th>{e(cell)}</th>' for cell in table.get('head') or [])
+        rows = ''.join('<tr>' + ''.join(f'<td>{e(cell)}</td>' for cell in row) + '</tr>' for row in table.get('rows') or [])
+        note = f'<p class="muted">{e(table["note"])}</p>' if table.get('note') else ''
+        parts.append(
+            f'<div class="numbers"><h3>{e(table.get("title", ""))}</h3><table><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table>{note}</div>'
+        )
+    return ''.join(parts)
+
+
 def compare_html(name, before, after, index=0, words=('Now', 'After')):
     """One screen as the hackathon review page shows it (scripts/ship/review-page.mjs `screenSection`, the same markup and CSS): the
     after laid over the before, and a range input that moves the line between them."""
@@ -558,6 +572,7 @@ def pr_section(index, pr, budget, stamped=False):
         verdict(pr),
         findings_html(pr),
         graphs_html(pr),
+        tables_html(pr),
         built_on_html(pr),
         pairs_html(pr),
     ]

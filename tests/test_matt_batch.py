@@ -134,6 +134,8 @@ FAKE_GH = textwrap.dedent("""\
         print(json.dumps({'headRefName': state.get('branches', {}).get(args[2], 'pr-' + args[2])}))
     elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit() and 'mergeable' in args:
         print(json.dumps({'mergeable': 'CONFLICTING' if args[2] in state.get('conflicting', []) else 'MERGEABLE'}))
+    elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit() and 'statusCheckRollup' in args:
+        print(json.dumps({'statusCheckRollup': state.get('checks', {}).get(args[2], [])}))
     elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit() and 'headRefOid' in args:
         print(json.dumps({'headRefOid': state.get('heads', {}).get(args[2], '')}))
     elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit():
@@ -594,15 +596,56 @@ class MattBatch(unittest.TestCase):
         log = self.root / 'ledger' / 'merge-events.log'
         self.assertEqual([(e['repo'], e['pr']) for e in map(json.loads, log.read_text().splitlines())], [('o/r', 10)])
 
-    def test_merge_is_refused_when_the_pr_moved_since_its_page(self):
-        scratch = self.ticket_run()
+    def moved(self, scratch, diff=None, checks=None):
+        """The person approved #10 at aaaa; the PR is now at eeee (a rebase), with `diff` and `checks` on the new head."""
         self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
         state = self.state()
+        self.cards_at_approval = len(state.get('cards', [])) + len(state.get('reports', []))
         state['heads'] = {'10': 'e' * 40}
+        if diff is not None:
+            state['diffs'] = {'10': diff}
+        if checks is not None:
+            state['checks'] = {'10': checks}
         self.save(state)
-        done = self.step('merge', 'solo', scratch=scratch)
+        return self.step('merge', 'solo', scratch=scratch)
+
+    def test_the_decision_records_the_approved_patch_id_next_to_the_approved_head(self):
+        scratch = self.ticket_run()
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
+        decision = json.loads((scratch / 'decision.json').read_text())
+        ticket = json.loads((scratch / 'ticket.json').read_text())
+        self.assertEqual(decision['approvedHead'], 'a' * 40)
+        self.assertRegex(decision['approvedPatchId'], r'^[0-9a-f]{40}$')
+        self.assertEqual(decision['approvedPatchId'], ticket['patchId'])
+
+    def test_a_same_content_rebase_merges_at_the_new_head_with_no_new_card(self):
+        scratch = self.ticket_run()
+        # The same change over a main that moved: other line numbers, the same patch-id.
+        rebased = 'diff --git a/f10.ts b/f10.ts\n--- a/f10.ts\n+++ b/f10.ts\n@@ -40 +40 @@\n-old\n+new 10\n'
+        done = self.moved(scratch, diff=rebased, checks=[{'name': 'gate', 'status': 'COMPLETED', 'conclusion': 'SUCCESS'}])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.state()['merges'], [['10', '--merge', '--match-head-commit', 'e' * 40]])
+        state = self.state()
+        self.assertEqual(len(state.get('cards', [])) + len(state.get('reports', [])), self.cards_at_approval, 'no new card')
+        self.assertRegex(
+            done.stdout, r'Merged at eeeeeeeeeeee: same content as approved at aaaaaaaaaaaa, only rebased \(patch-id [0-9a-f]{12}\)\.'
+        )
+        notes = [json.loads(line) for line in (self.root / 'ledger' / 'notes.jsonl').read_text().splitlines()]
+        self.assertIn('only rebased', notes[-1]['text'])
+
+    def test_a_changed_diff_after_the_approval_asks_again_and_merges_nothing(self):
+        scratch = self.ticket_run()
+        done = self.moved(scratch, diff='diff --git a/f10.ts b/f10.ts\n--- a/f10.ts\n+++ b/f10.ts\n@@ -1 +1 @@\n-old\n+newer\n')
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn('moved to eeeeeeeeeeee since its page showed aaaaaaaaaaaa', done.stderr)
+        self.assertIn('moved since its page showed aaaaaaaaaaaa, so you are asked again', done.stderr)
+        self.assertIn('its content changed', done.stderr)
+        self.assertEqual(self.state()['merges'], [])
+
+    def test_red_checks_on_a_same_content_rebase_ask_again(self):
+        scratch = self.ticket_run()
+        done = self.moved(scratch, checks=[{'name': 'local/gate', 'state': 'FAILURE', '__typename': 'StatusContext'}])
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('checks are not green: local/gate failure', done.stderr)
         self.assertEqual(self.state()['merges'], [])
 
     # A send-back's fix gets its own page and card before it merges (fix 8, owner 2026-11-26: baron #96-#98) -------------------
