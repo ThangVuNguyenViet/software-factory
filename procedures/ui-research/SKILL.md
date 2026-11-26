@@ -340,6 +340,25 @@ steps:
       - name: shown
         type: boolean
         description: True once the page is open in Pane and the verdicts are on the ticket.
+    inputs_to: card
+
+  - name: card
+    kind: execution
+    description: >
+      End the research with its decision card (pane/review_card.py), "Are these changes good?" with 3 answers, the recommended
+      one worded "Do what is recommended - build the screen from the references marked good"; through the orchestrator in a Pane
+      Session, else notify.
+    inputs:
+      - name: page
+        type: string
+      - name: shown
+        type: boolean
+    script: scripts/card.py
+    timeout: 86400
+    outputs:
+      - name: decided
+        type: string
+        description: build, again or stop, the owner's answer on the card.
     inputs_to: end
 
   - name: end
@@ -354,6 +373,8 @@ steps:
         type: string
       - name: shown
         type: boolean
+      - name: decided
+        type: string
 
 anti_patterns:
   - Researching a product from its home page alone, or from memory; the crawl reads every page and the write-up cites them.
@@ -369,5 +390,6 @@ anti_patterns:
   - Using a template gallery, a Dribbble shot or our own earlier page as a reference.
   - A takeaway that cannot be checked, such as "clean and modern".
   - Writing references.json by hand instead of through the write step.
+  - Ending the research without its decision card; the card step asks it, and end needs its answer.
   - Asking for the owner's verdicts anywhere but Pane Approvals cards (never a claude.ai artifact or browser storage), or building from a reference the owner marked bad or neutral.
 ```

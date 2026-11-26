@@ -1,10 +1,11 @@
 # sf-research: unified pre-build & standalone research profile. Routes a request to UI/product research,
 # SOTA/architecture research, or both. UI research runs procedures/ui-research (crawl, walkthrough, references, verdict page);
 # SOTA research investigates primary sources, compares options against the repo's seams, and writes research pages with ADR drafts.
-# The owner decides at the end: proceed to sf-matt-pocock, or stop at research only.
+# The research ends with its decision card (pane/review_card.py, retro 2): "Are these changes good?", with Do what is recommended (hand off
+# to sf-matt-pocock), Research again with a note, or Done; in a Session the orchestrator posts it. The hand-off refuses a run whose card is missing.
 format: pane-profile/1
 name: sf-research
-version: 0.1.4
+version: 0.2.0
 title: Pre-build research — UI competitors, SOTA architecture, or both
 description: Routes a request to UI/product research (crawl competitors, real trials, references), SOTA/architecture research (primary sources, specs, benchmarks, ADRs), or both. The owner reviews the findings and decides whether to proceed to sf-matt-pocock or stop.
 loop_limit: 3
@@ -47,7 +48,7 @@ flow:
   # judgement: study competitor products and judge which screens are the best reference
   ui-research:
     agent: ui_researcher
-    goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. When a competitor trial needs a sign-in you cannot do, report needs sign-in"
+    goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. When a competitor trial needs a sign-in you cannot do, report needs sign-in When $PANE_SCRATCH_DIR/research-feedback.md exists, the owner asked for more research after reading the page: address its notes first."
     outcomes: { done: research-page, needs sign-in: sign-in, needs architecture: sota-research-after-ui }
   sign-in:
     ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
@@ -56,7 +57,7 @@ flow:
   # judgement: survey the state of the art and judge which approach fits
   sota-research:
     agent: sota_researcher
-    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
+    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report. When $PANE_SCRATCH_DIR/research-feedback.md exists, the owner asked for more research after reading the page: address its notes first."
     outcomes: { done: research-page, needs you: answer-research, needs ui: ui-research-after-sota }
   answer-research:
     ask: The researcher needs an answer
@@ -65,7 +66,7 @@ flow:
   # judgement: survey the state of the art first and judge which approach fits
   sota-research-first:
     agent: sota_researcher
-    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. This is the first half of a combined research: UI research follows. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
+    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. This is the first half of a combined research: UI research follows. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report. When $PANE_SCRATCH_DIR/research-feedback.md exists, the owner asked for more research after reading the page: address its notes first."
     outcomes: { done: ui-research-both, needs you: answer-sota-first }
   answer-sota-first:
     ask: The researcher needs an answer
@@ -73,7 +74,7 @@ flow:
   # judgement: study competitor products and judge which screens are the best reference
   ui-research-both:
     agent: ui_researcher
-    goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. SOTA research is already done. When a competitor trial needs a sign-in you cannot do, report needs sign-in"
+    goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. SOTA research is already done. When a competitor trial needs a sign-in you cannot do, report needs sign-in When $PANE_SCRATCH_DIR/research-feedback.md exists, the owner asked for more research after reading the page: address its notes first."
     outcomes: { done: research-page, needs sign-in: sign-in-both }
   sign-in-both:
     ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
@@ -82,7 +83,7 @@ flow:
   # judgement: study competitor products and judge which screens are the best reference
   ui-research-after-sota:
     agent: ui_researcher
-    goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. When a competitor trial needs a sign-in you cannot do, report needs sign-in"
+    goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. When a competitor trial needs a sign-in you cannot do, report needs sign-in When $PANE_SCRATCH_DIR/research-feedback.md exists, the owner asked for more research after reading the page: address its notes first."
     outcomes: { done: research-page, needs sign-in: sign-in-after-sota }
   sign-in-after-sota:
     ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
@@ -91,7 +92,7 @@ flow:
   # judgement: survey the state of the art and judge which approach fits
   sota-research-after-ui:
     agent: sota_researcher
-    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. UI research is already done. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
+    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. UI research is already done. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report. When $PANE_SCRATCH_DIR/research-feedback.md exists, the owner asked for more research after reading the page: address its notes first."
     outcomes: { done: research-page, needs you: answer-sota-after-ui }
   answer-sota-after-ui:
     ask: The researcher needs an answer
@@ -103,15 +104,20 @@ flow:
     outcomes: { built: decide-research, failed: decide }
   decide-research:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/spec-cards" research-decide'
-    title: Ask Proceed to sf-matt-pocock or Done
+    title: Are these changes good? (the research's decision card)
     outcomes: { decided: route-research, unavailable: decide }
   route-research:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/spec-cards" research-route'
     title: Route research decision
-    outcomes: { proceed: handoff, done: end }
+    outcomes: { proceed: handoff, other: is-again }
+  is-again:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/spec-cards" research-again'
+    title: Did you ask for more research
+    outcomes: { again: route, done: end }
+  # The research's decision card, typed, when the card step could not post it (pane/review_card.py keeps its 3-answer shape).
   decide:
-    ask: "The research findings are ready: the research page, crawl, walkthrough and ADR are open beside this run. Proceed to sf-matt-pocock to plan and build, or stop here"
-    choices: { Proceed to sf-matt-pocock: handoff, "Done (research only)": end }
+    ask: "Are these changes good? The research findings are ready: the research page, crawl, walkthrough and ADR are open beside this run"
+    choices: { "Do what is recommended: hand the research to sf-matt-pocock to plan and build": handoff, "Research again with my note": route, "Done (research only)": end }
   handoff:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/research-handoff"'
     title: Hand off to sf-matt-pocock
@@ -185,7 +191,8 @@ runs:
     - sota-research: "done #1"
     - research-page: built
     - decide-research: decided
-    - route-research: done
+    - route-research: other
+    - is-again: done
   both-with-sign-in:
     - route: decided
     - is-ui: other

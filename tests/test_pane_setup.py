@@ -231,12 +231,12 @@ class InstallInIsolatedPane(unittest.TestCase):
             shown = self.pane.runpane('profiles', 'show', name)['profile']
             self.assertTrue(shown['valid'], shown['errors'])
         matt = self.pane.runpane('profiles', 'show', 'sf-matt-pocock')['profile']
-        self.assertEqual(matt['version'], '0.6.0')
+        self.assertEqual(matt['version'], '0.7.0')
         matt_steps = [step['id'] for step in matt['profile']['flow']['steps']]
         for step_id in ('spec-page', 'decide-spec', 'route-spec', 'approve-spec'):
             self.assertIn(step_id, matt_steps)
         research = self.pane.runpane('profiles', 'show', 'sf-research')['profile']
-        self.assertEqual(research['version'], '0.1.4')
+        self.assertEqual(research['version'], '0.2.0')
         research_steps = [step['id'] for step in research['profile']['flow']['steps']]
         for step_id in ('research-page', 'decide-research', 'route-research', 'decide', 'handoff'):
             self.assertIn(step_id, research_steps)
@@ -397,7 +397,7 @@ class NeedsYouCardsSayWhatIsBlocked(unittest.TestCase):
         found = re.search(r'choices:\s*\{(.*?)\}', chunk, re.DOTALL)
         if not found:
             return None
-        return [(a.strip('"'), b) for a, b in re.findall(r'("[^"]*"|[^,{}:]+?)\s*:\s*([\w-]+)', found.group(1))]
+        return [(a.strip('"'), b) for a, b in re.findall(r'\s*("[^"]*"|[^,{}:]+?)\s*:\s*([\w-]+)', found.group(1))]
 
     def test_every_ask_is_buttons_with_the_recommended_path_first(self):
         for f in self.profiles():

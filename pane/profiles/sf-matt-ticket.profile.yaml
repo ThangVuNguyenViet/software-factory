@@ -5,7 +5,8 @@
 # (UI tickets only get the UI polish agent, with impeccable and design-os-designer), deslop once, the changed-only checks again
 # (code), and one fresh reviewer on two axes (UI tickets only add visual-critique, and capture the changed screens' after images).
 # Then the PR's OWN review page, drawn by code (graphs first, then the screens before and after, then the diff collapsed), opened
-# beside the run, and its OWN decision (owner, 2026-11-26: one page and one card per PR, no batch page): Merge merges this PR at the
+# beside the run, and its OWN decision card, "Are these changes good?" (owner, 2026-11-26: one page and one card per PR; retro 2: 3 answers,
+# the recommended one "Do what is recommended: ..."; pane/review_card.py): Merge merges this PR at the
 # head the page showed; Send back returns it to the builder with the note; Hold ends the run with the PR open. In a Pane Session the
 # card goes to the orchestrator, which posts it (Pane D-79). A ticket whose work is already in place reports no change needed with the
 # evidence and ends with no PR (matt-batch none).
@@ -17,9 +18,9 @@
 # `Rewrite reason:` line. A ticket with no reference artifact reviews as before.
 format: pane-profile/1
 name: sf-matt-ticket
-version: 0.5.1
+version: 0.6.0
 title: Build one ticket of a batch, test-first, with a two-axis review
-description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR gets its own review page and its own Merge, Send back or Hold card.
+description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR gets its own review page and its own decision card (Are these changes good?).
 loop_limit: 6
 
 agents:
@@ -148,12 +149,16 @@ flow:
     choices: { Build the page again: ready, Stop this ticket: end }
   decide:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" decide'
-    title: Ask Merge, Send back or Hold for this PR
+    title: Are these changes good? (the PR's decision card)
     outcomes: { decided: is-merge, unavailable: decision }
-  # In a Pane Session the card went to the orchestrator; it relays the person's answer here.
+  # The PR's decision card, typed, when the card step reached nobody (pane/review_card.py keeps its 3-answer shape).
   decision:
-    ask: "Merge, Send back or Hold this PR? Its review page is open beside this run and linked in the run's report. Merge merges it at the head the page shows"
-    choices: { Merge: merge-typed, Send back: build, Hold: end }
+    ask: "Are these changes good? This PR's review page is open beside this run and linked in the run's report"
+    choices: { "Do what is recommended: merge it at the reviewed head, or send it back when the page names a Must-Fix": do-recommended, "Send it back with my note": build, "Hold: leave the PR open": end }
+  do-recommended:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" do-recommended'
+    title: Do what the card recommended
+    outcomes: { merge: merge-typed, send back: build }
   merge-typed:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" merge'
     title: Merge this PR at the reviewed head
@@ -323,7 +328,8 @@ runs:
     - gate: passed
     - ready: built
     - decide: unavailable
-    - decision: Merge
+    - decision: "Do what is recommended: merge it at the reviewed head, or send it back when the page names a Must-Fix"
+    - do-recommended: merge
     - merge-typed: merged
   answered:
     - base: ok

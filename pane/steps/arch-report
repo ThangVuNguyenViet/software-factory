@@ -4,8 +4,12 @@ attach it to the run's to-do when there is one. Exit 0 (outcome `opened`) when t
 it is absent, empty or not HTML, so the owner is asked instead of being handed nothing.
 
     arch-report open [--report FILE]
+    arch-report decide [--report FILE]     the audit's decision card: "Is this finding right?" (pane/review_card.py)
+    arch-report is <grill|rescan>          exit 0 when the card's answer was that one
+    arch-report grill [--report FILE]      launch sf-matt-pocock to grill the strongest candidate; refused without the card
 
-The report is $PANE_SCRATCH_DIR/architecture-review.html by default. No model runs here.
+The report is $PANE_SCRATCH_DIR/architecture-review.html by default. No model runs here. `decide` exits 1 when the card reached nobody,
+and the profile's typed `decision` ask (the same card) takes the answer.
 """
 
 import json
@@ -16,6 +20,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pane_todos
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import cards
+import review_card
 
 SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()) / '.pane' / 'scratch')
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
@@ -55,12 +63,71 @@ def open_report(path):
     return 0
 
 
+def audit_card():
+    return review_card.card(
+        'audit',
+        ('grill', 'grill the strongest candidate in sf-matt-pocock'),
+        [
+            ('rescan', 'Scan again with my note', 'The architect reads your note and writes the report again'),
+            ('done', 'Keep the report; change nothing now', 'The report stays attached to the run; nothing is filed'),
+        ],
+        why='The architecture report is open beside this run. Grilling turns its strongest candidate into a spec and tickets.',
+        recommend_detail='A new sf-matt-pocock run grills it with you, with this report as its input',
+    )
+
+
+def decide(path):
+    the_card = audit_card()
+    try:
+        key, result = review_card.post(the_card, SCRATCH, path.resolve())
+    except (cards.Unavailable, cards.Refused) as why:
+        review_card.handed(the_card, SCRATCH, path.resolve())
+        print(f'the card reached nobody ({why}); the typed decision asks it')
+        return 1
+    notes = cards.notes(result)
+    if key == 'rescan' and notes:
+        (SCRATCH / 'architecture-feedback.md').write_text('\n'.join(['# Scan again', ''] + [f'- {n}' for n in notes]) + '\n')
+    print(key or 'a typed reply')
+    return 0
+
+
+def grill(path):
+    problem = review_card.require(SCRATCH, path)
+    if problem:
+        print(problem)
+        return 1
+    prompt = f'Grill the strongest candidate of the architecture report {path.resolve()}, then spec and ticket it.'
+    args = [
+        'profiles',
+        'launch',
+        'sf-matt-pocock',
+        '--prompt',
+        prompt,
+        '--repo',
+        os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd(),
+        '--yes',
+    ]
+    launched, done = runpane(*args)
+    if done.returncode != 0 or launched.get('ok') is False:
+        print(f'sf-matt-pocock did not launch: {(done.stderr or done.stdout).strip()[-300:]}')
+        return 1
+    print(f'launched sf-matt-pocock {(launched.get("run") or {}).get("id", "")}')
+    return 0
+
+
 def main(argv):
-    if argv[1:2] != ['open']:
-        print(__doc__)
-        return 2
+    command = argv[1:2]
     report = Path(argv[argv.index('--report') + 1]) if '--report' in argv else SCRATCH / 'architecture-review.html'
-    return open_report(report)
+    if command == ['open']:
+        return open_report(report)
+    if command == ['decide']:
+        return decide(report)
+    if command == ['grill']:
+        return grill(report)
+    if command == ['is'] and len(argv) > 2:
+        return 0 if review_card.picked(SCRATCH) == argv[2] else 1
+    print(__doc__)
+    return 2
 
 
 if __name__ == '__main__':

@@ -84,7 +84,18 @@ FAKE_RUNPANE = textwrap.dedent("""\
     elif args[:1] == ['report']:
         state.setdefault('reports', []).append(args[1:])
         json.dump(state, open(state_path, 'w'))
-        print(json.dumps({'ok': True}))
+        at = '2026-11-26T10:00:00.000Z'
+        q = args[args.index('--question') + 1] if '--question' in args else ''
+        sessions = [] if state.get('no_session') else ['s-1']
+        print(json.dumps({'ok': True, 'panelId': 'tab-1', 'sessionIds': sessions, 'report': {'state': 'blocked', 'question': q, 'reportedAt': at}}))
+    elif args[:1] == ['inbox']:
+        # The orchestrator relayed the card and the person picked its recommended answer.
+        card = state['reports'][-1]
+        q = card[card.index('--question') + 1]
+        pick = next(c['label'] for c in json.loads(card[card.index('--choices') + 1]) if c.get('recommended'))
+        item = {'id': 'in-1', 'panelId': 'tab-1', 'report': {'state': 'blocked', 'question': q, 'reportedAt': '2026-11-26T10:00:00.000Z'}}
+        answer = {'id': 'in-1', 'panelId': 'tab-1', 'title': q, 'answer': pick, 'by': 'you', 'answeredAt': '2026-11-26T10:00:01.000Z'}
+        print(json.dumps({'ok': True, 'items': [item], 'answers': [answer]}))
     elif args[:2] == ['todos', 'attach']:
         state.setdefault('attached', []).append(args[2:])
         json.dump(state, open(state_path, 'w'))
@@ -154,7 +165,11 @@ class MattBatch(unittest.TestCase):
                               'profile': 'sf-matt-pocock', 'harness': harness or {}})  # fmt: skip
         self.save(state)
 
-    def step(self, name, pane, scratch=None, **files):
+    def step(self, name, pane, scratch=None, session=True, **files):
+        """session=False: the tab is in no Pane Session (`report` names none), so a card is a notify card."""
+        state = self.state()
+        state['no_session'] = not session
+        self.save(state)
         scratch = scratch or self.root / f'scratch-{pane}'
         scratch.mkdir(exist_ok=True)
         for file, content in files.items():
@@ -162,7 +177,7 @@ class MattBatch(unittest.TestCase):
         env = {**os.environ, 'FAKE_STATE': str(self.state_path), 'SF_PANE_PATH_PREFIX': str(self.bin),
                'SHIP_LEDGER_DIR': str(self.root / 'ledger'), 'MERGE_EVENT_COMMAND': 'true',
                'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'MATT_BATCH_POLL': '0', 'FAKE_ROOT': str(self.root), 'FAKE_STEP': str(STEP), 'PANE_SESSION_ID': pane, 'PANE_SCRATCH_DIR': str(scratch),
-               'PANE_SESSION_DIR': str(self.session), 'PANE_WORKSPACE_PATH': str(self.root)}  # fmt: skip
+               'PANE_SESSION_DIR': str(self.session), 'PANE_WORKSPACE_PATH': str(self.root), 'SF_CARDS_POLL': '0'}  # fmt: skip
         return subprocess.run([str(STEP), name], env=env, capture_output=True, text=True, check=False)
 
     def batch(self):
@@ -369,20 +384,27 @@ class MattBatch(unittest.TestCase):
         ticket = json.loads((scratch / 'ticket.json').read_text())
         self.assertEqual((ticket['pr'], ticket['head'], ticket['page']), (10, 'a' * 40, str(scratch / 'review.html')))
 
+    def answered(self, scratch, answer):
+        """decide outside a Session, the notify card answered with `answer` ('pick' takes the recommended one; None: Pane is off)."""
+        state = self.state()
+        state['answers'] = [{'answer': answer}] if answer else [{'unavailable': True, 'next': 'Approvals off'}]
+        self.save(state)
+        return self.step('decide', 'solo', scratch=scratch, session=False)
+
     def test_the_decision_is_one_card_for_this_pr_with_its_page_linked(self):
         scratch = self.ticket_run()
-        state = self.state()
-        state['answers'] = [{'answer': 'Merge'}]
-        self.save(state)
-        done = self.step('decide', 'solo', scratch=scratch)
+        done = self.answered(scratch, 'Do what is recommended: merge #10 at head aaaaaaa')
         self.assertEqual(done.returncode, 0, done.stderr)
         (card,) = self.state()['cards']
+        self.assertEqual(card[card.index('--title') + 1], 'Are these changes good?')
         choices = json.loads(card[card.index('--choices') + 1])
-        self.assertEqual([c['label'] for c in choices], ['Merge', 'Send back', 'Hold'])
-        self.assertEqual([c['label'] for c in choices if c.get('recommended')], ['Merge'])
+        self.assertEqual([c['label'] for c in choices],
+                         ['Do what is recommended: merge #10 at head aaaaaaa', 'Send it back with my note', 'Hold: leave the PR open'])  # fmt: skip
+        self.assertEqual([c.get('recommended', False) for c in choices], [True, False, False])
         links = json.loads(card[card.index('--links') + 1])
-        self.assertEqual(links[0], {'label': 'Review page', 'path': str(scratch / 'review.html')})
-        self.assertIn('#10', card[card.index('--title') + 1])
+        self.assertEqual(links[0], {'label': 'review.html', 'path': str(scratch / 'review.html')})
+        self.assertEqual(links[1], {'label': 'PR #10', 'url': 'https://github.com/o/r/pull/10'})
+        self.assertIn('#10', card[card.index('--context') + 1])
         self.assertEqual(json.loads((scratch / 'decision.json').read_text())['pick'], 'Merge')
         self.assertEqual(self.step('is-merge', 'solo', scratch=scratch).returncode, 0)
         self.assertNotEqual(self.step('is-send-back', 'solo', scratch=scratch).returncode, 0)
@@ -390,32 +412,81 @@ class MattBatch(unittest.TestCase):
     def test_a_pr_with_must_fix_is_recommended_back_and_its_note_reaches_the_builder(self):
         scratch = self.ticket_run(review='## Spec\n\n- Must-Fix: a late timeout can answer twice.')
         state = self.state()
-        state['answers'] = [{'answer': 'Send back'}]
+        state['answers'] = [
+            {'answer': 'Do what is recommended: send #10 back to fix it (Fix the Must-Fix list: a late timeout can answer twice.)'}
+        ]
         self.save(state)
-        self.assertEqual(self.step('decide', 'solo', scratch=scratch).returncode, 0)
+        self.assertEqual(self.step('decide', 'solo', scratch=scratch, session=False).returncode, 0)
         card = self.state()['cards'][0]
         choices = json.loads(card[card.index('--choices') + 1])
-        self.assertEqual([c['label'] for c in choices if c.get('recommended')], ['Send back'])
+        (pick,) = [c['label'] for c in choices if c.get('recommended')]
+        self.assertTrue(pick.startswith('Do what is recommended: send #10 back'), pick)
+        self.assertIn('Merge anyway at head aaaaaaa', [c['label'] for c in choices])
         self.assertIn('a late timeout can answer twice', (scratch / 'sent-back.md').read_text())
         self.assertEqual(self.step('is-send-back', 'solo', scratch=scratch).returncode, 0)
 
-    def test_in_a_session_the_card_goes_to_the_orchestrator(self):
-        # Pane D-79: a worker's notify comes back unavailable; the step hands the same choices and the page up as its blocked report.
+    def test_in_a_session_the_orchestrator_posts_the_card_with_the_pr_and_head(self):
+        # Pane D-79: only the orchestrator asks the person; the card goes up as the run's blocked report, and the answer comes back
+        # from the inbox.
         scratch = self.ticket_run()
-        state = self.state()
-        state['answers'] = [{'unavailable': 'Not shown to the person: in a Pane Session, only the orchestrator asks the person.'}]
-        self.save(state)
         done = self.step('decide', 'solo', scratch=scratch)
-        self.assertEqual(done.returncode, 1, 'the profile takes the relayed answer at its `decision` ask')
+        self.assertEqual(done.returncode, 0, done.stderr)
         (report,) = self.state()['reports']
         self.assertEqual(report[report.index('--state') + 1], 'blocked')
-        self.assertEqual(report[report.index('--pr') + 1], '10')
-        self.assertEqual([c['label'] for c in json.loads(report[report.index('--choices') + 1])], ['Merge', 'Send back', 'Hold'])
-        self.assertIn(str(scratch / 'review.html'), report[report.index('--summary') + 1])
+        self.assertEqual(report[report.index('--question') + 1], 'Are these changes good?')
+        self.assertEqual((report[report.index('--pr') + 1], report[report.index('--head') + 1]), ('10', 'a' * 40))
+        self.assertEqual(len(json.loads(report[report.index('--choices') + 1])), 3)
+        self.assertFalse(self.state().get('cards'), 'no notify card in a Session')
+        self.assertEqual(json.loads((scratch / 'decision.json').read_text())['pick'], 'Merge')
+
+    def test_a_card_that_reaches_nobody_goes_to_the_typed_decision(self):
+        scratch = self.ticket_run()
+        done = self.answered(scratch, None)
+        self.assertEqual(done.returncode, 1, 'the profile takes the answer at its typed `decision` ask')
         self.assertFalse((scratch / 'decision.json').exists())
+        self.assertEqual(json.loads((scratch / 'final-card.json').read_text())['via'], 'report')
+        self.assertEqual(self.step('do-recommended', 'solo', scratch=scratch).returncode, 0, 'Merge is recommended here')
+
+    def test_merge_is_refused_when_the_page_ended_without_its_card(self):
+        scratch = self.ticket_run()
+        done = self.step('merge', 'solo', scratch=scratch)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('no decision card', done.stderr)
+        self.assertEqual(self.state()['merges'], [])
+
+    def test_the_batch_ends_with_its_report_and_card(self):
+        self.launch_four()
+        scratch = self.root / 'scratch-entry'
+        self.assertIn('| o/r#402 | ready | #10 |', (scratch / 'remains.md').read_text())
+        state = self.state()
+        state['answers'] = [{'answer': 'Do what is recommended: plan the next batch'}]
+        self.save(state)
+        done = self.step('remains', 'entry', session=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        card = self.state()['cards'][-1]
+        self.assertEqual(card[card.index('--title') + 1], 'Are these changes good?')
+        self.assertEqual(self.step('is-next', 'entry').returncode, 0, 'every ticket has a PR: plan the next batch')
+        self.assertNotEqual(self.step('is-retry', 'entry').returncode, 0)
+
+    def test_failed_tickets_are_recommended_again_and_retry_queues_them(self):
+        self.add_run('entry', 'Build the map in #401')
+        self.completing(self.PRS[:1])
+        state = self.state()
+        state['complete'].append({'ref': 'o/r#403', 'end_only': True})
+        self.save(state)
+        members = [{'ref': f'o/r#{n}', 'kind': 'build', 'note': ''} for n in (402, 403)]
+        self.assertEqual(self.step('launch', 'entry', batch={'map': '#401', 'members': members}).returncode, 0)
+        state = self.state()
+        state['answers'] = [{'answer': 'Do what is recommended: start o/r#403 again'}]
+        self.save(state)
+        self.assertEqual(self.step('remains', 'entry', session=False).returncode, 0)
+        self.assertEqual(self.step('is-retry', 'entry').returncode, 0)
+        self.assertEqual(self.step('retry', 'entry').returncode, 0)
+        self.assertEqual([m['status'] for m in self.batch()['members']], ['ready', 'queued'])
 
     def test_merge_merges_only_this_pr_at_the_reviewed_head_and_fires_the_loop(self):
         scratch = self.ticket_run()
+        self.assertEqual(self.answered(scratch, 'pick').returncode, 0)
         done = self.step('merge', 'solo', scratch=scratch)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.state()['merges'], [['10', '--merge', '--match-head-commit', 'a' * 40]])
@@ -424,6 +495,7 @@ class MattBatch(unittest.TestCase):
 
     def test_merge_is_refused_when_the_pr_moved_since_its_page(self):
         scratch = self.ticket_run()
+        self.assertEqual(self.answered(scratch, 'pick').returncode, 0)
         state = self.state()
         state['heads'] = {'10': 'e' * 40}
         self.save(state)

@@ -2,7 +2,8 @@
 """Hand off from sf-research to sf-matt-pocock: launch an sf-matt-pocock run in the same repo and Session with the research
 artifacts (research.md, references.json, crawl.json, walkthrough.json, research pages, ADR paths) in its prompt.
 
-Exit 0 on success (launched), non-zero on failure (failed).
+Exit 0 on success (launched), non-zero on failure (failed). A run whose research page has no decision card (pane/review_card.py,
+$PANE_SCRATCH_DIR/final-card.json) is refused: the report ends with its card before anything acts on it.
 """
 
 import json
@@ -17,6 +18,8 @@ if os.environ.get('SF_PANE_PATH_PREFIX'):
 WORKTREE = Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()).resolve()
 SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scratch')
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import review_card
 
 ARTIFACT_NAMES = {'research.md', 'references.json', 'crawl.json', 'walkthrough.json', 'research.html', 'compare.html', 'notes.md'}
 RESEARCH_STEPS = {
@@ -187,7 +190,23 @@ def harness_args(run):
     return []
 
 
+def card_problem():
+    """A research page was built, so it ended with its decision card (pane/review_card.py); else the hand-off refuses."""
+    page = SCRATCH / 'research-page.json'
+    if not page.is_file():
+        return ''
+    try:
+        artifact = json.loads(page.read_text()).get('html')
+    except ValueError:
+        artifact = None
+    return review_card.require(SCRATCH, artifact)
+
+
 def main():
+    problem = card_problem()
+    if problem:
+        print(f'research-handoff: {problem}', file=sys.stderr)
+        return 1
     run = current_run()
     artifacts = find_artifacts()
     summaries = research_summaries(run)

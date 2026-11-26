@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+PROCEED = 'Do what is recommended: hand the research to sf-matt-pocock to plan and build'
 STEP = ROOT / 'pane' / 'steps' / 'spec-cards'
 sys.path.insert(0, str(ROOT / 'pane'))
 import spec_page
@@ -143,7 +144,7 @@ class SpecCards(unittest.TestCase):
     def run_cmd(self, cmd, runs=(), replies=(), pane_id='pane-1'):
         self.state_path.write_text(json.dumps({'calls': [], 'runs': list(runs), 'replies': list(replies)}))
         env = {
-            **os.environ,
+            **{k: v for k, v in os.environ.items() if k != 'PANE_SESSION_DIR'},
             'FAKE_STATE': str(self.state_path),
             'PANE_RUNPANE_BIN': str(self.bin / 'runpane'),
             'PANE_SCRATCH_DIR': str(self.scratch),
@@ -228,7 +229,7 @@ class SpecCards(unittest.TestCase):
         panels = [c for c in state['calls'] if c[:2] == ['panels', 'open']]
         self.assertIn(html_out.as_uri(), panels[0])
 
-        done, state = self.run_cmd('research-decide', replies=[{'answer': 'Proceed to sf-matt-pocock'}])
+        done, state = self.run_cmd('research-decide', replies=[{'answer': PROCEED}])
         self.assertEqual(done.returncode, 0, done.stderr)
         notify = next(c for c in state['calls'] if c[0] == 'notify')
         links = json.loads(notify[notify.index('--links') + 1])
