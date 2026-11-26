@@ -25,36 +25,36 @@
 # and a conflict or a failing check on this PR comes back to it.
 format: pane-profile/1
 name: sf-matt-ticket
-version: 0.7.1
+version: 0.8.0
 title: Build one ticket of a batch, test-first, with a two-axis review
 description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR gets its own review page and its own decision card (Are these changes good?).
 loop_limit: 6
 
 agents:
   implementer:
-    runs: pi/claude-sonnet-5-5
+    runs: pi/anthropic/claude-sonnet-5-5
     effort: medium
     skills: [implement, tdd, diagnosing-bugs, codebase-design]
   # Only the `ui` path of the kind step reaches these two, so a non-UI ticket loads no UI skill. Not taste-skill, designer-master or ui-ux-pro-max (owner, 2026-11-26).
   ui_polisher:
-    runs: pi/claude-sonnet-5-5
+    runs: pi/anthropic/claude-sonnet-5-5
     effort: medium
     skills: [impeccable, design-os-designer]
   deslopper:
-    runs: pi/claude-sonnet-5-5
+    runs: pi/anthropic/claude-sonnet-5-5
     effort: low
     skills: [deslop]
   reviewer:
-    runs: pi/claude-opus-5-5
+    runs: pi/anthropic/claude-opus-5-5
     effort: high
     skills: [code-review]
   ui_reviewer:
-    runs: pi/claude-opus-5-5
+    runs: pi/anthropic/claude-opus-5-5
     effort: high
     skills: [code-review, visual-critique]
   # Only the unblock card's Run ui-research reaches this agent (the same skills as sf-research's ui_researcher).
   ui_researcher:
-    runs: pi/claude-opus-5-5
+    runs: pi/anthropic/claude-opus-5-5
     effort: high
     skills: [ui-research, demo-walkthrough, competitor-profiling, research-and-product-design]
 
@@ -184,7 +184,7 @@ flow:
     outcomes: { decided: is-merge, unavailable: decision }
   # The PR's decision card, typed, when the card step reached nobody (pane/review_card.py keeps its 3-answer shape).
   decision:
-    ask: "Are these changes good? This PR's review page is open beside this run and linked in the run's report"
+    ask: "Are these changes good? This PR's review page is open beside this run and linked in the run's report. Why Approvals cards were not shown: the last line of notify.err in this Pane's scratch folder."
     choices: { "Merge it at the reviewed head, or send it back when the page names a Must-Fix": do-recommended, "Send it back with my note": build, "Hold: leave the PR open": end }
   do-recommended:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" do-recommended'
@@ -207,8 +207,8 @@ flow:
     title: Merge this PR at the reviewed head
     outcomes: { merged: end, stopped: stopped }
   stopped:
-    ask: "The merge was refused: the PR moved since its page or GitHub refused it; the merge tab says why. Build the page again for the new head"
-    choices: { "Build the page again": ready, Send it back to the builder: build, Stop this ticket: end }
+    ask: "The merge did not happen. The reason is the first line of merge-stopped.txt in this Pane's scratch folder, also at the end of the merge tab: the PR moved since its page (build the page again for the new head), or GitHub failed three times in a row (retry the merge, the PR is unchanged)"
+    choices: { Retry the merge: merge, "Build the page again": ready, Send it back to the builder: build, Stop this ticket: end }
 
 samples:
   build:

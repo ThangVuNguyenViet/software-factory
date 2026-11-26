@@ -49,14 +49,7 @@ STOP_SPEC = 'Stop here'
 PROCEED_RESEARCH = 'Proceed to sf-matt-pocock'
 DONE_RESEARCH = 'Done (research only)'
 
-RESEARCH_STEPS = {
-    'ui-research',
-    'ui-research-both',
-    'ui-research-after-sota',
-    'sota-research',
-    'sota-research-first',
-    'sota-research-after-ui',
-}
+RESEARCH_STEPS = {'research'}
 
 
 def runpane(*args):

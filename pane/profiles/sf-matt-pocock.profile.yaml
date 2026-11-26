@@ -18,7 +18,7 @@
 # installed by pane/setup.
 format: pane-profile/1
 name: sf-matt-pocock
-version: 0.9.0
+version: 0.9.1
 title: Matt Pocock's flow, from an idea to a batch of tickets
 description: A route step picks the entry; ideas are grilled in rounds you answer on cards, written up as a spec and tickets, and every unblocked ticket starts building in its own Pane, each PR with its own review page and decision.
 loop_limit: 6
@@ -28,15 +28,15 @@ agents:
     # The route step is code (pane/steps/matt-route judge): it asks this agent's CLI (claude or codex; Pi cannot ask, so claude)
     # one read-only question and always ends with a defined outcome, so no router tab can close unreported (owner, 2026-11-26).
     # Sonnet: on 21 Nov it matched Opus on 20 of 20 real route calls; Haiku matched 17 of 20 (tools/model-eval/route).
-    runs: pi/claude-sonnet-5-5
+    runs: pi/anthropic/claude-sonnet-5-5
     effort: medium
     skills: [ask-matt]
   griller:
-    runs: pi/claude-opus-5-5
+    runs: pi/anthropic/claude-opus-5-5
     effort: high
     skills: [batch-grill-me, grilling, domain-modeling]
   planner:
-    runs: pi/claude-opus-5-5
+    runs: pi/anthropic/claude-opus-5-5
     effort: high
     skills: [to-spec, to-tickets, wayfinder, codebase-design, prototype, mdxcn]
 
@@ -107,7 +107,7 @@ flow:
     title: Revise or stop
     outcomes: { revise: spec, stop: end }
   approve-spec:
-    ask: "Review the spec's Interfaces & Seams section (the proposed module boundaries, public types, signatures and data flow). Approve it to file tickets and plan the batch, or send it back for revision"
+    ask: "Review the spec's Interfaces & Seams section (the proposed module boundaries, public types, signatures and data flow). Approve it to file tickets and plan the batch, or send it back for revision. Why Approvals cards were not shown: the last line of notify.err in this Pane's scratch folder."
     choices: { "Approve the spec and plan the batch": plan-batch, Revise the spec: spec, Stop here: end }
   answer-planner:
     ask: The planner needs an answer
