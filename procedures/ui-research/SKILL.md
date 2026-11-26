@@ -344,7 +344,10 @@ steps:
 
   - name: card
     kind: execution
-    description: End the research with its decision card (pane/review_card.py), "Are these changes good?" with 3 answers, the recommended one "Do what is recommended: build the screen from the references marked good"; through the orchestrator in a Pane Session, else notify.
+    description: >
+      End the research with its decision card (pane/review_card.py), "Are these changes good?" with 3 answers, the recommended
+      one worded "Do what is recommended - build the screen from the references marked good"; through the orchestrator in a Pane
+      Session, else notify.
     inputs:
       - name: page
         type: string

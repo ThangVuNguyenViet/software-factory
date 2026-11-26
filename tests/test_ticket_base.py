@@ -367,7 +367,7 @@ class Profile(unittest.TestCase):
         self.assertNotIn('approved: ready', flow)
 
     def test_the_version_is_bumped(self):
-        self.assertIn('version: 0.5.1', self.text)
+        self.assertIn('version: 0.6.0', self.text)
 
 
 if __name__ == '__main__':
