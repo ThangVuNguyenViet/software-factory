@@ -263,12 +263,12 @@ class InstallInIsolatedPane(unittest.TestCase):
             shown = self.pane.runpane('profiles', 'show', name)['profile']
             self.assertTrue(shown['valid'], shown['errors'])
         matt = self.pane.runpane('profiles', 'show', 'sf-matt-pocock')['profile']
-        self.assertEqual(matt['version'], '0.9.0')
+        self.assertEqual(matt['version'], '0.9.1')
         matt_steps = [step['id'] for step in matt['profile']['flow']['steps']]
         for step_id in ('spec-page', 'decide-spec', 'route-spec', 'approve-spec'):
             self.assertIn(step_id, matt_steps)
         research = self.pane.runpane('profiles', 'show', 'sf-research')['profile']
-        self.assertEqual(research['version'], '0.2.1')
+        self.assertEqual(research['version'], '0.2.2')
         research_steps = [step['id'] for step in research['profile']['flow']['steps']]
         for step_id in ('research-page', 'decide-research', 'route-research', 'decide', 'handoff'):
             self.assertIn(step_id, research_steps)
@@ -395,6 +395,24 @@ class NeedsYouCardsSayWhatIsBlocked(unittest.TestCase):
                     self.assertGreaterEqual(len(text.split()), 5, f'{f.name}: sample {text!r} is too short')
                     self.assertNotEqual(text.lower(), 'needs you', f'{f.name}: bare outcome name as a sample')
         self.assertGreaterEqual(checked, 8)
+
+    def test_every_pi_model_names_its_provider(self):
+        """pi refuses a bare model name as ambiguous across providers (pi/claude-sonnet-5-5); every profile names the provider."""
+        for f in self.profiles():
+            for model in re.findall(r'^\s+runs:\s*(\S+)', f.read_text(), re.MULTILINE):
+                if model.startswith('pi/'):
+                    self.assertRegex(model, r'^pi/[\w-]+/[\w.-]+$', f'{f.name}: {model} must be pi/<provider>/<model>')
+
+    def test_the_fallback_asks_name_where_the_unavailable_reason_is(self):
+        asks = {('sf-matt-ticket', 'decision'), ('sf-matt-pocock', 'approve-spec'), ('sf-research', 'decide')}
+        seen = set()
+        for f in self.profiles():
+            name = re.search(r'^name:\s*(\S+)', f.read_text(), re.MULTILINE).group(1)
+            for step, chunk in self.steps(f).items():
+                if (name, step) in asks:
+                    seen.add((name, step))
+                    self.assertIn('notify.err', chunk, f'{name}.{step}')
+        self.assertEqual(seen, asks)
 
     def test_generic_ask_titles_name_the_blocked_thing(self):
         for f in self.profiles():
