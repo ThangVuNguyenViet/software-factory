@@ -12,6 +12,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 from datetime import datetime
 from pathlib import Path
 
@@ -189,13 +190,26 @@ class Launch(unittest.TestCase):
         self.state_path.write_text(json.dumps({'calls': [], 'runs': [entry], 'events': list(events_), 'epoch': EPOCH, 'gen': 100,
                                                'delivered': [], 'ended': [], 'timeouts': 0, 'sent': [],
                                                'end_on_timeout': list(end_on_timeout)}))  # fmt: skip
-        (self.scratch / 'batch.json').write_text(json.dumps({'members': [{'ref': r, 'kind': 'build'} for r in members]}))
+        plan = {'members': [{'ref': r, 'kind': 'build'} for r in members]}
+        (self.scratch / 'batch.json').write_text(json.dumps(plan))
+        self.approve_all(plan)
         env = {**os.environ, 'FAKE_STATE': str(self.state_path), 'PANE_RUNPANE_BIN': str(self.bin / 'runpane'),
                'SF_PANE_PATH_PREFIX': str(self.bin), 'PANE_SESSION_ID': 'entry', 'PANE_SCRATCH_DIR': str(self.scratch),
                'PANE_SESSION_DIR': str(self.session), 'PANE_WORKSPACE_PATH': str(self.root), 'MATT_BATCH_HEARTBEAT': heartbeat,
-               'MATT_BATCH_SETTLE': '0.01', 'ARCHIFY_BIN': 'none'}  # fmt: skip
+               'MATT_BATCH_SETTLE': '0.01', 'ARCHIFY_BIN': 'none', 'SF_APPROVALS_DIR': str(self.root / 'approvals')}  # fmt: skip
         done = subprocess.run([str(STEP), 'launch'], env=env, capture_output=True, text=True, check=False, timeout=120)
         return done, json.loads(self.state_path.read_text())
+
+    def approve_all(self, plan):
+        """Your approval of every member, as the propose step records it (pane/proposals.py, the same as tests/test_matt_batch.py)."""
+        import proposals
+
+        with mock.patch.dict(os.environ, {'SF_APPROVALS_DIR': str(self.root / 'approvals')}):
+            ids = [m['ref'] for m in plan['members']]
+            stub = {'workstreams': [{'id': i, 'title': i, 'what': i, 'size': 'S', 'repos': ['o/r'],
+                                     'why': [{'quote': 'go', 'source': 'test', 'at': 'now'}]} for i in ids]}  # fmt: skip
+            found = proposals.record(stub, dict.fromkeys(ids, 'start'), via='test', by='you')
+        (self.scratch / 'approval.json').write_text(json.dumps({'id': found['id'], 'plan': proposals.digest(plan)}))
 
     def journal(self):
         (path,) = (self.session / 'matt-batches').glob('*-events.ndjson')
@@ -251,7 +265,8 @@ class Launch(unittest.TestCase):
         env_done = subprocess.run([str(STEP), 'launch'], env={**os.environ, 'FAKE_STATE': str(self.state_path),
                                   'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'SF_PANE_PATH_PREFIX': str(self.bin),
                                   'PANE_SESSION_ID': 'entry', 'PANE_SCRATCH_DIR': str(self.scratch), 'PANE_SESSION_DIR': str(self.session),
-                                  'PANE_WORKSPACE_PATH': str(self.root), 'MATT_BATCH_HEARTBEAT': '0.01'},
+                                  'PANE_WORKSPACE_PATH': str(self.root), 'MATT_BATCH_HEARTBEAT': '0.01',
+                                  'SF_APPROVALS_DIR': str(self.root / 'approvals')},
                                   capture_output=True, text=True, check=False, timeout=120)  # fmt: skip
         again = json.loads(self.state_path.read_text())
         self.assertEqual(again['sent'], [], env_done.stderr)
