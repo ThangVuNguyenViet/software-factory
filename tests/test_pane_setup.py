@@ -81,9 +81,10 @@ class PaneSetup(unittest.TestCase):
         if arguments:
             (self.agents / name).write_text(daemon_plist(arguments, environment))
 
-    def check(self, *args, listed_exit=0):
+    def check(self, *args, listed_exit=0, env=None):
         env = {
             **os.environ,
+            'SF_PANE_PLATFORM': 'darwin',
             'PANE_DIR': str(self.pane_dir),
             'SF_RUNPANE': str(FIXTURES / 'runpane'),
             'SF_FAKE_RUNPANE_OUT': json.dumps(self.listed),
@@ -91,6 +92,7 @@ class PaneSetup(unittest.TestCase):
             'SF_PANE_APP': str(FIXTURES / 'pane-app'),
             'SF_FAKE_PANE_VERSION': self.version,
             'SF_PANE_LAUNCH_AGENTS': str(self.agents),
+            **(env or {}),
         }
         return subprocess.run([str(SETUP), 'check', *args], capture_output=True, text=True, env=env, timeout=120, check=False)
 
@@ -138,6 +140,35 @@ class PaneSetup(unittest.TestCase):
     def test_a_launch_agent_that_is_not_the_daemon_does_not_count(self):
         self.daemon(['/Applications/Pane.app/Contents/MacOS/Pane', '--pane-dir', str(self.pane_dir)])
         self.assertIn('no headless daemon is installed', self.check().stdout)
+
+    def test_on_linux_the_systemd_user_service_is_the_headless_daemon(self):
+        # The brother's VM: Pane's own pane-remote-daemon unit runs <PANE_DIR>/remote-daemon/start.sh, which exports PANE_DIR and
+        # execs Pane with --daemon-headless; the check used to look only for a macOS LaunchAgent and failed there.
+        self.daemon(None)
+        units = self.root / 'systemd'
+        (units / 'pane-remote-daemon.service.d').mkdir(parents=True)
+        start = self.pane_dir / 'remote-daemon' / 'start.sh'
+        start.parent.mkdir()
+        start.write_text(
+            f"#!/usr/bin/env sh\nset -eu\nexport PANE_DIR='{self.pane_dir}'\n"
+            'exec /bin/sh -lc \'exec "$pane_executable" --ozone-platform=headless --daemon-headless --pane-dir "$PANE_DIR"\'\n'
+        )
+        unit = units / 'pane-remote-daemon.service'
+        unit.write_text(f'[Unit]\nDescription=Pane Remote Daemon\n\n[Service]\nType=simple\nExecStart="{start}"\nRestart=on-failure\n')
+        (units / 'pane-remote-daemon.service.d' / 'override.conf').write_text('[Service]\nEnvironment=ELECTRON_DISABLE_SANDBOX=1\n')
+        linux = {'SF_PANE_PLATFORM': 'linux', 'SF_SYSTEMD_USER_DIR': str(units)}
+        done = self.check(env=linux)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+        # A unit for another PANE_DIR does not count, and says which it serves.
+        unit.write_text(f'[Service]\nEnvironment="PANE_DIR={self.root / "other"}"\nExecStart=/usr/bin/pane --daemon-headless\n')
+        done = self.check(env=linux)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn(f'pane-remote-daemon.service serves {self.root / "other"}', done.stdout)
+
+        # A service that does not start the headless daemon does not count.
+        unit.write_text('[Service]\nExecStart=/usr/bin/cloudflared tunnel run\n')
+        self.assertIn(f'- no headless daemon is installed for {self.pane_dir}', self.check(env=linux).stdout)
 
     def test_another_pane_version_is_a_note_never_a_block(self):
         self.version = '9.9.9'

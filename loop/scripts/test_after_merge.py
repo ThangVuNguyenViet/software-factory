@@ -8,7 +8,6 @@ from typing import ClassVar
 from unittest import mock
 
 import after_merge
-import harness
 from after_merge import merge_lines
 
 
@@ -210,18 +209,21 @@ class SharedRules(unittest.TestCase):
             if command[:2] == ('git', '-C'):
                 return self.saved(*command, cwd=cwd)
             self.ran.append(command)
+            if command[1].endswith('profile_sync.py'):
+                return subprocess.CompletedProcess(command, 0, json.dumps({'installed': ['sf-ticket'], 'kept': [], 'drift': []}) + '\n', '')
             return subprocess.CompletedProcess(command, 0, '## hackathon\n= config: the shared rules match\n', '')
 
         after_merge.run = fake_run
         self.addCleanup(setattr, after_merge, 'run', self.saved)
         self.slug = after_merge.repo_slug(after_merge.ROOT)
 
-    def test_a_software_factory_merge_syncs_the_sdlc_page(self):
+    def test_a_software_factory_merge_syncs_the_sdlc_page_then_installs_the_profiles(self):
         outcome = after_merge.settle_claimed(self.slug, 7, 'b' * 40, 'a' * 40, 'm' * 40, pull={'headRefOid': 'b' * 40})
         self.assertEqual(
             [c[1:] for c in self.ran],
-            [(str(after_merge.ROOT / 'bin' / 'sdlc'), 'sync', 'pull')],
+            [(str(after_merge.ROOT / 'bin' / 'sdlc'), 'sync', 'pull'), (str(after_merge.ROOT / 'pane' / 'profile_sync.py'), 'sync')],
         )
+        self.assertEqual(outcome['profiles_synced'], {'ok': True, 'installed': ['sf-ticket'], 'kept': [], 'drift': []})
         self.assertTrue(outcome['rules_synced']['ok'])
         self.assertTrue(any(line.startswith('SDLC: ') for line in outcome['rules_synced']['lines']))
 
