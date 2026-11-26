@@ -21,6 +21,13 @@ reply box. batch-grill-me is unchanged; its griller also writes the round as $PA
    note for the griller;
 4. writes the answers to answers-N.json and appends them under the round in grill.md, which the griller reads next.
 
+Each card is asked once (run 9bd4010b, 2026-11-26: Pane relaunched finished post-round tabs, which reran this step and posted
+the same card from three tabs). Only the tab holding the run's lock ($PANE_SCRATCH_DIR/grill-cards.lock) posts; the others wait
+and then find the round answered. cards-posted.json keys every card by (run, round, card, questions): an answered key is never
+asked again and an open one is waited on, as is a card of the same title in `runpane autopilot waiting`. A card the person
+closes as a duplicate while its twin is open waits for the twin, never Post again. A round number that already has answers
+posts nothing and goes back to the griller in grill.md.
+
 An empty frontier posts one card: Write the spec / Change something / Grill one more round; answers-N.json records `confirmed`, and the griller reports
 understood only after Confirm. When the cards cannot reach the person (Approvals off, Pane not running, a card closed with no
 answer, or answered three times by someone else) the step exits 1 and the profile takes its second outcome, a Post again / End
@@ -32,11 +39,13 @@ to the griller, never to the owner. Exit 0 takes the first outcome.
 The script parses on Python 3.9 (macOS's /usr/bin/python3), since a Pane tab's PATH may find that one first.
 """
 
+import hashlib
 import html
 import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 WORKTREE = Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()).resolve()
@@ -145,27 +154,138 @@ def in_session():
     return bool(os.environ.get('PANE_SESSION_DIR'))
 
 
-def answer_card(card_title, context, page, link, choices=None, questions=None, number=1):
-    """One card, answered by the person. In a Session it goes to the orchestrator as a blocked report (cards.relay), its
-    questions and recommended answers on the card itself, the round page as its Summary; elsewhere it is a notify card, and a
-    notify Pane refuses because only the orchestrator asks the person goes to the orchestrator the same way."""
+# Posted once (run 9bd4010b, 2026-11-26): Pane relaunched finished post-round tabs in a new shell, each rerunning this step on
+# the current round.json, so one card went out from three tabs. Every card is keyed by (run, round, card, questions) in the
+# scratch's posted ledger; a key already answered is never asked again, one still open is waited on, not posted again, and only
+# the tab holding the run's lock posts.
+
+LEDGER, LOCK = 'cards-posted.json', 'grill-cards.lock'
+
+
+def card_key(round_number, number, title_text, asked):
+    digest = hashlib.sha256(json.dumps([title_text, asked], sort_keys=True).encode()).hexdigest()[:16]
+    return f'{os.environ.get("PANE_SESSION_ID") or "run"}/{round_number}/{number}/{digest}'
+
+
+def ledger():
+    try:
+        got = json.loads((SCRATCH / LEDGER).read_text())
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def remember(key, **entry):
+    book = ledger()
+    book[key] = {**book.get(key, {}), **entry}
+    temp = SCRATCH / f'{LEDGER}.{os.getpid()}'
+    temp.write_text(json.dumps(book, indent=1))
+    os.replace(temp, SCRATCH / LEDGER)
+
+
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
+
+
+def take_lock():
+    """One tab of a run relays cards (a relaunched old tab waits here for the live one, then reads its answers from the ledger).
+    A lock whose process is gone is taken over."""
+    path = SCRATCH / LOCK
+    mine = json.dumps({'pid': os.getpid(), 'panel': os.environ.get('PANE_PANEL_ID') or ''})
+    told = False
+    while True:
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            try:
+                holder = json.loads(path.read_text())
+            except (OSError, ValueError):
+                holder = {}
+            if not alive(holder.get('pid')):
+                path.unlink(missing_ok=True)
+                continue
+            if not told:
+                print(f'tab {holder.get("panel") or holder.get("pid")} is already posting this run\'s cards; waiting for it')
+                told = True
+            time.sleep(max(pane_cards.poll_seconds(), 0.05))
+            continue
+        with os.fdopen(fd, 'w') as out:
+            out.write(mine)
+        return path
+
+
+def drop_lock(path):
+    try:
+        if json.loads(path.read_text()).get('pid') == os.getpid():
+            path.unlink()
+    except (OSError, ValueError):
+        pass
+
+
+def waiting_card(card_title):
+    """A card with this title already waiting on the person (`runpane autopilot waiting`), as relay's resume shape, or None."""
+    try:
+        waiting = runpane('autopilot', 'waiting')
+    except Stop:
+        return None
+    pane = os.environ.get('PANE_SESSION_ID')
+    for item in waiting.get('items') or [] if isinstance(waiting, dict) else []:
+        if item.get('title') == card_title and item.get('sessionId') and (not pane or not item.get('paneId') or item['paneId'] == pane):
+            return {'session': item['sessionId'], 'panel': item.get('panelId'), 'asked_at': item.get('createdAt') or '', 'item': item.get('id')}
+    return None
+
+
+def answer_card(card_title, context, page, link, choices=None, questions=None, number=1, key=None):
+    """One card, answered by the person, asked once per key (the posted ledger). In a Session it goes to the orchestrator as a
+    blocked report (cards.relay), its questions and recommended answers on the card itself, the round page as its Summary;
+    elsewhere it is a notify card, and a notify Pane refuses because only the orchestrator asks the person goes to the
+    orchestrator the same way."""
+    key = key or card_key('-', number, card_title, questions or choices)
+    known = ledger().get(key) or {}
+    if known.get('state') == 'answered':
+        print(f'"{card_title}" was answered before; not asked again')
+        return known['result']
 
     def relayed():
         status = SCRATCH / f'round-card-{number}.json'
         why = f'{context} {PERSON_ONLY}'
-        return pane_cards.relay(card_title, status_path=status, why=why, choices=choices, questions=questions, files=[page], summary=page)
+        resume = (known.get('posted') if known.get('state') == 'open' else None) or waiting_card(card_title)
+        if resume:
+            print(f'"{card_title}" is already on a card; waiting for its answer instead of posting it again')
+        while True:
+            try:
+                return pane_cards.relay(
+                    card_title, status_path=status, why=why, choices=choices, questions=questions, files=[page], summary=page,
+                    resume=resume, on_posted=lambda posted: remember(key, state='open', title=card_title, posted=posted),
+                )  # fmt: skip
+            except pane_cards.Closed:
+                # A card the person closed as a duplicate is no reason to post again while its twin is open or answered.
+                now = ledger().get(key) or {}
+                if now.get('state') == 'answered':
+                    return now['result']
+                twin = waiting_card(card_title)
+                if not twin:
+                    raise
+                resume = twin
 
     if in_session():
-        return relayed()  # in no Session after all, the blocked report is the card (NoSession): never a second one by notify
-    args = ['--ui', 'options', '--title', card_title, '--context', context]
-    args += ['--questions', json.dumps(questions)] if questions else ['--choices', json.dumps(choices)]
-    args += ['--links', json.dumps(link)]
-    try:
-        return ask(args)
-    except Unavailable as why:
-        if 'only the orchestrator' not in str(why):
-            raise
-        return relayed()
+        result = relayed()  # in no Session after all, the blocked report is the card (NoSession): never a second one by notify
+    else:
+        args = ['--ui', 'options', '--title', card_title, '--context', context]
+        args += ['--questions', json.dumps(questions)] if questions else ['--choices', json.dumps(choices)]
+        args += ['--links', json.dumps(link)]
+        try:
+            result = ask(args)
+        except Unavailable as why:
+            if 'only the orchestrator' not in str(why):
+                raise
+            result = relayed()
+    remember(key, state='answered', title=card_title, result=result)
+    return result
 
 
 def post_questions(rnd, page, link, earlier=None):
@@ -183,9 +303,9 @@ def post_questions(rnd, page, link, earlier=None):
         ]
         try:
             if len(card) == 1:
-                result = answer_card(card_title, context, page, link, choices=shown[0]['choices'], number=k)
+                result = answer_card(card_title, context, page, link, choices=shown[0]['choices'], number=k, key=card_key(n, k, card_title, shown))
             else:
-                result = answer_card(card_title, context, page, link, questions=shown, number=k)
+                result = answer_card(card_title, context, page, link, questions=shown, number=k, key=card_key(n, k, card_title, shown))
         except (Unavailable, Refused) as stopped:
             record = None
             if answers or notes:
@@ -211,7 +331,7 @@ def post_confirm(rnd, page, link):
     card_title = title(f'Grill round {n}: is this the shared understanding?')
     context = 'Every question is answered. The page lists what was settled and the facts found.'
     try:
-        result = answer_card(card_title, context, page, link, choices=choices)
+        result = answer_card(card_title, context, page, link, choices=choices, key=card_key(n, 'confirm', card_title, choices))
     except Refused as refused:
         raise Malformed(str(refused), n) from None
     confirmed = result.get('answer') == CONFIRM and not pane_cards.typed(result)
@@ -274,9 +394,36 @@ def cut_short(rnd):
     return earlier
 
 
+def answered_before(rnd):
+    """The round's answers file when this round number was already answered in full, else None."""
+    try:
+        done = json.loads((SCRATCH / f'answers-{rnd["round"]}.json').read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(done, dict) or done.get('unanswered'):
+        return None
+    return done
+
+
 def post():
     rnd = read_round()
     SCRATCH.mkdir(parents=True, exist_ok=True)
+    lock = take_lock()
+    try:
+        post_locked(read_round())  # read again: the tab that held the lock may have moved the round on
+    finally:
+        drop_lock(lock)
+
+
+def post_locked(rnd):
+    done = answered_before(rnd)
+    if done:
+        n = rnd['round']
+        raise Malformed(
+            f'round {n} was answered already (answers-{n}.json, "### Round {n} answers" above), so no card was posted again; '
+            f'read those answers and write the next questions as round {n + 1}',
+            n,
+        )
     out = page(rnd)
     try:
         runpane('panels', 'open', '--url', out.as_uri(), '--title', f'Grill round {rnd["round"]}', '--source', 'agent', '--yes')
