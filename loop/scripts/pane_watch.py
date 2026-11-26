@@ -1,11 +1,11 @@
 """One shared way for a loop to wait on Pane's events (fix/queue-keeper; for the sf-matt-* loops of fix/event-driven-loop too).
 
     until_event(cursor, kinds, timeout_s, runpane=None, run=subprocess.run) -> event dict, or None after `timeout_s` with no event
-    Cursor(path).fresh(event) -> bool    False for an event this loop already handled (same epoch, generation at or below the last)
-    Cursor(path).mark(event)             records it as handled
+    Handled(path).fresh(event) -> bool    False for an event this loop already handled (same epoch, generation at or below the last)
+    Handled(path).mark(event)             records it as handled
 
 `runpane watch --until-event --json --as <cursor>` keeps a NAMED cursor in Pane, so an event that arrives while the loop is busy
-waits for the next call: none is lost. The local Cursor file guards the other side: a loop that crashed after Pane advanced but
+waits for the next call: none is lost. The local Handled file guards the other side: a loop that crashed after Pane advanced but
 before it marked an event, or two wakes for one generation, never handles the same event twice. A heartbeat is the timeout: the
 watch is stopped (no line printed, so Pane's cursor has not moved) and the caller runs as if woken. Parses on Python 3.9.
 """
@@ -56,7 +56,7 @@ def until_event(cursor, kinds=DEFAULT_KINDS, timeout_s=600, runpane=None, run=su
     return event
 
 
-class Cursor:
+class Handled:
     """The last event generation a loop handled, per Pane journal epoch."""
 
     def __init__(self, path):

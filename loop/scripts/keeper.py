@@ -439,9 +439,9 @@ def once(dry_run=False, world=None, sources=None, config=None, out=OUT, now=None
 
 
 def watch(dry_run=False, cursor_name='sf-queue-keeper', world=None, until=None):
-    """A pass on each Pane event and each heartbeat, for ever (launchd restarts it). Each event is handled once (pane_watch.Cursor)."""
+    """A pass on each Pane event and each heartbeat, for ever (launchd restarts it). Each event is handled once (pane_watch.Handled)."""
     config = keeper_config()
-    cursor = pane_watch.Cursor(OUT / 'cursor.json')
+    cursor = pane_watch.Handled(OUT / 'cursor.json')
     passes = 0
     while until is None or passes < until:
         event = pane_watch.until_event(cursor_name, timeout_s=config['heartbeat_minutes'] * 60)

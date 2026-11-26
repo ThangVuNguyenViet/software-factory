@@ -294,7 +294,7 @@ class Watch(unittest.TestCase):
 
     def test_the_cursor_handles_each_event_once(self):
         with tempfile.TemporaryDirectory() as tmp:
-            cursor = pane_watch.Cursor(Path(tmp) / 'c.json')
+            cursor = pane_watch.Handled(Path(tmp) / 'c.json')
             event = {'gen': 6, 'epoch': 'e', 'kind': 'pr.merged'}
             self.assertTrue(cursor.fresh(event))
             cursor.mark(event)
