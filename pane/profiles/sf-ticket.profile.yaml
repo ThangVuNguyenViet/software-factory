@@ -12,7 +12,7 @@
 # with no Merge of its own, so a round's changes always come back through a new page and card.
 format: pane-profile/1
 name: sf-ticket
-version: 0.3.5
+version: 0.3.6
 extends: greenfield@^1.0
 title: Build a ticket, review it, and wait for the owner's Merge
 description: The survey checks the run's worktree, the builder builds test-first, scripts run the preflight, the gate and the page, the reviewers read the head, QA tries it, and the owner merges from the review page.
@@ -70,7 +70,7 @@ flow:
   page:      { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" page', title: Review page,
                outcomes: { built: visual, stopped: stopped } }
   # The round's decision card (pane/review_card.py, retro 2): 3 answers, the recommended one first.
-  visual:    { ask: "Are these changes good? The review page is open beside the run (.pane/scratch/page.md has its link and the terminal merge command)",
+  visual:    { ask: "Are these changes good? The review page is open beside the run (.pane/scratch/page.html has its link and the terminal merge command)",
                choices: { "Merge it at the head the page shows": ship, Request changes: changes, "Hold: leave the PR open": end } }
   changes:   { ask: What should change? Your answer starts a new run of this ticket, next: new-run }
   new-run:   { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" changes', title: Start the next round,

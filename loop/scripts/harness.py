@@ -224,6 +224,14 @@ class Pane:
         if not self.session:
             print('ship: no worker session, so the page goes to no thread', file=sys.stderr)
             return None
+        sys.path.insert(0, str(ROOT / 'pane'))
+        import readable  # only HTML opens for the person: a .md is rendered first (pane/readable.py)
+
+        try:
+            page = readable.page(page)
+        except readable.Unreadable as why:
+            print(f'ship: the page was not shown: {why}', file=sys.stderr)
+            return None
         done = self.call('panels', 'open', '--file', str(page), '--yes')
         if done.returncode:
             print(f'ship: showing the page failed: {(done.stderr or done.stdout).strip()}', file=sys.stderr)
