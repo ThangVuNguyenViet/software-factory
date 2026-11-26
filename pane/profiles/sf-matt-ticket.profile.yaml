@@ -207,7 +207,7 @@ flow:
     title: Merge this PR at the reviewed head
     outcomes: { merged: end, stopped: stopped }
   stopped:
-    ask: "The merge did not happen. The reason is the first line of merge-stopped.txt in this Pane's scratch folder, also at the end of the merge tab: the PR moved since its page (build the page again for the new head), or GitHub failed three times in a row (retry the merge, the PR is unchanged)"
+    ask: "The merge did not happen. The reason is the first line of the merge tab's last output: the PR moved since its page (build the page again for the new head), or GitHub failed three times in a row (retry the merge, the PR is unchanged)"
     choices: { Retry the merge: merge, "Build the page again": ready, Send it back to the builder: build, Stop this ticket: end }
 
 samples:
