@@ -217,7 +217,10 @@ def relay(title, *, status_path, why='', choices=None, questions=None, files=(),
     others = []
     for _ in range(RELAY_ASKS):
         if resume:
-            got, resume = wait_for_answer(resume['session'], resume.get('panel'), title, resume.get('asked_at') or '', resume.get('item')), None
+            got, resume = (
+                wait_for_answer(resume['session'], resume.get('panel'), title, resume.get('asked_at') or '', resume.get('item')),
+                None,
+            )
             if got.get('by') == PERSON:
                 return as_result(got.get('answer') or '', questions or [{'title': title, 'choices': choices}])
             others.append(got.get('by') or 'someone else')
@@ -230,7 +233,11 @@ def relay(title, *, status_path, why='', choices=None, questions=None, files=(),
         sessions = reported.get('sessionIds') or []
         if not sessions:
             raise NoSession(f'"{title}" went out as this tab\'s blocked report; the tab is in no Pane Session, so Autopilot relays it')
-        posted = {'session': sessions[0], 'panel': reported.get('panelId'), 'asked_at': (reported.get('report') or {}).get('reportedAt') or ''}
+        posted = {
+            'session': sessions[0],
+            'panel': reported.get('panelId'),
+            'asked_at': (reported.get('report') or {}).get('reportedAt') or '',
+        }
         if on_posted:
             on_posted(posted)
         got = wait_for_answer(posted['session'], posted['panel'], title, posted['asked_at'])

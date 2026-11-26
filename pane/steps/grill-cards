@@ -209,7 +209,7 @@ def take_lock():
                 path.unlink(missing_ok=True)
                 continue
             if not told:
-                print(f'tab {holder.get("panel") or holder.get("pid")} is already posting this run\'s cards; waiting for it')
+                print(f"tab {holder.get('panel') or holder.get('pid')} is already posting this run's cards; waiting for it")
                 told = True
             time.sleep(min(max(pane_cards.heartbeat_seconds(), 0.05), 2))
             continue
@@ -235,7 +235,12 @@ def waiting_card(card_title):
     pane = os.environ.get('PANE_SESSION_ID')
     for item in waiting.get('items') or [] if isinstance(waiting, dict) else []:
         if item.get('title') == card_title and item.get('sessionId') and (not pane or not item.get('paneId') or item['paneId'] == pane):
-            return {'session': item['sessionId'], 'panel': item.get('panelId'), 'asked_at': item.get('createdAt') or '', 'item': item.get('id')}
+            return {
+                'session': item['sessionId'],
+                'panel': item.get('panelId'),
+                'asked_at': item.get('createdAt') or '',
+                'item': item.get('id'),
+            }
     return None
 
 
@@ -303,7 +308,9 @@ def post_questions(rnd, page, link, earlier=None):
         ]
         try:
             if len(card) == 1:
-                result = answer_card(card_title, context, page, link, choices=shown[0]['choices'], number=k, key=card_key(n, k, card_title, shown))
+                result = answer_card(
+                    card_title, context, page, link, choices=shown[0]['choices'], number=k, key=card_key(n, k, card_title, shown)
+                )
             else:
                 result = answer_card(card_title, context, page, link, questions=shown, number=k, key=card_key(n, k, card_title, shown))
         except (Unavailable, Refused) as stopped:
