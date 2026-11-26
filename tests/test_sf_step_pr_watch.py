@@ -68,6 +68,7 @@ class PageWatchesThePr(unittest.TestCase):
         (self.sf / 'pane').mkdir()
         for module in (
             'branches.py',
+            'pi_only.py',
             'page_opened.py',
             'readable.py',
             'worker_contract.py',
