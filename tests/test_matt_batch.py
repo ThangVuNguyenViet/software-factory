@@ -56,7 +56,11 @@ FAKE_RUNPANE = textwrap.dedent("""\
         state['opened'] = args[3]
         state.setdefault('pages', []).append(args[3])
         json.dump(state, open(state_path, 'w'))
-        print(json.dumps({'ok': True}))
+        if os.environ.get('FAKE_PANELS_FAIL'):
+            print(json.dumps({'ok': False, 'error': {'message': 'File path must be inside the Pane worktree'}}))
+            sys.exit(1)
+        print(json.dumps({'ok': True, 'paneId': os.environ.get('PANE_SESSION_ID'), 'panelId': f'panel-{len(state["pages"])}',
+                          'type': 'editor', 'filePath': args[3]}))
     elif args[:2] == ['pr', 'watch']:
         state.setdefault('watches', []).append(args[2:])
         json.dump(state, open(state_path, 'w'))
@@ -503,6 +507,64 @@ class MattBatch(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('moved to eeeeeeeeeeee since its page showed aaaaaaaaaaaa', done.stderr)
         self.assertEqual(self.state()['merges'], [])
+
+    # The page is opened, and code can prove it (owner, 2026-11-26: baron #96-#98 merged with no page seen) ----------------------
+
+    def test_done_records_the_panel_pane_opened_the_page_in(self):
+        scratch = self.ticket_run()
+        record = json.loads((scratch / 'page-opened.json').read_text())
+        self.assertEqual(record['page'], str(scratch / 'review.html'))
+        self.assertEqual(record['panelId'], 'panel-1')
+        self.assertEqual(record['result']['filePath'], str(scratch / 'review.html'))
+        opened = self.step('opened', 'solo', scratch=scratch)
+        self.assertEqual(opened.returncode, 0, opened.stderr)
+        self.assertIn('open in panel panel-1', opened.stdout)
+
+    def test_a_page_pane_did_not_open_stops_done_and_writes_no_ticket(self):
+        os.environ['FAKE_PANELS_FAIL'] = '1'
+        self.addCleanup(os.environ.pop, 'FAKE_PANELS_FAIL', None)
+        self.add_run('solo', 'o/r#402: build it.\nMember: o/r#402', history=[{'step': 'review', 'summary': '## Spec\n\n- None.'}])
+        state = self.state()
+        state['pr'] = {'number': 10, 'url': 'https://github.com/o/r/pull/10', 'headRefOid': 'a' * 40, 'title': 'Export CSV'}
+        self.save(state)
+        scratch = self.root / 'scratch-solo'
+        done = self.step('done', 'solo', scratch=scratch)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('was not opened beside the run', done.stderr)
+        self.assertFalse((scratch / 'ticket.json').exists(), 'no decision can be asked for a page nobody saw')
+
+    def test_a_run_with_no_page_opened_record_fails_with_a_note_and_asks_no_card(self):
+        scratch = self.ticket_run()
+        (scratch / 'page-opened.json').unlink()
+        opened = self.step('opened', 'solo', scratch=scratch)
+        self.assertEqual(opened.returncode, 1)
+        (failed,) = self.state()['reports']
+        self.assertEqual(failed[failed.index('--state') + 1], 'failed')
+        self.assertIn('never opened', failed[failed.index('--summary') + 1])
+        self.assertEqual(failed[failed.index('--pr') + 1], '10')
+        self.assertNotIn('cards', self.state())
+
+    def test_a_page_changed_after_it_was_opened_fails_the_gate(self):
+        scratch = self.ticket_run()
+        (scratch / 'review.html').write_text('<p>another page</p>')
+        opened = self.step('opened', 'solo', scratch=scratch)
+        self.assertEqual(opened.returncode, 1)
+        self.assertIn('changed after it was opened', opened.stderr)
+
+    def test_merge_is_refused_without_the_page_opened_record(self):
+        scratch = self.ticket_run()
+        (scratch / 'page-opened.json').unlink()
+        done = self.step('merge', 'solo', scratch=scratch)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('never opened', done.stderr)
+        self.assertEqual(self.state()['merges'], [])
+
+    def test_the_profile_gates_the_decision_on_the_opened_step(self):
+        text = (ROOT / 'pane' / 'profiles' / 'sf-matt-ticket.profile.yaml').read_text()
+        self.assertIn('outcomes: { built: opened, failed: page-failed }', text)
+        self.assertRegex(
+            text, r'opened:\n    run: .*matt-batch" opened\'\n    title: .*\n    outcomes: \{ open: decide, not opened: end \}'
+        )
 
     def test_the_batch_has_no_page_decide_or_merge_of_its_own(self):
         for gone in ('page', 'apply', 'next'):

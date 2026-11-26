@@ -397,7 +397,7 @@ class Profile(unittest.TestCase):
         self.assertNotIn('approved: ready', flow)
 
     def test_the_version_is_bumped(self):
-        self.assertIn('version: 0.6.0', self.text)
+        self.assertRegex(self.text, r'version: 0\.6\.\d+')
 
 
 if __name__ == '__main__':

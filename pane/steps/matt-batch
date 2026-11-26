@@ -3,7 +3,7 @@
 decision per PR, no batch page): one profile run is one Pane and one branch, so a batch of tickets is one sf-matt-ticket run per
 ticket. All of it is code; no step needs judgement.
 
-    matt-batch launch | done | none | decide | do-recommended | is-merge | is-send-back | merge | remains | is-next | is-retry | retry
+    matt-batch launch | done | none | opened | decide | do-recommended | is-merge | is-send-back | merge | remains | is-next | is-retry | retry
 
 launch        (sf-matt-pocock) reads $PANE_SCRATCH_DIR/batch.json, saves the batch to $PANE_SESSION_DIR/matt-batches/<id>.json,
               launches sf-matt-ticket runs CAP at a time and waits until every ticket run has ended (a slot that frees starts the
@@ -12,8 +12,12 @@ launch        (sf-matt-pocock) reads $PANE_SCRATCH_DIR/batch.json, saves the bat
 done          (sf-matt-ticket) has Pane watch this run's PR at its head (`runpane pr watch`, sf#343), prepares the screens (UI PRs
               only, pane/screens.py: the reviewer's committed after images beside the last merged PR's, capture-pairs.mjs only as the
               fallback), builds the PR's own review page (pane/batch_page.py: graphs first, then the screens before and after, then
-              the diff collapsed), opens it beside the run (`runpane panels open --file`) and writes $PANE_SCRATCH_DIR/ticket.json.
+              the diff collapsed), opens it beside the run (`runpane panels open --file`), records Pane's answer (panel id and
+              file) in $PANE_SCRATCH_DIR/page-opened.json (pane/page_opened.py) and writes $PANE_SCRATCH_DIR/ticket.json; a page
+              Pane did not open stops the step.
 none          (sf-matt-ticket) a ticket whose work is already in place: done, with no PR.
+opened        (sf-matt-ticket) the gate between the page and its card: no page-opened record for this PR's page (or a page changed
+              since) reports the run failed with a note (`runpane report --state failed`) and the run ends with no card asked.
 decide        (sf-matt-ticket) the PR's decision card (pane/review_card.py, retro 2): "Are these changes good?", 3 answers, the
               recommended one "Do what is recommended: merge #n at head ..." (or send it back, on Must-Fix or a conflict), into
               decision.json and final-card.json. In a Pane Session the orchestrator posts it (`runpane report --state blocked --pr
@@ -22,8 +26,9 @@ decide        (sf-matt-ticket) the PR's decision card (pane/review_card.py, retr
 is-merge      exit 0 when decision.json says Merge; is-send-back the same for Send back (a command step has two outcomes).
 remains       (sf-matt-pocock) the batch's report (remains.md: each ticket's outcome, PR and page) ends with its card: plan the next
               batch, start the failed tickets again (`retry` queues them for `launch`), or stop. is-next / is-retry read its answer.
-merge         (sf-matt-ticket) refused unless the page ended with its card (final-card.json); merges this ONE PR at the head its page showed (gh pr merge --match-head-commit), refused when the PR
-              moved since, and fires the ticket loop's merge event (loop/scripts/merge_event.py).
+merge         (sf-matt-ticket) refused unless the page ended with its card (final-card.json) and was opened (page-opened.json); merges
+              this ONE PR at the head its page showed (gh pr merge --match-head-commit), refused when the PR moved since, and fires the
+              ticket loop's merge event (loop/scripts/merge_event.py).
 
 A command step gets no input but its environment, so this reads its own run from `runpane profiles runs`; batch files are locked
 while written, since two tickets can finish together. Exit 0 takes a step's first outcome, anything else its second.
@@ -56,6 +61,7 @@ sys.path.insert(0, str(SF / 'pane'))
 import batch_page
 import branches
 import cards
+import page_opened
 import review_assets
 import review_card
 import screens
@@ -452,11 +458,12 @@ def ticket_page(pr, ref, folder, review, summary, shots=None):
     out = SCRATCH / 'review.html'
     title = f'#{pr["number"]} {pr.get("title", "")}'
     out.write_text(batch_page.render('', '', [entry], zoom_js=review_assets.zoom_js(WORKTREE), title=title, lead=lead), encoding='utf-8')
-    _, done = runpane('panels', 'open', '--file', str(out), '--source', 'agent', '--yes')
-    if done.returncode != 0:
-        print(f'{ref}: the page did not open beside the run: {(done.stderr or done.stdout).strip()[-300:]}', file=sys.stderr)
+    try:
+        opened = page_opened.open_page(runpane, out, SCRATCH, title=f'Review #{pr["number"]}')
+    except page_opened.NotOpened as why:
+        raise Stop(f'{ref}: the review page was not opened beside the run, so it cannot be decided: {why}') from None
     pane_todos.attach(runpane, pane_todos.find(runpane, ref), out, f'{ref} review page')
-    print(f'{ref} review page: {out}')
+    print(f'{ref} review page: {out} (panel {opened["panelId"]})')
     return out
 
 
@@ -624,10 +631,32 @@ def head_now(number):
     return json.loads(done.stdout).get('headRefOid') or '' if done.returncode == 0 else ''
 
 
+def page_was_opened(t):
+    """The record `done` wrote when Pane opened this PR's page (pane/page_opened.py), for the head the page shows; Stop otherwise."""
+    try:
+        record = page_opened.check(SCRATCH, t.get('page') or SCRATCH / 'review.html')
+    except page_opened.NotOpened as why:
+        raise Stop(f'#{t["pr"]} at {t["head"][:12]}: its review page was never opened beside the run: {why}') from None
+    return record
+
+
+def opened():
+    """The gate between the page and its card (owner, 2026-11-26): a review or build run that did not open its page and record it
+    ends failed, with a note to the orchestrator, and no card is asked."""
+    t = ticket()
+    try:
+        record = page_was_opened(t)
+    except Stop as stop:
+        page_opened.fail_run(runpane, f'Run failed: {stop}', pr=t.get('pr'), head=t.get('head'))
+        raise
+    print(f'#{t["pr"]}: page {record["page"]} open in panel {record["panelId"]}')
+
+
 def merge():
     """Merges this run's ONE PR, only after the owner picked Merge on its card, at the head its page showed (gh pr merge
-    --match-head-commit); refused when the PR moved since, and fires the ticket loop's merge event."""
+    --match-head-commit); refused when the PR moved since or its page was never opened, and fires the ticket loop's merge event."""
     t = ticket()
+    page_was_opened(t)
     problem = review_card.require(SCRATCH, t['page'])
     if problem:
         raise Stop(f'#{t["pr"]} is not merged: {problem}')
@@ -658,6 +687,7 @@ STEPS = {
     'launch': launch,
     'done': finish,
     'none': finish_unchanged,
+    'opened': opened,
     'decide': decide,
     'is-merge': lambda: picked(MERGE),
     'is-send-back': lambda: picked(SEND_BACK),

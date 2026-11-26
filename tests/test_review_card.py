@@ -257,6 +257,28 @@ class EveryProfile(unittest.TestCase):
             )
             self.assertIn('exactly 3 answers', review_card.profile_problems(bad)[0])
 
+    def test_a_page_opened_gate_between_the_page_and_its_card_is_followed(self):
+        # pane/page_opened.py: sf-matt-ticket checks the page was opened (matt-batch opened) before its card; the lint looks past it.
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / 'gate.profile.yaml'
+            flow = """\
+                name: gate
+                flow:
+                  ready:
+                    run: '"x/pane/steps/matt-batch" done'
+                    outcomes: { built: opened, failed: end }
+                  opened:
+                    run: '"x/pane/steps/matt-batch" opened'
+                    outcomes: { open: NEXT, not opened: end }
+                  decide:
+                    run: '"x/pane/steps/matt-batch" decide'
+                    outcomes: { decided: end, unavailable: end }
+                """
+            profile.write_text(textwrap.dedent(flow.replace('NEXT', 'decide')))
+            self.assertEqual(review_card.profile_problems(profile), [])
+            profile.write_text(textwrap.dedent(flow.replace('NEXT', 'end')))
+            self.assertIn('which is not its decision card', review_card.profile_problems(profile)[0])
+
 
 if __name__ == '__main__':
     unittest.main()

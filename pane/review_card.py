@@ -9,7 +9,8 @@ right?" for an audit), with 3 answers, exactly one recommended, and the recommen
     handed(card, folder, artifact)        records a card the step handed to the orchestrator as its blocked report itself
     require(folder, artifact)             the problem when the artifact has no answered or handed card, else ''
     picked(folder) -> key                 the key of the answer the card got
-    profile_problems(path)                a profile step that opens an artifact whose success does not lead to its card
+    profile_problems(path)                a profile step that opens an artifact whose success does not lead to its card (through a
+                                          page-opened gate step, GATE_STEPS, when there is one)
 
 The record is <folder>/final-card.json. A step that acts on the answer (a merge, a hand-off) calls require() first, so a run
 whose final artifact has no card fails there; profile_problems() is the static half, run by `review-card lint` (ship.json) and
@@ -166,6 +167,8 @@ def picked(folder):
 
 # A run step that opens a review artifact (a page or a report), and a run step that asks its card.
 ARTIFACT_STEPS = ('spec-cards" research-page', 'arch-report" open', 'matt-batch" done', 'matt-batch" launch', 'sf-step" page')
+# A run step between the artifact and its card that only checks the artifact was opened (pane/page_opened.py): its success is followed.
+GATE_STEPS = ('matt-batch" opened',)
 CARD_STEPS = ('review-card" ask', 'spec-cards" research-decide', 'arch-report" decide', 'matt-batch" decide', 'matt-batch" remains')
 STEP = re.compile(r'^  ([\w-]+):(.*)$')
 
@@ -226,6 +229,9 @@ def profile_problems(path):
             continue
         target = outcomes[0]
         nxt = steps.get(target, '')
+        while any(marker in nxt for marker in GATE_STEPS) and flow_map(nxt, 'outcomes'):
+            target = list(flow_map(nxt, 'outcomes').values())[0]
+            nxt = steps.get(target, '')
         if is_card(nxt):
             continue
         if re.search(r'\bask:', nxt):

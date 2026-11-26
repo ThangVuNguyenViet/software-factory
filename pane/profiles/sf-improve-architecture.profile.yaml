@@ -6,7 +6,7 @@
 # Do what is recommended starts sf-matt-pocock on the strongest candidate, or scan again with your note, or keep the report.
 format: pane-profile/1
 name: sf-improve-architecture
-version: 0.2.0
+version: 0.2.1
 title: Find where the architecture could be deeper and get one HTML report
 description: An architect scans the codebase for deepening opportunities and writes a visual HTML report that opens beside the run. Nothing is changed or filed.
 loop_limit: 2

@@ -27,11 +27,19 @@ FAKE_RUNPANE = textwrap.dedent("""\
         if os.environ.get('FAKE_WATCH_FAILS'):
             sys.exit('runpane: the daemon is not running')
         print(json.dumps({'ok': True, 'registration': {'url': args[args.index('--url') + 1]}}))
+    elif args[:2] == ['panels', 'open']:
+        if os.environ.get('FAKE_PANELS_FAIL'):
+            print(json.dumps({'ok': False, 'error': {'message': 'File path must be inside the Pane worktree'}}))
+            sys.exit(1)
+        print(json.dumps({'ok': True, 'panelId': 'panel-7', 'filePath': args[args.index('--file') + 1]}))
     else:
         print(json.dumps({'ok': True}))
 """)
 
-PAGE = 'import json, sys\njson.load(sys.stdin)\nprint(json.dumps({"pr": 13, "page": "/tmp/page.html", "merge_command": "ship merge 13"}))\n'
+PAGE = (
+    'import json, sys, pathlib\ngiven = json.load(sys.stdin)\npage = pathlib.Path(given["state"]["report"]) / "page.html"\n'
+    'page.write_text("<p>the page</p>")\nprint(json.dumps({"pr": 13, "page": str(page), "merge_command": "ship merge 13"}))\n'
+)
 CLOSE = 'import json, sys\njson.load(sys.stdin)\nprint(json.dumps({"outcome": "reviewed", "next": "Review the page."}))\n'
 
 
@@ -56,6 +64,10 @@ class PageWatchesThePr(unittest.TestCase):
         (sf / 'scripts' / 'page.py').write_text(PAGE)
         (sf / 'scripts' / 'close.py').write_text(CLOSE)
         self.sf = self.root / 'sf'
+        # sf-step imports its Pane helpers from the software-factory it runs in.
+        (self.sf / 'pane').mkdir()
+        for module in ('branches.py', 'page_opened.py'):
+            (self.sf / 'pane' / module).write_text((ROOT / 'pane' / module).read_text())
 
         self.work = self.root / 'work'
         self.work.mkdir()
@@ -94,6 +106,23 @@ class PageWatchesThePr(unittest.TestCase):
         record = self.outcome()
         self.assertEqual(record['outcome'], 'watch-failed')
         self.assertIn('the daemon is not running', record['next'])
+
+    def test_page_opens_a_copy_beside_the_run_and_records_the_panel(self):
+        done = self.page()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        (opened,) = [call for call in self.calls() if call[:2] == ['panels', 'open']]
+        shown = self.scratch / 'review-page' / 'page.html'
+        self.assertEqual(opened[opened.index('--file') + 1], str(shown))
+        record = json.loads((self.scratch / 'page-opened.json').read_text())
+        self.assertEqual((record['panelId'], record['page']), ('panel-7', str(shown)))
+
+    def test_a_page_pane_does_not_open_stops_the_round_and_reports_the_run_failed(self):
+        done = self.page(FAKE_PANELS_FAIL='1')
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(self.outcome()['outcome'], 'page-not-opened')
+        (failed,) = [call for call in self.calls() if call[:1] == ['report']]
+        self.assertEqual(failed[failed.index('--state') + 1], 'failed')
+        self.assertFalse((self.scratch / 'page-opened.json').exists())
 
 
 if __name__ == '__main__':
