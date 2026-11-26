@@ -3,7 +3,10 @@
     "project": "software-factory",
     "trackers": [
       "docs/wayfinder"
-    ]
+    ],
+    "keeper": {
+      "session": null
+    }
   },
   "hackathon": {
     "project": "hackathon",
@@ -13,7 +16,10 @@
     "trackers": [
       "docs/wayfinder",
       ".scratch"
-    ]
+    ],
+    "keeper": {
+      "session": "__orchestration_session_79e4d422-03f9-41a1-a645-7ffa2ec2108f__"
+    }
   },
   "nestle-vn": {
     "project": "nestle-vn",
@@ -21,7 +27,19 @@
     "remote": "https://github.com/Braise-Lab/nestle-vn",
     "trackers": [
       "docs/wayfinder"
-    ]
+    ],
+    "keeper": {
+      "session": "__orchestration_session_dac43fd2-f120-485a-ba34-ac77d525be41__"
+    }
+  },
+  "baron": {
+    "project": "baron",
+    "checkout": "~/Workspace/baron",
+    "remote": "https://github.com/ThangVuNguyenViet/baron",
+    "trackers": [],
+    "keeper": {
+      "session": "__orchestration_session_464027ee-a1e5-40f0-92f2-97bc84f4c7c0__"
+    }
   },
   "braise": {
     "project": "braise",

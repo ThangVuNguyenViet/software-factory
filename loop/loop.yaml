@@ -67,3 +67,17 @@ eligibility:
   model_calls: 30           # decision-model questions per event (about 1.5 s each); the rest wait for the next event, answers are cached
   model_timeout: 120        # seconds one `runpane ask` may take
   model_retry_minutes: 60   # after the model fails, events skip it this long
+
+# The queue keeper (scripts/keeper.py, owner 2026-11-26): every workable open ticket is queued or running, in code. Workable is
+# eligibility.workable: open, ready-for-agent, none of the hold labels, every blocker closed, no open PR, no worker on it. It runs on
+# Pane's events (pane_watch.py) and a heartbeat, for each repo of ticket-sources.json with a `keeper` entry (its `session` is where
+# that repo's workers join). It starts with the harness above, never into `forbidden_sessions`.
+keeper:
+  cap: 4                    # workers running at once across the repos
+  low_memory_gb: 3          # under this much free memory the cap is one per whole free GB (keeper.cap_for)
+  breach_minutes: 10        # workable tickets waiting with room for longer than this post ONE card and exit 1
+  heartbeat_minutes: 10     # a pass even when no event comes
+  launch: true              # false: the keeper writes the queue and checks the invariant, and starts nothing
+  profile: sf-ticket
+  forbidden_sessions:
+    - __orchestration_session_52e69bfb-d8d6-488e-8241-13c22af598f3__   # "Fix approval noise in software-factory"
