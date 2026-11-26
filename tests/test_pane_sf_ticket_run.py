@@ -158,7 +158,7 @@ class SfTicketRun(unittest.TestCase):
         run = self.ended(run)
         self.assertEqual(run['state'], 'ended', run.get('error'))
         self.assertEqual(self.pane.steps(run), [
-            ('survey', 'clear'), ('implement', 'pushed'), ('preflight', 'green'), ('gate', 'green'), ('code-review', 'findings'),
+            ('survey', 'clear'), ('implement', 'pushed'), ('preflight', 'green'), ('gate', 'green'), ('seen', 'new'), ('code-review', 'findings'),
             ('asks', 'done'), ('try-it', 'issues'), ('page', 'built'), ('visual', MERGE), ('ship', 'merged'),
         ])  # fmt: skip
         self.assertEqual(self.cards(run), [('visual', MERGE)])

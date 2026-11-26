@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Reviewer-agent runs per PR, before and after token retro 3 (a reviewer runs once per patch-id).
+
+    tools/reviewer-runs-by-patch-id [--last 10] [--runs runs.json] [--repos owner/repo=path ...] [--json]
+
+Reads every profile run (`runpane profiles runs`, or --runs), takes each reviewer-agent step (review, review-ui, code-review) and the PR
+its run names, and finds the head that reviewer read: the one its summary names (`head <sha>`), else the PR's last commit (gh) committed
+before the review. Its patch-id is
+`git patch-id --stable` of the diff from its merge base with the PR's base branch as it was then (the first-parent commit of the base
+before the review). Before is every reviewer run; after counts a run only when its patch-id differs from every earlier review of the
+same PR, which is what pane/steps/matt-ticket seen and sf-step seen now do. A review whose head or repository cannot be read counts in
+both columns.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REVIEWERS = ('review', 'review-ui', 'code-review')
+PR_URL = re.compile(r'github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)')
+HOME = Path.home() / 'Workspace'
+DEFAULT_REPOS = {
+    'ThangVuNguyenViet/software-factory': HOME / 'software-factory',
+    'ThangVuNguyenViet/hackathon': HOME / 'hackathon',
+    'ThangVuNguyenViet/baron': HOME / 'baron',
+    'Braise-Lab/nestle-vn': HOME / 'nestle-vn',
+}
+
+
+def sh(*args, cwd=None, data=None):
+    done = subprocess.run(list(args), cwd=cwd, capture_output=True, input=data, check=False)
+    return done.stdout if done.returncode == 0 else None
+
+
+def reviews(runs):
+    """[(at, repo, pr, run id, step, took)] for every reviewer-agent step, with the PR its run named last before it."""
+    found = []
+    for run in runs:
+        history = run.get('history') or []
+        for index, entry in enumerate(history):
+            if entry.get('step') not in REVIEWERS or entry.get('by', 'agent') != 'agent':
+                continue
+            text = (run.get('prompt') or '') + json.dumps(history[: index + 1])
+            prs = PR_URL.findall(text)
+            if not prs:
+                named = re.findall(r'PR #(\d+)', entry.get('summary') or '')
+                repo = re.match(r'([\w.-]+/[\w.-]+)#', run.get('prompt') or '')
+                prs = [(repo.group(1), named[0])] if named and repo else []
+            # The PR the reviewer itself names first wins over an earlier link (a fix run's prompt can name another PR).
+            own = re.findall(r'(?:PR #|pull/|#)(\d+)', (entry.get('summary') or '')[:200])
+            pick = next((pr for pr in reversed(prs) if pr[1] in own), prs[-1] if prs else None)
+            named_head = re.search(r'\bhead `?([0-9a-f]{7,40})\b', entry.get('summary') or '')
+            found.append({'named_head': named_head.group(1) if named_head else None, 'at': entry['at'], 'repo': pick[0] if pick else None, 'pr': int(pick[1]) if pick else None,
+                          'run': run['id'], 'step': entry['step'], 'took': entry.get('took')})  # fmt: skip
+    return sorted(found, key=lambda review: review['at'])
+
+
+def pr_facts(repo, number, cache={}):
+    key = (repo, number)
+    if key not in cache:
+        commits = sh(
+            'gh', 'api', f'repos/{repo}/pulls/{number}/commits', '--paginate', '--jq', '.[] | [.sha, .commit.committer.date] | @tsv'
+        )
+        base = sh('gh', 'pr', 'view', str(number), '--repo', repo, '--json', 'baseRefName', '--jq', '.baseRefName')
+        cache[key] = {
+            'commits': [line.split('\t') for line in (commits or b'').decode().splitlines() if '\t' in line],
+            'base': (base or b'main').decode().strip() or 'main',
+        }
+    return cache[key]
+
+
+def patch_id(path, repo, number, at, named=None):
+    """The patch-id of the head the reviewer read (the one its summary names, else the PR's last commit before `at`), against the
+    PR's base branch then; None when it cannot be read."""
+    facts = pr_facts(repo, number)
+    before = [sha for sha, date in facts['commits'] if date and date <= at]
+    full = sh('git', 'rev-parse', '-q', '--verify', f'{named}^{{commit}}', cwd=path) if named else None
+    if not full and not before:
+        return None, None
+    head = full.decode().strip() if full else before[-1]
+    if sh('git', 'cat-file', '-e', f'{head}^{{commit}}', cwd=path) is None:
+        sh('git', 'fetch', '-q', 'origin', f'pull/{number}/head', cwd=path)
+    base_then = sh('git', 'rev-list', '-1', '--first-parent', f'--before={at}', f'origin/{facts["base"]}', cwd=path)
+    if not base_then:
+        return head, None
+    merge_base = sh('git', 'merge-base', head, base_then.decode().strip(), cwd=path)
+    if not merge_base:
+        return head, None
+    diff = sh('git', 'diff', '--binary', merge_base.decode().strip(), head, cwd=path)
+    pid = sh('git', 'patch-id', '--stable', cwd=path, data=diff or b'')
+    return head, ((pid or b'').decode().split() or [None])[0]
+
+
+def measure(runs, repos, last):
+    per_pr = {}
+    for review in reviews(runs):
+        if review['repo'] and review['pr']:
+            per_pr.setdefault((review['repo'], review['pr']), []).append(review)
+    latest = sorted(per_pr.items(), key=lambda item: item[1][-1]['at'], reverse=True)[:last]
+    rows = []
+    for (repo, number), done in latest:
+        path = repos.get(repo)
+        seen, after = set(), 0
+        for review in done:
+            head, pid = (
+                patch_id(path, repo, number, review['at'], review.get('named_head')) if path and Path(path).is_dir() else (None, None)
+            )
+            review.update(head=head, patch_id=pid)
+            reran = pid is None or pid not in seen
+            review['agent_after'] = reran
+            after += reran
+            if pid:
+                seen.add(pid)
+        rows.append({'pr': f'{repo}#{number}', 'before': len(done), 'after': after, 'reviews': done})
+    return rows
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--last', type=int, default=10)
+    parser.add_argument('--runs')
+    parser.add_argument('--repos', nargs='*', default=[])
+    parser.add_argument('--json', action='store_true')
+    args = parser.parse_args()
+    raw = Path(args.runs).read_text() if args.runs else (sh('runpane', 'profiles', 'runs', '--json') or b'{}').decode()
+    runs = json.loads(raw).get('runs') or []
+    repos = {**DEFAULT_REPOS, **dict(item.split('=', 1) for item in args.repos)}
+    rows = measure(runs, repos, args.last)
+    if args.json:
+        print(json.dumps(rows, indent=1))
+        return 0
+    print(f'{"PR":45} before after')
+    for row in rows:
+        print(f'{row["pr"]:45} {row["before"]:6} {row["after"]:5}')
+        for review in row['reviews']:
+            flag = 'agent' if review['agent_after'] else 'reused'
+            print(f'    {review["at"][:16]} {review["run"][:8]} {review["step"]:11} {review["took"] or "":9} '
+                  f'{(review.get("head") or "?")[:9]:9} {(review.get("patch_id") or "?")[:12]:12} {flag}')  # fmt: skip
+    before, after = sum(r['before'] for r in rows), sum(r['after'] for r in rows)
+    print(f'{"total":45} {before:6} {after:5}  ({before / max(len(rows), 1):.2f} -> {after / max(len(rows), 1):.2f} per PR)')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
