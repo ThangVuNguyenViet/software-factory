@@ -47,6 +47,7 @@ sys.path.insert(0, str(SF / 'pane'))
 import branches
 import page_opened
 import proposals
+import worker_contract
 import workers
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'loop' / 'scripts'))  # this checkout's ledger, as pane_todos
@@ -199,6 +200,11 @@ def write(name, text):
     (SCRATCH / name).write_text(text)
 
 
+def brief(name, text):
+    """A step agent's brief: its task, then one pointer to the worker contract (docs/agents/worker-contract.md)."""
+    write(name, worker_contract.with_pointer(text))
+
+
 # The steps -------------------------------------------------------------------------------------------------------------------------
 
 
@@ -231,7 +237,7 @@ def survey(state):
         if refused:
             raise Stop('refused', f'{refused}.')
     state['branch'] = git('branch', '--show-current')
-    write('survey.md', render(assets()['build'], state) + handoff(state) + PANE_NOTE)
+    brief('survey.md', render(assets()['build'], state) + handoff(state) + PANE_NOTE)
     (SCRATCH / 'preflight.md').unlink(missing_ok=True)
 
 
@@ -269,7 +275,7 @@ def gated(state):
 def gate(state):
     gated(state)
     review = render(assets()['review'].split('## The method')[0], state)
-    write('review.md', review + handoff(state) + PANE_NOTE)
+    brief('review.md', review + handoff(state) + PANE_NOTE)
 
 
 ASK_AGENTS = ('claude', 'codex')
@@ -342,7 +348,7 @@ def asks(state):
         if state['ui_review'] != 'ship':
             held = closed(state)
             raise Stop(held['outcome'], held['next'])
-    write(
+    brief(
         'qa.md',
         f"Try the change end to end on this branch. The builder's summary: {state['summary']}\n\n{state.get('diff', '')}" + handoff(state),
     )

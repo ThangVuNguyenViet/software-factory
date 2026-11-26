@@ -1,5 +1,5 @@
 Review the change in the current folder, a checkout of the run's head. You did not build it; you have the ticket, the diff and the
-builder's one-paragraph summary below, and nothing else from the build. You change nothing: your answer is the review.
+builder's one-paragraph summary below, and nothing else from the build. Your answer is the review.
 
 The builder's summary: {summary}
 
