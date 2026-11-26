@@ -129,6 +129,19 @@ class ShipMerge(unittest.TestCase):
         self.assertIn('only rebased', self.notes()['ship-merge']['text'])
         self.assertNoComment(gh)
 
+    def test_a_same_content_rebase_merges_on_the_merge_kept_for_the_approved_head(self):
+        # fix 8 with token retro 1: the person answered Merge on the page for bbbb; the rebased head aaaa has no card of its own.
+        import ledger
+
+        ledger.decision_path('o/r', 7, HEAD).unlink()
+        ledger.record_decision('o/r', 7, 'b' * 40, 'Merge', via='card')
+        _, run = self.rebased(self.REBASED, self.GREEN)
+        self.assertEqual(run()['merged'], HEAD)
+        ledger.record_decision('o/r', 7, 'b' * 40, 'Send back', via='card')
+        _, run = self.rebased(self.REBASED, self.GREEN)
+        with self.assertRaisesRegex(ship_merge.Refused, 'decided Send back, not Merge'):
+            run()
+
     def test_a_changed_diff_or_red_checks_after_the_approval_are_refused(self):
         changed = self.DIFF.replace('+b', '+c')
         for diff, checks, why in ((changed, self.GREEN, 'content changed'), (self.REBASED, [{'name': 'tests', 'status': 'COMPLETED',

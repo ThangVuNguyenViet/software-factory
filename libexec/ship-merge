@@ -271,11 +271,11 @@ def ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fir
             raise Refused(f'{same}; look at the new page first')
     # fix 8: a send-back's fix (new commits or a new PR) merges only after its own page and card. A same-content rebase (token
     # retro 1) merges on the Merge kept for the head the person approved, since its change is that one.
-    decided = head
-    if same:
+    problem = ledger.merge_decision_problem(repo, pr, head)
+    if problem and same:
         known = ledger.reviewed(repo, pr) or ''
-        decided = commit if len(commit) == 40 else known if known.startswith(commit) else commit
-    problem = ledger.merge_decision_problem(repo, pr, decided)
+        approved = commit if len(commit) == 40 else known if known.startswith(commit) else ''
+        problem = ledger.merge_decision_problem(repo, pr, approved) if approved else problem
     if problem:
         raise Refused(problem)
     notes = notes_of(repo, pr)
