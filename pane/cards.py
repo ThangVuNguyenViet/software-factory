@@ -260,10 +260,12 @@ def relay(title, *, status_path, why='', choices=None, questions=None, files=(),
     args = ['report', '--state', 'blocked', '--question', title, '--summary-file', str(status_path)]
     args += ['--questions', json.dumps(questions)] if questions else ['--choices', json.dumps(choices)]
     args += list(extra)  # such as --pr <n> --head <sha>, so the orchestrator's card names the PR
-    return guarded(card_dedup.session_of(), args, lambda: _relay(title, args, questions, choices))
+    return _relay(title, args, questions, choices, resume, on_posted)
 
 
-def _relay(title, args, questions, choices):
+def _relay(title, args, questions, choices, resume, on_posted):
+    """Each report goes through the guard (a Duplicate is not posted); a resumed card is this tab's own open card, so it is waited
+    on without the guard and never posted again."""
     others = []
     for _ in range(RELAY_ASKS):
         if resume:
@@ -275,7 +277,7 @@ def _relay(title, args, questions, choices):
                 return as_result(got.get('answer') or '', questions or [{'title': title, 'choices': choices}])
             others.append(got.get('by') or 'someone else')
             continue
-        reported = runpane_json(*args)
+        reported = guarded(card_dedup.session_of(), args, lambda: runpane_json(*args))
         if reported.get('ok') is False or reported.get('error'):
             error = reported.get('error')
             why_not = (error.get('message') or error.get('code')) if isinstance(error, dict) else error

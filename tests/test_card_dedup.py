@@ -139,6 +139,43 @@ class ThroughCards(unittest.TestCase):
         self.ledger.close(first)
         self.assertEqual(cards.ask(args), {'answer': 'Email it'})
 
+    def relay_stubs(self):
+        posts, waits = [], []
+        originals = (cards.runpane_json, cards.wait_for_answer)
+        cards.runpane_json = lambda *a: posts.append(a) or {'sessionIds': [CAREHUB], 'panelId': 'p1', 'report': {'reportedAt': 't'}}
+        cards.wait_for_answer = lambda *a: waits.append(a) or {'by': cards.PERSON, 'answer': 'Email it'}
+        self.addCleanup(lambda: (setattr(cards, 'runpane_json', originals[0]), setattr(cards, 'wait_for_answer', originals[1])))
+        os.environ['PANE_SESSION_DIR'] = f'/x/sessions/{CAREHUB}'
+        return posts, waits
+
+    def test_relay_posts_nothing_when_the_session_has_the_card_open(self):
+        posts, _ = self.relay_stubs()
+        first = self.ledger.post(CAREHUB, 'Which fix?', CHOICES)
+        status = Path(self.tmp.name) / 'status.json'
+        with self.assertRaises(cards.Duplicate) as raised:
+            cards.relay('Which fix?', status_path=status, choices=CHOICES)
+        self.assertEqual(raised.exception.card, first)
+        self.assertEqual(posts, [])
+
+    def test_relay_resuming_its_own_open_card_waits_and_never_posts_again(self):
+        posts, waits = self.relay_stubs()
+        first = self.ledger.post(CAREHUB, 'Which fix?', CHOICES)
+        recorded = []
+        resume = {'session': CAREHUB, 'panel': 'p1', 'asked_at': 't', 'item': first}
+        status = Path(self.tmp.name) / 'status.json'
+        got = cards.relay('Which fix?', status_path=status, choices=CHOICES, resume=resume, on_posted=recorded.append)
+        self.assertEqual(got['answer'], 'Email it')
+        self.assertEqual(posts, [])
+        self.assertEqual(recorded, [])
+        self.assertEqual(waits[0][-1], first)
+
+    def test_relay_hands_each_post_to_on_posted(self):
+        posts, _ = self.relay_stubs()
+        recorded = []
+        cards.relay('Which fix?', status_path=Path(self.tmp.name) / 's.json', choices=CHOICES, on_posted=recorded.append)
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(recorded, [{'session': CAREHUB, 'panel': 'p1', 'asked_at': 't'}])
+
     def test_the_session_of_a_card_is_its_caller_or_the_one_it_names(self):
         self.assertEqual(card_dedup.session_of({'PANE_ORCHESTRATION_SESSION_ID': CAREHUB}), CAREHUB)
         self.assertEqual(card_dedup.session_of({'PANE_SESSION_DIR': f'/x/sessions/{BARON}'}), BARON)
