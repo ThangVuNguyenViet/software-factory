@@ -105,9 +105,9 @@ class Slider(unittest.TestCase):
         self.assertNotIn('cdn.jsdelivr.net/npm/mermaid', page, 'a page with no graph loads no Mermaid')
 
     def test_a_page_with_a_before_and_after_but_no_slider_is_not_built(self):
-        with mock.patch.object(batch_page, 'pairs_html', lambda pr: '<div class="pairs"><div class="pair"><h4>inbox</h4><img src="a"><img src="b"></div></div>'):
-            with self.assertRaises(batch_page.MissingSlider) as raised:
-                batch_page.render('', '', [dict(PR, pairs=[{'screen': 'inbox', 'before': 'a', 'after': 'b'}])], title='#9', lead='')
+        flat = '<div class="pairs"><div class="pair"><h4>inbox</h4><img src="a"><img src="b"></div></div>'
+        with mock.patch.object(batch_page, 'pairs_html', lambda pr: flat), self.assertRaises(batch_page.MissingSlider) as raised:
+            batch_page.render('', '', [dict(PR, pairs=[{'screen': 'inbox', 'before': 'a', 'after': 'b'}])], title='#9', lead='')
         self.assertIn('inbox', str(raised.exception))
 
     def test_a_base_with_no_built_screen_is_one_image_and_passes(self):
