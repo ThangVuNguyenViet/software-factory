@@ -37,6 +37,7 @@ ATTEMPTS = (  # (quality, edge labels, label characters, longest main path): fin
     ('standard', False, 14, 4),
 )
 MARKER = 'data-archify-graph="1"'
+BUDGET_TYPES = {'within': 'success', 'over': 'waiting', 'far': 'failure'}  # archify state types of a node's budget class
 
 FLOWCHART = re.compile(r'^\s*(?:flowchart|graph)\b(?:\s+(TD|TB|LR|RL|BT))?', re.IGNORECASE)
 ARROW = re.compile(r'\s*(?:-->|---|-\.->|-\.-|==>|===|--o|--x|<-->)\s*(?:\|([^|]*)\|)?\s*|\s*--\s+([^->|]+?)\s+-->\s*')
@@ -82,7 +83,15 @@ def node_ref(part, nodes):
         inner = shape
         while inner and inner[0] in '([{>/\\' and inner[-1] in ')]}/\\':
             inner = inner[1:-1]
-        entry['label'] = clean(inner) or ident
+        pieces = [clean(piece) for piece in re.split(r'<br\s*/?>', inner, flags=re.IGNORECASE)]
+        pieces = [piece for piece in pieces if piece]
+        notes = [piece[1:].strip() for piece in pieces[1:] if piece.startswith('#')]  # `#text` is the node's tag (step_measures marks)
+        rest = [piece for piece in pieces[1:] if not piece.startswith('#')]
+        entry['label'] = (pieces[0] if pieces else '') or ident
+        if rest:
+            entry['sub'] = ' '.join(rest)
+        if notes:
+            entry['tag'] = notes[0]
         entry['shape'] = shape
     if cls:
         entry['cls'] = cls
@@ -165,6 +174,8 @@ def kind(ident, info, path):
     """An archify lifecycle state type: the first of the path starts it, a `{}` node decides, `:::context` is context."""
     if info.get('cls') == 'context':
         return 'neutral'
+    if info.get('cls') in BUDGET_TYPES:  # a measured node (pane/step_measures.py): within, over or far over its budget
+        return BUDGET_TYPES[info['cls']]
     if info.get('shape', '').startswith('{'):
         return 'decision'
     if path and ident == path[0]:
@@ -190,6 +201,10 @@ def lifecycle(source, title, labels=True, quality='showcase', chars=LABEL_CHARS,
         state = {'id': ids[n], 'type': kind(n, info, path), 'label': short(info['label'], chars)}
         if info.get('cls') == 'changed':
             state['tag'] = 'changed'
+        if info.get('sub'):
+            state['sublabel'] = short(info['sub'], chars + 6)
+        if info.get('tag'):
+            state['tag'] = short(info['tag'], 24)
         states.append(state)
     transitions, seen = [], set()
     for k, (a, b, label) in enumerate(edges):
