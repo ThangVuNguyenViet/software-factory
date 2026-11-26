@@ -94,13 +94,105 @@ class SdlcSync(unittest.TestCase):
             self.assertEqual(sync('check', tmp).returncode, 0)
             sync('write', tmp)
             self.assertEqual(agents.read_text(), text, 'a second write changes nothing')
-            agents.write_text(text.replace('never skip a stage', 'may skip the review page'))
+            self.assertIn('Never run', text)
+            agents.write_text(text.replace('Never run', 'You may run'))
             done = sync('check', tmp)
             self.assertEqual(done.returncode, 1)
             self.assertIn('edited', done.stderr)
 
     def test_this_repository_carries_the_block(self):
         self.assertEqual(sync('check', str(ROOT)).returncode, 0)
+
+
+def repo(tmp, remote=None):
+    """A git checkout at tmp whose origin is `remote` (an OWNER/NAME), or none."""
+    subprocess.run(['git', 'init', '-q', tmp], check=True)
+    if remote:
+        subprocess.run(['git', '-C', tmp, 'remote', 'add', 'origin', f'git@github.com:{remote}.git'], check=True)
+    (Path(tmp) / 'AGENTS.md').write_text('# AGENTS.md\n\nRead CONTEXT.md first.\n')
+    return Path(tmp) / 'AGENTS.md'
+
+
+def block_of(text):
+    return text[text.index('<!-- sdlc:begin') : text.index('<!-- sdlc:end -->')]
+
+
+class ReviewMode(unittest.TestCase):
+    """Owner, 2026-11-26: every PR on every repo (software-factory exempt) has a review artifact and a card, and merges only after the
+    person's Merge answer. Each repository's block comes from its `review` field in sdlc/sdlc.json."""
+
+    def test_sdlc_json_gives_every_repo_a_review_mode_and_only_software_factory_is_optional(self):
+        repos = {r['slug']: r.get('review') for r in json.loads((ROOT / 'sdlc' / 'sdlc.json').read_text())['repos']}
+        self.assertIn('Braise-Lab/nestle-vn', repos)
+        self.assertEqual({s for s, mode in repos.items() if mode == 'optional'}, {'ThangVuNguyenViet/software-factory'})
+        self.assertTrue(all(mode in ('required', 'optional') for mode in repos.values()), repos)
+
+    def test_a_required_repo_gets_the_review_page_card_and_merge_answer_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            agents = repo(tmp, 'Braise-Lab/nestle-vn')
+            self.assertEqual(sync('write', tmp).returncode, 0)
+            block = block_of(agents.read_text())
+            for words in (
+                'review page',
+                'before/after slider',
+                'archify lifecycle graph',
+                'Built on top of',
+                'Reuse',
+                'three answers',
+                'Merge / Send back / Hold',
+                "person's Merge answer",
+                'reviewed head',
+                'Never run `gh pr merge`',
+                'draft',
+            ):
+                self.assertIn(words, block)
+            self.assertNotRegex(block.lower(), r'optional|merge (it )?yourself|the owner merges')
+            self.assertTrue((Path(tmp) / '.github' / 'pull_request_template.md').exists())
+            self.assertEqual(sync('check', tmp).returncode, 0)
+
+    def test_an_unlisted_repo_is_required(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            agents = repo(tmp, 'ThangVuNguyenViet/baron')
+            sync('write', tmp)
+            self.assertIn("person's Merge answer", block_of(agents.read_text()))
+
+    def test_software_factory_gets_the_optional_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            agents = repo(tmp, 'ThangVuNguyenViet/software-factory')
+            sync('write', tmp)
+            block = block_of(agents.read_text())
+            for words in ('green test pass', 'review artifact is optional', 'card is still raised'):
+                self.assertIn(words, block)
+            self.assertNotIn('merge it yourself', block)
+            self.assertEqual(sync('check', tmp).returncode, 0)
+
+    def test_check_names_a_stale_merge_yourself_block_in_a_required_repo(self):
+        old = (
+            '<!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/sdlc.json there, never here) -->\n'
+            '## The SDLC is optional (owner, 2026-11-20)\n\n'
+            'Work on a branch and open a PR, then merge it yourself (`gh pr merge <n> --merge --delete-branch`) once its tests pass.\n'
+            '<!-- sdlc:end -->'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            agents = repo(tmp, 'ThangVuNguyenViet/hackathon')
+            sync('write', tmp)
+            agents.write_text(agents.read_text().replace(block_of(agents.read_text()) + '<!-- sdlc:end -->', old))
+            done = sync('check', tmp)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('review: required', done.stderr)
+            sync('write', tmp)
+            self.assertEqual(sync('check', tmp).returncode, 0, 'write replaces the stale block')
+
+    def test_the_software_factory_block_does_not_pass_in_a_required_repo(self):
+        with tempfile.TemporaryDirectory() as sf, tempfile.TemporaryDirectory() as hack:
+            optional = repo(sf, 'ThangVuNguyenViet/software-factory')
+            sync('write', sf)
+            agents = repo(hack, 'ThangVuNguyenViet/hackathon')
+            sync('write', hack)
+            agents.write_text(optional.read_text())
+            done = sync('check', hack)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('review: required', done.stderr)
 
 
 if __name__ == '__main__':
