@@ -504,6 +504,12 @@ def watch(dry_run=False, world=None, until=None):
         if event and cursor.seen(event):
             cursor.mark(event)
             continue
+        import unblocker  # every open ticket workable, waiting on a ticket, or on the person with a card; answers queue first
+
+        try:
+            unblocker.once(dry_run=dry_run, config=config)
+        except (RuntimeError, ValueError, OSError, SystemExit) as failed:  # the keeper's own pass still runs
+            print(f'keeper: the unblocker pass failed: {failed}', file=sys.stderr, flush=True)
         report, status = once(dry_run=dry_run, world=world, config=config)
         if event:
             cursor.mark(event)

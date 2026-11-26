@@ -37,6 +37,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import card_dedup
 import choices as pane_choices
 import readable
 
@@ -62,6 +63,23 @@ class Asked(Unavailable):
 class NoSession(Asked):
     """relay found the tab in no Pane Session: its blocked report is the card, which Autopilot relays. The step posts no notify
     card after it (that would be a second card for one question); it stops and takes its own fallback."""
+
+
+class Duplicate(Unavailable):
+    """The card was not posted: an open card in the same Session already asks the same (card_dedup). `card` is that card's id."""
+
+    def __init__(self, card):
+        super().__init__(f'duplicate of {card}: the same card is already open in this Session; not posted')
+        self.card = card
+
+
+def guarded(session, card_args, post):
+    """post() through card_dedup.once; a duplicate raises Duplicate naming the open card."""
+    title, choices, questions = card_dedup.questions_of(card_args)
+    found = card_dedup.once(session, title, choices=choices, questions=questions, post=post)
+    if isinstance(found, dict) and set(found) == {'duplicate'}:
+        raise Duplicate(found['duplicate'])
+    return found
 
 
 class Refused(Exception):
@@ -140,6 +158,10 @@ def ask_card(card_args, taste=False):
         raise Unavailable(SESSION_ONLY)
     if who == 'bare':
         raise Asked(report_blocked(card_args))
+    return guarded(card_dedup.session_of(None, card_args), card_args, lambda: _ask(card_args))
+
+
+def _ask(card_args):
     while True:
         result, waited = notify(*card_args), False
         while result.get('waiting') and result.get('id'):
@@ -238,6 +260,12 @@ def relay(title, *, status_path, why='', choices=None, questions=None, files=(),
     args = ['report', '--state', 'blocked', '--question', title, '--summary-file', str(status_path)]
     args += ['--questions', json.dumps(questions)] if questions else ['--choices', json.dumps(choices)]
     args += list(extra)  # such as --pr <n> --head <sha>, so the orchestrator's card names the PR
+    return _relay(title, args, questions, choices, resume, on_posted)
+
+
+def _relay(title, args, questions, choices, resume, on_posted):
+    """Each report goes through the guard (a Duplicate is not posted); a resumed card is this tab's own open card, so it is waited
+    on without the guard and never posted again."""
     others = []
     for _ in range(RELAY_ASKS):
         if resume:
@@ -249,7 +277,7 @@ def relay(title, *, status_path, why='', choices=None, questions=None, files=(),
                 return as_result(got.get('answer') or '', questions or [{'title': title, 'choices': choices}])
             others.append(got.get('by') or 'someone else')
             continue
-        reported = runpane_json(*args)
+        reported = guarded(card_dedup.session_of(), args, lambda: runpane_json(*args))
         if reported.get('ok') is False or reported.get('error'):
             error = reported.get('error')
             why_not = (error.get('message') or error.get('code')) if isinstance(error, dict) else error

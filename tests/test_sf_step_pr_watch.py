@@ -74,6 +74,7 @@ class PageWatchesThePr(unittest.TestCase):
             'workers.py',
             'proposals.py',
             'cards.py',
+            'card_dedup.py',  # cards imports it (#417)
             'review_card.py',
             'choices.py',
         ):
