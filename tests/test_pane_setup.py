@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import ClassVar
@@ -62,6 +63,20 @@ class PaneSetup(unittest.TestCase):
         self.daemon(['/Applications/Pane.app/Contents/MacOS/Pane', '--daemon-headless', '--pane-dir', str(self.pane_dir)])
         self.listed = VALID
         self.version = TESTED
+        self.live_checkout()
+
+    def live_checkout(self):
+        """Merged is live (sf#411): a checkout of main at origin/main, its keeper loaded (a fake launchctl) and passed just now."""
+        origin = self.root / 'origin'
+        origin.mkdir()
+        git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t']
+        subprocess.run([*git, '-C', str(origin), 'init', '-q', '-b', 'main'], check=True)
+        subprocess.run([*git, '-C', str(origin), 'commit', '-q', '--allow-empty', '-m', 'x'], check=True)
+        self.checkout = self.root / 'software-factory'
+        subprocess.run(['git', 'clone', '-q', str(origin), str(self.checkout)], check=True, capture_output=True)
+        (self.checkout / 'plans/reports/loop/keeper').mkdir(parents=True)
+        at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        (self.checkout / 'plans/reports/loop/keeper/last.json').write_text(json.dumps({'at': at}))
 
     def settings(self, config):
         (self.pane_dir / 'config.json').write_text(json.dumps(config))
@@ -92,6 +107,9 @@ class PaneSetup(unittest.TestCase):
             'SF_PANE_APP': str(FIXTURES / 'pane-app'),
             'SF_FAKE_PANE_VERSION': self.version,
             'SF_PANE_LAUNCH_AGENTS': str(self.agents),
+            'SF_CHECKOUT': str(self.checkout),
+            'SF_LAUNCHCTL': str(FIXTURES / 'systemctl-active'),
+            'SF_SYSTEMCTL': str(FIXTURES / 'systemctl-active'),
             **(env or {}),
         }
         return subprocess.run([str(SETUP), 'check', *args], capture_output=True, text=True, env=env, timeout=120, check=False)

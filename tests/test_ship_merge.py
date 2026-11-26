@@ -49,12 +49,13 @@ class ShipMerge(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': tmp.name})
+        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': tmp.name, 'PANE_SESSIONS_DB': os.path.join(tmp.name, 'no-pane.db')})
         env.start()
         self.addCleanup(env.stop)
         import ledger
 
-        ledger.record_decision('o/r', 7, HEAD, 'Merge', page='/p/review.html', via='card')  # the person's Merge for this head (fix 8)
+        # the person's Merge for this head (fix 8, sf#412)
+        ledger.record_decision('o/r', 7, HEAD, 'Merge', page='/p/review.html', via='card', by='you')
 
     def notes(self):
         import ledger
@@ -134,7 +135,7 @@ class ShipMerge(unittest.TestCase):
         import ledger
 
         ledger.decision_path('o/r', 7, HEAD).unlink()
-        ledger.record_decision('o/r', 7, 'b' * 40, 'Merge', via='card')
+        ledger.record_decision('o/r', 7, 'b' * 40, 'Merge', via='card', by='you')
         _, run = self.rebased(self.REBASED, self.GREEN)
         self.assertEqual(run()['merged'], HEAD)
         ledger.record_decision('o/r', 7, 'b' * 40, 'Send back', via='card')
@@ -214,7 +215,7 @@ class ShipMerge(unittest.TestCase):
         with self.assertRaisesRegex(ship_merge.Refused, 'o/r#8 has no decision for head aaaaaaaaaaaa'):
             ship_merge.ship('o/r', 8, HEAD, gh=gh, notes_of=lambda repo, pr: [], fire=lambda *a, **k: {}, out=print, sleep=lambda s: None)
         self.assertFalse([c for c in gh.calls if str(c[2]).endswith('/merge')], 'nothing merged')
-        ledger.record_decision('o/r', 8, HEAD, 'Merge', via='card')
+        ledger.record_decision('o/r', 8, HEAD, 'Merge', via='card', by='you')
         done = ship_merge.ship(
             'o/r', 8, HEAD, gh=gh, notes_of=lambda repo, pr: [], fire=lambda *a, **k: {}, out=print, sleep=lambda s: None
         )

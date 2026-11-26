@@ -12,8 +12,9 @@
                                        macOS; on Linux a systemd user service bound to pane-remote-daemon (PartOf, WantedBy) and a
                                        drop-in giving pane-remote-daemon `ExecStartPre=-… sync --no-card`, so every Pane start installs
     profile_sync.py bootstrap [--dir D] a new machine: clone software-factory (or fast-forward a clean checkout of main) into D (default
-                                       ~/Workspace/software-factory), install the profiles from it and its service. Rerunning it
-                                       changes nothing that is already in place
+                                       ~/Workspace/software-factory), install the profiles from it, its service, and the queue keeper's
+                                       service, loaded (pane/live.py, sf#411). Rerunning it changes nothing that is already in place
+                                       (pane/setup bootstrap runs it)
 
 The card (pane/cards.py, pane/choices.py: 3 answers, one recommended):
     Swap now           pane/setup install --replace: the runs under way read the new file at their next step
@@ -413,7 +414,10 @@ def bootstrap(folder, run=subprocess.run):
         moved = 'updated' if git('rev-parse', 'HEAD', cwd=folder).stdout.strip() != before else 'unchanged'
     installed = install_from(folder)
     service = service_install(root=folder, run=run)
-    return {'checkout': str(folder), 'git': moved, 'install': installed, 'service': service}
+    import live  # sf#411: the queue keeper keeps this checkout at origin/main and installs from it on every pass
+
+    keeper = live.keeper_service_install(folder)
+    return {'checkout': str(folder), 'git': moved, 'install': installed, 'service': service, 'keeper': keeper}
 
 
 def install_from(root):

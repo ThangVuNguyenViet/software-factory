@@ -70,7 +70,7 @@ class Tabs(unittest.TestCase):
         cards.wait_for_answer = self.wait
         got = self.relay('1be1e49b')
         self.assertEqual(len(self.posts), 1, 'the second tab posted the card again')
-        self.assertEqual(got, {'answer': 'Email it'})
+        self.assertEqual(got['answer'], 'Email it')
         self.assertEqual(self.waits[-1]['panel'], 'e38e3733', "the second tab waits on the first card's answer")
         self.assertEqual(self.waits[-1]['asked_at'], '2026-11-26T19:39:04.000Z')
 
@@ -101,7 +101,7 @@ class Tabs(unittest.TestCase):
     def test_a_card_answered_by_someone_else_is_asked_again_not_waited_on_forever(self):
         self.answers = [{'by': 'autopilot', 'answer': 'Skip it'}, {'by': cards.PERSON, 'answer': 'Email it'}]
         got = self.relay('e38e3733')
-        self.assertEqual(got, {'answer': 'Email it'})
+        self.assertEqual((got['answer'], got['by']), ('Email it', cards.PERSON))
         self.assertEqual(len(self.posts), 2)
 
     def test_a_closed_card_is_not_resumed_by_the_next_post(self):
