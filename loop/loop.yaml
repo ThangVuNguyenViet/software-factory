@@ -70,7 +70,7 @@ eligibility:
 
 # The queue keeper (scripts/keeper.py, owner 2026-11-26): every workable open ticket is queued or running, in code. Workable is
 # eligibility.workable: open, ready-for-agent, none of the hold labels, every blocker closed, no open PR, no worker on it. It runs on
-# Pane's events (pane_watch.py) and a heartbeat, for each repo of ticket-sources.json with a `keeper` entry (its `session` is where
+# Pane's events (pane/events.py) and a heartbeat, for each repo of ticket-sources.json with a `keeper` entry (its `session` is where
 # that repo's workers join). It starts with the harness above, never into `forbidden_sessions`.
 keeper:
   cap: 4                    # workers running at once across the repos

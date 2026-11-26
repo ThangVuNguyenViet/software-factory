@@ -70,7 +70,7 @@ FAKE_RUNPANE = textwrap.dedent("""\
         print(json.dumps({'ok': True, 'runs': state['runs']}))
     elif args[:2] == ['profiles', 'launch']:
         prompt = args[args.index('--prompt') + 1]
-        ref = prompt.split('Member: ')[1].strip()
+        ref = prompt.split('Member: ')[1].split()[0]  # the brief ends with the worker-contract pointer (#389)
         n = len(state['runs']) + 1
         run = {'id': f'run-{n}', 'paneId': f'pane-{ref}', 'prompt': prompt, 'state': 'running', 'profile': args[2], 'ref': ref,
                'history': [], 'updatedAt': '2026-11-26T00:00:00Z'}
