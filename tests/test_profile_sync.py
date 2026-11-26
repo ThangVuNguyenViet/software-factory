@@ -243,6 +243,34 @@ class OneCardAfterFifteenMinutes(Fixture):
         self.assertIn('1.0.0', self.installed())
         self.assertEqual(len(self.posted), 1)
 
+    def test_a_card_pane_could_not_show_is_asked_again_on_the_next_heartbeat(self):
+        import cards
+
+        self.at(0)
+        profile_sync.sync(popen=self.popen)
+        self.at(15)
+        key = profile_sync.sync(popen=self.popen)['key']
+
+        def unavailable(args):
+            raise cards.Unavailable('Pane is not running')
+
+        with mock.patch('sys.stdout', io.StringIO()):
+            self.assertIsNone(profile_sync.card(key, ask=unavailable))
+        self.at(17)
+        self.assertTrue(profile_sync.sync(popen=self.popen)['carded'])
+        self.assertEqual(len(self.posted), 2)
+
+    def test_the_card_goes_out_as_a_script_outside_any_tab(self):
+        os.environ.update(PANE_SESSION_DIR='/s', PANE_PANEL_ID='p1')
+        seen = []
+        self.at(0)
+        profile_sync.sync(popen=self.popen)
+        self.at(15)
+        profile_sync.sync(popen=lambda command, **kwargs: seen.append(kwargs['env']))
+        self.assertNotIn('PANE_SESSION_DIR', seen[0])
+        self.assertNotIn('PANE_PANEL_ID', seen[0])
+        self.assertEqual(seen[0]['PANE_DIR'], str(self.pane_dir))
+
     def test_a_card_for_a_set_that_moved_on_is_not_asked(self):
         self.assertIsNone(profile_sync.card('not-the-key', ask=lambda a: self.fail('asked')))
 

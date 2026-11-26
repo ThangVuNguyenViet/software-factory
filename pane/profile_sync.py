@@ -171,9 +171,18 @@ def post_card(key, popen=subprocess.Popen):
             [sys.executable, str(Path(__file__).resolve()), 'card', '--key', key],
             stdout=out,
             stderr=subprocess.STDOUT,
-            env={**os.environ, 'PANE_DIR': str(pane_dir()), 'PANE_RUNPANE_BIN': runpane_bin()},
+            env={**outside_env(), 'PANE_DIR': str(pane_dir()), 'PANE_RUNPANE_BIN': runpane_bin()},
             start_new_session=True,
         )
+
+
+TAB_VARS = ('PANE_SESSION_DIR', 'PANE_ORCHESTRATION_SESSION_ID', 'PANE_PANEL_ID', 'PANE_SESSION_ID')
+
+
+def outside_env():
+    """The environment without the Pane tab a sync may have started in (a merge in an agent's tab): the card is the machine's, so it
+    goes out as a script outside any tab (pane/cards.py asker 'outside'), never as that tab's blocked report."""
+    return {k: v for k, v in os.environ.items() if k not in TAB_VARS}
 
 
 def card_args(record):
@@ -206,7 +215,16 @@ def card(key, ask=None):
     record = load()
     if record.get('key') != key:
         return None
-    result = ask(card_args(record))
+    try:
+        result = ask(card_args(record))
+    except cards.Unavailable as why:
+        with Locked():
+            record = load()
+            if record.get('key') == key:
+                record.pop('carded', None)  # the next heartbeat asks again
+                save(record)
+        print(f'the card was not shown: {why}')
+        return None
     answer = (cards.picks(result, 1) or [''])[0]
     with Locked():
         record = load()
