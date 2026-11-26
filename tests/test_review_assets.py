@@ -28,10 +28,10 @@ class ReviewAssets(unittest.TestCase):
             for name in ('inbox-before.png', 'inbox-after.png', 'lonely-before.png'):
                 (shots / name).write_bytes(b'png')
             (Path(tmp) / 'system.md').write_text(SYSTEM)
-            found = review_assets.load(tmp)
+            found = review_assets.load(tmp, animate=lambda graph: '<html>drawn</html>' if graph['source'].startswith('flowchart') else '')
         self.assertEqual([p['screen'] for p in found['pairs']], ['inbox'])
         self.assertTrue(found['pairs'][0]['after'].startswith('data:image/png;base64,'))
-        self.assertEqual(len(found['graphs']), 2)
+        self.assertEqual([g['animated'] for g in found['graphs']], ['<html>drawn</html>', ''])
 
     def test_nothing_recorded_is_empty_not_an_error(self):
         self.assertEqual(review_assets.load(None), {'graphs': [], 'pairs': [], 'reference': {}, 'reuse': {}})

@@ -312,32 +312,58 @@ class Page(unittest.TestCase):
     PR: ClassVar[dict] = {'number': 9, 'url': 'https://github.com/o/r/pull/9', 'title': 'Landing', 'ref': 'o/r#76', 'head': 'a' * 40,
           'review': '## Spec\n\n- None.', 'diff': ''}  # fmt: skip
 
-    def test_the_reference_is_left_the_built_screen_right_and_the_drift_list_under_them(self):
+    REUSE: ClassVar[dict] = {'base': [{'value': '~/baron-work/proto', 'path': 'docs/base/proto', 'where': 'copied'}], 'max_rewrite': 0.5,
+             'rewrite_reason': '', 'numbers': {'base_lines': 200, 'kept': 20, 'deleted': 180, 'new': 1944, 'share': 0.9, 'files': 3}}  # fmt: skip
+    DIFF = (
+        'diff --git a/web/src/components/Hero.astro b/web/src/components/Hero.astro\nnew file mode 100644\n--- /dev/null\n'
+        '+++ b/web/src/components/Hero.astro\n@@ -0,0 +1,2 @@\n+<section>\n+</section>\n'
+        'diff --git a/web/src/i18n/vi.json b/web/src/i18n/vi.json\n--- a/web/src/i18n/vi.json\n+++ b/web/src/i18n/vi.json\n'
+        '@@ -1,1 +1,2 @@\n {\n+ "hero": "Chào"\n'
+        'diff --git a/web/src/content/loaders/menu.ts b/web/src/content/loaders/menu.ts\nnew file mode 100644\n--- /dev/null\n'
+        '+++ b/web/src/content/loaders/menu.ts\n@@ -0,0 +1,1 @@\n+export const menu = [];\n'
+    )
+
+    def test_built_on_top_of_the_base_reuse_then_new_on_top_then_one_base_built_slider_then_drift(self):
         reference = {'shots': [{'name': 'landing', 'reference': 'data:ref', 'built': 'data:built'}],
                      'drift': [{'where': 'hero', 'width': 1440, 'what': 'serif headline', 'status': 'open'},
                                {'where': 'footer', 'what': 'missing address', 'status': 'fixed'}]}  # fmt: skip
-        page = batch_page.render('', '', [dict(self.PR, reference=reference)], title='#9 Landing', lead='')
-        self.assertLess(page.index('landing: reference'), page.index('landing: built'))
-        self.assertLess(page.index('landing: built'), page.index('serif headline'))
+        page = batch_page.render('', '', [dict(self.PR, reuse=self.REUSE, reference=reference, diff=self.DIFF)], title='#9 Landing', lead='')
+        self.assertIn('<h3>Built on top of docs/base/proto</h3>', page)
+        self.assertNotIn('Reference beside', page)
+        order = [page.index(x) for x in ('Built on top of', '<h4>Reuse</h4>', '<h4>What is new on top</h4>', 'type="range"', 'serif headline')]
+        self.assertEqual(order, sorted(order))
+        new = page[page.index('What is new on top') : page.index('type="range"')]
+        for group in ('Astro components', 'EN/VI strings', 'Content loaders'):
+            self.assertIn(group, new)
+        self.assertIn('web/src/components/Hero.astro</code> +2', new)
+        slider = page[page.index('class="base-slider"') :]
+        self.assertIn('<img src="data:ref" alt="landing: base">', slider)  # the Base before, under the build
+        self.assertIn('<img class="top" src="data:built" alt="landing: built">', slider)
+        self.assertIn('<span class="tag">Base</span>', slider)
         self.assertIn('Drift: 1 open', page)
         self.assertIn('<li class="fixed">', page)
 
-    def test_the_reuse_section_names_the_base_counts_lines_and_flags_a_rewrite(self):
-        reuse = {'base': [{'value': '~/baron-work/proto', 'path': 'docs/base/proto', 'where': 'copied'}], 'max_rewrite': 0.5,
-                 'rewrite_reason': '', 'numbers': {'base_lines': 200, 'kept': 20, 'deleted': 180, 'new': 1944, 'share': 0.9}}  # fmt: skip
-        page = batch_page.render('', '', [dict(self.PR, reuse=reuse)], title='#9 Landing', lead='')
-        self.assertIn('<h3>Reuse</h3>', page)
+    def test_the_reuse_table_names_the_base_counts_what_is_kept_verbatim_and_flags_a_rewrite(self):
+        page = batch_page.render('', '', [dict(self.PR, reuse=self.REUSE)], title='#9 Landing', lead='')
+        self.assertIn('<h4>Reuse</h4>', page)
         self.assertIn('docs/base/proto</code> (copied in)', page)
+        self.assertIn('20 (10%)', page)
         self.assertIn('180 (90%)', page)
         self.assertIn('1944', page)
         self.assertIn('No "Rewrite reason:" line', page)
-        reuse['rewrite_reason'] = 'new framework'
+        self.assertNotIn('type="range"', page)  # no Base screenshot, no slider
+        reuse = dict(self.REUSE, rewrite_reason='new framework')
         self.assertIn('Rewrite reason: new framework', batch_page.render('', '', [dict(self.PR, reuse=reuse)], title='t', lead=''))
 
-    def test_a_pr_with_neither_has_no_reference_or_reuse_section(self):
+    def test_a_base_named_by_url_titles_the_section(self):
+        reuse = {'base': [{'value': 'https://claude.ai/public/artifacts/abc'}], 'numbers': {'new': 12}}
+        page = batch_page.render('', '', [dict(self.PR, reuse=reuse)], title='t', lead='')
+        self.assertIn('<h3>Built on top of https://claude.ai/public/artifacts/abc</h3>', page)
+
+    def test_a_pr_with_neither_has_no_built_on_top_section(self):
         page = batch_page.render('', '', [self.PR], title='#9 Landing', lead='')
-        self.assertNotIn('Reference beside', page)
-        self.assertNotIn('<h3>Reuse</h3>', page)
+        self.assertNotIn('Built on top of', page)
+        self.assertNotIn('<h4>Reuse</h4>', page)
 
     def test_review_assets_loads_the_reference_the_built_screen_and_the_base(self):
         with tempfile.TemporaryDirectory() as tmp:

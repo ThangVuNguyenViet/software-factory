@@ -2,9 +2,11 @@
 
     capture(repo, screens, folder, base)  runs the repository's scripts/ship/capture-pairs.mjs (hackathon): it serves the base and
                                           the branch and writes pairs/<screen>-before.png and -after.png into `folder`
-    load(folder)                          -> {'graphs': [{title, source}], 'pairs': [{screen, before, after}]}: the Mermaid fences of
+    load(folder, animate=...)             -> {'graphs': [{title, source, animated}], 'pairs': [{screen, before, after}]}: the Mermaid fences of
                                           folder/system.md (written by the one fresh reviewer, in the same call as its review) and the
-                                          pairs as image data URIs, so the page is one file wherever it is opened
+                                          pairs as image data URIs, so the page is one file wherever it is opened; each graph's
+                                          `animated` is archify's finalized page of it (pane/archify_graph.py), '' when archify
+                                          is missing or refuses it, and the page then draws the Mermaid
     load(folder)['reference']             the reference beside the built screen and the drift list; ['reuse'] the Base and its numbers
     zoom_js(repo)                         the pan-and-zoom script of scripts/ship/diagram-zoom.js, or ''
 
@@ -16,7 +18,11 @@ import base64
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import archify_graph  # noqa: E402
 
 CAPTURE = Path('scripts/ship/capture-pairs.mjs')
 ZOOM = Path('scripts/ship/diagram-zoom.js')
@@ -92,12 +98,13 @@ def reuse(folder):
     return {k: record.get(k) for k in ('base', 'max_rewrite', 'rewrite_reason')} | {'numbers': record.get('reuse') or {}}
 
 
-def load(folder):
+def load(folder, animate=archify_graph.animate):
     folder = Path(folder) if folder else None
     if folder is None or not folder.is_dir():
         return {'graphs': [], 'pairs': [], 'reference': {}, 'reuse': {}}
     system = folder / 'system.md'
-    return {'graphs': graphs(system.read_text()) if system.is_file() else [], 'pairs': pairs(folder),
+    drawn = [dict(g, animated=animate(g) if animate else '') for g in (graphs(system.read_text()) if system.is_file() else [])]
+    return {'graphs': drawn, 'pairs': pairs(folder),
             'reference': reference(folder), 'reuse': reuse(folder)}  # fmt: skip
 
 

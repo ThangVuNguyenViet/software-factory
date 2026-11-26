@@ -9,12 +9,15 @@
 3. one verdict line per PR: Approved, or its Must-Fix list, and whether it still merges cleanly on main.
 
 The page is a live HTML file opened with `runpane panels open --file` (sf#377, scripts allowed there; Pane's Summary sandbox is not
-used), and the Approvals card carries only the decision and a link to it. Per PR the order is: its graphs and statechart (Mermaid,
-from the one fresh reviewer's system.md), then the UI before/after pairs, then the diff, collapsed. A page with no graph runs no
-script and loads nothing. Each `pr` is a dict with number, url, title, ref, head, summary, review, diff and conflicts, and
-optionally graphs ([{title, source}]), pairs ([{screen, before, after}], image data URIs), reference ({shots: [{name,
-reference, built}], drift: [{where, what, width, status}]}: the published artifact left, the built screen right, the drift list
-under them), reuse ({base: [{value, path, where}], numbers: {base_lines, kept, deleted, new, share}, max_rewrite, rewrite_reason})
+used), and the Approvals card carries only the decision and a link to it. Per PR the order is (owner, 2026-11-26, fix 13): its graphs
+(from the one fresh reviewer's system.md: archify's finalized animated lifecycle when pane/archify_graph.py drew it, else Mermaid),
+then "Built on top of <base>" (the Reuse table, what is new on top, then the Base and the build on one Base/Built slider, the drift
+list under it), then the UI before/after pairs, each on the Now/After slider of the hackathon's scripts/ship/review-page.mjs, then
+the diff, collapsed. A page that shows a before and an after with no slider is refused (MissingSlider). A page with no Mermaid
+graph and no slider runs no script and loads nothing. Each `pr` is a dict with number, url, title, ref, head, summary, review,
+diff and conflicts, and optionally graphs ([{title, source, animated}]), pairs ([{screen, before, after}], image data URIs),
+reference ({shots: [{name, reference, built}], drift: [{where, what, width, status}]}: the Base's screen and the built screen at
+the same width, and the drift list), reuse ({base: [{value, path, where}], numbers: {base_lines, kept, deleted, new, share}, max_rewrite, rewrite_reason})
 and updated (a revised page, after the
 owner sent changes back). `unchanged` lists the tickets whose work was already in place: [{ref, summary}]. The module parses on
 Python 3.9 (macOS's /usr/bin/python3).
@@ -218,12 +221,18 @@ table.diff td.sg{width:16px;user-select:none}tr.add td{background:var(--add)}tr.
 .tok-kw{color:var(--kw)}.tok-str{color:var(--str)}.tok-com{color:var(--com);font-style:italic}.tok-num{color:var(--num)}
 .cut{padding:6px 10px;color:var(--muted)}
 .updated{color:#0a3069;background:#ddf4ff}.graph,.pairs{margin:10px 0}
-.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0}.pair figure{margin:0}.pair img{max-width:100%;border:1px solid var(--line);border-radius:6px}
-.pair figcaption{font-size:12px;color:var(--muted)}pre.mermaid{background:transparent;margin:0}
-.side{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0}.side figure{margin:0}.side img{max-width:100%;border:1px solid var(--line);border-radius:6px}
-.side figcaption{font-size:12px;color:var(--muted)}ul.drift li.open{color:var(--delx)}ul.drift li.fixed{color:var(--muted);text-decoration:line-through}
+.pair{margin:8px 0}.pair h4{margin:8px 0 4px;font-size:13px}pre.mermaid{background:transparent;margin:0}
+ul.drift li.open{color:var(--delx)}ul.drift li.fixed{color:var(--muted);text-decoration:line-through}
 .reuse .flag{background:var(--del);padding:6px 10px;border-radius:6px}
 .zoombox{border:1px solid var(--line);border-radius:6px;overflow:auto}
+.tag{font:500 12px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted)}
+.compare{position:relative;line-height:0;overflow:hidden;--at:50%}.compare img{display:block;width:100%;height:auto;border:1px solid var(--line)}
+.compare .top{position:absolute;inset:0;width:100%;clip-path:inset(0 calc(100% - var(--at)) 0 0)}
+.compare .line{position:absolute;top:0;bottom:0;left:var(--at);width:2px;background:var(--num)}
+.slider{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;margin:4px 0 12px}
+input[type=range]{width:100%;accent-color:var(--num)}
+iframe.archify{display:block;width:100%;height:560px;border:1px solid var(--line);border-radius:6px;background:var(--code)}
+.groups td:first-child{white-space:nowrap}
 details.diffs>summary{cursor:pointer;font-weight:600;margin:10px 0}
 """
 
@@ -355,50 +364,123 @@ def file_block(file, budget):
 
 
 def graphs_html(pr):
-    """The PR's graphs, each a Mermaid diagram in a pan-and-zoom box; the diagram's source stays as text until Mermaid draws it."""
+    """The PR's graphs. A graph archify drew (pane/archify_graph.py, review_assets.load sets `animated`) is its finalized page,
+    embedded whole so its Flow/Live toggle, Route, Lens, Export and legend work, with the Mermaid source under it; a graph archify
+    did not draw stays a Mermaid diagram in a pan-and-zoom box, drawn when the page loads."""
     out = []
     for graph in pr.get('graphs') or []:
         title = f'<h3>{e(graph["title"])}</h3>' if graph.get('title') else ''
+        if graph.get('animated'):
+            out.append(
+                f'<div class="graph">{title}<iframe class="archify" {ARCHIFY_MARKER} title="{e(graph.get("title") or "Graph")}" '
+                f'srcdoc="{e(graph["animated"])}"></iframe><details><summary class="muted">Mermaid source</summary>'
+                f'<pre>{e(graph["source"])}</pre></details></div>'
+            )
+            continue
         out.append(f'<div class="graph">{title}<div class="zoombox"><pre class="mermaid">{e(graph["source"])}</pre></div></div>')
     return ''.join(out)
 
 
-def pairs_html(pr):
-    """The screens the PR changes, before beside after."""
-    rows = ''.join(
-        f'<div class="pair"><figure><img alt="{e(p["screen"])} before" src="{e(p["before"])}"><figcaption>{e(p["screen"])}: before</figcaption></figure>'
-        f'<figure><img alt="{e(p["screen"])} after" src="{e(p["after"])}"><figcaption>{e(p["screen"])}: after</figcaption></figure></div>'
-        for p in pr.get('pairs') or []
+def compare_html(name, before, after, index=0, words=('Now', 'After')):
+    """One screen as the hackathon review page shows it (scripts/ship/review-page.mjs `screenSection`, the same markup and CSS): the
+    after laid over the before, and a range input that moves the line between them."""
+    left, right = words
+    return (
+        f'<div class="pair"><h4>{e(name)}</h4><div class="compare" style="--at:50%"><img src="{e(before)}" alt="{e(name)}: {e(left.lower())}">'
+        f'<img class="top" src="{e(after)}" alt="{e(name)}: {e(right.lower())}"><div class="line"></div></div>'
+        f'<div class="slider"><span class="tag">{e(left)}</span><input type="range" min="0" max="100" value="50" '
+        f'aria-label="Move between {e(left.lower())} and {e(right.lower())}, screen {index + 1}"><span class="tag">{e(right)}</span></div></div>'
     )
+
+
+def pairs_html(pr):
+    """The screens the PR changes, each before and after on one Now/After slider."""
+    rows = ''.join(compare_html(p['screen'], p['before'], p['after'], k) for k, p in enumerate(pr.get('pairs') or []))
     return f'<div class="pairs"><h3>Screens before and after</h3>{rows}</div>' if rows else ''
 
 
-def reference_html(pr):
-    """The published artifact the ticket names, left, beside the built screen, right, at each width, and the drift list under them."""
+def base_name(pr):
+    """What the work is built on, as the ticket's Base line names it (pane/ticket_base.py): its paths, branches or artifact URLs."""
+    bases = (pr.get('reuse') or {}).get('base') or []
+    named = [b.get('path') or b.get('value') for b in bases if b.get('path') or b.get('value')]
+    return ', '.join(named) or 'the Base'
+
+
+GROUPS = (  # (what, test on a file path): a file goes to the first that matches, and the page lists them in this order
+    ('Tests', re.compile(r'(^|/)(tests?|__tests__|spec)/|[._-](test|spec)\.[^/]+$')),
+    ('EN/VI strings', re.compile(r'(^|/)(i18n|locales?|lang|strings|messages)/|(^|/)(en|vi)(\.[\w-]+)?\.(json|ya?ml|ts|js)$')),
+    ('Content loaders', re.compile(r'(^|/)content/|loader|(^|/)data/')),
+    ('Astro components', re.compile(r'\.astro$')),
+    ('UI components', re.compile(r'\.(tsx|jsx|vue|svelte|dart)$')),
+    ('Styles', re.compile(r'\.(css|scss|sass|less)$')),
+    ('Images', re.compile(r'\.(png|jpe?g|webp|gif|svg)$', re.IGNORECASE)),
+    ('Docs', re.compile(r'\.(md|mdx|txt)$')),
+    ('Code', re.compile(r'')),
+)
+LISTED = 4  # files named per group; the rest are counted
+
+
+def new_on_top(files):
+    """The lines the change adds on top of its Base, grouped by what they are: [(what, lines added, files by lines added)]."""
+    found = {}
+    for file in files:
+        if file['additions'] == 0:
+            continue
+        what = next(name for name, test in GROUPS if test.search(file['path']))
+        found.setdefault(what, []).append(file)
+    order = [name for name, _ in GROUPS]
+    return [(what, sum(f['additions'] for f in found[what]), sorted(found[what], key=lambda f: -f['additions']))
+            for what in sorted(found, key=order.index)]  # fmt: skip
+
+
+def built_on_html(pr):
+    """Built on top of <base> (owner, 2026-11-26): the work is built ON the ticket's Base, not an imitation of it. First the Reuse
+    table (what the change carries verbatim from the Base), then what is new on top, grouped, then the Base and the build as one
+    Base/Built slider per screen (the Base before, the build after), with the drift list under it."""
+    reuse = pr.get('reuse') or {}
     found = pr.get('reference') or {}
-    rows = ''.join(
-        f'<div class="side"><figure><img alt="{e(s["name"])} reference" src="{e(s["reference"])}"><figcaption>{e(s["name"])}: reference</figcaption></figure>'
-        + (f'<figure><img alt="{e(s["name"])} built" src="{e(s["built"])}"><figcaption>{e(s["name"])}: built</figcaption></figure>'
-           if s.get('built') else f'<figure><p class="verdict fix">No built screen captured for {e(s["name"])}</p></figure>')
-        + '</div>'
-        for s in found.get('shots') or []
-    )  # fmt: skip
-    if not rows:
+    if not reuse.get('base') and not found.get('shots'):
         return ''
-    drift = found.get('drift') or []
-    still = [d for d in drift if d.get('status', 'open') == 'open']
-    items = ''.join(
-        f'<li class="{e(d.get("status", "open"))}">{e(d.get("where") or "screen")}'
-        f'{" at " + e(d["width"]) if d.get("width") else ""}: {e(d["what"])}{" (fixed)" if d.get("status") == "fixed" else ""}</li>'
-        for d in drift
-    )
-    head = f'Drift: {len(still)} open' if still else 'No open drift'
-    listed = f'<ul class="drift">{items}</ul>' if items else ''
-    return f'<div class="reference"><h3>Reference beside the built screen</h3>{rows}<p class="verdict{" fix" if still else ""}">{e(head)}</p>{listed}</div>'
+    parts = [f'<div class="built-on"><h3>Built on top of {e(base_name(pr))}</h3>', reuse_html(pr)]
+    groups = new_on_top(pr.get('files') or [])
+    if groups:
+        rows = ''.join(
+            f'<tr><td>{e(what)}</td><td class="num-add">+{lines}</td><td>{len(listed)}</td><td>'
+            + ', '.join(f'<code>{e(f["path"])}</code> +{f["additions"]}' for f in listed[:LISTED])
+            + (f' and {len(listed) - LISTED} more' if len(listed) > LISTED else '') + '</td></tr>'
+            for what, lines, listed in groups
+        )  # fmt: skip
+        parts.append(
+            '<div class="new-on-top"><h4>What is new on top</h4><table class="groups"><thead><tr><th>What</th><th>Lines</th>'
+            f'<th>Files</th><th>Most added</th></tr></thead><tbody>{rows}</tbody></table></div>'
+        )
+    shots = found.get('shots') or []
+    if shots:
+        slides = ''.join(
+            compare_html(s['name'], s['reference'], s['built'], k, ('Base', 'Built')) if s.get('built')
+            else f'<div class="pair"><h4>{e(s["name"])}</h4><img src="{e(s["reference"])}" alt="{e(s["name"])}: base">'
+                 f'<p class="verdict fix">No built screen captured for {e(s["name"])}</p></div>'
+            for k, s in enumerate(shots)
+        )  # fmt: skip
+        drift = found.get('drift') or []
+        still = [d for d in drift if d.get('status', 'open') == 'open']
+        items = ''.join(
+            f'<li class="{e(d.get("status", "open"))}">{e(d.get("where") or "screen")}'
+            f'{" at " + e(d["width"]) if d.get("width") else ""}: {e(d["what"])}{" (fixed)" if d.get("status") == "fixed" else ""}</li>'
+            for d in drift
+        )
+        head = f'Drift: {len(still)} open' if still else 'No open drift'
+        listed = f'<ul class="drift">{items}</ul>' if items else ''
+        parts.append(
+            f'<div class="base-slider"><h4>The Base and the build</h4>{slides}<p class="verdict{" fix" if still else ""}">{e(head)}</p>{listed}</div>'
+        )
+    parts.append('</div>')
+    return ''.join(parts)
 
 
 def reuse_html(pr):
-    """The ticket's Base, how much of it the change keeps, and a rewrite flagged unless the PR or the ticket says why."""
+    """What the change carries verbatim from its Base: the Base, its files and lines kept, and a rewrite flagged unless the PR or
+    the ticket says why."""
     found = pr.get('reuse') or {}
     bases = found.get('base') or []
     if not bases:
@@ -407,13 +489,13 @@ def reuse_html(pr):
         f'<code>{e(b.get("path") or b["value"])}</code>' + (' (copied in)' if b.get('where') == 'copied' else '') for b in bases
     )
     n = found.get('numbers') or {}
-    parts = [f'<div class="reuse"><h3>Reuse</h3><p>Base: {named}</p>']
+    parts = [f'<div class="reuse"><h4>Reuse</h4><p>Base: {named}</p>']
     if n.get('base_lines'):
         limit = found.get('max_rewrite', 0.5)
         parts.append(
-            f'<table><thead><tr><th>Base lines</th><th>Kept</th><th>Deleted or replaced</th><th>New lines</th></tr></thead><tbody>'
-            f'<tr><td>{n["base_lines"]}</td><td class="num-add">{n["kept"]}</td><td class="num-del">{n["deleted"]} ({n["share"]:.0%})</td>'
-            f'<td>{n.get("new", 0)}</td></tr></tbody></table>'
+            '<table><thead><tr><th>Base files</th><th>Base lines</th><th>Kept verbatim</th><th>Deleted or replaced</th><th>New lines</th></tr></thead><tbody>'
+            f'<tr><td>{n.get("files", "")}</td><td>{n["base_lines"]}</td><td class="num-add">{n["kept"]} ({1 - n["share"]:.0%})</td>'
+            f'<td class="num-del">{n["deleted"]} ({n["share"]:.0%})</td><td>{n.get("new", 0)}</td></tr></tbody></table>'
         )
         if n['share'] > limit:
             reason = found.get('rewrite_reason')
@@ -433,9 +515,8 @@ def pr_section(index, pr, budget):
         f'<section id="pr-{pr["number"]}"><h2>{index}. <a href="{e(pr["url"])}">#{pr["number"]}</a> {e(pr.get("title", ""))}{updated}</h2>',
         f'<p class="muted">Ticket {e(pr.get("ref", ""))} · head <code>{e(pr.get("head", "")[:12])}</code> · {counts(adds, dels)} in {len(files)} files</p>',
         verdict(pr),
-        reuse_html(pr),
         graphs_html(pr),
-        reference_html(pr),
+        built_on_html(pr),
         pairs_html(pr),
     ]
     if (pr.get('summary') or '').strip():
@@ -461,21 +542,48 @@ def pr_section(index, pr, budget):
 
 
 MERMAID = 'https://cdn.jsdelivr.net/npm/mermaid@11.4.1/+esm'  # the version scripts/ship/review-page.mjs in the hackathon uses
+ARCHIFY_MARKER = 'data-archify-graph="1"'
+SLIDER_JS = (  # scripts/ship/review-page.mjs's slider script, as is
+    "for (const compare of document.querySelectorAll('.compare')) {"
+    "compare.nextElementSibling.querySelector('input').addEventListener('input', (event) => compare.style.setProperty('--at', event.target.value + '%'));"
+    '}'
+)
 
 
-def live_script(zoom_js):
-    """What draws the graphs: Mermaid, then the pan-and-zoom script the hackathon's review page inlines (scripts/ship/diagram-zoom.js).
-    Only a page with a graph gets it."""
-    return (
-        '<script type="module">'
+def live_script(zoom_js, mermaid=True, slider=False):
+    """What the page runs: the Now/After slider (only with a slider), then Mermaid and the pan-and-zoom script the hackathon's review
+    page inlines (scripts/ship/diagram-zoom.js), only with a graph archify did not draw."""
+    if not (mermaid or slider):
+        return ''
+    drawn = (
         f"const {{ default: mermaid }} = await import('{MERMAID}');"
         "const dark = matchMedia('(prefers-color-scheme: dark)').matches;"
         "mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default' });"
         "await mermaid.run({ querySelector: 'pre.mermaid', suppressErrors: true }).catch(() => {});"
         f'{zoom_js or ""}'
         "if (typeof zoomDiagrams === 'function') zoomDiagrams(document);"
-        '</script>'
-    )
+    ) if mermaid else ''  # fmt: skip
+    return f'<script type="module">{SLIDER_JS if slider else ""}{drawn}</script>'
+
+
+PAIR_END = re.compile(r'<p class="verdict|<h3|<details|</section|<div class="new-on-top"|<div class="base-slider"')
+
+
+def missing_sliders(page):
+    """The screens a page shows with both a before and an after image but no slider between them (owner, 2026-11-26: every
+    screen with both gets the Now/After slider). render() refuses to build such a page."""
+    missing = []
+    for block in page.split('<div class="pair">')[1:]:
+        end = PAIR_END.search(block)
+        block = block[: end.start()] if end else block
+        if len(re.findall(r'<img\b', block)) >= 2 and 'type="range"' not in block:
+            name = re.search(r'<h4>(.*?)</h4>|alt="([^":]*)', block)
+            missing.append(html.unescape(name.group(1) or name.group(2)) if name else '(unnamed)')
+    return missing
+
+
+class MissingSlider(ValueError):
+    """A review page that shows a before and an after with no slider."""
 
 
 def unchanged_html(unchanged):
@@ -506,12 +614,17 @@ def render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=No
         if lead is not None
         else (f'Map {e(map_ref)}. ' if map_ref else '') + 'Each PR merges only at the head shown here. Decide each one on the card.'
     )
-    live = live_script(zoom_js) if any(pr.get('graphs') for pr in prs) else ''
+    mermaid = any(not g.get('animated') for pr in prs for g in pr.get('graphs') or [])
+    body = ''.join(sections)
+    live = live_script(zoom_js, mermaid=mermaid, slider='class="compare"' in body)
     system = system_view(prs) if prs and not single else ''
     nav = '' if single else f'<nav><ol>{toc}</ol></nav>'
+    missing = missing_sliders(body)
+    if missing:
+        raise MissingSlider(f'screens with a before and an after but no slider: {", ".join(missing)}')
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<title>{e(title)}</title><style>{STYLE}</style></head><body><main>'
         f'<h1>{e(title)}</h1><p class="muted">{lead}</p>'
-        f'{nav}{system}{"".join(sections)}{unchanged_html(unchanged)}</main>{live}</body></html>\n'
+        f'{nav}{system}{body}{unchanged_html(unchanged)}</main>{live}</body></html>\n'
     )
