@@ -10,7 +10,7 @@
 # the page; a stopped round records its outcome and ends on one card; the owner's changes start a new run.
 format: pane-profile/1
 name: sf-ticket
-version: 0.3.0
+version: 0.3.1
 extends: greenfield@^1.0
 title: Build a ticket, review it, and wait for the owner's Merge
 description: The survey checks the run's worktree, the builder builds test-first, scripts run the preflight, the gate and the page, the reviewers read the head, QA tries it, and the owner merges from the review page.

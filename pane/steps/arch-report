@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The one code node of sf-improve-architecture (sf#378): after the architect writes its HTML report, open it beside the run in Pane and
-attach it to the run's to-do when there is one. Exit 0 (outcome `opened`) when the report exists and is a page; exit 1 (`missing`) when
-it is absent, empty or not HTML, so the owner is asked instead of being handed nothing.
+attach it to the run's to-do when there is one. Exit 0 (outcome `opened`) when the report exists, is a page, and Pane opened it
+(`panels open --file`, its answer recorded in $PANE_SCRATCH_DIR/page-opened.json by pane/page_opened.py); exit 1 (`missing`) when it is
+absent, empty or not HTML, or Pane did not open it (the run is then reported failed with a note), so the owner is never handed nothing.
 
     arch-report open [--report FILE]
     arch-report decide [--report FILE]     the audit's decision card: "Is this finding right?" (pane/review_card.py)
@@ -24,6 +25,7 @@ import pane_todos
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import cards
 import review_card
+import page_opened
 
 SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()) / '.pane' / 'scratch')
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
@@ -51,11 +53,13 @@ def open_report(path):
     if problem:
         print(problem)
         return 1
-    opened, done = runpane(
-        'panels', 'open', '--url', path.resolve().as_uri(), '--title', 'Architecture review', '--source', 'agent', '--yes'
-    )
-    if done.returncode != 0 or opened.get('ok') is False:
-        print(f'the page did not open beside the run: {(done.stderr or done.stdout).strip()[:300]}')
+    try:
+        opened = page_opened.open_page(runpane, path, SCRATCH, title='Architecture review')
+    except page_opened.NotOpened as why:
+        print(f'the report was not opened beside the run: {why}')
+        page_opened.fail_run(runpane, f'Run failed: the architecture report was not opened beside the run: {why}')
+        return 1
+    print(f'open in panel {opened["panelId"]}')
     todo = pane_todos.find(runpane, 'Architecture review')
     if pane_todos.attach(runpane, todo, path.resolve(), 'Architecture review'):
         print(f'attached to {todo}')

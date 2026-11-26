@@ -18,7 +18,7 @@
 # `Rewrite reason:` line. A ticket with no reference artifact reviews as before.
 format: pane-profile/1
 name: sf-matt-ticket
-version: 0.6.0
+version: 0.6.1
 title: Build one ticket of a batch, test-first, with a two-axis review
 description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR gets its own review page and its own decision card (Are these changes good?).
 loop_limit: 6
@@ -143,7 +143,12 @@ flow:
   ready:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" done'
     title: Build and open this PR's review page
-    outcomes: { built: decide, failed: page-failed }
+    outcomes: { built: opened, failed: page-failed }
+  # The page was opened beside the run and Pane said so (panel id and file, page-opened.json), else the run ends failed with a note.
+  opened:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" opened'
+    title: Was the review page opened
+    outcomes: { open: decide, not opened: end }
   page-failed:
     ask: "The review page of this PR was not built; the ready tab says why. Build it again"
     choices: { Build the page again: ready, Stop this ticket: end }
@@ -237,6 +242,7 @@ runs:
     - review: "approved #1"
     - gate: passed
     - ready: built
+    - opened: open
     - decide: decided
     - is-merge: "yes"
     - merge: merged
@@ -257,6 +263,7 @@ runs:
     - review: "approved #2"
     - gate: passed
     - ready: built
+    - opened: open
     - decide: decided
     - is-merge: "yes"
     - merge: merged
@@ -272,6 +279,7 @@ runs:
     - review-ui: "approved #1"
     - gate: passed
     - ready: built
+    - opened: open
     - decide: decided
     - is-merge: "yes"
     - merge: merged
@@ -290,6 +298,7 @@ runs:
     - review: "approved #1"
     - gate: passed
     - ready: built
+    - opened: open
     - decide: decided
     - is-merge: "yes"
     - merge: merged
@@ -303,6 +312,7 @@ runs:
     - review: "approved #1"
     - gate: passed
     - ready: built
+    - opened: open
     - decide: decided
     - is-merge: "no"
     - is-send-back: "yes"
@@ -314,6 +324,7 @@ runs:
     - review: "approved #2"
     - gate: passed
     - ready: built
+    - opened: open
     - decide: decided
     - is-merge: "yes"
     - merge: merged
@@ -327,6 +338,7 @@ runs:
     - review: "approved #1"
     - gate: passed
     - ready: built
+    - opened: open
     - decide: unavailable
     - decision: "Do what is recommended: merge it at the reviewed head, or send it back when the page names a Must-Fix"
     - do-recommended: merge
@@ -345,6 +357,7 @@ runs:
     - review: "approved #1"
     - gate: passed
     - ready: built
+    - opened: open
     - decide: decided
     - is-merge: "yes"
     - merge: merged
@@ -364,9 +377,21 @@ runs:
     - review-ui: "approved #1"
     - gate: passed
     - ready: built
+    - opened: open
     - decide: decided
     - is-merge: "yes"
     - merge: merged
+  page-not-opened:
+    - base: ok
+    - build: "PR ready #1"
+    - kind: plain
+    - deslop: "cleaned #1"
+    - retest: passed
+    - kind-review: plain
+    - review: "approved #1"
+    - gate: passed
+    - ready: built
+    - opened: not opened
   failing-check:
     - base: ok
     - build: "needs you #1"
@@ -381,6 +406,7 @@ runs:
     - review: "approved #1"
     - gate: passed
     - ready: built
+    - opened: open
     - decide: decided
     - is-merge: "yes"
     - merge: merged
@@ -409,6 +435,7 @@ runs:
     - review-ui: "approved #2"
     - gate: passed
     - ready: built
+    - opened: open
     - decide: decided
     - is-merge: "yes"
     - merge: merged

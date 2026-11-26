@@ -12,7 +12,7 @@ ticket scripts, unchanged, and merges their outputs back. An agent step reads wh
 
 A step that stops the round writes the outcome record first, then exits non-zero for the profile's one stop card. The outcome record is
 `$PANE_SESSION_DIR/sf-runs/<run id>/outcome.json`: the round's outcome (reviewed, gate-failed, ui-fix, stale, changes, refused,
-review-failed, watch-failed, merge-failed), what the owner does next, and the page, PR and reviewed head once there is a page.
+review-failed, watch-failed, merge-failed, page-not-opened), what the owner does next, and the page, PR and reviewed head once there is a page.
 
 Once the PR exists, Pane watches it (`runpane pr watch`, pinned to the reviewed head, sf#343): a push, a check, a review, a conflict or
 a merge made elsewhere reaches this Pane as an event. No poller of ours reads GitHub.
@@ -23,6 +23,7 @@ Only this binding calls runpane; the scripts it runs know no workbench.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -44,6 +45,7 @@ STATE = SCRATCH / 'sf-round.json'
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
 sys.path.insert(0, str(SF / 'pane'))
 import branches
+import page_opened
 
 KEY = re.compile(r'(?:github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\d+)')
 PANE_NOTE = """
@@ -104,7 +106,20 @@ def record(state, outcome, next_step, **extra):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / 'outcome.json'
     held = json.loads(path.read_text()) if path.exists() else {}
-    keep = ('repo', 'number', 'inflight', 'report', 'pr', 'page', 'merge_command', 'reviewed_head', 'gate_result', 'ui_review')
+    keep = (
+        'repo',
+        'number',
+        'inflight',
+        'report',
+        'pr',
+        'page',
+        'merge_command',
+        'reviewed_head',
+        'gate_result',
+        'ui_review',
+        'shown_page',
+        'page_panel',
+    )
     held.update({key: state[key] for key in keep if key in state})
     held.update(
         run=state['run'], profile='sf-ticket', ticket=f'{state.get("repo")}#{state.get("number")}', outcome=outcome, next=next_step,
@@ -335,9 +350,31 @@ def page(state):
     write(
         'page.md', f'# The review page\n\n{state["page"]}\n\nPR #{state["pr"]} at {state["reviewed_head"]}\n\n`{state["merge_command"]}`\n'
     )
-    runpane('panels', 'open', '--url', Path(state['page']).as_uri(), '--title', f'Review #{state["pr"]}', '--no-focus', '--yes')
+    shown = shown_page(state)
+    try:
+        opened = page_opened.open_page(runpane, shown, SCRATCH, title=f'Review #{state["pr"]}')
+    except page_opened.NotOpened as why:
+        page_opened.fail_run(
+            runpane, f'Run failed: the review page of #{state["pr"]} was not opened: {why}', pr=state['pr'], head=state['reviewed_head']
+        )
+        raise Stop('page-not-opened', f'The review page was not opened beside the run, so the round cannot be decided: {why}') from None
+    state['shown_page'], state['page_panel'] = str(shown), opened['panelId']
     # The page is on the ticket's to-do, where the owner's list and its Accept card are (sf#344).
     pane_todos.attach(runpane, pane_todos.find(runpane, f'{state["repo"]}#{state["number"]}'), state['page'], f'Review page #{state["pr"]}')
+
+
+def shown_page(state):
+    """The page as Pane opens it: `panels open --file` takes only a file inside the Pane's worktree, and the ship report folder is
+    under the git dir, so the page and its pictures are copied into the run's scratch folder."""
+    source = Path(state['page'])
+    shown = SCRATCH / 'review-page'
+    if shown.exists():
+        shutil.rmtree(shown)
+    shown.mkdir(parents=True)
+    shutil.copy2(source, shown / source.name)
+    if (source.parent / 'pairs').is_dir():
+        shutil.copytree(source.parent / 'pairs', shown / 'pairs')
+    return shown / source.name
 
 
 def watch(state):
@@ -373,6 +410,13 @@ def changes(state):
 def merge(state):
     """The owner pressed Merge: our merge script at the head the page shows, never a merge of anything pushed after it."""
     head, reviewed = git('rev-parse', 'HEAD'), state.get('reviewed_head', '')
+    try:
+        page_opened.check(SCRATCH, state.get('shown_page') or SCRATCH / 'review-page' / 'page.html')
+    except page_opened.NotOpened as why:
+        page_opened.fail_run(
+            runpane, f'Run failed: #{state.get("pr")} has no opened review page: {why}', pr=state.get('pr'), head=reviewed or None
+        )
+        raise Stop('page-not-opened', f'Nothing merged: the review page was never opened beside the run ({why}).') from None
     remote = git('ls-remote', 'origin', f'refs/heads/{state["branch"]}').split('\t')[0]
     if not reviewed or head != reviewed or remote != reviewed:
         raise Stop(
