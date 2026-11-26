@@ -587,7 +587,7 @@ class MattBatch(unittest.TestCase):
 
     def test_merge_merges_only_this_pr_at_the_reviewed_head_and_fires_the_loop(self):
         scratch = self.ticket_run()
-        self.assertEqual(self.answered(scratch, 'Do what is recommended: merge #10 at head aaaaaaa').returncode, 0)
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
         done = self.step('merge', 'solo', scratch=scratch)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.state()['merges'], [['10', '--merge', '--match-head-commit', 'a' * 40]])
@@ -596,7 +596,7 @@ class MattBatch(unittest.TestCase):
 
     def test_merge_is_refused_when_the_pr_moved_since_its_page(self):
         scratch = self.ticket_run()
-        self.assertEqual(self.answered(scratch, 'Do what is recommended: merge #10 at head aaaaaaa').returncode, 0)
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
         state = self.state()
         state['heads'] = {'10': 'e' * 40}
         self.save(state)
@@ -613,7 +613,7 @@ class MattBatch(unittest.TestCase):
 
     def test_the_card_records_its_answer_for_the_exact_head(self):
         scratch = self.ticket_run()
-        self.assertEqual(self.answered(scratch, 'Do what is recommended: merge #10 at head aaaaaaa').returncode, 0)
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
         self.assertEqual((self.decision() or {}).get('pick'), 'Merge')
         self.assertEqual(json.loads((scratch / 'decision.json').read_text())['head'], 'a' * 40)
 
@@ -634,7 +634,7 @@ class MattBatch(unittest.TestCase):
         self.assertEqual(self.state()['merges'], [])
         # Even with the card's record forged, the ledger has no Merge for #11 at this head.
         (scratch / 'final-card.json').write_text(json.dumps({'title': 'Are these changes good?', 'artifact': str(scratch / 'review.html'),
-            'choices': [{'label': 'Do what is recommended: merge', 'recommended': True}, {'label': 'b'}, {'label': 'c'}]}))  # fmt: skip
+            'choices': [{'label': 'Merge it', 'recommended': True}, {'label': 'b'}, {'label': 'c'}]}))  # fmt: skip
         done = self.step('merge', 'fix', scratch=scratch)
         self.assertIn('o/r#11 has no decision for head bbbbbbbbbbbb', done.stderr)
         self.assertEqual(self.state()['merges'], [])
@@ -657,7 +657,7 @@ class MattBatch(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(self.state()['merges'], [])
         # Its own card, answered Merge, for head ccc...: then it merges at that head.
-        self.assertEqual(self.answered(scratch, 'Do what is recommended: merge #10 at head ccccccc').returncode, 0)
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head ccccccc').returncode, 0)
         self.assertEqual(self.decision(head='c' * 40)['pick'], 'Merge')
         self.assertEqual(self.decision()['pick'], 'Send back', "the old head's decision stays as it was")
         done = self.step('merge', 'solo', scratch=scratch)
