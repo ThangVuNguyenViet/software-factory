@@ -13,9 +13,14 @@ tickets.yaml:
       title: Night watch sorts incidents by fixed rules
       type: task                           # research, prototype, grilling or task: the wayfinder:<type> label
       body: |
+        Base: web/src/pages/index.astro       # a task ticket names what it builds on (owner, 2026-11-26): a path or a link
         ## Why ...
       labels: []                           # more labels for this ticket
       blocked_by: [404, owner/repo#12]     # keys of tickets in this file, issue numbers in `repo`, or owner/repo#n
+
+A `task` ticket's body must have a `Base:` line naming the existing code or published artifact it builds on (a path in the
+repository, a path on this Mac, a URL), or `Base: none (new: <why>)` for work with nothing to build on; pane/steps/matt-ticket reads
+it before any build. A task ticket without one is refused before anything is filed.
 
 It is idempotent on the title: a ticket whose exact title is already an issue in `repo`, open or closed, is not created again, and a
 sub-issue or blocker link that already exists is not added again, so a re-run files nothing new. Prints one JSON object:
@@ -44,6 +49,7 @@ except ImportError:
 
 GH = os.environ.get('FACTORY_GH', 'gh')
 TYPES = ('research', 'prototype', 'grilling', 'task')
+BASE_LINE = re.compile(r'^[ \t>*_-]*\**base\**[ \t]*:\**[ \t]*\S', re.IGNORECASE | re.MULTILINE)  # the line pane/ticket_base.py reads
 
 
 def gh(*arguments, body=None):
@@ -77,6 +83,11 @@ def load(path):
             raise SystemExit(f'file-tickets: ticket {number} needs a title and a body')
         if ticket.get('type', 'task') not in TYPES:
             raise SystemExit(f'file-tickets: ticket {number} has type {ticket.get("type")!r}; use one of {", ".join(TYPES)}')
+        if ticket.get('type', 'task') == 'task' and not BASE_LINE.search(str(ticket['body'])):
+            raise SystemExit(
+                f'file-tickets: ticket {number} ({ticket["title"]!r}) has no `Base:` line; name the code or published artifact it '
+                'builds on (a path or a link), or write `Base: none (new: <why>)`'
+            )
         ticket['title'] = ' '.join(str(ticket['title']).split())
         ticket['key'] = str(ticket.get('key') or ticket['title'])
         if ticket['key'] in keys:

@@ -5,6 +5,7 @@
     load(folder)                          -> {'graphs': [{title, source}], 'pairs': [{screen, before, after}]}: the Mermaid fences of
                                           folder/system.md (written by the one fresh reviewer, in the same call as its review) and the
                                           pairs as image data URIs, so the page is one file wherever it is opened
+    load(folder)['reference']             the reference beside the built screen and the drift list; ['reuse'] the Base and its numbers
     zoom_js(repo)                         the pan-and-zoom script of scripts/ship/diagram-zoom.js, or ''
 
 Code, no model call. Nothing here is hackathon's own: the scripts are called through their command line, so that lane can change
@@ -12,6 +13,7 @@ them as long as that stays. The module parses on Python 3.9.
 """
 
 import base64
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -64,12 +66,39 @@ def pairs(folder):
     return out
 
 
+def reference(folder):
+    """folder/reference/<name>.png (the artifact code captured) beside folder/built/<name>.png (the UI reviewer's capture at the same
+    width), and the drift list folder/drift.json; {} when the ticket names no reference."""
+    shots = Path(folder) / 'reference'
+    found = []
+    for ref in sorted(shots.glob('*.png')) if shots.is_dir() else []:
+        built = Path(folder) / 'built' / ref.name
+        found.append({'name': ref.stem, 'reference': data_uri(ref), 'built': data_uri(built) if built.is_file() else ''})
+    if not found:
+        return {}
+    try:
+        drift = json.loads((Path(folder) / 'drift.json').read_text()).get('items') or []
+    except (OSError, ValueError, AttributeError):
+        drift = []
+    return {'shots': found, 'drift': [d for d in drift if isinstance(d, dict)]}
+
+
+def reuse(folder):
+    """The Reuse section's input from folder/base.json (written by matt-ticket base and gate), {} when there is none."""
+    try:
+        record = json.loads((Path(folder) / 'base.json').read_text())
+    except (OSError, ValueError):
+        return {}
+    return {k: record.get(k) for k in ('base', 'max_rewrite', 'rewrite_reason')} | {'numbers': record.get('reuse') or {}}
+
+
 def load(folder):
     folder = Path(folder) if folder else None
     if folder is None or not folder.is_dir():
-        return {'graphs': [], 'pairs': []}
+        return {'graphs': [], 'pairs': [], 'reference': {}, 'reuse': {}}
     system = folder / 'system.md'
-    return {'graphs': graphs(system.read_text()) if system.is_file() else [], 'pairs': pairs(folder)}
+    return {'graphs': graphs(system.read_text()) if system.is_file() else [], 'pairs': pairs(folder),
+            'reference': reference(folder), 'reuse': reuse(folder)}  # fmt: skip
 
 
 def zoom_js(repo):

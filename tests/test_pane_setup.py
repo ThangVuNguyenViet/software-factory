@@ -227,7 +227,7 @@ class InstallInIsolatedPane(unittest.TestCase):
             self.assertTrue((self.pane.pane_dir / 'profiles' / 'skills' / skill / 'SKILL.md').is_file(), skill)
         done = self.setup('check', '--start')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        for name in ('sf-research', 'sf-matt-pocock'):
+        for name in ('sf-research', 'sf-matt-pocock', 'sf-matt-ticket'):
             shown = self.pane.runpane('profiles', 'show', name)['profile']
             self.assertTrue(shown['valid'], shown['errors'])
         matt = self.pane.runpane('profiles', 'show', 'sf-matt-pocock')['profile']

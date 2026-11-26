@@ -29,6 +29,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -329,6 +330,13 @@ def keep_assets(folder, ref):
     system = SCRATCH / 'system.md'
     if system.is_file():
         (folder / 'system.md').write_text(system.read_text())
+    for name in ('base.json', 'drift.json'):  # the Base, its reuse numbers and the drift list (pane/steps/matt-ticket base, gate)
+        if (SCRATCH / name).is_file():
+            (folder / name).write_text((SCRATCH / name).read_text())
+    for sub in ('reference', 'built'):  # the published artifact and the built screen beside it, at the same widths
+        if (SCRATCH / sub).is_dir():
+            shutil.rmtree(folder / sub, ignore_errors=True)
+            shutil.copytree(SCRATCH / sub, folder / sub)
     globs = screens.ship_ui(WORKTREE).get('globs') or []
     report = screens.prepare(WORKTREE, merge_base(), SCRATCH, folder, globs, changed_paths())
     if report['committed']:
@@ -348,7 +356,7 @@ def ticket_page(pr, ref, folder, review, summary, shots=None):
     assets = review_assets.load(folder)
     entry = {'number': pr['number'], 'url': pr['url'], 'title': pr.get('title', ''), 'ref': ref, 'head': pr['headRefOid'],
              'summary': summary, 'review': review, 'diff': diff, 'conflicts': conflicts(pr['number']),
-             'graphs': assets['graphs'], 'pairs': assets['pairs']}  # fmt: skip
+             'graphs': assets['graphs'], 'pairs': assets['pairs'], 'reference': assets['reference'], 'reuse': assets['reuse']}  # fmt: skip
     size = f' Screens: {screens.size_line(shots)}.' if shots and shots.get('pairs') else ''
     lead = f'Ticket {ref}. This page shows head {pr["headRefOid"][:12]}; the PR merges only at that head.{size}'
     SCRATCH.mkdir(parents=True, exist_ok=True)
