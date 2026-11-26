@@ -220,7 +220,7 @@ def check_block(repo_dir):
     mode = review_mode(repo_entry(repo_dir))
     if mode == 'required' and OPT_OUT.search(found.group(0)):
         return (
-            f'{path}: the SDLC block lets PRs merge without the person\'s Merge answer, but sdlc/sdlc.json says review: required '
+            f"{path}: the SDLC block lets PRs merge without the person's Merge answer, but sdlc/sdlc.json says review: required "
             '(owner, 2026-11-26): run `$SOFTWARE_FACTORY/bin/sdlc sync write .`'
         )
     if found.group(0) != block(mode):
