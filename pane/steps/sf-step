@@ -59,8 +59,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'loop' / 'scripts')
 import ledger
 
 sys.path.insert(0, str(SF / 'libexec'))
-import same_change
 import carry
+import same_change
 
 KEY = re.compile(r'(?:github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\d+)')
 PANE_NOTE = f"""
