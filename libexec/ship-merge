@@ -7,7 +7,9 @@ Every merge goes through this command (the profiles' merge steps run it after an
 (sf#165; bin/harness merge-guard refuses those for agents). Running it is the owner's approval (owner, 2026-11-14: "I use command merge means
 I merge"), so it refuses only what would merge something the owner did not see:
   - a PR that is closed (a merged one only gets its loop event, so a merge made another way still reaches the loop);
-  - a head that moved past --commit, the commit the review page shows.
+  - a head that moved past --commit, the commit the review page shows, unless --patch-id is the approved content's patch-id and the new
+    head has that same patch-id with green checks: a same-content rebase merges at the new head with no new card (token retro 1,
+    libexec/same_change.py), printing and keeping as the PR's note "Merged at <new>: same content as approved at <old>, only rebased".
 It runs `bin/sdlc check --gate merge` and says each stage the PR lacks; a missing stage is a note on the PR, not a refusal, as a draft,
 a missing `ship/reviewed` or a failed `local/gate` are (owner, 2026-11-14). A draft is marked ready first. The merge is one REST call
 pinned to the head (sha=<head>, so a push after the read fails it), as a merge commit. Then the loop's merge event runs
@@ -46,6 +48,9 @@ sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
 import ledger
 import merge_event
+
+sys.path.insert(0, str(ROOT / 'libexec'))
+import same_change
 
 GH = os.environ.get('SHIP_MERGE_GH') or 'gh'
 SDLC_CHECK = os.environ.get('SDLC_CHECK') or str(ROOT / 'libexec' / 'sdlc-check')
@@ -246,7 +251,7 @@ def checkout_of(repo, given=None):
 
 
 def ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fire=merge_event.fire, ready=None, out=print,
-         update=None, checkout=None, sleep=time.sleep):  # fmt: skip
+         update=None, checkout=None, sleep=time.sleep, patch_id=None, diff_of=None, checks_of=None):  # fmt: skip
     """Merges `repo#pr` at its head when the PR is open and the head is `commit` (when given); a PR that conflicts with its base is
     brought up to date first (Update). Returns what happened; raises Refused."""
     pull = read_pull(gh, repo, pr, sleep)
@@ -256,10 +261,22 @@ def ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fir
         return {'merged': head, 'already': True, 'loop': fire(repo, pr, wait=wait)}
     if pull.get('state') != 'open':
         raise Refused(f'the PR is {pull.get("state")}')
+    same = ''
     if commit and not head.startswith(commit):
-        raise Refused(f'the PR moved on to {head[:9]} after the page you saw ({commit[:9]}); look at the new page first')
-    problem = ledger.merge_decision_problem(repo, pr, head)
-    if problem:  # fix 8: a send-back's fix (new commits or a new PR) merges only after its own page and card
+        if not patch_id:
+            raise Refused(f'the PR moved on to {head[:9]} after the page you saw ({commit[:9]}); look at the new page first')
+        green, why = same_change.checks_green((checks_of or pr_checks)(repo, pr))
+        outcome, same = same_change.rule(commit, patch_id, head, same_change.patch_id((diff_of or pr_diff)(repo, pr)), green, why)
+        if outcome != same_change.SAME:
+            raise Refused(f'{same}; look at the new page first')
+    # fix 8: a send-back's fix (new commits or a new PR) merges only after its own page and card. A same-content rebase (token
+    # retro 1) merges on the Merge kept for the head the person approved, since its change is that one.
+    decided = head
+    if same:
+        known = ledger.reviewed(repo, pr) or ''
+        decided = commit if len(commit) == 40 else known if known.startswith(commit) else commit
+    problem = ledger.merge_decision_problem(repo, pr, decided)
+    if problem:
         raise Refused(problem)
     notes = notes_of(repo, pr)
     for note in notes:
@@ -298,10 +315,25 @@ def ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fir
     text = f"Merged at `{head}` with the terminal ship command, on the owner's run of it."
     if notes:
         text += ' The SDLC merge gate said: ' + '; '.join(notes) + '.'
+    if same:
+        out(same)
+        text += ' ' + same
     ledger.add_note(repo, pr, 'ship-merge', text, head=head, merged=True)
     loop = fire(repo, pr, wait=wait)
     out(f"Merged https://github.com/{repo}/pull/{pr} at {head}. The loop's merge event is running ({loop.get('log') or loop.get('exit')}).")
     return {'merged': head, 'reviewed': reviewed, 'updated': updated, 'merge_commit': merged.get('sha'), 'notes': notes, 'loop': loop}
+
+
+def pr_diff(repo, pr):
+    done = run(GH, 'pr', 'diff', str(pr), '--repo', repo)
+    return done.stdout if done.returncode == 0 else ''
+
+
+def pr_checks(repo, pr):
+    done = run(GH, 'pr', 'view', str(pr), '--repo', repo, '--json', 'statusCheckRollup')
+    if done.returncode:
+        return [{'name': 'checks', 'state': 'UNREADABLE'}]
+    return json.loads(done.stdout).get('statusCheckRollup') or []
 
 
 def read_pull(gh, repo, pr, sleep, tries=4):
@@ -338,6 +370,7 @@ def main(argv=None):
     parser.add_argument('pr', type=int)
     parser.add_argument('--repo', help='OWNER/NAME; default: the origin of the folder it runs in')
     parser.add_argument('--commit', help='merge only if the head is still this commit (the one the review page shows)')
+    parser.add_argument('--patch-id', help="the approved content's git patch-id: a moved head with the same one and green checks merges")
     parser.add_argument(
         '--checkout', help="the repository's main checkout on this machine, when main moved (default: found beside software-factory)"
     )
@@ -348,7 +381,7 @@ def main(argv=None):
         print('ship-merge: name the repository with --repo OWNER/NAME; this folder has no GitHub origin.', file=sys.stderr)
         return 1
     try:
-        ship(repo, args.pr, args.commit, args.wait, checkout=args.checkout)
+        ship(repo, args.pr, args.commit, args.wait, checkout=args.checkout, patch_id=args.patch_id)
     except Refused as why:
         print(f'Not merged: {why}. https://github.com/{repo}/pull/{args.pr}', file=sys.stderr)
         return 1

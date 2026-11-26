@@ -51,6 +51,8 @@ import workers
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'loop' / 'scripts'))  # this checkout's ledger, as pane_todos
 import ledger
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'libexec'))
+import same_change
 
 KEY = re.compile(r'(?:github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\d+)')
 PANE_NOTE = """
@@ -120,6 +122,7 @@ def record(state, outcome, next_step, **extra):
         'page',
         'merge_command',
         'reviewed_head',
+        'reviewed_patch_id',
         'gate_result',
         'ui_review',
         'shown_page',
@@ -350,6 +353,7 @@ def page(state):
     state['review'] = review + (f'\n\n## QA\n\n{qa}' if qa else '')
     script('page', state)
     state['reviewed_head'] = git('rev-parse', 'HEAD')
+    state['reviewed_patch_id'] = same_change.local_patch_id(main_ref(), 'HEAD', cwd=WORKTREE)
     closed(state)
     watch(state)
     write(
@@ -366,6 +370,14 @@ def page(state):
     state['shown_page'], state['page_panel'] = str(shown), opened['panelId']
     # The page is on the ticket's to-do, where the owner's list and its Accept card are (sf#344).
     pane_todos.attach(runpane, pane_todos.find(runpane, f'{state["repo"]}#{state["number"]}'), state['page'], f'Review page #{state["pr"]}')
+
+
+def main_ref():
+    """origin's default branch, as procedures/ticket/scripts/common.py `base` names it."""
+    named = git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD')
+    if named:
+        return named
+    return 'origin/main' if git('rev-parse', '--verify', '-q', 'origin/main') else 'main'
 
 
 def shown_page(state):
@@ -431,23 +443,28 @@ def merge(state):
         )
         raise Stop('page-not-opened', f'Nothing merged: the review page was never opened beside the run ({why}).') from None
     remote = git('ls-remote', 'origin', f'refs/heads/{state["branch"]}').split('\t')[0]
-    if reviewed and head == reviewed and remote == reviewed:
+    # A same-content rebase (token retro 1): ship merge takes the moved head with no new card when its patch-id is the reviewed one
+    # and its checks are green, and refuses anything else, so only the pushed head has to be the local one.
+    rebased = state.get('reviewed_patch_id') and remote and remote == head
+    if reviewed and remote and (rebased or (head == reviewed and remote == reviewed)):
         # The profile reaches `ship` only from the card's Merge (visual); that answer is kept for this exact head (fix 8), which
         # bin/ship merge requires. A head pushed after the page has none, so it never merges on this answer.
         ledger.record_decision(state['repo'], state['pr'], reviewed, 'Merge', page=state.get('shown_page'), via='sf-ticket visual')
-    if not reviewed or head != reviewed or remote != reviewed:
+    if not reviewed or (not rebased and (head != reviewed or remote != reviewed)):
         raise Stop(
             'stale',
             f'The branch moved after the page was built ({reviewed[:12]} reviewed, {remote[:12] or head[:12]} now): a new round starts on your go.',
         )
     done = subprocess.run(
-        [sys.executable, str(SF / 'bin' / 'ship'), 'merge', str(state['pr']), '--repo', state['repo'], '--commit', reviewed],
+        [sys.executable, str(SF / 'bin' / 'ship'), 'merge', str(state['pr']), '--repo', state['repo'], '--commit', reviewed,
+         *(['--patch-id', state['reviewed_patch_id']] if state.get('reviewed_patch_id') else [])],
         cwd=WORKTREE, capture_output=True, text=True, check=False,
     )  # fmt: skip
     print(done.stdout + done.stderr)
     if done.returncode != 0:
         raise Stop('merge-failed', f'ship merge refused #{state["pr"]}: {(done.stdout + done.stderr).strip()[-600:]}')
-    record(state, 'reviewed', f'Merged #{state["pr"]} at {reviewed}.', merged=reviewed)
+    merged = head if rebased else reviewed
+    record(state, 'reviewed', f'Merged #{state["pr"]} at {merged}.', merged=merged)
 
 
 STEPS = {'survey': survey, 'preflight': preflight, 'gate': gate, 'asks': asks, 'page': page, 'changes': changes, 'merge': merge}
