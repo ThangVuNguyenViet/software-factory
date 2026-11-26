@@ -64,6 +64,10 @@ class PaneSetup(unittest.TestCase):
         self.listed = VALID
         self.version = TESTED
         self.live_checkout()
+        pi = self.root / 'pi'
+        pi.mkdir()
+        (pi / 'settings.json').write_text(json.dumps({'defaultProvider': 'claude-code', 'defaultModel': 'claude-sonnet-5-5'}))
+        self.pi_dir = pi
 
     def live_checkout(self):
         """Merged is live (sf#411): a checkout of main at origin/main, its keeper loaded (a fake launchctl) and passed just now."""
@@ -100,6 +104,7 @@ class PaneSetup(unittest.TestCase):
         env = {
             **os.environ,
             'SF_PANE_PLATFORM': 'darwin',
+            'PI_CODING_AGENT_DIR': str(self.pi_dir),
             'PANE_DIR': str(self.pane_dir),
             'SF_RUNPANE': str(FIXTURES / 'runpane'),
             'SF_FAKE_RUNPANE_OUT': json.dumps(self.listed),

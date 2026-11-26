@@ -532,7 +532,10 @@ def main(argv=None):
         return 1 if found else 0
     problems, notes = check(args.start)
     if args.json:
-        print(json.dumps({'problems': problems, 'notes': notes, 'effective': {'piDefaultModel': pi_default()['model'], 'wanted': SONNET}}))
+        shown = {'problems': problems, 'notes': notes}
+        if not args.start:
+            shown['effective'] = {'piDefaultModel': pi_default()['model'], 'wanted': SONNET}
+        print(json.dumps(shown))
     else:
         for line in problems:
             print(f'- {line}')
