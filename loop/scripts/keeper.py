@@ -438,11 +438,34 @@ def keeper_config():
         return dict(DEFAULTS)
 
 
-def once(dry_run=False, world=None, sources=None, config=None, out=OUT, now=None, env=None):
-    """One pass with its files and cards. Returns (report, exit status): 1 on a breach."""
+def open_pr_breaches(sources, dry_run, check=None):
+    """pane/open_prs.py's check of every repo whose review artifact is required (owner, 2026-11-26): {repo: [PR numbers]} in breach.
+    It posts its own deduplicated card per repo, routed to the repo's Session, unless dry_run."""
+    if check is None:
+        sys.path.insert(0, str(ROOT / 'pane'))
+        import open_prs
+
+        check = (open_prs.enforced_repos, open_prs.open_pr_check)
+    enforced, run = check
+    found = {}
+    for repo in enforced(sources):
+        try:
+            report = run(repo, sources=sources, dry_run=dry_run)
+        except RuntimeError as why:
+            print(f'keeper: open-pr check of {repo}: {why}', file=sys.stderr)
+            continue
+        if not report['ok']:
+            found[repo] = [b['number'] for b in report['breaches']]
+    return found
+
+
+def once(dry_run=False, world=None, sources=None, config=None, out=OUT, now=None, env=None, open_pr_check=None):
+    """One pass with its files and cards. Returns (report, exit status): 1 on a breach of the queue invariant or of the open-PR
+    check (pane/open_prs.py; skipped with a fake world unless the test passes `open_pr_check`)."""
     from loop import SOURCES
 
     sources = json.loads(SOURCES.read_text()) if sources is None else sources
+    check_prs = world is None or open_pr_check is not None
     world = world or World()
     state_path = out / ('state-dry-run.json' if dry_run else 'state.json')  # a dry run's cards never mute a real one
     state = load_state(state_path)
@@ -455,8 +478,9 @@ def once(dry_run=False, world=None, sources=None, config=None, out=OUT, now=None
             breach['posted'] = world.post(*card(breach, pages[breach['repo']]))
     out.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(state, indent=2) + '\n')
+    report['open_pr_breaches'] = open_pr_breaches(sources, dry_run, open_pr_check) if check_prs else {}
     (out / 'last.json').write_text(json.dumps(report, indent=2) + '\n')
-    return report, 1 if breaches else 0
+    return report, 1 if breaches or report['open_pr_breaches'] else 0
 
 
 def next_event(cursor, kinds=events.DEFAULT_KINDS, timeout_s=600, runpane=None, wait=None, sleep=time.sleep):
