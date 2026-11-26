@@ -108,6 +108,25 @@ class Retest(Repo):
         self.assertIn('one test failed', done.stdout)
 
 
+class Blocker(Retest):
+    """The unblock card's options come from the blocker's kind, by code: a failing check gets no plain retry."""
+
+    def blocker(self, fast):
+        env = {**os.environ, 'PANE_WORKSPACE_PATH': str(self.repo), 'MATT_TICKET_FAST_CHECKS': fast}
+        return subprocess.run([str(STEP), 'blocker'], capture_output=True, text=True, env=env, cwd=self.repo, check=False)
+
+    def test_passing_checks_take_the_card_with_a_retry(self):
+        done = self.blocker(self.stub('echo fast checks: 3 passed'))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('a retry is offered', done.stdout)
+
+    def test_a_failing_check_takes_the_card_without_a_retry_and_shows_the_check(self):
+        done = self.blocker(self.stub('echo ruff: E501 in loop.py; exit 1'))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('ruff: E501 in loop.py', done.stdout)
+        self.assertIn('a plain retry is not offered', done.stdout)
+
+
 class Profile(unittest.TestCase):
     """The loop's order and which skills each agent loads, read from the profile text."""
 
@@ -140,6 +159,46 @@ class Profile(unittest.TestCase):
         for earlier, later in (('build', 'deslop'), ('deslop', 'retest'), ('retest', 'review')):
             self.assertLess(order.index(earlier), order.index(later), order)
         self.assertEqual(order.count('deslop'), 1)
+
+    def flow(self):
+        text = self.text.split('\nflow:', 1)[1].split('\nsamples:')[0]
+        chunks = re.split(r'^  (?=[\w-]+:)', text, flags=re.MULTILINE)[1:]
+        return {c.split(':', 1)[0]: c for c in chunks}
+
+    def routes(self, step, key):
+        found = re.search(key + r':\s*\{(.*?)\}', self.flow()[step], re.DOTALL)
+        return dict((a.strip().strip('"'), b) for a, b in re.findall(r'("[^"]*"|[^,{}:]+?)\s*:\s*([\w-]+)', found.group(1)))
+
+    def test_every_needs_you_goes_to_the_blocker_check_first(self):
+        for step in ('build', 'ui-polish'):
+            self.assertEqual(self.routes(step, 'outcomes')['needs you'], 'blocker', step)
+        self.assertIn('matt-ticket" blocker', self.flow()['blocker'])
+        self.assertEqual(self.routes('blocker', 'outcomes'), {'checks pass': 'unblock', 'checks fail': 'unblock-failing'})
+
+    def test_the_unblock_card_offers_an_answer_a_retry_ui_research_and_stop(self):
+        self.assertEqual(
+            self.routes('unblock', 'choices'),
+            {'Give the implementer an answer': 'answer', 'Retry the build': 'build', 'Run ui-research': 'ui-research', 'Stop this ticket': 'end'},
+        )
+
+    def test_a_failing_check_card_offers_no_plain_retry(self):
+        picks = self.routes('unblock-failing', 'choices')
+        self.assertNotIn('build', picks.values(), picks)
+        self.assertEqual(picks['Give the implementer an answer'], 'answer')
+
+    def test_the_typed_answer_goes_back_to_the_implementer(self):
+        answer = self.flow()['answer']
+        self.assertNotIn('choices', answer)
+        self.assertRegex(answer, r'next: build\b')
+        self.assertIn("the person's typed answer", self.flow()['build'])
+
+    def test_ui_research_runs_the_skill_and_returns_to_the_build(self):
+        step = self.flow()['ui-research']
+        self.assertIn('agent: ui_researcher', step)
+        self.assertIn('skills/ui-research/SKILL.md', step)
+        self.assertIn('ui-research', self.agent('ui_researcher'))
+        self.assertEqual(self.routes('ui-research', 'outcomes'), {'done': 'build', 'needs sign-in': 'sign-in'})
+        self.assertEqual(self.routes('sign-in', 'choices')['Signed in - continue'], 'ui-research')
 
 
 if __name__ == '__main__':

@@ -384,6 +384,7 @@ class NeedsYouCardsSayWhatIsBlocked(unittest.TestCase):
         ('sf-research', 'answer-sota-first'): "the owner types the answer to the researcher's question",
         ('sf-research', 'answer-sota-after-ui'): "the owner types the answer to the researcher's question",
         ('sf-ticket', 'changes'): 'the owner types what should change in the next round',
+        ('sf-matt-ticket', 'answer'): "the owner types the answer to the implementer's blocker",
     }
 
     def steps(self, f):
