@@ -397,11 +397,7 @@ class Profile(unittest.TestCase):
         self.assertNotIn('approved: ready', flow)
 
     def test_the_version_is_bumped(self):
-<<<<<<< HEAD
-        self.assertIn('version: 0.6.0', self.text)
-=======
-        self.assertRegex(self.text, r'version: 0\.5\.\d+')
->>>>>>> b99d38d (page gate: the page-not-opened example run starts at base; sf-step page test covers the opened record and its failure; ticket base test takes any 0.5.x)
+        self.assertRegex(self.text, r'version: 0\.6\.\d+')
 
 
 if __name__ == '__main__':
