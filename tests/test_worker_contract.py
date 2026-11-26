@@ -58,7 +58,10 @@ class GeneratedBriefs(unittest.TestCase):
         import workers
 
         handoff = load('research_handoff', ROOT / 'pane' / 'steps' / 'research-handoff')
-        for prompt in ('o/r#12: build it.\nBatch: b1\nMember: o/r#12', handoff.build_prompt({'research.md': '/tmp/r.md'}, run={'prompt': 'x'})):
+        for prompt in (
+            'o/r#12: build it.\nBatch: b1\nMember: o/r#12',
+            handoff.build_prompt({'research.md': '/tmp/r.md'}, run={'prompt': 'x'}),
+        ):
             seen = []
 
             def call(binary, *args, timeout=120, seen=seen):
