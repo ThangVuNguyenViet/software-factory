@@ -215,10 +215,11 @@ def heartbeat_seconds():
     return float(os.environ.get('SF_CARDS_HEARTBEAT') or os.environ.get('SF_CARDS_POLL') or 600)
 
 
-def relay(title, *, status_path, why='', choices=None, questions=None, files=(), summary=None, extra=()):
+def relay(title, *, status_path, why='', choices=None, questions=None, files=(), summary=None, extra=(), resume=None, on_posted=None):
     """One card handed to the orchestrator as a blocked report, answered by the person. Returns notify's result shape
     ({answer, answers?, note?} or {reply}), so picks() and notes() read it as they read a notify answer. The question is checked as
-    ask() checks it."""
+    ask() checks it. `resume` ({session, panel, asked_at, item}) is a card already open: its answer is waited for and no report is
+    made; `on_posted` gets the same shape for each report made, so a caller can record it before waiting."""
     try:
         pane_choices.check_questions(questions) if questions else pane_choices.check(choices, title)
     except pane_choices.Invalid as why:
@@ -239,6 +240,15 @@ def relay(title, *, status_path, why='', choices=None, questions=None, files=(),
     args += list(extra)  # such as --pr <n> --head <sha>, so the orchestrator's card names the PR
     others = []
     for _ in range(RELAY_ASKS):
+        if resume:
+            got, resume = (
+                wait_for_answer(resume['session'], resume.get('panel'), title, resume.get('asked_at') or '', resume.get('item')),
+                None,
+            )
+            if got.get('by') == PERSON:
+                return as_result(got.get('answer') or '', questions or [{'title': title, 'choices': choices}])
+            others.append(got.get('by') or 'someone else')
+            continue
         reported = runpane_json(*args)
         if reported.get('ok') is False or reported.get('error'):
             error = reported.get('error')
@@ -247,7 +257,14 @@ def relay(title, *, status_path, why='', choices=None, questions=None, files=(),
         sessions = reported.get('sessionIds') or []
         if not sessions:
             raise NoSession(f'"{title}" went out as this tab\'s blocked report; the tab is in no Pane Session, so Autopilot relays it')
-        got = wait_for_answer(sessions[0], reported.get('panelId'), title, (reported.get('report') or {}).get('reportedAt') or '')
+        posted = {
+            'session': sessions[0],
+            'panel': reported.get('panelId'),
+            'asked_at': (reported.get('report') or {}).get('reportedAt') or '',
+        }
+        if on_posted:
+            on_posted(posted)
+        got = wait_for_answer(posted['session'], posted['panel'], title, posted['asked_at'])
         if got.get('by') == PERSON:
             return as_result(got.get('answer') or '', questions or [{'title': title, 'choices': choices}])
         others.append(got.get('by') or 'someone else')
@@ -255,16 +272,21 @@ def relay(title, *, status_path, why='', choices=None, questions=None, files=(),
     raise Unavailable(f'the card was answered by {", ".join(others)}, never by you, {RELAY_ASKS} times')
 
 
-def wait_for_answer(session, panel, title, asked_at):
+class Closed(Unavailable):
+    """The card left the inbox with no answer (closed by the person, or the report superseded)."""
+
+
+def wait_for_answer(session, panel, title, asked_at, item=None):
     """The inbox answer to this tab's card, waiting for it however long the person takes. A card that leaves the inbox with no
-    answer (closed, or the worker's report superseded) is Unavailable. Between two reads of the inbox it waits on Pane's
-    item.answered event for this tab's Pane (pane/events.py), not a timer; the heartbeat is only the fallback."""
+    answer (closed, or the worker's report superseded) is Closed. `item` names an inbox item already known to be this card.
+    Between two reads of the inbox it waits on Pane's item.answered event for this tab's Pane (pane/events.py), not a timer; the
+    heartbeat is only the fallback."""
     import events  # pane/events.py, beside this file
 
     cursor = events.Cursor()
     events.start(runpane_bin(), cursor)  # before the first read: an answer given after it is an event, never missed
     pane = os.environ.get('PANE_SESSION_ID')
-    seen, gone = None, 0
+    seen, gone = item, 0
     while True:
         inbox = runpane_json('inbox', '--session', session)
         for item in inbox.get('items') or []:
@@ -277,7 +299,7 @@ def wait_for_answer(session, panel, title, asked_at):
                 return answer
         gone = gone + 1 if seen and not any(item.get('id') == seen for item in inbox.get('items') or []) else 0
         if gone >= 2:  # twice in a row: an answer recorded just after its item left is still read
-            raise Unavailable(f'"{title}" was closed without an answer')
+            raise Closed(f'"{title}" was closed without an answer')
         if gone:
             continue  # the item left: read once more at once, for an answer recorded just after
         woke = events.wait_one(runpane_bin(), cursor, ('item.answered',), panes=[pane] if pane else (), timeout=heartbeat_seconds())
