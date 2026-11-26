@@ -9,8 +9,9 @@ survives the harness removing the worker's worktree after the merge.
 
 Layout under SHIP_LEDGER_DIR (default ~/.dsh/state/ship-ledger):
   reviewed/<owner>__<name>#<pr>.json      {"sha": the commit the page showed, "page": ..., "at": ..., "history": [...]}
-  decisions/<owner>__<name>#<pr>@<sha>.json  the person's answer on that head's own card: {"pick": Merge|Send back|Hold, "page", "via",
-                                          "note", "at"}; every merge script refuses a head with no Merge here (fix 8)
+  decisions/<owner>__<name>#<pr>@<sha>.json  the answer on that head's own card: {"pick": Merge|Send back|Hold, "page", "via",
+                                          "note", "by", "at", "approval"?, "patchId"?}; every merge path refuses a head with no Merge
+                                          by the person here or in Pane's approvals (fix 8, sf#412: pane/open_prs.py merge_refusal)
   merges/<owner>__<name>#<pr>@<sha>.json  the claim: {"source", "at", ...}, then the outcome once handled
   merges/<owner>__<name>#<pr>@<sha>.acks.jsonl   one line per later path that found the claim
   locks/<owner>__<name>#<pr>.lock         held while the merge button works on a PR, so two clicks never merge twice
@@ -88,27 +89,21 @@ def decision_path(repo, pr, sha):
     return root() / 'decisions' / f'{slug(repo, pr)}@{sha}.json'
 
 
-def record_decision(repo, pr, sha, pick, page=None, via=None, note=''):
-    """The person's answer on the PR's own card (Merge, Send back or Hold) for the exact head its page showed (fix 8, owner
-    2026-11-26: baron #96-#98 merged with no page or card). A later head has no decision until its own page gets its own card."""
+def record_decision(repo, pr, sha, pick, page=None, via=None, note='', by=None, approval=None, patch_id=None):
+    """The answer on the PR's own card (Merge, Send back or Hold) for the exact head its page showed (fix 8, owner 2026-11-26: baron
+    #96-#98 merged with no page or card). A later head has no decision until its own page gets its own card. `by` is who answered
+    ('you' for the person, 'autopilot', ...; None when the step could not tell), `approval` the Pane card's id and `patch_id` the
+    change's patch-id: pane/open_prs.py `merge_refusal` merges only on the person's Merge (sf#412)."""
     if not re.fullmatch(r'[0-9a-f]{40}', sha or ''):
         raise ValueError(f'a decision is for a full head sha, not {sha!r}')
-    _write_atomic(decision_path(repo, pr, sha), {'pick': pick, 'page': page, 'via': via, 'note': note, 'at': now()})
+    record = {'pick': pick, 'page': page, 'via': via, 'note': note, 'by': by, 'at': now()}
+    record.update({k: v for k, v in (('approval', approval), ('patchId', patch_id)) if v})
+    _write_atomic(decision_path(repo, pr, sha), record)
 
 
 def decision(repo, pr, sha):
-    """The decision recorded for `repo#pr` at head `sha` ({pick, page, via, note, at}), or None."""
+    """The decision recorded for `repo#pr` at head `sha` ({pick, page, via, note, by, at, approval?, patchId?}), or None."""
     return _read(decision_path(repo, pr, sha)) if sha else None
-
-
-def merge_decision_problem(repo, pr, sha):
-    """'' when the person picked Merge on the PR's card for exactly head `sha`, else why the merge is refused."""
-    found = decision(repo, pr, sha)
-    if not found:
-        return f'{repo}#{pr} has no decision for head {str(sha)[:12]}: its review page needs its own card, answered Merge, first'
-    if found.get('pick') != 'Merge':
-        return f'{repo}#{pr} at {str(sha)[:12]} was decided {found.get("pick")}, not Merge'
-    return ''
 
 
 def merge_path(repo, pr, sha):

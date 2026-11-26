@@ -77,6 +77,21 @@ FAKE_RUNPANE = textwrap.dedent("""\
         answers = state.get('answers', [])
         result = answers.pop(0) if answers else {'unavailable': True, 'next': 'Pane is not running'}
         json.dump(state, open(state_path, 'w'))
+        if result.get('answer') and os.environ.get('PANE_SESSIONS_DB'):
+            # Pane keeps the answered card in its approvals table, with who answered it (sf#412); the caller's result does not say.
+            import sqlite3, time
+            def arg(name):
+                return args[args.index(name) + 1] if name in args else None
+            item = {'title': arg('--title'), 'context': arg('--context'), 'choices': json.loads(arg('--choices') or '[]'),
+                    'links': json.loads(arg('--links') or '[]'), 'answerSummary': result['answer']}
+            by = result.pop('by', 'you')
+            now = int(time.time() * 1000)
+            with sqlite3.connect(os.environ['PANE_SESSIONS_DB']) as db:
+                db.execute('CREATE TABLE IF NOT EXISTS approvals (id TEXT PRIMARY KEY, pane_id TEXT, qn TEXT, state TEXT, item_json TEXT, '
+                           'report_json TEXT, answered_by TEXT, created_at INTEGER, ended_at INTEGER)')
+                n = db.execute('SELECT count(*) FROM approvals').fetchone()[0] + 1
+                db.execute('INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                           (f'Q-{n}', os.environ.get('PANE_SESSION_ID'), f'Q-{n}', 'answered', json.dumps(item), None, by, now, now + 1))
         print(json.dumps(result))
     elif args[:2] == ['profiles', 'launch'] and state.get('busy', 0) > 0:
         state['busy'] -= 1
@@ -211,7 +226,8 @@ class MattBatch(unittest.TestCase):
                'SHIP_LEDGER_DIR': str(self.root / 'ledger'), 'MERGE_EVENT_COMMAND': 'true',
                'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'MATT_BATCH_POLL': '0', 'MATT_BATCH_MERGE_DELAY': '0', 'FAKE_ROOT': str(self.root), 'FAKE_STEP': str(STEP), 'PANE_SESSION_ID': pane, 'PANE_SCRATCH_DIR': str(scratch),
                'PANE_SESSION_DIR': str(self.session), 'PANE_WORKSPACE_PATH': str(self.root), 'SF_CARDS_POLL': '0', 'ARCHIFY_BIN': 'none',
-               'SF_PAGE_COMMENTS_SERVER': 'off', 'SF_APPROVALS_DIR': str(self.root / 'approvals')}  # fmt: skip
+               'SF_PAGE_COMMENTS_SERVER': 'off', 'SF_APPROVALS_DIR': str(self.root / 'approvals'),
+               'PANE_SESSIONS_DB': str(self.root / 'sessions.db')}  # fmt: skip
         if not session:  # a caller outside any Pane Session or tab posts notify cards (retro 3); the batch folder stays shared
             env.pop('PANE_SESSION_DIR')
             shared = scratch / 'matt-batches'
@@ -692,6 +708,49 @@ class MattBatch(unittest.TestCase):
             'choices': [{'label': 'Merge it', 'recommended': True}, {'label': 'b'}, {'label': 'c'}]}))  # fmt: skip
         done = self.step('merge', 'fix', scratch=scratch)
         self.assertIn('o/r#11 has no decision for head bbbbbbbbbbbb', done.stderr)
+        self.assertEqual(self.state()['merges'], [])
+
+    # Only the person's Merge merges (sf#412: hackathon #1012 merged on a card Autopilot answered) ---------------------------------
+
+    def test_a_card_autopilot_answered_merge_is_kept_as_autopilots_and_merges_nothing(self):
+        scratch = self.ticket_run()
+        state = self.state()
+        state['answers'] = [{'answer': 'Merge #10 at head aaaaaaa', 'by': 'autopilot'}]
+        self.save(state)
+        self.assertEqual(self.step('decide', 'solo', scratch=scratch, session=False).returncode, 0)
+        self.assertEqual((self.decision()['pick'], self.decision()['by']), ('Merge', 'autopilot'))
+        (card,) = self.state()['cards']
+        self.assertIn('Only your answer merges this PR', card[card.index('--context') + 1])
+        done = self.step('merge', 'solo', scratch=scratch)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('answered by autopilot, not by the person', done.stderr)
+        self.assertEqual(self.state()['merges'], [])
+
+    def test_the_persons_answer_is_kept_as_theirs(self):
+        scratch = self.ticket_run()
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
+        self.assertEqual(self.decision()['by'], 'you')
+        self.assertEqual(self.decision()['patchId'], json.loads((scratch / 'ticket.json').read_text())['patchId'])
+
+    def test_a_relayed_card_is_the_persons_answer(self):
+        scratch = self.ticket_run()
+        self.assertEqual(self.step('decide', 'solo', scratch=scratch).returncode, 0)
+        self.assertEqual((self.decision()['by'], self.decision()['approval']), ('you', 'in-1'))
+
+    def test_the_typed_decision_autopilot_answered_merges_nothing(self):
+        # Pane's run history says `by: you` for every card answer (Pane 2.4.253); its approvals table says who it was.
+        sys.path.insert(0, str(ROOT / 'tests'))
+        from test_merge_needs_person import card_row, write_db
+
+        scratch = self.ticket_run()
+        self.assertEqual(self.answered(scratch, None).returncode, 1)
+        ask = "Are these changes good? This PR's review page is open beside this run and linked in the run's report"
+        write_db(self.root / 'sessions.db', [card_row(id='Q-9', by='autopilot', pane='solo', title=ask, url=None, at=4102444800000,
+                                                      answer='Merge it at the reviewed head, or send it back when the page names a Must-Fix')])  # fmt: skip
+        self.assertEqual(self.step('do-recommended', 'solo', scratch=scratch).returncode, 0)
+        self.assertEqual((self.decision()['by'], self.decision()['approval']), ('autopilot', 'Q-9'))
+        done = self.step('merge', 'solo', scratch=scratch)
+        self.assertIn('answered by autopilot, not by the person', done.stderr)
         self.assertEqual(self.state()['merges'], [])
 
     def test_a_new_head_after_a_decision_needs_a_new_page_and_a_new_decision(self):
