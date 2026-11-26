@@ -10,6 +10,11 @@ is associated with a Session.
                                                        bare Pane where nobody reads its reports.
     join(binary, session, pane) -> bool                that association on its own, for a tab already running (cards.ask_person)
 
+No worker starts without the person's approval (owner, 2026-11-26): `launch` takes the approval id and the workstream it starts, and
+refuses (proposals.NotApproved, before any runpane call) unless pane/proposals.py has that approval recorded with the workstream
+marked Start. An idea gets its approval from a proposal page and its card (proposals.ask); a start the person already chose on a card
+records it with proposals.from_answer.
+
 Nothing here calls `panes create` or `panels create`: software-factory starts workers only as profile runs. Parses on Python 3.9.
 """
 
@@ -17,6 +22,8 @@ import json
 import os
 import subprocess
 from pathlib import Path
+
+import proposals
 
 SESSION_DIR_PREFIX = '__orchestration_session_'
 
@@ -54,9 +61,11 @@ def join(binary, session, pane):
     return done.returncode == 0 and result.get('ok') is not False
 
 
-def launch(binary, profile, prompt, *, session=None, repo=None, extra=(), timeout=300):
+def launch(binary, profile, prompt, *, approval, workstream, session=None, repo=None, extra=(), timeout=300):
     """A profile run in the caller's Session (or the new one Pane makes), its Pane associated with that Session. Returns the launch's
-    JSON and the completed process; result['joined'] says whether the association went through."""
+    JSON and the completed process; result['joined'] says whether the association went through. Raises proposals.NotApproved, with
+    nothing launched, unless `approval` is a recorded approval that marks `workstream` Start."""
+    proposals.require(approval, workstream)
     args = ['profiles', 'launch', profile, '--prompt', prompt]
     if repo is not None:
         args += ['--repo', str(repo)]
@@ -67,4 +76,5 @@ def launch(binary, profile, prompt, *, session=None, repo=None, extra=(), timeou
     run = result.get('run') or {}
     if done.returncode == 0 and run:
         result['joined'] = join(binary, run.get('sessionId') or session, run.get('paneId'))
+        proposals.mark_started(approval, workstream, run.get('id') or '')
     return result, done

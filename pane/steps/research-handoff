@@ -3,7 +3,9 @@
 artifacts (research.md, references.json, crawl.json, walkthrough.json, research pages, ADR paths) in its prompt.
 
 Exit 0 on success (launched), non-zero on failure (failed). A run whose research page has no decision card (pane/review_card.py,
-$PANE_SCRATCH_DIR/final-card.json) is refused: the report ends with its card before anything acts on it.
+$PANE_SCRATCH_DIR/final-card.json) is refused: the report ends with its card before anything acts on it. The launch needs your
+approval (pane/proposals.py): the card's recorded answer chose the hand-off, or you answered the typed copy (`decide`) with it;
+an answer by Autopilot, the orchestrator or nobody is not one, and nothing launches.
 """
 
 import json
@@ -19,6 +21,7 @@ WORKTREE = Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()).resolve()
 SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scratch')
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import proposals
 import review_card
 import workers
 
@@ -223,7 +226,16 @@ def main():
     for cli, command in ((run or {}).get('commands') or {}).items():
         extra += ['--command', f'{cli}={command}']
     session = workers.caller_session(run) or os.environ.get('SF_SESSION_ID')
-    result, done = workers.launch(RUNPANE, 'sf-matt-pocock', prompt, session=session, repo=repo, extra=extra, timeout=60)
+    stream = f'research-handoff:{(run or {}).get("id") or "?"}'
+    try:
+        approval = proposals.from_card(SCRATCH, run, stream, 'Plan and build the research findings in sf-matt-pocock', 'proceed',
+                                       'decide', 'the research decision card',
+                                       'Hand the research to sf-matt-pocock to plan and build')  # fmt: skip
+        result, done = workers.launch(RUNPANE, 'sf-matt-pocock', prompt, approval=approval['id'], workstream=stream, session=session,
+                                      repo=repo, extra=extra, timeout=60)  # fmt: skip
+    except proposals.NotApproved as why:
+        print(f'research-handoff: nothing launched, not approved: {why}', file=sys.stderr)
+        return 1
     if done.returncode != 0:
         print(f'runpane profiles launch failed: {(done.stderr or done.stdout).strip()}', file=sys.stderr)
         return 1

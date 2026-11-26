@@ -21,6 +21,7 @@ tests/test_review_card.py. The module parses on Python 3.9 (macOS's /usr/bin/pyt
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 import cards
@@ -28,7 +29,8 @@ import choices as pane_choices
 
 REVIEW = 'Are these changes good?'
 AUDIT = 'Is this finding right?'
-TITLES = {'review': REVIEW, 'audit': AUDIT}
+PROPOSAL = 'Start these workstreams?'  # a proposal page's card (pane/proposals.py): nothing starts before its answer
+TITLES = {'review': REVIEW, 'audit': AUDIT, 'proposal': PROPOSAL}
 RECORD = 'final-card.json'
 ANSWERS = pane_choices.LEAST  # a card() builds the recommended answer and 2 others
 
@@ -47,9 +49,9 @@ three_answers_problem = answers_problem  # the name #394 gave it
 
 
 def card(kind, recommend, others, why='', recommend_detail=''):
-    """kind is review or audit; recommend is (key, the next step); others are 2 of (key, label, detail)."""
+    """kind is review, audit or proposal; recommend is (key, the next step); others are 2 of (key, label, detail)."""
     if kind not in TITLES:
-        raise BadCard(f'kind is review or audit, not {kind!r}')
+        raise BadCard(f'kind is review, audit or proposal, not {kind!r}')
     key, step = recommend
     choices = [{'key': key, 'label': pane_choices.recommend(step), 'detail': recommend_detail, 'recommended': True}]
     choices += [{'key': k, 'label': label, 'detail': detail} for k, label, detail in others]
@@ -122,7 +124,7 @@ def handed(the_card, folder, artifact):
 
 def write(folder, the_card, artifact, via, answer, key):
     record = {'title': the_card['title'], 'kind': the_card['kind'], 'choices': the_card['choices'], 'artifact': str(artifact or ''),
-              'via': via, 'answer': answer, 'key': key}  # fmt: skip
+              'via': via, 'answer': answer, 'key': key, 'at': time.strftime('%Y-%m-%dT%H:%M:%S%z')}  # fmt: skip
     Path(folder).mkdir(parents=True, exist_ok=True)
     (Path(folder) / RECORD).write_text(json.dumps(record, indent=1))
 
@@ -141,7 +143,7 @@ def require(folder, artifact=None):
     if not record:
         return f'the final artifact ended with no decision card ({Path(folder) / RECORD} is missing)'
     if record.get('title') not in TITLES.values():
-        return f'the card is titled "{record.get("title")}", not "{REVIEW}" or "{AUDIT}"'
+        return f'the card is titled "{record.get("title")}", not one of {", ".join(TITLES.values())}'
     problem = answers_problem(record.get('choices'))
     if problem:
         return problem
@@ -160,7 +162,14 @@ def picked(folder):
 ARTIFACT_STEPS = ('spec-cards" research-page', 'arch-report" open', 'matt-batch" done', 'matt-batch" launch', 'sf-step" page')
 # A run step between the artifact and its card that only checks the artifact was opened (pane/page_opened.py): its success is followed.
 GATE_STEPS = ('matt-batch" opened',)
-CARD_STEPS = ('review-card" ask', 'spec-cards" research-decide', 'arch-report" decide', 'matt-batch" decide', 'matt-batch" remains')
+CARD_STEPS = (
+    'matt-batch" propose',
+    'review-card" ask',
+    'spec-cards" research-decide',
+    'arch-report" decide',
+    'matt-batch" decide',
+    'matt-batch" remains',
+)
 STEP = re.compile(r'^  ([\w-]+):(.*)$')
 
 
@@ -197,7 +206,8 @@ def card_ask_problem(step, body):
     """An `ask:` used as the card: titled with a card title, 3 to 5 choices; Pane tags an ask's first choice recommended."""
     text, choices = ask_text(body), list(flow_map(body, 'choices'))
     if not any(text.startswith(title) for title in TITLES.values()):
-        return f'ask {step} is the card, so it starts "{REVIEW}" or "{AUDIT}", not "{text[:60]}"'
+        titles = ' or '.join(f'"{title}"' for title in TITLES.values())
+        return f'ask {step} is the card, so it starts {titles}, not "{text[:60]}"'
     shaped = [{'label': name, 'recommended': k == 0} for k, name in enumerate(choices)]
     problem = answers_problem(shaped)
     return f'ask {step}: {problem}' if problem else ''

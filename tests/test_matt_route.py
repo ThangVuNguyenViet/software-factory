@@ -120,12 +120,14 @@ class Steps(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertEqual(json.loads((self.scratch / 'route.json').read_text())['route'], 'unsure')
 
-    def test_do_it_launches_one_ticket_with_the_request_and_no_grill(self):
+    def test_do_it_proposes_one_ticket_with_the_request_and_no_grill(self):
+        # Owner, 2026-11-26: "just do it" skips the grill and the spec, never the approval; matt-batch propose follows.
         done = self.run_step('just do it: rename the Settings tab to Account', 'do-it')
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
-        launched = json.loads(self.state_path.read_text())['launched']
-        self.assertEqual([entry['profile'] for entry in launched], ['sf-matt-ticket'])
-        self.assertIn('rename the Settings tab to Account', launched[0]['prompt'])
+        self.assertEqual(json.loads(self.state_path.read_text())['launched'], [], 'nothing starts before the proposal card')
+        (member,) = json.loads((self.scratch / 'batch.json').read_text())['members']
+        self.assertEqual(member['kind'], 'build')
+        self.assertIn('rename the Settings tab to Account', member['note'])
 
 
 class Profile(unittest.TestCase):

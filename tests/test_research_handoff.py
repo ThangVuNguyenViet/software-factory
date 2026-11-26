@@ -62,6 +62,7 @@ class ResearchHandoff(unittest.TestCase):
             'PANE_SCRATCH_DIR': str(self.scratch),
             'PANE_WORKSPACE_PATH': str(self.worktree),
             'PANE_SESSION_ID': pane_id,
+            'SF_APPROVALS_DIR': str(self.root / 'approvals'),
         }
         done = subprocess.run([str(STEP)], env=env, capture_output=True, text=True, check=False, timeout=60)
         return done, json.loads(self.state_path.read_text())
@@ -84,6 +85,7 @@ class ResearchHandoff(unittest.TestCase):
         new_adr.parent.mkdir(parents=True)
         new_adr.write_text('# ADR 1\n')
 
+        self.chose_handoff()
         live_run = {
             'id': 'run-research-1',
             'paneId': 'pane-1',
@@ -115,6 +117,23 @@ class ResearchHandoff(unittest.TestCase):
         self.assertIn(str((self.scratch / 'round-1' / 'index.html').resolve()), prompt)
         self.assertIn(str(new_adr.resolve()), prompt)
         self.assertNotIn(str(old_doc.resolve()), prompt)
+
+    def chose_handoff(self, key='proceed', via='orchestrator'):
+        """The research card's recorded answer (pane/review_card.py): you chose the hand-off, which is its approval."""
+        card = {'title': 'Are these changes good?', 'kind': 'review', 'via': via, 'key': key, 'artifact': '', 'answer': {'answer': key},
+                'choices': [{'key': 'proceed', 'label': 'Hand the research to sf-matt-pocock to plan and build', 'recommended': True},
+                            {'key': 'again', 'label': 'Research again'}, {'key': 'done', 'label': 'Done'}]}  # fmt: skip
+        (self.scratch / 'final-card.json').write_text(json.dumps(card))
+
+    def test_no_handoff_without_your_answer_choosing_it(self):
+        (self.scratch / 'research.md').write_text('# UI Research\n')
+        live_run = {'id': 'run-r', 'paneId': 'pane-1', 'state': 'running', 'prompt': 'Research', 'history': [], 'updatedAt': '1'}
+        for key, via in (('done', 'orchestrator'), ('proceed', 'report')):
+            self.chose_handoff(key, via)
+            done, state = self.run_step(runs=[live_run], pane_id='pane-1')
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn('not approved', done.stderr)
+            self.assertEqual(state['launched'], [])
 
     def test_handoff_fails_cleanly_when_no_research_artifacts_or_summaries_exist(self):
         done, state = self.run_step(runs=[], pane_id='pane-1')

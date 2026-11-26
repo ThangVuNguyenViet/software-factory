@@ -24,6 +24,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+sys.path.insert(0, str(ROOT / 'pane'))
+import proposals  # noqa: E402  the approval guard: no run starts without the person's recorded approval (owner, 2026-11-26)
+
 LIVE = ('running', 'asking', 'paused')
 KEY = re.compile(r'^(?:Ticket: (\S+#\d+)|Lane: ([\w-]+))', re.M)
 
@@ -125,16 +128,24 @@ class Pane:
         return self.command(f'<prompt of {name}>', Path(checkout).expanduser() if checkout else ROOT)
 
     def start(self, task, name, prompt, sources, owner):
-        """(started, detail): the run id on a start, else why not. `machine_busy` is a wait."""
+        """(started, detail): the run id on a start, else why not. `machine_busy` is a wait. A task without a recorded approval
+        marking it Start (task['approval'], pane/proposals.py) is refused before Pane is asked."""
         from launch import key
 
+        try:
+            proposals.require(task.get('approval'), key(task))
+        except proposals.NotApproved as why:
+            return False, f'not approved: {why}'
         ticket = task.get('ticket') or {}
         checkout = ((sources or {}).get(ticket.get('repo')) or {}).get('checkout')
         head = f'Lane: {task["lane"]}' if task['step'] == 'propose' else f'Ticket: {key(task)}'
         done = self.call(*self.command(f'{head}\n\n{prompt}', Path(checkout).expanduser() if checkout else ROOT)[1:])
         said = ((done.stderr or '') + (done.stdout or '')).strip()
         if done.returncode and 'machine_busy' in said:
-            return False, "waiting: Pane's load gate holds new starts while the Mac is busy (machine_busy); the next event starts it: " + said[-300:]
+            return (
+                False,
+                "waiting: Pane's load gate holds new starts while the Mac is busy (machine_busy); the next event starts it: " + said[-300:],
+            )
         if done.returncode == 127:
             raise Unreachable(f'could not run runpane ({said})')
         if done.returncode:
@@ -171,9 +182,22 @@ class Pane:
         if not pane and to.get('branch'):
             pane = next((r.get('paneId') for r in self.runs() or [] if to['branch'] in (r.get('prompt') or '')), None)
         if not pane:
-            return [{'session': None, 'ok': False, 'how': 'no running agent to tell; recorded', 'recorded': self.record({'kind': 'message', 'to': to, 'message': message, 'by': by})}]
+            return [
+                {
+                    'session': None,
+                    'ok': False,
+                    'how': 'no running agent to tell; recorded',
+                    'recorded': self.record({'kind': 'message', 'to': to, 'message': message, 'by': by}),
+                }
+            ]
         done = self.call('agents', 'send', '--pane', pane, '--text', message, '--yes')
-        return [{'session': pane, 'ok': done.returncode == 0, **({'error': (done.stderr or done.stdout).strip()[-200:]} if done.returncode else {})}]
+        return [
+            {
+                'session': pane,
+                'ok': done.returncode == 0,
+                **({'error': (done.stderr or done.stdout).strip()[-200:]} if done.returncode else {}),
+            }
+        ]
 
     def close_out(self, repo, pr, branch, message):
         """The merged PR's agent is told; Pane archives the finished Session itself. A message nobody could take is recorded."""

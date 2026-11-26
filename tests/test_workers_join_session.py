@@ -16,6 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'pane'))
 import cards
+import proposals
 import workers
 
 FAKE = textwrap.dedent("""\
@@ -54,7 +55,8 @@ class WithFake(unittest.TestCase):
         self.bin.chmod(0o755)
         self.log = self.root / 'log'
         clean = {k: v for k, v in os.environ.items() if k not in TAB}
-        env = mock.patch.dict(os.environ, {**clean, 'FAKE_LOG': str(self.log), 'PANE_RUNPANE_BIN': str(self.bin)}, clear=True)
+        env = mock.patch.dict(os.environ, {**clean, 'FAKE_LOG': str(self.log), 'PANE_RUNPANE_BIN': str(self.bin),
+                                           'SF_APPROVALS_DIR': str(self.root / 'approvals')}, clear=True)  # fmt: skip
         env.start()
         self.addCleanup(env.stop)
 
@@ -64,9 +66,13 @@ class WithFake(unittest.TestCase):
         return [c for c in found if not kind or c[: len(kind)] == kind]
 
 
+def approval(stream='o/r#1'):
+    return {'approval': proposals.from_answer(stream, stream, 'yes', 'test', 'now', 'you', 'test')['id'], 'workstream': stream}
+
+
 class Launch(WithFake):
     def test_started_with_a_session_it_launches_in_it_and_associates_its_pane(self):
-        result, done = workers.launch(str(self.bin), 'sf-ticket', 'do it', session='sess-1', repo=4)
+        result, done = workers.launch(str(self.bin), 'sf-ticket', 'do it', session='sess-1', repo=4, **approval())
         self.assertEqual(done.returncode, 0, done.stderr)
         (launched,) = self.calls(['profiles', 'launch'])
         self.assertEqual(launched[launched.index('--session') + 1], 'sess-1')
@@ -74,7 +80,7 @@ class Launch(WithFake):
         self.assertTrue(result['joined'])
 
     def test_started_without_one_pane_makes_a_session_and_the_pane_joins_it(self):
-        result, _ = workers.launch(str(self.bin), 'sf-ticket', 'do it')
+        result, _ = workers.launch(str(self.bin), 'sf-ticket', 'do it', **approval())
         (launched,) = self.calls(['profiles', 'launch'])
         self.assertNotIn('--session', launched)
         self.assertEqual(self.calls(['sessions', 'associate']), [['sessions', 'associate', '--session', 'sess-new', '--pane', 'pane-7']])

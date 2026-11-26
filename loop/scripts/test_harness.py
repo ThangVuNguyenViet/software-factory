@@ -29,12 +29,18 @@ exit 0
 """
 
 
-def ticket(number, repo='hackathon'):
-    return {
+def ticket(number, repo='hackathon', approved=True):
+    """A start task; approved=True records your approval of it first (pane/proposals.py), as the owner's `start <n>` does."""
+    task = {
         'step': 'start',
         'template': 'assets/start.md',
         'ticket': {'source': 'github', 'repo': repo, 'number': number, 'title': f'T{number}', 'path': f'u/{number}'},
     }
+    if approved:
+        task['approval'] = harness.proposals.from_answer(f'{repo}#{number}', f'T{number}', f'start {number}', 'test', 'now', 'you', 'test')[
+            'id'
+        ]
+    return task
 
 
 class WithFakePane(unittest.TestCase):
@@ -50,11 +56,12 @@ class WithFakePane(unittest.TestCase):
         self.binary.chmod(self.binary.stat().st_mode | stat.S_IXUSR)
         env = mock.patch.dict(
             os.environ,
-            {'RP_CALLS': str(self.calls), 'RP_RUNS': str(self.runs), 'RP_PANES': str(self.panes), 'RP_BUSY': str(root / 'busy'),
+            {'SF_APPROVALS_DIR': str(root / 'approvals'), 'RP_CALLS': str(self.calls), 'RP_RUNS': str(self.runs), 'RP_PANES': str(self.panes), 'RP_BUSY': str(root / 'busy'),
              'SF_RUNPANE': str(self.binary), 'SHIP_LEDGER_DIR': str(root / 'ledger'), 'SDLC_CHECK': 'true', 'PANE_SESSION_ID': 'pane-9'},
         )  # fmt: skip
         env.start()
         self.addCleanup(env.stop)
+        os.environ['SF_APPROVALS_DIR'] = str(root / 'approvals')
         for key in ('PANE_SESSION_DIR', 'PANE_ORCHESTRATION_SESSION_ID'):  # the tab running the tests may be in a Session
             os.environ.pop(key, None)
         self.pane = harness.Pane(folder=root / 'ledger' / 'loop')
@@ -123,6 +130,36 @@ class PaneStarts(WithFakePane):
             (launch.LOOP / 'dispatch.json').write_text(json.dumps(dispatch))
             outcome = launch.launch(owner=True, harness=self.pane, sources=SOURCES, spec={}, gate=lambda t: [])
         self.assertEqual((outcome['launched'], outcome['already_running']), ([], ['hackathon#5']))
+
+
+class NoStartWithoutApproval(WithFakePane):
+    """Owner, 2026-11-26: the harness refuses a start with no recorded approval, before Pane is asked."""
+
+    def test_a_task_without_an_approval_id_is_refused_and_pane_is_never_asked(self):
+        started, detail = self.pane.start(ticket(5, approved=False), 'T5', 'do it', SOURCES, owner=False)
+        self.assertFalse(started)
+        self.assertIn('not approved: no approval id', detail)
+        self.assertEqual(self.said(), [])
+
+    def test_an_approval_of_another_ticket_is_refused(self):
+        task = ticket(5, approved=False)
+        task['approval'] = ticket(6)['approval']
+        started, detail = self.pane.start(task, 'T5', 'do it', SOURCES, owner=False)
+        self.assertFalse(started)
+        self.assertIn('does not name it', detail)
+
+    def test_the_owners_start_records_its_approval_and_starts(self):
+        with mock.patch.object(launch, 'LOOP', Path(self.tmp.name) / 'loop'):
+            launch.LOOP.mkdir()
+            (launch.LOOP / 'dispatch.json').write_text(json.dumps({'tasks': [ticket(5, approved=False)]}))
+            outcome = launch.launch(owner=True, harness=self.pane, sources=SOURCES, spec={}, gate=lambda t: [])
+        self.assertEqual(outcome['launched'], ['hackathon#5'])
+        (record,) = [
+            json.loads(p.read_text())
+            for p in (Path(self.tmp.name) / 'approvals').glob('*.json')
+            if 'hackathon#5' in p.read_text() and 'start <n>' in p.read_text()
+        ]
+        self.assertEqual((record['verdicts'], record['by'], record['via']), ({'hackathon#5': 'start'}, 'you', 'start <n>'))
 
 
 class PaneReads(WithFakePane):

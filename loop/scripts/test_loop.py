@@ -18,7 +18,7 @@ import loop
 OWN = {'here': {'trackers': ['docs/wayfinder']}}
 # Stands in for GitHub's REST API: `gh api -i <path>` on PATH answers from the file in STUB_GH_ISSUES, so no test reaches the network,
 # and fails without one. A GraphQL call, or any `gh` command other than `api`, fails the test: the loop reads GitHub through REST only.
-STUB_GH = '''#!/usr/bin/env python3
+STUB_GH = """#!/usr/bin/env python3
 import json, os, re, sys
 path = os.environ.get('STUB_GH_ISSUES')
 if not path:
@@ -45,7 +45,7 @@ else:
     sys.exit('stub gh: unexpected path ' + url)
 print('HTTP/2.0 200 OK\\nX-Ratelimit-Remaining: 4000\\nX-Ratelimit-Reset: 9999999999\\n')
 print(json.dumps(body))
-'''
+"""
 stub = None
 
 
@@ -59,8 +59,9 @@ def setUpModule():
     gh = Path(stub.name, 'gh')
     gh.write_text(STUB_GH)
     gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
-    os.environ['PATH'] = f"{stub.name}:{os.environ['PATH']}"
+    os.environ['PATH'] = f'{stub.name}:{os.environ["PATH"]}'
     os.environ['SHIP_LEDGER_DIR'] = str(Path(stub.name, 'ledger'))  # the ledger's records stay in the test's folder
+    os.environ['SF_APPROVALS_DIR'] = str(Path(stub.name, 'approvals'))  # and so do the approvals the owner's starts record
     with_issues([])
 
 
@@ -72,13 +73,22 @@ def with_issues(issues, titles=()):
     """GitHub as the test needs it: these open issues, these issue titles and states (for legacy files), an open PR closing each
     blocker that has a branch, and the parents the issues name."""
     import shutil
+
     shutil.rmtree(Path(stub.name, 'ledger'), ignore_errors=True)  # a fresh ledger: no record from an earlier test
     pulls, parents = [], {}
     for found in issues:
         for blocker in found['_blocked_by']:
             if blocker.get('_branch'):
-                pulls.append({'number': 900 + blocker['number'], 'state': 'open', 'title': 'x', 'body': f"Closes #{blocker['number']}",
-                              'head': {'ref': blocker['_branch']}, 'merged_at': None})
+                pulls.append(
+                    {
+                        'number': 900 + blocker['number'],
+                        'state': 'open',
+                        'title': 'x',
+                        'body': f'Closes #{blocker["number"]}',
+                        'head': {'ref': blocker['_branch']},
+                        'merged_at': None,
+                    }
+                )
         if found.get('_parent'):
             parents[str(1000 + found['number'])] = {'number': 1000 + found['number'], 'title': found['_parent']}
     titles = [{'number': 2000 + n, 'title': t['title'], 'state': t['state'].lower()} for n, t in enumerate(titles)]
@@ -91,9 +101,15 @@ def issue(number, labels=('ready-for-agent',), assignees=0, blocked_by=(), paren
     """One open issue as GitHub's REST API returns it."""
     blockers = [{'number': n, 'state': state.lower(), '_branch': branch} for n, state, branch in blocked_by]
     return {
-        'number': number, 'title': f'Issue {number}', 'html_url': f'https://github.com/o/r/issues/{number}', 'updated_at': '2026-01-01T00:00:00Z',
-        'assignees': [{'login': 'x'}] * assignees, 'labels': [{'name': name} for name in labels], 'body': '',
-        'parent_issue_url': f'https://api.github.com/repos/o/r/issues/{1000 + number}' if parent else None, '_parent': parent,
+        'number': number,
+        'title': f'Issue {number}',
+        'html_url': f'https://github.com/o/r/issues/{number}',
+        'updated_at': '2026-01-01T00:00:00Z',
+        'assignees': [{'login': 'x'}] * assignees,
+        'labels': [{'name': name} for name in labels],
+        'body': '',
+        'parent_issue_url': f'https://api.github.com/repos/o/r/issues/{1000 + number}' if parent else None,
+        '_parent': parent,
         'issue_dependencies_summary': {'blocked_by': sum(1 for b in blockers if b['state'] == 'open'), 'total_blocked_by': len(blockers)},
         '_blocked_by': blockers,
     }
@@ -117,6 +133,7 @@ class Sweep(unittest.TestCase):
             make(root, 'a', 2, 'ready-for-agent', '1')
             make(root, 'a', 3, 'ready-for-agent', '4')
             make(root, 'a', 4, 'needs-info')
+
         found = self.run_sweep(build)
         self.assertEqual([t['number'] for t in found['queue']], [2])
         self.assertEqual([t['number'] for t in found['waiting']], [3])
@@ -125,12 +142,14 @@ class Sweep(unittest.TestCase):
         def build(root):
             make(root, 'a', 1, 'in-review (built on branch agent/x; acceptance open)')
             make(root, 'a', 2, 'ready-for-agent', '1')
+
         found = self.run_sweep(build)
         self.assertEqual([(t['number'], t['stack_on']) for t in found['queue']], [(2, 'agent/x')])
 
     def test_agents_at_work_use_up_the_room(self):
         def build(root):
             make(root, 'a', 4, 'ready-for-agent')
+
         found = self.run_sweep(build, active=loop.MAX_ACTIVE)
         self.assertEqual(found['queue'], [])
         self.assertEqual(found['held_for_room'], 1)
@@ -168,18 +187,30 @@ class Sweep(unittest.TestCase):
     def test_the_room_left_by_running_sessions_holds_tickets_back(self):
         def build(root):
             make(root, 'a', 4, 'ready-for-agent')
+
         found = self.run_sweep(build, active=loop.MAX_ACTIVE)
         self.assertEqual((found['queue'], found['held_for_room']), ([], 1))
 
 
 def startable(number, repo='here', **extra):
-    return {'repo': repo, 'base': '/b', 'effort': 'e', 'number': number, 'path': f'docs/wayfinder/e/issues/{number}-t.md', 'title': 'T', 'why': 'Nothing blocks it', 'stack_on': None, **extra}
+    return {
+        'repo': repo,
+        'base': '/b',
+        'effort': 'e',
+        'number': number,
+        'path': f'docs/wayfinder/e/issues/{number}-t.md',
+        'title': 'T',
+        'why': 'Nothing blocks it',
+        'stack_on': None,
+        **extra,
+    }
 
 
 class Proposal(unittest.TestCase):
     def split(self, tickets, pulls=(), ticket_days=1, effort_days=1):
         def days(base, path):
             return effort_days if path.name == 'e' else ticket_days
+
         return loop.proposal(tickets, list(pulls), days)
 
     def test_a_recent_ticket_is_proposed_with_its_signals(self):
@@ -215,7 +246,12 @@ class Autostart(unittest.TestCase):
         return loop.autostart_tasks(proposed, list(running), {'max_running': room, 'lanes': self.LANES}, self.AGENT)
 
     def test_tickets_start_one_lane_at_a_time_within_the_room(self):
-        proposed = [self.ticket(1, title='CareHub a'), self.ticket(2, title='CareHub b'), self.ticket(3, effort='kfc-x'), self.ticket(4, 'software-factory')]
+        proposed = [
+            self.ticket(1, title='CareHub a'),
+            self.ticket(2, title='CareHub b'),
+            self.ticket(3, effort='kfc-x'),
+            self.ticket(4, 'software-factory'),
+        ]
         started = [t['ticket']['number'] for t in self.tasks(proposed, room=3)]
         self.assertEqual(started, [1, 3, 4])
 
@@ -242,9 +278,14 @@ class Autostart(unittest.TestCase):
 
     def test_the_shipped_spec_parks_out_of_scope_work_and_names_the_lanes(self):
         spec = loop.load_spec()['autostart']
-        keep, held = loop.parked([self.ticket(396, title="CareHub: a per-visitor model-cost limit on public channels"),
-                                  self.ticket(397, title='CareHub: a head-to-head of Hermes Agent against our bot'),
-                                  self.ticket(417, title="CareHub: Deploy becomes Chatbot, in Seller Center's layout")], spec['park'])
+        keep, held = loop.parked(
+            [
+                self.ticket(396, title='CareHub: a per-visitor model-cost limit on public channels'),
+                self.ticket(397, title='CareHub: a head-to-head of Hermes Agent against our bot'),
+                self.ticket(417, title="CareHub: Deploy becomes Chatbot, in Seller Center's layout"),
+            ],
+            spec['park'],
+        )
         self.assertEqual([t['number'] for t in keep], [397, 417])
         self.assertEqual(loop.lane_of(self.ticket(433, effort='kfc-headless-recommendation'), spec['lanes']), 'kfc')
         self.assertEqual(loop.lane_of(self.ticket(32, 'nestle-vn'), spec['lanes']), 'nestle')
@@ -281,44 +322,70 @@ class Housekeep(unittest.TestCase):
         # commits of its own, because `git branch --merged origin/main` lists such a branch (2026-11-12). Worktrees here are AO's.
         source = (Path(__file__).parent / 'housekeep.py').read_text()
         for pattern in (r"'worktree',\s*'remove'", r'worktree remove', r'--merged', r'rmtree'):
-            self.assertIsNone(re.search(pattern, source), f'housekeep.py must not remove worktrees ({pattern}): AO removes a session\'s worktree '
-                              'when it ends the session. If removal ever comes back, a branch with no commits of its own is never merged, and '
-                              'a live AO session\'s, young, dirty, unpushed or in-use worktree stays (hackathon PR, housekeep two-step).')
+            self.assertIsNone(
+                re.search(pattern, source),
+                f"housekeep.py must not remove worktrees ({pattern}): AO removes a session's worktree "
+                'when it ends the session. If removal ever comes back, a branch with no commits of its own is never merged, and '
+                "a live AO session's, young, dirty, unpushed or in-use worktree stays (hackathon PR, housekeep two-step).",
+            )
 
     def test_git_calls_a_fresh_branch_merged_which_is_why_housekeep_must_not_use_it(self):
         with tempfile.TemporaryDirectory() as root:
             env = {**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
+
             def git(*args):
                 return subprocess.run(['git', '-C', root, *args], text=True, capture_output=True, check=True, env=env).stdout
+
             git('init', '-q', '-b', 'main')
             git('commit', '-q', '--allow-empty', '-m', 'first')
             git('branch', 'loop/hackathon/621')
-            self.assertIn('loop/hackathon/621', git('branch', '--merged', 'main'), 'git lists a branch with no commits of its own as merged')
+            self.assertIn(
+                'loop/hackathon/621', git('branch', '--merged', 'main'), 'git lists a branch with no commits of its own as merged'
+            )
             self.assertEqual(git('rev-list', '--count', 'main..loop/hackathon/621').strip(), '0')
 
     def test_an_own_issue_a_merged_pr_closes_by_name_is_closed(self):
         import housekeep
-        every = [{'source': 'github', 'own': True, 'number': 5}, {'source': 'github', 'own': True, 'number': 6},
-                 {'source': 'github', 'own': False, 'number': 7}, {'source': 'file', 'number': 8}]
-        pulls = [{'number': 40, 'state': 'MERGED', 'title': 'x', 'body': 'Closes #5'}, {'number': 41, 'state': 'OPEN', 'title': 'Fixes #6', 'body': ''},
-                 {'number': 42, 'state': 'MERGED', 'title': 'Ticket: 6 and #60', 'body': 'Fixes #7 and #8'}]
+
+        every = [
+            {'source': 'github', 'own': True, 'number': 5},
+            {'source': 'github', 'own': True, 'number': 6},
+            {'source': 'github', 'own': False, 'number': 7},
+            {'source': 'file', 'number': 8},
+        ]
+        pulls = [
+            {'number': 40, 'state': 'MERGED', 'title': 'x', 'body': 'Closes #5'},
+            {'number': 41, 'state': 'OPEN', 'title': 'Fixes #6', 'body': ''},
+            {'number': 42, 'state': 'MERGED', 'title': 'Ticket: 6 and #60', 'body': 'Fixes #7 and #8'},
+        ]
         self.assertEqual(housekeep.issues_to_close(every, pulls), [{'number': 5, 'pr': 40, 'repo': None}])
-        pulls += [{'number': 43, 'state': 'MERGED', 'title': 'y', 'body': 'Ticket: 9'}, {'number': 44, 'state': 'MERGED', 'title': 'z', 'body': 'Ticket: 10'},
-                  {'number': 45, 'state': 'OPEN', 'title': 'Ticket: 10 part 2', 'body': ''}]
+        pulls += [
+            {'number': 43, 'state': 'MERGED', 'title': 'y', 'body': 'Ticket: 9'},
+            {'number': 44, 'state': 'MERGED', 'title': 'z', 'body': 'Ticket: 10'},
+            {'number': 45, 'state': 'OPEN', 'title': 'Ticket: 10 part 2', 'body': ''},
+        ]
         every += [{'source': 'github', 'own': True, 'number': 9}, {'source': 'github', 'own': True, 'number': 10}]
         self.assertEqual([i['number'] for i in housekeep.issues_to_close(every, pulls)], [5, 9])
 
     def test_a_pr_that_only_mentions_a_ticket_in_prose_never_closes_it(self):
         import housekeep
+
         every = [{'source': 'github', 'own': True, 'number': 553}, {'source': 'github', 'own': True, 'number': 549}]
-        pulls = [{'number': 818, 'state': 'MERGED', 'title': 'Releases as images',
-                  'body': 'Closes #817\n- Production stays on systemd until the cutover (ticket 553).\nAfter ticket 549 merges.'}]
+        pulls = [
+            {
+                'number': 818,
+                'state': 'MERGED',
+                'title': 'Releases as images',
+                'body': 'Closes #817\n- Production stays on systemd until the cutover (ticket 553).\nAfter ticket 549 merges.',
+            }
+        ]
         self.assertEqual(housekeep.issues_to_close(every, pulls), [])
         pulls.append({'number': 900, 'state': 'MERGED', 'title': 'Cutover', 'body': 'Done.\n\nTicket: 553'})
         self.assertEqual([i['number'] for i in housekeep.issues_to_close(every, pulls)], [553])
 
     def test_another_repositorys_pr_never_closes_an_issue_here(self):
         import housekeep
+
         every = [{'source': 'github', 'own': True, 'repo': 'hackathon', 'number': 35}]
         pulls = [{'number': 38, 'state': 'MERGED', 'title': 'x', 'body': 'Closes #35', 'repo': 'software-factory'}]
         self.assertEqual(housekeep.issues_to_close(every, pulls), [])
@@ -342,28 +409,59 @@ class Housekeep(unittest.TestCase):
         # sf#284: the gaps stage makes a PR link an open ticket it does not carry under Not done; that link never names the ticket.
         ticket = {'source': 'github', 'own': True, 'repo': 'software-factory', 'number': 257}
         url = 'https://github.com/ThangVuNguyenViet/software-factory/issues/257'
-        for body in (f'Closes #282\n\n## Not done\n\n- the pilot: {url}\n', 'Closes #282\n\n## Still missing\n\n- replies, software-factory#257\n',
-                     'Closes #282\n\n**Not done here**\n- replies, Ticket: 257\n'):
+        for body in (
+            f'Closes #282\n\n## Not done\n\n- the pilot: {url}\n',
+            'Closes #282\n\n## Still missing\n\n- replies, software-factory#257\n',
+            'Closes #282\n\n**Not done here**\n- replies, Ticket: 257\n',
+        ):
             with self.subTest(body=body):
                 self.assertFalse(loop.mentions({'title': 'x', 'body': body, 'repo': 'software-factory'}, ticket))
         outside = f'Ticket: 257\n\n## Not done\n\n- the pilot: {url}/258\n\n## Tests\n\n- ok\n'
-        self.assertTrue(loop.mentions({'title': 'x', 'body': outside, 'repo': 'software-factory'}, ticket), 'a name outside the gaps still counts')
+        self.assertTrue(
+            loop.mentions({'title': 'x', 'body': outside, 'repo': 'software-factory'}, ticket), 'a name outside the gaps still counts'
+        )
 
     def test_a_legacy_file_a_merged_pr_names_is_settled(self):
         import housekeep
-        every = [{'source': 'file', 'number': 312, 'status': 'needs-triage', 'title': 'A job plans', 'path': 'docs/wayfinder/e/issues/312-a-job-plans.md'},
-                 {'source': 'file', 'number': 320, 'status': 'in-progress', 'title': 'Gap', 'path': 'docs/wayfinder/e/issues/320-gap.md'},
-                 {'source': 'file', 'number': 321, 'status': 'resolved', 'title': 'Old', 'path': 'docs/wayfinder/e/issues/321-old.md'}]
-        pulls = [{'number': 50, 'state': 'MERGED', 'title': 'x', 'body': 'Ticket: docs/wayfinder/e/issues/312-a-job-plans.md', 'headRefName': 'a'},
-                 {'number': 51, 'state': 'MERGED', 'title': 'x', 'body': '', 'headRefName': 'agent/320-gap'},
-                 {'number': 52, 'state': 'OPEN', 'title': '320-gap part 2', 'body': '', 'headRefName': 'b'},
-                 {'number': 53, 'state': 'MERGED', 'title': '321-old', 'body': '', 'headRefName': 'c'}]
+
+        every = [
+            {
+                'source': 'file',
+                'number': 312,
+                'status': 'needs-triage',
+                'title': 'A job plans',
+                'path': 'docs/wayfinder/e/issues/312-a-job-plans.md',
+            },
+            {'source': 'file', 'number': 320, 'status': 'in-progress', 'title': 'Gap', 'path': 'docs/wayfinder/e/issues/320-gap.md'},
+            {'source': 'file', 'number': 321, 'status': 'resolved', 'title': 'Old', 'path': 'docs/wayfinder/e/issues/321-old.md'},
+        ]
+        pulls = [
+            {
+                'number': 50,
+                'state': 'MERGED',
+                'title': 'x',
+                'body': 'Ticket: docs/wayfinder/e/issues/312-a-job-plans.md',
+                'headRefName': 'a',
+            },
+            {'number': 51, 'state': 'MERGED', 'title': 'x', 'body': '', 'headRefName': 'agent/320-gap'},
+            {'number': 52, 'state': 'OPEN', 'title': '320-gap part 2', 'body': '', 'headRefName': 'b'},
+            {'number': 53, 'state': 'MERGED', 'title': '321-old', 'body': '', 'headRefName': 'c'},
+        ]
         self.assertEqual([t['number'] for t in housekeep.files_to_settle(every, pulls)], [312])
 
     def test_another_repositorys_legacy_file_is_settled_only_by_its_own_prs(self):
         import housekeep
-        every = [{'source': 'file', 'repo': 'hackathon', 'number': 312, 'status': 'needs-triage', 'title': 'A job plans',
-                  'path': '/w/hackathon/docs/wayfinder/e/issues/312-a-job-plans.md'}]
+
+        every = [
+            {
+                'source': 'file',
+                'repo': 'hackathon',
+                'number': 312,
+                'status': 'needs-triage',
+                'title': 'A job plans',
+                'path': '/w/hackathon/docs/wayfinder/e/issues/312-a-job-plans.md',
+            }
+        ]
         here = [{'number': 50, 'state': 'MERGED', 'title': '312-a-job-plans', 'body': '', 'headRefName': 'a'}]
         self.assertEqual(housekeep.files_to_settle(every, here), [])
         there = [{**here[0], 'repo': 'hackathon'}]
@@ -371,11 +469,14 @@ class Housekeep(unittest.TestCase):
 
 
 class Launch(unittest.TestCase):
-    SOURCES = {'hackathon': {'project': 'hackathon', 'remote': 'https://github.com/o/hackathon', 'trackers': []},
-               'software-factory': {'project': 'software-factory', 'trackers': []}}
+    SOURCES = {
+        'hackathon': {'project': 'hackathon', 'remote': 'https://github.com/o/hackathon', 'trackers': []},
+        'software-factory': {'project': 'software-factory', 'trackers': []},
+    }
 
     def dispatch(self, tasks):
         import launch
+
         launch.LOOP.mkdir(parents=True, exist_ok=True)
         path = launch.LOOP / 'dispatch.json'
         saved = path.read_text() if path.exists() else None
@@ -383,8 +484,11 @@ class Launch(unittest.TestCase):
         self.addCleanup(lambda: path.write_text(saved) if saved is not None else path.unlink())
 
     def ticket(self, number, repo='hackathon', source='github'):
-        return {'step': 'start', 'template': 'assets/start.md',
-                'ticket': {'source': source, 'repo': repo, 'number': number, 'title': f'T{number}', 'path': f'u/{number}'}}
+        return {
+            'step': 'start',
+            'template': 'assets/start.md',
+            'ticket': {'source': source, 'repo': repo, 'number': number, 'title': f'T{number}', 'path': f'u/{number}'},
+        }
 
     def pane(self, runs=(), answers=None):
         """A Pane adapter whose runpane is a fake: it lists `runs`, answers each launch from `answers` (a callable of the arguments)."""
@@ -406,6 +510,7 @@ class Launch(unittest.TestCase):
 
     def test_the_owners_start_launches_a_profile_run_for_each_ticket(self):
         import launch
+
         self.dispatch([self.ticket(433), self.ticket(9, 'software-factory')])
         adapter = self.pane()
         done = launch.launch(owner=True, sources=self.SOURCES, harness=adapter)
@@ -417,6 +522,7 @@ class Launch(unittest.TestCase):
 
     def test_a_machine_busy_answer_is_a_wait_not_a_failure(self):
         import launch
+
         self.dispatch([self.ticket(433), self.ticket(9, 'software-factory')])
         busy = SimpleNamespace(returncode=1, stdout='', stderr='machine_busy: swap is 95% used')
         ok = SimpleNamespace(returncode=0, stdout='{}', stderr='')
@@ -429,6 +535,7 @@ class Launch(unittest.TestCase):
 
     def test_a_ticket_with_a_live_run_is_skipped(self):
         import launch
+
         self.dispatch([self.ticket(433), self.ticket(434)])
         adapter = self.pane(runs=[{'state': 'running', 'prompt': 'Ticket: hackathon#433\nx'}])
         done = launch.launch(owner=True, sources=self.SOURCES, harness=adapter)
@@ -437,6 +544,7 @@ class Launch(unittest.TestCase):
 
     def test_the_loop_starts_nothing_by_itself_while_launch_is_off(self):
         import launch
+
         self.dispatch([self.ticket(433)])
         off = {**loop.load_spec(), 'autostart': {**loop.load_spec()['autostart'], 'launch': False}}
         adapter = self.pane()
@@ -447,6 +555,7 @@ class Launch(unittest.TestCase):
 
     def test_the_loop_starts_only_within_the_room_when_launch_is_on(self):
         import launch
+
         tasks = [self.ticket(n) for n in (1, 2, 3)] + [{'step': 'eligibility', 'template': 'assets/eligibility.md', 'pending': {}}]
         picked = launch.todo({'tasks': tasks}, ['hackathon#9'], {'max_running': 2}, owner=False)
         self.assertEqual([launch.key(t) for t in picked], ['hackathon#1', 'eligibility'])
@@ -454,7 +563,9 @@ class Launch(unittest.TestCase):
 
     def test_a_lane_starts_with_its_name_and_is_read_back_by_it(self):
         import launch
+
         lane = {'step': 'propose', 'template': 'assets/propose.md', 'lane': 'kfc', 'project': 'hackathon'}
+        lane['approval'] = launch.owner_approval(lane)  # the owner's start: no lane starts without an approval
         adapter = self.pane()
         started, _ = adapter.start(lane, launch.session_name(lane), 'body', self.SOURCES, owner=True)
         self.assertTrue(started)
@@ -465,14 +576,18 @@ class Launch(unittest.TestCase):
 
     def test_a_failed_launch_is_reported_and_the_rest_still_start(self):
         import launch
+
         self.dispatch([self.ticket(1), self.ticket(2)])
-        answers = iter([SimpleNamespace(returncode=1, stdout='', stderr='no such profile'), SimpleNamespace(returncode=0, stdout='{}', stderr='')])
+        answers = iter(
+            [SimpleNamespace(returncode=1, stdout='', stderr='no such profile'), SimpleNamespace(returncode=0, stdout='{}', stderr='')]
+        )
         done = launch.launch(owner=True, sources=self.SOURCES, harness=self.pane(answers=lambda a: next(answers)))
         self.assertEqual((done['launched'], list(done['failed'])), (['hackathon#2'], ['hackathon#1']))
 
     def test_a_merge_posts_nothing_on_github_and_runs_the_loop(self):
         # Owner, 2026-11-14: what can start is proposed in dispatch.json, never as a comment on the merged PR.
         import on_github
+
         calls = []
 
         def run(cmd, **kw):
@@ -495,30 +610,49 @@ class Launch(unittest.TestCase):
         self.assertNotIn('commented', done)
 
     def test_an_issue_and_a_ticket_file_with_one_number_read_apart(self):
-        both = [{'source': 'github', 'repo': 'hackathon', 'number': 1, 'title': 'Issue'}, {'source': 'file', 'repo': 'hackathon', 'number': 1, 'title': 'File'}]
+        both = [
+            {'source': 'github', 'repo': 'hackathon', 'number': 1, 'title': 'Issue'},
+            {'source': 'file', 'repo': 'hackathon', 'number': 1, 'title': 'File'},
+        ]
         self.assertEqual([loop.label(t) for t in both], ['hackathon#1', 'hackathon ticket file 1'])
 
     def test_a_merge_ci_ticket_or_ended_worker_runs_the_loop(self):
         import on_github
+
         self.assertEqual(on_github.EVENTS, {'merge': 'merge', 'ci': 'ci', 'ticket': 'merge', 'done': 'thread-done'})
         spec = loop.load_spec()
         self.assertTrue(set(on_github.EVENTS.values()) <= set(spec['events']))
 
     def test_a_worker_prompt_carries_the_routine_steps(self):
         import launch
+
         text = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 1}})
         self.assertIn('Routine steps you take yourself', text)
 
     def test_a_ui_ticket_starts_with_the_ui_research_procedure(self):
         import launch
-        ui = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 2, 'title': 'CareHub landing page', 'body': ''}})
+
+        ui = launch.prompt(
+            {
+                'step': 'start',
+                'template': 'assets/start.md',
+                'ticket': {'repo': 'h', 'number': 2, 'title': 'CareHub landing page', 'body': ''},
+            }
+        )
         self.assertTrue(ui.startswith('This ticket builds UI. Start with the ui-research skill'))
         self.assertIn('procedures/ui-research', ui)
-        api = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 3, 'title': 'Retry the webhook', 'body': 'queue'}})
+        api = launch.prompt(
+            {
+                'step': 'start',
+                'template': 'assets/start.md',
+                'ticket': {'repo': 'h', 'number': 3, 'title': 'Retry the webhook', 'body': 'queue'},
+            }
+        )
         self.assertNotIn('ui-research', api)
 
     def test_a_worker_prompt_names_its_ticket_never_waits_and_never_merges(self):
         import launch
+
         text = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 433}})
         self.assertIn('"number": 433', text)
         self.assertIn('unattended', text)
@@ -540,7 +674,17 @@ class Start(unittest.TestCase):
     AGENT = {'start': {'template': 'assets/start.md'}}
 
     def ticket(self, number, status='ready-for-agent', repo='here', effort='e'):
-        return {'repo': repo, 'effort': effort, 'number': number, 'path': f'{repo}/{number}.md', 'title': 'T', 'status': status, 'note': status, 'type': 'task', 'blockers': []}
+        return {
+            'repo': repo,
+            'effort': effort,
+            'number': number,
+            'path': f'{repo}/{number}.md',
+            'title': 'T',
+            'status': status,
+            'note': status,
+            'type': 'task',
+            'blockers': [],
+        }
 
     def test_only_the_named_ticket_gets_a_start_task(self):
         tasks = loop.start_tasks(['5'], [self.ticket(5), self.ticket(6)], self.AGENT)
@@ -615,7 +759,11 @@ class Issues(unittest.TestCase):
         self.assertEqual([t['number'] for t in found['waiting']], [2])
 
     def test_every_source_on_github_is_read_and_one_elsewhere_is_not(self):
-        sources = {'here': {'trackers': []}, 'factory': {'remote': 'https://github.com/acme/factory', 'trackers': []}, 'local': {'remote': '/tmp/none', 'trackers': []}}
+        sources = {
+            'here': {'trackers': []},
+            'factory': {'remote': 'https://github.com/acme/factory', 'trackers': []},
+            'local': {'remote': '/tmp/none', 'trackers': []},
+        }
         with_issues([issue(5)])
         with tempfile.TemporaryDirectory() as root:
             found = loop.every_ticket(Path(root), sources)
@@ -625,7 +773,13 @@ class Issues(unittest.TestCase):
         with_issues([issue(5)])
         with tempfile.TemporaryDirectory() as root:
             startable = loop.sweep(loop.every_ticket(Path(root), OWN), 0)['startable']
-        fresh, stale = loop.proposal(startable, [{'number': 9, 'state': 'OPEN', 'title': 't', 'body': 'Closes #5', 'headRefName': 'x'}, {'number': 8, 'state': 'OPEN', 'title': 'about 15 and 500', 'body': '', 'headRefName': 'y'}])
+        fresh, stale = loop.proposal(
+            startable,
+            [
+                {'number': 9, 'state': 'OPEN', 'title': 't', 'body': 'Closes #5', 'headRefName': 'x'},
+                {'number': 8, 'state': 'OPEN', 'title': 'about 15 and 500', 'body': '', 'headRefName': 'y'},
+            ],
+        )
         ticket = (fresh + stale)[0]
         self.assertEqual(ticket['open_pulls'], [9])
 
@@ -672,6 +826,7 @@ class Spec(unittest.TestCase):
 
     def test_an_event_writes_a_proposal_and_start_tasks_within_the_room(self):
         import run_loop
+
         done = run_loop.run_event('ship')
         self.assertTrue({'housekept', 'proposal', 'stale', 'parked', 'running', 'dispatch', 'to_close', 'not_checked'} <= set(done))
         self.assertTrue(json.loads(done['housekept'])['dry'])
@@ -686,8 +841,10 @@ class Spec(unittest.TestCase):
 
     def test_an_event_never_changes_a_ticket(self):
         import run_loop
+
         def contents():
             return {t['path']: Path(t['base'], t['path']).read_text(errors='replace') for t in loop.tickets()}
+
         before = contents()
         run_loop.run_event('merge')
         self.assertEqual(contents(), before)
@@ -701,6 +858,7 @@ class Spec(unittest.TestCase):
 
     def test_an_unknown_event_is_refused(self):
         import run_loop
+
         with self.assertRaises(SystemExit):
             run_loop.run_event('tuesday')
 
