@@ -52,6 +52,9 @@ class ShipMerge(unittest.TestCase):
         env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': tmp.name})
         env.start()
         self.addCleanup(env.stop)
+        import ledger
+
+        ledger.record_decision('o/r', 7, HEAD, 'Merge', page='/p/review.html', via='card')  # the person's Merge for this head (fix 8)
 
     def notes(self):
         import ledger
@@ -149,6 +152,33 @@ class ShipMerge(unittest.TestCase):
         self.assertEqual([c[2]['sha'] for c in gh.calls if c[1].endswith('/merge')], [HEAD, HEAD, HEAD, new])
         self.assertNoComment(gh)
         self.assertIn('cleanly', self.notes()['ship-merge update']['text'])
+
+    # fix 8 (owner, 2026-11-26): baron #96-#98, fix PRs after a send-back, merged with no page or card anyone saw.
+
+    def test_a_send_back_fix_pr_without_a_decision_cannot_merge(self):
+        import ledger
+
+        gh = FakeGitHub(number=8)
+        with self.assertRaisesRegex(ship_merge.Refused, 'o/r#8 has no decision for head aaaaaaaaaaaa'):
+            ship_merge.ship('o/r', 8, HEAD, gh=gh, notes_of=lambda repo, pr: [], fire=lambda *a, **k: {}, out=print, sleep=lambda s: None)
+        self.assertFalse([c for c in gh.calls if str(c[2]).endswith('/merge')], 'nothing merged')
+        ledger.record_decision('o/r', 8, HEAD, 'Merge', via='card')
+        done = ship_merge.ship(
+            'o/r', 8, HEAD, gh=gh, notes_of=lambda repo, pr: [], fire=lambda *a, **k: {}, out=print, sleep=lambda s: None
+        )
+        self.assertEqual(done['merged'], HEAD)
+
+    def test_a_new_head_after_a_decision_needs_its_own_decision(self):
+        import ledger
+
+        moved = 'b' * 40  # the send-back's fix pushed to the same PR
+        gh = FakeGitHub(head={'sha': moved, 'ref': 'feature'})
+        with self.assertRaisesRegex(ship_merge.Refused, 'no decision for head bbbbbbbbbbbb'):
+            self.ship(gh, commit=moved)
+        ledger.record_decision('o/r', 7, moved, 'Send back', via='card')
+        with self.assertRaisesRegex(ship_merge.Refused, 'was decided Send back, not Merge'):
+            self.ship(gh, commit=moved)
+        self.assertFalse([c for c in gh.calls if str(c[2]).endswith('/merge')])
 
     def test_the_gate_result_reads_as_notes(self):
         def fake(code, out):

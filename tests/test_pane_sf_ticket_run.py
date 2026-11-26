@@ -161,6 +161,10 @@ class SfTicketRun(unittest.TestCase):
         self.assertEqual(self.ship_calls()[-1], f'merge 13 --repo o/r --commit {reviewed}')
         self.assertEqual(self.outcome(run)['merged'], reviewed)
         self.assertFalse([call for call in self.gh_calls() if call.startswith('pr merge')])  # never greenfield's gh pr merge
+        # The card's Merge is kept for exactly this head, which bin/ship merge requires (fix 8).
+        (decided,) = (self.pane.home / '.dsh' / 'state' / 'ship-ledger' / 'decisions').glob('o__r#13@*.json')
+        self.assertEqual(decided.name, f'o__r#13@{reviewed}.json')
+        self.assertEqual(json.loads(decided.read_text())['pick'], 'Merge')
 
     def test_a_red_preflight_goes_back_to_the_build_and_a_red_gate_ends_the_round_on_one_card(self):
         (self.fake / 'preflight-fails-once').touch()
@@ -221,6 +225,9 @@ class SfTicketRun(unittest.TestCase):
         self.assertEqual(record['outcome'], 'changes')
         self.assertEqual(record['changes'], 'Make the widget blue.')
         self.assertFalse([line for line in self.ship_calls() if line.startswith('merge')])
+        # The send-back is this head's decision; the next round's head starts with none (fix 8).
+        decided = self.pane.home / '.dsh' / 'state' / 'ship-ledger' / 'decisions' / f'o__r#13@{record["reviewed_head"]}.json'
+        self.assertEqual(json.loads(decided.read_text())['pick'], 'Send back')
 
         following = self.pane.run(record['next_run'])
         self.assertNotEqual(following['id'], run['id'])

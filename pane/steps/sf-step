@@ -49,6 +49,9 @@ import page_opened
 import proposals
 import workers
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'loop' / 'scripts'))  # this checkout's ledger, as pane_todos
+import ledger
+
 KEY = re.compile(r'(?:github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\d+)')
 PANE_NOTE = """
 
@@ -393,6 +396,9 @@ def changes(state):
     """The owner's changes end this round and start the next one: a new run of the ticket, with the changes in its prompt."""
     run = current_run()
     note = latest(run, 'changes', key='answer')
+    if state.get('reviewed_head') and state.get('pr'):
+        ledger.record_decision(state['repo'], state['pr'], state['reviewed_head'], 'Send back', page=state.get('shown_page'),
+                               via='sf-ticket changes', note=note or '')  # fmt: skip
     record(state, 'changes', f'Your changes start a new run of {state["repo"]}#{state["number"]}.', changes=note)
     extra = []
     for agent, cli in (run.get('harness') or {}).items():
@@ -425,6 +431,10 @@ def merge(state):
         )
         raise Stop('page-not-opened', f'Nothing merged: the review page was never opened beside the run ({why}).') from None
     remote = git('ls-remote', 'origin', f'refs/heads/{state["branch"]}').split('\t')[0]
+    if reviewed and head == reviewed and remote == reviewed:
+        # The profile reaches `ship` only from the card's Merge (visual); that answer is kept for this exact head (fix 8), which
+        # bin/ship merge requires. A head pushed after the page has none, so it never merges on this answer.
+        ledger.record_decision(state['repo'], state['pr'], reviewed, 'Merge', page=state.get('shown_page'), via='sf-ticket visual')
     if not reviewed or head != reviewed or remote != reviewed:
         raise Stop(
             'stale',

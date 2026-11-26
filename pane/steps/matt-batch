@@ -79,6 +79,9 @@ import review_card
 import screens
 import workers
 
+sys.path.insert(0, str(SF / 'loop' / 'scripts'))
+import ledger
+
 BATCH_LINE = re.compile(r'^Batch: (\S+)$', re.MULTILINE)
 MEMBER_LINE = re.compile(r'^Member: (\S+)$', re.MULTILINE)
 
@@ -649,6 +652,8 @@ def finish():
     page_path = ticket_page(pr, ref, folder, review, summary, shots)
     record = {'ref': ref, 'pr': pr['number'], 'url': pr['url'], 'title': pr['title'], 'head': pr['headRefOid'], 'review': review,
               'page': str(page_path), 'conflicts': conflicts(pr['number']), 'screens': shots}  # fmt: skip
+    for stale in ('decision.json', review_card.RECORD):  # a new page (a send-back's fix, a new head) starts with no decision
+        (SCRATCH / stale).unlink(missing_ok=True)
     (SCRATCH / 'ticket.json').write_text(json.dumps(record, indent=1))
     if batch_id:
         with locked(batch_id) as held:
@@ -747,20 +752,34 @@ def decide():
         raise Stop(f'the card reached nobody, so the typed decision asks it: {why}') from None
     pick = key if key in (MERGE, SEND_BACK) else HOLD
     note = '\n'.join(cards.notes(result))
-    (SCRATCH / 'decision.json').write_text(json.dumps({'pick': pick, 'note': note}, indent=1))
+    record_pick(t, pick, note, 'card')
     if pick == SEND_BACK:
         send_back(t, note)
     print(f'#{t["pr"]}: {pick}')
+
+
+def repo_of(t):
+    found = re.match(r'https://github\.com/([^/]+/[^/]+)/pull/\d+', t.get('url') or '')
+    if not found:
+        raise Stop(f'#{t.get("pr")}: no GitHub URL recorded, so its decision cannot be kept per head')
+    return found.group(1)
+
+
+def record_pick(t, pick, note, via):
+    """The person's answer for THIS head (decision.json, and the ledger's decisions/ for every merge script, fix 8): a later head,
+    a send-back's fix pushed to the same PR or a new PR, has none until its own page gets its own card."""
+    (SCRATCH / 'decision.json').write_text(json.dumps({'pick': pick, 'note': note, 'head': t['head'], 'pr': t['pr']}, indent=1))
+    ledger.record_decision(repo_of(t), t['pr'], t['head'], pick, page=t.get('page'), via=via, note=note)
 
 
 def do_recommended():
     """The typed card's recommended answer: exit 0 when that is Merge (the merge step follows), else send it back and exit 1."""
     t = ticket()
     if recommended(t) == MERGE:
-        (SCRATCH / 'decision.json').write_text(json.dumps({'pick': MERGE, 'note': ''}, indent=1))
+        record_pick(t, MERGE, '', 'typed card')
         print(f'#{t["pr"]}: merge recommended')
         return
-    (SCRATCH / 'decision.json').write_text(json.dumps({'pick': SEND_BACK, 'note': ''}, indent=1))
+    record_pick(t, SEND_BACK, '', 'typed card')
     send_back(t, '')
     raise Stop(f'#{t["pr"]} goes back to the builder: {why_line(t)}')
 
@@ -793,7 +812,8 @@ def default_note(t):
 def picked(label):
     """Exit 0 when decision.json picked `label`."""
     path = SCRATCH / 'decision.json'
-    pick = json.loads(path.read_text()).get('pick') if path.is_file() else ''
+    found = json.loads(path.read_text()) if path.is_file() else {}
+    pick = found.get('pick') if found.get('head') == ticket().get('head') else ''  # a decision for another head is none
     print(pick or 'no decision')
     if pick != label:
         raise Stop(f'the decision is {pick or "missing"}, not {label}')
@@ -832,7 +852,7 @@ def merge():
     --match-head-commit); refused when the PR moved since or its page was never opened, and fires the ticket loop's merge event."""
     t = ticket()
     page_was_opened(t)
-    problem = review_card.require(SCRATCH, t['page'])
+    problem = review_card.require(SCRATCH, t['page']) or ledger.merge_decision_problem(repo_of(t), t['pr'], t['head'])
     if problem:
         raise Stop(f'#{t["pr"]} is not merged: {problem}')
     now = head_now(t['pr'])
