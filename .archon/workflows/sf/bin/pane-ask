@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Trial only: an Archon bash node asks the visual question through Pane, the way a Session worker may (`runpane report --state
+# blocked` with choices). runpane report returns at once; the answer is typed into the Pi tab of the panel the report came from
+# (PANE_PANEL_ID, inherited from the tab that started Archon), so the next node waits for that tab to carry it in. Prints the panel.
+set -eu
+: "${PANE_PANEL_ID:?no Pane panel: an Archon started outside a Pane tab has no tab to receive the answer}"
+runpane report --state blocked --todo T-46 \
+  --summary "Archon trial (T-46): sf-ticket's visual ask from inside an Archon bash node, on a stub page. Nothing merges whatever is picked." \
+  --question "Trial card 2 from an Archon node: Are these changes good? (stub page)" \
+  --choices '[{"label":"Hold: leave the PR open","recommended":true},{"label":"Request changes"},{"label":"Merge it at the head the page shows"}]' \
+  >&2
+printf '%s' "$PANE_PANEL_ID"

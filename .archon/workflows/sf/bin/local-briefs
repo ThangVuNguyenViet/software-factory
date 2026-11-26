@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Trial only: the review and QA briefs for a head an earlier sf-ticket run gated, written into that run's scratch folder. $ARGUMENTS
+is the earlier run's scratch folder; its sf-round.json holds the ticket, the diff and the report. Nothing is pushed."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+scratch = Path(os.environ['ARGUMENTS'].strip())
+SF = Path(os.environ.get('SOFTWARE_FACTORY') or Path.home() / 'Workspace' / 'software-factory')
+sys.path.insert(0, str(SF / 'pane' / 'steps'))
+os.environ['PANE_SCRATCH_DIR'] = str(scratch)
+state = json.loads((scratch / 'sf-round.json').read_text())
+os.environ['PANE_WORKSPACE_PATH'] = state['workdir']
+import importlib.machinery
+import importlib.util
+
+loader = importlib.machinery.SourceFileLoader('sf_step', str(SF / 'pane' / 'steps' / 'sf-step'))
+spec = importlib.util.spec_from_loader('sf_step', loader)
+step = importlib.util.module_from_spec(spec)
+loader.exec_module(step)
+review = step.render(step.assets()['review'].split('## The method')[0], state)
+step.brief('review.md', review + step.handoff(state))
+step.brief(
+    'qa.md',
+    f"Try the change end to end on this branch. The builder's summary: {state['summary']}\n\n{state.get('diff', '')}" + step.handoff(state),
+)
+head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=state['workdir'], capture_output=True, text=True).stdout.strip()
+print(json.dumps({'scratch': str(scratch), 'head': head}))

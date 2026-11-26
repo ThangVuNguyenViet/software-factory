@@ -1,0 +1,44 @@
+name: sf-ask-probe
+description: |
+  Trial only (T-46): sf-ticket's visual ask asked two ways on a stub page: Archon's own `wait: attention`, then a bash node that asks
+  through Pane (`runpane report --state blocked`, the route a Session worker has) and waits for the answer.
+worktree:
+  enabled: false
+
+nodes:
+  - id: page
+    bash: 'printf "{\"outcome\":\"built\",\"exit\":0}"'
+    output_format:
+      type: object
+      properties: { outcome: { type: string }, exit: { type: integer } }
+      required: [outcome, exit]
+  - id: visual
+    depends_on: [page]
+    wait:
+      attention: "Trial (stub page, nothing to merge): Are these changes good?"
+      form: select
+      options:
+        - { id: merge, label: Merge it at the head the page shows }
+        - { id: changes, label: Request changes }
+        - { id: hold, label: "Hold: leave the PR open" }
+      recommendation: { option: hold, why: This is a stub run of the trial. }
+  - id: visual-pane
+    depends_on: [visual]
+    bash: '"$PACK_DIR/bin/pane-ask"'
+    timeout: 1800000
+  # The bridge: the Pane card's answer comes back as text typed into the Pi tab that owns the panel, not into Archon. The run holds
+  # here until that tab (or anyone) carries it in with `archon workflow respond <run> <option> [text]`.
+  - id: visual-answer
+    depends_on: [visual-pane]
+    wait:
+      attention: "Carry the Pane card's answer in (it arrives as text in the Pi tab of panel $visual-pane.output)"
+      form: select
+      options:
+        - { id: hold, label: "Hold: leave the PR open" }
+        - { id: changes, label: Request changes }
+        - { id: merge, label: Merge it at the head the page shows }
+  - id: done
+    depends_on: [visual, visual-answer]
+    bash: |
+      a=$visual.output.decision; b=$visual-answer.output.decision; t=$visual-answer.output.text
+      printf 'archon wait answered: %s\npane card answered (carried in): %s (%s)\n' "$a" "$b" "$t"

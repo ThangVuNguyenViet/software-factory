@@ -1,0 +1,51 @@
+name: sf-review-local
+description: |
+  Trial only (T-46): sf-ticket's code-review and try-it nodes, run locally on a head an earlier sf-ticket run gated, with no push, no
+  PR and no comment. The message names the earlier run's scratch folder; the gate step rewrites review.md and qa.md from its state.
+provider: pi
+model: claude-code/claude-sonnet-5-5
+nodes:
+  - id: briefs
+    bash: '"$PACK_DIR/bin/local-briefs"'
+    output_format:
+      type: object
+      properties: { scratch: { type: string }, head: { type: string } }
+      required: [scratch, head]
+  - id: code-review
+    depends_on: [briefs]
+    model: claude-code/claude-opus-5-5
+    effort: high
+    systemPrompt: &system |
+      You are a coding agent working in a git worktree of the repository named in your task. Use your tools to read, edit and
+      run commands. Follow the repository's AGENTS.md.
+    prompt: |
+      Review the head on two axes, standards and spec, from $briefs.output.scratch/review.md. Change no file and push nothing. Your
+      summary is the review the person reads on the page: Markdown with a `## Standards` and a `## Spec` section, each finding marked
+      Must-Fix or Nit. Do not run `runpane report --outcome` and do not post cards: answer only through your structured output, with
+      outcome `approved` when there is no Must-Fix and `findings` otherwise.
+    output_format:
+      type: object
+      properties:
+        outcome: { type: string, enum: [approved, findings] }
+        summary: { type: string }
+      required: [outcome, summary]
+  - id: try-it
+    depends_on: [briefs]
+    model: claude-code/claude-sonnet-5-5
+    systemPrompt: *system
+    prompt: |
+      Try the change end to end from $briefs.output.scratch/qa.md. Push nothing, open no PR and post no comment; if you find a fix,
+      describe it instead of committing it (this is a local trial). Your summary goes on the page. Do not run
+      `runpane report --outcome` and do not post cards: answer only through your structured output, with outcome `passed` or
+      `issues`.
+    output_format:
+      type: object
+      properties:
+        outcome: { type: string, enum: [passed, issues] }
+        summary: { type: string }
+      required: [outcome, summary]
+  - id: verdicts
+    depends_on: [code-review, try-it]
+    bash: |
+      r=$code-review.output.outcome; q=$try-it.output.outcome
+      printf 'code-review: %s\ntry-it: %s\n' "$r" "$q"
