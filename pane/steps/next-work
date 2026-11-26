@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""A worker's recommended next work is a card, never a line in a report (pane/next_work.py). Plain code, no model.
+
+    next-work propose --title TEXT --why TEXT [--repo OWNER/REPO] [--body TEXT]
+                      [--choice KEY "<label>" "<detail>"]x3-5   (the first recommended; default: ticket, backlog, drop)
+    next-work lint [ROOT]                     exit 1 naming each report or summary template with a next-steps section
+
+`propose` posts "Next: <title>" once per title, with 3 suggested answers, the first tagged recommended (pane/choices.py): in a
+Pane Session through the orchestrator, else with `runpane notify`. With --repo it files the ticket the answer asks for (ticket:
+ready-for-agent, backlog: needs-triage). It prints the picked key, or "already proposed: <key>" for a duplicate, which asks nothing.
+Exit 1 when the card reached nobody, 2 on a card that breaks the answer rule.
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+PANE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PANE))
+import cards
+import next_work
+import review_card
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog='next-work', description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest='command', required=True)
+    propose = sub.add_parser('propose')
+    propose.add_argument('--title', required=True)
+    propose.add_argument('--why', required=True)
+    propose.add_argument('--repo')
+    propose.add_argument('--body', default='')
+    propose.add_argument('--choice', nargs=3, metavar=('KEY', 'LABEL', 'DETAIL'), action='append', default=[])
+    lint = sub.add_parser('lint')
+    lint.add_argument('root', nargs='?', default=str(PANE.parent))
+    args = parser.parse_args(argv)
+
+    if args.command == 'propose':
+        try:
+            got = next_work.propose_next(args.title, args.why, [tuple(c) for c in args.choice] or None, repo=args.repo, body=args.body)
+        except review_card.BadCard as bad:
+            print(f'next-work: {bad}', file=sys.stderr)
+            return 2
+        except (cards.Unavailable, cards.Refused) as why:
+            print(f'next-work: the card reached nobody: {why}', file=sys.stderr)
+            return 1
+        if not got['posted']:
+            print(f'already proposed: {got["key"] or "waiting for an answer"}')
+            return 0
+        print(got['key'] or 'a typed reply')
+        if got['issue']:
+            print(got['issue'])
+        return 0
+    found = next_work.template_problems(args.root)
+    for line in found:
+        print(line, file=sys.stderr)
+    if found:
+        print(f'{len(found)} next-steps sections: post each idea with `pane/steps/next-work propose` (a card), never a report section')
+        return 1
+    print('No report or summary template has a next-steps section.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
