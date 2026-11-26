@@ -240,6 +240,8 @@ class Train(unittest.TestCase):
             'PANE_SESSION_ID': '',
             'SHIP_LEDGER_DIR': str(root / 'ledger'),
             'SHIP_GATE_CACHE': 'off',
+            'LOCAL_CI_SESSION': '',
+            'GATE_RUNS': str(root / 'gate-runs.txt'),
         }
         self.env.pop('SHIP_GATE_NOW', None)
         self.git(root, 'init', '-q', '--bare', str(self.origin))
@@ -253,7 +255,7 @@ class Train(unittest.TestCase):
                     'steps': [
                         {'name': 'lint', 'run': 'true', 'static': True},
                         {'name': 'web', 'run': 'test ! -e web/broken', 'paths': ['web/']},
-                        {'name': 'tests', 'run': 'true'},
+                        {'name': 'tests', 'run': 'echo "$(git rev-parse HEAD)" >> "$GATE_RUNS"'},
                     ],
                 }
             ),
@@ -351,19 +353,73 @@ class Train(unittest.TestCase):
         gate = json.loads(Path(result['report'], 'gate.json').read_text())
         self.assertEqual((gate['ok'], gate['commit']), (True, result['commit']), 'the train gate runs now, not waiting for itself')
 
-    def test_a_failure_blames_no_head_and_names_the_pr_whose_paths_failed(self):
+    def gate_runs(self):
+        runs = self.root / 'gate-runs.txt'
+        return runs.read_text().split() if runs.exists() else []
+
+    def progress(self):
+        folder = self.root / 'state' / 'trains' / 'o__r'
+        lines = [line.split(' ', 1)[1] for line in (folder / 'progress.txt').read_text().splitlines()]
+        return lines, json.loads((folder / 'progress.json').read_text())
+
+    def test_stacked_prs_that_do_not_conflict_run_the_suite_once_on_the_stacked_head(self):
+        self.pr(3, {'a.txt': 'a\n'})
+        self.pr(4, {'b.txt': 'b\n'})
+        self.pr(8, {'c.txt': 'c\n'})
+        code, result = self.train()
+        self.assertEqual((code, result['result'], result['passed']), (0, 'success', [3, 4, 8]), result)
+        self.assertEqual(self.gate_runs(), [result['commit']], 'one suite run, on the train commit')
+
+    def test_every_stage_is_a_line_in_the_status_file_with_the_current_pr(self):
+        self.pr(3, {'shared.txt': 'three\n'})
+        self.pr(5, {'shared.txt': 'five\n'})
+        self.pr(8, {'c.txt': 'c\n'})
+        code, result = self.train()
+        self.assertEqual((code, result['result']), (0, 'success'), result)
+        lines, status = self.progress()
+        commit = result['commit'][:9]
+        self.assertEqual(lines[:3], ['rebasing #3', 'rebasing #5', 'stopped #5: conflicts at shared.txt'])
+        self.assertEqual(lines[3], 'rebasing #8')
+        self.assertIn('testing train 3/3 tests (#3 #8)', lines)
+        self.assertEqual(lines[-2:], [f'passed #3 at {commit}', f'passed #8 at {commit}'])
+        self.assertEqual((status['stage'], status['pr'], status['repo']), ('passed', 8, 'o/r'))
+
+    def test_a_failed_train_bisects_names_the_pr_that_broke_it_and_passes_the_ones_before(self):
+        a = self.pr(3, {'a.txt': 'a\n'})
+        b = self.pr(4, {'b.txt': 'b\n'})
+        c = self.pr(8, {'web/broken': 'x\n'})
+        code, result = self.train('--pr', '3', '--pr', '4', '--pr', '8')
+        self.assertEqual((code, result['result'], result['failed'], result['suspects']), (1, 'failure', 'web', [8]), result)
+        self.assertEqual((result['bisect']['culprit'], result['passed']), (8, [3, 4]))
+        for head in (a, b):
+            last = self.final(head)
+            self.assertEqual(last['state'], 'success', last)
+            self.assertIn(result['bisect']['passedAt'][:9], last['description'])
+        last = self.final(c)
+        self.assertEqual(last['state'], 'failure', last)
+        self.assertIn('web', last['description'])
+        lines, status = self.progress()
+        self.assertIn('testing train 2/3 web (#3 #4 #8)', lines)
+        self.assertIn('testing #4 3/3 tests (bisect: #3 #4)', lines)
+        self.assertEqual((status['stage'], status['pr']), ('stopped', 8))
+        self.assertTrue(lines[-1].startswith('stopped #8: '), lines)
+        # The stacked run stops at web before tests; the bisect runs the prefixes #3, then #3 #4, which pass, so #8 broke it.
+        self.assertEqual(len(self.gate_runs()), 2, self.gate_runs())
+
+    def test_a_lone_pr_that_fails_has_nothing_to_bisect_and_waits_again(self):
         a = self.pr(3, {'a.txt': 'a\n'})
         c = self.pr(8, {'web/broken': 'x\n'})
-        code, result = self.train()
+        code, result = self.train('--pr', '8')
         self.assertEqual((code, result['result'], result['failed'], result['suspects']), (1, 'failure', 'web', [8]))
-        for head in (a, c):
-            last = self.final(head)
-            self.assertEqual(last['state'], 'pending')
-            self.assertTrue(last['description'].startswith(local_ci.TRAIN_WAITING), last)
-            self.assertIn('#8', last['description'])
+        self.assertNotIn('bisect', result)
+        last = self.final(c)
+        self.assertEqual(last['state'], 'pending')
+        self.assertTrue(last['description'].startswith(local_ci.TRAIN_WAITING), last)
+        self.assertIn('#8', last['description'])
+        self.assertFalse([p for p in self.posted() if p['path'].endswith(a)])
         self.assertFalse([p for p in self.posted() if p['state'] in ('success', 'failure')])
-        # The next train takes them again: they wait, they did not fail.
-        self.answer(status=(a, {'state': 'pending', 'description': self.final(a)['description']}))
+        # The next train takes it again: it waits, it did not fail.
+        self.answer(status=(c, {'state': 'pending', 'description': last['description']}))
         code, again = self.train('--dry-run')
         self.assertEqual([p['pr'] for p in again['would']], [3, 8])
 
