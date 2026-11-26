@@ -144,7 +144,10 @@ class Profile(unittest.TestCase):
             flow,
             r'  route:\n    run: .*matt-route" judge sf-matt-pocock\'\n.*\n    outcomes: \{ decided: is-tickets, failed: route-failed \}',
         )
-        self.assertRegex(flow, r'route-failed:\n    ask: .*\n    choices: \{ idea: grill, tickets: plan-batch, just do it: do-it \}')
+        self.assertRegex(
+            flow,
+            r'route-failed:\n    ask: .*\n    choices: \{ "Grill it as an idea": grill, Plan tickets now: plan-batch, Just do it: do-it \}',
+        )
         self.assertNotRegex(flow, r'\n    agent: router\n')
 
 
@@ -159,7 +162,10 @@ class ResearchProfile(unittest.TestCase):
         )
         self.assertIn('outcomes: { ui: ui-research, other: is-architecture }', flow)
         self.assertIn('outcomes: { architecture: sota-research, both: sota-research-first }', flow)
-        self.assertRegex(flow, r'choices: \{ ui: ui-research, architecture: sota-research, both: sota-research-first \}')
+        self.assertRegex(
+            flow,
+            r'choices: \{ "Research both": sota-research-first, UI only: ui-research, Architecture only: sota-research \}',
+        )
         self.assertNotRegex(flow, r'\n    agent: router\n')
 
 

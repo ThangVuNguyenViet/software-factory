@@ -6,7 +6,11 @@
 1. a system view first: one diagram of which modules each PR touches, how many lines it adds and removes there, and which
    modules more than one PR touches, then the same as a table with the files each PR adds or deletes;
 2. each PR's diff, unified, syntax-highlighted, one collapsible block per file; a PR that only removes is summarised by file;
-3. one verdict line per PR: Approved, or its Must-Fix list, and whether it still merges cleanly on main.
+3. one verdict line per PR: Approved, or its Must-Fix list, and whether it still merges cleanly on main; then each finding as a
+   question of 3 answers (the rule allows 3 to 5), the change itself recommended (pane/choices.py), from the reviewer's
+   findings.json ({title, why, change, smaller, keep}) or, without one, from each Must-Fix item.
+
+Each section, finding, graph and the screens carry an id and take a comment (pane/page_comments.py) that reaches the PR's builder.
 
 The page is a live HTML file opened with `runpane panels open --file` (sf#377, scripts allowed there; Pane's Summary sandbox is not
 used), and the Approvals card carries only the decision and a link to it. Per PR the order is (owner, 2026-11-26, fix 13): its graphs
@@ -15,7 +19,7 @@ then "Built on top of <base>" (the Reuse table, what is new on top, then the Bas
 list under it), then the UI before/after pairs, each on the Now/After slider of the hackathon's scripts/ship/review-page.mjs, then
 the diff, collapsed. A page that shows a before and an after with no slider is refused (MissingSlider). A page with no Mermaid
 graph and no slider runs no script and loads nothing. Each `pr` is a dict with number, url, title, ref, head, summary, review,
-diff and conflicts, and optionally graphs ([{title, source, animated}]), pairs ([{screen, before, after}], image data URIs),
+diff and conflicts, and optionally findings ([{title, why, change, smaller, keep}]), graphs ([{title, source, animated}]), pairs ([{screen, before, after}], image data URIs),
 reference ({shots: [{name, reference, built}], drift: [{where, what, width, status}]}: the Base's screen and the built screen at
 the same width, and the drift list), reuse ({base: [{value, path, where}], numbers: {base_lines, kept, deleted, new, share}, max_rewrite, rewrite_reason})
 and updated (a revised page, after the
@@ -24,7 +28,12 @@ Python 3.9 (macOS's /usr/bin/python3).
 """
 
 import html
+import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import choices as choices_rule
 
 FILE_LINES = 400  # diff lines shown per file; the rest is counted and left to GitHub
 PAGE_LINES = 8000  # diff lines shown on the whole page, so the page stays well under Pane's 4 MiB Summary limit
@@ -233,6 +242,8 @@ ul.drift li.open{color:var(--delx)}ul.drift li.fixed{color:var(--muted);text-dec
 input[type=range]{width:100%;accent-color:var(--num)}
 iframe.archify{display:block;width:100%;height:560px;border:1px solid var(--line);border-radius:6px;background:var(--code)}
 .groups td:first-child{white-space:nowrap}
+.finding{border:1px solid var(--line);border-radius:6px;padding:4px 12px;margin:8px 0}ol.answers{padding-left:20px}ol.answers li{margin:4px 0}
+ol.answers li.rec strong{color:var(--addx)}
 details.diffs>summary{cursor:pointer;font-weight:600;margin:10px 0}
 """
 
@@ -245,6 +256,30 @@ def e(text):
 
 def counts(additions, deletions):
     return f'<span class="num-add">+{additions}</span> <span class="num-del">−{deletions}</span>'
+
+
+def findings(pr):
+    """The PR's findings as questions of 3 answers (pane/choices.py): the reviewer's findings.json when it wrote one, else each
+    free-text Must-Fix item turned into one (the change, a smaller change, or keep it as it is with its cost)."""
+    written = pr.get('findings') or []
+    if written:
+        return [choices_rule.finding_question(f, f'f{k}') for k, f in enumerate(written, 1)]
+    return [choices_rule.must_fix_question(item, f'f{k}') for k, item in enumerate(must_fix(pr.get('review')), 1)]
+
+
+def findings_html(pr):
+    rows = []
+    for k, q in enumerate(findings(pr), 1):
+        answers = ''.join(
+            f'<li{" class=rec" if c.get("recommended") else ""}><strong>{e(c["label"])}</strong>'
+            f'{" <span class=badge>Recommended</span>" if c.get("recommended") else ""}<div class="muted">{e(c.get("detail", ""))}</div></li>'
+            for c in q['choices']
+        )
+        why = f'<p class="muted">{e(q["why"])}</p>' if q.get('why') else ''
+        rows.append(
+            f'<div class="finding" id="pr-{pr["number"]}-finding-{k}" data-comment-anchor><h3>Finding {k}: {e(q["title"])}</h3>{why}<ol class="answers">{answers}</ol></div>'
+        )
+    return f'<div class="findings">{"".join(rows)}</div>' if rows else ''
 
 
 def verdict(pr):
@@ -368,16 +403,17 @@ def graphs_html(pr):
     embedded whole so its Flow/Live toggle, Route, Lens, Export and legend work, with the Mermaid source under it; a graph archify
     did not draw stays a Mermaid diagram in a pan-and-zoom box, drawn when the page loads."""
     out = []
-    for graph in pr.get('graphs') or []:
-        title = f'<h3>{e(graph["title"])}</h3>' if graph.get('title') else ''
+    for k, graph in enumerate(pr.get('graphs') or [], 1):
+        title = f'<h3>{e(graph.get("title") or f"Graph {k}")}</h3>'
+        anchor = f'id="pr-{pr["number"]}-graph-{k}" data-comment-anchor'
         if graph.get('animated'):
             out.append(
-                f'<div class="graph">{title}<iframe class="archify" {ARCHIFY_MARKER} title="{e(graph.get("title") or "Graph")}" '
+                f'<div class="graph" {anchor}>{title}<iframe class="archify" {ARCHIFY_MARKER} title="{e(graph.get("title") or "Graph")}" '
                 f'srcdoc="{e(graph["animated"])}"></iframe><details><summary class="muted">Mermaid source</summary>'
                 f'<pre>{e(graph["source"])}</pre></details></div>'
             )
             continue
-        out.append(f'<div class="graph">{title}<div class="zoombox"><pre class="mermaid">{e(graph["source"])}</pre></div></div>')
+        out.append(f'<div class="graph" {anchor}>{title}<div class="zoombox"><pre class="mermaid">{e(graph["source"])}</pre></div></div>')
     return ''.join(out)
 
 
@@ -396,7 +432,7 @@ def compare_html(name, before, after, index=0, words=('Now', 'After')):
 def pairs_html(pr):
     """The screens the PR changes, each before and after on one Now/After slider."""
     rows = ''.join(compare_html(p['screen'], p['before'], p['after'], k) for k, p in enumerate(pr.get('pairs') or []))
-    return f'<div class="pairs"><h3>Screens before and after</h3>{rows}</div>' if rows else ''
+    return f'<div class="pairs" id="pr-{pr["number"]}-screens" data-comment-anchor><h3>Screens before and after</h3>{rows}</div>' if rows else ''
 
 
 def base_name(pr):
@@ -515,6 +551,7 @@ def pr_section(index, pr, budget):
         f'<section id="pr-{pr["number"]}"><h2>{index}. <a href="{e(pr["url"])}">#{pr["number"]}</a> {e(pr.get("title", ""))}{updated}</h2>',
         f'<p class="muted">Ticket {e(pr.get("ref", ""))} · head <code>{e(pr.get("head", "")[:12])}</code> · {counts(adds, dels)} in {len(files)} files</p>',
         verdict(pr),
+        findings_html(pr),
         graphs_html(pr),
         built_on_html(pr),
         pairs_html(pr),
@@ -593,9 +630,9 @@ def unchanged_html(unchanged):
     return f'<section id="in-place"><h2>Already in place, no change made</h2><ul>{items}</ul></section>'
 
 
-def render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=None):
+def render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=None, comments=''):
     """The page of a batch. With `title` (the page of ONE PR, owner 2026-11-26): that heading and `lead` under it, and no table of
-    contents or batch system view."""
+    contents or batch system view. `comments` is the Comment control (pane/page_comments.py widget), added at the end."""
     single = title is not None
     prs = [dict(pr, files=parse_diff(pr.get('diff'))) for pr in prs]
     toc = ''.join(
@@ -626,5 +663,5 @@ def render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=No
         f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<title>{e(title)}</title><style>{STYLE}</style></head><body><main>'
         f'<h1>{e(title)}</h1><p class="muted">{lead}</p>'
-        f'{nav}{system}{body}{unchanged_html(unchanged)}</main>{live}</body></html>\n'
+        f'{nav}{system}{body}{unchanged_html(unchanged)}</main>{live}{comments}</body></html>\n'
     )

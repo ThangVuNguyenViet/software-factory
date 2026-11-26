@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from isolated_pane import FAKEBIN, PROFILES, IsolatedPane, pane_installed
 from ticket_fakes import GH, SHIP
 
-MERGE = 'Do what is recommended: merge it at the head the page shows'
+MERGE = 'Merge it at the head the page shows'
 
 PROMPT = 'o/r#7: make the widget'
 OWN_PR = {

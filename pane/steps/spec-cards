@@ -7,7 +7,8 @@ Spec flow (sf-matt-pocock):
   page             reads $PANE_SCRATCH_DIR/spec.md (or the spec step's summary), renders spec.html, opens it beside the run.
   decide           posts an Approvals card linking spec.html (and spec issue URL if present); records spec-decision.json and
                    appends revision notes to spec-feedback.md when revising. Exit 1 on Unavailable (falls back to approve-spec).
-  route            reads spec-decision.json; exit 0 for approved, exit 1 for revise.
+  route            reads spec-decision.json; exit 0 for approved, exit 1 otherwise.
+  is-revise        exit 0 for Revise the spec, exit 1 for Stop here. The card offers 3 to 5 answers (pane/choices.py).
 
 Research flow (sf-research):
   research-page    finds the newest research HTML page (research.html, compare.html, round-*/index.html) or renders
@@ -40,8 +41,10 @@ import review_card
 import spec_page
 from cards import Refused, Unavailable, ask
 
-APPROVE_SPEC = 'Approve spec & file tickets'
-REVISE_SPEC = 'Revise spec'
+# The labels are the profile's approve-spec ask's own, so a relayed answer matches them (pane/choices.py rule).
+APPROVE_SPEC = 'Approve the spec and plan the batch'
+REVISE_SPEC = 'Revise the spec'
+STOP_SPEC = 'Stop here'
 PROCEED_RESEARCH = 'Proceed to sf-matt-pocock'
 DONE_RESEARCH = 'Done (research only)'
 
@@ -158,6 +161,10 @@ def cmd_spec_decide():
             'label': REVISE_SPEC,
             'detail': 'Send revision notes in the note box back to the planner before filing tickets',
         },
+        {
+            'label': STOP_SPEC,
+            'detail': 'Cost: no tickets are filed; the spec and its issue stay for later',
+        },
     ]
     args = [
         '--ui',
@@ -184,7 +191,10 @@ def cmd_spec_decide():
     approved = choice == APPROVE_SPEC and not pane_cards.typed(result)
     notes = pane_cards.notes(result)
     SCRATCH.mkdir(parents=True, exist_ok=True)
-    (SCRATCH / 'spec-decision.json').write_text(json.dumps({'approved': approved, 'choice': choice, 'notes': notes}, indent=1))
+    revise = not approved and choice != STOP_SPEC
+    (SCRATCH / 'spec-decision.json').write_text(
+        json.dumps({'approved': approved, 'revise': revise, 'choice': choice, 'notes': notes}, indent=1)
+    )
     if not approved and notes:
         append_feedback(notes)
     print(f'spec decision: {"approved" if approved else "revise"}')
@@ -378,7 +388,17 @@ def cmd_research_again():
     return 0 if decision.get('key') == 'again' else 1
 
 
+def cmd_is_revise():
+    """Exit 0 for Revise the spec, 1 for Stop here (a decision recorded before Stop here existed is a revise)."""
+    path = SCRATCH / 'spec-decision.json'
+    if not path.is_file():
+        print(f'spec-cards: missing {path}', file=sys.stderr)
+        return 1
+    return 0 if json.loads(path.read_text()).get('revise', True) is True else 1
+
+
 COMMANDS = {
+    'is-revise': cmd_is_revise,
     'page': cmd_spec_page,
     'decide': cmd_spec_decide,
     'route': cmd_spec_route,

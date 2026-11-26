@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROCEED = 'Do what is recommended: hand the research to sf-matt-pocock to plan and build'
+PROCEED = 'Hand the research to sf-matt-pocock to plan and build'
 STEP = ROOT / 'pane' / 'steps' / 'spec-cards'
 sys.path.insert(0, str(ROOT / 'pane'))
 import spec_page
@@ -165,9 +165,11 @@ class SpecCards(unittest.TestCase):
         self.assertEqual(len(panels), 1)
         self.assertIn(spec_html.resolve().as_uri(), panels[0])
 
-        done, state = self.run_cmd('decide', replies=[{'answer': 'Approve spec & file tickets'}])
+        done, state = self.run_cmd('decide', replies=[{'answer': 'Approve the spec and plan the batch'}])
         self.assertEqual(done.returncode, 0, done.stderr)
         notify = next(c for c in state['calls'] if c[0] == 'notify')
+        labels = [c['label'] for c in json.loads(notify[notify.index('--choices') + 1])]
+        self.assertEqual(labels, ['Approve the spec and plan the batch', 'Revise the spec', 'Stop here'])
         links = json.loads(notify[notify.index('--links') + 1])
         self.assertEqual(links[0]['path'], str(spec_html.resolve()))
         self.assertEqual(links[1]['url'], 'https://github.com/o/r/issues/401')
@@ -193,7 +195,7 @@ class SpecCards(unittest.TestCase):
 
     def test_spec_decide_revise_appends_feedback_and_routes_to_spec(self):
         (self.scratch / 'spec.md').write_text(SAMPLE_SPEC)
-        done, _ = self.run_cmd('decide', replies=[{'answer': 'Revise spec', 'note': 'Use a Result union instead of throwing'}])
+        done, _ = self.run_cmd('decide', replies=[{'answer': 'Revise the spec', 'note': 'Use a Result union instead of throwing'}])
         self.assertEqual(done.returncode, 0, done.stderr)
         decision = json.loads((self.scratch / 'spec-decision.json').read_text())
         self.assertFalse(decision['approved'])
@@ -201,6 +203,14 @@ class SpecCards(unittest.TestCase):
 
         route, _ = self.run_cmd('route')
         self.assertEqual(route.returncode, 1)
+        self.assertEqual(self.run_cmd('is-revise')[0].returncode, 0)
+
+    def test_stop_here_ends_with_no_revision(self):
+        (self.scratch / 'spec.md').write_text(SAMPLE_SPEC)
+        done, _ = self.run_cmd('decide', replies=[{'answer': 'Stop here'}])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.run_cmd('route')[0].returncode, 1)
+        self.assertEqual(self.run_cmd('is-revise')[0].returncode, 1)
 
     def test_spec_decide_returns_nonzero_when_notify_unavailable(self):
         (self.scratch / 'spec.md').write_text(SAMPLE_SPEC)

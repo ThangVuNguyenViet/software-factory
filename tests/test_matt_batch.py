@@ -53,8 +53,10 @@ FAKE_RUNPANE = textwrap.dedent("""\
     elif args[:2] == ['panes', 'list']:
         print(json.dumps({'ok': True, 'panes': state.get('panes', [])}))
     elif args[:2] == ['panels', 'open']:
-        state['opened'] = args[3]
-        state.setdefault('pages', []).append(args[3])
+        from urllib.parse import unquote, urlparse
+        state['opened'] = unquote(urlparse(args[3]).path) if args[3].startswith('file:') else args[3]
+        state.setdefault('pages', []).append(state['opened'])
+        state.setdefault('open_args', []).append(args[2:])
         json.dump(state, open(state_path, 'w'))
         if os.environ.get('FAKE_PANELS_FAIL'):
             print(json.dumps({'ok': False, 'error': {'message': 'File path must be inside the Pane worktree'}}))
@@ -185,7 +187,8 @@ class MattBatch(unittest.TestCase):
         env = {**{k: v for k, v in os.environ.items() if k not in ('PANE_PANEL_ID', 'PANE_SESSION_DIR', 'PANE_ORCHESTRATION_SESSION_ID')}, 'FAKE_STATE': str(self.state_path), 'SF_PANE_PATH_PREFIX': str(self.bin),
                'SHIP_LEDGER_DIR': str(self.root / 'ledger'), 'MERGE_EVENT_COMMAND': 'true',
                'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'MATT_BATCH_POLL': '0', 'FAKE_ROOT': str(self.root), 'FAKE_STEP': str(STEP), 'PANE_SESSION_ID': pane, 'PANE_SCRATCH_DIR': str(scratch),
-               'PANE_SESSION_DIR': str(self.session), 'PANE_WORKSPACE_PATH': str(self.root), 'SF_CARDS_POLL': '0', 'ARCHIFY_BIN': 'none'}  # fmt: skip
+               'PANE_SESSION_DIR': str(self.session), 'PANE_WORKSPACE_PATH': str(self.root), 'SF_CARDS_POLL': '0', 'ARCHIFY_BIN': 'none',
+               'SF_PAGE_COMMENTS_SERVER': 'off'}  # fmt: skip
         if not session:  # a caller outside any Pane Session or tab posts notify cards (retro 3); the batch folder stays shared
             env.pop('PANE_SESSION_DIR')
             shared = scratch / 'matt-batches'
@@ -408,13 +411,13 @@ class MattBatch(unittest.TestCase):
 
     def test_the_decision_is_one_card_for_this_pr_with_its_page_linked(self):
         scratch = self.ticket_run()
-        done = self.answered(scratch, 'Do what is recommended: merge #10 at head aaaaaaa')
+        done = self.answered(scratch, 'Merge #10 at head aaaaaaa')
         self.assertEqual(done.returncode, 0, done.stderr)
         (card,) = self.state()['cards']
         self.assertEqual(card[card.index('--title') + 1], 'Are these changes good?')
         choices = json.loads(card[card.index('--choices') + 1])
         self.assertEqual([c['label'] for c in choices],
-                         ['Do what is recommended: merge #10 at head aaaaaaa', 'Send it back with my note', 'Hold: leave the PR open'])  # fmt: skip
+                         ['Merge #10 at head aaaaaaa', 'Send it back with my note', 'Hold: leave the PR open'])  # fmt: skip
         self.assertEqual([c.get('recommended', False) for c in choices], [True, False, False])
         links = json.loads(card[card.index('--links') + 1])
         self.assertEqual(links[0], {'label': 'review.html', 'path': str(scratch / 'review.html')})
@@ -427,15 +430,13 @@ class MattBatch(unittest.TestCase):
     def test_a_pr_with_must_fix_is_recommended_back_and_its_note_reaches_the_builder(self):
         scratch = self.ticket_run(review='## Spec\n\n- Must-Fix: a late timeout can answer twice.')
         state = self.state()
-        state['answers'] = [
-            {'answer': 'Do what is recommended: send #10 back to fix it (Fix the Must-Fix list: a late timeout can answer twice.)'}
-        ]
+        state['answers'] = [{'answer': 'Send #10 back to fix it (Fix the Must-Fix list: a late timeout can answer twice.)'}]
         self.save(state)
         self.assertEqual(self.step('decide', 'solo', scratch=scratch, session=False).returncode, 0)
         card = self.state()['cards'][0]
         choices = json.loads(card[card.index('--choices') + 1])
         (pick,) = [c['label'] for c in choices if c.get('recommended')]
-        self.assertTrue(pick.startswith('Do what is recommended: send #10 back'), pick)
+        self.assertTrue(pick.startswith('Send #10 back'), pick)
         self.assertIn('Merge anyway at head aaaaaaa', [c['label'] for c in choices])
         self.assertIn('a late timeout can answer twice', (scratch / 'sent-back.md').read_text())
         self.assertEqual(self.step('is-send-back', 'solo', scratch=scratch).returncode, 0)
@@ -474,7 +475,7 @@ class MattBatch(unittest.TestCase):
         scratch = self.root / 'scratch-entry'
         self.assertIn('| o/r#402 | ready | #10 |', (scratch / 'remains.md').read_text())
         state = self.state()
-        state['answers'] = [{'answer': 'Do what is recommended: plan the next batch'}]
+        state['answers'] = [{'answer': 'Plan the next batch'}]
         self.save(state)
         done = self.step('remains', 'entry', session=False)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -492,12 +493,57 @@ class MattBatch(unittest.TestCase):
         members = [{'ref': f'o/r#{n}', 'kind': 'build', 'note': ''} for n in (402, 403)]
         self.assertEqual(self.step('launch', 'entry', batch={'map': '#401', 'members': members}).returncode, 0)
         state = self.state()
-        state['answers'] = [{'answer': 'Do what is recommended: start o/r#403 again'}]
+        state['answers'] = [{'answer': 'Start o/r#403 again'}]
         self.save(state)
         self.assertEqual(self.step('remains', 'entry', session=False).returncode, 0)
         self.assertEqual(self.step('is-retry', 'entry').returncode, 0)
         self.assertEqual(self.step('retry', 'entry').returncode, 0)
         self.assertEqual([m['status'] for m in self.batch()['members']], ['ready', 'queued'])
+
+    def test_the_page_asks_each_finding_as_three_answers_and_takes_comments(self):
+        scratch = self.ticket_run(review='## Spec\n\n- Must-Fix: a late timeout can answer twice.')
+        page = (scratch / 'review.html').read_text()
+        self.assertIn('id="pr-10-finding-1"', page)
+        self.assertIn('Fix it: a late timeout can answer twice', page)
+        self.assertIn('Smaller change: fix only the failing case', page)
+        self.assertIn('Keep it as it is', page)
+        self.assertIn('id="page-comments"', page)
+        sidecar = json.loads((scratch / 'review.html.comments.json').read_text())
+        self.assertEqual((sidecar['pr'], sidecar['head'], sidecar['pane']), (10, 'a' * 40, 'solo'))
+        self.assertIn(sidecar['token'], page)
+        args = self.state()['open_args'][-1]
+        self.assertTrue(args[args.index('--url') + 1].startswith('file://'), "rendered in Pane's browser, where the script runs")
+
+    def test_a_reviewer_findings_file_becomes_the_pages_questions(self):
+        finding = {'title': 'Export runs on the main thread', 'why': 'Large shops freeze for 4 s', 'change': 'Move the export to a worker',
+                   'smaller': 'Stream the CSV in chunks', 'keep': 'the screen freezes for large shops'}  # fmt: skip
+        scratch = self.root / 'scratch-solo'
+        scratch.mkdir(exist_ok=True)
+        (scratch / 'findings.json').write_text(json.dumps([finding]))
+        self.ticket_run()
+        page = (scratch / 'review.html').read_text()
+        self.assertIn('Move the export to a worker', page)
+        self.assertIn('Smaller change: Stream the CSV in chunks', page)
+        self.assertIn('Cost: the screen freezes for large shops', page)
+
+    def test_send_back_carries_the_pages_comments_as_data(self):
+        scratch = self.ticket_run()
+        log = {'pr': 10, 'head': 'a' * 40, 'anchor': 'pr-10-graph-1', 'quote': 'Export', 'text': 'Export belongs on Shops', 'at': 'x'}
+        stale = dict(log, head='0' * 40, text='an older page')
+        (scratch / 'page-comments.jsonl').write_text(json.dumps(stale) + '\n' + json.dumps(log) + '\n')
+        state = self.state()
+        note = 'Tighten it.\n[page comment] #pr-10-screens on "Save": Save sits below the fold'
+        state['answers'] = [{'answer': 'Send it back with my note', 'note': note}]
+        self.save(state)
+        self.assertEqual(self.step('decide', 'solo', scratch=scratch, session=False).returncode, 0)
+        sent = (scratch / 'sent-back.md').read_text()
+        self.assertIn('Tighten it.', sent)
+        self.assertNotIn('an older page', sent)
+        rows = [json.loads(line.split('page-comment: ', 1)[1]) for line in sent.splitlines() if 'page-comment: ' in line]
+        self.assertEqual(rows, [
+            {'anchor': 'pr-10-graph-1', 'quote': 'Export', 'text': 'Export belongs on Shops'},
+            {'anchor': 'pr-10-screens', 'quote': 'Save', 'text': 'Save sits below the fold'},
+        ])  # fmt: skip
 
     def test_merge_merges_only_this_pr_at_the_reviewed_head_and_fires_the_loop(self):
         scratch = self.ticket_run()

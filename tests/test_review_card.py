@@ -1,5 +1,5 @@
 """Every review artifact ends with a decision card (retro 2, pane/review_card.py): "Are these changes good?" ("Is this finding right?" for
-an audit), 3 answers, exactly one recommended and worded "Do what is recommended: <the next step>". In a Session it goes through the
+an audit), 3 to 5 answers (pane/choices.py), exactly one tagged recommended. In a Session it goes through the
 orchestrator (`runpane report --state blocked --choices`), else through `runpane notify`. A run whose final artifact has no card fails:
 the step that acts on the answer refuses, and `review-card lint` refuses a profile whose artifact step skips its card. runpane is a
 fake on PATH that answers from a script and logs calls."""
@@ -65,25 +65,21 @@ class TheRule(unittest.TestCase):
     def test_a_card_has_three_answers_one_recommended_worded_do_what_is_recommended(self):
         card = recommend('merge #10 at head abc1234')
         self.assertEqual(card['title'], 'Are these changes good?')
-        self.assertEqual(
-            [c['label'] for c in card['choices']], ['Do what is recommended: merge #10 at head abc1234', 'Send it back', 'Hold']
-        )
+        self.assertEqual([c['label'] for c in card['choices']], ['Merge #10 at head abc1234', 'Send it back', 'Hold'])
         self.assertEqual([c.get('recommended', False) for c in card['choices']], [True, False, False])
         audit = review_card.card('audit', ('a', 'Grill it'), [('b', 'Scan again', ''), ('c', 'Keep it', '')])
         self.assertEqual(audit['title'], 'Is this finding right?')
-        self.assertEqual(audit['choices'][0]['label'], 'Do what is recommended: grill it')
+        self.assertEqual(audit['choices'][0]['label'], 'Grill it')
 
     def test_the_validator_refuses_every_other_shape(self):
-        ok = [{'label': 'Do what is recommended: merge', 'recommended': True}, {'label': 'B'}, {'label': 'C'}]
+        ok = [{'label': 'Merge', 'recommended': True}, {'label': 'B'}, {'label': 'C'}]
         self.assertEqual(review_card.three_answers_problem(ok), '')
         for bad, why in (
-            (ok[:2], 'exactly 3 answers'),
-            (ok + [{'label': 'D'}], 'exactly 3 answers'),
-            ([{'label': 'Merge', 'recommended': True}, ok[1], ok[2]], 'Do what is recommended: <the next step>'),
-            ([{'label': 'Do what is recommended: ', 'recommended': True}, ok[1], ok[2]], 'Do what is recommended: <the next step>'),
-            ([dict(ok[0], recommended=False), ok[1], ok[2]], 'exactly one answer is recommended, not 0'),
-            ([ok[0], dict(ok[1], recommended=True), ok[2]], 'exactly one answer is recommended, not 2'),
-            ([ok[0], {'label': 'Do what is recommended: other'}, ok[2]], 'only the recommended answer'),
+            (ok[:2], '3 to 5 answers'),
+            (ok + [{'label': 'D'}, {'label': 'E'}, {'label': 'F'}], '3 to 5 answers'),
+            ([{'label': 'Do what is recommended: merge', 'recommended': True}, ok[1], ok[2]], 'never "Do what is recommended"'),
+            ([dict(ok[0], recommended=False), ok[1], ok[2]], 'not 0'),
+            ([ok[0], dict(ok[1], recommended=True), ok[2]], 'not 2'),
             ([ok[0], ok[1], {'label': 'B'}], 'its own label'),
         ):
             self.assertIn(why, review_card.three_answers_problem(bad), bad)
@@ -149,7 +145,7 @@ class Posting(unittest.TestCase):
             'ask', '--kind', 'review', '--recommend', 'go', 'merge', '--other', 'b', 'B', '', '--artifact', str(self.artifact)
         )
         self.assertEqual(done.returncode, 2)
-        self.assertIn('exactly 3 answers', done.stderr)
+        self.assertIn('3 to 5 answers', done.stderr)
         self.assertEqual(calls, [])
 
     def test_a_run_whose_final_artifact_has_no_card_fails(self):
@@ -255,7 +251,7 @@ class EveryProfile(unittest.TestCase):
                   visual: { ask: "Are these changes good?", choices: { Merge: ship, Request changes: changes } }
                 """)
             )
-            self.assertIn('exactly 3 answers', review_card.profile_problems(bad)[0])
+            self.assertIn('3 to 5 answers', review_card.profile_problems(bad)[0])
 
     def test_a_page_opened_gate_between_the_page_and_its_card_is_followed(self):
         # pane/page_opened.py: sf-matt-ticket checks the page was opened (matt-batch opened) before its card; the lint looks past it.

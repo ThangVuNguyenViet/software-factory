@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The research's decision card (pane/review_card.py, retro 2): the references page ends with "Are these changes good?", 3 answers, the
-recommended one "Do what is recommended: build the screen from the references marked good". In a Pane Session the orchestrator posts
+recommended one "Build the screen from the references marked good". In a Pane Session the orchestrator posts
 it (`runpane report --state blocked --choices`), else `runpane notify`. Plain code, no model.
 
 stdin:  {"state": {"page": str, "shown": bool}}

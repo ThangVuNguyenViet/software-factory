@@ -6,7 +6,7 @@
 # (code), and one fresh reviewer on two axes (UI tickets only add visual-critique, and capture the changed screens' after images).
 # Then the PR's OWN review page, drawn by code (graphs first, then the screens before and after, then the diff collapsed), opened
 # beside the run, and its OWN decision card, "Are these changes good?" (owner, 2026-11-26: one page and one card per PR; retro 2: 3 answers,
-# the recommended one "Do what is recommended: ..."; pane/review_card.py): Merge merges this PR at the
+# one tagged recommended; pane/review_card.py): Merge merges this PR at the
 # head the page showed; Send back returns it to the builder with the note; Hold ends the run with the PR open. In a Pane Session the
 # card goes to the orchestrator, which posts it (Pane D-79). A ticket whose work is already in place reports no change needed with the
 # evidence and ends with no PR (matt-batch none).
@@ -18,7 +18,7 @@
 # `Rewrite reason:` line. A ticket with no reference artifact reviews as before.
 format: pane-profile/1
 name: sf-matt-ticket
-version: 0.6.1
+version: 0.6.2
 title: Build one ticket of a batch, test-first, with a two-axis review
 description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR gets its own review page and its own decision card (Are these changes good?).
 loop_limit: 6
@@ -59,7 +59,7 @@ flow:
     outcomes: { ok: build, blocked: base-blocked }
   base-blocked:
     ask: "This ticket names no Base it can be built on, or its Base cannot be read; the base tab says why. Add a Base: line to the ticket (a path in the repository, a path on this Mac, or a published link), then check again"
-    choices: { Check the ticket again: base, Stop this ticket: end }
+    choices: { "Check the ticket again": base, Tell the implementer where the Base is: answer, Stop this ticket: end }
   # judgement: write the code and tests for the ticket
   build:
     agent: implementer
@@ -75,10 +75,10 @@ flow:
     outcomes: { checks pass: unblock, checks fail: unblock-failing }
   unblock:
     ask: The implementer is blocked; its summary says what it needs
-    choices: { Give the implementer an answer: answer, Retry the build: build, Run ui-research: ui-research, Stop this ticket: end }
+    choices: { "Answer the implementer": answer, Retry the build: build, Run ui-research: ui-research }
   unblock-failing:
     ask: "The implementer is blocked on a failing check (the blocker step's tab shows it); a retry with no change fails the same way"
-    choices: { Give the implementer an answer: answer, Stop this ticket: end }
+    choices: { "Answer the implementer": answer, Run ui-research: ui-research, Stop this ticket: end }
   answer:
     ask: Your answer to the implementer's blocker; the build goes on with it
     next: build
@@ -89,7 +89,7 @@ flow:
     outcomes: { done: build, needs sign-in: sign-in }
   sign-in:
     ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
-    choices: { Signed in - continue: ui-research, Stop this ticket: end }
+    choices: { "Continue, I signed in": ui-research, Build without the trial: build, Stop this ticket: end }
   kind:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-ticket" kind'
     title: Is this a UI change
@@ -118,16 +118,16 @@ flow:
     outcomes: { captured: review-ui, failed: reference-failed }
   reference-failed:
     ask: "The ticket's reference artifact could not be captured; the reference tab says why. Capture it again"
-    choices: { Capture the reference again: reference, Stop this ticket: end }
+    choices: { "Capture the reference again": reference, Review without the reference: review-ui, Stop this ticket: end }
   # judgement: judge the diff against the repo standards and the ticket spec
   review:
     agent: reviewer
-    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request). Change nothing. Your summary file is this PR's review on its review page: Must-Fix items first. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow (states or transitions); no graph for a change that alters neither"
+    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request). Change nothing. Your summary file is this PR's review on its review page: Must-Fix items first. Also write each finding as a question in $PANE_SCRATCH_DIR/findings.json: [{\"title\", \"why\", \"change\" (what you recommend), \"smaller\" (a smaller change), \"keep\" (what keeping it as it is costs)}]; the page asks each as a question (the change, the smaller change, keep it), the change itself recommended. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow (states or transitions); no graph for a change that alters neither"
     outcomes: { approved: gate, findings: again }
   # judgement: judge the diff on both axes and how the changed screens look
   review-ui:
     agent: ui_reviewer
-    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request), and the changed screens with the visual-critique skill (~/.pane/profiles/skills/visual-critique/SKILL.md). Change nothing. Your summary file is this PR's review on its review page: Must-Fix items first, then the visual findings. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow; and the after image of each screen this branch changes, captured from the running branch at 1440x900 (and 390x844 for a phone screen) as $PANE_SCRATCH_DIR/screens/<screen>[-<state>][-phone].png, with the same names the repository's earlier screens use (ship.json ui.screens, else docs/research/ui/screens); code shrinks and commits them and takes the before from the last merged PR. Also write $PANE_SCRATCH_DIR/screens.yaml naming those screens (scripts/ship/capture-pairs.mjs format: screens: [{name, route, states}]): code runs capture-pairs only for a screen with no committed before. When $PANE_SCRATCH_DIR/reference/ has images (the published artifact the ticket names, captured by code at 1440 and 390 wide; <name>-phone.png is the 390 one), capture the built screen that matches each at the same width as $PANE_SCRATCH_DIR/built/<the same file name>, compare each pair, and write $PANE_SCRATCH_DIR/drift.json: {\"items\": [{\"where\": \"<screen or section>\", \"width\": 1440, \"what\": \"<the visible difference>\", \"status\": \"open\"}]}, one item per visible drift from the reference (layout, type, colour, spacing, copy, imagery, missing or extra parts), status fixed only for one an earlier round listed that the branch now matches, and {\"items\": []} when none. Code blocks the PR on any open item and sends it back with the list, so report approved when your other findings are none"
+    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request), and the changed screens with the visual-critique skill (~/.pane/profiles/skills/visual-critique/SKILL.md). Change nothing. Your summary file is this PR's review on its review page: Must-Fix items first, then the visual findings. Also write each finding as a question in $PANE_SCRATCH_DIR/findings.json: [{\"title\", \"why\", \"change\" (what you recommend), \"smaller\" (a smaller change), \"keep\" (what keeping it as it is costs)}]; the page asks each as a question (the change, the smaller change, keep it), the change itself recommended. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow; and the after image of each screen this branch changes, captured from the running branch at 1440x900 (and 390x844 for a phone screen) as $PANE_SCRATCH_DIR/screens/<screen>[-<state>][-phone].png, with the same names the repository's earlier screens use (ship.json ui.screens, else docs/research/ui/screens); code shrinks and commits them and takes the before from the last merged PR. Also write $PANE_SCRATCH_DIR/screens.yaml naming those screens (scripts/ship/capture-pairs.mjs format: screens: [{name, route, states}]): code runs capture-pairs only for a screen with no committed before. When $PANE_SCRATCH_DIR/reference/ has images (the published artifact the ticket names, captured by code at 1440 and 390 wide; <name>-phone.png is the 390 one), capture the built screen that matches each at the same width as $PANE_SCRATCH_DIR/built/<the same file name>, compare each pair, and write $PANE_SCRATCH_DIR/drift.json: {\"items\": [{\"where\": \"<screen or section>\", \"width\": 1440, \"what\": \"<the visible difference>\", \"status\": \"open\"}]}, one item per visible drift from the reference (layout, type, colour, spacing, copy, imagery, missing or extra parts), status fixed only for one an earlier round listed that the branch now matches, and {\"items\": []} when none. Code blocks the PR on any open item and sends it back with the list, so report approved when your other findings are none"
     outcomes: { approved: gate, findings: again }
   gate:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-ticket" gate'
@@ -151,7 +151,7 @@ flow:
     outcomes: { open: decide, not opened: end }
   page-failed:
     ask: "The review page of this PR was not built; the ready tab says why. Build it again"
-    choices: { Build the page again: ready, Stop this ticket: end }
+    choices: { "Build the page again": ready, Send it back to the builder: build, Stop this ticket: end }
   decide:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" decide'
     title: Are these changes good? (the PR's decision card)
@@ -159,7 +159,7 @@ flow:
   # The PR's decision card, typed, when the card step reached nobody (pane/review_card.py keeps its 3-answer shape).
   decision:
     ask: "Are these changes good? This PR's review page is open beside this run and linked in the run's report"
-    choices: { "Do what is recommended: merge it at the reviewed head, or send it back when the page names a Must-Fix": do-recommended, "Send it back with my note": build, "Hold: leave the PR open": end }
+    choices: { "Merge it at the reviewed head, or send it back when the page names a Must-Fix": do-recommended, "Send it back with my note": build, "Hold: leave the PR open": end }
   do-recommended:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" do-recommended'
     title: Do what the card recommended
@@ -182,7 +182,7 @@ flow:
     outcomes: { merged: end, stopped: stopped }
   stopped:
     ask: "The merge was refused: the PR moved since its page or GitHub refused it; the merge tab says why. Build the page again for the new head"
-    choices: { Build the page again: ready, Stop this ticket: end }
+    choices: { "Build the page again": ready, Send it back to the builder: build, Stop this ticket: end }
 
 samples:
   build:
@@ -340,14 +340,14 @@ runs:
     - ready: built
     - opened: open
     - decide: unavailable
-    - decision: "Do what is recommended: merge it at the reviewed head, or send it back when the page names a Must-Fix"
+    - decision: "Merge it at the reviewed head, or send it back when the page names a Must-Fix"
     - do-recommended: merge
     - merge-typed: merged
   answered:
     - base: ok
     - build: "needs you #2"
     - blocker: checks pass
-    - unblock: "Give the implementer an answer"
+    - unblock: "Answer the implementer"
     - answer: answered
     - build: "PR ready #1"
     - kind: plain
@@ -396,7 +396,7 @@ runs:
     - base: ok
     - build: "needs you #1"
     - blocker: checks fail
-    - unblock-failing: "Give the implementer an answer"
+    - unblock-failing: "Answer the implementer"
     - answer: answered
     - build: "PR ready #1"
     - kind: plain

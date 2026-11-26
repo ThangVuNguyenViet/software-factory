@@ -1,11 +1,11 @@
 # sf-research: unified pre-build & standalone research profile. Routes a request to UI/product research,
 # SOTA/architecture research, or both. UI research runs procedures/ui-research (crawl, walkthrough, references, verdict page);
 # SOTA research investigates primary sources, compares options against the repo's seams, and writes research pages with ADR drafts.
-# The research ends with its decision card (pane/review_card.py, retro 2): "Are these changes good?", with Do what is recommended (hand off
+# The research ends with its decision card (pane/review_card.py, retro 2): "Are these changes good?", with the recommended answer (hand off
 # to sf-matt-pocock), Research again with a note, or Done; in a Session the orchestrator posts it. The hand-off refuses a run whose card is missing.
 format: pane-profile/1
 name: sf-research
-version: 0.2.0
+version: 0.2.1
 title: Pre-build research — UI competitors, SOTA architecture, or both
 description: Routes a request to UI/product research (crawl competitors, real trials, references), SOTA/architecture research (primary sources, specs, benchmarks, ADRs), or both. The owner reviews the findings and decides whether to proceed to sf-matt-pocock or stop.
 loop_limit: 3
@@ -43,7 +43,7 @@ flow:
     outcomes: { architecture: sota-research, both: sota-research-first }
   route-failed:
     ask: "The router could not classify this research request (the route tab says why). Pick the research"
-    choices: { ui: ui-research, architecture: sota-research, both: sota-research-first }
+    choices: { "Research both": sota-research-first, UI only: ui-research, Architecture only: sota-research }
   # --- UI research (procedures/ui-research) ---
   # judgement: study competitor products and judge which screens are the best reference
   ui-research:
@@ -52,7 +52,7 @@ flow:
     outcomes: { done: research-page, needs sign-in: sign-in, needs architecture: sota-research-after-ui }
   sign-in:
     ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
-    choices: { Signed in - continue: ui-research, Stop here: end }
+    choices: { "Continue, I signed in": ui-research, Go on without the trial: research-page, Stop here: end }
   # --- SOTA / architecture research ---
   # judgement: survey the state of the art and judge which approach fits
   sota-research:
@@ -78,7 +78,7 @@ flow:
     outcomes: { done: research-page, needs sign-in: sign-in-both }
   sign-in-both:
     ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
-    choices: { Signed in - continue: ui-research-both, Stop here: end }
+    choices: { "Continue, I signed in": ui-research-both, Go on without the trial: research-page, Stop here: end }
   # --- both: UI first (from sota-research's needs ui), then back ---
   # judgement: study competitor products and judge which screens are the best reference
   ui-research-after-sota:
@@ -87,7 +87,7 @@ flow:
     outcomes: { done: research-page, needs sign-in: sign-in-after-sota }
   sign-in-after-sota:
     ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
-    choices: { Signed in - continue: ui-research-after-sota, Stop here: end }
+    choices: { "Continue, I signed in": ui-research-after-sota, Go on without the trial: research-page, Stop here: end }
   # --- both: SOTA after UI (from ui-research's needs architecture) ---
   # judgement: survey the state of the art and judge which approach fits
   sota-research-after-ui:
@@ -117,14 +117,14 @@ flow:
   # The research's decision card, typed, when the card step could not post it (pane/review_card.py keeps its 3-answer shape).
   decide:
     ask: "Are these changes good? The research findings are ready: the research page, crawl, walkthrough and ADR are open beside this run"
-    choices: { "Do what is recommended: hand the research to sf-matt-pocock to plan and build": handoff, "Research again with my note": route, "Done (research only)": end }
+    choices: { "Hand the research to sf-matt-pocock to plan and build": handoff, "Research again with my note": route, "Done (research only)": end }
   handoff:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/research-handoff"'
     title: Hand off to sf-matt-pocock
     outcomes: { launched: end, failed: handoff-failed }
   handoff-failed:
     ask: "Handing off to sf-matt-pocock failed (its tab says why)"
-    choices: { Try again: handoff, End: end }
+    choices: { "Try the handoff again": handoff, Open the research page again: research-page, End: end }
 
 samples:
   ui-research:
@@ -199,7 +199,7 @@ runs:
     - is-architecture: both
     - sota-research-first: "done #1"
     - ui-research-both: "needs sign-in #1"
-    - sign-in-both: "Signed in - continue"
+    - sign-in-both: "Continue, I signed in"
     - ui-research-both: "done #1"
     - research-page: built
     - decide-research: decided
@@ -224,7 +224,7 @@ runs:
     - route-research: proceed
   router-cannot-decide:
     - route: failed
-    - route-failed: ui
+    - route-failed: UI only
     - ui-research: "done #1"
     - research-page: built
     - decide-research: decided

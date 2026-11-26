@@ -10,7 +10,7 @@
 # the page; a stopped round records its outcome and ends on one card; the owner's changes start a new run.
 format: pane-profile/1
 name: sf-ticket
-version: 0.3.1
+version: 0.3.2
 extends: greenfield@^1.0
 title: Build a ticket, review it, and wait for the owner's Merge
 description: The survey checks the run's worktree, the builder builds test-first, scripts run the preflight, the gate and the page, the reviewers read the head, QA tries it, and the owner merges from the review page.
@@ -50,7 +50,7 @@ flow:
   implement: { agent: implementer,
                goal: "Build the ticket test-first and commit it: read .pane/scratch/survey.md (the ticket, the work in flight and the method) and, when it exists, .pane/scratch/preflight.md (a failed preflight to fix first). When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report.",
                outcomes: { pushed: preflight, needs you: unblock-builder } }
-  unblock-builder: { ask: The builder is blocked; its summary says what it needs, choices: { Retry the build: implement, Stop this ticket: end } }
+  unblock-builder: { ask: The builder is blocked; its summary says what it needs, choices: { "Retry the build": implement, Say what should change: changes, Stop this ticket: end } }
   preflight: { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" preflight', title: Preflight,
                outcomes: { green: gate, red: implement } }
   gate:      { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" gate', title: Gate and captures,
@@ -69,14 +69,14 @@ flow:
                outcomes: { built: visual, stopped: stopped } }
   # The round's decision card (pane/review_card.py, retro 2): 3 answers, the recommended one first.
   visual:    { ask: "Are these changes good? The review page is open beside the run (.pane/scratch/page.md has its link and the terminal merge command)",
-               choices: { "Do what is recommended: merge it at the head the page shows": ship, Request changes: changes, "Hold: leave the PR open": end } }
+               choices: { "Merge it at the head the page shows": ship, Request changes: changes, "Hold: leave the PR open": end } }
   changes:   { ask: What should change? Your answer starts a new run of this ticket, next: new-run }
   new-run:   { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" changes', title: Start the next round,
                outcomes: { launched: end, failed: stopped } }
   ship:      { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" merge', title: Merge at the reviewed head,
                outcomes: { merged: end, stopped: stopped } }
   stopped:   { ask: "The round stopped: its outcome and what to do next are in the run's outcome record (sf-runs/<run>/outcome.json in the Session folder). A new round starts on your go",
-               choices: { End the round: end } }
+               choices: { "Start the next round": changes, Build again: implement, End the round: end } }
 
 samples:
   plan: null
@@ -118,7 +118,7 @@ runs:
     - asks: done
     - try-it: "passed #1"
     - page: built
-    - visual: "Do what is recommended: merge it at the head the page shows"
+    - visual: "Merge it at the head the page shows"
     - ship: merged
   changes:
     - survey: clear

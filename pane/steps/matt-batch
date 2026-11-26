@@ -12,14 +12,15 @@ launch        (sf-matt-pocock) reads $PANE_SCRATCH_DIR/batch.json, saves the bat
 done          (sf-matt-ticket) has Pane watch this run's PR at its head (`runpane pr watch`, sf#343), prepares the screens (UI PRs
               only, pane/screens.py: the reviewer's committed after images beside the last merged PR's, capture-pairs.mjs only as the
               fallback), builds the PR's own review page (pane/batch_page.py: graphs first, then the screens before and after, then
-              the diff collapsed), opens it beside the run (`runpane panels open --file`), records Pane's answer (panel id and
-              file) in $PANE_SCRATCH_DIR/page-opened.json (pane/page_opened.py) and writes $PANE_SCRATCH_DIR/ticket.json; a page
+              the diff collapsed), opens it beside the run (`runpane panels open --url file://...`, a browser panel, so its Comment
+              control runs; pane/page_comments.py), records Pane's answer (panel id and page) in
+              $PANE_SCRATCH_DIR/page-opened.json (pane/page_opened.py) and writes $PANE_SCRATCH_DIR/ticket.json; a page
               Pane did not open stops the step.
 none          (sf-matt-ticket) a ticket whose work is already in place: done, with no PR.
 opened        (sf-matt-ticket) the gate between the page and its card: no page-opened record for this PR's page (or a page changed
               since) reports the run failed with a note (`runpane report --state failed`) and the run ends with no card asked.
 decide        (sf-matt-ticket) the PR's decision card (pane/review_card.py, retro 2): "Are these changes good?", 3 answers, the
-              recommended one "Do what is recommended: merge #n at head ..." (or send it back, on Must-Fix or a conflict), into
+              recommended one "Merge #n at head ..." (or send it back, on Must-Fix or a conflict), into
               decision.json and final-card.json. In a Pane Session the orchestrator posts it (`runpane report --state blocked --pr
               --head --choices`, cards.relay) and the answer comes back from `runpane inbox`; else notify. A card that reached nobody
               exits 1, and the profile's typed `decision` ask is the same card (`do-recommended` acts on its first answer).
@@ -61,6 +62,8 @@ sys.path.insert(0, str(SF / 'pane'))
 import batch_page
 import branches
 import cards
+import choices as choices_rule
+import page_comments
 import page_opened
 import review_assets
 import review_card
@@ -448,20 +451,43 @@ def ticket_page(pr, ref, folder, review, summary, shots=None):
     assets = review_assets.load(folder)
     entry = {'number': pr['number'], 'url': pr['url'], 'title': pr.get('title', ''), 'ref': ref, 'head': pr['headRefOid'],
              'summary': summary, 'review': review, 'diff': diff, 'conflicts': conflicts(pr['number']),
-             'graphs': assets['graphs'], 'pairs': assets['pairs'], 'reference': assets['reference'], 'reuse': assets['reuse']}  # fmt: skip
+             'graphs': assets['graphs'], 'pairs': assets['pairs'], 'reference': assets['reference'], 'reuse': assets['reuse'],
+             'findings': reviewer_findings()}  # fmt: skip
     size = f' Screens: {screens.size_line(shots)}.' if shots and shots.get('pairs') else ''
     lead = f'Ticket {ref}. This page shows head {pr["headRefOid"][:12]}; the PR merges only at that head.{size}'
     SCRATCH.mkdir(parents=True, exist_ok=True)
     out = SCRATCH / 'review.html'
     title = f'#{pr["number"]} {pr.get("title", "")}'
-    out.write_text(batch_page.render('', '', [entry], zoom_js=review_assets.zoom_js(WORKTREE), title=title, lead=lead), encoding='utf-8')
+    todo = pane_todos.find(runpane, ref)
+    token = page_comments.attach(out, pr=pr['number'], head=pr['headRefOid'], worktree=WORKTREE, scratch=SCRATCH, todo=todo,
+                                 pane=os.environ.get('PANE_SESSION_ID'))  # fmt: skip
+    if not page_comments.ensure_running():
+        print(f'{ref}: started the page comment server on 127.0.0.1:{page_comments.PORT}')
+    page = batch_page.render('', '', [entry], zoom_js=review_assets.zoom_js(WORKTREE), title=title, lead=lead,
+                             comments=page_comments.widget(token, out))  # fmt: skip
+    out.write_text(page, encoding='utf-8')
     try:
-        opened = page_opened.open_page(runpane, out, SCRATCH, title=f'Review #{pr["number"]}')
+        # as_url: Pane's browser panel runs the page's Comment control; --file opens an editor panel, where no script runs
+        opened = page_opened.open_page(runpane, out, SCRATCH, title=f'Review #{pr["number"]}', as_url=True)
     except page_opened.NotOpened as why:
         raise Stop(f'{ref}: the review page was not opened beside the run, so it cannot be decided: {why}') from None
-    pane_todos.attach(runpane, pane_todos.find(runpane, ref), out, f'{ref} review page')
+    pane_todos.attach(runpane, todo, out, f'{ref} review page')
     print(f'{ref} review page: {out} (panel {opened["panelId"]})')
     return out
+
+
+def reviewer_findings():
+    """The reviewer's findings as questions ($PANE_SCRATCH_DIR/findings.json: [{title, why, change, smaller, keep}]); a file
+    written wrong is left out and the page falls back to the Must-Fix list, each item a question of 3 answers."""
+    path = SCRATCH / 'findings.json'
+    try:
+        found = json.loads(path.read_text()) if path.is_file() else []
+        for k, finding in enumerate(found, 1):
+            choices_rule.finding_question(finding, f'f{k}')
+        return found
+    except (ValueError, TypeError, AttributeError, choices_rule.Invalid) as why:
+        print(f'{path} left out: {why}', file=sys.stderr)
+        return []
 
 
 def ticket_ref(run):
@@ -590,7 +616,7 @@ def decide():
 
 
 def do_recommended():
-    """The typed card's Do what is recommended: exit 0 when that is Merge (the merge step follows), else send it back and exit 1."""
+    """The typed card's recommended answer: exit 0 when that is Merge (the merge step follows), else send it back and exit 1."""
     t = ticket()
     if recommended(t) == MERGE:
         (SCRATCH / 'decision.json').write_text(json.dumps({'pick': MERGE, 'note': ''}, indent=1))
@@ -602,9 +628,21 @@ def do_recommended():
 
 
 def send_back(t, note):
-    """What the builder reads first on the next round."""
-    said = note or default_note(t)
-    (SCRATCH / 'sent-back.md').write_text(f'The owner sent PR #{t["pr"]} back from its review page.\n\n{said}\n')
+    """What the builder reads first on the next round: the note, and every comment the person left on the page at this head (sent
+    from the page, or pasted into the card's reply), each as data: the section, the quoted text and the comment."""
+    pasted = page_comments.parse(note)
+    rest = '\n'.join(line for line in note.splitlines() if not page_comments.PASTED.match(line)).strip()
+    said = rest or ('' if pasted else default_note(t))
+    comments = [c for c in page_comments.pending(SCRATCH) if c.get('head') == t['head']] + [
+        dict(c, pr=t['pr'], head=t['head']) for c in pasted
+    ]
+    lines = [f'The owner sent PR #{t["pr"]} back from its review page.', '']
+    if said:
+        lines += [said, '']
+    if comments:
+        lines += ['Comments on the review page (section, quoted text, comment):', '']
+        lines += [f'- page-comment: {json.dumps({k: c.get(k) for k in ("anchor", "quote", "text")}, ensure_ascii=False)}' for c in comments]
+    (SCRATCH / 'sent-back.md').write_text('\n'.join(lines).rstrip() + '\n')
 
 
 def default_note(t):
