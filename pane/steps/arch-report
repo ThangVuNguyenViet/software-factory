@@ -24,8 +24,8 @@ import pane_todos
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import cards
-import review_card
 import page_opened
+import review_card
 
 SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()) / '.pane' / 'scratch')
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
