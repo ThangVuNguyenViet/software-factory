@@ -34,8 +34,8 @@ class ReviewAssets(unittest.TestCase):
         self.assertEqual(len(found['graphs']), 2)
 
     def test_nothing_recorded_is_empty_not_an_error(self):
-        self.assertEqual(review_assets.load(None), {'graphs': [], 'pairs': []})
-        self.assertEqual(review_assets.load('/no/such/folder'), {'graphs': [], 'pairs': []})
+        self.assertEqual(review_assets.load(None), {'graphs': [], 'pairs': [], 'reference': {}, 'reuse': {}})
+        self.assertEqual(review_assets.load('/no/such/folder'), {'graphs': [], 'pairs': [], 'reference': {}, 'reuse': {}})
 
     def test_a_repository_without_the_capture_script_captures_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:

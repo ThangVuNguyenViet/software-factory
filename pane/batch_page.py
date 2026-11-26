@@ -12,7 +12,10 @@ The page is a live HTML file opened with `runpane panels open --file` (sf#377, s
 used), and the Approvals card carries only the decision and a link to it. Per PR the order is: its graphs and statechart (Mermaid,
 from the one fresh reviewer's system.md), then the UI before/after pairs, then the diff, collapsed. A page with no graph runs no
 script and loads nothing. Each `pr` is a dict with number, url, title, ref, head, summary, review, diff and conflicts, and
-optionally graphs ([{title, source}]), pairs ([{screen, before, after}], image data URIs) and updated (a revised page, after the
+optionally graphs ([{title, source}]), pairs ([{screen, before, after}], image data URIs), reference ({shots: [{name,
+reference, built}], drift: [{where, what, width, status}]}: the published artifact left, the built screen right, the drift list
+under them), reuse ({base: [{value, path, where}], numbers: {base_lines, kept, deleted, new, share}, max_rewrite, rewrite_reason})
+and updated (a revised page, after the
 owner sent changes back). `unchanged` lists the tickets whose work was already in place: [{ref, summary}]. The module parses on
 Python 3.9 (macOS's /usr/bin/python3).
 """
@@ -217,6 +220,9 @@ table.diff td.sg{width:16px;user-select:none}tr.add td{background:var(--add)}tr.
 .updated{color:#0a3069;background:#ddf4ff}.graph,.pairs{margin:10px 0}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0}.pair figure{margin:0}.pair img{max-width:100%;border:1px solid var(--line);border-radius:6px}
 .pair figcaption{font-size:12px;color:var(--muted)}pre.mermaid{background:transparent;margin:0}
+.side{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0}.side figure{margin:0}.side img{max-width:100%;border:1px solid var(--line);border-radius:6px}
+.side figcaption{font-size:12px;color:var(--muted)}ul.drift li.open{color:var(--delx)}ul.drift li.fixed{color:var(--muted);text-decoration:line-through}
+.reuse .flag{background:var(--del);padding:6px 10px;border-radius:6px}
 .zoombox{border:1px solid var(--line);border-radius:6px;overflow:auto}
 details.diffs>summary{cursor:pointer;font-weight:600;margin:10px 0}
 """
@@ -367,6 +373,58 @@ def pairs_html(pr):
     return f'<div class="pairs"><h3>Screens before and after</h3>{rows}</div>' if rows else ''
 
 
+def reference_html(pr):
+    """The published artifact the ticket names, left, beside the built screen, right, at each width, and the drift list under them."""
+    found = pr.get('reference') or {}
+    rows = ''.join(
+        f'<div class="side"><figure><img alt="{e(s["name"])} reference" src="{e(s["reference"])}"><figcaption>{e(s["name"])}: reference</figcaption></figure>'
+        + (f'<figure><img alt="{e(s["name"])} built" src="{e(s["built"])}"><figcaption>{e(s["name"])}: built</figcaption></figure>'
+           if s.get('built') else f'<figure><p class="verdict fix">No built screen captured for {e(s["name"])}</p></figure>')
+        + '</div>'
+        for s in found.get('shots') or []
+    )  # fmt: skip
+    if not rows:
+        return ''
+    drift = found.get('drift') or []
+    still = [d for d in drift if d.get('status', 'open') == 'open']
+    items = ''.join(
+        f'<li class="{e(d.get("status", "open"))}">{e(d.get("where") or "screen")}'
+        f'{" at " + e(d["width"]) if d.get("width") else ""}: {e(d["what"])}{" (fixed)" if d.get("status") == "fixed" else ""}</li>'
+        for d in drift
+    )
+    head = f'Drift: {len(still)} open' if still else 'No open drift'
+    listed = f'<ul class="drift">{items}</ul>' if items else ''
+    return f'<div class="reference"><h3>Reference beside the built screen</h3>{rows}<p class="verdict{" fix" if still else ""}">{e(head)}</p>{listed}</div>'
+
+
+def reuse_html(pr):
+    """The ticket's Base, how much of it the change keeps, and a rewrite flagged unless the PR or the ticket says why."""
+    found = pr.get('reuse') or {}
+    bases = found.get('base') or []
+    if not bases:
+        return ''
+    named = ', '.join(
+        f'<code>{e(b.get("path") or b["value"])}</code>' + (' (copied in)' if b.get('where') == 'copied' else '') for b in bases
+    )
+    n = found.get('numbers') or {}
+    parts = [f'<div class="reuse"><h3>Reuse</h3><p>Base: {named}</p>']
+    if n.get('base_lines'):
+        limit = found.get('max_rewrite', 0.5)
+        parts.append(
+            f'<table><thead><tr><th>Base lines</th><th>Kept</th><th>Deleted or replaced</th><th>New lines</th></tr></thead><tbody>'
+            f'<tr><td>{n["base_lines"]}</td><td class="num-add">{n["kept"]}</td><td class="num-del">{n["deleted"]} ({n["share"]:.0%})</td>'
+            f'<td>{n.get("new", 0)}</td></tr></tbody></table>'
+        )
+        if n['share'] > limit:
+            reason = found.get('rewrite_reason')
+            said = f'Rewrite reason: {e(reason)}' if reason else 'No "Rewrite reason:" line: the review fails'
+            parts.append(f'<p class="flag">Rewrites {n["share"]:.0%} of the Base, over {limit:.0%}. {said}</p>')
+    elif n:
+        parts.append(f'<p class="muted">The Base is a published artifact; {n.get("new", 0)} new lines.</p>')
+    parts.append('</div>')
+    return ''.join(parts)
+
+
 def pr_section(index, pr, budget):
     files = pr['files']
     adds, dels = sum(f['additions'] for f in files), sum(f['deletions'] for f in files)
@@ -375,7 +433,9 @@ def pr_section(index, pr, budget):
         f'<section id="pr-{pr["number"]}"><h2>{index}. <a href="{e(pr["url"])}">#{pr["number"]}</a> {e(pr.get("title", ""))}{updated}</h2>',
         f'<p class="muted">Ticket {e(pr.get("ref", ""))} · head <code>{e(pr.get("head", "")[:12])}</code> · {counts(adds, dels)} in {len(files)} files</p>',
         verdict(pr),
+        reuse_html(pr),
         graphs_html(pr),
+        reference_html(pr),
         pairs_html(pr),
     ]
     if (pr.get('summary') or '').strip():

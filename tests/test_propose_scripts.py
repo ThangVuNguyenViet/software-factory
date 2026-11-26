@@ -24,6 +24,7 @@ tickets:
   - key: sort
     title: Night watch sorts incidents by fixed rules
     body: |
+      Base: loop/scripts/run_loop.py
       ## Why
       Sorting first.
   - key: wake
@@ -264,6 +265,18 @@ class FileTickets(GitHubCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("blocked by 'sorting'", run.stderr)
         self.assertEqual(self.read_state()['calls'], [])
+
+    def test_a_task_ticket_without_a_base_line_is_refused_before_anything_is_filed(self):
+        path = self.dir / 'tickets.yaml'
+        path.write_text(TICKETS.replace('      Base: loop/scripts/run_loop.py\n', ''))
+        run = self.run_bin('file-tickets', str(path))
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('has no `Base:` line', run.stderr)
+        self.assertEqual(self.read_state()['calls'], [])
+
+    def test_a_research_ticket_needs_no_base(self):
+        result = self.file()
+        self.assertEqual(len(result['tickets']), 2)
 
 
 if __name__ == '__main__':

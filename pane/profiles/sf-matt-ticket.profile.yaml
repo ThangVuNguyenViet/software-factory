@@ -9,9 +9,15 @@
 # head the page showed; Send back returns it to the builder with the note; Hold ends the run with the PR open. In a Pane Session the
 # card goes to the orchestrator, which posts it (Pane D-79). A ticket whose work is already in place reports no change needed with the
 # evidence and ends with no PR (matt-batch none).
+# Base and reference (owner, 2026-11-26, pane/steps/matt-ticket base | reference | gate, all code): the run starts by reading the
+# ticket's `Base:` line, the existing code or published artifact it builds on. No Base, or one that cannot be read, blocks before any
+# build; a Base outside the repository is copied in and committed first. A UI ticket that names a published artifact gets it captured
+# at 1440 and 390 wide before its UI review, which captures the built screen beside it and writes a drift list. The gate after the
+# review sends the PR back to the builder on an open drift item or on a rewrite of the Base over ship.json reuse.maxRewrite with no
+# `Rewrite reason:` line. A ticket with no reference artifact reviews as before.
 format: pane-profile/1
 name: sf-matt-ticket
-version: 0.4.1
+version: 0.5.0
 title: Build one ticket of a batch, test-first, with a two-axis review
 description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR gets its own review page and its own Merge, Send back or Hold card.
 loop_limit: 2
@@ -45,7 +51,14 @@ agents:
     skills: [ui-research, demo-walkthrough, competitor-profiling, research-and-product-design]
 
 flow:
-  start: build
+  start: base
+  base:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-ticket" base'
+    title: Read the ticket's Base
+    outcomes: { ok: build, blocked: base-blocked }
+  base-blocked:
+    ask: "This ticket names no Base it can be built on, or its Base cannot be read; the base tab says why. Add a Base: line to the ticket (a path in the repository, a path on this Mac, or a published link), then check again"
+    choices: { Check the ticket again: base, Stop this ticket: end }
   # judgement: write the code and tests for the ticket
   build:
     agent: implementer
@@ -97,17 +110,28 @@ flow:
   kind-review:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-ticket" kind'
     title: Pick the reviewer
-    outcomes: { ui: review-ui, plain: review }
+    outcomes: { ui: reference, plain: review }
+  reference:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-ticket" reference'
+    title: Capture the ticket's reference artifact
+    outcomes: { captured: review-ui, failed: reference-failed }
+  reference-failed:
+    ask: "The ticket's reference artifact could not be captured; the reference tab says why. Capture it again"
+    choices: { Capture the reference again: reference, Stop this ticket: end }
   # judgement: judge the diff against the repo standards and the ticket spec
   review:
     agent: reviewer
     goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request). Change nothing. Your summary file is this PR's review on its review page: Must-Fix items first. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow (states or transitions); no graph for a change that alters neither"
-    outcomes: { approved: ready, findings: build }
+    outcomes: { approved: gate, findings: build }
   # judgement: judge the diff on both axes and how the changed screens look
   review-ui:
     agent: ui_reviewer
-    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request), and the changed screens with the visual-critique skill (~/.pane/profiles/skills/visual-critique/SKILL.md). Change nothing. Your summary file is this PR's review on its review page: Must-Fix items first, then the visual findings. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow; and the after image of each screen this branch changes, captured from the running branch at 1440x900 (and 390x844 for a phone screen) as $PANE_SCRATCH_DIR/screens/<screen>[-<state>][-phone].png, with the same names the repository's earlier screens use (ship.json ui.screens, else docs/research/ui/screens); code shrinks and commits them and takes the before from the last merged PR. Also write $PANE_SCRATCH_DIR/screens.yaml naming those screens (scripts/ship/capture-pairs.mjs format: screens: [{name, route, states}]): code runs capture-pairs only for a screen with no committed before"
-    outcomes: { approved: ready, findings: build }
+    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request), and the changed screens with the visual-critique skill (~/.pane/profiles/skills/visual-critique/SKILL.md). Change nothing. Your summary file is this PR's review on its review page: Must-Fix items first, then the visual findings. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow; and the after image of each screen this branch changes, captured from the running branch at 1440x900 (and 390x844 for a phone screen) as $PANE_SCRATCH_DIR/screens/<screen>[-<state>][-phone].png, with the same names the repository's earlier screens use (ship.json ui.screens, else docs/research/ui/screens); code shrinks and commits them and takes the before from the last merged PR. Also write $PANE_SCRATCH_DIR/screens.yaml naming those screens (scripts/ship/capture-pairs.mjs format: screens: [{name, route, states}]): code runs capture-pairs only for a screen with no committed before. When $PANE_SCRATCH_DIR/reference/ has images (the published artifact the ticket names, captured by code at 1440 and 390 wide; <name>-phone.png is the 390 one), capture the built screen that matches each at the same width as $PANE_SCRATCH_DIR/built/<the same file name>, compare each pair, and write $PANE_SCRATCH_DIR/drift.json: {\"items\": [{\"where\": \"<screen or section>\", \"width\": 1440, \"what\": \"<the visible difference>\", \"status\": \"open\"}]}, one item per visible drift from the reference (layout, type, colour, spacing, copy, imagery, missing or extra parts), status fixed only for one an earlier round listed that the branch now matches, and {\"items\": []} when none. Code blocks the PR on any open item and sends it back with the list, so report approved when your other findings are none"
+    outcomes: { approved: gate, findings: build }
+  gate:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-ticket" gate'
+    title: Drift from the reference and reuse of the Base
+    outcomes: { passed: ready, failed: build }
   ready:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" done'
     title: Build and open this PR's review page
@@ -189,19 +213,23 @@ samples:
 
 runs:
   no-change:
+    - base: ok
     - build: "no change needed #1"
   smooth:
+    - base: ok
     - build: "PR ready #1"
     - kind: plain
     - deslop: "cleaned #1"
     - retest: passed
     - kind-review: plain
     - review: "approved #1"
+    - gate: passed
     - ready: built
     - decide: decided
     - is-merge: "yes"
     - merge: merged
   findings:
+    - base: ok
     - build: "PR ready #1"
     - kind: plain
     - deslop: "cleaned #1"
@@ -214,23 +242,28 @@ runs:
     - retest: passed
     - kind-review: plain
     - review: "approved #2"
+    - gate: passed
     - ready: built
     - decide: decided
     - is-merge: "yes"
     - merge: merged
   ui:
+    - base: ok
     - build: "PR ready #1"
     - kind: ui
     - ui-polish: "polished #1"
     - deslop: "cleaned #1"
     - retest: passed
     - kind-review: ui
+    - reference: captured
     - review-ui: "approved #1"
+    - gate: passed
     - ready: built
     - decide: decided
     - is-merge: "yes"
     - merge: merged
   retest-fails:
+    - base: ok
     - build: "PR ready #1"
     - kind: plain
     - deslop: "cleaned #1"
@@ -241,17 +274,20 @@ runs:
     - retest: passed
     - kind-review: plain
     - review: "approved #1"
+    - gate: passed
     - ready: built
     - decide: decided
     - is-merge: "yes"
     - merge: merged
   send-back:
+    - base: ok
     - build: "PR ready #1"
     - kind: plain
     - deslop: "cleaned #1"
     - retest: passed
     - kind-review: plain
     - review: "approved #1"
+    - gate: passed
     - ready: built
     - decide: decided
     - is-merge: "no"
@@ -262,22 +298,26 @@ runs:
     - retest: passed
     - kind-review: plain
     - review: "approved #2"
+    - gate: passed
     - ready: built
     - decide: decided
     - is-merge: "yes"
     - merge: merged
   in-a-session:
+    - base: ok
     - build: "PR ready #1"
     - kind: plain
     - deslop: "cleaned #1"
     - retest: passed
     - kind-review: plain
     - review: "approved #1"
+    - gate: passed
     - ready: built
     - decide: unavailable
     - decision: Merge
     - merge-typed: merged
   answered:
+    - base: ok
     - build: "needs you #2"
     - blocker: checks pass
     - unblock: "Give the implementer an answer"
@@ -288,11 +328,13 @@ runs:
     - retest: passed
     - kind-review: plain
     - review: "approved #1"
+    - gate: passed
     - ready: built
     - decide: decided
     - is-merge: "yes"
     - merge: merged
   ui-research:
+    - base: ok
     - build: "needs you #2"
     - blocker: checks pass
     - unblock: "Run ui-research"
@@ -303,12 +345,15 @@ runs:
     - deslop: "cleaned #1"
     - retest: passed
     - kind-review: ui
+    - reference: captured
     - review-ui: "approved #1"
+    - gate: passed
     - ready: built
     - decide: decided
     - is-merge: "yes"
     - merge: merged
   failing-check:
+    - base: ok
     - build: "needs you #1"
     - blocker: checks fail
     - unblock-failing: "Give the implementer an answer"
@@ -319,6 +364,34 @@ runs:
     - retest: passed
     - kind-review: plain
     - review: "approved #1"
+    - gate: passed
+    - ready: built
+    - decide: decided
+    - is-merge: "yes"
+    - merge: merged
+  no-base:
+    - base: blocked
+    - base-blocked: Stop this ticket
+  drift-sent-back:
+    - base: ok
+    - build: "PR ready #1"
+    - kind: ui
+    - ui-polish: "polished #1"
+    - deslop: "cleaned #1"
+    - retest: passed
+    - kind-review: ui
+    - reference: captured
+    - review-ui: "approved #1"
+    - gate: failed
+    - build: "PR ready #2"
+    - kind: ui
+    - ui-polish: "polished #2"
+    - deslop: "cleaned #2"
+    - retest: passed
+    - kind-review: ui
+    - reference: captured
+    - review-ui: "approved #2"
+    - gate: passed
     - ready: built
     - decide: decided
     - is-merge: "yes"
