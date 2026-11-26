@@ -66,17 +66,20 @@ class Posting(unittest.TestCase):
             (self.root / name).chmod(0o755)
         self.state = self.root / 'state.json'
 
-    def env(self, session=False):
-        env = {k: v for k, v in os.environ.items() if k not in ('PANE_SESSION_DIR', 'PANE_PANEL_ID', 'SF_NEXT_WORK_LEDGER')}
+    def env(self, session=False, bare=False):
+        dropped = ('PANE_SESSION_DIR', 'PANE_PANEL_ID', 'PANE_ORCHESTRATION_SESSION_ID', 'SF_NEXT_WORK_LEDGER')
+        env = {k: v for k, v in os.environ.items() if k not in dropped}
         env.update({'PANE_RUNPANE_BIN': str(self.root / 'runpane'), 'SF_GH_BIN': str(self.root / 'gh'), 'FAKE_STATE': str(self.state),
                     'PANE_SCRATCH_DIR': str(self.root / 'scratch'), 'PANE_DIR': str(self.root / 'pane'), 'SF_CARDS_POLL': '0'})  # fmt: skip
         if session:
             env['PANE_SESSION_DIR'] = str(self.root / 'session')
+        if bare:
+            env['PANE_PANEL_ID'] = 'tab-1'
         return env
 
-    def propose(self, *args, replies=('pick',), session=False):
+    def propose(self, *args, replies=('pick',), session=False, bare=False):
         self.state.write_text(json.dumps({'calls': [], 'replies': list(replies)}))
-        done = subprocess.run([str(CLI), 'propose', *args], env=self.env(session), capture_output=True, text=True, check=False)
+        done = subprocess.run([str(CLI), 'propose', *args], env=self.env(session, bare), capture_output=True, text=True, check=False)
         return done, json.loads(self.state.read_text())
 
     IDEA = ('--title', 'Cache the gate results per tree', '--why', 'The gate reruns on an unchanged tree.', '--repo', 'o/r')
@@ -102,6 +105,15 @@ class Posting(unittest.TestCase):
         self.assertEqual(report[report.index('--state') + 1], 'blocked')
         self.assertEqual(report[report.index('--question') + 1], 'Next: Cache the gate results per tree')
         self.assertTrue((self.root / 'session' / 'next-work.json').is_file(), 'the ledger is the Session one')
+
+    def test_in_a_bare_pane_the_blocked_report_is_the_card_and_it_is_not_posted_twice(self):
+        done, state = self.propose(*self.IDEA, bare=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([c[0] for c in state['calls']], ['report'], 'one blocked report, no notify')
+        self.assertIn('blocked report', done.stdout)
+        done, state = self.propose(*self.IDEA, bare=True)
+        self.assertEqual(done.stdout.strip(), 'already proposed: waiting for an answer')
+        self.assertEqual(state['calls'], [])
 
     def test_a_duplicate_is_skipped(self):
         self.propose(*self.IDEA)

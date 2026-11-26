@@ -112,6 +112,10 @@ def propose_next(title, why, choices=None, *, repo=None, body='', folder=None, l
     folder = Path(folder or os.environ.get('PANE_SCRATCH_DIR') or Path.cwd() / '.pane' / 'scratch')
     try:
         result, via = review_card.ask_choices(the_card, folder, links=links, status_name='next-work-status.json')
+    except cards.Asked as asked:
+        with ledger() as entries:  # a bare Pane's blocked report is the card: it went out, so it is never posted twice
+            entries[key] = {'title': the_card['title'], 'state': 'asked', 'answer': '', 'via': 'report', 'issue': ''}
+        return {'key': '', 'posted': True, 'issue': '', 'asked': str(asked)}
     except (cards.Unavailable, cards.Refused):
         with ledger() as entries:
             entries.pop(key, None)  # it reached nobody: the next call posts it again

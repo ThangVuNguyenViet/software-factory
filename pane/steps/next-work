@@ -47,6 +47,9 @@ def main(argv):
         if not got['posted']:
             print(f'already proposed: {got["key"] or "waiting for an answer"}')
             return 0
+        if got.get('asked'):
+            print(got['asked'])
+            return 0
         print(got['key'] or 'a typed reply')
         if got['issue']:
             print(got['issue'])
