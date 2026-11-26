@@ -69,6 +69,7 @@ class PageWatchesThePr(unittest.TestCase):
         for module in (
             'branches.py',
             'page_opened.py',
+            'readable.py',
             'worker_contract.py',
             'workers.py',
             'proposals.py',
@@ -94,7 +95,8 @@ class PageWatchesThePr(unittest.TestCase):
     def page(self, **env):
         env = {**os.environ, 'FAKE_LOG': str(self.log), 'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'PANE_SESSION_ID': 'pane-1',
                'PANE_SCRATCH_DIR': str(self.scratch), 'PANE_SESSION_DIR': str(self.root / 'session'),
-               'PANE_WORKSPACE_PATH': str(self.work), 'SOFTWARE_FACTORY': str(self.sf), **env}  # fmt: skip
+               'PANE_WORKSPACE_PATH': str(self.work), 'SOFTWARE_FACTORY': str(self.sf),
+               'SF_MARKDOWN_PAGE': str(ROOT / 'review' / 'markdown-page.mjs'), **env}  # fmt: skip
         return subprocess.run([sys.executable, str(STEP), 'page'], env=env, capture_output=True, text=True, check=False)
 
     def calls(self):

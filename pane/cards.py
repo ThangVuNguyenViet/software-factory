@@ -37,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import choices as pane_choices
+import readable
 
 PER_CARD = 4  # notify --questions takes 2 to 4
 TITLE_MAX = 150  # Pane refuses a title over 160 characters
@@ -109,6 +110,7 @@ def ask(card_args, taste=False):
             pane_choices.check_card_args(card_args)
         except pane_choices.Invalid as why:
             raise Refused(f'the card breaks the answer rule (3 to 5, one recommended): {why}') from None
+    card_args = shown_as_html(card_args)
     who = asker()
     if who == 'session':
         raise Unavailable(SESSION_ONLY)
@@ -126,6 +128,15 @@ def ask(card_args, taste=False):
             reason = result['unavailable'] if isinstance(result['unavailable'], str) else ''
             raise Unavailable(reason or result.get('next') or 'notify is unavailable')
         return result
+
+
+def shown_as_html(card_args):
+    """The card's links as the person reads them: a Markdown or text file rendered to HTML first (pane/readable.py); a file that
+    cannot be rendered refuses the card, never shows it raw."""
+    try:
+        return readable.card_args(card_args)
+    except readable.Unreadable as why:
+        raise Refused(f'the card was not posted: {why}') from None
 
 
 def arg(args, name):
@@ -187,8 +198,13 @@ def relay(title, *, status_path, why='', choices=None, questions=None, files=(),
     except pane_choices.Invalid as why:
         raise Refused(f'the card breaks the answer rule (3 to 5, one recommended): {why}') from None
     needs_you = {'why': why}
+    try:
+        files = [str(readable.page(f)) for f in files]
+        summary = readable.page(summary) if summary else summary
+    except readable.Unreadable as why_not:
+        raise Refused(f'the card was not posted: {why_not}') from None
     if files:
-        needs_you['files'] = [str(f) for f in files]
+        needs_you['files'] = files
     if summary:
         needs_you['summary'] = str(summary)
     status_path.write_text(json.dumps({'needs_you': needs_you}, indent=1))

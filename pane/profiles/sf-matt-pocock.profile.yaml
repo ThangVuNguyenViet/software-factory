@@ -142,7 +142,7 @@ flow:
     title: Are these changes good? (the batch's decision card)
     outcomes: { decided: is-next, unavailable: remains-typed }
   remains-typed:
-    ask: "Are these changes good? The batch's report ($PANE_SCRATCH_DIR/remains.md) lists each ticket, its PR and its page"
+    ask: "Are these changes good? The batch's report ($PANE_SCRATCH_DIR/remains.html) lists each ticket, its PR and its page"
     choices: { "Start the failed tickets again, else plan the next batch": retry, "Plan the next batch": plan-batch, "Stop the batch here": end }
   is-next:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" is-next'

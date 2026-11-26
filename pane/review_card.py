@@ -38,6 +38,7 @@ import time
 from pathlib import Path
 
 import cards
+import readable
 import choices as pane_choices
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
@@ -117,6 +118,10 @@ def ask_choices(the_card, folder, artifact=None, links=(), extra=(), status_name
         raise BadCard(problem)
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
+    try:
+        artifact = readable.page(artifact) if artifact else artifact  # the person reads HTML, never raw Markdown
+    except readable.Unreadable as why:
+        raise cards.Refused(f'the card was not posted: {why}') from None
     choices = shown(the_card['choices'])
     files = [str(artifact)] if artifact else []
 
@@ -293,7 +298,8 @@ def require(folder, artifact=None):
     problem = answers_problem(record.get('choices'))
     if problem:
         return problem
-    if artifact and Path(record.get('artifact') or '').resolve() != Path(artifact).resolve():
+    shown = readable.html_path(artifact) if artifact and readable.is_raw(artifact) else artifact  # a note's card is about its page
+    if artifact and Path(record.get('artifact') or '').resolve() != Path(shown).resolve():
         return f'the card is about {record.get("artifact")}, not the final artifact {artifact}'
     return ''
 

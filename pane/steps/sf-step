@@ -47,6 +47,7 @@ sys.path.insert(0, str(SF / 'pane'))
 import branches
 import page_opened
 import proposals
+import readable
 import worker_contract
 import workers
 
@@ -370,6 +371,11 @@ def page(state):
     write(
         'page.md', f'# The review page\n\n{state["page"]}\n\nPR #{state["pr"]} at {state["reviewed_head"]}\n\n`{state["merge_command"]}`\n'
     )
+    try:
+        readable.page(SCRATCH / 'page.md')  # page.html: the card points the person at HTML, never the raw note (pane/readable.py)
+    except readable.Unreadable as why:
+        page_opened.fail_run(runpane, f'Run failed: {why}', pr=state['pr'], head=state['reviewed_head'])
+        raise Stop('page-not-opened', f'The page note was not rendered, so no card shows it: {why}') from None
     shown = shown_page(state)
     try:
         opened = page_opened.open_page(runpane, shown, SCRATCH, title=f'Review #{state["pr"]}')
