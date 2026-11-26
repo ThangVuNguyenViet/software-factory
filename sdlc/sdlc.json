@@ -2,12 +2,38 @@
   "about": "The one SDLC every project follows (owner, 2026-11-13: 'MAKE SURE ALL PROJECTS FOLLOW THE FULL CYCLE OF OUR SDLC'), with exactly two owner gates (owner, 2026-11-15): `start <n>` after the research, and the ship command after the visual review page. Agents and scripts run every other stage. States in order, each with the artifact that proves it and the check bin/sdlc check runs. bin/sdlc sync writes sdlc/WORKFLOW.md from this file; every repository's AGENTS.md points at that page, so no repository keeps a copy. Harness-agnostic: nothing here names AO, a Claude Project or Pi.",
   "version": 1,
   "repos": [
-    { "slug": "ThangVuNguyenViet/hackathon", "path": "~/Workspace/hackathon", "default": "main", "ship": "node scripts/ship/merge.mjs", "driven": true },
-    { "slug": "Braise-Lab/paino", "aliases": ["ThangVuNguyenViet/paino"], "path": "~/Workspace/paino", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>", "driven": true },
-    { "slug": "ThangVuNguyenViet/braise", "path": "~/Workspace/braise", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>", "driven": true },
-    { "slug": "Braise-Lab/nestle-vn", "path": "~/Workspace/nestle-vn", "default": "master", "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>" },
-    { "slug": "ThangVuNguyenViet/software-factory", "path": "~/Workspace/software-factory", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>", "driven": true }
+    { "slug": "ThangVuNguyenViet/hackathon", "path": "~/Workspace/hackathon", "default": "main", "ship": "node scripts/ship/merge.mjs", "driven": true, "review": "required" },
+    { "slug": "Braise-Lab/paino", "aliases": ["ThangVuNguyenViet/paino"], "path": "~/Workspace/paino", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>", "driven": true, "review": "required" },
+    { "slug": "ThangVuNguyenViet/braise", "path": "~/Workspace/braise", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>", "driven": true, "review": "required" },
+    { "slug": "Braise-Lab/nestle-vn", "path": "~/Workspace/nestle-vn", "default": "master", "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>", "review": "required" },
+    { "slug": "ThangVuNguyenViet/software-factory", "path": "~/Workspace/software-factory", "default": "main", "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>", "driven": true, "review": "optional" }
   ],
+  "review_blocks": {
+    "about": "The managed AGENTS.md block bin/sdlc sync writes into each repository, by its `review` mode above (a repository not listed is `required`). Owner, 2026-11-26: every PR on every repo (software-factory exempt) has a review artifact and a card, and merges only after the person's Merge answer.",
+    "required": [
+      "## Every PR is reviewed, and merges only on the person's Merge (owner, 2026-11-26)",
+      "",
+      "\"Every PR on every repo (software-factory exempt) has a review artifact and a card, and merges only after the person's Merge answer\" (owner, 2026-11-26).",
+      "This replaces the opt-out of 2026-11-20, under which an agent merged its own PR once the tests passed. For every PR here:",
+      "",
+      "1. Build its review page for the head commit: a before/after slider for each changed screen, an archify lifecycle graph of what changed,",
+      "   Built on top of (the base files it extends), Reuse (lines kept against lines new, measured), the diff collapsed, and one decision with",
+      "   three answers, exactly one recommended.",
+      "2. Raise a Merge / Send back / Hold card in Pane for that head (`runpane report --state ready --pr <n> --head <sha>`).",
+      "3. Merge only after the person's Merge answer, at the reviewed head: a new commit needs a new page and a new answer.",
+      "4. Never run `gh pr merge` (or any other merge) on your own.",
+      "",
+      "A draft PR is exempt until it is marked ready. `sdlc/WORKFLOW.md` in software-factory stays as reference."
+    ],
+    "optional": [
+      "## software-factory: a green test pass, review artifact optional (owner, 2026-11-26)",
+      "",
+      "software-factory is exempt from the rule every other repository keeps (a review page and the person's Merge answer for each PR).",
+      "Here a change needs a green test pass (`python3 -m unittest discover -s tests`, naming any failure that also fails on main).",
+      "Its review artifact is optional. A card is still raised in Pane for the head (`runpane report --state ready --pr <n> --head <sha>`),",
+      "so the person sees each change. How this repository merges is in its own rules below. `sdlc/WORKFLOW.md` stays as reference."
+    ]
+  },
   "idea_labels": ["needs-explainer", "use-case", "idea"],
   "ledger_dir": "requirements",
   "ui_labels": ["needs-ui-references"],

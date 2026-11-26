@@ -1,16 +1,17 @@
 # AGENTS.md
 
 <!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/sdlc.json there, never here) -->
-## The SDLC is optional (owner, 2026-11-20)
+## software-factory: a green test pass, review artifact optional (owner, 2026-11-26)
 
-software-factory's cycle, ship gate, review page and `sdlc-check` gates are not required: they caused more harm than benefit.
-Work on a branch and open a PR, then merge it yourself (`gh pr merge <n> --merge --delete-branch`) once its tests pass: work never waits on the owner, who watches merged batches on a review page (owner, 2026-11-20). Use `bin/ship`, the ship-review procedure or the ticket loop only when
-the owner asks for them. `sdlc/WORKFLOW.md` in software-factory stays as reference.
+software-factory is exempt from the rule every other repository keeps (a review page and the person's Merge answer for each PR).
+Here a change needs a green test pass (`python3 -m unittest discover -s tests`, naming any failure that also fails on main).
+Its review artifact is optional. A card is still raised in Pane for the head (`runpane report --state ready --pr <n> --head <sha>`),
+so the person sees each change. How this repository merges is in its own rules below. `sdlc/WORKFLOW.md` stays as reference.
 <!-- sdlc:end -->
 
 ## software-factory merges locally, no PR (owner, 2026-11-26)
 
-This repository's own work merges locally to main: commit with `Closes #<n>`, `git fetch origin && git merge origin/main`, run the tests, `git push origin HEAD:main` (never force, never `--no-verify`). Do not open a PR or wait on a card. This overrides "open a PR, then merge it" above and the merge-through-ship rule in the table below for this repo only; other projects keep their own rule.
+This repository's own work merges locally to main: commit with `Closes #<n>`, `git fetch origin && git merge origin/main`, run the tests, `git push origin HEAD:main` (never force, never `--no-verify`). Do not open a PR or wait on a card for the merge (the card the block above raises is for the person to see the change). This overrides the merge-through-ship rule in the table below for this repo only; other projects keep the block's rule: a review page, a card, and the person's Merge.
 
 This repository's own rules, with what enforces each (`bin/sdlc rule-table --check AGENTS.md`, a static ship.json step):
 

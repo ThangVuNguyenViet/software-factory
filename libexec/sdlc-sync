@@ -3,7 +3,9 @@
 
   sdlc-sync workflow [--check]     write sdlc/WORKFLOW.md (the worker-facing cycle and its statechart) from sdlc/sdlc.json;
                                    --check fails when the committed page differs from what sdlc.json gives
-  sdlc-sync check [REPO_DIR]       fail when REPO_DIR's AGENTS.md lacks the managed block, the block was edited, or the PR template
+  sdlc-sync check [REPO_DIR]       fail when REPO_DIR's AGENTS.md lacks the managed block, the block was edited or is not the one its
+                                   `review` mode in sdlc.json gives (a `required` repository naming itself optional or "merge it
+                                   yourself" is named as such), or the PR template
                                    differs from sdlc.json (default: .)
   sdlc-sync write REPO_DIR         put the managed block in REPO_DIR's AGENTS.md (after its first heading), replacing an old one,
                                    and the PR template whose lines are the artifacts bin/sdlc check reads (.github/pull_request_template.md)
@@ -11,7 +13,9 @@
   sdlc-sync pull                   after a software-factory merge: fast-forward the main checkout every repository's block points
                                    at, then check each repository listed in sdlc.json that is checked out on this machine
 
-The block holds no rule of its own: it points at sdlc/WORKFLOW.md on software-factory's main checkout, which `pull` brings up to date
+The block's words come from sdlc.json (`review_blocks`), by each repository's `review` mode: `required` (every PR has a review page and
+a Merge / Send back / Hold card, and merges only on the person's Merge at the reviewed head; owner, 2026-11-26) or `optional`
+(software-factory only). It points at sdlc/WORKFLOW.md on software-factory's main checkout, which `pull` brings up to date
 on the merge event (loop/scripts/after_merge.py), so a change to the cycle reaches every repository and every harness (Claude Code,
 Pi, Codex, anything that reads AGENTS.md) with no PR in any of them. `check` is a static ship.json step of every repository.
 """
@@ -26,13 +30,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BEGIN = '<!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/sdlc.json there, never here) -->'
 END = '<!-- sdlc:end -->'
-BLOCK = f"""{BEGIN}
-## The SDLC is optional (owner, 2026-11-20)
+MODES = ('required', 'optional')
+# Words only the old opt-out blocks carried (owner, 2026-11-20); a `required` repository never keeps one (owner, 2026-11-26).
+OPT_OUT = re.compile(r'merge it yourself|SDLC is optional|review artifact (is )?optional|the owner merges', re.IGNORECASE)
 
-software-factory's cycle, ship gate, review page and `sdlc-check` gates are not required: they caused more harm than benefit.
-Work on a branch and open a PR, then merge it yourself (`gh pr merge <n> --merge --delete-branch`) once its tests pass: work never waits on the owner, who watches merged batches on a review page (owner, 2026-11-20). Use `bin/ship`, the ship-review procedure or the ticket loop only when
-the owner asks for them. `sdlc/WORKFLOW.md` in software-factory stays as reference.
-{END}"""
+
+def review_mode(entry):
+    """`required` unless sdlc.json marks the repository `optional`; a repository it does not list is `required`."""
+    mode = (entry or {}).get('review', 'required')
+    if mode not in MODES:
+        raise SystemExit(f'sdlc/sdlc.json: review must be one of {", ".join(MODES)}, not {mode!r}')
+    return mode
+
+
+def block(mode):
+    """The managed AGENTS.md block for a repository whose review mode is `mode`, from sdlc.json's review_blocks."""
+    return '\n'.join([BEGIN, *spec()['review_blocks'][mode], END])
+
+
 BLOCK_RE = re.compile(re.escape('<!-- sdlc:begin') + r'.*?' + re.escape(END), re.DOTALL)
 
 
@@ -138,12 +153,12 @@ def agents_md(repo_dir):
     return Path(repo_dir) / 'AGENTS.md'
 
 
-def with_block(text):
+def with_block(text, wanted):
     if BLOCK_RE.search(text):
-        return BLOCK_RE.sub(lambda _: BLOCK, text, count=1)
+        return BLOCK_RE.sub(lambda _: wanted, text, count=1)
     lines = text.splitlines(keepends=True)
     at = next((i + 1 for i, line in enumerate(lines) if line.startswith('# ')), 0)
-    return ''.join(lines[:at]) + ('\n' if at else '') + BLOCK + '\n\n' + ''.join(lines[at:]).lstrip('\n')
+    return ''.join(lines[:at]) + ('\n' if at else '') + wanted + '\n\n' + ''.join(lines[at:]).lstrip('\n')
 
 
 TEMPLATE_HEAD = '<!-- managed by software-factory bin/sdlc-sync from sdlc/sdlc.json; edit it there, never here -->'
@@ -202,7 +217,13 @@ def check_block(repo_dir):
     found = BLOCK_RE.search(path.read_text())
     if not found:
         return f'{path} has no SDLC block: run `$SOFTWARE_FACTORY/bin/sdlc sync write .`'
-    if found.group(0) != BLOCK:
+    mode = review_mode(repo_entry(repo_dir))
+    if mode == 'required' and OPT_OUT.search(found.group(0)):
+        return (
+            f"{path}: the SDLC block lets PRs merge without the person's Merge answer, but sdlc/sdlc.json says review: required "
+            '(owner, 2026-11-26): run `$SOFTWARE_FACTORY/bin/sdlc sync write .`'
+        )
+    if found.group(0) != block(mode):
         return f'{path}: the SDLC block was edited or is old: run `$SOFTWARE_FACTORY/bin/sdlc sync write .` (edit sdlc/sdlc.json instead)'
     return None
 
@@ -238,7 +259,7 @@ def main(argv):
             return 2
         path = agents_md(rest[0])
         before = path.read_text() if path.exists() else '# AGENTS.md\n'
-        after = with_block(before)
+        after = with_block(before, block(review_mode(repo_entry(rest[0]))))
         if after != before:
             path.write_text(after)
             print(f'wrote the SDLC block into {path}')
