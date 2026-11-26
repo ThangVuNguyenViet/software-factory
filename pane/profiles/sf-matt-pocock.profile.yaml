@@ -11,7 +11,7 @@
 # sf#362) over batch-grill-me unchanged; the typed answer-round ask is the fallback when cards are unavailable. The skills are Matt Pocock's, installed by pane/setup.
 format: pane-profile/1
 name: sf-matt-pocock
-version: 0.3.0
+version: 0.3.1
 title: Matt Pocock's flow, from an idea to a batch of tickets
 description: A route step picks the entry; ideas are grilled in rounds you answer on cards, written up as a spec and tickets, and every unblocked ticket starts building in its own Pane, reviewed together on one page.
 loop_limit: 3
@@ -62,9 +62,9 @@ flow:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/grill-cards" post'
     title: Put the round on cards
     outcomes: { answered: grill, unavailable: answer-round }
-  # The typed fallback when cards are unavailable (Approvals off), and the step runs already waiting on it still move from.
+  # The typed fallback when cards are unavailable (Approvals off, or a run inside a Pane Session, where only the orchestrator may post cards), and the step runs already waiting on it still move from.
   answer-round:
-    ask: "Answer this grilling round in one reply (questions already answered on cards are listed under the round in grill.md, with the ids still open), for example: agree all, 3: use the order id"
+    ask: "Answer this grilling round in one reply. The round is on the page beside this run and under Round typed in grill.md, each question with its recommended answer; ids already answered on cards are left out. For example: agree all, 3: use the order id"
     next: grill
   # judgement: turn settled decisions into a spec with module boundaries and interfaces
   spec:

@@ -167,6 +167,19 @@ class GrillCards(unittest.TestCase):
         self.assertFalse((self.scratch / 'answers-1.json').exists())
         self.assertNotIn('answers', (self.scratch / 'grill.md').read_text().lower())
 
+    def test_a_pane_session_refusing_workers_is_named_as_the_cause_and_the_round_stays_on_the_page(self):
+        why = 'Not shown to the person: in a Pane Session, only the orchestrator asks the person.'
+        nxt = 'Ask the orchestrator instead: run runpane report --state blocked --question "<your question>"'
+        done = self.post(round_file(questions=[question(1), question(2)]), [{'unavailable': why, 'next': nxt}])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('Pane Session', done.stderr)
+        self.assertNotIn('runpane report', done.stderr)
+        self.assertTrue((self.scratch / 'round-1.html').is_file())
+        grill = (self.scratch / 'grill.md').read_text()
+        self.assertIn('Round 1 typed', grill)
+        self.assertIn('Question 1?', grill)
+        self.assertIn('Q1 option 0', grill)
+
     def test_answers_given_before_notify_went_away_are_kept_for_the_typed_round(self):
         rnd = round_file(questions=[question(n) for n in range(1, 6)])
         done = self.post(rnd, [{'answer': 'Q1 option 1', 'answers': ['Q1 option 1', 'Q2 option 0', 'Q3 option 0'], 'note': 'keep q1'}])

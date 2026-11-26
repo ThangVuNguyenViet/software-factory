@@ -64,7 +64,8 @@ def ask(card_args):
             if waited:
                 print('Pane stopped waiting on the card; posting it again')
                 continue
-            raise Unavailable(result.get('next') or 'notify is unavailable')
+            reason = result['unavailable'] if isinstance(result['unavailable'], str) else ''
+            raise Unavailable(reason or result.get('next') or 'notify is unavailable')
         return result
 
 

@@ -215,6 +215,21 @@ def append_to_grill(lines):
     grill.write_text(before.rstrip('\n') + ('\n\n' if before.strip() else '') + '\n'.join(lines) + '\n')
 
 
+def write_typed_round(why):
+    """Notify went away: list the questions still open, with the recommended answers, under the round for the typed step."""
+    try:
+        rnd = read_round()
+    except Malformed:
+        return
+    done = {a['id'] for a in (why.record or {}).get('answers', [])}
+    lines = [f'### Round {rnd["round"]} typed', '', f'- Cards were not available: {why}']
+    for q in rnd['questions']:
+        if q['id'] not in done:
+            best = next(c['label'] for c in q['choices'] if c.get('recommended'))
+            lines.append(f'- {q["id"]} {q["title"]} (recommended: {best})')
+    append_to_grill(lines)
+
+
 def post():
     rnd = read_round()
     SCRATCH.mkdir(parents=True, exist_ok=True)
@@ -239,6 +254,7 @@ def main():
     except Unavailable as why:
         if why.record:
             write_back(why.record)
+        write_typed_round(why)
         print(f'grill-cards: notify is unavailable ({why}); the round goes to the typed answer-round step', file=sys.stderr)
         return 1
     except Malformed as bad:
