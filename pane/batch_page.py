@@ -1,6 +1,7 @@
-"""The batch review page (sf#367): the batch's diff, drawn by code from each PR's real `gh pr diff`, never described by an agent.
+"""The review page of a PR (sf#367; owner 2026-11-26: one page per PR, `render(..., title=, lead=)`), drawn by code from its real
+`gh pr diff`, never described by an agent. Without `title` it draws several PRs on one page, as below.
 
-    render(batch_id, map_ref, prs) -> html
+    render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=None) -> html
 
 1. a system view first: one diagram of which modules each PR touches, how many lines it adds and removes there, and which
    modules more than one PR touches, then the same as a table with the files each PR adds or deletes;
@@ -16,7 +17,6 @@ owner sent changes back). `unchanged` lists the tickets whose work was already i
 Python 3.9 (macOS's /usr/bin/python3).
 """
 
-import hashlib
 import html
 import re
 
@@ -78,23 +78,6 @@ def module(path):
     return '/'.join(folders[:2]) if folders else '(root)'
 
 
-CI_ONLY = ('.github/', '.circleci/', '.gitlab-ci', 'azure-pipelines', '.buildkite/')
-
-
-def change_key(diff):
-    """A PR's change as a hash of the lines it adds and removes in each file, ignoring hunk positions and CI-only files: equal across
-    a rebase and across a commit that only touches CI, so such a push never rebuilds the page (sf#377)."""
-    digest = hashlib.sha1()
-    for file in parse_diff(diff):
-        if file['path'].startswith(CI_ONLY):
-            continue
-        digest.update(f'{file["path"]}\0{file["status"]}\0'.encode())
-        for line in file['lines']:
-            if line[:1] in '+-':
-                digest.update(line.encode('utf-8', 'replace') + b'\n')
-    return digest.hexdigest()
-
-
 MUST_FIX_LABEL = re.compile(
     r'^(?P<indent>[ \t]*)(?P<lead>#{1,6}[ \t]+|[-*+][ \t]+|\d+[.)][ \t]+)?(?P<bold>\**)[ \t]*must[- ]?fix(?:es)?\b[ \t]*'
     r'(?:\((?P<paren>[^)]*)\))?[ \t]*\**[ \t]*(?P<colon>:?)[ \t]*\**[ \t]*(?P<rest>.*?)[ \t]*$',
@@ -139,6 +122,10 @@ def section(lines, k, nested_below):
             if nested_below is None and SECTION_END.match(line):
                 break
             item = LIST_ITEM.match(line)
+            if not found and not prose and NONE_VALUE.match(item.group('text') if item else line.strip()):
+                # The label's first content says there is nothing (baron #91: "Must-Fix" then "None.", then the items it
+                # resolved): what follows lists resolved items, never must-fix ones.
+                return [], skip_section(lines, k + 1, nested_below)
             if item and (depth is None or len(item.group('indent').expandtabs()) <= depth):
                 depth = len(item.group('indent').expandtabs())
                 found.append(item.group('text'))
@@ -148,6 +135,20 @@ def section(lines, k, nested_below):
     if not found and prose:
         found = prose[:1]
     return [text for text in found if not NONE_VALUE.match(text)], k
+
+
+def skip_section(lines, k, nested_below):
+    """The line after the section that starts at line k, read as `section` reads it."""
+    while k < len(lines):
+        line = lines[k]
+        if line.strip():
+            indent = len(line) - len(line.lstrip())
+            if nested_below is not None and indent <= nested_below:
+                break
+            if nested_below is None and SECTION_END.match(line):
+                break
+        k += 1
+    return k
 
 
 # Highlighting --------------------------------------------------------------------------------------------------------------------
@@ -420,13 +421,14 @@ def live_script(zoom_js):
 def unchanged_html(unchanged):
     if not unchanged:
         return ''
-    items = ''.join(
-        f'<li><strong>{e(u["ref"])}</strong><pre>{e((u.get("summary") or "").strip())}</pre></li>' for u in unchanged
-    )
+    items = ''.join(f'<li><strong>{e(u["ref"])}</strong><pre>{e((u.get("summary") or "").strip())}</pre></li>' for u in unchanged)
     return f'<section id="in-place"><h2>Already in place, no change made</h2><ul>{items}</ul></section>'
 
 
-def render(batch_id, map_ref, prs, unchanged=(), zoom_js=''):
+def render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=None):
+    """The page of a batch. With `title` (the page of ONE PR, owner 2026-11-26): that heading and `lead` under it, and no table of
+    contents or batch system view."""
+    single = title is not None
     prs = [dict(pr, files=parse_diff(pr.get('diff'))) for pr in prs]
     toc = ''.join(
         f'<li><a href="#pr-{pr["number"]}">#{pr["number"]} {e(pr.get("title", ""))}</a> {counts(sum(f["additions"] for f in pr["files"]), sum(f["deletions"] for f in pr["files"]))}'
@@ -438,13 +440,18 @@ def render(batch_id, map_ref, prs, unchanged=(), zoom_js=''):
     for index, pr in enumerate(prs, 1):
         section, budget = pr_section(index, pr, budget)
         sections.append(section)
-    title = f'Batch {batch_id}: {len(prs)} PRs' if prs else f'Batch {batch_id}'
-    lead = f'Map {e(map_ref)}. ' if map_ref else ''
+    title = title or (f'Batch {batch_id}: {len(prs)} PRs' if prs else f'Batch {batch_id}')
+    lead = (
+        e(lead)
+        if lead is not None
+        else (f'Map {e(map_ref)}. ' if map_ref else '') + 'Each PR merges only at the head shown here. Decide each one on the card.'
+    )
     live = live_script(zoom_js) if any(pr.get('graphs') for pr in prs) else ''
-    system = system_view(prs) if prs else ''
+    system = system_view(prs) if prs and not single else ''
+    nav = '' if single else f'<nav><ol>{toc}</ol></nav>'
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<title>{e(title)}</title><style>{STYLE}</style></head><body><main>'
-        f'<h1>{e(title)}</h1><p class="muted">{lead}Each PR merges only at the head shown here. Decide each one on the card.</p>'
-        f'<nav><ol>{toc}</ol></nav>{system}{"".join(sections)}{unchanged_html(unchanged)}</main>{live}</body></html>\n'
+        f'<h1>{e(title)}</h1><p class="muted">{lead}</p>'
+        f'{nav}{system}{"".join(sections)}{unchanged_html(unchanged)}</main>{live}</body></html>\n'
     )

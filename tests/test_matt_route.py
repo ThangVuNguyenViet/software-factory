@@ -86,6 +86,8 @@ class Steps(unittest.TestCase):
                     ],
                     'launched': [],
                     'merges': [],
+                    # the launched ticket finishes with no change, so `do-it`'s wait for it ends
+                    'complete': [{'ref': 'do-it-abcd1234', 'kind': 'none'}],
                 }
             )
         )
@@ -98,6 +100,9 @@ class Steps(unittest.TestCase):
             'PANE_SCRATCH_DIR': str(self.scratch),
             'PANE_SESSION_DIR': str(self.root / 'session'),
             'PANE_WORKSPACE_PATH': str(self.root),
+            'MATT_BATCH_POLL': '0',
+            'FAKE_ROOT': str(self.root),
+            'FAKE_STEP': str(ROOT / 'pane' / 'steps' / 'matt-batch'),
         }
         return subprocess.run([str(STEP), *args], capture_output=True, text=True, env=env, check=False)
 

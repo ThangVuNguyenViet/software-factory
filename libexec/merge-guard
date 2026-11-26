@@ -2,7 +2,7 @@
 """Agents never merge around the ship gate (sf#165): a Claude Code PreToolUse hook that refuses a direct merge and names the command.
 
 Every merge goes through the terminal ship command (`bin/ship merge`, which the profiles' merge step runs after an answer in Approvals,
-or the project's own) or the batch merge step (`matt-batch merge`): they run `bin/sdlc check --gate merge` and fire the ticket loop's merge event. 34 software-factory PRs were
+or the project's own) or a ticket run's merge step (`matt-batch merge`, one PR at its reviewed head): they run `bin/sdlc check --gate merge` and fire the ticket loop's merge event. 34 software-factory PRs were
 merged by direct API calls with no gate and no loop (sf#165). Refused, before the tool runs:
   - `gh pr merge`, `ao pr merge`, and `gh pr merge --auto`;
   - a write to the merge API: `gh api ... repos/O/N/pulls/N/merge` other than a plain GET, `curl -X PUT .../pulls/N/merge`;

@@ -88,6 +88,18 @@ class Verdict(unittest.TestCase):
                        '**Must-Fix**: none found'):  # fmt: skip
             self.assertEqual(batch_page.must_fix(review), [], review)
 
+    def test_must_fix_none_then_the_items_it_resolved_is_approved(self):
+        # baron #91: "Must-Fix" said None, then listed what the round resolved; those are not must-fix items.
+        for review in (
+            '## Must-Fix\n\nNone. Both earlier items are resolved:\n\n- the timeout\n- the leak\n',
+            '### Must-Fix\nNone.\n\n- resolved: the timeout\n',
+            '**Must-Fix**\n\nNone; resolved since the last round:\n- a\n- b\n',
+            '- Must-Fix:\n  - None.\n  - resolved: the leak\n',
+        ):
+            self.assertEqual(batch_page.must_fix(review), [], review)
+        later = '## Must-Fix\n\nNone. Resolved:\n\n- a\n\n## Spec\n\n- Must-Fix: a late timeout answers twice'
+        self.assertEqual(batch_page.must_fix(later), ['a late timeout answers twice'], 'a later real item still counts')
+
     def test_the_list_under_a_must_fix_heading_is_the_verdict(self):
         review = (
             '# Review\n\n## Must-Fix\n\n1. **`must_fix` is wrong** (`pane/batch_page.py`).\n   More about it.\n'
@@ -133,15 +145,16 @@ class Live(unittest.TestCase):
         self.assertIn('already ships in x.ts', page)
 
 
-class ChangeKey(unittest.TestCase):
-    def test_a_rebase_keeps_the_key_and_a_ci_only_file_does_not_change_it(self):
-        moved = CHANGE.replace('@@ -10,3 +10,4 @@', '@@ -40,3 +40,4 @@').replace('1111111..2222222', '9999999..8888888')
-        ci = 'diff --git a/.github/workflows/x.yml b/.github/workflows/x.yml\n--- a/.github/workflows/x.yml\n+++ b/.github/workflows/x.yml\n@@ -1 +1 @@\n-a\n+b\n'
-        self.assertEqual(batch_page.change_key(CHANGE), batch_page.change_key(moved))
-        self.assertEqual(batch_page.change_key(CHANGE), batch_page.change_key(CHANGE + ci))
+class OnePr(unittest.TestCase):
+    """The page of ONE PR (owner, 2026-11-26: one page and one decision per PR): its own heading and line, no batch system view or contents."""
 
-    def test_a_changed_line_changes_the_key(self):
-        self.assertNotEqual(batch_page.change_key(CHANGE), batch_page.change_key(CHANGE.replace('more = 2', 'more = 3')))
+    def test_a_single_pr_page_has_its_own_heading_and_no_batch_parts(self):
+        page = batch_page.render('', '', [pr(10, CHANGE)], title='#10 Export CSV', lead='Ticket o/r#5. This page shows head abc.')
+        self.assertIn('<h1>#10 Export CSV</h1><p class="muted">Ticket o/r#5. This page shows head abc.</p>', page)
+        self.assertNotIn('id="system"', page)
+        self.assertNotIn('<nav>', page)
+        self.assertNotIn('Batch', page)
+        self.assertIn('id="pr-10"', page)
 
 
 class Page(unittest.TestCase):

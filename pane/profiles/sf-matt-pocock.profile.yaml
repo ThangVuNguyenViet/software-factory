@@ -4,16 +4,16 @@
 # Pane starts every run at flow.start, so the first step routes the request, by code first (pane/steps/matt-route: issue numbers, URLs,
 # keywords) and by the router agent only when the code is unsure: an idea is grilled in rounds and turned into a spec and tickets;
 # tickets (or bugs, or PRs to fix) go straight to planning a batch; "just do it" skips the grill and the spec and builds at once. A batch is the tickets that are
-# unblocked now. One step, `launch` (pane/steps/matt-batch), launches one sf-matt-ticket run per ticket (3 at a time), waits for
-# all of them and builds the review page, a live page opened beside this run: graphs first, then the UI before/after, then the
-# diff collapsed (sf#376, sf#377). There is no second profile launch and no confirmation after the spec is approved; the next step
-# is the decision card, then the merge at the reviewed heads of the PRs you approved. Each PR is reviewed for you once, in its batch. A grill round reaches you as Approvals cards (pane/steps/grill-cards,
+# unblocked now. One step, `launch` (pane/steps/matt-batch), launches one sf-matt-ticket run per ticket (3 at a time) and waits for
+# all of them. There is no batch page and no batch merge (owner, 2026-11-26): each ticket run builds its PR's own review page
+# (graphs first, then the UI before/after, then the diff collapsed), asks its own Merge, Send back or Hold card and merges only that
+# PR at the head its page showed. A grill round reaches you as Approvals cards (pane/steps/grill-cards,
 # sf#362) over batch-grill-me unchanged; the typed answer-round ask is the fallback when cards are unavailable. The skills are Matt Pocock's, installed by pane/setup.
 format: pane-profile/1
 name: sf-matt-pocock
-version: 0.3.1
+version: 0.4.0
 title: Matt Pocock's flow, from an idea to a batch of tickets
-description: A route step picks the entry; ideas are grilled in rounds you answer on cards, written up as a spec and tickets, and every unblocked ticket starts building in its own Pane, reviewed together on one page.
+description: A route step picks the entry; ideas are grilled in rounds you answer on cards, written up as a spec and tickets, and every unblocked ticket starts building in its own Pane, each PR with its own review page and decision.
 loop_limit: 3
 
 agents:
@@ -96,35 +96,11 @@ flow:
     outcomes: { batch ready: launch, none left: end }
   launch:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" launch'
-    title: Start the batch, wait for every ticket, build the review page
-    outcomes: { built: decide, failed: launch-failed }
+    title: Start the batch and wait for every ticket; each PR asks for its own decision
+    outcomes: { built: end, failed: launch-failed }
   launch-failed:
     ask: "The batch did not finish; the launch tab says which ticket and why. Try again carries on with the same batch"
     choices: { try again: launch, end: end }
-  decide:
-    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" decide'
-    title: Ask Merge, Send back or Hold for each PR
-    outcomes: { decided: merge, unavailable: reply }
-  reply:
-    ask: "Approvals cards could not finish the decision (its tab says why and which PRs the cards decided), so the review page is open beside this run. Reply once for the rest: merge all, merge 1,3; 2: handle the timeout, or hold"
-    next: apply
-  apply:
-    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" apply'
-    title: Read your reply
-    outcomes: { read: merge, unreadable: reread }
-  reread:
-    ask: "Your reply could not be read; its tab says why. Reply again: merge all, merge 1,3; 2: a note, or hold"
-    next: apply
-  merge:
-    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" merge'
-    title: Merge the PRs you approved, at the reviewed heads
-    outcomes: { merged: next, stopped: stopped }
-  stopped:
-    ask: "The merge stopped at a PR that moved or conflicts; its tab says which. Merge it yourself, or go on and let the next batch carry it"
-    choices: { go on: next }
-  next:
-    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" next'
-    title: Start the next batch with what you sent back
 
 samples:
   route:
@@ -231,14 +207,3 @@ runs:
     - is-tickets: tickets
     - plan-batch: "batch ready #1"
     - launch: built
-    - decide: decided
-    - merge: merged
-  batch-typed:
-    - classify: decided
-    - is-tickets: tickets
-    - plan-batch: "batch ready #1"
-    - launch: built
-    - decide: unavailable
-    - reply: answered
-    - apply: read
-    - merge: merged
