@@ -15,6 +15,9 @@ A ticket starts only when `bin/sdlc check --gate start` lets it (loop.start_refu
 alike. One it refuses is listed under `refused` with what it lacks and logged to events.jsonl; a check that cannot answer refuses too.
 Nothing starts without the owner's `start <n>` while loop.yaml says `autostart.launch: false`; when it is true, the loop starts tickets by
 itself within `autostart.max_running`, counting the loop's running work.
+No run starts without a recorded approval (owner, 2026-11-26, pane/proposals.py): the owner's `start <n>` is that approval and is
+recorded as one for each ticket it names; a task the loop picks by itself carries none, so the harness refuses it (`not approved`)
+and it stays proposed until the owner starts it.
 """
 
 import argparse
@@ -125,6 +128,17 @@ def gated(tasks, gate, owner):
     return allowed, refused
 
 
+def owner_approval(task):
+    """The owner's `start <n>` names this task: recorded as its approval, so the harness's guard lets it start."""
+    sys.path.insert(0, str(ROOT / 'pane'))
+    import proposals
+
+    name = key(task)
+    found = proposals.from_answer(name, name, f'start {name}', 'your start <n> (run_loop.py --start)', time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+                                  'you', 'start <n>')  # fmt: skip
+    return found['id']
+
+
 def launch(dry_run=False, owner=False, harness=None, sources=None, spec=None, gate=start_refusal):
     """Starts each task that may start now through the harness. The owner's `start <n>` (owner=True) starts its tickets at once; the loop
     starts tasks by itself only when loop.yaml `autostart.launch` is true. A ticket `gate` refuses (bin/sdlc check --gate start) does
@@ -160,6 +174,8 @@ def launch(dry_run=False, owner=False, harness=None, sources=None, spec=None, ga
     LOOP.mkdir(parents=True, exist_ok=True)
     started, failed = [], {}
     for task in tasks:
+        if owner and not task.get('approval'):
+            task['approval'] = owner_approval(task)
         try:
             ok, detail = harness.start(task, session_name(task), prompt(task), sources, owner)
         except harnesses.Unreachable as why:

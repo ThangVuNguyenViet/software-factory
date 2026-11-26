@@ -46,6 +46,7 @@ RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
 sys.path.insert(0, str(SF / 'pane'))
 import branches
 import page_opened
+import proposals
 import workers
 
 KEY = re.compile(r'(?:github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\d+)')
@@ -399,7 +400,15 @@ def changes(state):
     for cli, command in (run.get('commands') or {}).items():
         extra += ['--command', f'{cli}={command}']
     prompt = f"{state['repo']}#{state['number']}: the owner's changes: {note}"
-    launched, done = workers.launch(RUNPANE, 'sf-ticket', prompt, session=workers.caller_session(run), repo=run.get('repoId'), extra=extra)
+    stream = f'{state["repo"]}#{state["number"]}:changes:{run["id"][:8]}'
+    asked = [h for h in run.get('history') or [] if h.get('step') == 'changes' and h.get('answer')]
+    try:  # your answer to "What should change?" is the approval of the next round (pane/proposals.py)
+        approval = proposals.from_answer(stream, f"Next round of {state['repo']}#{state['number']}", note, 'your answer to What should change?',
+                                         (asked[-1] if asked else {}).get('at'), (asked[-1] if asked else {}).get('by'), 'changes ask')  # fmt: skip
+        launched, done = workers.launch(RUNPANE, 'sf-ticket', prompt, approval=approval['id'], workstream=stream,
+                                        session=workers.caller_session(run), repo=run.get('repoId'), extra=extra)  # fmt: skip
+    except proposals.NotApproved as why:
+        raise Stop('changes', f'The new run did not launch, not approved: {why}') from None
     if done.returncode != 0 or not launched.get('run'):
         raise Stop('changes', f'The new run did not launch: {(done.stderr or done.stdout).strip()[-600:]}')
     record(state, 'changes', f'Your changes went to run {launched["run"]["id"]}.', changes=note, next_run=launched['run']['id'])

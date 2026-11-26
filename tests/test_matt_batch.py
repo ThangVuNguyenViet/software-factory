@@ -7,10 +7,12 @@ next ticket in state['complete'] on each look at the runs (it runs that ticket's
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 STEP = ROOT / 'pane' / 'steps' / 'matt-batch'
@@ -103,7 +105,11 @@ FAKE_RUNPANE = textwrap.dedent("""\
         # The orchestrator relayed the card and the person picked its recommended answer.
         card = state['reports'][-1]
         q = card[card.index('--question') + 1]
-        pick = next(c['label'] for c in json.loads(card[card.index('--choices') + 1]) if c.get('recommended'))
+        if state.get('picks'):  # the person's own picks, in order: a label, or 'a · b' for a card of questions
+            pick = state['picks'].pop(0)
+            json.dump(state, open(state_path, 'w'))
+        else:
+            pick = next(c['label'] for c in json.loads(card[card.index('--choices') + 1]) if c.get('recommended'))
         item = {'id': 'in-1', 'panelId': 'tab-1', 'report': {'state': 'blocked', 'question': q, 'reportedAt': '2026-11-26T10:00:00.000Z'}}
         answer = {'id': 'in-1', 'panelId': 'tab-1', 'title': q, 'answer': pick, 'by': 'you', 'answeredAt': '2026-11-26T10:00:01.000Z'}
         print(json.dumps({'ok': True, 'items': [item], 'answers': [answer]}))
@@ -185,11 +191,13 @@ class MattBatch(unittest.TestCase):
         scratch.mkdir(exist_ok=True)
         for file, content in files.items():
             (scratch / f'{file}.json').write_text(json.dumps(content))
+        if name == 'launch' and 'batch' in files and not files.get('unapproved'):
+            self.approve_all(scratch, files['batch'])
         env = {**{k: v for k, v in os.environ.items() if k not in ('PANE_PANEL_ID', 'PANE_SESSION_DIR', 'PANE_ORCHESTRATION_SESSION_ID')}, 'FAKE_STATE': str(self.state_path), 'SF_PANE_PATH_PREFIX': str(self.bin),
                'SHIP_LEDGER_DIR': str(self.root / 'ledger'), 'MERGE_EVENT_COMMAND': 'true',
                'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'MATT_BATCH_POLL': '0', 'FAKE_ROOT': str(self.root), 'FAKE_STEP': str(STEP), 'PANE_SESSION_ID': pane, 'PANE_SCRATCH_DIR': str(scratch),
                'PANE_SESSION_DIR': str(self.session), 'PANE_WORKSPACE_PATH': str(self.root), 'SF_CARDS_POLL': '0', 'ARCHIFY_BIN': 'none',
-               'SF_PAGE_COMMENTS_SERVER': 'off'}  # fmt: skip
+               'SF_PAGE_COMMENTS_SERVER': 'off', 'SF_APPROVALS_DIR': str(self.root / 'approvals')}  # fmt: skip
         if not session:  # a caller outside any Pane Session or tab posts notify cards (retro 3); the batch folder stays shared
             env.pop('PANE_SESSION_DIR')
             shared = scratch / 'matt-batches'
@@ -197,6 +205,18 @@ class MattBatch(unittest.TestCase):
                 self.session.joinpath('matt-batches').mkdir(parents=True, exist_ok=True)
                 shared.symlink_to(self.session / 'matt-batches')
         return subprocess.run([str(STEP), name], env=env, capture_output=True, text=True, check=False)
+
+    def approve_all(self, scratch, plan):
+        """Your approval of every member of `plan`, as the propose step records it after you start them all on its card."""
+        sys.path.insert(0, str(ROOT / 'pane'))
+        import proposals
+
+        with mock.patch.dict(os.environ, {'SF_APPROVALS_DIR': str(self.root / 'approvals')}):
+            ids = [m['ref'] for m in plan.get('members') or []]
+            stub = {'workstreams': [{'id': i, 'title': i, 'what': i, 'size': 'S', 'repos': ['o/r'],
+                                     'why': [{'quote': 'go', 'source': 'test', 'at': 'now'}]} for i in ids]}  # fmt: skip
+            found = proposals.record(stub, dict.fromkeys(ids, 'start'), via='test', by='you')
+        (scratch / 'approval.json').write_text(json.dumps({'id': found['id'], 'plan': proposals.digest(plan)}))
 
     def batch(self):
         (path,) = (self.session / 'matt-batches').glob('*.json')

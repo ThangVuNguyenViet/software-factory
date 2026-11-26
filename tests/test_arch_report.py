@@ -20,6 +20,10 @@ FAKE_RUNPANE = textwrap.dedent("""\
     open(log, 'a').write(json.dumps(args) + '\\n')
     if args[:2] == ['todos', 'list']:
         print(json.dumps({'ok': True, 'todos': [{'ref': 'T-9', 'title': 'Architecture review of the inbox', 'state': 'open'}]}))
+    elif args[:2] == ['profiles', 'runs']:
+        print(json.dumps({'ok': True, 'runs': json.loads(os.environ.get('FAKE_RUNS') or '[]')}))
+    elif args[:2] == ['profiles', 'launch']:
+        print(json.dumps({'ok': True, 'run': {'id': 'run-matt', 'paneId': 'pane-m', 'sessionId': 's'}}))
     elif args[:2] == ['panels', 'open']:
         if os.environ.get('FAKE_PANELS_FAIL'):
             print(json.dumps({'ok': False, 'error': {'message': 'the daemon is not running'}}))
@@ -72,6 +76,44 @@ class Report(unittest.TestCase):
         (failed,) = [c for c in self.calls() if c[:1] == ['report']]
         self.assertEqual(failed[failed.index('--state') + 1], 'failed')
         self.assertIn('was not opened', failed[failed.index('--summary') + 1])
+
+
+class Grill(Report):
+    """The audit's grill starts sf-matt-pocock only on your answer choosing it (owner, 2026-11-26): no answer, no run."""
+
+    def grill(self, key, via='orchestrator', runs=()):
+        report = self.root / 'architecture-review.html'
+        report.write_text('<!doctype html><html><body>' + 'candidate ' * 80 + '</body></html>')
+        card = {'title': 'Is this finding right?', 'kind': 'audit', 'via': via, 'key': key, 'artifact': str(report), 'answer': {},
+                'choices': [{'key': 'grill', 'label': 'Grill the strongest candidate in sf-matt-pocock', 'recommended': True},
+                            {'key': 'rescan', 'label': 'Scan again'}, {'key': 'keep', 'label': 'Keep'}]}  # fmt: skip
+        (self.root / 'final-card.json').write_text(json.dumps(card))
+        env = {**os.environ, 'PANE_RUNPANE_BIN': str(self.fake), 'FAKE_LOG': str(self.log), 'PANE_SCRATCH_DIR': str(self.root),
+               'SF_APPROVALS_DIR': str(self.root / 'approvals'), 'FAKE_RUNS': json.dumps(list(runs)), 'PANE_SESSION_ID': 'p1'}  # fmt: skip
+        return subprocess.run([str(STEP), 'grill'], capture_output=True, text=True, env=env, check=False)
+
+    def launches(self):
+        return [c for c in self.calls() if c[:2] == ['profiles', 'launch']]
+
+    def test_your_grill_answer_launches_it(self):
+        done = self.grill('grill')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_another_answer_or_a_card_nobody_answered_launches_nothing(self):
+        for key, via in (('keep', 'orchestrator'), ('grill', 'report')):
+            done = self.grill(key, via)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('not approved', done.stdout)
+        self.assertEqual(self.launches(), [])
+
+    def test_the_typed_card_counts_only_when_you_answered_it(self):
+        run = {'id': 'r1', 'paneId': 'p1', 'state': 'running', 'updatedAt': '1',
+               'history': [{'step': 'decision', 'answer': 'Grill the strongest candidate in sf-matt-pocock', 'by': 'autopilot'}]}  # fmt: skip
+        self.assertEqual(self.grill('', 'report', [run]).returncode, 1)
+        run['history'][0]['by'] = 'you'
+        self.assertEqual(self.grill('', 'report', [run]).returncode, 0)
+        self.assertEqual(len(self.launches()), 1)
 
 
 class Profile(unittest.TestCase):

@@ -25,7 +25,9 @@ import pane_todos
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import cards
 import page_opened
+import proposals
 import review_card
+import workers
 
 SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()) / '.pane' / 'scratch')
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
@@ -101,22 +103,29 @@ def grill(path):
         print(problem)
         return 1
     prompt = f'Grill the strongest candidate of the architecture report {path.resolve()}, then spec and ticket it.'
-    args = [
-        'profiles',
-        'launch',
-        'sf-matt-pocock',
-        '--prompt',
-        prompt,
-        '--repo',
-        os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd(),
-        '--yes',
-    ]
-    launched, done = runpane(*args)
+    run = current_run()
+    stream = f'arch-grill:{(run or {}).get("id") or path.resolve()}'
+    try:
+        approval = proposals.from_card(SCRATCH, run, stream, 'Grill the strongest architecture candidate', 'grill', 'decision',
+                                       'the audit decision card', 'Grill the strongest candidate in sf-matt-pocock')  # fmt: skip
+        launched, done = workers.launch(RUNPANE, 'sf-matt-pocock', prompt, approval=approval['id'], workstream=stream,
+                                        session=workers.caller_session(run), repo=os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd())  # fmt: skip
+    except proposals.NotApproved as why:
+        print(f'sf-matt-pocock not launched, not approved: {why}')
+        return 1
     if done.returncode != 0 or launched.get('ok') is False:
         print(f'sf-matt-pocock did not launch: {(done.stderr or done.stdout).strip()[-300:]}')
         return 1
     print(f'launched sf-matt-pocock {(launched.get("run") or {}).get("id", "")}')
     return 0
+
+
+def current_run():
+    """This tab's live run, or None (PANE_SESSION_ID is the Pane's id)."""
+    listed, _ = runpane('profiles', 'runs')
+    pane = os.environ.get('PANE_SESSION_ID')
+    mine = [r for r in listed.get('runs') or [] if pane and r.get('paneId') == pane and r.get('state') not in ('ended', 'failed')]
+    return max(mine, key=lambda r: r.get('updatedAt') or '') if mine else None
 
 
 def main(argv):

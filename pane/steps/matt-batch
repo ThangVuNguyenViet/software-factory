@@ -3,8 +3,15 @@
 decision per PR, no batch page): one profile run is one Pane and one branch, so a batch of tickets is one sf-matt-ticket run per
 ticket. All of it is code; no step needs judgement.
 
-    matt-batch launch | done | none | opened | decide | do-recommended | is-merge | is-send-back | merge | remains | is-next | is-retry | retry
+    matt-batch propose | is-approved | approve-typed | launch | done | none | opened | decide | do-recommended | is-merge | is-send-back | merge | remains | is-next | is-retry | retry
 
+propose       (sf-matt-pocock) turns the planned batch ($PANE_SCRATCH_DIR/batch.json, each member with its title, what, why (the
+              person's words with source and time), size, repos and depends) into a proposal page (pane/proposals.py), opens it beside
+              the run and asks its one card: start all, pick some (Start / Later / Drop per workstream), or send back. An approval is
+              recorded with an id in $PANE_SCRATCH_DIR/approval.json; a send-back or a plan missing a field goes back to the planner in
+              proposal-feedback.md. Exit 1 when the card reached nobody: the profile's typed copy of the card asks it.
+is-approved   exit 0 when the proposal was approved (some workstream marked Start).
+approve-typed records the approval from the typed card's answer (only the person's, and only the recommended start-all).
 launch        (sf-matt-pocock) reads $PANE_SCRATCH_DIR/batch.json, saves the batch to $PANE_SESSION_DIR/matt-batches/<id>.json,
               launches sf-matt-ticket runs CAP at a time and waits until every ticket run has ended (a slot that frees starts the
               next queued ticket), then lists each ticket's PR and page. Each ticket run builds, reviews and decides its own PR; the
@@ -65,6 +72,7 @@ import cards
 import choices as choices_rule
 import page_comments
 import page_opened
+import proposals
 import review_assets
 import review_card
 import screens
@@ -146,13 +154,17 @@ def batch_id_of(run):
     raise Stop(f'no batch was launched by run {run["id"]}')
 
 
-def launch_run(batch, profile, prompt):
-    """A new run of `profile` in the batch's repo and Session, on the CLIs the batch was started with."""
+def launch_run(batch, profile, prompt, member):
+    """A new run of `profile` in the batch's repo and Session, on the CLIs the batch was started with, for one approved member."""
     extra = harness_args(batch, profile)
     for cli, command in (batch.get('commands') or {}).items():
         extra += ['--command', f'{cli}={command}']
-    launched, done = workers.launch(RUNPANE, profile, prompt, session=batch.get('sessionId') or workers.caller_session(),
-                                    repo=batch.get('repoId'), extra=extra)  # fmt: skip
+    try:
+        launched, done = workers.launch(RUNPANE, profile, prompt, approval=batch.get('approval'), workstream=member['ref'],
+                                        session=batch.get('sessionId') or workers.caller_session(), repo=batch.get('repoId'),
+                                        extra=extra)  # fmt: skip
+    except proposals.NotApproved as why:
+        raise Stop(f'{member["ref"]} not started: {why}') from None
     if done.returncode != 0 or not (launched.get('run') or {}).get('id'):
         raise Stop(f'{profile} did not launch: {(done.stderr or done.stdout).strip()[-600:]}')
     return launched['run']['id']
@@ -193,7 +205,7 @@ def start_queued(batch):
         note = f'\nWhat must change: {member["note"]}' if member.get('note') else ''
         note += f'\nPR: #{member["pr"]} (check out its branch with gh pr checkout {member["pr"]})' if member.get('pr') else ''
         prompt = f'{member["ref"]}: {member["kind"]} it.{note}\nBatch: {batch["id"]}\nMember: {member["ref"]}'
-        member['run'] = launch_run(batch, 'sf-matt-ticket', prompt)
+        member['run'] = launch_run(batch, 'sf-matt-ticket', prompt, member)
         member['status'] = 'building'
         building += 1
         print(f'launched {member["ref"]} as run {member["run"]}')
@@ -257,6 +269,8 @@ def write_remains(batch):
     for m in batch['members']:
         pr = f'#{m["pr"]}' if m.get('pr') else ''
         lines.append(f'| {m["ref"]} | {m["status"]}{" (" + m["held"] + ")" if m.get("held") else ""} | {pr} | {m.get("page") or ""} |')
+    for ref, verdict in (batch.get('not_started') or {}).items():
+        lines.append(f'| {ref} | not started: you marked it {verdict} | | |')
     SCRATCH.mkdir(parents=True, exist_ok=True)
     (SCRATCH / 'remains.md').write_text('\n'.join(lines) + '\n')
     (SCRATCH / 'remains.json').write_text(json.dumps({'batch': batch['id']}))
@@ -322,17 +336,114 @@ def remains_is(key):
         raise Stop(f'the answer is {got or "missing"}, not {key}')
 
 
+# The proposal: nothing starts before the person approves it (owner, 2026-11-26) ----------------------------------------------------
+
+APPROVAL = 'approval.json'
+START_ALL_TYPED = 'Start all of them'  # the propose-typed ask's first (recommended) choice in sf-matt-pocock
+
+
+def plan_proposal(plan):
+    """The batch's proposal: one workstream per member, in the planner's words, the person's quoted."""
+    streams = []
+    for m in plan.get('members') or []:
+        streams.append({
+            'id': m.get('ref'), 'title': m.get('title') or m.get('ref'), 'what': m.get('what') or m.get('note') or '',
+            'why': m.get('why') or [], 'size': m.get('size'), 'repos': m.get('repos') or [], 'depends': m.get('depends') or [],
+        })  # fmt: skip
+    title = f'Proposed batch{" for " + plan["map"] if plan.get("map") else ""}'
+    return {'title': title, 'workstreams': streams, 'left_out': plan.get('left_out') or []}
+
+
+def read_plan():
+    planned = SCRATCH / 'batch.json'
+    if not planned.is_file():
+        raise Stop(f'the planner wrote no {planned}')
+    return json.loads(planned.read_text())
+
+
+def proposal_back(lines):
+    (SCRATCH / proposals.FEEDBACK).write_text('\n'.join(['# The proposal went back to the planner', '', *lines]) + '\n')
+    (SCRATCH / APPROVAL).unlink(missing_ok=True)
+
+
+def propose():
+    """The proposal page and its card. Exit 0 once decided (approved, or back to the planner); 1 when the card reached nobody."""
+    plan = read_plan()
+    proposal = plan_proposal(plan)
+    found = proposals.problems(proposal)
+    if found:
+        proposal_back([f'- Fix batch.json: {p}' for p in found])
+        print(f'the plan is not a proposal yet; back to the planner: {"; ".join(found)}')
+        return
+    (SCRATCH / APPROVAL).unlink(missing_ok=True)
+    try:
+        approval, outcome = proposals.ask(proposal, SCRATCH, runpane)
+    except page_opened.NotOpened as why:
+        raise Stop(f'the proposal page did not open: {why}') from None
+    except (cards.Unavailable, cards.Refused) as why:
+        review_card.handed(proposals.proposal_card(proposal), SCRATCH, (SCRATCH / proposals.PAGE).resolve())
+        raise Stop(f'the card reached nobody, so the typed proposal card asks it: {why}') from None
+    if approval is None:
+        print(f'proposal {outcome}; the planner reads {SCRATCH / proposals.FEEDBACK}')
+        return
+    (SCRATCH / APPROVAL).write_text(json.dumps({'id': approval['id'], 'plan': proposals.digest(plan)}))
+    print(f'approval {approval["id"]}: start {", ".join(proposals.approved(approval)) or "nothing"}')
+
+
+def is_approved():
+    try:
+        approval = approval_of_plan(read_plan())
+    except (Stop, proposals.NotApproved) as why:
+        raise Stop(f'not approved: {why}') from None
+    if not proposals.approved(approval):
+        raise Stop(f'approval {approval["id"]} starts nothing')
+    print(f'approved: {approval["id"]}')
+
+
+def approve_typed():
+    """The typed copy of the card: only the person's recommended answer (start all) is an approval."""
+    plan = read_plan()
+    proposal = plan_proposal(plan)
+    typed = [h for h in current_run().get('history') or [] if h.get('step') == 'propose-typed' and h.get('answer')]
+    last = typed[-1] if typed else {}
+    if last.get('by') != cards.PERSON or str(last.get('answer') or '').strip() != START_ALL_TYPED:
+        raise Stop(f'no start-all answer of yours on the typed card: {last or "none"}')
+    approval = proposals.record(proposal, {w['id']: 'start' for w in proposal['workstreams']}, via='typed card', by=cards.PERSON,
+                                page=SCRATCH / proposals.PAGE, notes=[last['answer']])  # fmt: skip
+    (SCRATCH / APPROVAL).write_text(json.dumps({'id': approval['id'], 'plan': proposals.digest(plan)}))
+    print(f'approval {approval["id"]}: start all')
+
+
+def approval_of_plan(plan):
+    """The approval recorded for exactly this plan; a plan changed after it was approved is not approved."""
+    path = SCRATCH / APPROVAL
+    try:
+        saved = json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise Stop(f'no approval for this batch ({path}): the proposal card comes first') from None
+    if saved.get('plan') != proposals.digest(plan):
+        raise Stop('batch.json changed after it was approved; propose it again')
+    try:
+        return proposals.load(saved.get('id'))
+    except proposals.NotApproved as why:
+        raise Stop(str(why)) from None
+
+
 def start_batch(run):
     planned = SCRATCH / 'batch.json'
     if not planned.is_file():
         raise Stop(f'the planner wrote no {planned}')
     plan = json.loads(planned.read_text())
+    approval = approval_of_plan(plan)
+    starts = set(proposals.approved(approval))
     members = [
         {'ref': m['ref'], 'kind': m.get('kind') or 'build', 'note': m.get('note') or '', 'pr': fix_pr(m), 'status': 'queued'}
         for m in plan.get('members') or []
+        if m.get('ref') in starts
     ]
     if not members:
-        raise Stop(f'{planned} has no members')
+        raise Stop(f'approval {approval["id"]} starts none of the members of {planned}')
+    not_started = {ref: verdict for ref, verdict in approval['verdicts'].items() if verdict != 'start'}
     batch_id = f'{time.strftime("%y%m%d-%H%M")}-{run["id"][:8]}'
     with locked(batch_id) as held:
         held['batch'] = {
@@ -344,6 +455,8 @@ def start_batch(run):
             'harness': run.get('harness') or {},
             'from_run': run['id'],
             'from_profile': run.get('profile'),
+            'approval': approval['id'],
+            'not_started': not_started,
             'members': members,
         }
         start_queued(held['batch'])
@@ -721,6 +834,9 @@ def fire_merge_event(t):
 
 
 STEPS = {
+    'propose': propose,
+    'is-approved': is_approved,
+    'approve-typed': approve_typed,
     'launch': launch,
     'done': finish,
     'none': finish_unchanged,

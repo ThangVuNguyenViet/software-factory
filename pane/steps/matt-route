@@ -13,8 +13,9 @@ judge P    the route a model decides, as code (owner, 2026-11-26: the "Which out
            or, when no answer names a route (or anything fails), exit 1 to the profile's choices card, the reason on stderr.
            It never guesses a route.
 is X       exit 0 when route.json says X, so three profile outcomes chain over run steps (a command step has two outcomes).
-do-it      "just do it": no grill, no spec. Writes a batch of one from the request and starts it as matt-batch launch does,
-           so the build, the reviews and the batch review page are the same as for any ticket.
+do-it      "just do it": no grill, no spec. Writes a batch of one from the request, quoting it, and hands it to the proposal card
+           (matt-batch propose): even a request to just do it starts only once you approve its one-workstream page (owner,
+           2026-11-26). Then it builds like any ticket.
 
 Rules, in order:
   1. an issue or PR reference (#12, owner/repo#12, a github.com .../issues/12 or .../pull/12 link), or "next batch", "unblocked"
@@ -161,14 +162,19 @@ def decided():
 
 
 def do_it():
+    """The request as a batch of one, with everything its proposal page shows; the proposal card follows (no launch here)."""
     run = request()
-    prompt = run.get('prompt') or ''
+    prompt = (run.get('prompt') or '').strip()
     member = f'do-it-{run["id"][:8]}'
+    first = prompt.splitlines()[0] if prompt else member
+    repo = Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()).name
+    why = [{'quote': prompt[:1000], 'source': 'your request to sf-matt-pocock', 'at': run.get('createdAt') or run.get('updatedAt') or '?'}]
+    plan = {'map': '', 'members': [{'ref': member, 'kind': 'build', 'note': prompt[:4000], 'title': first[:120], 'what': prompt[:600],
+                                    'why': why, 'size': 'S', 'repos': [repo], 'depends': []}]}  # fmt: skip
     SCRATCH.mkdir(parents=True, exist_ok=True)
-    (SCRATCH / 'batch.json').write_text(
-        json.dumps({'map': '', 'members': [{'ref': member, 'kind': 'build', 'note': prompt.strip()[:4000]}]})
-    )
-    return subprocess.run([str(HERE / 'matt-batch'), 'launch'], check=False).returncode
+    (SCRATCH / 'batch.json').write_text(json.dumps(plan))
+    print(f'{member}: a batch of one, proposed next')
+    return 0
 
 
 def main(argv):
