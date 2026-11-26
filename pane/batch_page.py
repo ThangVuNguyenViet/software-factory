@@ -139,6 +139,10 @@ def section(lines, k, nested_below):
             if nested_below is None and SECTION_END.match(line):
                 break
             item = LIST_ITEM.match(line)
+            if not found and not prose and NONE_VALUE.match(item.group('text') if item else line.strip()):
+                # The label's first content says there is nothing (baron #91: "Must-Fix" then "None.", then the items it
+                # resolved): what follows lists resolved items, never must-fix ones.
+                return [], skip_section(lines, k + 1, nested_below)
             if item and (depth is None or len(item.group('indent').expandtabs()) <= depth):
                 depth = len(item.group('indent').expandtabs())
                 found.append(item.group('text'))
@@ -148,6 +152,20 @@ def section(lines, k, nested_below):
     if not found and prose:
         found = prose[:1]
     return [text for text in found if not NONE_VALUE.match(text)], k
+
+
+def skip_section(lines, k, nested_below):
+    """The line after the section that starts at line k, read as `section` reads it."""
+    while k < len(lines):
+        line = lines[k]
+        if line.strip():
+            indent = len(line) - len(line.lstrip())
+            if nested_below is not None and indent <= nested_below:
+                break
+            if nested_below is None and SECTION_END.match(line):
+                break
+        k += 1
+    return k
 
 
 # Highlighting --------------------------------------------------------------------------------------------------------------------
@@ -426,7 +444,8 @@ def unchanged_html(unchanged):
     return f'<section id="in-place"><h2>Already in place, no change made</h2><ul>{items}</ul></section>'
 
 
-def render(batch_id, map_ref, prs, unchanged=(), zoom_js=''):
+def render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=None):
+    """The page of a batch; `title` and `lead` replace its heading and the line under it, for the page of one ticket's PR."""
     prs = [dict(pr, files=parse_diff(pr.get('diff'))) for pr in prs]
     toc = ''.join(
         f'<li><a href="#pr-{pr["number"]}">#{pr["number"]} {e(pr.get("title", ""))}</a> {counts(sum(f["additions"] for f in pr["files"]), sum(f["deletions"] for f in pr["files"]))}'
@@ -438,13 +457,13 @@ def render(batch_id, map_ref, prs, unchanged=(), zoom_js=''):
     for index, pr in enumerate(prs, 1):
         section, budget = pr_section(index, pr, budget)
         sections.append(section)
-    title = f'Batch {batch_id}: {len(prs)} PRs' if prs else f'Batch {batch_id}'
-    lead = f'Map {e(map_ref)}. ' if map_ref else ''
+    title = title or (f'Batch {batch_id}: {len(prs)} PRs' if prs else f'Batch {batch_id}')
+    lead = e(lead) if lead is not None else (f'Map {e(map_ref)}. ' if map_ref else '') + 'Each PR merges only at the head shown here. Decide each one on the card.'
     live = live_script(zoom_js) if any(pr.get('graphs') for pr in prs) else ''
     system = system_view(prs) if prs else ''
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<title>{e(title)}</title><style>{STYLE}</style></head><body><main>'
-        f'<h1>{e(title)}</h1><p class="muted">{lead}Each PR merges only at the head shown here. Decide each one on the card.</p>'
+        f'<h1>{e(title)}</h1><p class="muted">{lead}</p>'
         f'<nav><ol>{toc}</ol></nav>{system}{"".join(sections)}{unchanged_html(unchanged)}</main>{live}</body></html>\n'
     )
