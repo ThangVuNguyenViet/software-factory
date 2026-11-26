@@ -11,7 +11,7 @@
 # evidence and ends with no PR (matt-batch none).
 format: pane-profile/1
 name: sf-matt-ticket
-version: 0.4.0
+version: 0.4.1
 title: Build one ticket of a batch, test-first, with a two-axis review
 description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR gets its own review page and its own Merge, Send back or Hold card.
 loop_limit: 2
@@ -38,20 +38,44 @@ agents:
     runs: pi/claude-opus-5-5
     effort: high
     skills: [code-review, visual-critique]
+  # Only the unblock card's Run ui-research reaches this agent (the same skills as sf-research's ui_researcher).
+  ui_researcher:
+    runs: pi/claude-opus-5-5
+    effort: high
+    skills: [ui-research, demo-walkthrough, competitor-profiling, research-and-product-design]
 
 flow:
   start: build
   # judgement: write the code and tests for the ticket
   build:
     agent: implementer
-    goal: "Build the ticket in the request with the implement skill (~/.pane/profiles/skills/implement/SKILL.md, user-invoked): test-first with tdd at agreed seams, typecheck and run single test files as you go and the full suite once at the end. A bug: diagnosing-bugs first, a loop that goes red on it, then the fix with a regression test. A fix: check out that PR's branch with gh pr checkout and change what the note asks. When the reviewer sent findings, fix those first; when $PANE_SCRATCH_DIR/sent-back.md exists, the owner sent the PR back from its review page: do what it says first. Skip implement's closing code-review: a fresh reviewer runs it next. Commit, then before every push run the fast checks, \"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/libexec/fast-checks\", which print one line when they pass; fix what they report and run them again, at most twice, then report needs you with their output. Push, and open or update a ready (not draft) PR naming the ticket. Report PR ready with its link. When the ticket's work is already in place (the code, tests and behaviour it asks for exist on main and you changed nothing), open no PR and report no change needed, with the evidence in --summary: the files, tests and commits that already do it. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
-    outcomes: { PR ready: kind, no change needed: no-change, needs you: unblock }
+    goal: "Build the ticket in the request with the implement skill (~/.pane/profiles/skills/implement/SKILL.md, user-invoked): test-first with tdd at agreed seams, typecheck and run single test files as you go and the full suite once at the end. A bug: diagnosing-bugs first, a loop that goes red on it, then the fix with a regression test. A fix: check out that PR's branch with gh pr checkout and change what the note asks. When the reviewer sent findings, fix those first; when $PANE_SCRATCH_DIR/sent-back.md exists, the owner sent the PR back from its review page: do what it says first. When the step before this one is the person's typed answer to your blocker, or ui-research's references, act on it first. Skip implement's closing code-review: a fresh reviewer runs it next. Commit, then before every push run the fast checks, \"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/libexec/fast-checks\", which print one line when they pass; fix what they report and run them again, at most twice, then report needs you with their output. Push, and open or update a ready (not draft) PR naming the ticket. Report PR ready with its link. When the ticket's work is already in place (the code, tests and behaviour it asks for exist on main and you changed nothing), open no PR and report no change needed, with the evidence in --summary: the files, tests and commits that already do it. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
+    outcomes: { PR ready: kind, no change needed: no-change, needs you: blocker }
   no-change:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" none'
     title: Record that the work is already in place
+  # The blocker's kind decides the card, by code: a failing check gets no plain retry, since a retry with no change fails again.
+  blocker:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-ticket" blocker'
+    title: Is a check failing
+    outcomes: { checks pass: unblock, checks fail: unblock-failing }
   unblock:
     ask: The implementer is blocked; its summary says what it needs
-    choices: { Retry the build: build, Stop this ticket: end }
+    choices: { Give the implementer an answer: answer, Retry the build: build, Run ui-research: ui-research, Stop this ticket: end }
+  unblock-failing:
+    ask: "The implementer is blocked on a failing check (the blocker step's tab shows it); a retry with no change fails the same way"
+    choices: { Give the implementer an answer: answer, Stop this ticket: end }
+  answer:
+    ask: Your answer to the implementer's blocker; the build goes on with it
+    next: build
+  # judgement: study real products and judge which screens are the best reference for this ticket
+  ui-research:
+    agent: ui_researcher
+    goal: "The implementer of this ticket is blocked on how the screen should look or work. Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked) for the ticket in the request: crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job in the repo's ship.json ui.research folder, and publish the verdict page. Change no product code. When a competitor trial needs a sign-in you cannot do, report needs sign-in"
+    outcomes: { done: build, needs sign-in: sign-in }
+  sign-in:
+    ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
+    choices: { Signed in - continue: ui-research, Stop this ticket: end }
   kind:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-ticket" kind'
     title: Is this a UI change
@@ -60,7 +84,7 @@ flow:
   ui-polish:
     agent: ui_polisher
     goal: "This ticket changed UI files. Read the impeccable and design-os-designer skills (~/.pane/profiles/skills/*/SKILL.md) and polish only the screens this branch changes: hierarchy, spacing, states (empty, loading, error), accessibility, copy. Keep behavior and tests as they are. Commit and push to the same PR branch, then report polished. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
-    outcomes: { polished: deslop, needs you: unblock }
+    outcomes: { polished: deslop, needs you: blocker }
   # judgement: tell code that is slop from code that is the repo's style
   deslop:
     agent: deslopper
@@ -137,6 +161,13 @@ samples:
     needs you:
       - "Blocked: no design tokens file exists; use the theme defaults, or stop?"
       - "Blocked: the screen has no empty-state copy to polish; who writes it?"
+  ui-research:
+    done:
+      - "crawl.json, walkthrough.json, research.md and references.json written; verdict page published"
+      - "Three competitors crawled and trialled; references.json names the best invoice list per job"
+    needs sign-in:
+      - "Competitor X requires a Google sign-in to reach the dashboard trial"
+      - "The free trial of Product Y needs an email verification I cannot complete"
   deslop:
     cleaned:
       - "Removed 4 comments and 2 needless try blocks the branch added"
@@ -246,3 +277,49 @@ runs:
     - decide: unavailable
     - decision: Merge
     - merge-typed: merged
+  answered:
+    - build: "needs you #2"
+    - blocker: checks pass
+    - unblock: "Give the implementer an answer"
+    - answer: answered
+    - build: "PR ready #1"
+    - kind: plain
+    - deslop: "cleaned #1"
+    - retest: passed
+    - kind-review: plain
+    - review: "approved #1"
+    - ready: built
+    - decide: decided
+    - is-merge: "yes"
+    - merge: merged
+  ui-research:
+    - build: "needs you #2"
+    - blocker: checks pass
+    - unblock: "Run ui-research"
+    - ui-research: "done #1"
+    - build: "PR ready #1"
+    - kind: ui
+    - ui-polish: "polished #1"
+    - deslop: "cleaned #1"
+    - retest: passed
+    - kind-review: ui
+    - review-ui: "approved #1"
+    - ready: built
+    - decide: decided
+    - is-merge: "yes"
+    - merge: merged
+  failing-check:
+    - build: "needs you #1"
+    - blocker: checks fail
+    - unblock-failing: "Give the implementer an answer"
+    - answer: answered
+    - build: "PR ready #1"
+    - kind: plain
+    - deslop: "cleaned #1"
+    - retest: passed
+    - kind-review: plain
+    - review: "approved #1"
+    - ready: built
+    - decide: decided
+    - is-merge: "yes"
+    - merge: merged

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The code nodes of sf-matt-ticket (sf#336; owner 2026-11-26): neither needs a model, so neither is one.
 
-    matt-ticket kind | retest
+    matt-ticket kind | retest | blocker
 
 kind    exit 0 (outcome `ui`) when a changed path matches ship.json `ui.globs`, else exit 1 (`plain`). Changed paths are
         the branch's commits since its merge-base with origin/main plus the uncommitted and untracked files. A repo whose
@@ -10,6 +10,9 @@ kind    exit 0 (outcome `ui`) when a changed path matches ship.json `ui.globs`, 
 retest  the changed-only checks again after deslop: the repo's fast checks (libexec/fast-checks, one line when they pass) and,
         when the repo uses vitest, `vitest run --changed <base>`. Exit 0 (`passed`) or 1 (`failed`, with the tail of the failing check).
         MATT_TICKET_RETEST replaces the vitest command (tests).
+blocker the kind of blocker an implementer reported needs you on, so the unblock card offers only what can work: the same
+        changed-only checks as retest, run on the branch as it stands. Exit 0 (`checks pass`: the card offers a retry) or 1
+        (`checks fail`, with the tail: no plain retry, since a build retried with no change fails the same check again).
 
 Exit 0 takes a step's first outcome, anything else its second.
 """
@@ -89,6 +92,10 @@ def main(argv):
         return kind()
     if argv[1:2] == ['retest']:
         return retest()
+    if argv[1:2] == ['blocker']:
+        failing = retest()
+        print('blocker: a check fails, so a plain retry is not offered' if failing else 'blocker: the checks pass; a retry is offered')
+        return failing
     print(__doc__)
     return 2
 
