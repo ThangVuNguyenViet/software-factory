@@ -49,7 +49,8 @@ class ShipMerge(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': tmp.name})
+        self.state = Path(tmp.name) / 'local-ci'
+        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': tmp.name, 'LOCAL_CI_DIR': str(self.state), 'LOCAL_CI_SESSION': ''})
         env.start()
         self.addCleanup(env.stop)
         import ledger
@@ -175,6 +176,17 @@ class ShipMerge(unittest.TestCase):
         with self.assertRaisesRegex(ship_merge.Refused, 'Head branch was modified. Nothing merged'):
             self.ship(gh)
         self.assertEqual(self.fired, [])
+        self.assertTrue(self.progress()[-1].startswith('stopped #7: '), self.progress())
+
+    def progress(self):
+        path = self.state / 'trains' / 'o__r' / 'progress.txt'
+        return [line.split(' ', 1)[1] for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_each_stage_of_the_merge_is_a_progress_line(self):
+        gh, new = FakeGitHub(mergeable=False, mergeable_state='dirty'), 'b' * 40
+        update = lambda *a: {'head': new, 'files': [], 'log': '/l', 'rounds': 0, 'clean': True}
+        self.ship(gh, commit=HEAD[:9], update=update)
+        self.assertEqual(self.progress(), ['rebasing #7', f'merged #7 at {new[:9]}'])
 
     def test_a_pr_that_conflicts_with_main_is_brought_up_to_date_then_its_new_head_merges(self):
         gh, asked = FakeGitHub(mergeable=False, mergeable_state='dirty'), []
