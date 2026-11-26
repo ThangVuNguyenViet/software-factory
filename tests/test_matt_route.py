@@ -140,7 +140,10 @@ class Profile(unittest.TestCase):
     def test_the_router_is_code_that_always_reports_and_its_failure_offers_all_three_entries(self):
         # owner, 2026-11-26: "Which outcome did route have?" came from a router agent tab that closed unreported.
         flow = self.text.split('\nflow:')[1].split('\nsamples:')[0]
-        self.assertRegex(flow, r'  route:\n    run: .*matt-route" judge sf-matt-pocock\'\n.*\n    outcomes: \{ decided: is-tickets, failed: route-failed \}')
+        self.assertRegex(
+            flow,
+            r'  route:\n    run: .*matt-route" judge sf-matt-pocock\'\n.*\n    outcomes: \{ decided: is-tickets, failed: route-failed \}',
+        )
         self.assertRegex(flow, r'route-failed:\n    ask: .*\n    choices: \{ idea: grill, tickets: plan-batch, just do it: do-it \}')
         self.assertNotRegex(flow, r'\n    agent: router\n')
 
@@ -151,7 +154,9 @@ class ResearchProfile(unittest.TestCase):
     def test_the_research_router_is_code_chained_over_the_record(self):
         flow = self.text.split('\nflow:')[1].split('\nsamples:')[0]
         self.assertIn('start: route', flow)
-        self.assertRegex(flow, r'  route:\n    run: .*matt-route" judge sf-research\'\n.*\n    outcomes: \{ decided: is-ui, failed: route-failed \}')
+        self.assertRegex(
+            flow, r'  route:\n    run: .*matt-route" judge sf-research\'\n.*\n    outcomes: \{ decided: is-ui, failed: route-failed \}'
+        )
         self.assertIn('outcomes: { ui: ui-research, other: is-architecture }', flow)
         self.assertIn('outcomes: { architecture: sota-research, both: sota-research-first }', flow)
         self.assertRegex(flow, r'choices: \{ ui: ui-research, architecture: sota-research, both: sota-research-first \}')
@@ -215,7 +220,7 @@ class Judge(unittest.TestCase):
         done = self.judge('sf-matt-pocock', ['{"route": "tickets", "why": "it names agent-ready work"}'])
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.route()['route'], 'tickets')
-        self.assertEqual(subprocess.run([str(STEP), 'is', 'tickets'], env=self.env, capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run([str(STEP), 'is', 'tickets'], env=self.env, capture_output=True, check=False).returncode, 0)
         ask = self.asks()[0]
         self.assertIn('make the checkout faster', ask[ask.index('--prompt') + 1])
         self.assertEqual(ask[ask.index('--pane') + 1], 'p1')

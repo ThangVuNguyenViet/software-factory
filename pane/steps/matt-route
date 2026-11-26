@@ -182,7 +182,8 @@ def main(argv):
     if command == ['judge'] and len(argv) == 3 and argv[2] in ROUTES:
         try:
             route, why = judge(argv[2], request())
-        except (Exception, SystemExit) as error:  # every exit is an outcome: a crash is `failed`, never a tab that ends unseen
+        # A command step's non-zero exit is its second outcome (`failed`), so even an uncaught crash reaches the card; these get a reason.
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, SystemExit) as error:
             route, why = None, f'the router could not run ({type(error).__name__}: {error})'
         if not route:
             print(f'no route: {why}', file=sys.stderr)
