@@ -244,7 +244,9 @@ class Guard(unittest.TestCase):
             proposals.from_card(folder, {}, 'h', 'Hand off', 'proceed', 'decide', 'card', 'Hand it off')
         review_card.handed(hand_off, folder, '')  # handed to the typed ask: the run's history must hold your answer
         typed = {'history': [{'step': 'decide', 'answer': 'Hand it off', 'by': 'you', 'at': 'now'}]}
-        self.assertEqual(proposals.from_card(folder, typed, 'h', 'Hand off', 'proceed', 'decide', 'card', 'Hand it off')['verdicts'], {'h': 'start'})
+        self.assertEqual(
+            proposals.from_card(folder, typed, 'h', 'Hand off', 'proceed', 'decide', 'card', 'Hand it off')['verdicts'], {'h': 'start'}
+        )
         review_card.write(folder, hand_off, '', 'notify', answer={'answer': 'x'}, key='proceed')
         self.assertEqual(proposals.from_card(folder, {}, 'h2', 'Hand off', 'proceed', 'decide', 'card', 'Hand it off')['by'], 'you')
 
