@@ -329,7 +329,9 @@ class GrillCards(unittest.TestCase):
     def test_the_profile_has_no_typed_grilling_round_and_says_only_the_owner_answers(self):
         text = (ROOT / 'pane' / 'profiles' / 'sf-matt-pocock.profile.yaml').read_text()
         self.assertNotIn('answer-round', text)
-        self.assertRegex(text, r'outcomes: \{ answered: grill, unavailable: post-again \}')
+        # An answered round goes back to the griller through the loop guard (pane/steps/loop-guard), which never asks anyone.
+        self.assertRegex(text, r'outcomes: \{ answered: grill-again, unavailable: post-again \}')
+        self.assertRegex(text, r'outcomes: \{ next round: grill, limit reached: end \}')
         self.assertRegex(text, r'post-again:\n    ask: .*\n    choices: \{ Post the round again: post-round, end: end \}')
         self.assertIn('never let the orchestrator or Autopilot answer one', text)
 
