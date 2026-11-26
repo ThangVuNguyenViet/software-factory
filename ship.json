@@ -17,6 +17,7 @@
     { "name": "ship scripts", "run": "node --test ship/*.test.mjs", "static": true },
     { "name": "no PR or issue comments from scripts", "run": "node lint/check-no-pr-comments.mjs", "static": true },
     { "name": "provider-neutral ship", "run": "node lint/check-ship-provider-neutral.mjs && node --test lint/*.test.mjs", "static": true },
+    { "name": "every worker is Pi", "run": "node lint/check-pi-workers.mjs", "static": true },
     { "name": "the person reads HTML, never raw Markdown", "run": "node lint/check-no-raw-markdown.mjs", "static": true },
     { "name": "every review artifact ends with its card", "run": "pane/steps/review-card lint", "static": true },
     { "name": "next work is a card, not a report section", "run": "pane/steps/next-work lint", "static": true },

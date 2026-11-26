@@ -429,6 +429,14 @@ def install(replace, as_json=False):
                 shutil.copytree(home / skill, target / 'skills' / skill, dirs_exist_ok=True)
                 shown['skills'].append(skill)
                 say(f'installed skill {skill} for {name} from {home}')
+    # every worker is Pi (sf#415): the runpane shim an orchestrator puts first on PATH refuses a launch of any other agent
+    shim = pane_dir() / 'sf-shim'
+    shim.mkdir(parents=True, exist_ok=True)
+    link = shim / 'runpane'
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(ROOT / 'pane' / 'shim' / 'runpane')
+    say(f'installed the Pi-only runpane shim at {link}; put {shim} first on PATH')
     for line in kept:
         say(line)
     if as_json:

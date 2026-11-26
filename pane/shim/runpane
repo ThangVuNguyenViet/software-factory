@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""runpane for an orchestrator's PATH (sf#415): refuses a launch of a worker that is not Pi (pane/pi_only.py), else runs the real runpane
+($SF_REAL_RUNPANE, else the next runpane on PATH that is not this file). Installed by pane/setup install."""
+
+import os
+import shutil
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parent.parent))
+import pi_only
+
+
+def real():
+    if os.environ.get('SF_REAL_RUNPANE'):
+        return os.environ['SF_REAL_RUNPANE']
+    for folder in os.environ.get('PATH', '').split(os.pathsep):
+        found = shutil.which('runpane', path=folder) if folder else None
+        if found and Path(found).resolve() != HERE:
+            return found
+    sys.exit('runpane shim: no real runpane on PATH')
+
+
+args = sys.argv[1:]
+try:
+    pi_only.require(args)
+except pi_only.NotPi as why:
+    sys.exit(str(why))
+os.execv(real(), [real(), *args])

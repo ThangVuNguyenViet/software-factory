@@ -25,6 +25,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / 'pane'))
+import pi_only  # noqa: E402  every worker is Pi (owner, 2026-11-26, sf#415)
 import proposals  # noqa: E402  the approval guard: no run starts without the person's recorded approval (owner, 2026-11-26)
 
 LIVE = ('running', 'asking', 'paused')
@@ -81,6 +82,10 @@ class Pane:
     def call(self, *args, timeout=120):
         """One runpane call; a missing or stuck binary is an exit 127 or 1, never a crash."""
         command = [self.binary, *args]
+        try:
+            pi_only.require(args)
+        except pi_only.NotPi as why:
+            return subprocess.CompletedProcess(command, 1, '', str(why))
         try:
             return subprocess.run(command, text=True, capture_output=True, timeout=timeout, check=False)
         except FileNotFoundError as missing:
