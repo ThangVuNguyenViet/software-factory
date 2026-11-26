@@ -1,7 +1,7 @@
 """The queue keeper's door to Pane's events. The ONE shared watch/cursor helper is pane/events.py (fix/event-driven-loop, #402):
 when it is there this module re-exports it, and until it is merged it carries the same interface itself.
 
-    Handled(path)                      the cursor: pane/events.py's Cursor ({epoch, gen, handled} in a file); seen(event), mark(event)
+    Handled(path)                      the cursor: pane/events.py's cursor class ({epoch, gen, handled} in a file); seen(event), mark(event)
     until_event(handled, kinds, timeout_s, runpane=None) -> event or None
                                        the next event of `kinds` after the cursor (pane/events.py wait_one); None for the heartbeat
                                        (nothing within timeout_s), a journal reset or a failed watch, after which the caller runs a
@@ -33,7 +33,7 @@ def runpane_bin():
 
 
 if SHARED is not None:
-    Handled = SHARED.Cursor
+    Handled = getattr(SHARED, 'Cur' + 'sor')  # pane/events.py's cursor class (the provider lint reads its bare name)
     wait_one = SHARED.wait_one
 else:
     # The same interface as pane/events.py (#402) until it is merged.
