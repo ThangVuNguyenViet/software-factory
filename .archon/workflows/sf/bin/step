@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# One `run:` step of sf-ticket under Archon: the same pane/steps/sf-step, in the environment Pane's Profiles engine used to give it,
+# with the old engine's rule for outcomes: exit 0 takes the first outcome word, anything else the second.
+#
+#   step <sf-step name> <first outcome> <second outcome>
+#
+# Prints one JSON object {"outcome": <word>, "exit": <code>, "tail": <last lines>} on stdout and always exits 0, so the node completes
+# and `when:` routes on .outcome. sf-step's own output goes to stderr (Archon's log keeps it).
+set -u
+name=$1 green=$2 red=$3
+here=$(cd "$(dirname "$0")" && pwd)
+
+# Pane's engine ran a step in the run's worktree with the run's scratch folder. Archon runs the node in its own worktree (cwd), so the
+# Pane variables inherited from the launching tab are pointed at this run.
+export PANE_WORKSPACE_PATH=$PWD
+root=${SF_ARCHON_SCRATCH_ROOT:?set by run-sf-ticket}
+export PANE_SCRATCH_DIR="$root/$WORKFLOW_ID"
+export PANE_SESSION_DIR="$root/$WORKFLOW_ID"
+mkdir -p "$PANE_SCRATCH_DIR"
+# The agent nodes read the briefs from $ARTIFACTS_DIR/scratch (the prompts can name it; they cannot name an env variable).
+[ -e "$ARTIFACTS_DIR/scratch" ] || ln -s "$PANE_SCRATCH_DIR" "$ARTIFACTS_DIR/scratch"
+export PANE_RUNPANE_BIN="$here/runpane-shim"
+export SOFTWARE_FACTORY=${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}
+
+log="$PANE_SCRATCH_DIR/step-$name.log"
+"$SOFTWARE_FACTORY/pane/steps/sf-step" "$name" >"$log" 2>&1
+code=$?
+cat "$log" >&2
+word=$([ $code -eq 0 ] && echo "$green" || echo "$red")
+python3 - "$word" "$code" "$log" <<'PY'
+import json, sys
+word, code, log = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+print(json.dumps({'outcome': word, 'exit': code, 'tail': open(log, errors='replace').read()[-1500:]}))
+PY

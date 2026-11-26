@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# The person's changes end this round and start the next one: a new Archon run of the ticket on the same branch, with the changes in
+# its message (the old profile's `sf-step changes`, which launched through `runpane profiles launch`, gone in Pane 2.4.254).
+# The answer to "What should change?" is the approval of the next round; the trial prints the command and starts it only when
+# SF_ARCHON_AUTO_NEXT=1.
+set -eu
+changes=$(python3 - <<'PY'
+import json, os
+nodes = json.load(open(os.environ['NODE_OUTCOMES_FILE'])).get('nodes') or []
+texts = [(n.get('output') or {}).get('text', '') for n in nodes if n['node_id'] == 'changes' and n.get('state') == 'completed']
+print(texts[-1] if texts else '')
+PY
+)
+ticket=$(printf '%s' "$ARGUMENTS" | grep -oE '[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+' | head -1)
+branch=$(git branch --show-current)
+message="$ticket: the owner's changes: $changes"
+echo "next round: archon workflow run sf-ticket --branch $branch \"$message\""
+if [ "${SF_ARCHON_AUTO_NEXT:-}" = 1 ]; then
+  "$(dirname "$0")/run-sf-ticket" --branch "$branch" --detach "$message"
+fi

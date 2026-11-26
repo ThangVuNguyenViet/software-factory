@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""runpane for an Archon run of sf-ticket: answers what Pane's removed Profiles engine used to answer, passes the rest to Pane.
+
+pane/steps/sf-step reads its run from `runpane profiles runs` (the prompt, and the agents' summaries and the owner's answers in the
+run's history). Pane 2.4.254 removed that command, so under Archon this shim builds the same run from Archon's own state:
+
+  prompt   $ARGUMENTS (the message the Archon run was started with)
+  id       $WORKFLOW_ID
+  history  $NODE_OUTCOMES_FILE: every completed node whose output has `outcome`/`summary` (an agent node) or `text` (an answered
+           wait), keyed by the node's own id (a loop body node `build.implement` is `implement`), in recorded order
+
+`report --outcome` (the old engine's step report) is swallowed: under Archon an agent node answers through its structured output.
+Everything else goes to the real runpane (SF_REAL_RUNPANE, else `runpane` on PATH after this file's own folder).
+"""
+
+import json
+import os
+import shutil
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def real():
+    found = os.environ.get('SF_REAL_RUNPANE')
+    if found:
+        return found
+    path = os.pathsep.join(p for p in os.environ.get('PATH', '').split(os.pathsep) if os.path.abspath(p) != HERE)
+    return shutil.which('runpane', path=path) or 'runpane'
+
+
+def history():
+    path = os.environ.get('NODE_OUTCOMES_FILE')
+    if not path or not os.path.isfile(path):
+        return []
+    entries = []
+    for node in json.load(open(path)).get('nodes') or []:
+        output = node.get('output')
+        if node.get('state') != 'completed' or not isinstance(output, dict):
+            continue
+        step = node['node_id'].split('.')[-1]
+        entry = {'step': step}
+        if 'summary' in output:
+            entry.update(summary=output.get('summary') or '', took=output.get('outcome'))
+        elif 'text' in output or 'decision' in output:
+            entry.update(answer=output.get('text') or output.get('decision') or '', took=output.get('decision'))
+        else:
+            continue
+        entries.append(entry)
+    return entries
+
+
+def runs():
+    run = {
+        'id': os.environ.get('WORKFLOW_ID', 'archon-run'),
+        'paneId': os.environ.get('PANE_SESSION_ID'),
+        'state': 'running',
+        'updatedAt': time.strftime('%Y-%m-%dT%H:%M:%S'),
+        'prompt': os.environ.get('ARGUMENTS', ''),
+        'history': history(),
+        'harness': {},
+        'engine': 'archon',
+    }
+    print(json.dumps({'ok': True, 'runs': [run]}))
+    return 0
+
+
+def main(argv):
+    if argv[:2] == ['profiles', 'runs']:
+        return runs()
+    if argv[:1] == ['report'] and '--outcome' in argv:
+        print(json.dumps({'ok': True, 'note': 'archon: a step reports through its node output, not report --outcome'}))
+        return 0
+    os.execvp(real(), [real(), *argv])
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

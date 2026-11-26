@@ -1,0 +1,8 @@
+# The survey refuses the run (no ticket in the prompt, the main checkout, another PR's branch): only the stop card.
+survey: { outcome: refused, exit: 1 }
+finish: { next: stopped, why: survey refused the run }
+stopped: { decision: end, text: "" }
+after: { next: end }
+fixture:
+  expect: completed
+  reached: [stopped]

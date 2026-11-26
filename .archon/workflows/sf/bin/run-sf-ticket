@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Starts sf-ticket on Archon for one ticket, in its own Archon worktree:
+#
+#   .archon/workflows/sf/bin/run-sf-ticket --branch archon/sf-415 "ThangVuNguyenViet/software-factory#415"
+#
+# ARCHON (default ~/tools/bin/archon) is the Archon CLI. The run's scratch (the briefs, sf-round.json, the review page copy) lives in
+# SF_ARCHON_SCRATCH_ROOT/<run id>; by default inside the Pane worktree this is started from, because `runpane panels open --file`
+# opens only a file inside the Pane's own worktree. Other arguments pass to `archon workflow run`.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+pane=${PANE_WORKSPACE_PATH:-$(git rev-parse --show-toplevel)}
+export SF_ARCHON_SCRATCH_ROOT=${SF_ARCHON_SCRATCH_ROOT:-$pane/.pane/scratch/archon-runs}
+export SOFTWARE_FACTORY=${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}
+mkdir -p "$SF_ARCHON_SCRATCH_ROOT"
+exec "${ARCHON:-$HOME/tools/bin/archon}" workflow run sf-ticket "$@"

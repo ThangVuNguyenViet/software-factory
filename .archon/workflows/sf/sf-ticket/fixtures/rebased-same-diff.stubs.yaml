@@ -1,0 +1,18 @@
+# The old profile's `rebased-same-diff` run: the patch-id was reviewed already, so no code reviewer runs.
+survey: { outcome: clear, exit: 0 }
+route: { go: build }
+implement: { outcome: pushed, summary: "Committed 4be21c0" }
+preflight: { outcome: green, exit: 0 }
+verdict: { next: gate }
+to-gate: { next: gate }
+gate: { outcome: green, exit: 0 }
+seen: { outcome: reused, exit: 0 }
+asks: { outcome: done, exit: 0 }
+try-it: { outcome: passed, summary: "QA passed" }
+page: { outcome: built, exit: 0 }
+visual: { decision: hold, text: "" }
+finish: { next: end }
+after: { next: end }
+fixture:
+  expect: completed
+  reached: [asks, try-it, page, visual]

@@ -1,0 +1,14 @@
+# The old profile's `gate-failed` run: a red gate skips the reviewers and the page and ends on the stop card.
+survey: { outcome: clear, exit: 0 }
+route: { go: build }
+implement: { outcome: pushed, summary: "Committed 9a01f3e" }
+preflight: { outcome: green, exit: 0 }
+verdict: { next: gate }
+to-gate: { next: gate }
+gate: { outcome: red, exit: 1 }
+finish: { next: stopped, why: gate was red }
+stopped: { decision: end, text: "" }
+after: { next: end }
+fixture:
+  expect: completed
+  reached: [gate, stopped]

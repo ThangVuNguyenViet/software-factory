@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Where an sf-ticket run goes next, from what its nodes recorded ($NODE_OUTCOMES_FILE). Archon's `when:` cannot read a node that was
+skipped (the condition's node fails), so every join after branches is this script, and `when:` reads only its one `next` field.
+
+    route body     inside the build loop: {"go": build|changes|stop} from the previous iteration's unblock answer
+    route verdict  inside the build loop: {"next": gate|build|ask|changes|stop}
+    route verdict-final  after the build loop: {"next": gate|changes|stop|stopped}
+    route finish   after the round: {"next": ship|changes|stopped|end, "why": ...}
+    route after    after the stop card: {"next": changes|end}
+"""
+
+import json
+import os
+import sys
+
+
+def nodes():
+    return json.load(open(os.environ['NODE_OUTCOMES_FILE'])).get('nodes') or []
+
+
+def iteration(node):
+    path = node.get('loop_group_path') or []
+    return path[-1].get('iteration', 0) if path else 0
+
+
+def latest(name, *, it=None):
+    """The last completed output of node `name` (its own id, without the group prefix), in iteration `it` when given."""
+    found = None
+    for node in nodes():
+        if node['node_id'].split('.')[-1] != name or node.get('state') != 'completed':
+            continue
+        if it is not None and iteration(node) != it:
+            continue
+        found = node.get('output') if isinstance(node.get('output'), dict) else {}
+    return found
+
+
+def current():
+    """This loop iteration: the highest one any body node has an entry for (the calling node sees itself pending)."""
+    return max([iteration(n) for n in nodes() if n.get('loop_group_path')] or [1])
+
+
+def body():
+    it = current()
+    answer = latest('unblock', it=it - 1) or {}
+    decision = answer.get('decision')
+    go = {'retry': 'build', 'changes': 'changes', 'stop': 'stop'}.get(decision, 'build')
+    return {'go': go, 'answer': decision or ''}
+
+
+def verdict():
+    it = current()
+    go = (latest('route', it=it) or {}).get('go', 'build')
+    if go in ('changes', 'stop'):
+        return {'next': go}
+    built = latest('implement', it=it) or {}
+    if built.get('outcome') == 'needs_you':
+        return {'next': 'ask', 'summary': built.get('summary', '')}
+    checked = latest('preflight', it=it) or {}
+    return {'next': 'gate' if checked.get('outcome') == 'green' else 'build'}
+
+
+def verdict_final():
+    """After the build loop: its last verdict. A loop that ran out still wanting a build or an answer is a stop (loopLimit)."""
+    last = (latest('verdict') or {}).get('next', 'build')
+    return {'next': last if last in ('gate', 'changes', 'stop') else 'stopped'}
+
+
+def finish():
+    survey = latest('survey') or {}
+    if survey.get('outcome') == 'refused':
+        return {'next': 'stopped', 'why': 'survey refused the run'}
+    loop = latest('verdict') or {}
+    if loop.get('next') == 'changes':
+        return {'next': 'changes', 'why': 'the person asked for changes at the blocked builder'}
+    if loop.get('next') == 'stop':
+        return {'next': 'end', 'why': 'the person stopped the ticket at the blocked builder'}
+    if loop.get('next') != 'gate':
+        return {'next': 'stopped', 'why': f'the build loop ended at {loop.get("next")!r} (loop limit)'}
+    for step, red in (('gate', 'red'), ('asks', 'stopped'), ('page', 'stopped')):
+        if (latest(step) or {}).get('outcome') == red:
+            return {'next': 'stopped', 'why': f'{step} was {red}'}
+    if not latest('page'):
+        return {'next': 'stopped', 'why': 'no review page was built'}
+    decision = (latest('visual') or {}).get('decision')
+    if decision == 'merge':
+        shipped = latest('ship') or {}
+        return {'next': 'end' if shipped.get('outcome') in ('merged', 'held') else 'stopped', 'why': f'ship {shipped.get("outcome")}'}
+    if decision == 'changes':
+        return {'next': 'changes', 'why': 'the person asked for changes on the page'}
+    return {'next': 'end', 'why': 'the person holds the PR open'}
+
+
+def after():
+    decision = (latest('stopped') or {}).get('decision')
+    first = (latest('finish') or {}).get('next')
+    return {'next': 'changes' if first == 'changes' or decision in ('changes', 'build-again') else 'end'}
+
+
+if __name__ == '__main__':
+    print(json.dumps({'body': body, 'verdict': verdict, 'verdict-final': verdict_final, 'finish': finish, 'after': after}[sys.argv[1]]()))

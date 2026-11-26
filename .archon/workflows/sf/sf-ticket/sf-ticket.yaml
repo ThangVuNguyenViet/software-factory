@@ -1,0 +1,211 @@
+name: sf-ticket
+description: |
+  software-factory's ticket run (pane/profiles/sf-ticket.profile.yaml) on Archon, for the one-day trial of sf#414 (T-43).
+  The survey checks the worktree, a Pi builder builds test-first, scripts run the preflight, the gate and the page, Pi reviewers read
+  the head, QA tries it, and the person decides on the page. Use when: OWNER/REPO#N names a ready ticket. The ship node never merges
+  unless SF_ARCHON_ALLOW_MERGE=1 (the trial keeps every PR open). Start it with .archon/workflows/sf/bin/run-sf-ticket.
+
+# Every agent runs on Pi. claude-code/<model> is the Claude plan through Pi's claude-code extension; Pi's own default system prompt
+# is refused there as third-party use ("Third-party apps now draw from your extra usage"), so each agent node sets systemPrompt.
+provider: pi
+model: claude-code/claude-sonnet-5-5
+
+nodes:
+  # ---- survey: the work in flight, the run's refusal, the build brief ($ARTIFACTS_DIR/scratch/survey.md) ------------------------
+  - id: survey
+    bash: '"$PACK_DIR/bin/step" survey clear refused'
+    output_format: &step
+      type: object
+      properties: { outcome: { type: string }, exit: { type: integer }, tail: { type: string } }
+      required: [outcome, exit]
+
+  # ---- implement -> preflight, red goes back to implement; needs-you asks the person (old flow's loop, loopLimit 6) --------------
+  - id: build
+    depends_on: [survey]
+    when: "$survey.output.outcome == 'clear'"
+    loop_group:
+      max_iterations: 6
+      on_exhausted: complete
+      until_bash: 'n=$verdict.output.next; [ "$n" != build ] && [ "$n" != ask ]'
+      nodes:
+        - id: route
+          bash: '"$PACK_DIR/bin/route" body'
+          output_format:
+            type: object
+            properties: { go: { type: string }, answer: { type: string } }
+            required: [go]
+        # judgement: write the code and tests for the ticket
+        - id: implement
+          depends_on: [route]
+          when: "$route.output.go == 'build'"
+          model: claude-code/claude-sonnet-5-5
+          systemPrompt: &system |
+            You are a coding agent working in a git worktree of the repository named in your task. Use your tools to read, edit and
+            run commands. Follow the repository's AGENTS.md.
+          prompt: |
+            Build the ticket test-first and commit it. Read $ARTIFACTS_DIR/scratch/survey.md (the ticket, the work in flight and the
+            method) and follow it. If $ARTIFACTS_DIR/scratch/preflight.md exists, it is a failed preflight: fix that first.
+
+            Two differences from the brief, because this run is on Archon, not on Pane's removed Profiles engine:
+            - Do not run `runpane report --outcome`. Answer only through your structured output.
+            - Do not post cards. If you see a next piece of work, name it in one line at the end of your summary.
+
+            Answer with outcome `pushed` once your work is committed on the current branch and
+            `"$SOFTWARE_FACTORY/bin/ship" preflight --ticket <the ticket>` passes; summary: what you built and how you tested it, in
+            two sentences. Answer `needs_you` only when you cannot go on without the person; summary: the exact blocker and what
+            you need decided, in one or two sentences the person can answer from a card.
+          output_format:
+            type: object
+            properties:
+              outcome: { type: string, enum: [pushed, needs_you] }
+              summary: { type: string }
+            required: [outcome, summary]
+        - id: preflight
+          depends_on: [implement]
+          when: "$implement.output.outcome == 'pushed'"
+          bash: '"$PACK_DIR/bin/step" preflight green red'
+          output_format: *step
+        - id: verdict
+          depends_on: [route, implement, preflight]
+          trigger_rule: all_done
+          bash: '"$PACK_DIR/bin/route" verdict'
+          output_format:
+            type: object
+            properties: { next: { type: string }, summary: { type: string } }
+            required: [next]
+        # ask: the builder is blocked
+        - id: unblock
+          depends_on: [verdict]
+          when: "$verdict.output.next == 'ask'"
+          wait:
+            attention: "The builder is blocked: $verdict.output.summary"
+            form: select
+            options:
+              - { id: retry, label: Retry the build }
+              - { id: changes, label: Say what should change }
+              - { id: stop, label: Stop this ticket }
+            recommendation: { option: retry, why: The builder's blocker is answered in the text you send with it. }
+
+  # ---- gate, the patch-id check, the code review, the graphs, QA, the page --------------------------------------------------
+  - id: to-gate
+    depends_on: [build]
+    bash: '"$PACK_DIR/bin/route" verdict-final'
+    output_format:
+      type: object
+      properties: { next: { type: string } }
+      required: [next]
+  - id: gate
+    depends_on: [to-gate]
+    when: "$to-gate.output.next == 'gate'"
+    bash: '"$PACK_DIR/bin/step" gate green red'
+    output_format: *step
+  # Token retro 3: the code reviewer and the graphs ask run once per change id (patch-id of the branch's diff).
+  - id: seen
+    depends_on: [gate]
+    when: "$gate.output.outcome == 'green'"
+    bash: '"$PACK_DIR/bin/step" seen reused new'
+    output_format: *step
+  # judgement: judge the diff against the repo standards and the ticket spec
+  - id: code-review
+    depends_on: [seen]
+    when: "$seen.output.outcome == 'new'"
+    model: claude-code/claude-opus-5-5
+    effort: high
+    systemPrompt: *system
+    prompt: |
+      Review the head on two axes, standards and spec, from $ARTIFACTS_DIR/scratch/review.md. Change no file. Your summary is the
+      review the person reads on the page: Markdown with a `## Standards` and a `## Spec` section, each finding marked Must-Fix or
+      Nit. Do not run `runpane report --outcome` and do not post cards: answer only through your structured output, with outcome
+      `approved` when there is no Must-Fix and `findings` otherwise.
+    output_format:
+      type: object
+      properties:
+        outcome: { type: string, enum: [approved, findings] }
+        summary: { type: string }
+      required: [outcome, summary]
+  - id: asks
+    depends_on: [seen, code-review]
+    trigger_rule: none_failed_min_one_success
+    bash: '"$PACK_DIR/bin/step" asks done stopped'
+    output_format: *step
+  # judgement: use the change end to end and judge whether it does what the ticket asked
+  - id: try-it
+    depends_on: [asks]
+    when: "$asks.output.outcome == 'done'"
+    model: claude-code/claude-sonnet-5-5
+    systemPrompt: *system
+    prompt: |
+      Try the change end to end from $ARTIFACTS_DIR/scratch/qa.md; commit any fix now, since nothing may change the branch after the
+      review page. Your summary goes on the page. Do not run `runpane report --outcome` and do not post cards: answer only through
+      your structured output, with outcome `passed` or `issues`.
+    output_format:
+      type: object
+      properties:
+        outcome: { type: string, enum: [passed, issues] }
+        summary: { type: string }
+      required: [outcome, summary]
+  - id: page
+    depends_on: [try-it]
+    bash: '"$PACK_DIR/bin/step" page built stopped'
+    output_format: *step
+
+  # ---- the person's decision on the page --------------------------------------------------------------------------------------
+  - id: visual
+    depends_on: [page]
+    when: "$page.output.outcome == 'built'"
+    wait:
+      attention: "Are these changes good? The review page is open beside the run ($ARTIFACTS_DIR/scratch/page.html has its link and the merge command)."
+      form: select
+      options:
+        - { id: merge, label: Merge it at the head the page shows }
+        - { id: changes, label: Request changes }
+        - { id: hold, label: "Hold: leave the PR open" }
+      recommendation: { option: merge, why: The gate passed and the reviewers' findings are on the page. }
+  # The trial never merges: sf-step merge runs only with SF_ARCHON_ALLOW_MERGE=1; otherwise the node holds the PR open.
+  - id: ship
+    depends_on: [visual]
+    when: "$visual.output.decision == 'merge'"
+    bash: |
+      if [ "${SF_ARCHON_ALLOW_MERGE:-}" = 1 ]; then
+        "$PACK_DIR/bin/step" merge merged stopped
+      else
+        printf '{"outcome":"held","exit":0,"tail":"SF_ARCHON_ALLOW_MERGE is not 1: nothing merged, the PR stays open"}\n'
+      fi
+    output_format: *step
+
+  # ---- how the round ended, the stop card, the next round ---------------------------------------------------------------------
+  - id: finish
+    depends_on: [survey, build, gate, asks, page, visual, ship]
+    trigger_rule: all_done
+    bash: '"$PACK_DIR/bin/route" finish'
+    output_format:
+      type: object
+      properties: { next: { type: string }, why: { type: string } }
+      required: [next]
+  - id: stopped
+    depends_on: [finish]
+    when: "$finish.output.next == 'stopped'"
+    wait:
+      attention: "The round stopped ($finish.output.why). Its outcome and what to do next are in the run's outcome record (sf-runs/<run>/outcome.json in the run's scratch). A new round starts on your go."
+      form: select
+      options:
+        - { id: changes, label: Start the next round }
+        - { id: build-again, label: Build again }
+        - { id: end, label: End the round }
+      recommendation: { option: changes, why: A stopped round is never re-shipped on its own; the next round is a new run. }
+  - id: after
+    depends_on: [finish, stopped]
+    trigger_rule: all_done
+    bash: '"$PACK_DIR/bin/route" after'
+    output_format:
+      type: object
+      properties: { next: { type: string } }
+      required: [next]
+  - id: changes
+    depends_on: [after]
+    when: "$after.output.next == 'changes'"
+    wait:
+      attention: What should change? Your answer starts a new run of this ticket.
+  - id: new-run
+    depends_on: [changes]
+    bash: '"$PACK_DIR/bin/new-run"'
