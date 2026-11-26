@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The code nodes of sf-matt-ticket (sf#336; owner 2026-11-26): neither needs a model, so neither is one.
 
-    matt-ticket base | kind | retest | blocker | reference | gate
+    matt-ticket base | kind | retest | blocker | reference | seen | seen-verdict | keep | gate
 
 base       the run's first step (owner, 2026-11-26: new work is built on existing work). Reads the ticket (the request, and the
            issue it names through gh) for its `Base:` line (pane/ticket_base.py). A fix of an open PR (`PR: #n` in the request) was
@@ -18,6 +18,17 @@ gate       before the ready step: exit 1 (`failed`, back to the builder with the
            built screen beside it, the UI reviewer's drift list ($PANE_SCRATCH_DIR/drift.json) has an open item, or the branch
            deletes or replaces more of the Base than ship.json reuse.maxRewrite with no `Rewrite reason:` line in the ticket or
            the PR. The reuse numbers go into base.json for the page.
+
+seen       before a reviewer agent (token retro 3): the branch's change id (libexec/carry.py, `git patch-id --stable` of its diff
+           over its merge base with origin/main, so a rebase that leaves the diff alone keeps it) had a review stored by `keep`
+           from the same reviewer (review, or review-ui on a UI change): its graphs, drift list and screens go back into
+           $PANE_SCRATCH_DIR, its answer into review-reused.json, and the step exits 0 (`reused`): no agent runs. Exit 1 (`new`)
+           otherwise, or when tracked files are uncommitted (the id would not cover them).
+seen-verdict  exit 0 when the reused review approved (on to the gate), 1 when it had findings: they go into sent-back.md, which the
+           build reads first, and the run goes back to the build as after a reviewer's findings.
+keep       after a reviewer agent: stores its answer (the last review or review-ui entry of the run: verdict and summary) with
+           system.md, drift.json and the screens under the change id, then exits 0 on approved, 1 on findings (sent-back.md
+           carries them, as above).
 
 kind    exit 0 (outcome `ui`) when a changed path matches ship.json `ui.globs`, else exit 1 (`plain`). Changed paths are
         the branch's commits since its merge-base with origin/main plus the uncommitted and untracked files. A repo whose
@@ -125,8 +136,7 @@ NO_BASE = (
 MEMBER = re.compile(r'^Member: (\S+)$', re.MULTILINE)
 
 
-def request():
-    """This run's request: the prompt of the live run of this Pane."""
+def this_run():
     done = subprocess.run([RUNPANE, 'profiles', 'runs', '--json'], capture_output=True, text=True, check=False, timeout=300)
     try:
         runs = json.JSONDecoder().raw_decode(done.stdout.lstrip())[0].get('runs') or []
@@ -134,7 +144,12 @@ def request():
         runs = []
     pane = os.environ.get('PANE_SESSION_ID')
     mine = [r for r in runs if r.get('paneId') == pane and r.get('state') not in ('ended', 'failed')]
-    return max(mine, key=lambda r: r.get('updatedAt') or '').get('prompt') or '' if mine else ''
+    return max(mine, key=lambda r: r.get('updatedAt') or '') if mine else {}
+
+
+def request():
+    """This run's request: the prompt of the live run of this Pane."""
+    return this_run().get('prompt') or ''
 
 
 def ticket_text(prompt):
@@ -336,13 +351,99 @@ def gate():
     return 0
 
 
+# The reviewer's answer per change id (token retro 3): the same patch-id never runs a reviewer agent twice ----------------------
+
+REVIEWERS = ('review', 'review-ui')
+REUSED = 'review-reused.json'
+
+
+def change():
+    """The branch's change id at HEAD, read in the worktree (carry reads git in the current folder)."""
+    os.chdir(WORKTREE)
+    return carry.change_of(BASE)
+
+
+def reviewer():
+    return 'review-ui' if ui_changes() else 'review'
+
+
+def verdict_out(found, reused=False):
+    """The build reads sent-back.md first: a review with findings goes there, an approved one clears it. Exit 0 approved, else 1."""
+    if found['verdict'] == 'approved':
+        builder_note('review', '')
+        return 0
+    again = (' The diff is the same as when they were written, so no reviewer ran again: change the code to clear them, or report'
+             ' needs you saying why they do not hold.') if reused else ''  # fmt: skip
+    builder_note(
+        'review',
+        f"The reviewer's findings on this diff (change {found['changeId'][:12]}).{again} Fix them, then push:\n\n{found['review']}",
+    )
+    return 1
+
+
+def seen():
+    (SCRATCH / REUSED).unlink(missing_ok=True)
+    now = change()
+    if not carry.committed():
+        print('new: tracked files are uncommitted, so the change id does not cover the work; the reviewer runs')
+        return 1
+    found = carry.earlier_review(now, reviewer())
+    if not found:
+        print(f'new: no review is stored for change {(now.get("changeId") or "none")[:12]}; the reviewer runs')
+        return 1
+    carry.restore_review(found, SCRATCH)
+    record = {key: value for key, value in found.items() if key != 'folder'}
+    write(REUSED, json.dumps({**record, 'reusedAt': git('rev-parse', 'HEAD').strip()}, indent=1))
+    print(f'reused: change {now["changeId"][:12]} was reviewed at {found.get("head", "")[:12]} ({found["verdict"]}); no reviewer runs')
+    return 0
+
+
+def seen_verdict():
+    try:
+        found = json.loads((SCRATCH / REUSED).read_text())
+    except (OSError, ValueError):
+        print(f'no {REUSED}: the seen step writes it')
+        return 1
+    print(f'reused review: {found["verdict"]}')
+    return verdict_out(found, reused=True)
+
+
+def keep():
+    run = this_run()
+    entries = [e for e in run.get('history') or [] if e.get('step') in REVIEWERS and e.get('by', 'agent') == 'agent']
+    if not entries:
+        print('keep: the run has no reviewer answer to store')
+        return 1
+    last = entries[-1]
+    verdict = 'approved' if last.get('took') == 'approved' else 'findings'
+    found = {'verdict': verdict, 'review': last.get('summary') or '', 'step': last['step'], 'head': git('rev-parse', 'HEAD').strip(),
+             'run': run.get('id'), 'at': last.get('at')}  # fmt: skip
+    now = change()
+    (SCRATCH / REUSED).unlink(missing_ok=True)
+    if carry.committed() and carry.keep_review(now, found, SCRATCH):
+        print(f'keep: stored the {last["step"]} answer ({verdict}) for change {now["changeId"][:12]}')
+    else:
+        print('keep: not stored (uncommitted work, an empty diff or the gate cache is off)')
+    return verdict_out({**found, 'changeId': now.get('changeId') or ''})
+
+
 def blocker():
     failing = retest()
     print('blocker: a check fails, so a plain retry is not offered' if failing else 'blocker: the checks pass; a retry is offered')
     return failing
 
 
-STEPS = {'base': base, 'kind': kind, 'retest': retest, 'blocker': blocker, 'reference': reference, 'gate': gate}
+STEPS = {
+    'base': base,
+    'kind': kind,
+    'retest': retest,
+    'blocker': blocker,
+    'reference': reference,
+    'gate': gate,
+    'seen': seen,
+    'seen-verdict': seen_verdict,
+    'keep': keep,
+}
 
 
 def main(argv):

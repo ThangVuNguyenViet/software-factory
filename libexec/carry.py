@@ -1,4 +1,4 @@
-"""Skip unchanged (sf#320): a main merge that leaves a PR's own diff alone keeps its gate, its captures and its UI review.
+"""Skip unchanged (sf#320, token retro 3): a main merge that leaves a PR's own diff alone keeps its gate, its captures and its UI review.
 
 Owner, 2026-11-20: "every main merge -> rebase SHOULD NOT CAUSE A RE-REVIEW OR RE-GATE". Merge queues gate a change once on top of the
 queue, and Chromatic's TurboSnap carries a baseline whose files did not change; this does the same per change id (`change_of` below:
@@ -7,6 +7,9 @@ queue, and Chromatic's TurboSnap carries a baseline whose files did not change; 
 The machine keeps, per project under the gate cache (SHIP_GATE_CACHE, "off" turns this off too):
   change-<id>.json        the last passed full gate of that change: its commit, merge base, files and steps
   change-<id>.ui/         the captured pairs and the ui-review.md the UI reviewer shipped, with ui.json (commit, merge base)
+  change-<id>.review/     the reviewer agent's last answer on that change (review.json: verdict, the Must-Fix review, which reviewer)
+                          and what it wrote beside it (system.md graphs, drift.json, screens); a new head with the same change id
+                          reuses it on any merge base and runs no reviewer (token retro 3: a rebase never reruns the reviewer)
 A later head with the same change id on a merge base that main moved forward from the stored one reuses them; `moved()` is what main
 changed in between, and the callers decide what that move touches (bin/ship gate for the steps, the ticket run's capture for ui.globs).
 """
@@ -184,3 +187,69 @@ def carry_ui(earlier, report, commit, change_id):
     tmp.write_text('\n'.join(header + lines).strip() + '\n')
     tmp.replace(target)
     return sorted(path.name[: -len('-after.png')] for path in pairs_dir.glob('*-after.png'))
+
+
+# The reviewer's answer per change id (token retro 3): a new head with the same patch-id reuses it and runs no agent ------------------
+
+REVIEW_FILES = ('system.md', 'graphs.mmd', 'drift.json', 'screens.yaml')
+REVIEW_DIRS = ('screens', 'built', 'reference')
+
+
+def review_dir(change_id):
+    return project_dir() / f'change-{change_id}.review'
+
+
+def committed():
+    """Whether the change id covers all the work: no tracked file differs from HEAD, so the reviewer read nothing the id leaves out."""
+    done = subprocess.run(['git', 'status', '--porcelain', '--untracked-files=no'], capture_output=True, text=True, check=False)
+    return done.returncode == 0 and not done.stdout.strip()
+
+
+def keep_review(change, record, scratch):
+    """Stores a reviewer's answer under the change id: `record` ({verdict, review, step, head, ...}) as review.json, and what the
+    reviewer wrote into `scratch` beside its summary (the graphs, the drift list, the screens). Returns the folder, or None."""
+    if not usable(change):
+        return None
+    folder = review_dir(change['changeId'])
+    tmp = folder.with_name(f'{folder.name}.{os.getpid()}.tmp')
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    scratch = Path(scratch)
+    for name in REVIEW_FILES:
+        if (scratch / name).is_file():
+            shutil.copy2(scratch / name, tmp / name)
+    for name in REVIEW_DIRS:
+        if (scratch / name).is_dir():
+            shutil.copytree(scratch / name, tmp / name)
+    write_json(tmp / 'review.json', {**record, 'changeId': change['changeId'], 'mergeBase': change['mergeBase']})
+    shutil.rmtree(folder, ignore_errors=True)
+    tmp.replace(folder)
+    return folder
+
+
+def earlier_review(change, step=None):
+    """The answer stored for this change id ({verdict, review, ...} with `folder`), whatever main did since, or None. `step` names the
+    reviewer the caller would run (review or review-ui): an answer from the other one is not reused."""
+    if not usable(change):
+        return None
+    folder = review_dir(change['changeId'])
+    stored = read_json(folder / 'review.json')
+    if not stored or stored.get('verdict') not in ('approved', 'findings') or not stored.get('review'):
+        return None
+    if step and stored.get('step') and stored['step'] != step:
+        return None
+    return {**stored, 'folder': folder}
+
+
+def restore_review(earlier, scratch):
+    """Puts the stored graphs, drift list and screens back into `scratch`, replacing what an earlier round left there."""
+    scratch = Path(scratch)
+    scratch.mkdir(parents=True, exist_ok=True)
+    for name in REVIEW_FILES:
+        (scratch / name).unlink(missing_ok=True)
+        if (earlier['folder'] / name).is_file():
+            shutil.copy2(earlier['folder'] / name, scratch / name)
+    for name in REVIEW_DIRS:
+        shutil.rmtree(scratch / name, ignore_errors=True)
+        if (earlier['folder'] / name).is_dir():
+            shutil.copytree(earlier['folder'] / name, scratch / name)

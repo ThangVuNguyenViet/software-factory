@@ -12,7 +12,7 @@
 # with no Merge of its own, so a round's changes always come back through a new page and card.
 format: pane-profile/1
 name: sf-ticket
-version: 0.3.6
+version: 0.4.0
 extends: greenfield@^1.0
 title: Build a ticket, review it, and wait for the owner's Merge
 description: The survey checks the run's worktree, the builder builds test-first, scripts run the preflight, the gate and the page, the reviewers read the head, QA tries it, and the owner merges from the review page.
@@ -56,7 +56,11 @@ flow:
   preflight: { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" preflight', title: Preflight,
                outcomes: { green: gate, red: implement } }
   gate:      { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" gate', title: Gate and captures,
-               outcomes: { green: code-review, red: stopped } }
+               outcomes: { green: seen, red: stopped } }
+  # Token retro 3: the code reviewer and the graphs ask run once per change id (the patch-id of the branch's diff); a rebase that leaves
+  # the diff alone reuses the stored review and graphs (pane/steps/sf-step seen, asks).
+  seen:      { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" seen', title: Was this diff reviewed already (same patch-id),
+               outcomes: { reused: asks, new: code-review } }
   # judgement: judge the diff against the repo standards and the ticket spec
   code-review: { agent: code-reviewer,
                goal: "Review the head on two axes, standards and spec, from .pane/scratch/review.md. Your summary file is the review the owner reads on the page When you see an improvement or a next piece of work beyond this task, post it as a card, once: \"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/next-work\" propose --title <the work> --why <why it matters> --repo <owner/repo>. Never write it as a Next steps, Follow-up or Recommended next section, or a TODO, in your summary.",
@@ -116,6 +120,7 @@ runs:
     - implement: "pushed #1"
     - preflight: green
     - gate: green
+    - seen: new
     - code-review: "approved #1"
     - asks: done
     - try-it: "passed #1"
@@ -129,6 +134,7 @@ runs:
     - implement: "pushed #1"
     - preflight: green
     - gate: green
+    - seen: new
     - code-review: "findings #1"
     - asks: done
     - try-it: "issues #1"
@@ -142,3 +148,14 @@ runs:
     - preflight: green
     - gate: red
     - stopped: End the round
+  rebased-same-diff:
+    - survey: clear
+    - implement: "pushed #1"
+    - preflight: green
+    - gate: green
+    - seen: reused
+    - asks: done
+    - try-it: "passed #1"
+    - page: built
+    - visual: "Do what is recommended: merge it at the head the page shows"
+    - ship: merged
