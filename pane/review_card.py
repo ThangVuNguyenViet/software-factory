@@ -102,6 +102,10 @@ def post(the_card, folder, artifact, links=(), extra=(), pr=None, head=None, rep
         the_card = {**the_card, 'why': f'{line} {the_card["why"]}'.strip()}
     if pr and head and '--pr' not in extra:
         extra = [*extra, '--pr', str(pr), '--head', str(head)]
+    try:
+        artifact = readable.page(artifact) if artifact else artifact  # the person reads HTML, never raw Markdown; the record names it
+    except readable.Unreadable as why:
+        raise cards.Refused(f'the card was not posted: {why}') from None
     result, via = ask_choices(the_card, folder, artifact, links, extra)
     key = answer_key(the_card, result)
     write(folder, the_card, artifact, via, answer=result, key=key)
