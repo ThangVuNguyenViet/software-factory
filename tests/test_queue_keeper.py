@@ -192,6 +192,21 @@ class Breach(unittest.TestCase):
         _, again = self.once(refused, now=30 * 60)
         self.assertEqual((again, len(refused.posted)), (1, 1), 'an unchanged breach exits 1 and posts no second card')
 
+    def test_an_open_pr_without_its_page_or_card_fails_the_pass(self):
+        # pane/open_prs.py (owner, 2026-11-26): the keeper runs the open-PR check for every enforced repo and exits 1 on a breach.
+        calls = []
+
+        def run(repo, sources, dry_run):
+            calls.append((repo, dry_run))
+            return {'ok': repo != 'o/baron', 'breaches': [{'number': 7}] if repo == 'o/baron' else []}
+
+        check = (lambda sources: ['o/baron', 'o/hackathon'], run)
+        report, code = keeper.once(world=FakeWorld({}), sources=SOURCES, config=dict(keeper.DEFAULTS), out=self.out, now=0, env={},
+                                   open_pr_check=check)  # fmt: skip
+        self.assertEqual(code, 1)
+        self.assertEqual(report['open_pr_breaches'], {'o/baron': [7]})
+        self.assertEqual(calls, [('o/baron', False), ('o/hackathon', False)])
+
     def test_a_new_reason_posts_again_and_a_cleared_repo_resets(self):
         world = FakeWorld({'o/baron': [issue(1)]}, refuse={1})
         self.once(world, now=0)

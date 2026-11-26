@@ -1,7 +1,7 @@
 """Every open PR has its review page and a card waiting on the person, in code (owner, 2026-11-26: eleven open PRs had neither).
 
     open_pr_check(repo, ...) -> report      the one checker: the ship gate step, `pane/steps/open-pr-check` and the queue keeper
-                                            (loop/scripts/keeper.py, sf#399, not merged yet: it calls this function) all run it
+                                            (loop/scripts/keeper.py `open_pr_breaches`, each pass) all run it
 
 For each open, non-draft PR of a repository whose review artifact is required, it requires
   - a review page for the PR's current head, or for the same diff (the patch-id in the page's review-key stamp, sf#398): found
