@@ -167,7 +167,7 @@ class Profile(unittest.TestCase):
 
     def routes(self, step, key):
         found = re.search(key + r':\s*\{(.*?)\}', self.flow()[step], re.DOTALL)
-        return dict((a.strip().strip('"'), b) for a, b in re.findall(r'("[^"]*"|[^,{}:]+?)\s*:\s*([\w-]+)', found.group(1)))
+        return {a.strip().strip('"'): b for a, b in re.findall(r'("[^"]*"|[^,{}:]+?)\s*:\s*([\w-]+)', found.group(1))}
 
     def test_every_needs_you_goes_to_the_blocker_check_first(self):
         for step in ('build', 'ui-polish'):
