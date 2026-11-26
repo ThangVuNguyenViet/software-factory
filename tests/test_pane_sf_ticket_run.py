@@ -67,6 +67,9 @@ class SfTicketRun(unittest.TestCase):
         (self.sf / 'libexec').mkdir()
         for module in ('carry.py',):
             shutil.copy(ROOT / 'libexec' / module, self.sf / 'libexec' / module)
+        # sf-step keeps the card's answer per head in the ship ledger (fix 8).
+        (self.sf / 'loop' / 'scripts').mkdir(parents=True)
+        shutil.copy(ROOT / 'loop' / 'scripts' / 'ledger.py', self.sf / 'loop' / 'scripts' / 'ledger.py')
         (self.sf / 'review').mkdir()
         for name in ('ui-review.mjs', 'ui-review-brief.md'):
             shutil.copy(ROOT / 'review' / name, self.sf / 'review' / name)
