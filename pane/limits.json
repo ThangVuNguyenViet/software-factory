@@ -1,0 +1,14 @@
+{
+  "why": "Caps and budgets the factory enforces from code (owner, 2026-11-27, T-72: the sf spend retro, controls 2 and 3). Read by pane/worker_cap.py and pane/spend.py; change them here, never in code.",
+  "workers": {
+    "per_repo": 4,
+    "mac_when_low_memory": 3,
+    "low_memory_gb": 3.0
+  },
+  "spend": {
+    "budget_usd": 150,
+    "thresholds": [0.5, 0.8, 1.0],
+    "timezone": "Asia/Ho_Chi_Minh",
+    "per_session": {}
+  }
+}

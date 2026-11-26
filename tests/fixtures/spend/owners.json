@@ -1,0 +1,1 @@
+{"sessions": [{"id": "__orchestration_session_aaaa1111__", "name": "Fix", "associations": [{"paneId": "pane-fix7"}]}], "panes": [{"id": "pane-fix7", "name": "fix7-grill", "worktreePath": "/Users/dev/Workspace/software-factory/worktrees/fix7-grill"}]}

@@ -66,6 +66,13 @@ def entries(path):
 
 def billed(parsed):
     """(model, provider, source, usage) for each billed call, once per entry id."""
+    for _at, model, provider, source, usage in billed_at(parsed):
+        yield model, provider, source, usage
+
+
+def billed_at(parsed):
+    """(timestamp, model, provider, source, usage) for each billed call, once per entry id: the one reader of a Pi session's calls
+    (the spend ledger, pane/spend.py, takes its per-day and per-Session numbers from it). `timestamp` is the entry's own ISO time."""
     seen, model, provider = set(), None, None
     for entry in parsed:
         kind = entry.get('type')
@@ -85,7 +92,7 @@ def billed(parsed):
         if not call[3] or entry.get('id') in seen:
             continue
         seen.add(entry.get('id'))
-        yield call
+        yield (entry.get('timestamp'), *call)
 
 
 def tally(rows, usage):

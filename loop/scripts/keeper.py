@@ -431,6 +431,20 @@ def load_state(path):
         return {}
 
 
+def drain_worker_queue():
+    """Starts the worker starts the cap queued (pane/worker_cap.py, T-72) that have room now: a worker ended or memory came back.
+    Never raises; the pass goes on."""
+    try:
+        sys.path.insert(0, str(ROOT / 'pane'))
+        import workers
+
+        started = workers.drain_queue()
+        if started:
+            print(json.dumps({'queued_starts': started}), flush=True)
+    except Exception as failed:  # noqa: BLE001 - the keeper's own pass must still run
+        print(f'keeper: the worker queue drain failed: {failed}', file=sys.stderr, flush=True)
+
+
 def keeper_config():
     """loop.yaml's `keeper` section over DEFAULTS. Without PyYAML (macOS's python under launchd), the defaults."""
     try:
@@ -537,6 +551,8 @@ def watch(dry_run=False, world=None, until=None, out=OUT, next_event=next_event,
             unblocker.once(dry_run=dry_run, config=config)
         except (RuntimeError, ValueError, OSError, SystemExit) as failed:  # the keeper's own pass still runs
             print(f'keeper: the unblocker pass failed: {failed}', file=sys.stderr, flush=True)
+        if not dry_run:
+            drain_worker_queue()
         report, status = once(dry_run=dry_run, world=world, config=config)
         if event:
             cursor.mark(event)

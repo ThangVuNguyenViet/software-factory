@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""One deterministic command that merges the open PRs of a repo in order, with no model (pane/merge_queue.py, T-72).
+
+  merge-queue [--repo OWNER/NAME] [--checkout DIR] [--pr N ...] [--dry-run] [--json]
+
+Reads the open, non-draft PRs (gh), orders them (a PR whose base is another open PR's head after it; then by shared files and number),
+and for each: merges main into its head in a throwaway worktree, runs the suite once on that head (`bin/ship gate --now`), lands it,
+moves on. A real git conflict or a failing suite stops that one PR and names it; the PRs not stacked on it carry on. No agent starts.
+Landing: in software-factory, its own rule (AGENTS.md: `git push origin HEAD:main`, never forced); elsewhere `bin/ship merge`, which
+needs the person's Merge on the PR's card (pane/open_prs.py merge_refusal) and so stops there without it. MERGE_QUEUE_GH replaces gh.
+Exit 0 when every PR merged, 1 when any stopped or was skipped.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'pane'))
+import merge_queue
+
+GH = os.environ.get('MERGE_QUEUE_GH') or 'gh'
+SHIP = str(ROOT / 'bin' / 'ship')
+OWN = 'software-factory'
+
+
+def open_prs(repo, only=()):
+    done = subprocess.run([GH, 'pr', 'list', '--repo', repo, '--state', 'open', '--limit', '100', '--json', 'number,title,headRefName,baseRefName,isDraft'],
+                          capture_output=True, text=True, check=False)  # fmt: skip
+    if done.returncode:
+        raise SystemExit(f'merge-queue: gh pr list failed: {done.stderr.strip()[-200:]}')
+    rows = [r for r in json.loads(done.stdout or '[]') if not r.get('isDraft') and (not only or r['number'] in only)]
+    return [{'number': r['number'], 'title': r['title'], 'head': r['headRefName'], 'base': r['baseRefName']} for r in rows]
+
+
+def gate(tree, number):
+    report = str(Path(tree) / 'plans' / 'reports' / f'merge-queue-{number}')
+    done = subprocess.run(
+        [SHIP, 'gate', '--now', '--report', report, '--pr', str(number)], cwd=tree, capture_output=True, text=True, check=False
+    )
+    return done.returncode == 0, done.stdout + done.stderr
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--repo')
+    parser.add_argument('--checkout', default=str(ROOT))
+    parser.add_argument('--pr', type=int, action='append', default=[])
+    parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--json', action='store_true')
+    args = parser.parse_args(argv)
+    repo = (
+        args.repo
+        or subprocess.run(
+            [GH, 'repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'],
+            cwd=args.checkout,
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+    )
+    prs = open_prs(repo, set(args.pr))
+    own = repo.endswith('/' + OWN)
+    queue = merge_queue.Queue(args.checkout, gate, merge_queue.land_local() if own else merge_queue.land_ship(SHIP, repo))
+    if args.dry_run:
+        queue.git('fetch', '-q', 'origin')
+        files = {p['number']: queue.changed(f'origin/{p["head"]}') for p in prs}
+        print(json.dumps({'order': merge_queue.order(prs, files)}))
+        return 0
+    report = queue.go(prs)
+    print(json.dumps(report) if args.json else '\n'.join(report['lines']) or 'nothing to merge')
+    return 0 if not report['stopped'] and not report['skipped'] else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
