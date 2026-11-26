@@ -178,7 +178,12 @@ class Profile(unittest.TestCase):
     def test_the_unblock_card_offers_an_answer_a_retry_ui_research_and_stop(self):
         self.assertEqual(
             self.routes('unblock', 'choices'),
-            {'Give the implementer an answer': 'answer', 'Retry the build': 'build', 'Run ui-research': 'ui-research', 'Stop this ticket': 'end'},
+            {
+                'Give the implementer an answer': 'answer',
+                'Retry the build': 'build',
+                'Run ui-research': 'ui-research',
+                'Stop this ticket': 'end',
+            },
         )
 
     def test_a_failing_check_card_offers_no_plain_retry(self):
