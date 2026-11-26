@@ -406,7 +406,7 @@ def answered_before(rnd):
 
 
 def post():
-    rnd = read_round()
+    read_round()  # a round written wrong goes back to the griller before any lock is taken
     SCRATCH.mkdir(parents=True, exist_ok=True)
     lock = take_lock()
     try:
