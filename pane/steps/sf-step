@@ -51,7 +51,7 @@ import workers
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'loop' / 'scripts'))  # this checkout's ledger, as pane_todos
 import ledger
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'libexec'))
+sys.path.insert(0, str(SF / 'libexec'))
 import same_change
 
 KEY = re.compile(r'(?:github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\d+)')
@@ -445,7 +445,7 @@ def merge(state):
     remote = git('ls-remote', 'origin', f'refs/heads/{state["branch"]}').split('\t')[0]
     # A same-content rebase (token retro 1): ship merge takes the moved head with no new card when its patch-id is the reviewed one
     # and its checks are green, and refuses anything else, so only the pushed head has to be the local one.
-    rebased = state.get('reviewed_patch_id') and remote and remote == head
+    rebased = bool(state.get('reviewed_patch_id') and remote and remote == head and head != reviewed)
     if reviewed and remote and (rebased or (head == reviewed and remote == reviewed)):
         # The profile reaches `ship` only from the card's Merge (visual); that answer is kept for this exact head (fix 8), which
         # bin/ship merge requires. A head pushed after the page has none, so it never merges on this answer.
@@ -457,7 +457,7 @@ def merge(state):
         )
     done = subprocess.run(
         [sys.executable, str(SF / 'bin' / 'ship'), 'merge', str(state['pr']), '--repo', state['repo'], '--commit', reviewed,
-         *(['--patch-id', state['reviewed_patch_id']] if state.get('reviewed_patch_id') else [])],
+         *(['--patch-id', state['reviewed_patch_id']] if rebased else [])],
         cwd=WORKTREE, capture_output=True, text=True, check=False,
     )  # fmt: skip
     print(done.stdout + done.stderr)

@@ -65,7 +65,7 @@ class SfTicketRun(unittest.TestCase):
         shutil.copytree(ROOT / 'procedures' / 'ticket', self.sf / 'procedures' / 'ticket', ignore=shutil.ignore_patterns('__pycache__'))
         # The capture and UI check scripts share the change-id carry (sf#320) with bin/ship.
         (self.sf / 'libexec').mkdir()
-        for module in ('carry.py',):
+        for module in ('carry.py', 'same_change.py'):
             shutil.copy(ROOT / 'libexec' / module, self.sf / 'libexec' / module)
         # sf-step keeps the card's answer per head in the ship ledger (fix 8).
         (self.sf / 'loop' / 'scripts').mkdir(parents=True)
@@ -213,6 +213,33 @@ class SfTicketRun(unittest.TestCase):
         self.assertEqual(record['outcome'], 'stale')
         self.assertIn(reviewed[:12], record['next'])
         self.assertFalse([line for line in self.ship_calls() if line.startswith('merge')])
+
+    def test_a_same_content_rebase_after_the_page_goes_to_ship_merge_with_the_reviewed_patch_id(self):
+        run = self.launch({'implement': ['pushed'], 'code-review': ['approved'], 'try-it': ['passed']})
+        run = self.pane.waiting_on(run['id'], 'visual', timeout=240)
+        record = self.outcome(run)
+        reviewed, patch_id = record['reviewed_head'], record['reviewed_patch_id']
+        self.assertRegex(patch_id or '', r'^[0-9a-f]{40}$')
+
+        # main moves and the run's worktree is rebased onto it: a new head, the same change.
+        worktree = self.scratch().parent.parent
+        other = self.pane.root / 'main-clone'
+        git(self.pane.root, 'clone', '-q', '-b', 'main', str(self.origin), str(other))
+        (other / 'elsewhere.txt').write_text('main moved\n')
+        git(other, 'add', 'elsewhere.txt')
+        git(other, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'main moves')
+        git(other, 'push', '-q', 'origin', 'main')
+        git(worktree, 'fetch', '-q', 'origin')
+        git(worktree, '-c', 'user.email=t@t', '-c', 'user.name=t', 'rebase', '-q', 'origin/main')
+        git(worktree, 'push', '-q', '--force', 'origin', 'HEAD:ticket-7')
+        rebased = git(worktree, 'rev-parse', 'HEAD')
+        self.assertNotEqual(rebased, reviewed)
+
+        self.pane.answer(run, choice=MERGE)
+        run = self.ended(run)
+        self.assertEqual(run['state'], 'ended', run.get('error'))
+        self.assertEqual(self.ship_calls()[-1], f'merge 13 --repo o/r --commit {reviewed} --patch-id {patch_id}')
+        self.assertEqual(self.outcome(run)['merged'], rebased)
 
     def test_the_owners_changes_end_the_round_and_start_a_new_run(self):
         run = self.launch({'implement': ['pushed'], 'code-review': ['approved'], 'try-it': ['passed']})
