@@ -20,7 +20,7 @@
 # (ship ledger decisions/), a new head (a fix pushed to the PR, or a new PR) starts with no decision, and every merge script
 # (matt-batch merge, bin/ship merge) refuses a head with no Merge of its own.
 # Events, not timers (pane/events.py): each agent step ends on its own `runpane report` (Pane's agent.report), which starts the
-# next step (a done build starts the review, an approved review the page); the decision card's wait wakes on Pane's item.answered
+# step after it (a done build starts the review, an approved review the page); the decision card's wait wakes on Pane's item.answered
 # event, with a 10-minute heartbeat only as the fallback. While its batch's launch waits, a missing report nudges this run's tab
 # and a conflict or a failing check on this PR comes back to it.
 format: pane-profile/1
