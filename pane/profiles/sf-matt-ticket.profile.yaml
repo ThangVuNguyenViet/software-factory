@@ -16,9 +16,12 @@
 # at 1440 and 390 wide before its UI review, which captures the built screen beside it and writes a drift list. The gate after the
 # review sends the PR back to the builder on an open drift item or on a rewrite of the Base over ship.json reuse.maxRewrite with no
 # `Rewrite reason:` line. A ticket with no reference artifact reviews as before.
+# A send-back's fix (owner, 2026-11-26, fix 8: baron #96-#98): the card's answer is kept for the exact head the page showed
+# (ship ledger decisions/), a new head (a fix pushed to the PR, or a new PR) starts with no decision, and every merge script
+# (matt-batch merge, bin/ship merge) refuses a head with no Merge of its own.
 format: pane-profile/1
 name: sf-matt-ticket
-version: 0.6.2
+version: 0.6.3
 title: Build one ticket of a batch, test-first, with a two-axis review
 description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR gets its own review page and its own decision card (Are these changes good?).
 loop_limit: 6

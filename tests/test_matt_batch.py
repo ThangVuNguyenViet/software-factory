@@ -443,7 +443,7 @@ class MattBatch(unittest.TestCase):
         self.assertFalse(last['reused'], 'a changed diff draws the page again')
 
     def answered(self, scratch, answer):
-        """decide outside a Session, the notify card answered with `answer` ('pick' takes the recommended one; None: Pane is off)."""
+        """decide outside a Session, the notify card answered with the label `answer` (None: Pane is off)."""
         state = self.state()
         state['answers'] = [{'answer': answer}] if answer else [{'unavailable': True, 'next': 'Approvals off'}]
         self.save(state)
@@ -587,7 +587,7 @@ class MattBatch(unittest.TestCase):
 
     def test_merge_merges_only_this_pr_at_the_reviewed_head_and_fires_the_loop(self):
         scratch = self.ticket_run()
-        self.assertEqual(self.answered(scratch, 'pick').returncode, 0)
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
         done = self.step('merge', 'solo', scratch=scratch)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.state()['merges'], [['10', '--merge', '--match-head-commit', 'a' * 40]])
@@ -596,7 +596,7 @@ class MattBatch(unittest.TestCase):
 
     def test_merge_is_refused_when_the_pr_moved_since_its_page(self):
         scratch = self.ticket_run()
-        self.assertEqual(self.answered(scratch, 'pick').returncode, 0)
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
         state = self.state()
         state['heads'] = {'10': 'e' * 40}
         self.save(state)
@@ -604,6 +604,65 @@ class MattBatch(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('moved to eeeeeeeeeeee since its page showed aaaaaaaaaaaa', done.stderr)
         self.assertEqual(self.state()['merges'], [])
+
+    # A send-back's fix gets its own page and card before it merges (fix 8, owner 2026-11-26: baron #96-#98) -------------------
+
+    def decision(self, number=10, head='a' * 40):
+        path = self.root / 'ledger' / 'decisions' / f'o__r#{number}@{head}.json'
+        return json.loads(path.read_text()) if path.is_file() else None
+
+    def test_the_card_records_its_answer_for_the_exact_head(self):
+        scratch = self.ticket_run()
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
+        self.assertEqual((self.decision() or {}).get('pick'), 'Merge')
+        self.assertEqual(json.loads((scratch / 'decision.json').read_text())['head'], 'a' * 40)
+
+    def test_a_held_pr_does_not_merge(self):
+        scratch = self.ticket_run()
+        self.assertEqual(self.answered(scratch, 'Hold: leave the PR open').returncode, 0)
+        done = self.step('merge', 'solo', scratch=scratch)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('was decided Hold, not Merge', done.stderr)
+        self.assertEqual(self.state()['merges'], [])
+
+    def test_a_send_back_pr_without_a_decision_cannot_merge(self):
+        # The fix lands in a new PR (#11): its run builds and opens its own page, and no card has been answered for it.
+        scratch = self.ticket_run(number=11, head='b' * 40, name='fix')
+        done = self.step('merge', 'fix', scratch=scratch)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('no decision card', done.stderr)
+        self.assertEqual(self.state()['merges'], [])
+        # Even with the card's record forged, the ledger has no Merge for #11 at this head.
+        (scratch / 'final-card.json').write_text(json.dumps({'title': 'Are these changes good?', 'artifact': str(scratch / 'review.html'),
+            'choices': [{'label': 'Merge it', 'recommended': True}, {'label': 'b'}, {'label': 'c'}]}))  # fmt: skip
+        done = self.step('merge', 'fix', scratch=scratch)
+        self.assertIn('o/r#11 has no decision for head bbbbbbbbbbbb', done.stderr)
+        self.assertEqual(self.state()['merges'], [])
+
+    def test_a_new_head_after_a_decision_needs_a_new_page_and_a_new_decision(self):
+        scratch = self.ticket_run()
+        self.assertEqual(self.answered(scratch, 'Send it back with my note').returncode, 0)
+        self.assertEqual(self.decision()['pick'], 'Send back')
+        self.assertTrue((scratch / 'sent-back.md').is_file())
+        # The builder pushes the fix to the same PR; the run's next `done` builds a new page for the new head.
+        state = self.state()
+        state['pr']['headRefOid'] = 'c' * 40
+        state['heads'] = {'10': 'c' * 40}
+        self.save(state)
+        self.assertEqual(self.step('done', 'solo', scratch=scratch).returncode, 0)
+        self.assertFalse((scratch / 'decision.json').exists(), 'the old decision is not carried to the new head')
+        self.assertFalse((scratch / 'final-card.json').exists(), 'nor the old card')
+        self.assertNotEqual(self.step('is-merge', 'solo', scratch=scratch).returncode, 0)
+        refused = self.step('merge', 'solo', scratch=scratch)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(self.state()['merges'], [])
+        # Its own card, answered Merge, for head ccc...: then it merges at that head.
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head ccccccc').returncode, 0)
+        self.assertEqual(self.decision(head='c' * 40)['pick'], 'Merge')
+        self.assertEqual(self.decision()['pick'], 'Send back', "the old head's decision stays as it was")
+        done = self.step('merge', 'solo', scratch=scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.state()['merges'], [['10', '--merge', '--match-head-commit', 'c' * 40]])
 
     # The page is opened, and code can prove it (owner, 2026-11-26: baron #96-#98 merged with no page seen) ----------------------
 

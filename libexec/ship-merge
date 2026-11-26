@@ -258,6 +258,9 @@ def ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fir
         raise Refused(f'the PR is {pull.get("state")}')
     if commit and not head.startswith(commit):
         raise Refused(f'the PR moved on to {head[:9]} after the page you saw ({commit[:9]}); look at the new page first')
+    problem = ledger.merge_decision_problem(repo, pr, head)
+    if problem:  # fix 8: a send-back's fix (new commits or a new PR) merges only after its own page and card
+        raise Refused(problem)
     notes = notes_of(repo, pr)
     for note in notes:
         out(f'Note: {note}')

@@ -9,6 +9,8 @@ survives the harness removing the worker's worktree after the merge.
 
 Layout under SHIP_LEDGER_DIR (default ~/.dsh/state/ship-ledger):
   reviewed/<owner>__<name>#<pr>.json      {"sha": the commit the page showed, "page": ..., "at": ..., "history": [...]}
+  decisions/<owner>__<name>#<pr>@<sha>.json  the person's answer on that head's own card: {"pick": Merge|Send back|Hold, "page", "via",
+                                          "note", "at"}; every merge script refuses a head with no Merge here (fix 8)
   merges/<owner>__<name>#<pr>@<sha>.json  the claim: {"source", "at", ...}, then the outcome once handled
   merges/<owner>__<name>#<pr>@<sha>.acks.jsonl   one line per later path that found the claim
   locks/<owner>__<name>#<pr>.lock         held while the merge button works on a PR, so two clicks never merge twice
@@ -80,6 +82,33 @@ def record_reviewed(repo, pr, sha, page=None, via=None):
 def reviewed(repo, pr):
     """The commit the latest review page of `repo#pr` shows, or None."""
     return (_read(root() / 'reviewed' / f'{slug(repo, pr)}.json') or {}).get('sha')
+
+
+def decision_path(repo, pr, sha):
+    return root() / 'decisions' / f'{slug(repo, pr)}@{sha}.json'
+
+
+def record_decision(repo, pr, sha, pick, page=None, via=None, note=''):
+    """The person's answer on the PR's own card (Merge, Send back or Hold) for the exact head its page showed (fix 8, owner
+    2026-11-26: baron #96-#98 merged with no page or card). A later head has no decision until its own page gets its own card."""
+    if not re.fullmatch(r'[0-9a-f]{40}', sha or ''):
+        raise ValueError(f'a decision is for a full head sha, not {sha!r}')
+    _write_atomic(decision_path(repo, pr, sha), {'pick': pick, 'page': page, 'via': via, 'note': note, 'at': now()})
+
+
+def decision(repo, pr, sha):
+    """The decision recorded for `repo#pr` at head `sha` ({pick, page, via, note, at}), or None."""
+    return _read(decision_path(repo, pr, sha)) if sha else None
+
+
+def merge_decision_problem(repo, pr, sha):
+    """'' when the person picked Merge on the PR's card for exactly head `sha`, else why the merge is refused."""
+    found = decision(repo, pr, sha)
+    if not found:
+        return f'{repo}#{pr} has no decision for head {str(sha)[:12]}: its review page needs its own card, answered Merge, first'
+    if found.get('pick') != 'Merge':
+        return f'{repo}#{pr} at {str(sha)[:12]} was decided {found.get("pick")}, not Merge'
+    return ''
 
 
 def merge_path(repo, pr, sha):
