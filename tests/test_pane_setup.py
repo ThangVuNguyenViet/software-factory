@@ -20,6 +20,7 @@ TESTED = json.loads((ROOT / 'pane' / 'pane.json').read_text())['tested']
 sys.path.insert(0, str(ROOT / 'pane' / 'testing'))
 sys.path.insert(0, str(ROOT / 'pane'))
 import choices as choices_rule
+import pi_only
 from isolated_pane import PROFILES, IsolatedPane, pane_installed
 
 AGREED = {'profilesEnabled': True, 'missionControlEnabled': True, 'autopilotEnabled': True}
@@ -62,6 +63,10 @@ class PaneSetup(unittest.TestCase):
         self.daemon(['/Applications/Pane.app/Contents/MacOS/Pane', '--daemon-headless', '--pane-dir', str(self.pane_dir)])
         self.listed = VALID
         self.version = TESTED
+        self.shims = self.root / 'sf-bin'  # the Pi-only runpane shim first on PATH, as pane/setup install leaves it (sf#415)
+        self.shims.mkdir()
+        (self.shims / 'runpane').write_text(pi_only.shim_script())
+        (self.shims / 'runpane').chmod(0o755)
 
     def settings(self, config):
         (self.pane_dir / 'config.json').write_text(json.dumps(config))
@@ -92,6 +97,7 @@ class PaneSetup(unittest.TestCase):
             'SF_PANE_APP': str(FIXTURES / 'pane-app'),
             'SF_FAKE_PANE_VERSION': self.version,
             'SF_PANE_LAUNCH_AGENTS': str(self.agents),
+            'PATH': f'{self.shims}{os.pathsep}{os.environ.get("PATH", "")}',
             **(env or {}),
         }
         return subprocess.run([str(SETUP), 'check', *args], capture_output=True, text=True, env=env, timeout=120, check=False)
@@ -169,6 +175,18 @@ class PaneSetup(unittest.TestCase):
         # A service that does not start the headless daemon does not count.
         unit.write_text('[Service]\nExecStart=/usr/bin/cloudflared tunnel run\n')
         self.assertIn(f'- no headless daemon is installed for {self.pane_dir}', self.check(env=linux).stdout)
+
+    def test_a_path_whose_runpane_is_not_the_pi_only_shim_is_a_note(self):
+        """sf#415: an orchestrator whose runpane is Pane's own can start a non-Pi worker; the check says where the shim goes."""
+        plain = self.root / 'plain'
+        plain.mkdir()
+        (plain / 'runpane').write_text('#!/bin/sh\n')
+        (plain / 'runpane').chmod(0o755)
+        done = self.check('--json', env={'PATH': f'{plain}{os.pathsep}/usr/bin{os.pathsep}/bin'})
+        notes = json.loads(done.stdout)['notes']
+        self.assertTrue(any(f'the runpane on PATH ({plain / "runpane"}) is not the Pi-only shim' in n for n in notes), notes)
+        self.assertTrue(any(str(self.pane_dir / 'sf-bin') in n for n in notes), notes)
+        self.assertNotIn('Pi-only', json.dumps(json.loads(self.check('--json').stdout)), 'the shim first on PATH: no note')
 
     def test_another_pane_version_is_a_note_never_a_block(self):
         self.version = '9.9.9'

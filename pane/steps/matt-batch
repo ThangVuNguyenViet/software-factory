@@ -86,6 +86,7 @@ import choices as choices_rule
 import events
 import page_comments
 import page_opened
+import pi_only
 import proposals
 import review_assets
 import review_card
@@ -181,7 +182,7 @@ def launch_run(batch, profile, prompt, member):
         launched, done = workers.launch(RUNPANE, profile, prompt, approval=batch.get('approval'), workstream=member['ref'],
                                         session=batch.get('sessionId') or workers.caller_session(), repo=batch.get('repoId'),
                                         extra=extra)  # fmt: skip
-    except proposals.NotApproved as why:
+    except (proposals.NotApproved, pi_only.NotPi) as why:
         raise Stop(f'{member["ref"]} not started: {why}') from None
     said = f'{done.stderr or ""}{done.stdout or ""}'
     if done.returncode != 0 and 'machine_busy' in said:

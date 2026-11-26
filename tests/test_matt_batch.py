@@ -372,6 +372,14 @@ class MattBatch(unittest.TestCase):
             self.assertNotIn('--harness', each['args'])
             self.assertNotIn('--agent-harness', each['args'])
 
+    def test_a_batch_launched_on_claude_starts_no_ticket_and_says_every_worker_is_pi(self):
+        """sf#415: a batch carries its harness to every run it starts; a non-Pi one is refused before Pane is asked."""
+        self.add_run('entry', 'Build #402', harness={'griller': 'claude', 'planner': 'claude'})
+        done = self.step('launch', 'entry', batch={'members': [{'ref': 'o/r#402', 'kind': 'build'}]})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('every worker is Pi', done.stderr)
+        self.assertEqual(self.state()['launched'], [])
+
     # One page and one decision per PR (owner, 2026-11-26) ------------------------------------------------------------------
 
     def test_every_ticket_gets_its_own_page_opened_and_there_is_no_batch_page(self):

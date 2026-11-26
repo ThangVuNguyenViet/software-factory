@@ -14,7 +14,11 @@
                                         An installed profile that differs is swapped only when `runpane profiles runs` shows no
                                         active run of it (Pane reads the file live and does not pin a run's version, so a swap
                                         changes runs already under way, sf#297); otherwise the old file stays, the note names the
-                                        runs holding it, and a rerun after they end installs it. --replace swaps it anyway
+                                        runs holding it, and a rerun after they end installs it. --replace swaps it anyway.
+                                        It also writes the Pi-only runpane shim (pane/pi_only.py, sf#415) into $SF_SHIM_DIR (by
+                                        default <PANE_DIR>/sf-bin/runpane): put that folder first on the orchestrators' PATH and
+                                        a `panes create`, `panels create`, `agents start`, `profiles launch` or `loops create`
+                                        naming another CLI than pi is refused; the full check notes a PATH where it is not first
 
 The full check adds the settings the owner agreed on 2026-11-19 (Autopilot on 2026-11-20), which this script reads and never changes:
   Profiles on                (config.json profilesEnabled; Settings > Advanced > Experimental > Profiles)
@@ -49,11 +53,39 @@ TESTED = ROOT / 'pane' / 'pane.json'
 NAME = re.compile(r'^name:\s*(\S+)\s*$', re.MULTILINE)
 VERSION = re.compile(r'^version:\s*(\S+)\s*$', re.MULTILINE)
 AGENT_SKILLS = Path(os.environ.get('AGENT_SKILLS_DIR') or Path.home() / '.agents' / 'skills').expanduser()
+sys.path.insert(0, str(ROOT / 'pane'))
+import pi_only
+
 SKILL_LIST = re.compile(r'^\s*skills:\s*\[([^\]]*)\]', re.MULTILINE)
 
 
 def pane_dir():
     return Path(os.environ.get('PANE_DIR') or Path.home() / '.pane').expanduser()
+
+
+def shim_dir():
+    return Path(os.environ.get('SF_SHIM_DIR') or pane_dir() / 'sf-bin').expanduser()
+
+
+def install_shim():
+    """Writes the Pi-only runpane shim; its path."""
+    target = shim_dir() / 'runpane'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(pi_only.shim_script())
+    target.chmod(0o755)
+    return target
+
+
+def shim_notes():
+    """A note when the runpane an orchestrator finds on PATH is not the Pi-only shim (sf#415)."""
+    found = shutil.which('runpane')
+    if found and pi_only.is_shim(found):
+        return []
+    note = (
+        f'the runpane on PATH ({found or "none"}) is not the Pi-only shim, so an orchestrator can start a non-Pi worker: run '
+        f'pane/setup install and put {shim_dir()} first on PATH (export PATH="{shim_dir()}:$PATH" after Pane\'s own line)'
+    )
+    return [note]
 
 
 def runpane_bin():
@@ -315,7 +347,7 @@ def check(start_only):
     notes = []
     if not start_only:
         problems += setting_problems() + daemon_problems()
-        notes = version_notes()
+        notes = version_notes() + shim_notes()
     return problems, notes
 
 
@@ -401,6 +433,9 @@ def install(replace, as_json=False):
     instead of the lines, for pane/profile_sync.py."""
     shown = {'installed': [], 'skills': [], 'kept': [], 'disabled': []}
     say = (lambda line: None) if as_json else print
+    shim = install_shim()
+    shown['shim'] = str(shim)
+    say(f'installed the Pi-only runpane shim into {shim} (sf#415): put {shim.parent} first on PATH')
     target = pane_dir() / 'profiles'
     target.mkdir(parents=True, exist_ok=True)
     kept = []

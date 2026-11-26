@@ -1,5 +1,5 @@
-# Harness: the agents run on Claude by default; launch on another CLI with `runpane profiles launch <name> --prompt <text> --harness <cli[/model]> --yes`
-# (or --agent-harness <agent>=<cli>). A batch carries that harness to every ticket and review run it starts (sf#345).
+# Harness: every agent runs on Pi (`runs: pi/<model>`; person, 2026-11-26, sf#415: every worker is Pi, never Claude Code or Codex).
+# A launch with `--harness` or `--agent-harness` naming another CLI is refused (pane/pi_only.py); a batch carries its harness (sf#345).
 # sf-matt-ticket (sf#336): one ticket, launched by pane/steps/matt-batch (a batch) or on its own, in its own Pane and branch.
 # Build test-first (diagnose first for a bug), then in order: a code check of the changed paths against ship.json ui.globs
 # (UI tickets only get the UI polish agent, with impeccable and design-os-designer), deslop once, the changed-only checks again
