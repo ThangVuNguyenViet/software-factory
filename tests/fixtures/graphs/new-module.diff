@@ -1,0 +1,19 @@
+diff --git a/pane/card_dedup.py b/pane/card_dedup.py
+new file mode 100644
+index 0000000..4444444
+--- /dev/null
++++ b/pane/card_dedup.py
+@@ -0,0 +1,6 @@
++"""One open card per question per Session."""
++
++
++def key(title, choices):
++    return title.strip().lower() + '|' + '|'.join(sorted(choices))
+diff --git a/tests/test_card_dedup.py b/tests/test_card_dedup.py
+new file mode 100644
+index 0000000..5555555
+--- /dev/null
++++ b/tests/test_card_dedup.py
+@@ -0,0 +1,2 @@
++import card_dedup
++assert card_dedup.key('A', [])

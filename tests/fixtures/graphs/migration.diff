@@ -1,0 +1,13 @@
+diff --git a/db/migrations/0042_add_card_answers.sql b/db/migrations/0042_add_card_answers.sql
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/db/migrations/0042_add_card_answers.sql
+@@ -0,0 +1,8 @@
++CREATE TABLE card_answers (
++  id INTEGER PRIMARY KEY,
++  card_id INTEGER NOT NULL REFERENCES cards(id),
++  answer TEXT NOT NULL,
++  answered_at TIMESTAMP NOT NULL
++);
++ALTER TABLE cards ADD COLUMN answered BOOLEAN DEFAULT FALSE;

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { caption, cut, diff, isEmpty, mermaid, oneHop } from './graph.mjs'
+import { archify, caption, cut, diff, isEmpty, mermaid, oneHop } from './graph.mjs'
 
 const FIXTURES = fileURLToPath(new URL('../tests/fixtures/design/', import.meta.url))
 const hub = JSON.parse(readFileSync(join(FIXTURES, 'cut', 'hub-change.json'), 'utf8'))
@@ -64,4 +64,15 @@ test('mermaid colours each status, dashes removed edges and marks inferred parts
   assert.match(text, /linkStyle 0 stroke:#2b8a3e/)
   assert.match(text, /linkStyle 1 stroke:#c92a2a,stroke-width:2px,stroke-dasharray/)
   assert.match(text, /classDef removed .*stroke-dasharray/)
+})
+
+test('a view is also an archify architecture: one tagged component per node, one connection per edge', () => {
+  const view = { nodes: [{ id: 'a.ts', label: 'a.ts', status: 'added' }, { id: 'b.ts', status: 'context' }, { id: 'c.ts', status: 'removed' }],
+    edges: [{ from: 'a.ts', to: 'b.ts', kind: 'import', status: 'added' }, { from: 'b.ts', to: 'c.ts', kind: 'calls', status: 'removed' }] }
+  const found = archify(view, 'Script imports')
+  assert.equal(found.diagram_type, 'architecture')
+  assert.deepEqual(found.components.map((c) => [c.label, c.tag]), [['a.ts', 'added'], ['b.ts', undefined], ['c.ts', 'removed']])
+  assert.deepEqual(found.connections.map((c) => [c.from, c.to, c.label, c.variant]), [['n0', 'n1', undefined, 'emphasis'], ['n1', 'n2', 'calls', 'dashed']])
+  const cells = new Set(found.components.map((c) => `${c.row},${c.col}`))
+  assert.equal(cells.size, 3, 'no two components share a grid cell')
 })

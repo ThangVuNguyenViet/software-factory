@@ -11,7 +11,8 @@ Every card path (cards.ask, cards.relay, and review_card.post through them) and 
     card_args(args)   -> notify args with their --links rendered.
 
 The renderer is this repository's review/markdown-page.mjs (`node review/markdown-page.mjs --in NOTE.md --out PAGE.html`: the
-review-page theme, Mermaid fences drawn, pictures copied beside the page), the same page builder hackathon's
+review-page theme, each Mermaid fence drawn by archify when it is installed (`--archify`, pane/archify_graph.py), pictures copied beside
+the page), the same page builder hackathon's
 scripts/ship/markdown-page.mjs ports; Python calls it with node, which every step that posts a card already needs for its
 review page. SF_MARKDOWN_PAGE names another renderer script (the tests). Parses on Python 3.9.
 """
@@ -19,8 +20,12 @@ review page. SF_MARKDOWN_PAGE names another renderer script (the tests). Parses 
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from urllib.parse import unquote, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import archify_graph  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 RENDERER = ROOT / 'review' / 'markdown-page.mjs'
@@ -61,7 +66,7 @@ def page(path):
         source.write_text('```\n' + path.read_text(errors='replace').replace('```', "'''") + '\n```\n')
     try:
         done = subprocess.run(
-            ['node', renderer(), '--in', str(source), '--out', str(out), '--title', path.stem],
+            ['node', renderer(), '--in', str(source), '--out', str(out), '--title', path.stem, *(['--archify'] if archify_graph.find() else [])],
             capture_output=True, text=True, check=False, timeout=120,
         )  # fmt: skip
     except (OSError, subprocess.TimeoutExpired) as why:

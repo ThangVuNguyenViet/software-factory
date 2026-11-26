@@ -728,15 +728,15 @@ def merge_base():
 
 
 def keep_assets(folder, ref):
-    """The reviewer's graphs (system.md) and, for a UI PR only, the screens (pane/screens.py, owner D-2): the after images the UI
+    """The reviewer's graphs (graphs.json, archify's JSON per chart type; system.md from an older reviewer) and, for a UI PR only, the screens (pane/screens.py, owner D-2): the after images the UI
     reviewer captured, shrunk and committed on the branch, beside the before images the last merged PR committed;
     scripts/ship/capture-pairs.mjs only when a screen has no committed before. A capture that fails costs the page its images, never
     the ticket its PR. Returns (folder, the screens report)."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    system = SCRATCH / 'system.md'
-    if system.is_file():
-        (folder / 'system.md').write_text(system.read_text())
+    for name in ('graphs.json', 'system.md'):  # the reviewer's archify graphs (pane/review_graphs.py), else its older Mermaid
+        if (SCRATCH / name).is_file():
+            (folder / name).write_text((SCRATCH / name).read_text())
     for name in ('base.json', 'drift.json'):  # the Base, its reuse numbers and the drift list (pane/steps/matt-ticket base, gate)
         if (SCRATCH / name).is_file():
             (folder / name).write_text((SCRATCH / name).read_text())
@@ -784,7 +784,14 @@ def ticket_page(pr, ref, folder, review, summary, shots=None):
 
     def draw(stamp):
         assets = review_assets.load(folder)  # archify runs here, only when the page is drawn
-        full = dict(entry, graphs=assets['graphs'], pairs=assets['pairs'], reference=assets['reference'], reuse=assets['reuse'])
+        full = dict(
+            entry,
+            graphs=assets['graphs'],
+            statechart=assets.get('statechart'),
+            pairs=assets['pairs'],
+            reference=assets['reference'],
+            reuse=assets['reuse'],
+        )
         token = page_comments.attach(out, pr=pr['number'], head=head, worktree=WORKTREE, scratch=SCRATCH, todo=todo, pane=pane)
         return batch_page.render('', '', [full], zoom_js=zoom, title=title, lead=lead, stamp=stamp,
                                  comments=page_comments.widget(token, out))  # fmt: skip

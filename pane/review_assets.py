@@ -2,11 +2,12 @@
 
     capture(repo, screens, folder, base)  runs the repository's scripts/ship/capture-pairs.mjs (hackathon): it serves the base and
                                           the branch and writes pairs/<screen>-before.png and -after.png into `folder`
-    load(folder, animate=...)             -> {'graphs': [{title, source, animated}], 'pairs': [{screen, before, after}]}: the Mermaid fences of
-                                          folder/system.md (written by the one fresh reviewer, in the same call as its review) and the
-                                          pairs as image data URIs, so the page is one file wherever it is opened; each graph's
-                                          `animated` is archify's finalized page of it (pane/archify_graph.py), '' when archify
-                                          is missing or refuses it, and the page then draws the Mermaid
+    load(folder, animate=...)             -> {'graphs': [{type, title, source, animated, fallback}], 'statechart': {...}, 'pairs': [...]}: the
+                                          reviewer's folder/graphs.json (archify's JSON for each chart type the diff needs, and a
+                                          /statechart model, pane/review_graphs.py) with the design diff's design-graphs.json, each
+                                          finalized by archify; else the Mermaid fences of an older folder/system.md, each drawn by
+                                          archify (pane/archify_graph.py). With archify on the Mac a graph it cannot draw is left
+                                          off; without it each keeps its Mermaid and `fallback` says why
     load(folder)['reference']             the reference beside the built screen and the drift list; ['reuse'] the Base and its numbers
     zoom_js(repo)                         the pan-and-zoom script of scripts/ship/diagram-zoom.js, or ''
 
@@ -23,6 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archify_graph  # noqa: E402
+import review_graphs  # noqa: E402
 
 CAPTURE = Path('scripts/ship/capture-pairs.mjs')
 ZOOM = Path('scripts/ship/diagram-zoom.js')
@@ -102,10 +104,24 @@ def load(folder, animate=archify_graph.animate):
     folder = Path(folder) if folder else None
     if folder is None or not folder.is_dir():
         return {'graphs': [], 'pairs': [], 'reference': {}, 'reuse': {}}
-    system = folder / 'system.md'
-    drawn = [dict(g, animated=animate(g) if animate else '') for g in (graphs(system.read_text()) if system.is_file() else [])]
-    return {'graphs': drawn, 'pairs': pairs(folder),
-            'reference': reference(folder), 'reuse': reuse(folder)}  # fmt: skip
+    chosen = folder / 'graphs.json'
+    check = None
+    if chosen.is_file():  # the reviewer's archify graphs, chosen from the diff (pane/review_graphs.py)
+        answer = review_graphs.parse(chosen.read_text())
+        design = folder / 'design-graphs.json'  # the design diff's layers as archify architectures (design/design-diff.mjs)
+        if design.is_file():
+            answer['graphs'] += review_graphs.parse(design.read_text())['graphs']
+        made = review_graphs.draw(answer, folder)
+        drawn, check = made['graphs'], made['statechart']
+    else:
+        system = folder / 'system.md'
+        drawn = [dict(g, animated=animate(g) if animate else '') for g in (graphs(system.read_text()) if system.is_file() else [])]
+        if archify_graph.find():
+            drawn = [g for g in drawn if g['animated']]  # with archify on the Mac, a graph it could not draw is left off, never raw Mermaid
+        else:
+            drawn = [dict(g, fallback=review_graphs.NO_ARCHIFY) for g in drawn]
+    found = {'graphs': drawn, 'pairs': pairs(folder), 'reference': reference(folder), 'reuse': reuse(folder)}
+    return {**found, 'statechart': check} if check else found
 
 
 def zoom_js(repo):
