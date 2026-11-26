@@ -56,12 +56,16 @@ sys.path.insert(0, str(SF / 'libexec'))
 import same_change
 
 KEY = re.compile(r'(?:github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\d+)')
-PANE_NOTE = """
+PANE_NOTE = f"""
 
 ## In this Pane run
 
 Where the text above says "Answer with" a JSON key, write that answer as plain text to a file instead and end the step with
-`"$PANE_RUNPANE_BIN" report --outcome <outcome> --summary-file <that file>`: the summary file is what the next steps read."""
+`"$PANE_RUNPANE_BIN" report --outcome <outcome> --summary-file <that file>`: the summary file is what the next steps read.
+
+When you see an improvement or a next piece of work beyond this ticket, post it as a card, once:
+`"{SF / 'pane' / 'steps' / 'next-work'}" propose --title <the work> --why <why it matters> --repo <owner/repo>`. Never write it as a
+Next steps, Follow-up or Recommended next section, or a TODO, in your summary."""
 
 
 class Stop(Exception):

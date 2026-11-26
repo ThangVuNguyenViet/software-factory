@@ -7,6 +7,8 @@ first choice).
     post(card, folder, artifact, links, extra)
                                           asks it: in a Pane Session through the orchestrator (`runpane report --state blocked
                                           --choices`, cards.relay), elsewhere with `runpane notify` (cards.ask); records it
+    ask_choices(card, folder, ...)        asks any 3-answer card the same way and returns (result, via); records nothing
+                                          (pane/next_work.py asks the next-work card through it)
     handed(card, folder, artifact)        records a card the step handed to the orchestrator as its blocked report itself
     require(folder, artifact)             the problem when the artifact has no answered or handed card, else ''
     picked(folder) -> key                 the key of the answer the card got
@@ -99,13 +101,27 @@ def post(the_card, folder, artifact, links=(), extra=(), pr=None, head=None, rep
         the_card = {**the_card, 'why': f'{line} {the_card["why"]}'.strip()}
     if pr and head and '--pr' not in extra:
         extra = [*extra, '--pr', str(pr), '--head', str(head)]
+    result, via = ask_choices(the_card, folder, artifact, links, extra)
+    key = answer_key(the_card, result)
+    write(folder, the_card, artifact, via, answer=result, key=key)
+    if now:
+        remember(repo, pr, now, approved=bool(key) and key == recommended_key(the_card), key=key)
+    return key, result
+
+
+def ask_choices(the_card, folder, artifact=None, links=(), extra=(), status_name='final-card-status.json'):
+    """Asks a card whose answers keep pane/choices.py ({title, why, choices}) and returns (result, via): in a Pane Session through the orchestrator, else
+    with notify. Shared by the decision card (post) and the next-work card (next_work.propose_next); records nothing."""
+    problem = answers_problem(the_card['choices'])
+    if problem:
+        raise BadCard(problem)
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     choices = shown(the_card['choices'])
     files = [str(artifact)] if artifact else []
 
     def relayed():
-        status = folder / 'final-card-status.json'
+        status = folder / status_name
         return cards.relay(
             the_card['title'], status_path=status, why=the_card['why'], choices=choices, files=files, summary=artifact, extra=extra
         )
@@ -126,11 +142,7 @@ def post(the_card, folder, artifact, links=(), extra=(), pr=None, head=None, rep
             if 'only the orchestrator' not in str(why):
                 raise
             result, via = relayed(), 'orchestrator'
-    key = answer_key(the_card, result)
-    write(folder, the_card, artifact, via, answer=result, key=key)
-    if now:
-        remember(repo, pr, now, approved=bool(key) and key == recommended_key(the_card), key=key)
-    return key, result
+    return result, via
 
 
 def recommended_key(the_card):
