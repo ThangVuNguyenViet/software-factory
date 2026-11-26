@@ -17,10 +17,10 @@
 # `Rewrite reason:` line. A ticket with no reference artifact reviews as before.
 format: pane-profile/1
 name: sf-matt-ticket
-version: 0.5.0
+version: 0.5.1
 title: Build one ticket of a batch, test-first, with a two-axis review
 description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR gets its own review page and its own Merge, Send back or Hold card.
-loop_limit: 2
+loop_limit: 6
 
 agents:
   implementer:
@@ -106,7 +106,7 @@ flow:
   retest:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-ticket" retest'
     title: Changed-only tests again
-    outcomes: { passed: kind-review, failed: build }
+    outcomes: { passed: kind-review, failed: again }
   kind-review:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-ticket" kind'
     title: Pick the reviewer
@@ -122,16 +122,23 @@ flow:
   review:
     agent: reviewer
     goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request). Change nothing. Your summary file is this PR's review on its review page: Must-Fix items first. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow (states or transitions); no graph for a change that alters neither"
-    outcomes: { approved: gate, findings: build }
+    outcomes: { approved: gate, findings: again }
   # judgement: judge the diff on both axes and how the changed screens look
   review-ui:
     agent: ui_reviewer
     goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request), and the changed screens with the visual-critique skill (~/.pane/profiles/skills/visual-critique/SKILL.md). Change nothing. Your summary file is this PR's review on its review page: Must-Fix items first, then the visual findings. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow; and the after image of each screen this branch changes, captured from the running branch at 1440x900 (and 390x844 for a phone screen) as $PANE_SCRATCH_DIR/screens/<screen>[-<state>][-phone].png, with the same names the repository's earlier screens use (ship.json ui.screens, else docs/research/ui/screens); code shrinks and commits them and takes the before from the last merged PR. Also write $PANE_SCRATCH_DIR/screens.yaml naming those screens (scripts/ship/capture-pairs.mjs format: screens: [{name, route, states}]): code runs capture-pairs only for a screen with no committed before. When $PANE_SCRATCH_DIR/reference/ has images (the published artifact the ticket names, captured by code at 1440 and 390 wide; <name>-phone.png is the 390 one), capture the built screen that matches each at the same width as $PANE_SCRATCH_DIR/built/<the same file name>, compare each pair, and write $PANE_SCRATCH_DIR/drift.json: {\"items\": [{\"where\": \"<screen or section>\", \"width\": 1440, \"what\": \"<the visible difference>\", \"status\": \"open\"}]}, one item per visible drift from the reference (layout, type, colour, spacing, copy, imagery, missing or extra parts), status fixed only for one an earlier round listed that the branch now matches, and {\"items\": []} when none. Code blocks the PR on any open item and sends it back with the list, so report approved when your other findings are none"
-    outcomes: { approved: gate, findings: build }
+    outcomes: { approved: gate, findings: again }
   gate:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-ticket" gate'
     title: Drift from the reference and reuse of the Base
-    outcomes: { passed: ready, failed: build }
+    outcomes: { passed: ready, failed: again }
+  # A failed retest, a review's findings and a failed gate all come back to the build through here, so Pane counts the fix rounds on
+  # one edge; at loop_limit the run ends with a note (pane/steps/loop-guard), never Pane's go-again card. Its title is what the build
+  # sees. The person's own choices on a card (an answer, a retry, Send back) keep their edges: each of those rounds is their decision.
+  again:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/loop-guard"'
+    title: "Back to the build: fix what sent it back first, written in $PANE_SCRATCH_DIR/loop-carry.md"
+    outcomes: { next round: build, limit reached: end }
   ready:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" done'
     title: Build and open this PR's review page
@@ -236,6 +243,7 @@ runs:
     - retest: passed
     - kind-review: plain
     - review: "findings #1"
+    - again: next round
     - build: "PR ready #2"
     - kind: plain
     - deslop: "cleaned #2"
@@ -268,6 +276,7 @@ runs:
     - kind: plain
     - deslop: "cleaned #1"
     - retest: failed
+    - again: next round
     - build: "PR ready #2"
     - kind: plain
     - deslop: "cleaned #2"
@@ -383,6 +392,7 @@ runs:
     - reference: captured
     - review-ui: "approved #1"
     - gate: failed
+    - again: next round
     - build: "PR ready #2"
     - kind: ui
     - ui-polish: "polished #2"

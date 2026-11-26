@@ -15,10 +15,10 @@
 # installed by pane/setup.
 format: pane-profile/1
 name: sf-matt-pocock
-version: 0.5.1
+version: 0.6.0
 title: Matt Pocock's flow, from an idea to a batch of tickets
 description: A route step picks the entry; ideas are grilled in rounds you answer on cards, written up as a spec and tickets, and every unblocked ticket starts building in its own Pane, each PR with its own review page and decision.
-loop_limit: 3
+loop_limit: 6
 
 agents:
   router:
@@ -70,7 +70,13 @@ flow:
   post-round:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/grill-cards" post'
     title: Put the round on cards
-    outcomes: { answered: grill, unavailable: post-again }
+    outcomes: { answered: grill-again, unavailable: post-again }
+  # Every answered round goes back to the griller through here, so Pane counts the rounds on one edge; at loop_limit the run ends
+  # with a note (pane/steps/loop-guard), never Pane's go-again card.
+  grill-again:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/loop-guard"'
+    title: "Next grill round; the round's answers are in answers-<n>.json and grill.md"
+    outcomes: { next round: grill, limit reached: end }
   # The round's cards did not reach you (Approvals off, Pane stopped, a card closed with no answer). The questions stay cards: no typed round.
   post-again:
     ask: "The grilling round's cards did not reach you; its tab says why. Post the round again on cards, with only the questions still open?"
@@ -141,8 +147,10 @@ runs:
     - is-do-it: idea
     - grill: "round ready #1"
     - post-round: answered
+    - grill-again: next round
     - grill: "round ready #2"
     - post-round: answered
+    - grill-again: next round
     - grill: "understood #1"
     - spec: "spec ready #1"
     - spec-page: built
@@ -162,6 +170,7 @@ runs:
     - post-round: unavailable
     - post-again: Post the round again
     - post-round: answered
+    - grill-again: next round
     - grill: "understood #1"
     - spec: "spec ready #1"
     - spec-page: built
@@ -175,6 +184,7 @@ runs:
     - is-do-it: idea
     - grill: "round ready #1"
     - post-round: answered
+    - grill-again: next round
     - grill: "understood #1"
     - spec: "spec ready #1"
     - spec-page: built
@@ -192,6 +202,7 @@ runs:
     - is-do-it: idea
     - grill: "round ready #1"
     - post-round: answered
+    - grill-again: next round
     - grill: "understood #1"
     - spec: "spec ready #1"
     - spec-page: failed

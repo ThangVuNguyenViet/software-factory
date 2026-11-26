@@ -359,13 +359,15 @@ class Profile(unittest.TestCase):
     def test_the_run_starts_by_reading_the_base_and_the_gate_stands_before_ready(self):
         flow = self.text.split('\nflow:')[1].split('\nsamples:')[0]
         self.assertIn('start: base', flow)
-        self.assertIn('outcomes: { approved: gate, findings: build }', flow)
-        self.assertIn('outcomes: { passed: ready, failed: build }', flow)
+        # Findings and a failed gate go back to the build through the loop guard (pane/steps/loop-guard, sf#386).
+        self.assertIn('outcomes: { approved: gate, findings: again }', flow)
+        self.assertIn('outcomes: { passed: ready, failed: again }', flow)
+        self.assertIn('outcomes: { next round: build, limit reached: end }', flow)
         self.assertIn('outcomes: { ui: reference, plain: review }', flow)
         self.assertNotIn('approved: ready', flow)
 
     def test_the_version_is_bumped(self):
-        self.assertIn('version: 0.5.0', self.text)
+        self.assertIn('version: 0.5.1', self.text)
 
 
 if __name__ == '__main__':
