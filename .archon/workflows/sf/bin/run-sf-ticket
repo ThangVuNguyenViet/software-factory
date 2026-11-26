@@ -6,10 +6,12 @@
 # ARCHON (default ~/tools/bin/archon) is the Archon CLI. The run's scratch (the briefs, sf-round.json, the review page copy) lives in
 # SF_ARCHON_SCRATCH_ROOT/<run id>; by default inside the Pane worktree this is started from, because `runpane panels open --file`
 # opens only a file inside the Pane's own worktree. Other arguments pass to `archon workflow run`.
+# --workflow-source: a worktree run otherwise reads .archon/workflows from the base branch (origin/main), which lacks this workflow.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 pane=${PANE_WORKSPACE_PATH:-$(git rev-parse --show-toplevel)}
 export SF_ARCHON_SCRATCH_ROOT=${SF_ARCHON_SCRATCH_ROOT:-$pane/.pane/scratch/archon-runs}
 export SOFTWARE_FACTORY=${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}
 mkdir -p "$SF_ARCHON_SCRATCH_ROOT"
-exec "${ARCHON:-$HOME/tools/bin/archon}" workflow run sf-ticket "$@"
+source=$(cd "$here/../../../.." && pwd)
+exec "${ARCHON:-$HOME/tools/bin/archon}" workflow run sf-ticket --workflow-source "$source" "$@"
