@@ -79,6 +79,21 @@ def pid_at(checkout, head, ms):
     return (same_change.local_patch_id(main_at(checkout, ms, full), full, cwd=checkout) if full else None), full
 
 
+def changed_lines(checkout, head, ms):
+    base = git(checkout, 'merge-base', main_at(checkout, ms, head), head)
+    text = git(checkout, 'diff', base, head)
+    return [line for line in text.splitlines() if line[:1] in '+-' and not line.startswith(('+++', '---'))]
+
+
+def content_lines(checkout, approved, card):
+    """How many changed lines differ between the approved head's own diff and the re-asked head's: 0 is a pure rebase."""
+    import difflib
+
+    old = changed_lines(checkout, approved['head'], approved['at'])
+    new = changed_lines(checkout, card['head'], card['at'])
+    return sum(1 for line in difflib.ndiff(old, new) if line[:2] in ('- ', '+ '))
+
+
 def replay(checkout, pr_cards):
     """(cards now, cards with the rule, [the re-asks with the patch-ids compared])."""
     approved, saved, reasks = None, 0, []
@@ -95,8 +110,9 @@ def replay(checkout, pr_cards):
                 git(checkout, 'merge-base', main_at(checkout, card['at'], card['head']), card['head']),
                 card['head'],
             )
+            moved = content_lines(checkout, approved, card)
             reasks.append({'approved': approved['head'], 'asked': card['head'], 'approvedPatchId': old, 'askedPatchId': new, 'same': same,
-                           'title': card['title'], 'diff': files})  # fmt: skip
+                           'title': card['title'], 'diff': files, 'contentLines': moved})  # fmt: skip
         if card['merge_card'] and card['merged']:
             approved = card
     return len(pr_cards), len(pr_cards) - saved, reasks
