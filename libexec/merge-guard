@@ -16,6 +16,9 @@ bin/sdlc check reports any merge that skipped the cycle.
   merge-guard install            adds the hook to ~/.claude/settings.json (CLAUDE_SETTINGS overrides), once; every Claude Code session
                                  on this Mac, in any repository, then runs it
   merge-guard check              exit 1 when ~/.claude/settings.json does not run it
+  merge-guard install-shim [--dir D]  links libexec/gh-shim as D/gh (default ~/.local/bin), the `gh` every harness's agents run
+                                 from PATH: `gh pr merge` and a merge through `gh api` pass only on the person's Merge (sf#412)
+  merge-guard check-shim         exit 1 when `gh` on PATH is not the shim
 """
 
 import argparse
@@ -169,14 +172,49 @@ def installed(path):
         return False
 
 
+SHIM = ROOT / 'libexec' / 'gh-shim'
+
+
+def install_shim(folder):
+    """Links the shim as `gh` in `folder`; says when `gh` on PATH is still another one."""
+    folder.mkdir(parents=True, exist_ok=True)
+    link = folder / 'gh'
+    if link.is_symlink() or link.exists():
+        if link.resolve() == SHIM.resolve():
+            print(f'merge-guard: {link} already is the gh shim')
+            return 0
+        print(f'merge-guard: {link} exists and is not the shim; move it, then install again', file=sys.stderr)
+        return 1
+    link.symlink_to(SHIM)
+    print(f'merge-guard: {link} -> {SHIM}')
+    if not shim_on_path():
+        print(f'merge-guard: put {folder} ahead of the real gh on PATH', file=sys.stderr)
+    return 0
+
+
+def shim_on_path():
+    import shutil
+
+    found = shutil.which('gh')
+    return bool(found) and Path(found).resolve() == SHIM.resolve()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('command', choices=['claude-hook', 'install', 'check'])
+    parser.add_argument('command', choices=['claude-hook', 'install', 'check', 'install-shim', 'check-shim'])
+    parser.add_argument('--dir', default=str(Path.home() / '.local' / 'bin'), help='install-shim: the folder for the gh link')
     args = parser.parse_args(argv)
     if args.command == 'claude-hook':
         return claude_hook(sys.stdin)
     if args.command == 'install':
         return install(settings_path())
+    if args.command == 'install-shim':
+        return install_shim(Path(args.dir).expanduser())
+    if args.command == 'check-shim':
+        if shim_on_path():
+            return 0
+        print('merge-guard: `gh` on PATH is not the gh shim; run bin/harness merge-guard install-shim', file=sys.stderr)
+        return 1
     if installed(settings_path()):
         return 0
     print(f'merge-guard: {settings_path()} does not run {MARK}; run bin/harness merge-guard install', file=sys.stderr)

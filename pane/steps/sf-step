@@ -495,6 +495,20 @@ def changes(state):
     record(state, 'changes', f'Your changes went to run {launched["run"]["id"]}.', changes=note, next_run=launched['run']['id'])
 
 
+VISUAL_ASK = 'Are these changes good? The review page is open beside the run'  # the start of sf-ticket's `visual` ask
+
+
+def keep_merge(state, reviewed):
+    """The card's Merge, kept for the reviewed head with who answered it. Pane's run history says `by: you` for Autopilot's
+    answer too (Pane 2.4.253), so who answered comes from Pane's approvals; bin/ship merge refuses any Merge but the person's
+    (sf#412)."""
+    import approvals  # pane/approvals.py, only the merge step reads Pane's approvals
+
+    row = approvals.latest(approvals.answered(), title=VISUAL_ASK, pane=os.environ.get('PANE_SESSION_ID'))
+    ledger.record_decision(state['repo'], state['pr'], reviewed, 'Merge', page=state.get('shown_page'), via='sf-ticket visual',
+                           by=row and row['by'], approval=row and row['id'], patch_id=state.get('reviewed_patch_id'))  # fmt: skip
+
+
 def merge(state):
     """The owner pressed Merge: our merge script at the head the page shows, never a merge of anything pushed after it."""
     head, reviewed = git('rev-parse', 'HEAD'), state.get('reviewed_head', '')
@@ -512,7 +526,7 @@ def merge(state):
     if reviewed and remote and (rebased or (head == reviewed and remote == reviewed)):
         # The profile reaches `ship` only from the card's Merge (visual); that answer is kept for this exact head (fix 8), which
         # bin/ship merge requires. A head pushed after the page has none, so it never merges on this answer.
-        ledger.record_decision(state['repo'], state['pr'], reviewed, 'Merge', page=state.get('shown_page'), via='sf-ticket visual')
+        keep_merge(state, reviewed)
     if not reviewed or (not rebased and (head != reviewed or remote != reviewed)):
         raise Stop(
             'stale',

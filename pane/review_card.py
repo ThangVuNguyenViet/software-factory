@@ -4,9 +4,10 @@ right?" for an audit), with 3 to 5 suggested answers (pane/choices.py), exactly 
 first choice).
 
     card(kind, recommend, others, ...)    the card, refused unless its answers keep the rule (answers_problem)
-    post(card, folder, artifact, links, extra)
+    post(card, folder, artifact, links, extra, decision='pr')
                                           asks it: in a Pane Session through the orchestrator (`runpane report --state blocked
-                                          --choices`, cards.relay), elsewhere with `runpane notify` (cards.ask); records it
+                                          --choices`, cards.relay), elsewhere with `runpane notify` (cards.ask); records it;
+                                          decision='pr' marks a PR's card as the person's alone and keeps who answered (sf#412)
     ask_choices(card, folder, ...)        asks any 3-answer card the same way and returns (result, via); records nothing
                                           (pane/next_work.py asks the next-work card through it)
     handed(card, folder, artifact)        records a card the step handed to the orchestrator as its blocked report itself
@@ -37,9 +38,10 @@ import sys
 import time
 from pathlib import Path
 
+import approvals
 import cards
-import readable
 import choices as pane_choices
+import readable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
 import carry
@@ -49,6 +51,7 @@ AUDIT = 'Is this finding right?'
 PROPOSAL = 'Start these workstreams?'  # a proposal page's card (pane/proposals.py): nothing starts before its answer
 TITLES = {'review': REVIEW, 'audit': AUDIT, 'proposal': PROPOSAL}
 RECORD = 'final-card.json'
+PERSON_ONLY = 'Only your answer merges this PR; an answer from Autopilot does not.'  # a PR's decision card (sf#412)
 ANSWERS = pane_choices.LEAST  # a card() builds the recommended answer and 2 others
 
 
@@ -89,13 +92,21 @@ def in_session():
     return cards.asker() == 'session'
 
 
-def post(the_card, folder, artifact, links=(), extra=(), pr=None, head=None, repo=None):
+def post(the_card, folder, artifact, links=(), extra=(), pr=None, head=None, repo=None, decision=None):
     """Asks the card and records it with its answer. Raises cards.Unavailable or cards.Refused when it reached nobody.
     With pr and head (and repo, the PR's checkout) a card that comes back after an earlier decision says what changed since, and
-    the answer is stored for the next one."""
+    the answer is stored for the next one.
+
+    decision='pr' marks a PR's decision card as the person's alone (sf#412): its words say so, and who answered (`by`, 'you' for
+    the person) and the card's id (`approval`) are kept in the record and returned in the result. A relayed card's answer says
+    who gave it; a notify card's does not (Pane 2.4.253), so it is read from Pane's approvals (pane/approvals.py). Only the
+    person's Merge merges (pane/open_prs.py merge_refusal)."""
     problem = answers_problem(the_card['choices'])
     if problem:
         raise BadCard(problem)
+    if decision == 'pr' and PERSON_ONLY not in the_card['why']:
+        the_card = {**the_card, 'why': f'{the_card["why"]} {PERSON_ONLY}'.strip()}
+    asked_ms = int(time.time() * 1000)
     now = change_at(repo, head) if pr and head else None
     line = repeat_line(earlier_decision(repo, pr), now) if now else ''
     if line:
@@ -107,11 +118,23 @@ def post(the_card, folder, artifact, links=(), extra=(), pr=None, head=None, rep
     except readable.Unreadable as why:
         raise cards.Refused(f'the card was not posted: {why}') from None
     result, via = ask_choices(the_card, folder, artifact, links, extra)
+    if decision == 'pr':
+        result = {**result, **answered_by(the_card, result, links, pr, asked_ms)}
     key = answer_key(the_card, result)
-    write(folder, the_card, artifact, via, answer=result, key=key)
+    write(folder, the_card, artifact, via, answer=result, key=key, by=result.get('by'), approval=result.get('approval'))
     if now:
         remember(repo, pr, now, approved=bool(key) and key == recommended_key(the_card), key=key)
     return key, result
+
+
+def answered_by(the_card, result, links, pr, asked_ms):
+    """{by, approval} of a PR decision card's answer: what the relayed answer says, else the newest answered card in Pane's
+    approvals with this title and PR link, answered since it was asked; {by: None} when Pane does not say."""
+    if result.get('by'):
+        return {'by': result['by'], 'approval': result.get('approval')}
+    number = pr or next((m.group(1) for link in links for m in [re.search(r'/pull/(\d+)', str(link.get('url') or ''))] if m), None)
+    row = approvals.latest(approvals.answered(), title=the_card['title'], pr=number, since_ms=asked_ms - 1000)
+    return {'by': row['by'], 'approval': row['id']} if row else {'by': None, 'approval': None}
 
 
 def ask_choices(the_card, folder, artifact=None, links=(), extra=(), status_name='final-card-status.json'):
@@ -211,7 +234,7 @@ def earlier_decision(repo, pr):
 
 def remember(repo, pr, change, approved, key=''):
     """Stores the person's decision on this PR at this head, for the card that comes back after it."""
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    stamp = datetime.datetime.now(datetime.UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
     carry.write_json(decision_path(repo, pr), {**change, 'approved': approved, 'key': key, 'decidedAt': stamp})
 
 
@@ -277,9 +300,11 @@ def handed(the_card, folder, artifact):
     write(Path(folder), the_card, artifact, 'report', answer=None, key='')
 
 
-def write(folder, the_card, artifact, via, answer, key):
+def write(folder, the_card, artifact, via, answer, key, by=None, approval=None):
     record = {'title': the_card['title'], 'kind': the_card['kind'], 'choices': the_card['choices'], 'artifact': str(artifact or ''),
               'via': via, 'answer': answer, 'key': key, 'at': time.strftime('%Y-%m-%dT%H:%M:%S%z')}  # fmt: skip
+    if by or approval:
+        record.update(by=by, approval=approval)
     Path(folder).mkdir(parents=True, exist_ok=True)
     (Path(folder) / RECORD).write_text(json.dumps(record, indent=1))
 

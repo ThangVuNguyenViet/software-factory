@@ -79,6 +79,7 @@ MERGE_DELAY = float(os.environ.get('MATT_BATCH_MERGE_DELAY') or 5)  # seconds be
 TRANSIENT = re.compile(r'\b5\d\d\b|bad gateway|service unavailable|timed? ?out|not mergeable yet|connection (reset|refused)', re.IGNORECASE)
 sys.path.insert(0, str(SF / 'pane'))
 sys.path.insert(0, str(SF / 'libexec'))
+import approvals
 import batch_page
 import branches
 import cards
@@ -95,6 +96,7 @@ import workers
 
 sys.path.insert(0, str(SF / 'loop' / 'scripts'))
 import ledger
+import open_prs  # merge_refusal, the one merge check (sf#412)
 
 BATCH_LINE = re.compile(r'^Batch: (\S+)$', re.MULTILINE)
 MEMBER_LINE = re.compile(r'^Member: (\S+)$', re.MULTILINE)
@@ -941,7 +943,7 @@ def decide():
     the_card = decision_card(t)
     links = [{'label': f'PR #{t["pr"]}', 'url': t['url']}]
     try:
-        key, result = review_card.post(the_card, SCRATCH, t['page'], links, pr=t['pr'], head=t['head'], repo=WORKTREE)
+        key, result = review_card.post(the_card, SCRATCH, t['page'], links, pr=t['pr'], head=t['head'], repo=WORKTREE, decision='pr')
     except cards.Asked as why:
         raise Stop(str(why)) from None  # a bare Pane's one card is out already; a second report would replace it
     except (cards.Unavailable, cards.Refused) as why:
@@ -949,7 +951,7 @@ def decide():
         raise Stop(f'the card reached nobody, so the typed decision asks it: {why}') from None
     pick = key if key in (MERGE, SEND_BACK) else HOLD
     note = '\n'.join(cards.notes(result))
-    record_pick(t, pick, note, 'card')
+    record_pick(t, pick, note, 'card', by=result.get('by'), approval=result.get('approval'))
     if pick == SEND_BACK:
         send_back(t, note)
     print(f'#{t["pr"]}: {pick}')
@@ -962,23 +964,36 @@ def repo_of(t):
     return found.group(1)
 
 
-def record_pick(t, pick, note, via):
-    """The person's answer for THIS head (decision.json, and the ledger's decisions/ for every merge script, fix 8): a later head,
-    a send-back's fix pushed to the same PR or a new PR, has none until its own page gets its own card."""
+def record_pick(t, pick, note, via, by=None, approval=None):
+    """The answer for THIS head (decision.json, and the ledger's decisions/ for every merge script, fix 8): a later head,
+    a send-back's fix pushed to the same PR or a new PR, has none until its own page gets its own card. `by` is who answered: only
+    the person's Merge merges (sf#412)."""
     # with the head and patch-id the person approved (token retro 1), so a later same-content rebase merges with no new card
-    record = {'pick': pick, 'note': note, 'head': t['head'], 'pr': t['pr'], **same_change.approved(t['head'], t.get('patchId'))}
+    record = {'pick': pick, 'note': note, 'head': t['head'], 'pr': t['pr'], 'by': by, **same_change.approved(t['head'], t.get('patchId'))}
     (SCRATCH / 'decision.json').write_text(json.dumps(record, indent=1))
-    ledger.record_decision(repo_of(t), t['pr'], t['head'], pick, page=t.get('page'), via=via, note=note)
+    ledger.record_decision(repo_of(t), t['pr'], t['head'], pick, page=t.get('page'), via=via, note=note, by=by, approval=approval,
+                           patch_id=t.get('patchId'))  # fmt: skip
+
+
+TYPED_DECISION = "Are these changes good? This PR's review page"  # the start of sf-matt-ticket's typed `decision` ask
+
+
+def typed_answerer():
+    """(by, approval id) of the typed decision ask this run's Pane got: Pane's run history says `by: you` for every card answer,
+    Autopilot's too (Pane 2.4.253), so who answered is read from Pane's approvals; (None, None) when Pane does not say."""
+    row = approvals.latest(approvals.answered(), title=TYPED_DECISION, pane=os.environ.get('PANE_SESSION_ID'))
+    return (row['by'], row['id']) if row else (None, None)
 
 
 def do_recommended():
     """The typed card's recommended answer: exit 0 when that is Merge (the merge step follows), else send it back and exit 1."""
     t = ticket()
+    by, approval = typed_answerer()
     if recommended(t) == MERGE:
-        record_pick(t, MERGE, '', 'typed card')
-        print(f'#{t["pr"]}: merge recommended')
+        record_pick(t, MERGE, '', 'typed card', by=by, approval=approval)
+        print(f'#{t["pr"]}: merge recommended' + ('' if by == approvals.PERSON else f' (answered by {by or "someone Pane did not name"})'))
         return
-    record_pick(t, SEND_BACK, '', 'typed card')
+    record_pick(t, SEND_BACK, '', 'typed card', by=by, approval=approval)
     send_back(t, '')
     raise Stop(f'#{t["pr"]} goes back to the builder: {why_line(t)}')
 
@@ -1066,7 +1081,9 @@ def merge():
 def merge_once():
     t = ticket()
     page_was_opened(t)
-    problem = review_card.require(SCRATCH, t['page']) or ledger.merge_decision_problem(repo_of(t), t['pr'], t['head'])
+    problem = review_card.require(SCRATCH, t['page']) or open_prs.merge_refusal(
+        repo_of(t), t['pr'], t['head'], patch=t.get('patchId') or ''
+    )
     if problem:
         raise Stop(f'#{t["pr"]} is not merged: {problem}')
     at, same = merge_head(t)

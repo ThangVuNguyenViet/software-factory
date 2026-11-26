@@ -221,9 +221,9 @@ class OpenPrCheck(unittest.TestCase):
         sources.write_text(json.dumps(SOURCES))
         os.environ['TICKET_SOURCES'] = str(sources)
         try:
-            self.assertIn('no Merge answer', open_prs.merge_refusal('o/baron', 7, HEAD, DIFF))
-            ledger._write_atomic(ledger.root() / 'decisions' / f'{ledger.slug("o/baron", 7)}@{HEAD}.json', {'pick': 'Merge'})
-            self.assertIsNone(open_prs.merge_refusal('o/baron', 7, HEAD, DIFF))
+            self.assertIn('no Merge answer', open_prs.merge_refusal('o/baron', 7, HEAD, DIFF, answers=[]))
+            ledger._write_atomic(ledger.root() / 'decisions' / f'{ledger.slug("o/baron", 7)}@{HEAD}.json', {'pick': 'Merge', 'by': 'you'})
+            self.assertIsNone(open_prs.merge_refusal('o/baron', 7, HEAD, DIFF, answers=[]))
             self.assertIsNone(open_prs.merge_refusal('o/software-factory', 1, HEAD))
         finally:
             os.environ.pop('TICKET_SOURCES')

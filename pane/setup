@@ -15,6 +15,8 @@
                                         active run of it (Pane reads the file live and does not pin a run's version, so a swap
                                         changes runs already under way, sf#297); otherwise the old file stays, the note names the
                                         runs holding it, and a rerun after they end installs it. --replace swaps it anyway
+  pane/setup bootstrap [--dir D]        a new machine: pane/profile_sync.py bootstrap (the checkout at origin/main in D, the profiles,
+                                        the profile-sync service and the queue keeper's service, loaded)
 
 The full check adds the settings the owner agreed on 2026-11-19 (Autopilot on 2026-11-20), which this script reads and never changes:
   Profiles on                (config.json profilesEnabled; Settings > Advanced > Experimental > Profiles)
@@ -23,6 +25,8 @@ The full check adds the settings the owner agreed on 2026-11-19 (Autopilot on 20
   Attention inbox on         (sessions.db user_preferences sidebar_attention_inbox; Settings > Advanced > Experimental > Attention inbox)
   Headless daemon installed  (a LaunchAgent on macOS, a systemd user service such as pane-remote-daemon on Linux, that runs Pane with
                              --daemon-headless for this PANE_DIR), so runs go on with the app closed
+  Merged is live (sf#411)    the checkout (SF_CHECKOUT, default ~/Workspace/software-factory) is on main and not behind origin/main,
+                             the queue keeper's service is loaded and its last pass is under 15 minutes old (pane/live.py)
 and compares the Pane version with the one the profiles were last tested on (pane/pane.json, a note only: an update never blocks).
 
 PANE_DIR (default ~/.pane) picks the Pane; SF_RUNPANE, SF_PANE_APP, SF_PANE_LAUNCH_AGENTS, SF_SYSTEMD_USER_DIR, SF_PANE_PLATFORM and
@@ -310,11 +314,19 @@ def version_notes():
     return []
 
 
+def live_problems():
+    """Merged is not live (sf#411): the checkout is behind origin/main or off main, or the queue keeper is not loaded or stale."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import live
+
+    return live.problems()
+
+
 def check(start_only):
     problems = start_problems()
     notes = []
     if not start_only:
-        problems += setting_problems() + daemon_problems()
+        problems += setting_problems() + daemon_problems() + live_problems()
         notes = version_notes()
     return problems, notes
 
@@ -446,7 +458,12 @@ def main(argv=None):
     installing = sub.add_parser('install')
     installing.add_argument('--replace', action='store_true')
     installing.add_argument('--json', action='store_true')
+    booting = sub.add_parser('bootstrap', help='pane/profile_sync.py bootstrap: checkout, profiles, services, the keeper loaded')
+    booting.add_argument('--dir', default=str(Path.home() / 'Workspace' / 'software-factory'))
     args = parser.parse_args(argv)
+    if args.command == 'bootstrap':
+        script = Path(__file__).resolve().parent / 'profile_sync.py'
+        return subprocess.run([sys.executable, str(script), 'bootstrap', '--dir', args.dir], check=False).returncode
     if args.command == 'install':
         return install(args.replace, args.json)
     if args.drift:
