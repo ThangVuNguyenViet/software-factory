@@ -15,7 +15,8 @@ report's request.json, else the newest PR commit GitHub marks `ship/reviewed` su
            (owner, 2026-11-12, every project).
   unknown  no review page is on record: one plain note. Nothing is reverted.
 A merge whose code review had not finished gets one more plain line, and nothing else. No path in this file reverts anything.
-A software-factory merge also runs `bin/sdlc sync pull`, which brings the main checkout's sdlc/WORKFLOW.md up to the merge.
+A software-factory merge also runs `bin/sdlc sync pull`, which brings the main checkout's sdlc/WORKFLOW.md up to the merge, and then
+`pane/profile_sync.py sync`, which installs the merged Pane profiles (a profile a run holds waits for the run to end).
 Each merge is handled once (loop/scripts/ledger.py, keyed repo, PR and merged head), whether the owner's local merge button
 or GitHub's merge event sees it first; the other path only acknowledges it.
 """
@@ -248,6 +249,22 @@ def sync_shared_rules(repo, root=ROOT):
     return {'ok': sdlc.returncode == 0, 'lines': lines[-40:]}
 
 
+def sync_profiles(root=ROOT):
+    """After a software-factory merge (its main checkout already fast-forwarded): install the merged Pane profiles and skills into this
+    machine's Pane (pane/profile_sync.py sync: never --replace; a profile a run holds installs on the next idle event or heartbeat)."""
+    done = run(sys.executable, str(root / 'pane' / 'profile_sync.py'), 'sync', cwd=root)
+    try:
+        shown = json.loads((done.stdout or '').strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {'ok': False, 'lines': (done.stdout + done.stderr).strip().splitlines()[-10:]}
+    return {
+        'ok': not shown.get('drift'),
+        'installed': shown.get('installed') or [],
+        'kept': shown.get('kept') or [],
+        'drift': [item.get('line') for item in shown.get('drift') or []],
+    }
+
+
 def settle_claimed(repo, pr, head, reviewed, merge_commit, review=None, rebased=None, pull=None):
     """The merge reaction, run only by the path that claimed the merge. A head the merge button rebased onto current main counts as
     the reviewed commit: the click named `rebased['from']`, the gate passed on `rebased['to']`."""
@@ -271,6 +288,7 @@ def settle_claimed(repo, pr, head, reviewed, merge_commit, review=None, rebased=
     rules = sync_shared_rules(repo)
     if rules is not None:
         outcome['rules_synced'] = rules
+        outcome['profiles_synced'] = sync_profiles()
     return outcome
 
 
