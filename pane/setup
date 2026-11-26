@@ -349,10 +349,9 @@ def pi_model_notes():
     found = pi_default()
     if found['model'] == SONNET:
         return []
-    return [
-        f'Pi\'s default model is {found["model"] or "not set"} ({found["file"]}); orchestrators and unpinned workers take it. '
-        f'Set it to {SONNET} with `pane/setup install --pi-default-model`; Opus only per Session through its launchCommand'
-    ]
+    now = f'Pi\'s default model is {found["model"] or "not set"} ({found["file"]}); orchestrators and unpinned workers take it. '
+    fix = f'Set it to {SONNET} with `pane/setup install --pi-default-model`; Opus only per Session through its launchCommand'
+    return [now + fix]
 
 
 def install_pi_model(as_json=False):
