@@ -2,7 +2,7 @@
 # (or --agent-harness <agent>=<cli>). A batch carries that harness to every ticket and review run it starts (sf#345).
 # sf-matt-pocock (sf#336): the entry of Matt Pocock's main flow (the ask-matt skill) as a Pane profile, with no ship gate.
 # Pane starts every run at flow.start, so the first step routes the request, by code first (pane/steps/matt-route: issue numbers, URLs,
-# keywords) and by the router agent only when the code is unsure: an idea is grilled in rounds and turned into a spec and tickets;
+# keywords) and by one read-only router ask (matt-route judge) only when the code is unsure: an idea is grilled in rounds and turned into a spec and tickets;
 # tickets (or bugs, or PRs to fix) go straight to planning a batch; "just do it" skips the grill and the spec and builds at once. A batch is the tickets that are
 # unblocked now. One step, `launch` (pane/steps/matt-batch), launches one sf-matt-ticket run per ticket (3 at a time) and waits for
 # all of them. There is no batch page and no batch merge (owner, 2026-11-26): each ticket run builds its PR's own review page
@@ -15,13 +15,15 @@
 # installed by pane/setup.
 format: pane-profile/1
 name: sf-matt-pocock
-version: 0.5.0
+version: 0.5.1
 title: Matt Pocock's flow, from an idea to a batch of tickets
 description: A route step picks the entry; ideas are grilled in rounds you answer on cards, written up as a spec and tickets, and every unblocked ticket starts building in its own Pane, each PR with its own review page and decision.
 loop_limit: 3
 
 agents:
   router:
+    # The route step is code (pane/steps/matt-route judge): it asks this agent's CLI (claude or codex; Pi cannot ask, so claude)
+    # one read-only question and always ends with a defined outcome, so no router tab can close unreported (owner, 2026-11-26).
     # Sonnet: on 21 Nov it matched Opus on 20 of 20 real route calls; Haiku matched 17 of 20 (tools/model-eval/route).
     runs: pi/claude-sonnet-5-5
     effort: medium
@@ -52,11 +54,14 @@ flow:
   do-it:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-route" do-it'
     title: Build it now, no grill or spec
-  # judgement: read an ambiguous request and decide idea, tickets or just do it (only reached when the code classifier cannot tell)
+  # The rules could not tell: one read-only model ask decides idea, tickets or just do it, as code, so the step always reports.
   route:
-    agent: router
-    goal: "The rules in pane/steps/matt-route could not tell, so decide where this request enters Matt Pocock's flow and change nothing: read the ask-matt skill (~/.pane/profiles/skills/ask-matt/SKILL.md), the request, the repo's CONTEXT.md and the issues and PRs it names. idea: something to sharpen before anything is built; tickets: agent-ready tickets, bugs or PR fixes to build now, or the next batch of a ticket map; just do it: a small, clear change that needs no grill and no spec. Say in one line why"
-    outcomes: { idea: grill, tickets: plan-batch, just do it: do-it }
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-route" judge sf-matt-pocock'
+    title: Ask the router where the request enters
+    outcomes: { decided: is-tickets, failed: route-failed }
+  route-failed:
+    ask: "The router could not decide where this request enters (the route tab says why). Pick the entry"
+    choices: { idea: grill, tickets: plan-batch, just do it: do-it }
   # judgement: ask the questions that sharpen an idea and judge when understanding is shared
   grill:
     agent: griller
@@ -107,16 +112,6 @@ flow:
     choices: { try again: launch, end: end }
 
 samples:
-  route:
-    just do it:
-      - "just do it: a one-line copy fix, no open question"
-      - "just do it: rename the Settings tab, nothing to decide"
-    idea:
-      - "idea: 'let brands answer where-is-my-order' has no agreed shape yet"
-      - "idea: a new onboarding screen with open questions about who sees it"
-    tickets:
-      - "tickets: #389 and #390 are agent-ready with acceptance criteria"
-      - "tickets: the next batch of the map in #401"
   grill:
     round ready:
       - "Round 1: 1. Who owns the order source? (rec: the brand's backend) 2. Timeout? (rec: 5s)"
@@ -160,7 +155,9 @@ runs:
     - plan-batch: "batch ready #1"
   cards-again:
     - classify: unsure
-    - route: "idea #1"
+    - route: decided
+    - is-tickets: other
+    - is-do-it: idea
     - grill: "round ready #1"
     - post-round: unavailable
     - post-again: Post the round again
@@ -173,7 +170,9 @@ runs:
     - plan-batch: "batch ready #1"
   revise-spec:
     - classify: unsure
-    - route: "idea #1"
+    - route: decided
+    - is-tickets: other
+    - is-do-it: idea
     - grill: "round ready #1"
     - post-round: answered
     - grill: "understood #1"
@@ -188,7 +187,9 @@ runs:
     - plan-batch: "batch ready #1"
   cards-unavailable:
     - classify: unsure
-    - route: "idea #1"
+    - route: decided
+    - is-tickets: other
+    - is-do-it: idea
     - grill: "round ready #1"
     - post-round: answered
     - grill: "understood #1"
@@ -206,7 +207,14 @@ runs:
     - is-do-it: just do it
   router-says-just-do-it:
     - classify: unsure
-    - route: "just do it #1"
+    - route: decided
+    - is-tickets: other
+    - is-do-it: just do it
+  router-cannot-decide:
+    - classify: unsure
+    - route: failed
+    - route-failed: tickets
+    - plan-batch: "batch ready #1"
   batch-smooth:
     - classify: decided
     - is-tickets: tickets

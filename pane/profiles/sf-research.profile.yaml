@@ -4,13 +4,15 @@
 # The owner decides at the end: proceed to sf-matt-pocock, or stop at research only.
 format: pane-profile/1
 name: sf-research
-version: 0.1.3
+version: 0.1.4
 title: Pre-build research — UI competitors, SOTA architecture, or both
 description: Routes a request to UI/product research (crawl competitors, real trials, references), SOTA/architecture research (primary sources, specs, benchmarks, ADRs), or both. The owner reviews the findings and decides whether to proceed to sf-matt-pocock or stop.
 loop_limit: 3
 
 agents:
   router:
+    # The route step is code (pane/steps/matt-route judge): it asks this agent's CLI (claude or codex; Pi cannot ask, so claude)
+    # one read-only question and always ends with a defined outcome, so no router tab can close unreported (owner, 2026-11-26).
     runs: pi/claude-sonnet-5-5
     effort: medium
     skills: [ask-matt]
@@ -25,11 +27,22 @@ agents:
 
 flow:
   start: route
-  # judgement: classify a research request as UI, architecture or both
+  # One read-only model ask classifies the request as ui, architecture or both, as code, so the step always reports.
   route:
-    agent: router
-    goal: "Classify this research request and change nothing: read the ask-matt skill (~/.pane/profiles/skills/ask-matt/SKILL.md), the request, the repo's CONTEXT.md and what it names. ui: UI, product, competitor UX or design research. architecture: non-UI SOTA system design, architecture, library or protocol research. both: the request needs both product discovery and architecture research. Say in one line why"
-    outcomes: { ui: ui-research, architecture: sota-research, both: sota-research-first }
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-route" judge sf-research'
+    title: Ask the router what research this needs
+    outcomes: { decided: is-ui, failed: route-failed }
+  is-ui:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-route" is ui'
+    title: Is it UI research
+    outcomes: { ui: ui-research, other: is-architecture }
+  is-architecture:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-route" is architecture'
+    title: Is it architecture research
+    outcomes: { architecture: sota-research, both: sota-research-first }
+  route-failed:
+    ask: "The router could not classify this research request (the route tab says why). Pick the research"
+    choices: { ui: ui-research, architecture: sota-research, both: sota-research-first }
   # --- UI research (procedures/ui-research) ---
   # judgement: study competitor products and judge which screens are the best reference
   ui-research:
@@ -108,16 +121,6 @@ flow:
     choices: { Try again: handoff, End: end }
 
 samples:
-  route:
-    ui:
-      - "ui: the request is about competitor onboarding flows and their UX"
-      - "ui: the request wants a comparison of competitor pricing pages"
-    architecture:
-      - "architecture: the request is about choosing a state management library"
-      - "architecture: the request asks how to structure the API gateway"
-    both:
-      - "both: the request wants competitor UX research and a system design for the backend"
-      - "both: the request needs product discovery of competitor dashboards plus architecture for the data pipeline"
   ui-research:
     done:
       - "crawl.json, walkthrough.json, research.md and references.json written; verdict page published"
@@ -169,19 +172,24 @@ samples:
 
 runs:
   ui-only:
-    - route: "ui #1"
+    - route: decided
+    - is-ui: ui
     - ui-research: "done #1"
     - research-page: built
     - decide-research: decided
     - route-research: proceed
   architecture-only:
-    - route: "architecture #1"
+    - route: decided
+    - is-ui: other
+    - is-architecture: architecture
     - sota-research: "done #1"
     - research-page: built
     - decide-research: decided
     - route-research: done
   both-with-sign-in:
-    - route: "both #1"
+    - route: decided
+    - is-ui: other
+    - is-architecture: both
     - sota-research-first: "done #1"
     - ui-research-both: "needs sign-in #1"
     - sign-in-both: "Signed in - continue"
@@ -190,7 +198,9 @@ runs:
     - decide-research: decided
     - route-research: proceed
   architecture-with-question:
-    - route: "architecture #1"
+    - route: decided
+    - is-ui: other
+    - is-architecture: architecture
     - sota-research: "needs you #1"
     - answer-research: answered
     - sota-research: "done #2"
@@ -198,14 +208,24 @@ runs:
     - decide-research: unavailable
     - decide: "Done (research only)"
   ui-then-architecture:
-    - route: "ui #1"
+    - route: decided
+    - is-ui: ui
     - ui-research: "needs architecture #1"
     - sota-research-after-ui: "done #1"
     - research-page: built
     - decide-research: decided
     - route-research: proceed
+  router-cannot-decide:
+    - route: failed
+    - route-failed: ui
+    - ui-research: "done #1"
+    - research-page: built
+    - decide-research: decided
+    - route-research: proceed
   architecture-then-ui:
-    - route: "architecture #1"
+    - route: decided
+    - is-ui: other
+    - is-architecture: architecture
     - sota-research: "needs ui #1"
     - ui-research-after-sota: "done #1"
     - research-page: failed
