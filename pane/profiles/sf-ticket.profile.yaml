@@ -157,5 +157,5 @@ runs:
     - asks: done
     - try-it: "passed #1"
     - page: built
-    - visual: "Do what is recommended: merge it at the head the page shows"
+    - visual: "Merge it at the head the page shows"
     - ship: merged

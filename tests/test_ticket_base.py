@@ -393,11 +393,13 @@ class Profile(unittest.TestCase):
         self.assertIn('outcomes: { approved: gate, findings: again }', flow)
         self.assertIn('outcomes: { passed: ready, failed: again }', flow)
         self.assertIn('outcomes: { next round: build, limit reached: end }', flow)
-        self.assertIn('outcomes: { ui: reference, plain: review }', flow)
+        # Token retro 3: the plain path reaches the reviewer through `seen` (same patch-id: no agent).
+        self.assertIn('outcomes: { ui: reference, plain: seen }', flow)
+        self.assertIn('outcomes: { reused: seen-verdict, new: review }', flow)
         self.assertNotIn('approved: ready', flow)
 
     def test_the_version_is_bumped(self):
-        self.assertRegex(self.text, r'version: 0\.6\.\d+')
+        self.assertRegex(self.text, r'version: 0\.7\.\d+')
 
 
 if __name__ == '__main__':
