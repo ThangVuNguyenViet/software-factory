@@ -105,7 +105,8 @@ class Pane:
 
     def command(self, prompt, checkout, profile=None):
         session = ['--session', self.joins] if self.joins else []
-        return [self.binary, 'profiles', 'launch', profile or self.profile, '--prompt', prompt, '--repo', str(checkout or ROOT), *session, '--yes', '--json']
+        launch = ['profiles', 'launch', profile or self.profile, '--prompt', prompt, '--repo', str(checkout or ROOT)]
+        return [self.binary, *launch, *session, '--yes', '--json']
 
     def join(self, done):
         """The started run's Pane associated with the run's Session, so its worker is never in a bare Pane; True when Pane took it."""

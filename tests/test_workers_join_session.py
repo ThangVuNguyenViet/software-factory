@@ -91,13 +91,19 @@ class Launch(WithFake):
 
 class OnePathToAsk(WithFake):
     def test_a_session_worker_never_calls_notify(self):
-        with mock.patch.dict(os.environ, {'PANE_PANEL_ID': 'tab-1', 'PANE_SESSION_DIR': str(self.root)}), self.assertRaises(cards.Unavailable) as raised:
+        with (
+            mock.patch.dict(os.environ, {'PANE_PANEL_ID': 'tab-1', 'PANE_SESSION_DIR': str(self.root)}),
+            self.assertRaises(cards.Unavailable) as raised,
+        ):
             cards.ask(CARD)
         self.assertNotIsInstance(raised.exception, cards.Asked)
         self.assertEqual(self.calls(), [], 'nothing posted: the step hands the card to its orchestrator')
 
     def test_a_bare_worker_asks_once_by_its_blocked_report_with_the_cards_buttons(self):
-        with mock.patch.dict(os.environ, {'PANE_PANEL_ID': 'tab-1', 'PANE_SCRATCH_DIR': str(self.root)}), self.assertRaises(cards.Asked) as raised:
+        with (
+            mock.patch.dict(os.environ, {'PANE_PANEL_ID': 'tab-1', 'PANE_SCRATCH_DIR': str(self.root)}),
+            self.assertRaises(cards.Asked) as raised,
+        ):
             cards.ask(CARD)
         self.assertIn('Autopilot relays it', str(raised.exception))
         self.assertEqual(self.calls(['notify']), [], 'a bare worker never calls notify')
