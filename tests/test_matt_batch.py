@@ -61,8 +61,9 @@ FAKE_RUNPANE = textwrap.dedent("""\
         if os.environ.get('FAKE_PANELS_FAIL'):
             print(json.dumps({'ok': False, 'error': {'message': 'File path must be inside the Pane worktree'}}))
             sys.exit(1)
-        print(json.dumps({'ok': True, 'paneId': os.environ.get('PANE_SESSION_ID'), 'panelId': f'panel-{len(state["pages"])}',
-                          'type': 'editor', 'filePath': args[3]}))
+        # as Pane 2.4.253 answers: --url opens a browser panel and names its url, --file an editor panel and its file
+        shown = {'type': 'browser', 'url': args[3]} if args[2] == '--url' else {'type': 'editor', 'filePath': args[3]}
+        print(json.dumps({'ok': True, 'paneId': os.environ.get('PANE_SESSION_ID'), 'panelId': f'panel-{len(state["pages"])}', **shown}))
     elif args[:2] == ['pr', 'watch']:
         state.setdefault('watches', []).append(args[2:])
         json.dump(state, open(state_path, 'w'))
@@ -572,7 +573,7 @@ class MattBatch(unittest.TestCase):
         record = json.loads((scratch / 'page-opened.json').read_text())
         self.assertEqual(record['page'], str(scratch / 'review.html'))
         self.assertEqual(record['panelId'], 'panel-1')
-        self.assertEqual(record['result']['filePath'], str(scratch / 'review.html'))
+        self.assertEqual(record['result'], dict(record['result'], type='browser', url=(scratch / 'review.html').as_uri()))
         opened = self.step('opened', 'solo', scratch=scratch)
         self.assertEqual(opened.returncode, 0, opened.stderr)
         self.assertIn('open in panel panel-1', opened.stdout)
