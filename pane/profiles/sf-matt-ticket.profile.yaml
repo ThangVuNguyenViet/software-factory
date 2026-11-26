@@ -25,7 +25,7 @@
 # and a conflict or a failing check on this PR comes back to it.
 format: pane-profile/1
 name: sf-matt-ticket
-version: 0.8.0
+version: 0.7.2
 title: Build one ticket of a batch, test-first, with a two-axis review
 description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR gets its own review page and its own decision card (Are these changes good?).
 loop_limit: 6

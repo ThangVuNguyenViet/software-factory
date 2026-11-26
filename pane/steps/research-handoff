@@ -32,7 +32,14 @@ import review_card
 import workers
 
 ARTIFACT_NAMES = {'research.md', 'references.json', 'crawl.json', 'walkthrough.json', 'research.html', 'compare.html', 'notes.md'}
-RESEARCH_STEPS = {'research'}
+RESEARCH_STEPS = {
+    'ui-research',
+    'ui-research-both',
+    'ui-research-after-sota',
+    'sota-research',
+    'sota-research-first',
+    'sota-research-after-ui',
+}
 BUILDERS = {'sf-matt-pocock', 'sf-matt-ticket'}
 REF = re.compile(r'(?<![\w/])(?:[\w.-]+/[\w.-]+)?#(\d+)\b')
 POLL = float(os.environ.get('HANDOFF_POLL') or 20)

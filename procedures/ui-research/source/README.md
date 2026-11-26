@@ -8,7 +8,7 @@ description cites them.
 The capture is hackathon-138's own (`/tmp/lp138/shoot.sh`: headless Chrome at 1440 wide), which needs no harness
 (software-factory#176). It lives under `procedures/` beside the
 ship procedure; `skills/ui-research` links to it, `.claude/skills/ui-research` makes it visible to Claude Code and `bin/agent-skills`
-to Pi. The sf-research researcher follows its SKILL.md when it uses this skill; its input holds `topic`, `screen` and `minimum`.
+to Pi. The sf-research profile's ui-research step follows its SKILL.md; its input holds `topic`, `screen` and `minimum`.
 The owner's verdicts (software-factory#221, moved to Pane in #346) are given on Pane Approvals cards: `scripts/page.py` draws a read-only page the
 step opens beside the run, and `scripts/ask_verdicts.py` posts the cards and writes the `verdicts` folder that `bin/sdlc reference-verdicts --verdicts`
 reads. No claude.ai artifact is made; a folder saved from an older artifact page is still read.
