@@ -66,8 +66,16 @@ class PageWatchesThePr(unittest.TestCase):
         self.sf = self.root / 'sf'
         # sf-step imports its Pane helpers from the software-factory it runs in.
         (self.sf / 'pane').mkdir()
-        for module in ('branches.py', 'page_opened.py', 'worker_contract.py', 'workers.py', 'proposals.py', 'cards.py', 'review_card.py',
-                       'choices.py'):
+        for module in (
+            'branches.py',
+            'page_opened.py',
+            'worker_contract.py',
+            'workers.py',
+            'proposals.py',
+            'cards.py',
+            'review_card.py',
+            'choices.py',
+        ):
             (self.sf / 'pane' / module).write_text((ROOT / 'pane' / module).read_text())
         (self.sf / 'libexec').mkdir()
         for module in ('same_change.py', 'carry.py'):  # review_card imports carry (#396)

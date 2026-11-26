@@ -68,8 +68,8 @@ class GeneratedBriefs(unittest.TestCase):
                 seen.append(list(args))
                 return {}, subprocess.CompletedProcess(args, 1, '', 'refused')
 
-            with mock.patch.object(workers, 'call', call):
-                workers.launch('runpane', 'sf-matt-ticket', prompt, session='s1')
+            with mock.patch.object(workers, 'call', call), mock.patch.object(workers.proposals, 'require', lambda *a: None):
+                workers.launch('runpane', 'sf-matt-ticket', prompt, approval='a1', workstream='w1', session='s1')
             self.assertBrief(seen[0][seen[0].index('--prompt') + 1])
 
     def test_the_sf_ticket_step_briefs(self):
