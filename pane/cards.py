@@ -2,6 +2,7 @@
 
     ask(card_args) -> result     one card, answered
     relay(title, ...) -> result  one card a Session worker hands to its orchestrator, answered by the person
+    update(item, what_changed)   a new version of a card (`notify --update`), kept on Autopilot's stack (keep_on_stack, sf#409)
     split(items) -> [[...]]      ⌈N/4⌉ cards of 2 to 4 (`notify --questions` takes 2 to 4)
     short(text, limit)           one line, cut with … (Pane refuses a title over 160 characters)
     picks(result, count)         the label picked for each question
@@ -33,6 +34,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -174,6 +176,74 @@ def _ask(card_args):
             reason = result['unavailable'] if isinstance(result['unavailable'], str) else ''
             raise Unavailable(reason or result.get('next') or 'notify is unavailable')
         return result
+
+
+def stack_settle_seconds():
+    """How long update() lets Pane settle a new version before it reads the stack (SF_CARDS_STACK_SETTLE)."""
+    return float(os.environ.get('SF_CARDS_STACK_SETTLE') or 3)
+
+
+def update(item, what_changed, asked=None, extra=()):
+    """A new version of card `item` (`runpane notify --update`) after the person's question, answered; returns notify's result.
+    Pane marks a stack entry done when its item is answered and does not reopen it when --update puts the item back to waiting
+    (sf#409), so the new version would wait with onStack false and Autopilot never brings it up. While the new version waits,
+    keep_on_stack() reads `runpane autopilot waiting` once and pushes the item back when it is off the stack. A Session worker
+    never calls notify (Unavailable, as ask). `waiting` goes on with --resume; unavailable is Unavailable, and the new version is
+    never posted twice."""
+    if asker() == 'session':
+        raise Unavailable(SESSION_ONLY)
+    args = ['--update', str(item), '--what-changed', what_changed, *(['--asked', asked] if asked else []), *extra]
+    box = {}
+
+    def call():
+        try:
+            box['result'] = notify(*args)
+        except BaseException as why:  # re-raised on the caller's thread
+            box['error'] = why
+
+    worker = threading.Thread(target=call, daemon=True)
+    worker.start()
+    worker.join(stack_settle_seconds())
+    if worker.is_alive() or (box.get('result') or {}).get('waiting'):
+        keep_on_stack(item)
+    worker.join()
+    if 'error' in box:
+        raise box['error']
+    result = box['result']
+    while result.get('waiting') and result.get('id'):
+        result = notify('--resume', str(result['id']))
+    if result.get('unavailable'):
+        reason = result['unavailable'] if isinstance(result['unavailable'], str) else ''
+        raise Unavailable(reason or result.get('next') or 'notify is unavailable')
+    return result
+
+
+def keep_on_stack(item):
+    """Push `item` back onto Autopilot's stack when `runpane autopilot waiting` shows it waiting and off the stack. Returns
+    'on-stack', 'not-waiting', 'pushed', or why it could not tell or push; never raises and never posts the card again."""
+    try:
+        waiting = runpane_json('autopilot', 'waiting')
+    except Unavailable as why:
+        remember(f'stack check for {item}: {why}')
+        return f'unreadable: {why}'
+    if waiting.get('ok') is False or not isinstance(waiting.get('items'), list):
+        remember(f'stack check for {item}: autopilot waiting printed {json.dumps(waiting)[:300]}')
+        return 'unreadable'
+    found = next((i for i in waiting['items'] if isinstance(i, dict) and i.get('id') == str(item)), None)
+    if found is None:
+        return 'not-waiting'
+    if found.get('onStack'):
+        return 'on-stack'
+    try:
+        pushed = runpane_json('autopilot', 'stack', 'push', '--item', str(item))
+    except Unavailable as why:
+        remember(f'stack push for {item}: {why}')
+        return f'push failed: {why}'
+    if pushed.get('ok') is False or pushed.get('error'):
+        remember(f'stack push for {item}: {json.dumps(pushed)[:300]}')
+        return 'push refused'
+    print(f'card {item} came back as a new version off the Autopilot stack; pushed it back (sf#409)')
+    return 'pushed'
 
 
 def shown_as_html(card_args):
