@@ -46,6 +46,11 @@ nodes:
             Build the ticket test-first and commit it. Read $ARTIFACTS_DIR/scratch/survey.md (the ticket, the work in flight and the
             method) and follow it. If $ARTIFACTS_DIR/scratch/preflight.md exists, it is a failed preflight: fix that first.
 
+            The run was started with this message (Pane's engine gave every agent tab the run's prompt; survey.md does not hold
+            it). When it carries the owner's changes, they come first:
+
+            $ARGUMENTS
+
             Two differences from the brief, because this run is on Archon, not on Pane's removed Profiles engine:
             - Do not run `runpane report --outcome`. Answer only through your structured output.
             - Do not post cards. If you see a next piece of work, name it in one line at the end of your summary.
