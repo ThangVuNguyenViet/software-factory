@@ -5,8 +5,12 @@
 
 The table is the first one whose header starts with the columns "Rule | Enforced by". Each row pairs a rule with the script,
 lint, hook or test that fails when the rule is broken, named in backticks (`scripts/hooks/pre-commit`), or with `none`. A path
-is read relative to the file's folder; `~` is the home folder, and a `:12` line or `#anchor` suffix is ignored. Backticked words
+is read relative to the folder of the file named on the command line; `~` is the home folder, and a `:12` line or `#anchor` suffix is ignored. Backticked words
 that are not paths (`main`, `HEAD`) are ignored.
+
+A file without the table can point at it instead (hackathon#917: AGENTS.md keeps one line, the table lives in its own file):
+the first local Markdown file it links to, `[rule-table.md](docs/agents/rule-table.md)`, that holds the table is read, and its
+enforcer paths stay relative to the pointing file's folder, as they were before the table moved.
 
 It prints the rules enforced by none, which are the candidates for the `correct` skill. --check also fails (exit 1) when the
 file has no table, when a row names no path and is not `none`, or when a path it names no longer exists, so an enforcer that
@@ -29,6 +33,7 @@ from pathlib import Path
 CODE = re.compile(r'`([^`]+)`')
 PATHLIKE = re.compile(r'/|\.[A-Za-z0-9]+$')
 NONE = re.compile(r'^none\b', re.IGNORECASE)
+LINK = re.compile(r'\]\(([^)\s#]+\.md)(?:#[^)]*)?\)')
 UNTIL = re.compile(r'^none until (\d{4}-\d{2}-\d{2}): \S', re.IGNORECASE)
 HORIZON_DAYS = 30
 
@@ -104,12 +109,29 @@ def check_tests(path, rule, paths, tested):
     return problems
 
 
+def find_table(path):
+    """(file holding the table, its rows): the file itself, or the first local Markdown file it links to that holds one."""
+    text = path.read_text()
+    rows = read_table(text)
+    if rows is not None:
+        return path, rows
+    for link in LINK.findall(text):
+        if '://' in link:
+            continue
+        target = path.parent / link
+        if target.is_file():
+            rows = read_table(target.read_text())
+            if rows is not None:
+                return target, rows
+    return path, None
+
+
 def check_file(path, strict=False, today=None):
-    """Returns (rules, unenforced, problems) for one AGENTS.md."""
+    """Returns (table file, rules, unenforced, problems) for one AGENTS.md; enforcer paths resolve against the AGENTS.md."""
     today = today or datetime.date.today()
-    rows = read_table(path.read_text())
+    source, rows = find_table(path)
     if rows is None:
-        return 0, [], [f'{path}: no table with the columns "Rule | Enforced by"']
+        return path, 0, [], [f'{path}: no table with the columns "Rule | Enforced by", in it or in a file it links to']
     unenforced, problems = [], []
     for rule, enforcer, tested in rows:
         if NONE.match(enforcer.strip('` ')):
@@ -127,7 +149,7 @@ def check_file(path, strict=False, today=None):
                 problems.append(f'{path}: "{rule}": {name} does not exist')
         if strict and paths:
             problems.extend(check_tests(path, rule, paths, tested))
-    return len(rows), unenforced, problems
+    return source, len(rows), unenforced, problems
 
 
 def main():
@@ -141,8 +163,8 @@ def main():
     failed = False
     for name in args.files:
         path = Path(name)
-        rules, unenforced, problems = check_file(path, args.strict, today)
-        print(f'{path}: {rules} rules, {rules - len(unenforced)} enforced.')
+        source, rules, unenforced, problems = check_file(path, args.strict, today)
+        print(f'{source}: {rules} rules, {rules - len(unenforced)} enforced.')
         if unenforced:
             print('Enforced by none (fix one at the highest layer the next time it is broken):')
             print(''.join(f'- {rule}\n' for rule in unenforced), end='')

@@ -87,6 +87,31 @@ class RuleTable(unittest.TestCase):
         result = self.run_table(text, '--check')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_an_agents_md_that_points_at_its_table_is_checked_through_the_pointer(self):
+        # hackathon#917: the table moves out of AGENTS.md into docs/agents/rule-table.md, AGENTS.md keeps one line pointing at it,
+        # and its enforcer paths stay relative to the folder of the AGENTS.md that points, as they were before the move.
+        (self.folder / 'docs/agents').mkdir(parents=True)
+        (self.folder / 'docs/agents/rule-table.md').write_text(TABLE.replace('# AGENTS.md', '# Rule table'))
+        pointer = '# AGENTS.md\n\nSee [the guide](docs/agents/guide.md).\n\n## Rules\n\nThe rules and what enforces each: [rule-table.md](docs/agents/rule-table.md).\n'
+        result = self.run_table(pointer, '--check')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('docs/agents/rule-table.md: 4 rules, 2 enforced', result.stdout)
+
+    def test_a_moved_table_still_fails_when_an_enforcer_is_gone(self):
+        (self.folder / 'docs/agents').mkdir(parents=True)
+        (self.folder / 'docs/agents/rule-table.md').write_text(TABLE)
+        (self.folder / 'scripts/check-ticket.mjs').unlink()
+        result = self.run_table('# AGENTS.md\n\nRules: [rule-table.md](docs/agents/rule-table.md).\n', '--check')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('scripts/check-ticket.mjs does not exist', result.stderr)
+
+    def test_a_pointer_to_a_file_without_the_table_fails(self):
+        (self.folder / 'docs').mkdir()
+        (self.folder / 'docs/rules.md').write_text('# Rules\n\nNo table.\n')
+        result = self.run_table('# AGENTS.md\n\nRules: [rules.md](docs/rules.md).\n', '--check')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('no table with the columns "Rule | Enforced by"', result.stderr)
+
     def test_words_in_backticks_that_are_not_paths_are_ignored(self):
         text = TABLE.replace('`scripts/hooks/pre-commit`', '`scripts/hooks/pre-commit` refuses `HEAD` on `main`')
         result = self.run_table(text, '--check')
