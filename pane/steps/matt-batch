@@ -567,7 +567,8 @@ def keep_assets(folder, ref):
 
 def ticket_page(pr, ref, folder, review, summary, shots=None):
     """The PR's own review page (owner, 2026-11-26: one page per PR, no batch page), drawn by code (pane/batch_page.py): graphs
-    first, then the screens before and after, then the diff collapsed; opened beside the run with `runpane panels open --file` and
+    first, then the screens before and after, then the diff collapsed (a text-only PR: its diff open first, no
+    screens or slider); opened beside the run with `runpane panels open --file` and
     attached to the ticket's to-do. Built once per diff (token retro 2): a page with the same patch-id and inputs (a rebase or a
     CI-only commit) is reused with only its sha line rewritten; each build or reuse is a line of $PANE_SCRATCH_DIR/page-builds.jsonl.
     Returns its path."""

@@ -5,6 +5,7 @@ and loads nothing."""
 import re
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'pane'))
@@ -129,9 +130,9 @@ class Live(unittest.TestCase):
 
     def test_graphs_then_screens_then_the_collapsed_diff(self):
         section = self.page[self.page.index('id="pr-10"') :]
-        order = [section.index(x) for x in ('class="graph"', 'class="pairs"', '<details class="diffs">')]
+        order = [section.index(x) for x in ('class="graph"', 'class="pairs"', '<details class="diffs"')]
         self.assertEqual(order, sorted(order))
-        self.assertNotIn('<details class="diffs" open', self.page)
+        self.assertIn('<details class="diffs" id="pr-10-diff"><summary>', self.page)  # a UI PR's diff stays collapsed
 
     def test_a_revised_page_is_badged_and_a_page_with_a_graph_draws_it(self):
         self.assertIn('badge updated', self.page)
@@ -159,12 +160,71 @@ class OnePr(unittest.TestCase):
     def test_measured_tables_come_after_the_graphs_and_before_the_diff(self):
         graphs = [{'title': 'Flow', 'source': 'flowchart TD\n  a --> b', 'animated': ''}]
         tables = [{'title': 'Cards per PR', 'head': ['PR', 'Before', 'After'], 'rows': [['#383', 2, 1]], 'note': 'Replayed <live>'}]
-        page = batch_page.render('', '', [pr(10, CHANGE, graphs=graphs, tables=tables)], title='#10 X', lead='')
+        pairs = [{'screen': 'inbox', 'before': 'data:image/png;base64,AA', 'after': 'data:image/png;base64,BB'}]
+        page = batch_page.render('', '', [pr(10, CHANGE, graphs=graphs, tables=tables, pairs=pairs)], title='#10 X', lead='')
         self.assertIn('<h3>Cards per PR</h3><table><thead><tr><th>PR</th><th>Before</th><th>After</th></tr></thead>', page)
         self.assertIn('<td>#383</td><td>2</td><td>1</td>', page)
         self.assertIn('Replayed &lt;live&gt;', page)
         self.assertLess(page.index('Flow'), page.index('Cards per PR'))
         self.assertLess(page.index('Cards per PR'), page.index('class="diffs"'))
+
+
+class TextOrUi(unittest.TestCase):
+    """Owner, 2026-11-26 (hackathon #1035, an AGENTS.md change): "Screens before and after" and the Now/After slider are only for
+    a UI change; a text change shows its diff like a pull request's, open, right after the summary."""
+
+    AGENTS = (
+        'diff --git a/AGENTS.md b/AGENTS.md\nindex 1111111..2222222 100644\n--- a/AGENTS.md\n+++ b/AGENTS.md\n'
+        '@@ -3,2 +3,2 @@ ## Rules\n keep this\n-Nothing enforces process\n+Review, not gates\n'
+    )
+    PAIRS = [{'screen': 'inbox', 'before': 'data:image/png;base64,AA', 'after': 'data:image/png;base64,BB'}]
+
+    def test_a_text_only_pr_gets_its_diff_open_after_the_summary_and_no_slider(self):
+        graphs = [{'title': 'Flow', 'source': 'flowchart TD\n  a --> b'}]
+        page = batch_page.render('', '', [pr(10, self.AGENTS, graphs=graphs)], title='#10 Docs', lead='')
+        self.assertIn('data-change="text"', page)
+        self.assertIn('<details class="diffs" id="pr-10-diff" open>', page)
+        self.assertIn('<details class="file" open><summary><code>AGENTS.md</code>', page)  # the file header, open
+        self.assertRegex(page, r'<tr class="del"><td class="ln">4</td><td class="ln"></td><td class="sg">−</td><td>Nothing enforces')
+        self.assertRegex(page, r'<tr class="add"><td class="ln"></td><td class="ln">4</td><td class="sg">\+</td><td>Review, not gates')
+        self.assertLess(page.index('class="verdict'), page.index('class="diffs"'))
+        self.assertLess(page.index('class="diffs"'), page.index('class="graph"'), 'the diff comes before the graphs')
+        for ui in ('Screens before and after', 'type="range"', 'class="compare"', 'class="pairs"'):
+            self.assertNotIn(ui, page)
+        self.assertIsNone(batch_page.problem(page.replace('<main>', '<main>' + batch_page.sha_line('a' * 40)).replace(
+            '<head>', '<head><meta name="review-key" content="patch=1 inputs=2">'), 'a' * 40))
+
+    def test_a_large_text_file_still_opens(self):
+        big = 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,0 +1,80 @@\n' + ''.join(
+            f'+line {k}\n' for k in range(80)
+        )
+        page = batch_page.render('', '', [pr(10, big)], title='#10', lead='')
+        self.assertIn('<details class="file" open><summary><code>README.md</code>', page)
+
+    def test_a_ui_pr_keeps_its_slider_and_its_collapsed_diff_at_the_end(self):
+        page = batch_page.render('', '', [pr(10, CHANGE, pairs=self.PAIRS)], title='#10 UI', lead='')
+        self.assertIn('data-change="ui"', page)
+        self.assertIn('<h3>Screens before and after</h3>', page)
+        self.assertIn('type="range"', page)
+        self.assertIn('<details class="diffs" id="pr-10-diff"><summary>', page)
+        self.assertLess(page.index('class="pairs"'), page.index('class="diffs"'))
+
+    def test_the_check_accepts_a_text_page_without_a_slider_and_refuses_a_ui_page_without_one(self):
+        text = batch_page.render('', '', [pr(10, self.AGENTS)], title='#10', lead='')
+        self.assertEqual(batch_page.shape_problems(text), [])
+        self.assertEqual(batch_page.missing_sliders(text), [])
+        ui = batch_page.render('', '', [pr(11, CHANGE, pairs=self.PAIRS)], title='#11', lead='')
+        self.assertEqual(batch_page.shape_problems(ui), [])
+        no_slider = ui.replace('type="range"', 'type="hidden"')
+        self.assertEqual(batch_page.shape_problems(no_slider), ['#11 changes UI but shows no before/after slider'])
+        closed = text.replace('id="pr-10-diff" open>', 'id="pr-10-diff">')
+        self.assertEqual(batch_page.shape_problems(closed), ['#10 is a text change but its diff is not open'])
+
+    def test_render_refuses_a_ui_section_without_a_slider(self):
+        with unittest.mock.patch.object(batch_page, 'pairs_html', lambda pr: '<div class="pairs"><h3>Screens</h3></div>'):
+            with self.assertRaises(batch_page.MissingSlider) as raised:
+                batch_page.render('', '', [pr(11, CHANGE, pairs=self.PAIRS)], title='#11', lead='')
+        self.assertIn('#11 changes UI but shows no before/after slider', str(raised.exception))
 
 
 class Page(unittest.TestCase):
