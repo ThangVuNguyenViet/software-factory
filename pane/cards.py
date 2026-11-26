@@ -73,13 +73,27 @@ class Duplicate(Unavailable):
         self.card = card
 
 
-def guarded(session, card_args, post):
-    """post() through card_dedup.once; a duplicate raises Duplicate naming the open card."""
+def guarded(session, card_args, post, record=None, scope=None):
+    """post() through card_dedup.once (one ledger of posted cards, sf#408). A duplicate of an open card our ledger knows, or of a
+    card answered for `scope`, comes back as {'duplicate', 'entry', 'answered'?} for the caller to wait on or read; one only Pane's
+    ledger knows raises Duplicate naming the open card."""
     title, choices, questions = card_dedup.questions_of(card_args)
-    found = card_dedup.once(session, title, choices=choices, questions=questions, post=post)
-    if isinstance(found, dict) and set(found) == {'duplicate'}:
+    found = card_dedup.once(session, title, choices=choices, questions=questions, post=post, record=record, scope=scope)
+    if isinstance(found, dict) and 'duplicate' in found and set(found) <= {'duplicate', 'entry', 'answered'}:
+        if 'answered' in found or (found.get('entry') or {}).get('posted'):
+            return found
         raise Duplicate(found['duplicate'])
     return found
+
+
+def posted_key(card_args):
+    title, choices, questions = card_dedup.questions_of(card_args)
+    return card_dedup.key(title, choices, questions)
+
+
+def ledger_mark(card_args, scope=None, **facts):
+    """Records what became of a card in the Session's ledger of posted cards (answered, closed, superseded)."""
+    card_dedup.mark(card_dedup.posted_path(card_dedup.session_of(None, card_args)), posted_key(card_args), scope, **facts)
 
 
 class Refused(Exception):
@@ -132,16 +146,16 @@ def asker(env=None):
     return 'bare' if env.get('PANE_PANEL_ID') else 'outside'
 
 
-def ask(card_args, taste=False):
+def ask(card_args, taste=False, scope=None):
     """See ask_card. A card not shown is kept in notify.err with why (remember)."""
     try:
-        return ask_card(card_args, taste)
+        return ask_card(card_args, taste, scope)
     except (Unavailable, Refused) as why:
         remember(why)
         raise
 
 
-def ask_card(card_args, taste=False):
+def ask_card(card_args, taste=False, scope=None):
     """One card, answered. Waiting resumes; Pane giving up after a wait posts the card again; unavailable at once is Unavailable.
     Its question is checked first (pane/choices.py: 3 to 5 suggested answers, exactly one recommended); a card that breaks the
     rule is Refused and never shown. `taste` is a verdict of the person's taste (a UI reference: good, bad or neutral), which has
@@ -158,7 +172,16 @@ def ask_card(card_args, taste=False):
         raise Unavailable(SESSION_ONLY)
     if who == 'bare':
         raise Asked(report_blocked(card_args))
-    return guarded(card_dedup.session_of(None, card_args), card_args, lambda: _ask(card_args))
+    def answered(result):  # notify returns once the card is answered: kept as answered, so a scoped repeat reads it back
+        return {'id': str(result.get('id') or 'notify'), 'state': card_dedup.ANSWERED, 'result': result} if isinstance(result, dict) else None
+
+    found = guarded(card_dedup.session_of(None, card_args), card_args, lambda: _ask(card_args), record=answered, scope=scope)
+    if isinstance(found, dict) and 'duplicate' in found:
+        if 'answered' in found:
+            print(f'"{arg(card_args, "--title")}" was answered before (card {found["duplicate"]}); not asked again')
+            return found['answered']
+        raise Duplicate(found['duplicate'])
+    return found
 
 
 def _ask(card_args):
@@ -237,11 +260,16 @@ def heartbeat_seconds():
     return float(os.environ.get('SF_CARDS_HEARTBEAT') or os.environ.get('SF_CARDS_POLL') or 600)
 
 
-def relay(title, *, status_path, why='', choices=None, questions=None, files=(), summary=None, extra=(), resume=None, on_posted=None):
+def relay(title, *, status_path, why='', choices=None, questions=None, files=(), summary=None, extra=(), resume=None, on_posted=None,
+          scope=None):
     """One card handed to the orchestrator as a blocked report, answered by the person. Returns notify's result shape
     ({answer, answers?, note?} or {reply}), so picks() and notes() read it as they read a notify answer. The question is checked as
     ask() checks it. `resume` ({session, panel, asked_at, item}) is a card already open: its answer is waited for and no report is
-    made; `on_posted` gets the same shape for each report made, so a caller can record it before waiting."""
+    made; `on_posted` gets the same shape for each report made, so a caller can record it before waiting.
+
+    Every report is kept in the Session's ledger of posted cards (card_dedup, sf#408): the same card from another tab while it is
+    open posts nothing and waits on the first card's answer; with a `scope` (a grill round's card) a card already answered for it
+    is not posted again and its answer is returned."""
     try:
         pane_choices.check_questions(questions) if questions else pane_choices.check(choices, title)
     except pane_choices.Invalid as why:
@@ -260,44 +288,78 @@ def relay(title, *, status_path, why='', choices=None, questions=None, files=(),
     args = ['report', '--state', 'blocked', '--question', title, '--summary-file', str(status_path)]
     args += ['--questions', json.dumps(questions)] if questions else ['--choices', json.dumps(choices)]
     args += list(extra)  # such as --pr <n> --head <sha>, so the orchestrator's card names the PR
-    return _relay(title, args, questions, choices, resume, on_posted)
+    return _relay(title, args, questions, choices, resume, on_posted, scope)
 
 
-def _relay(title, args, questions, choices, resume, on_posted):
-    """Each report goes through the guard (a Duplicate is not posted); a resumed card is this tab's own open card, so it is waited
-    on without the guard and never posted again."""
-    others = []
+def _relay(title, args, questions, choices, resume, on_posted, scope=None):
+    """Each report goes through the guard; a duplicate of a card in our ledger is waited on (open) or read back (answered), never
+    posted again. A resumed card is this tab's own open card, so it is waited on without the guard. The ledger entry follows the
+    card: answered by the person, superseded when someone else answered it and it is asked again, closed when it left unanswered."""
+    others, shape = [], questions or [{'title': title, 'choices': choices}]
+    mine = (posted_key(args), scope)
     for _ in range(RELAY_ASKS):
         if resume:
-            got, resume = (
-                wait_for_answer(resume['session'], resume.get('panel'), title, resume.get('asked_at') or '', resume.get('item')),
-                None,
-            )
-            if got.get('by') == PERSON:
-                return as_result(got.get('answer') or '', questions or [{'title': title, 'choices': choices}])
-            others.append(got.get('by') or 'someone else')
-            continue
-        reported = guarded(card_dedup.session_of(), args, lambda: runpane_json(*args))
-        if reported.get('ok') is False or reported.get('error'):
-            error = reported.get('error')
-            why_not = (error.get('message') or error.get('code')) if isinstance(error, dict) else error
-            raise Refused(f'Pane refused the card: {why_not or json.dumps(reported)}')
-        sessions = reported.get('sessionIds') or []
-        if not sessions:
-            raise NoSession(f'"{title}" went out as this tab\'s blocked report; the tab is in no Pane Session, so Autopilot relays it')
-        posted = {
-            'session': sessions[0],
-            'panel': reported.get('panelId'),
-            'asked_at': (reported.get('report') or {}).get('reportedAt') or '',
-        }
-        if on_posted:
-            on_posted(posted)
-        got = wait_for_answer(posted['session'], posted['panel'], title, posted['asked_at'])
+            waiting, resume = resume, None
+        else:
+            found = guarded(card_dedup.session_of(), args, lambda: runpane_json(*args), record=_posted_entry, scope=scope)
+            if 'duplicate' in found:
+                if 'answered' in found:
+                    print(f'"{title}" was answered before; not asked again')
+                    return found['answered']
+                entry = found['entry']
+                print(f'"{title}" is already on a card ({entry.get("id")}); waiting for its answer instead of posting it again')
+                waiting, mine = entry['posted'], (entry.get('key') or mine[0], entry.get('scope'))
+            else:
+                waiting = _reported(title, found)
+                if on_posted:
+                    on_posted(waiting)
+        try:
+            got = wait_for_answer(waiting['session'], waiting.get('panel'), title, waiting.get('asked_at') or '', waiting.get('item'))
+        except Closed:
+            card_dedup.mark(_ledger(), mine[0], mine[1], state=card_dedup.CLOSED)
+            raise
         if got.get('by') == PERSON:
-            return as_result(got.get('answer') or '', questions or [{'title': title, 'choices': choices}])
+            result = as_result(got.get('answer') or '', shape)
+            card_dedup.mark(_ledger(), mine[0], mine[1], state=card_dedup.ANSWERED, result=result)
+            if scope and mine[1] != scope:
+                card_dedup.mark(_ledger(), mine[0], scope, state=card_dedup.ANSWERED, result=result)
+            return result
+        card_dedup.mark(_ledger(), mine[0], mine[1], state=card_dedup.SUPERSEDED, by=got.get('by'))
+        mine = (posted_key(args), scope)
         others.append(got.get('by') or 'someone else')
         print(f'"{title}" was answered by {got.get("by")}, not by you; asking again: only you answer it')
     raise Unavailable(f'the card was answered by {", ".join(others)}, never by you, {RELAY_ASKS} times')
+
+
+def _ledger():
+    return card_dedup.posted_path(card_dedup.session_of())
+
+
+def _posted_entry(reported):
+    """The ledger entry of a report Pane took: where its answer is read (session, panel, asked_at). None for one it refused."""
+    if not isinstance(reported, dict) or reported.get('ok') is False or reported.get('error') or not reported.get('sessionIds'):
+        return None
+    posted = {
+        'session': reported['sessionIds'][0],
+        'panel': reported.get('panelId'),
+        'asked_at': (reported.get('report') or {}).get('reportedAt') or '',
+    }
+    return {'id': f'report:{posted["panel"]}@{posted["asked_at"]}', 'posted': posted}
+
+
+def _reported(title, reported):
+    if reported.get('ok') is False or reported.get('error'):
+        error = reported.get('error')
+        why_not = (error.get('message') or error.get('code')) if isinstance(error, dict) else error
+        raise Refused(f'Pane refused the card: {why_not or json.dumps(reported)}')
+    sessions = reported.get('sessionIds') or []
+    if not sessions:
+        raise NoSession(f'"{title}" went out as this tab\'s blocked report; the tab is in no Pane Session, so Autopilot relays it')
+    return {
+        'session': sessions[0],
+        'panel': reported.get('panelId'),
+        'asked_at': (reported.get('report') or {}).get('reportedAt') or '',
+    }
 
 
 class Closed(Unavailable):
