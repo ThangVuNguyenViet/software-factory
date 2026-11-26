@@ -12,9 +12,9 @@ import sys
 import tempfile
 import textwrap
 import unittest
-from unittest import mock
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'pane'))
