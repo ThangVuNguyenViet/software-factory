@@ -217,6 +217,17 @@ class SpecCards(unittest.TestCase):
         done, _ = self.run_cmd('decide', replies=[{'unavailable': True, 'next': 'Approvals off'}])
         self.assertEqual(done.returncode, 1)
 
+    def test_the_reason_a_card_was_not_shown_is_kept_for_the_typed_fallback_ask(self):
+        (self.scratch / 'spec.md').write_text(SAMPLE_SPEC)
+        done, _ = self.run_cmd('decide', replies=[{'unavailable': 'Approvals is off in Pane settings'}])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('Approvals is off in Pane settings', (self.scratch / 'notify.err').read_text())
+        (self.scratch / 'spec-decision.json').unlink(missing_ok=True)
+        done, _ = self.run_cmd('decide', replies=[{'unavailable': True, 'next': 'Pane is not running'}])
+        lines = (self.scratch / 'notify.err').read_text().splitlines()
+        self.assertEqual(len(lines), 2, 'one line per failure, newest last')
+        self.assertIn('Pane is not running', lines[-1])
+
     def test_research_page_renders_markdown_and_adr_when_no_html_exists(self):
         git(self.worktree, 'init', '-q', '-b', 'main')
         (self.worktree / 'README.md').write_text('# Repo\n')

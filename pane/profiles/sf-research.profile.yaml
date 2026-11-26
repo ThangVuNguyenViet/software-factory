@@ -5,7 +5,7 @@
 # to sf-matt-pocock), Research again with a note, or Done; in a Session the orchestrator posts it. The hand-off refuses a run whose card is missing.
 format: pane-profile/1
 name: sf-research
-version: 0.2.1
+version: 0.2.2
 title: Pre-build research — UI competitors, SOTA architecture, or both
 description: Routes a request to UI/product research (crawl competitors, real trials, references), SOTA/architecture research (primary sources, specs, benchmarks, ADRs), or both. The owner reviews the findings and decides whether to proceed to sf-matt-pocock or stop.
 loop_limit: 3
@@ -14,17 +14,13 @@ agents:
   router:
     # The route step is code (pane/steps/matt-route judge): it asks this agent's CLI (claude or codex; Pi cannot ask, so claude)
     # one read-only question and always ends with a defined outcome, so no router tab can close unreported (owner, 2026-11-26).
-    runs: pi/claude-sonnet-5-5
+    runs: pi/anthropic/claude-sonnet-5-5
     effort: medium
     skills: [ask-matt]
   ui_researcher:
-    runs: pi/claude-opus-5-5
+    runs: pi/anthropic/claude-opus-5-5
     effort: high
-    skills: [ui-research, demo-walkthrough, competitor-profiling, research-and-product-design]
-  sota_researcher:
-    runs: pi/claude-opus-5-5
-    effort: high
-    skills: [research-and-product-design, tech-deep-dive, deep-dive, deep-research, research, codebase-design, architecture-decision-records, mdxcn]
+    skills: [research-and-product-design, ui-research, demo-walkthrough, competitor-profiling, tech-deep-dive, deep-dive, deep-research, research, codebase-design, architecture-decision-records, mdxcn]
 
 flow:
   start: route
@@ -116,14 +112,14 @@ flow:
     outcomes: { again: route, done: end }
   # The research's decision card, typed, when the card step could not post it (pane/review_card.py keeps its 3-answer shape).
   decide:
-    ask: "Are these changes good? The research findings are ready: the research page, crawl, walkthrough and ADR are open beside this run"
+    ask: "Are these changes good? The research findings are ready: the research page, crawl, walkthrough and ADR are open beside this run. Why Approvals cards were not shown: the last line of notify.err in this Pane's scratch folder."
     choices: { "Hand the research to sf-matt-pocock to plan and build": handoff, "Research again with my note": route, "Done (research only)": end }
   handoff:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/research-handoff"'
     title: Hand off to sf-matt-pocock
     outcomes: { launched: end, failed: handoff-failed }
   handoff-failed:
-    ask: "Handing off to sf-matt-pocock failed (its tab says why)"
+    ask: "Handing off to sf-matt-pocock failed; its tab says why, for example that a run or PR for this request already exists"
     choices: { "Try the handoff again": handoff, Open the research page again: research-page, End: end }
 
 samples:
@@ -163,15 +159,8 @@ samples:
       - "The free trial of Product Y needs an email verification I cannot complete"
   ui-research-after-sota:
     done:
-      - "crawl.json, walkthrough.json, research.md and references.json written; verdict page published"
-      - "Four competitors crawled, three trialled, research.md and references.json ready"
-    needs sign-in:
-      - "Competitor X requires a Google sign-in to access the dashboard trial"
-      - "The free trial of Product Y needs an email verification I cannot complete"
-  sota-research-after-ui:
-    done:
-      - "research.html with three options compared, ADR draft recommends option B, after UI research"
-      - "round-1/index.html and compare.html written after reviewing competitor UX"
+      - "Four competitors and two standards read, three existing components found in the repo; research.md lists options and gaps"
+      - "research.html compares three options against the repo's seams, an ADR draft recommends option B; not looked at: self-hosted"
     needs you:
       - "Blocked: the request does not say whether to compare self-hosted options; include them, or SaaS only?"
       - "Blocked: the spec says 'low latency' with no number; what p99 should the options meet?"
@@ -210,7 +199,7 @@ runs:
     - is-architecture: architecture
     - sota-research: "needs you #1"
     - answer-research: answered
-    - sota-research: "done #2"
+    - research: "done #2"
     - research-page: built
     - decide-research: unavailable
     - decide: "Done (research only)"

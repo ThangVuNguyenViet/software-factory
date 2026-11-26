@@ -21,6 +21,11 @@ FAKE_RUNPANE = textwrap.dedent("""\
     if args[:2] == ['profiles', 'runs']:
         print(json.dumps({'ok': True, 'runs': state.get('runs', [])}))
     elif args[:2] == ['profiles', 'launch']:
+        if state.get('busy', 0) > 0:
+            state['busy'] -= 1
+            state['busy_seen'] = state.get('busy_seen', 0) + 1
+            json.dump(state, open(state_path, 'w'))
+            sys.exit('runpane: machine_busy: memory pressure is high')
         state['launched'].append(args)
         json.dump(state, open(state_path, 'w'))
         print(json.dumps({'ok': True, 'run': {'id': 'run-matt-1', 'paneId': 'pane-m', 'sessionId': 'sess-42'}}))
@@ -30,6 +35,17 @@ FAKE_RUNPANE = textwrap.dedent("""\
         print(json.dumps({'ok': True}))
     else:
         sys.exit(f'fake runpane: {args}')
+""")
+
+
+FAKE_GH = textwrap.dedent("""\
+    #!/usr/bin/env python3
+    import json, os, sys
+    state = json.load(open(os.environ['FAKE_STATE']))
+    if sys.argv[1:3] == ['pr', 'list']:
+        print(json.dumps(state.get('prs', [])))
+    else:
+        sys.exit(f'fake gh: {sys.argv[1:]}')
 """)
 
 
@@ -46,6 +62,8 @@ class ResearchHandoff(unittest.TestCase):
         self.bin.mkdir()
         (self.bin / 'runpane').write_text(FAKE_RUNPANE)
         (self.bin / 'runpane').chmod(0o755)
+        (self.bin / 'gh').write_text(FAKE_GH)
+        (self.bin / 'gh').chmod(0o755)
         self.worktree = self.root / 'repo'
         self.worktree.mkdir()
         self.scratch = self.root / 'scratch'
@@ -53,10 +71,13 @@ class ResearchHandoff(unittest.TestCase):
         self.state_path = self.root / 'state.json'
         self.state_path.write_text(json.dumps({'runs': [], 'launched': []}))
 
-    def run_step(self, runs=(), pane_id='pane-1'):
-        self.state_path.write_text(json.dumps({'runs': list(runs), 'launched': []}))
+    def run_step(self, runs=(), pane_id='pane-1', **state):
+        self.state_path.write_text(json.dumps({'runs': list(runs), 'launched': [], **state}))
         env = {
             **os.environ,
+            'SF_PANE_PATH_PREFIX': str(self.bin),
+            'HANDOFF_POLL': '0',
+            'HANDOFF_WAIT': '0.5',
             'FAKE_STATE': str(self.state_path),
             'PANE_RUNPANE_BIN': str(self.bin / 'runpane'),
             'PANE_SCRATCH_DIR': str(self.scratch),
@@ -95,7 +116,7 @@ class ResearchHandoff(unittest.TestCase):
             'prompt': 'Research competitor onboarding and queue architecture',
             'harness': {'router': 'pi', 'ui_researcher': 'pi', 'sota_researcher': 'pi'},
             'commands': {'pi': '/usr/local/bin/pi'},
-            'history': [{'step': 'ui-research', 'summary': '4 competitors crawled'}],
+            'history': [{'step': 'research', 'summary': '4 competitors crawled'}],
             'updatedAt': '2026-11-24T00:00:00Z',
         }
         done, state = self.run_step(runs=[live_run], pane_id='pane-1')
@@ -134,6 +155,49 @@ class ResearchHandoff(unittest.TestCase):
             self.assertNotEqual(done.returncode, 0)
             self.assertIn('not approved', done.stderr)
             self.assertEqual(state['launched'], [])
+
+    def researching(self, prompt):
+        (self.scratch / 'research.md').write_text('# Research\n')
+        self.chose_handoff()
+        return {'id': 'run-research-1', 'paneId': 'pane-1', 'sessionId': 'sess-42', 'repoId': 'repo-7', 'state': 'running',
+                'profile': 'sf-research', 'prompt': prompt, 'updatedAt': '2026-11-24T00:00:00Z'}  # fmt: skip
+
+    def test_handoff_refuses_a_request_that_a_live_builder_run_already_has(self):
+        runs = [self.researching('Export invoices, o/r#402'),
+                {'id': 'run-by-hand', 'paneId': 'pane-9', 'sessionId': 'sess-42', 'state': 'running', 'profile': 'sf-matt-pocock',
+                 'prompt': 'Plan and build o/r#402 now'}]  # fmt: skip
+        done, state = self.run_step(runs=runs)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('sf-matt-pocock run run-by-hand (Pane pane-9) is already live', done.stderr)
+        self.assertEqual(state['launched'], [])
+
+    def test_handoff_ignores_an_ended_run_and_a_run_in_another_session(self):
+        runs = [self.researching('Export invoices, o/r#402'),
+                {'id': 'old', 'paneId': 'pane-8', 'sessionId': 'sess-42', 'state': 'ended', 'profile': 'sf-matt-pocock', 'prompt': 'o/r#402'},
+                {'id': 'other', 'paneId': 'pane-9', 'sessionId': 'sess-other', 'state': 'running', 'profile': 'sf-matt-ticket', 'prompt': 'o/r#402'}]  # fmt: skip
+        done, state = self.run_step(runs=runs)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(state['launched']), 1)
+
+    def test_handoff_refuses_a_request_with_an_open_pr_naming_its_issue(self):
+        prs = [{'number': 996, 'url': 'https://github.com/o/r/pull/996', 'title': 'Export invoices', 'body': 'Closes #402'},
+               {'number': 997, 'url': 'https://github.com/o/r/pull/997', 'title': 'Other', 'body': 'Closes #4021'}]  # fmt: skip
+        done, state = self.run_step(runs=[self.researching('Export invoices, #402')], prs=prs)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('PR #996 (https://github.com/o/r/pull/996) is already open', done.stderr)
+        self.assertEqual(state['launched'], [])
+
+    def test_machine_busy_is_a_wait_and_the_launch_goes_through_once_the_gate_opens(self):
+        done, state = self.run_step(runs=[self.researching('Export invoices')], busy=2)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((state['busy_seen'], len(state['launched'])), (2, 1))
+        self.assertIn('machine_busy', done.stderr)
+
+    def test_machine_busy_for_good_fails_naming_the_wait(self):
+        done, state = self.run_step(runs=[self.researching('Export invoices')], busy=10**6)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('Still waiting', done.stderr)
+        self.assertEqual(state['launched'], [])
 
     def test_handoff_fails_cleanly_when_no_research_artifacts_or_summaries_exist(self):
         done, state = self.run_step(runs=[], pane_id='pane-1')

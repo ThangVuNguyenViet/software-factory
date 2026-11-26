@@ -50,6 +50,7 @@ PROCEED_RESEARCH = 'Proceed to sf-matt-pocock'
 DONE_RESEARCH = 'Done (research only)'
 
 RESEARCH_STEPS = {
+    'research',
     'ui-research',
     'ui-research-both',
     'ui-research-after-sota',
