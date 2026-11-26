@@ -39,7 +39,7 @@ FAKE = textwrap.dedent("""\
 """)
 
 CARD = ['--ui', 'options', '--title', 'Ship it?', '--context', 'The page is open.', '--choices',
-        json.dumps([{'label': 'Yes', 'recommended': True}, {'label': 'No'}]),
+        json.dumps([{'label': 'Yes', 'recommended': True}, {'label': 'No'}, {'label': 'Hold: leave the PR open'}]),
         '--links', json.dumps([{'label': 'Page', 'path': '/tmp/page.html'}, {'label': 'PR #3', 'url': 'https://x/pull/3'}])]  # fmt: skip
 TAB = ('PANE_PANEL_ID', 'PANE_SESSION_DIR', 'PANE_ORCHESTRATION_SESSION_ID', 'PANE_SCRATCH_DIR')
 

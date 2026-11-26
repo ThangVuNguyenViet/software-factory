@@ -18,7 +18,8 @@ SETUP = ROOT / 'pane' / 'setup'
 FIXTURES = ROOT / 'tests' / 'fixtures' / 'pane'
 TESTED = json.loads((ROOT / 'pane' / 'pane.json').read_text())['tested']
 sys.path.insert(0, str(ROOT / 'pane' / 'testing'))
-
+sys.path.insert(0, str(ROOT / 'pane'))
+import choices as choices_rule
 from isolated_pane import PROFILES, IsolatedPane, pane_installed
 
 AGREED = {'profilesEnabled': True, 'missionControlEnabled': True, 'autopilotEnabled': True}
@@ -231,12 +232,12 @@ class InstallInIsolatedPane(unittest.TestCase):
             shown = self.pane.runpane('profiles', 'show', name)['profile']
             self.assertTrue(shown['valid'], shown['errors'])
         matt = self.pane.runpane('profiles', 'show', 'sf-matt-pocock')['profile']
-        self.assertEqual(matt['version'], '0.7.0')
+        self.assertEqual(matt['version'], '0.7.1')
         matt_steps = [step['id'] for step in matt['profile']['flow']['steps']]
         for step_id in ('spec-page', 'decide-spec', 'route-spec', 'approve-spec'):
             self.assertIn(step_id, matt_steps)
         research = self.pane.runpane('profiles', 'show', 'sf-research')['profile']
-        self.assertEqual(research['version'], '0.2.0')
+        self.assertEqual(research['version'], '0.2.1')
         research_steps = [step['id'] for step in research['profile']['flow']['steps']]
         for step_id in ('research-page', 'decide-research', 'route-research', 'decide', 'handoff'):
             self.assertIn(step_id, research_steps)
@@ -399,7 +400,7 @@ class NeedsYouCardsSayWhatIsBlocked(unittest.TestCase):
             return None
         return [(a.strip('"'), b) for a, b in re.findall(r'\s*("[^"]*"|[^,{}:]+?)\s*:\s*([\w-]+)', found.group(1))]
 
-    def test_every_ask_is_buttons_with_the_recommended_path_first(self):
+    def test_every_ask_is_three_to_five_buttons_with_the_recommended_path_first(self):
         for f in self.profiles():
             name = re.search(r'^name:\s*(\S+)', f.read_text(), re.MULTILINE).group(1)
             steps = self.steps(f)
@@ -413,8 +414,11 @@ class NeedsYouCardsSayWhatIsBlocked(unittest.TestCase):
                 self.assertTrue(picks, f'{name}.{step} is an ask without choices: make it buttons or allowlist it with a reason')
                 for label, target in picks:
                     self.assertTrue(target == 'end' or target in steps, f'{name}.{step}: choice {label!r} goes to unknown {target}')
-                if len(picks) > 1:
-                    self.assertNotEqual(picks[0][1], 'end', f'{name}.{step}: the first (recommended) choice must not be end')
+                # Pane tags an ask's first choice recommended: the answer rule (pane/choices.py) holds there too, plain suggestions.
+                self.assertTrue(3 <= len(picks) <= 5, f'{name}.{step}: an ask offers 3 to 5 answers, not {len(picks)}')
+                shaped = [{'label': label, 'recommended': k == 0} for k, (label, _) in enumerate(picks)]
+                self.assertEqual(choices_rule.problems(shaped, f'{name}.{step}'), [])
+                self.assertNotEqual(picks[0][1], 'end', f'{name}.{step}: the first (recommended) choice must not be end')
         for name, why in self.TYPED.items():
             self.assertTrue(why)
 

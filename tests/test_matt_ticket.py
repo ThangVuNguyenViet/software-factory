@@ -167,7 +167,7 @@ class Profile(unittest.TestCase):
 
     def routes(self, step, key):
         found = re.search(key + r':\s*\{(.*?)\}', self.flow()[step], re.DOTALL)
-        return {a.strip().strip('"'): b for a, b in re.findall(r'("[^"]*"|[^,{}:]+?)\s*:\s*([\w-]+)', found.group(1))}
+        return {a.strip().strip('"'): b for a, b in re.findall(r'\s*("[^"]*"|[^,{}:\s"][^,{}:]*?)\s*:\s*([\w-]+)', found.group(1))}
 
     def test_every_needs_you_goes_to_the_blocker_check_first(self):
         for step in ('build', 'ui-polish'):
@@ -175,21 +175,16 @@ class Profile(unittest.TestCase):
         self.assertIn('matt-ticket" blocker', self.flow()['blocker'])
         self.assertEqual(self.routes('blocker', 'outcomes'), {'checks pass': 'unblock', 'checks fail': 'unblock-failing'})
 
-    def test_the_unblock_card_offers_an_answer_a_retry_ui_research_and_stop(self):
+    def test_the_unblock_card_offers_an_answer_a_retry_and_ui_research(self):
         self.assertEqual(
             self.routes('unblock', 'choices'),
-            {
-                'Give the implementer an answer': 'answer',
-                'Retry the build': 'build',
-                'Run ui-research': 'ui-research',
-                'Stop this ticket': 'end',
-            },
+            {'Answer the implementer': 'answer', 'Retry the build': 'build', 'Run ui-research': 'ui-research'},
         )
 
     def test_a_failing_check_card_offers_no_plain_retry(self):
         picks = self.routes('unblock-failing', 'choices')
         self.assertNotIn('build', picks.values(), picks)
-        self.assertEqual(picks['Give the implementer an answer'], 'answer')
+        self.assertEqual(picks['Answer the implementer'], 'answer')
 
     def test_the_typed_answer_goes_back_to_the_implementer(self):
         answer = self.flow()['answer']
@@ -203,7 +198,7 @@ class Profile(unittest.TestCase):
         self.assertIn('skills/ui-research/SKILL.md', step)
         self.assertIn('ui-research', self.agent('ui_researcher'))
         self.assertEqual(self.routes('ui-research', 'outcomes'), {'done': 'build', 'needs sign-in': 'sign-in'})
-        self.assertEqual(self.routes('sign-in', 'choices')['Signed in - continue'], 'ui-research')
+        self.assertEqual(self.routes('sign-in', 'choices')['Continue, I signed in'], 'ui-research')
 
 
 if __name__ == '__main__':

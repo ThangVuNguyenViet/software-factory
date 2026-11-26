@@ -9,7 +9,7 @@
     review-card lint [PROFILE.yaml ...]         exit 1 when a profile step opens an artifact and its success skips the card
 
 `ask` posts "Are these changes good?" (kind review) or "Is this finding right?" (kind audit) with 3 answers, the first worded
-"Do what is recommended: <next step>" and marked recommended: in a Pane Session through the orchestrator (`runpane report --state
+the next step tagged recommended: in a Pane Session through the orchestrator (`runpane report --state
 blocked --choices`), else with `runpane notify`. It prints the picked key and records the card in <folder>/final-card.json
 ($PANE_SCRATCH_DIR by default). Exit 1 when the card reached nobody, 2 on a card that breaks the 3-answer rule.
 """

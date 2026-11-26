@@ -3,7 +3,8 @@
 reply box. batch-grill-me is unchanged; its griller also writes the round as $PANE_SCRATCH_DIR/round.json:
 
     {"round": n, "settled": [...], "facts": [...],
-     "questions": [{"id", "title", "choices": [{"label", "detail", "recommended"}]}]}   exactly one recommended choice each
+     "questions": [{"id", "title", "choices": [{"label", "detail", "recommended"}]}]}   3 to 5 choices, one recommended,
+                                                                                         (pane/choices.py)
 
     grill-cards post
 
@@ -20,12 +21,12 @@ reply box. batch-grill-me is unchanged; its griller also writes the round as $PA
    note for the griller;
 4. writes the answers to answers-N.json and appends them under the round in grill.md, which the griller reads next.
 
-An empty frontier posts one Confirm / Change something card; answers-N.json records `confirmed`, and the griller reports
+An empty frontier posts one card: Write the spec / Change something / Grill one more round; answers-N.json records `confirmed`, and the griller reports
 understood only after Confirm. When the cards cannot reach the person (Approvals off, Pane not running, a card closed with no
 answer, or answered three times by someone else) the step exits 1 and the profile takes its second outcome, a Post again / End
 card; the cards answered before that are written back first and the questions still open are listed under the round, so the
 next post asks only what is left. There is no typed fallback: a grilling question is always a card with its options. A round the griller wrote wrong (no round.json, a question
-without exactly one recommended choice) posts no card: the problem goes under the round in grill.md and the step exits 0, back
+that breaks the answer rule) posts no card: the problem goes under the round in grill.md and the step exits 0, back
 to the griller, never to the owner. Exit 0 takes the first outcome.
 
 The script parses on Python 3.9 (macOS's /usr/bin/python3), since a Pane tab's PATH may find that one first.
@@ -43,9 +44,11 @@ SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scrat
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import cards as pane_cards
+import choices as pane_choices
 from cards import Refused, Unavailable, ask, split
 
-CONFIRM, CHANGE = 'Confirm', 'Change something'
+CONFIRM = pane_choices.recommend('write the spec from this shared understanding')
+CHANGE, MORE = 'Change something', 'Grill one more round'
 PERSON_ONLY = 'Grilling answers are yours: Autopilot and the orchestrator leave this card to you.'
 
 
@@ -90,13 +93,12 @@ def read_round():
     for q in questions:
         if not isinstance(q, dict):
             raise Malformed(f'question {q!r} must be an object with an id, a title and choices', n)
-        choices = q.get('choices') or []
-        if not q.get('id') or not q.get('title') or not isinstance(choices, list) or len(choices) < 2:
-            raise Malformed(f'question {q.get("id") or q.get("title")!r} needs an id, a title and at least two choices', n)
-        if not all(isinstance(c, dict) and isinstance(c.get('label'), str) and c['label'] for c in choices):
-            raise Malformed(f'question {q["id"]} needs every choice to be an object with a label', n)
-        if sum(1 for c in choices if c.get('recommended')) != 1:
-            raise Malformed(f'question {q["id"]} needs exactly one recommended choice', n)
+        if not q.get('id') or not q.get('title'):
+            raise Malformed(f'question {q.get("id") or q.get("title")!r} needs an id, a title and 3 to 5 choices', n)
+        try:
+            pane_choices.check(q.get('choices'), q['id'])
+        except pane_choices.Invalid as why:
+            raise Malformed(f'question {why}', n) from None
     return rnd
 
 
@@ -204,6 +206,7 @@ def post_confirm(rnd, page, link):
     choices = [
         {'label': CONFIRM, 'detail': 'The settled decisions on the page are the shared understanding; write the spec', 'recommended': True},
         {'label': CHANGE, 'detail': 'Say what in the note; the griller opens another round'},
+        {'label': MORE, 'detail': 'The griller looks for questions still open before any spec; costs one more round'},
     ]
     card_title = title(f'Grill round {n}: is this the shared understanding?')
     context = 'Every question is answered. The page lists what was settled and the facts found.'

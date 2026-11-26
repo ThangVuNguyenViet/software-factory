@@ -25,12 +25,14 @@ def digest(page):
     return hashlib.sha256(Path(page).read_bytes()).hexdigest()
 
 
-def open_page(runpane, page, scratch, title=None):
-    """Opens `page` beside the run with `panels open --file` and records Pane's answer; raises NotOpened when Pane did not open it."""
+def open_page(runpane, page, scratch, title=None, as_url=False):
+    """Opens `page` beside the run with `panels open --file` and records Pane's answer; raises NotOpened when Pane did not open it.
+    With `as_url` it opens `--url file://<page>`, a browser panel where the page's scripts run (--file opens an editor panel)."""
     page = Path(page).absolute()
     if not page.is_file():
         raise NotOpened(f'no page at {page}')
-    args = ['panels', 'open', '--file', str(page), '--source', 'agent', '--yes']
+    where = ['--url', page.as_uri()] if as_url else ['--file', str(page)]
+    args = ['panels', 'open', *where, '--source', 'agent', '--yes']
     args += ['--title', title] if title else []
     result, done = runpane(*args)
     if done.returncode != 0 or result.get('ok') is False or not result.get('panelId'):

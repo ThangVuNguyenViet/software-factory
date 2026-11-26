@@ -30,9 +30,13 @@ import json
 import math
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import choices as pane_choices
 
 PER_CARD = 4  # notify --questions takes 2 to 4
 TITLE_MAX = 150  # Pane refuses a title over 160 characters
@@ -94,9 +98,17 @@ def asker(env=None):
     return 'bare' if env.get('PANE_PANEL_ID') else 'outside'
 
 
-def ask(card_args):
+def ask(card_args, taste=False):
     """One card, answered. Waiting resumes; Pane giving up after a wait posts the card again; unavailable at once is Unavailable.
-    A worker never calls notify: in a Session it is Unavailable at once, in a bare Pane the card is its blocked report (Asked)."""
+    Its question is checked first (pane/choices.py: 3 to 5 suggested answers, exactly one recommended); a card that breaks the
+    rule is Refused and never shown. `taste` is a verdict of the person's taste (a UI reference: good, bad or neutral), which has
+    no recommendation. A worker never calls notify: in a Session it is Unavailable at once, in a bare Pane the card is its
+    blocked report (Asked)."""
+    if not taste:
+        try:
+            pane_choices.check_card_args(card_args)
+        except pane_choices.Invalid as why:
+            raise Refused(f'the card breaks the answer rule (3 to 5, one recommended): {why}') from None
     who = asker()
     if who == 'session':
         raise Unavailable(SESSION_ONLY)
@@ -168,7 +180,12 @@ def poll_seconds():
 
 def relay(title, *, status_path, why='', choices=None, questions=None, files=(), summary=None, extra=()):
     """One card handed to the orchestrator as a blocked report, answered by the person. Returns notify's result shape
-    ({answer, answers?, note?} or {reply}), so picks() and notes() read it as they read a notify answer."""
+    ({answer, answers?, note?} or {reply}), so picks() and notes() read it as they read a notify answer. The question is checked as
+    ask() checks it."""
+    try:
+        pane_choices.check_questions(questions) if questions else pane_choices.check(choices, title)
+    except pane_choices.Invalid as why:
+        raise Refused(f'the card breaks the answer rule (3 to 5, one recommended): {why}') from None
     needs_you = {'why': why}
     if files:
         needs_you['files'] = [str(f) for f in files]

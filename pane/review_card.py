@@ -1,8 +1,9 @@
 """The decision card every review artifact ends with (retro 2, owner 2026-11-26): a review page, a research report, an architecture
 or port audit, the UI references, the batch's remains. Each ends with ONE card titled "Are these changes good?" ("Is this finding
-right?" for an audit), with 3 answers, exactly one recommended, and the recommended one worded "Do what is recommended: <next step>".
+right?" for an audit), with 3 to 5 suggested answers (pane/choices.py), exactly one tagged recommended (Pane tags a profile ask's
+first choice).
 
-    card(kind, recommend, others, ...)    the card, refused unless it has the 3 answers (three_answers_problem)
+    card(kind, recommend, others, ...)    the card, refused unless its answers keep the rule (answers_problem)
     post(card, folder, artifact, links, extra)
                                           asks it: in a Pane Session through the orchestrator (`runpane report --state blocked
                                           --choices`, cards.relay), elsewhere with `runpane notify` (cards.ask); records it
@@ -23,36 +24,26 @@ import re
 from pathlib import Path
 
 import cards
+import choices as pane_choices
 
 REVIEW = 'Are these changes good?'
 AUDIT = 'Is this finding right?'
 TITLES = {'review': REVIEW, 'audit': AUDIT}
-RECOMMENDED = 'Do what is recommended: '
 RECORD = 'final-card.json'
-ANSWERS = 3
+ANSWERS = pane_choices.LEAST  # a card() builds the recommended answer and 2 others
 
 
 class BadCard(ValueError):
     """The card breaks the 3-answer rule; it is never posted."""
 
 
-def three_answers_problem(choices):
-    """Why these choices are not a decision card's, or ''. fix7 (branch fix/grill-choices-page-comments) is adding the shared
-    3-answer validator; until it is on main this is the one function that checks the rule, so swapping it in is one change."""
-    if not isinstance(choices, list) or len(choices) != ANSWERS:
-        return f'a decision card has exactly {ANSWERS} answers, not {len(choices) if isinstance(choices, list) else choices!r}'
-    labels = [str(c.get('label') or '').strip() for c in choices]
-    if not all(labels) or len(set(labels)) != ANSWERS:
-        return f'every answer needs its own label: {labels}'
-    marked = [label for label, c in zip(labels, choices) if c.get('recommended')]
-    if len(marked) != 1:
-        return f'exactly one answer is recommended, not {len(marked)}'
-    if not marked[0].startswith(RECOMMENDED) or not marked[0][len(RECOMMENDED) :].strip():
-        return f'the recommended answer reads "{RECOMMENDED}<the next step>", not "{marked[0]}"'
-    wrong = [label for label, c in zip(labels, choices) if label.startswith(RECOMMENDED) and not c.get('recommended')]
-    if wrong:
-        return f'only the recommended answer starts "{RECOMMENDED.strip()}": {wrong}'
-    return ''
+def answers_problem(choices):
+    """Why these choices are not a decision card's, or ''. The rule itself is pane/choices.py (fix 7), shared with every card:
+    3 to 5 suggested answers, exactly one recommended."""
+    return '; '.join(pane_choices.problems(choices))
+
+
+three_answers_problem = answers_problem  # the name #394 gave it
 
 
 def card(kind, recommend, others, why='', recommend_detail=''):
@@ -60,9 +51,9 @@ def card(kind, recommend, others, why='', recommend_detail=''):
     if kind not in TITLES:
         raise BadCard(f'kind is review or audit, not {kind!r}')
     key, step = recommend
-    choices = [{'key': key, 'label': RECOMMENDED + step[0].lower() + step[1:], 'detail': recommend_detail, 'recommended': True}]
+    choices = [{'key': key, 'label': pane_choices.recommend(step), 'detail': recommend_detail, 'recommended': True}]
     choices += [{'key': k, 'label': label, 'detail': detail} for k, label, detail in others]
-    problem = three_answers_problem(choices)
+    problem = answers_problem(choices)
     if problem:
         raise BadCard(problem)
     return {'kind': kind, 'title': TITLES[kind], 'why': why, 'choices': choices}
@@ -81,7 +72,7 @@ def in_session():
 
 def post(the_card, folder, artifact, links=(), extra=()):
     """Asks the card and records it with its answer. Raises cards.Unavailable or cards.Refused when it reached nobody."""
-    problem = three_answers_problem(the_card['choices'])
+    problem = answers_problem(the_card['choices'])
     if problem:
         raise BadCard(problem)
     folder = Path(folder)
@@ -151,7 +142,7 @@ def require(folder, artifact=None):
         return f'the final artifact ended with no decision card ({Path(folder) / RECORD} is missing)'
     if record.get('title') not in TITLES.values():
         return f'the card is titled "{record.get("title")}", not "{REVIEW}" or "{AUDIT}"'
-    problem = three_answers_problem(record.get('choices'))
+    problem = answers_problem(record.get('choices'))
     if problem:
         return problem
     if artifact and Path(record.get('artifact') or '').resolve() != Path(artifact).resolve():
@@ -203,12 +194,12 @@ def ask_text(body):
 
 
 def card_ask_problem(step, body):
-    """An `ask:` used as the card: titled with a card title, 3 choices, the first "Do what is recommended: ..."."""
+    """An `ask:` used as the card: titled with a card title, 3 to 5 choices; Pane tags an ask's first choice recommended."""
     text, choices = ask_text(body), list(flow_map(body, 'choices'))
     if not any(text.startswith(title) for title in TITLES.values()):
         return f'ask {step} is the card, so it starts "{REVIEW}" or "{AUDIT}", not "{text[:60]}"'
-    shaped = [{'label': name, 'recommended': name.startswith(RECOMMENDED)} for name in choices]
-    problem = three_answers_problem(shaped)
+    shaped = [{'label': name, 'recommended': k == 0} for k, name in enumerate(choices)]
+    problem = answers_problem(shaped)
     return f'ask {step}: {problem}' if problem else ''
 
 

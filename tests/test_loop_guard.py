@@ -182,6 +182,10 @@ class TheProfilesRoundThroughTheGuard(unittest.TestCase):
                 ('sf-matt-ticket', 'decision', 'Send it back with my note'),
                 ('sf-matt-ticket', 'do-recommended', 'send back'),
                 ('sf-matt-ticket', 'is-send-back', 'yes'),
+                # fix 7: every card offers 3 to 5 answers, so these cards gained the person's own way back to the build
+                ('sf-matt-ticket', 'sign-in', 'Build without the trial'),
+                ('sf-matt-ticket', 'page-failed', 'Send it back to the builder'),
+                ('sf-matt-ticket', 'stopped', 'Send it back to the builder'),
             }
             self.assertEqual([b for b in back if (name, *b) not in allowed], [(guard, 'next round')], name)
 

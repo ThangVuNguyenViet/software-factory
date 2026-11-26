@@ -77,11 +77,21 @@ FAKE_RUNPANE = textwrap.dedent("""\
 """)
 
 
-def question(n, recommended=0, choices=2):
+R = ''  # the recommended answer is tagged, its label a plain suggestion (owner, 2026-11-26: no "Do what is recommended")
+
+
+def label(n, c, recommended=0):
+    """A question's answer: a plain suggestion; the recommended one carries the tag (pane/choices.py)."""
+    return f'{R if c == recommended else ""}Q{n} option {c}'
+
+
+def question(n, recommended=0, choices=3):
     return {
         'id': f'q{n}',
         'title': f'Question {n}?',
-        'choices': [{'label': f'Q{n} option {c}', 'detail': f'what {c} does', 'recommended': c == recommended} for c in range(choices)],
+        'choices': [
+            {'label': label(n, c, recommended), 'detail': f'what {c} does', 'recommended': c == recommended} for c in range(choices)
+        ],
     }
 
 
@@ -155,30 +165,38 @@ class GrillCards(unittest.TestCase):
         sizes = [len(json.loads(self.arg(c, '--questions'))) for c in self.cards()]
         self.assertEqual(sorted(sizes), [2, 3])
 
+    def test_a_question_may_offer_up_to_five_answers(self):
+        done = self.post(round_file(questions=[question(1, choices=5)]), ['pick'])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (card,) = self.cards()
+        self.assertEqual(len(json.loads(self.arg(card, '--choices'))), 5)
+
     def test_a_single_question_is_one_card_with_choices(self):
         done = self.post(round_file(questions=[question(1, recommended=1, choices=3)]), ['pick'])
         self.assertEqual(done.returncode, 0, done.stderr)
         (card,) = self.cards()
         self.assertIsNone(self.arg(card, '--questions'))
-        self.assertEqual([c['label'] for c in json.loads(self.arg(card, '--choices'))], ['Q1 option 0', 'Q1 option 1', 'Q1 option 2'])
+        self.assertEqual([c['label'] for c in json.loads(self.arg(card, '--choices'))], ['Q1 option 0', R + 'Q1 option 1', 'Q1 option 2'])
         self.assertEqual(self.arg(card, '--title'), 'Grill round 1, card 1/1: Question 1?')
-        self.assertEqual(self.answers()['answers'], [{'id': 'q1', 'title': 'Question 1?', 'answer': 'Q1 option 1', 'recommended': True}])
+        self.assertEqual(
+            self.answers()['answers'], [{'id': 'q1', 'title': 'Question 1?', 'answer': R + 'Q1 option 1', 'recommended': True}]
+        )
 
     def test_answers_and_notes_are_written_back_under_the_round(self):
         rnd = round_file(questions=[question(n) for n in range(1, 4)])
-        reply = {'answer': 'Q1 option 1', 'answers': ['Q1 option 1', 'Q2 option 0', 'Q3 option 0'], 'note': 'Q1: only for brands'}
+        reply = {'answer': 'Q1 option 1', 'answers': ['Q1 option 1', R + 'Q2 option 0', R + 'Q3 option 0'], 'note': 'Q1: only for brands'}
         done = self.post(rnd, [reply])
         self.assertEqual(done.returncode, 0, done.stderr)
         answers = self.answers()
         self.assertEqual(answers['round'], 1)
-        self.assertEqual([a['answer'] for a in answers['answers']], ['Q1 option 1', 'Q2 option 0', 'Q3 option 0'])
+        self.assertEqual([a['answer'] for a in answers['answers']], ['Q1 option 1', R + 'Q2 option 0', R + 'Q3 option 0'])
         self.assertEqual([a['recommended'] for a in answers['answers']], [False, True, True])
         self.assertEqual(answers['notes'], ['Q1: only for brands'])
         grill = (self.scratch / 'grill.md').read_text()
         self.assertTrue(grill.startswith('# Grill\n\n## Round 1\n\n1. Question 1?'))
         self.assertIn('### Round 1 answers', grill)
         self.assertIn('- q1 Question 1?: Q1 option 1', grill)
-        self.assertIn('- q2 Question 2?: Q2 option 0 (recommended)', grill)
+        self.assertIn(f'- q2 Question 2?: {R}Q2 option 0 (recommended)', grill)
         self.assertIn('- Note: Q1: only for brands', grill)
 
     def test_a_typed_reply_is_kept_as_a_note_for_the_griller(self):
@@ -208,11 +226,13 @@ class GrillCards(unittest.TestCase):
         grill = (self.scratch / 'grill.md').read_text()
         self.assertNotIn('typed', grill.lower())
         self.assertIn('### Round 1 not answered', grill)
-        self.assertIn('Still open: q1 Question 1? (recommended: Q1 option 0)', grill)
+        self.assertIn(f'Still open: q1 Question 1? (recommended: {R}Q1 option 0)', grill)
 
     def test_answers_given_before_the_cards_stopped_are_kept_and_posting_again_asks_only_the_rest(self):
         rnd = round_file(questions=[question(n) for n in range(1, 6)])
-        done = self.post(rnd, [{'answer': 'Q1 option 1', 'answers': ['Q1 option 1', 'Q2 option 0', 'Q3 option 0'], 'note': 'keep q1'}])
+        done = self.post(
+            rnd, [{'answer': 'Q1 option 1', 'answers': ['Q1 option 1', R + 'Q2 option 0', R + 'Q3 option 0'], 'note': 'keep q1'}]
+        )
         self.assertEqual(done.returncode, 1)
         answers = self.answers()
         self.assertEqual([a['id'] for a in answers['answers']], ['q1', 'q2', 'q3'])
@@ -257,15 +277,15 @@ class GrillCards(unittest.TestCase):
         self.assertEqual(status['files'], [page])
         self.assertIn('the recommended one is marked', status['why'])
         self.assertIn('Autopilot', status['why'])
-        self.assertEqual([a['answer'] for a in self.answers()['answers']], ['Q1 option 1', 'Q2 option 1', 'Q3 option 1'])
+        self.assertEqual([a['answer'] for a in self.answers()['answers']], [R + 'Q1 option 1', R + 'Q2 option 1', R + 'Q3 option 1'])
 
     def test_in_a_session_one_question_goes_with_its_choices(self):
         done = self.post(round_file(questions=[question(1)]), [], inbox=['pick'], session=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         (report,) = self.reports()
         self.assertIsNone(self.arg(report, '--questions'))
-        self.assertEqual([c['label'] for c in json.loads(self.arg(report, '--choices'))], ['Q1 option 0', 'Q1 option 1'])
-        self.assertEqual(self.answers()['answers'][0]['answer'], 'Q1 option 0')
+        self.assertEqual([c['label'] for c in json.loads(self.arg(report, '--choices'))], [R + 'Q1 option 0', 'Q1 option 1', 'Q1 option 2'])
+        self.assertEqual(self.answers()['answers'][0]['answer'], R + 'Q1 option 0')
 
     def test_an_answer_by_autopilot_or_the_orchestrator_is_not_taken_and_the_card_is_asked_again(self):
         inbox = [
@@ -277,7 +297,7 @@ class GrillCards(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(len(self.reports()), 3)
         self.assertIn('not by you', done.stdout)
-        self.assertEqual([a['answer'] for a in self.answers()['answers']], ['Q1 option 0', 'Q2 option 0'])
+        self.assertEqual([a['answer'] for a in self.answers()['answers']], [R + 'Q1 option 0', R + 'Q2 option 0'])
 
     def test_a_card_never_answered_by_the_owner_stops_the_step(self):
         inbox = [{'answer': 'Q1 option 1 · Q2 option 1', 'by': 'autopilot'}] * 3
@@ -287,11 +307,11 @@ class GrillCards(unittest.TestCase):
         self.assertIn('Round 1 not answered', (self.scratch / 'grill.md').read_text())
 
     def test_the_owners_note_and_typed_reply_come_back_from_the_inbox(self):
-        inbox = [{'answer': 'Q1 option 1 · Q2 option 0 — "only for brands"'}]
+        inbox = [{'answer': f'Q1 option 1 · {R}Q2 option 0 — "only for brands"'}]
         done = self.post(round_file(questions=[question(1), question(2)]), [], inbox=inbox, session=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         answers = self.answers()
-        self.assertEqual([a['answer'] for a in answers['answers']], ['Q1 option 1', 'Q2 option 0'])
+        self.assertEqual([a['answer'] for a in answers['answers']], ['Q1 option 1', R + 'Q2 option 0'])
         self.assertEqual(answers['notes'], ['only for brands'])
         done = self.post(
             round_file(n=2, questions=[question(1), question(2)]), [], inbox=[{'answer': 'what does option 1 cost?'}], session=True
@@ -310,7 +330,10 @@ class GrillCards(unittest.TestCase):
         done = self.post(round_file(n=3), [], inbox=['pick'], session=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         (report,) = self.reports()
-        self.assertEqual([c['label'] for c in json.loads(self.arg(report, '--choices'))], ['Confirm', 'Change something'])
+        self.assertEqual(
+            [c['label'] for c in json.loads(self.arg(report, '--choices'))],
+            ['Write the spec from this shared understanding', 'Change something', 'Grill one more round'],
+        )
         self.assertTrue(self.answers(3)['confirmed'])
 
     def test_a_pane_session_refusing_a_notify_card_hands_the_round_to_the_orchestrator(self):
@@ -334,10 +357,13 @@ class GrillCards(unittest.TestCase):
         # An answered round goes back to the griller through the loop guard (pane/steps/loop-guard), which never asks anyone.
         self.assertRegex(text, r'outcomes: \{ answered: grill-again, unavailable: post-again \}')
         self.assertRegex(text, r'outcomes: \{ next round: grill, limit reached: end \}')
-        self.assertRegex(text, r'post-again:\n    ask: .*\n    choices: \{ Post the round again: post-round, end: end \}')
+        self.assertRegex(
+            text,
+            r'post-again:\n    ask: .*\n    choices: \{ \"Post the round again\": post-round, Write the spec from what is settled: spec, End: end \}',
+        )
         self.assertIn('never let the orchestrator or Autopilot answer one', text)
 
-    def test_a_question_without_exactly_one_recommended_choice_goes_back_to_the_griller_before_any_card(self):
+    def test_a_question_breaking_the_answer_rule_goes_back_to_the_griller_before_any_card(self):
         bad = question(1)
         bad['choices'][1]['recommended'] = True
         done = self.post(round_file(questions=[bad, question(2)]), ['pick'])
@@ -346,11 +372,12 @@ class GrillCards(unittest.TestCase):
         self.assertFalse((self.scratch / 'answers-1.json').exists())
         grill = (self.scratch / 'grill.md').read_text()
         self.assertIn('### Round 1 not posted', grill)
-        self.assertIn('q1 needs exactly one recommended choice', grill)
+        self.assertIn('"q1": exactly one answer is recommended', grill)
+        self.assertIn('not 2', grill)
 
     def test_a_card_pane_refuses_goes_back_to_the_griller_not_answered(self):
         refused = {'ok': False, 'error': {'code': 'ERR_NOTIFY_CHOICES', 'message': 'at most 9 choices'}}
-        done = self.post(round_file(questions=[question(1, choices=10)]), [refused])
+        done = self.post(round_file(questions=[question(1)]), [refused])
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse((self.scratch / 'answers-1.json').exists())
         grill = (self.scratch / 'grill.md').read_text()
@@ -364,6 +391,17 @@ class GrillCards(unittest.TestCase):
             {'round': 1, 'questions': [{'id': 'q1', 'title': 'Q?', 'choices': ['x', 'y']}]},
             {'round': 1, 'questions': [{'id': 'q1', 'title': 'Q?', 'choices': [{'recommended': True}, {'label': 'b'}]}]},
             {'round': 1, 'questions': {'q1': 'not a list'}},
+            {'round': 1, 'questions': [question(1, choices=2)]},
+            {'round': 1, 'questions': [question(1, choices=6)]},
+            {
+                'round': 1,
+                'questions': [
+                    dict(
+                        question(1),
+                        choices=[dict(c, label=f'Do what is recommended: option {k}') for k, c in enumerate(question(1)['choices'])],
+                    )
+                ],
+            },
         ]
         for shape in shapes:
             with self.subTest(shape=shape):
@@ -398,7 +436,7 @@ class GrillCards(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         (card,) = self.cards()
         labels = [c['label'] for c in json.loads(self.arg(card, '--choices'))]
-        self.assertEqual(labels, ['Confirm', 'Change something'])
+        self.assertEqual(labels, ['Write the spec from this shared understanding', 'Change something', 'Grill one more round'])
         self.assertTrue(self.arg(card, '--title').startswith('Grill round 4: '))
         self.assertTrue(self.answers(4)['confirmed'])
         self.assertIn('Shared understanding confirmed', (self.scratch / 'grill.md').read_text())

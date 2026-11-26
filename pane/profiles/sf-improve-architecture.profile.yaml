@@ -3,10 +3,10 @@
 #   runpane profiles launch sf-improve-architecture --prompt "the inbox service; it keeps breaking" --yes
 # The architect scans the codebase (the prompt's direction, else the recent hot spots) and writes one HTML report; a script opens it
 # beside the run and attaches it to the run's to-do, and the run ends with the audit's decision card ("Is this finding right?", retro 2):
-# Do what is recommended starts sf-matt-pocock on the strongest candidate, or scan again with your note, or keep the report.
+# The recommended answer starts sf-matt-pocock on the strongest candidate, or scan again with your note, or keep the report.
 format: pane-profile/1
 name: sf-improve-architecture
-version: 0.2.1
+version: 0.2.2
 title: Find where the architecture could be deeper and get one HTML report
 description: An architect scans the codebase for deepening opportunities and writes a visual HTML report that opens beside the run. Nothing is changed or filed.
 loop_limit: 2
@@ -38,7 +38,7 @@ flow:
     outcomes: { decided: is-grill, unavailable: decision }
   decision:
     ask: "Is this finding right? The architecture report is open beside this run"
-    choices: { "Do what is recommended: grill the strongest candidate in sf-matt-pocock": grill, "Scan again with my note": scan, "Keep the report; change nothing now": end }
+    choices: { "Grill the strongest candidate in sf-matt-pocock": grill, "Scan again with my note": scan, "Keep the report; change nothing now": end }
   is-grill:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/arch-report" is grill'
     title: Did you pick grilling it
@@ -53,10 +53,10 @@ flow:
     outcomes: { launched: end, failed: grill-failed }
   grill-failed:
     ask: "sf-matt-pocock did not start; the grill tab says why"
-    choices: { Try again: grill, End: end }
+    choices: { "Start sf-matt-pocock again": grill, Scan again: scan, End: end }
   missing:
     ask: "The architect reported a report but the page is missing or unfinished; the open step's tab says why"
-    choices: { Scan again: scan, End: end }
+    choices: { "Scan again": scan, Answer the architect: answer, End: end }
 
 samples:
   scan:
@@ -77,7 +77,7 @@ runs:
   rescan:
     - scan: "report ready #1"
     - open: missing
-    - missing: Scan again
+    - missing: "Scan again"
     - scan: "report ready #2"
     - open: opened
     - decide: decided

@@ -16,7 +16,7 @@
 # installed by pane/setup.
 format: pane-profile/1
 name: sf-matt-pocock
-version: 0.7.0
+version: 0.7.1
 title: Matt Pocock's flow, from an idea to a batch of tickets
 description: A route step picks the entry; ideas are grilled in rounds you answer on cards, written up as a spec and tickets, and every unblocked ticket starts building in its own Pane, each PR with its own review page and decision.
 loop_limit: 6
@@ -62,11 +62,11 @@ flow:
     outcomes: { decided: is-tickets, failed: route-failed }
   route-failed:
     ask: "The router could not decide where this request enters (the route tab says why). Pick the entry"
-    choices: { idea: grill, tickets: plan-batch, just do it: do-it }
+    choices: { "Grill it as an idea": grill, Plan tickets now: plan-batch, Just do it: do-it }
   # judgement: ask the questions that sharpen an idea and judge when understanding is shared
   grill:
     agent: griller
-    goal: "Run the batch-grill-me skill (read its SKILL.md in ~/.pane/profiles/skills, it is user-invoked). Read $PANE_SCRATCH_DIR/grill.md first when it exists. Ask the whole frontier, each question numbered with your recommended answer, and keep the questions, answers and settled decisions in $PANE_SCRATCH_DIR/grill.md and in CONTEXT.md and ADRs. Besides grill.md, write the round as $PANE_SCRATCH_DIR/round.json: {\"round\": n, \"settled\": [\"...\"], \"facts\": [\"...\"], \"questions\": [{\"id\": \"q1\", \"title\": \"...\", \"choices\": [{\"label\": \"...\", \"detail\": \"...\", \"recommended\": true}]}]}, exactly one recommended choice per question; with an empty frontier write questions as []. The answers come back as $PANE_SCRATCH_DIR/answers-<n>.json and under the round in grill.md, notes included: read them before the next round. A round listed as not posted in grill.md was written wrong: fix round.json and post it again. An answers file with unanswered ids was cut short; post-round asks those again. Never answer a grilling question yourself, and never let the orchestrator or Autopilot answer one: the person answers every round. Report round ready with the round as your summary file. Report understood only when the latest answers file has confirmed true"
+    goal: "Run the batch-grill-me skill (read its SKILL.md in ~/.pane/profiles/skills, it is user-invoked). Read $PANE_SCRATCH_DIR/grill.md first when it exists. Ask the whole frontier, each question numbered with your recommended answer, and keep the questions, answers and settled decisions in $PANE_SCRATCH_DIR/grill.md and in CONTEXT.md and ADRs. Besides grill.md, write the round as $PANE_SCRATCH_DIR/round.json: {\"round\": n, \"settled\": [\"...\"], \"facts\": [\"...\"], \"questions\": [{\"id\": \"q1\", \"title\": \"...\", \"choices\": [{\"label\": \"...\", \"detail\": \"...\", \"recommended\": true}]}]}, 3 to 5 choices per question, each a suggestion worded as what happens, exactly one with \"recommended\": true (never a \"Do what is recommended\" label), the others real alternatives (a smaller change, or keep it as it is with its cost); with an empty frontier write questions as []. The answers come back as $PANE_SCRATCH_DIR/answers-<n>.json and under the round in grill.md, notes included: read them before the next round. A round listed as not posted in grill.md was written wrong: fix round.json and post it again. An answers file with unanswered ids was cut short; post-round asks those again. Never answer a grilling question yourself, and never let the orchestrator or Autopilot answer one: the person answers every round. Report round ready with the round as your summary file. Report understood only when the latest answers file has confirmed true"
     outcomes: { round ready: post-round, understood: spec }
   post-round:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/grill-cards" post'
@@ -81,7 +81,7 @@ flow:
   # The round's cards did not reach you (Approvals off, Pane stopped, a card closed with no answer). The questions stay cards: no typed round.
   post-again:
     ask: "The grilling round's cards did not reach you; its tab says why. Post the round again on cards, with only the questions still open?"
-    choices: { Post the round again: post-round, end: end }
+    choices: { "Post the round again": post-round, Write the spec from what is settled: spec, End: end }
   # judgement: turn settled decisions into a spec with module boundaries and interfaces
   spec:
     agent: planner
@@ -98,10 +98,14 @@ flow:
   route-spec:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/spec-cards" route'
     title: Route spec decision
-    outcomes: { approved: plan-batch, revise: spec }
+    outcomes: { approved: plan-batch, other: is-revise }
+  is-revise:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/spec-cards" is-revise'
+    title: Revise or stop
+    outcomes: { revise: spec, stop: end }
   approve-spec:
     ask: "Review the spec's Interfaces & Seams section (the proposed module boundaries, public types, signatures and data flow). Approve it to file tickets and plan the batch, or send it back for revision"
-    choices: { Approve spec & plan batch: plan-batch, Revise spec: spec }
+    choices: { "Approve the spec and plan the batch": plan-batch, Revise the spec: spec, Stop here: end }
   answer-planner:
     ask: The planner needs an answer
     next: spec
@@ -121,7 +125,7 @@ flow:
     outcomes: { decided: is-next, unavailable: remains-typed }
   remains-typed:
     ask: "Are these changes good? The batch's report ($PANE_SCRATCH_DIR/remains.md) lists each ticket, its PR and its page"
-    choices: { "Do what is recommended: start the failed tickets again, else plan the next batch": retry, "Plan the next batch": plan-batch, "Stop the batch here": end }
+    choices: { "Start the failed tickets again, else plan the next batch": retry, "Plan the next batch": plan-batch, "Stop the batch here": end }
   is-next:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" is-next'
     title: Did you pick the next batch
@@ -136,7 +140,7 @@ flow:
     outcomes: { queued: launch, none: plan-batch }
   launch-failed:
     ask: "The batch did not finish; the launch tab says which ticket and why. Try again carries on with the same batch"
-    choices: { try again: launch, end: end }
+    choices: { "Try the batch again": launch, Plan the batch again: plan-batch, End: end }
 
 samples:
   grill:
@@ -189,14 +193,14 @@ runs:
     - is-do-it: idea
     - grill: "round ready #1"
     - post-round: unavailable
-    - post-again: Post the round again
+    - post-again: "Post the round again"
     - post-round: answered
     - grill-again: next round
     - grill: "understood #1"
     - spec: "spec ready #1"
     - spec-page: built
     - decide-spec: unavailable
-    - approve-spec: Approve spec & plan batch
+    - approve-spec: "Approve the spec and plan the batch"
     - plan-batch: "batch ready #1"
   revise-spec:
     - classify: unsure
@@ -210,7 +214,8 @@ runs:
     - spec: "spec ready #1"
     - spec-page: built
     - decide-spec: decided
-    - route-spec: revise
+    - route-spec: other
+    - is-revise: revise
     - spec: "spec ready #2"
     - spec-page: built
     - decide-spec: decided
@@ -227,11 +232,11 @@ runs:
     - grill: "understood #1"
     - spec: "spec ready #1"
     - spec-page: failed
-    - approve-spec: Revise spec
+    - approve-spec: Revise the spec
     - spec: "spec ready #2"
     - spec-page: built
     - decide-spec: unavailable
-    - approve-spec: Approve spec & plan batch
+    - approve-spec: "Approve the spec and plan the batch"
     - plan-batch: "batch ready #1"
   just-do-it:
     - classify: decided
@@ -245,7 +250,7 @@ runs:
   router-cannot-decide:
     - classify: unsure
     - route: failed
-    - route-failed: tickets
+    - route-failed: Plan tickets now
     - plan-batch: "batch ready #1"
   batch-smooth:
     - classify: decided

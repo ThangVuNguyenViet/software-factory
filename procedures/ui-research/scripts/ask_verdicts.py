@@ -92,7 +92,7 @@ def main(argv=None):
     groups = cards.split(left)
     for k, group in enumerate(groups, 1):
         try:
-            result = cards.ask(card_args(group, args.page, k, len(groups)))
+            result = cards.ask(card_args(group, args.page, k, len(groups)), taste=True)
         except (cards.Unavailable, cards.Refused) as stopped:
             undone = [ref.get('name') or ref['url'] for g in groups[k - 1 :] for ref in g]
             print(f'ask_verdicts: {stopped}; not judged yet: {", ".join(undone)}', file=sys.stderr)
