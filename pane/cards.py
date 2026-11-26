@@ -13,6 +13,12 @@ off, Pane not running, no result printed) raises Unavailable, which the step ans
 Refused: the owner never saw the card, and the card is wrong, not Approvals off. PANE_RUNPANE_BIN names runpane (the tests use
 a fake). The module parses on Python 3.9 (macOS's /usr/bin/python3).
 
+Who may call `notify` is decided here, before any card goes out (retro 3): a script outside any Pane tab, or a Session's own
+orchestrator, posts its card with notify. A worker in a Session never calls notify: ask raises Unavailable at once, as Pane would,
+and the step hands the card to its orchestrator as before. A worker in a bare Pane (a tab in no Session) has exactly one way to
+ask: `runpane report --state blocked` with the card's question and choices, which Autopilot relays; ask raises Asked, an
+Unavailable, so the step takes its own fallback and the answer reaches the tab as `answer: Q-n → …`.
+
 In a Pane Session only the orchestrator asks the person (Pane D-79): `notify` from a step's tab comes back unavailable. `relay`
 is that tab's way: `runpane report --state blocked --question <title> --questions|--choices <json> --summary-file <status>`,
 whose needs_you gives the card its subtitle, files and Summary page; Pane shows the card at once and the orchestrator relays it.
@@ -24,7 +30,9 @@ import json
 import math
 import os
 import subprocess
+import tempfile
 import time
+from pathlib import Path
 
 PER_CARD = 4  # notify --questions takes 2 to 4
 TITLE_MAX = 150  # Pane refuses a title over 160 characters
@@ -40,8 +48,13 @@ class Unavailable(Exception):
         self.record = record
 
 
-class NoSession(Unavailable):
-    """The tab is in no Pane Session: there is no orchestrator to hand the card to, so the step posts it with notify itself."""
+class Asked(Unavailable):
+    """A bare worker's card went out as its blocked report (the one way it asks); Autopilot relays it and the answer comes to the tab."""
+
+
+class NoSession(Asked):
+    """relay found the tab in no Pane Session: its blocked report is the card, which Autopilot relays. The step posts no notify
+    card after it (that would be a second card for one question); it stops and takes its own fallback."""
 
 
 class Refused(Exception):
@@ -67,8 +80,28 @@ def notify(*args):
     return result
 
 
+SESSION_ONLY = 'Not shown to the person: in a Pane Session, only the orchestrator asks the person.'
+
+
+def asker(env=None):
+    """Who is asking: 'outside' (no Pane tab) or 'orchestrator' may notify; 'session' (a Session worker) reports to its
+    orchestrator; 'bare' (a tab in no Session) reports blocked for Autopilot."""
+    env = os.environ if env is None else env
+    if env.get('PANE_ORCHESTRATION_SESSION_ID'):
+        return 'orchestrator'
+    if env.get('PANE_SESSION_DIR'):
+        return 'session'
+    return 'bare' if env.get('PANE_PANEL_ID') else 'outside'
+
+
 def ask(card_args):
-    """One card, answered. Waiting resumes; Pane giving up after a wait posts the card again; unavailable at once is Unavailable."""
+    """One card, answered. Waiting resumes; Pane giving up after a wait posts the card again; unavailable at once is Unavailable.
+    A worker never calls notify: in a Session it is Unavailable at once, in a bare Pane the card is its blocked report (Asked)."""
+    who = asker()
+    if who == 'session':
+        raise Unavailable(SESSION_ONLY)
+    if who == 'bare':
+        raise Asked(report_blocked(card_args))
     while True:
         result, waited = notify(*card_args), False
         while result.get('waiting') and result.get('id'):
@@ -81,6 +114,41 @@ def ask(card_args):
             reason = result['unavailable'] if isinstance(result['unavailable'], str) else ''
             raise Unavailable(reason or result.get('next') or 'notify is unavailable')
         return result
+
+
+def arg(args, name):
+    return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
+
+
+def report_blocked(card_args):
+    """The card as this tab's blocked report: question, buttons, why and links. Returns what the step says about it."""
+    title = arg(card_args, '--title') or 'A question from this run'
+    needs_you = {'why': arg(card_args, '--context') or ''}
+    try:
+        links = json.loads(arg(card_args, '--links') or '[]')
+    except ValueError:
+        links = []
+    files = [link['path'] for link in links if isinstance(link, dict) and link.get('path')]
+    pages = [f'{link.get("label") or link["url"]}: {link["url"]}' for link in links if isinstance(link, dict) and link.get('url')]
+    if files:
+        needs_you['files'] = files
+    if pages:
+        needs_you['why'] = ' '.join([needs_you['why'], *pages]).strip()
+    folder = Path(os.environ.get('PANE_SCRATCH_DIR') or tempfile.gettempdir())
+    folder.mkdir(parents=True, exist_ok=True)
+    status = folder / 'blocked-card.json'
+    status.write_text(json.dumps({'needs_you': needs_you}, indent=1))
+    args = ['report', '--state', 'blocked', '--question', title, '--summary-file', str(status)]
+    for name in ('--questions', '--choices'):
+        if arg(card_args, name):
+            args += [name, arg(card_args, name)]
+            break
+    reported = runpane_json(*args)
+    if reported.get('ok') is False or reported.get('error'):
+        error = reported.get('error')
+        why = (error.get('message') or error.get('code')) if isinstance(error, dict) else error
+        raise Refused(f'Pane refused the blocked report: {why or json.dumps(reported)}')
+    return f'"{title}" went out as this tab\'s blocked report (this Pane is in no Session); Autopilot relays it and the answer comes to this tab'
 
 
 def runpane_json(*args):
@@ -119,7 +187,7 @@ def relay(title, *, status_path, why='', choices=None, questions=None, files=(),
             raise Refused(f'Pane refused the card: {why_not or json.dumps(reported)}')
         sessions = reported.get('sessionIds') or []
         if not sessions:
-            raise NoSession('this tab is in no Pane Session, so no orchestrator receives its question')
+            raise NoSession(f'"{title}" went out as this tab\'s blocked report; the tab is in no Pane Session, so Autopilot relays it')
         got = wait_for_answer(sessions[0], reported.get('panelId'), title, (reported.get('report') or {}).get('reportedAt') or '')
         if got.get('by') == PERSON:
             return as_result(got.get('answer') or '', questions or [{'title': title, 'choices': choices}])

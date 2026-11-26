@@ -74,8 +74,9 @@ def shown(choices):
 
 
 def in_session():
-    """A step's tab in a Pane Session hands its cards to the orchestrator: only the orchestrator asks the person there."""
-    return bool(os.environ.get('PANE_SESSION_DIR'))
+    """A step's tab in a Pane Session hands its cards to the orchestrator: only the orchestrator asks the person there. A caller
+    outside any Pane tab, or the orchestrator itself, posts the card with notify (cards.asker, retro 3)."""
+    return cards.asker() == 'session'
 
 
 def post(the_card, folder, artifact, links=(), extra=()):
@@ -96,10 +97,9 @@ def post(the_card, folder, artifact, links=(), extra=()):
 
     result = None
     if in_session():
-        try:
-            result, via = relayed(), 'orchestrator'
-        except cards.NoSession:
-            result = None
+        # In no Session after all, the blocked report relay sent is the card (cards.NoSession, an Asked): never a second
+        # one by notify (retro 3). The step takes its fallback.
+        result, via = relayed(), 'orchestrator'
     if result is None:
         args = ['--ui', 'options', '--title', the_card['title'], '--context', the_card['why'] or the_card['title']]
         args += ['--choices', json.dumps(choices)]

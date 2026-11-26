@@ -14,8 +14,10 @@ reply box. batch-grill-me is unchanged; its griller also writes the round as $PA
 3. in a Pane Session (PANE_SESSION_DIR set), where only the orchestrator asks the person (Pane D-79), hands each card to the
    orchestrator as `runpane report --state blocked --questions ...` (cards.relay) and waits for the answer in `runpane inbox`;
    only the person answers a grilling card: an answer by Autopilot, the orchestrator or Pane is not taken and the card is asked
-   again. Outside a Session it posts the card with `runpane notify`: `waiting` goes on with --resume, and when Pane gives up
-   waiting the card is posted again, never dropped. A typed reply is kept as a note for the griller;
+   again. A tab in a bare Pane (no Session) never calls notify: its one card is its blocked report, which Autopilot relays, and
+   the step stops (retro 3, pane/cards.py). Only a caller outside any Pane tab posts the card with `runpane notify`: `waiting`
+   goes on with --resume, and when Pane gives up waiting the card is posted again, never dropped. A typed reply is kept as a
+   note for the griller;
 4. writes the answers to answers-N.json and appends them under the round in grill.md, which the griller reads next.
 
 An empty frontier posts one Confirm / Change something card; answers-N.json records `confirmed`, and the griller reports
@@ -152,10 +154,7 @@ def answer_card(card_title, context, page, link, choices=None, questions=None, n
         return pane_cards.relay(card_title, status_path=status, why=why, choices=choices, questions=questions, files=[page], summary=page)
 
     if in_session():
-        try:
-            return relayed()
-        except pane_cards.NoSession:
-            pass
+        return relayed()  # in no Session after all, the blocked report is the card (NoSession): never a second one by notify
     args = ['--ui', 'options', '--title', card_title, '--context', context]
     args += ['--questions', json.dumps(questions)] if questions else ['--choices', json.dumps(choices)]
     args += ['--links', json.dumps(link)]

@@ -65,6 +65,7 @@ import page_opened
 import review_assets
 import review_card
 import screens
+import workers
 
 BATCH_LINE = re.compile(r'^Batch: (\S+)$', re.MULTILINE)
 MEMBER_LINE = re.compile(r'^Member: (\S+)$', re.MULTILINE)
@@ -144,15 +145,11 @@ def batch_id_of(run):
 
 def launch_run(batch, profile, prompt):
     """A new run of `profile` in the batch's repo and Session, on the CLIs the batch was started with."""
-    args = ['profiles', 'launch', profile, '--prompt', prompt, '--yes']
-    if batch.get('repoId') is not None:
-        args += ['--repo', str(batch['repoId'])]
-    if batch.get('sessionId'):
-        args += ['--session', batch['sessionId']]
-    args += harness_args(batch, profile)
+    extra = harness_args(batch, profile)
     for cli, command in (batch.get('commands') or {}).items():
-        args += ['--command', f'{cli}={command}']
-    launched, done = runpane(*args)
+        extra += ['--command', f'{cli}={command}']
+    launched, done = workers.launch(RUNPANE, profile, prompt, session=batch.get('sessionId') or workers.caller_session(),
+                                    repo=batch.get('repoId'), extra=extra)  # fmt: skip
     if done.returncode != 0 or not (launched.get('run') or {}).get('id'):
         raise Stop(f'{profile} did not launch: {(done.stderr or done.stdout).strip()[-600:]}')
     return launched['run']['id']
@@ -579,6 +576,8 @@ def decide():
     links = [{'label': f'PR #{t["pr"]}', 'url': t['url']}]
     try:
         key, result = review_card.post(the_card, SCRATCH, t['page'], links, extra=['--pr', str(t['pr']), '--head', t['head']])
+    except cards.Asked as why:
+        raise Stop(str(why)) from None  # a bare Pane's one card is out already; a second report would replace it
     except (cards.Unavailable, cards.Refused) as why:
         review_card.handed(the_card, SCRATCH, t['page'])
         raise Stop(f'the card reached nobody, so the typed decision asks it: {why}') from None

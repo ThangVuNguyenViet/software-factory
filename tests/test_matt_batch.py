@@ -83,6 +83,10 @@ FAKE_RUNPANE = textwrap.dedent("""\
         state.setdefault('running_at_launch', []).append(sum(1 for r in state['runs'][:-1] if r['state'] == 'running' and r.get('profile') == 'sf-matt-ticket'))
         json.dump(state, open(state_path, 'w'))
         print(json.dumps({'ok': True, 'run': run}))
+    elif args[:2] == ['sessions', 'associate']:
+        state.setdefault('associated', []).append(args[2:])
+        json.dump(state, open(state_path, 'w'))
+        print(json.dumps({'ok': True}))
     elif args[:2] == ['todos', 'list']:
         print(json.dumps({'ok': True, 'todos': state.get('todos', [])}))
     elif args[:1] == ['report']:
@@ -170,7 +174,7 @@ class MattBatch(unittest.TestCase):
         self.save(state)
 
     def step(self, name, pane, scratch=None, session=True, **files):
-        """session=False: the tab is in no Pane Session (`report` names none), so a card is a notify card."""
+        """session=False: the caller is in no Pane Session and no Pane tab, so a card is a notify card."""
         state = self.state()
         state['no_session'] = not session
         self.save(state)
@@ -178,10 +182,16 @@ class MattBatch(unittest.TestCase):
         scratch.mkdir(exist_ok=True)
         for file, content in files.items():
             (scratch / f'{file}.json').write_text(json.dumps(content))
-        env = {**os.environ, 'FAKE_STATE': str(self.state_path), 'SF_PANE_PATH_PREFIX': str(self.bin),
+        env = {**{k: v for k, v in os.environ.items() if k not in ('PANE_PANEL_ID', 'PANE_SESSION_DIR', 'PANE_ORCHESTRATION_SESSION_ID')}, 'FAKE_STATE': str(self.state_path), 'SF_PANE_PATH_PREFIX': str(self.bin),
                'SHIP_LEDGER_DIR': str(self.root / 'ledger'), 'MERGE_EVENT_COMMAND': 'true',
                'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'MATT_BATCH_POLL': '0', 'FAKE_ROOT': str(self.root), 'FAKE_STEP': str(STEP), 'PANE_SESSION_ID': pane, 'PANE_SCRATCH_DIR': str(scratch),
                'PANE_SESSION_DIR': str(self.session), 'PANE_WORKSPACE_PATH': str(self.root), 'SF_CARDS_POLL': '0', 'ARCHIFY_BIN': 'none'}  # fmt: skip
+        if not session:  # a caller outside any Pane Session or tab posts notify cards (retro 3); the batch folder stays shared
+            env.pop('PANE_SESSION_DIR')
+            shared = scratch / 'matt-batches'
+            if not shared.exists():
+                self.session.joinpath('matt-batches').mkdir(parents=True, exist_ok=True)
+                shared.symlink_to(self.session / 'matt-batches')
         return subprocess.run([str(STEP), name], env=env, capture_output=True, text=True, check=False)
 
     def batch(self):
@@ -210,6 +220,7 @@ class MattBatch(unittest.TestCase):
         self.assertEqual([l['profile'] for l in state['launched']], ['sf-matt-ticket'] * 4, 'no second profile launch')
         self.assertIn(f'Batch: {batch["id"]}\nMember: o/r#402', state['launched'][0]['prompt'])
         self.assertIn('session-1', state['launched'][0]['args'])
+        self.assertEqual(state['associated'][0], ['--session', 'session-1', '--pane', 'pane-2'], 'each ticket run joins the Session')
         self.assertEqual(state['running_at_launch'], [0, 1, 2, 2], 'never more than 3 at a time; a freed slot starts the fourth')
         self.assertEqual({m['status'] for m in batch['members']}, {'ready'})
         self.assertEqual(batch['members'][0]['review'], '## Spec\n\n- None for o/r#402.')

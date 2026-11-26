@@ -106,7 +106,7 @@ class Posting(unittest.TestCase):
         self.artifact.write_text('<html>' + 'x' * 600 + '</html>')
 
     def env(self, session=False, **extra):
-        env = {k: v for k, v in os.environ.items() if k != 'PANE_SESSION_DIR'}
+        env = {k: v for k, v in os.environ.items() if k not in ('PANE_PANEL_ID', 'PANE_SESSION_DIR', 'PANE_ORCHESTRATION_SESSION_ID')}
         env.update({'PANE_RUNPANE_BIN': str(self.fake), 'FAKE_STATE': str(self.state), 'PANE_SCRATCH_DIR': str(self.root),
                     'PANE_WORKSPACE_PATH': str(self.root), 'SF_CARDS_POLL': '0'})  # fmt: skip
         if session:

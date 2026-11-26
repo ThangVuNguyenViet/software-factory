@@ -23,7 +23,11 @@ FAKE_RUNPANE = textwrap.dedent("""\
     elif args[:2] == ['profiles', 'launch']:
         state['launched'].append(args)
         json.dump(state, open(state_path, 'w'))
-        print(json.dumps({'ok': True, 'run': {'id': 'run-matt-1'}}))
+        print(json.dumps({'ok': True, 'run': {'id': 'run-matt-1', 'paneId': 'pane-m', 'sessionId': 'sess-42'}}))
+    elif args[:2] == ['sessions', 'associate']:
+        state.setdefault('associated', []).append(args[2:])
+        json.dump(state, open(state_path, 'w'))
+        print(json.dumps({'ok': True}))
     else:
         sys.exit(f'fake runpane: {args}')
 """)
@@ -100,6 +104,7 @@ class ResearchHandoff(unittest.TestCase):
         self.assertIn('--yes', args)
         self.assertEqual(args[args.index('--repo') + 1], 'repo-7')
         self.assertEqual(args[args.index('--session') + 1], 'sess-42')
+        self.assertEqual(state['associated'], [['--session', 'sess-42', '--pane', 'pane-m']], 'the new run joins the Session')
         self.assertEqual(args[args.index('--harness') + 1], 'pi')
         self.assertEqual(args[args.index('--command') + 1], 'pi=/usr/local/bin/pi')
 
