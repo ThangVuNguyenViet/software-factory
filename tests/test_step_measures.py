@@ -29,7 +29,7 @@ T0 = 1_800_000_000_000
 def stamp(offset_ms):
     from datetime import datetime, timezone
 
-    return datetime.fromtimestamp((T0 + offset_ms) / 1000, timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+    return datetime.fromtimestamp((T0 + offset_ms) / 1000, timezone.utc).strftime('%Y-%m-%d %H:%M:%S')  # noqa: UP017
 
 
 class Fixture(unittest.TestCase):
@@ -61,7 +61,9 @@ class Fixture(unittest.TestCase):
         sid, path = f'id-{name}', f'/w/{profile}-{name}'
         self.db.execute('insert into sessions values (?,?,?,?)', (sid, f'{profile}-{name}', path, stamp(start * MIN)))
         for k, (title, at) in enumerate(tabs):
-            self.db.execute('insert into tool_panels values (?,?,?,?,?)', (f'{sid}-{k}', sid, title, stamp(at * MIN), stamp((at + 1) * MIN)))
+            self.db.execute(
+                'insert into tool_panels values (?,?,?,?,?)', (f'{sid}-{k}', sid, title, stamp(at * MIN), stamp((at + 1) * MIN))
+            )
         for k, (at, model, i, o) in enumerate(calls):
             self.db.execute('insert into usage_events values (?,?,?,?,?,?,?,?)', (f'{sid}-c{k}', T0 + at * MIN, model, i, o, 0, 0, path))
         self.db.commit()
@@ -88,7 +90,9 @@ class Measures(Fixture):
     def test_each_call_goes_to_the_newest_tab_before_it(self):
         found = {r['name']: r for r in self.runs()}
         steps = found['sf-matt-ticket-a']['steps']
-        self.assertEqual([(s['step'], round(s['usd'], 4), s['calls']) for s in steps], [('build', 3.0, 2), ('review', 3.0, 1), ('build', 2.0, 1)])
+        self.assertEqual(
+            [(s['step'], round(s['usd'], 4), s['calls']) for s in steps], [('build', 3.0, 2), ('review', 3.0, 1), ('build', 2.0, 1)]
+        )
 
     def test_a_pause_is_waiting_not_work(self):
         build = self.runs()[1]['steps'][0]  # run a's first build: calls at minute 1 and 4
@@ -198,7 +202,9 @@ class OneCard(Fixture):
         self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in keep.items()])
         now_min = (step_measures.now_ms() - T0) // MIN
         # budget of build in sf-matt-ticket is $1.15 / 12 min: 3M tokens in on sonnet is $6, far over
-        self.over = self.run_row('over1', now_min - 30, [('implementer · build', now_min - 30)], [(now_min - 29, 'claude-sonnet-5-5', 3_000_000, 0)])
+        self.over = self.run_row(
+            'over1', now_min - 30, [('implementer · build', now_min - 30)], [(now_min - 29, 'claude-sonnet-5-5', 3_000_000, 0)]
+        )
 
     def cards(self):
         return [c for c in json.loads(self.state.read_text())['calls'] if c[0] == 'notify']

@@ -203,7 +203,9 @@ def instances(panels, calls, ledger=None):
         spent = {}
         for call in used:
             spent[call['model']] = spent.get(call['model'], 0.0) + call['usd']
-        minutes = sum(min(b['at'] - a['at'], IDLE_MS) for a, b in zip(used, used[1:])) / 60000  # working time: a pause over 5 min is waiting
+        minutes = (
+            sum(min(b['at'] - a['at'], IDLE_MS) for a, b in zip(used, used[1:])) / 60000
+        )  # working time: a pause over 5 min is waiting
         model = ledger.get(step['panel']) or (max(spent, key=spent.get) if spent else None)
         out.append({'step': step['step'], 'agent': step['agent'], 'at': step['at'], 'tokens': sum(c['tokens'] for c in used),
                     'usd': sum(c['usd'] for c in used), 'minutes': minutes, 'model': model, 'calls': len(used)})  # fmt: skip
@@ -523,7 +525,7 @@ def over_budget(run, shape, hours=24, at=None):
 
 CHOICES = (
     ('look', 'Open the run and check why this step overspent', 'Its tab and the model calls show where the spend went.'),
-    ('raise', 'Raise the step\'s budget to what it cost', 'The profile\'s budget for this step moves up; nothing runs.'),
+    ('raise', "Raise the step's budget to what it cost", "The profile's budget for this step moves up; nothing runs."),
     ('leave', 'Leave it: this run was a one-off', 'No change; the same step in another run raises its own card.'),
 )
 
@@ -536,7 +538,9 @@ def alert_card(run, item):
     budget = item['budget']
     why = (f'Step {item["step"]} of {run["name"]} cost ${item["usd"]} over {item["minutes"]} min against a budget of '
            f'${budget["usd"]} and {budget["minutes"]} min ({"twice or more" if item["class"] == "far" else "over"}).')  # fmt: skip
-    built = [{'key': k, 'label': pane_choices.recommend(label) if i == 0 else label, 'detail': d} for i, (k, label, d) in enumerate(CHOICES)]
+    built = [
+        {'key': k, 'label': pane_choices.recommend(label) if i == 0 else label, 'detail': d} for i, (k, label, d) in enumerate(CHOICES)
+    ]
     built[0]['recommended'] = True
     return {'kind': 'budget', 'title': cards.short(f'Over budget: {item["step"]} in {run["name"][-40:]}'), 'why': why, 'choices': built}
 
