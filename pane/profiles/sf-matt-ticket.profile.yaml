@@ -1,14 +1,19 @@
 # Harness: the agents run on Claude by default; launch on another CLI with `runpane profiles launch <name> --prompt <text> --harness <cli[/model]> --yes`
 # (or --agent-harness <agent>=<cli>). A batch carries that harness to every ticket and review run it starts (sf#345).
-# sf-matt-ticket (sf#336): one ticket of a batch, launched by pane/steps/matt-batch, in its own Pane and branch.
+# sf-matt-ticket (sf#336): one ticket, launched by pane/steps/matt-batch (a batch) or on its own, in its own Pane and branch.
 # Build test-first (diagnose first for a bug), then in order: a code check of the changed paths against ship.json ui.globs
 # (UI tickets only get the UI polish agent, with impeccable and design-os-designer), deslop once, the changed-only checks again
-# (code), and one fresh reviewer on two axes (UI tickets only add visual-critique). The last step tells the batch this PR is ready (matt-batch done, which records it and nothing else): the batch's launch step is waiting on every ticket and builds the one review page. A ticket whose work is already in place reports no change needed with the evidence and ends with no PR (matt-batch none). There is no merge card here: the batch review page is where you review and merge it.
+# (code), and one fresh reviewer on two axes (UI tickets only add visual-critique, and capture the changed screens' after images).
+# Then the PR's OWN review page, drawn by code (graphs first, then the screens before and after, then the diff collapsed), opened
+# beside the run, and its OWN decision (owner, 2026-11-26: one page and one card per PR, no batch page): Merge merges this PR at the
+# head the page showed; Send back returns it to the builder with the note; Hold ends the run with the PR open. In a Pane Session the
+# card goes to the orchestrator, which posts it (Pane D-79). A ticket whose work is already in place reports no change needed with the
+# evidence and ends with no PR (matt-batch none).
 format: pane-profile/1
 name: sf-matt-ticket
-version: 0.3.0
+version: 0.4.0
 title: Build one ticket of a batch, test-first, with a two-axis review
-description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR joins its batch's review page.
+description: Implement with tdd (diagnosing-bugs first for a bug), a fresh reviewer runs code-review on Standards and Spec, then the PR gets its own review page and its own Merge, Send back or Hold card.
 loop_limit: 2
 
 agents:
@@ -39,7 +44,7 @@ flow:
   # judgement: write the code and tests for the ticket
   build:
     agent: implementer
-    goal: "Build the ticket in the request with the implement skill (~/.pane/profiles/skills/implement/SKILL.md, user-invoked): test-first with tdd at agreed seams, typecheck and run single test files as you go and the full suite once at the end. A bug: diagnosing-bugs first, a loop that goes red on it, then the fix with a regression test. A fix: check out that PR's branch with gh pr checkout and change what the note asks. When the reviewer sent findings, fix those first. Skip implement's closing code-review: a fresh reviewer runs it next. Commit, then before every push run the fast checks, \"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/libexec/fast-checks\", which print one line when they pass; fix what they report and run them again, at most twice, then report needs you with their output. Push, and open or update a ready (not draft) PR naming the ticket. Report PR ready with its link. When the ticket's work is already in place (the code, tests and behaviour it asks for exist on main and you changed nothing), open no PR and report no change needed, with the evidence in --summary: the files, tests and commits that already do it. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
+    goal: "Build the ticket in the request with the implement skill (~/.pane/profiles/skills/implement/SKILL.md, user-invoked): test-first with tdd at agreed seams, typecheck and run single test files as you go and the full suite once at the end. A bug: diagnosing-bugs first, a loop that goes red on it, then the fix with a regression test. A fix: check out that PR's branch with gh pr checkout and change what the note asks. When the reviewer sent findings, fix those first; when $PANE_SCRATCH_DIR/sent-back.md exists, the owner sent the PR back from its review page: do what it says first. Skip implement's closing code-review: a fresh reviewer runs it next. Commit, then before every push run the fast checks, \"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/libexec/fast-checks\", which print one line when they pass; fix what they report and run them again, at most twice, then report needs you with their output. Push, and open or update a ready (not draft) PR naming the ticket. Report PR ready with its link. When the ticket's work is already in place (the code, tests and behaviour it asks for exist on main and you changed nothing), open no PR and report no change needed, with the evidence in --summary: the files, tests and commits that already do it. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report."
     outcomes: { PR ready: kind, no change needed: no-change, needs you: unblock }
   no-change:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" none'
@@ -72,16 +77,47 @@ flow:
   # judgement: judge the diff against the repo standards and the ticket spec
   review:
     agent: reviewer
-    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request). Change nothing. Your summary file is this PR's review on the batch page: Must-Fix items first. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow (states or transitions); no graph for a change that alters neither"
+    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request). Change nothing. Your summary file is this PR's review on its review page: Must-Fix items first. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow (states or transitions); no graph for a change that alters neither"
     outcomes: { approved: ready, findings: build }
   # judgement: judge the diff on both axes and how the changed screens look
   review-ui:
     agent: ui_reviewer
-    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request), and the changed screens with the visual-critique skill (~/.pane/profiles/skills/visual-critique/SKILL.md). Change nothing. Your summary file is this PR's review on the batch page: Must-Fix items first, then the visual findings. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow; and $PANE_SCRATCH_DIR/screens.yaml naming only the screens this branch changes (scripts/ship/capture-pairs.mjs format: screens: [{name, route, states}]) so code captures their before and after"
+    goal: "Review the current branch with the code-review skill since its merge-base with main, on both axes, Standards and Spec (the ticket in the request), and the changed screens with the visual-critique skill (~/.pane/profiles/skills/visual-critique/SKILL.md). Change nothing. Your summary file is this PR's review on its review page: Must-Fix items first, then the visual findings. In the same call write $PANE_SCRATCH_DIR/system.md for the page: one or two Mermaid graphs under a heading each (flowchart TD, at most 8 nodes, nodes this branch changes marked :::changed) of the modules, flow or data this branch changes, and a stateDiagram-v2 only when the change alters a flow; and the after image of each screen this branch changes, captured from the running branch at 1440x900 (and 390x844 for a phone screen) as $PANE_SCRATCH_DIR/screens/<screen>[-<state>][-phone].png, with the same names the repository's earlier screens use (ship.json ui.screens, else docs/research/ui/screens); code shrinks and commits them and takes the before from the last merged PR. Also write $PANE_SCRATCH_DIR/screens.yaml naming those screens (scripts/ship/capture-pairs.mjs format: screens: [{name, route, states}]): code runs capture-pairs only for a screen with no committed before"
     outcomes: { approved: ready, findings: build }
   ready:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" done'
-    title: Join the batch review
+    title: Build and open this PR's review page
+    outcomes: { built: decide, failed: page-failed }
+  page-failed:
+    ask: "The review page of this PR was not built; the ready tab says why. Build it again"
+    choices: { Build the page again: ready, Stop this ticket: end }
+  decide:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" decide'
+    title: Ask Merge, Send back or Hold for this PR
+    outcomes: { decided: is-merge, unavailable: decision }
+  # In a Pane Session the card went to the orchestrator; it relays the person's answer here.
+  decision:
+    ask: "Merge, Send back or Hold this PR? Its review page is open beside this run and linked in the run's report. Merge merges it at the head the page shows"
+    choices: { Merge: merge-typed, Send back: build, Hold: end }
+  merge-typed:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" merge'
+    title: Merge this PR at the reviewed head
+    outcomes: { merged: end, stopped: stopped }
+  is-merge:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" is-merge'
+    title: Did you pick Merge
+    outcomes: { yes: merge, no: is-send-back }
+  is-send-back:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" is-send-back'
+    title: Did you pick Send back
+    outcomes: { yes: build, no: end }
+  merge:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" merge'
+    title: Merge this PR at the reviewed head
+    outcomes: { merged: end, stopped: stopped }
+  stopped:
+    ask: "The merge was refused: the PR moved since its page or GitHub refused it; the merge tab says why. Build the page again for the new head"
+    choices: { Build the page again: ready, Stop this ticket: end }
 
 samples:
   build:
@@ -130,6 +166,10 @@ runs:
     - retest: passed
     - kind-review: plain
     - review: "approved #1"
+    - ready: built
+    - decide: decided
+    - is-merge: "yes"
+    - merge: merged
   findings:
     - build: "PR ready #1"
     - kind: plain
@@ -143,6 +183,10 @@ runs:
     - retest: passed
     - kind-review: plain
     - review: "approved #2"
+    - ready: built
+    - decide: decided
+    - is-merge: "yes"
+    - merge: merged
   ui:
     - build: "PR ready #1"
     - kind: ui
@@ -151,6 +195,10 @@ runs:
     - retest: passed
     - kind-review: ui
     - review-ui: "approved #1"
+    - ready: built
+    - decide: decided
+    - is-merge: "yes"
+    - merge: merged
   retest-fails:
     - build: "PR ready #1"
     - kind: plain
@@ -162,3 +210,39 @@ runs:
     - retest: passed
     - kind-review: plain
     - review: "approved #1"
+    - ready: built
+    - decide: decided
+    - is-merge: "yes"
+    - merge: merged
+  send-back:
+    - build: "PR ready #1"
+    - kind: plain
+    - deslop: "cleaned #1"
+    - retest: passed
+    - kind-review: plain
+    - review: "approved #1"
+    - ready: built
+    - decide: decided
+    - is-merge: "no"
+    - is-send-back: "yes"
+    - build: "PR ready #2"
+    - kind: plain
+    - deslop: "cleaned #2"
+    - retest: passed
+    - kind-review: plain
+    - review: "approved #2"
+    - ready: built
+    - decide: decided
+    - is-merge: "yes"
+    - merge: merged
+  in-a-session:
+    - build: "PR ready #1"
+    - kind: plain
+    - deslop: "cleaned #1"
+    - retest: passed
+    - kind-review: plain
+    - review: "approved #1"
+    - ready: built
+    - decide: unavailable
+    - decision: Merge
+    - merge-typed: merged

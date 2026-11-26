@@ -1,4 +1,4 @@
-"""Pane Approvals cards, shared by the steps that ask the owner on them (grill-cards, sf#362; matt-batch decide, sf#367).
+"""Pane Approvals cards, shared by the steps that ask the owner on them (grill-cards, sf#362; matt-batch decide, one card per PR).
 
     ask(card_args) -> result     one card, answered
     split(items) -> [[...]]      ⌈N/4⌉ cards of 2 to 4 (`notify --questions` takes 2 to 4)
