@@ -211,7 +211,7 @@ def take_lock():
             if not told:
                 print(f'tab {holder.get("panel") or holder.get("pid")} is already posting this run\'s cards; waiting for it')
                 told = True
-            time.sleep(max(pane_cards.poll_seconds(), 0.05))
+            time.sleep(min(max(pane_cards.heartbeat_seconds(), 0.05), 2))
             continue
         with os.fdopen(fd, 'w') as out:
             out.write(mine)

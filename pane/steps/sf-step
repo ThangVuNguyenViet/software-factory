@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """The `run:` steps of the sf-ticket profile (sf#254): one adapter between Pane's run and the ticket run's scripts.
 
-    sf-step survey | preflight | gate | asks | page | close | changes | merge
+    sf-step survey | preflight | gate | seen | asks | page | close | changes | merge
+
+seen (token retro 3) skips the code reviewer when the branch's change id (libexec/carry.py: the patch-id of its diff over its merge
+base) already has a code review stored, and asks then reuses that review's graphs; asks stores the review and the graphs under the
+change id, so a rebase that leaves the diff alone runs no reviewer agent and no graphs ask.
 
 Pane runs each `run:` step as a tab's own process in the run's worktree; exit 0 takes the step's first outcome, anything else its
 second. A command step gets no input from the run but its environment, so this reads the run from `runpane profiles runs` (its prompt,
@@ -47,21 +51,28 @@ sys.path.insert(0, str(SF / 'pane'))
 import branches
 import page_opened
 import proposals
+import readable
+import worker_contract
 import workers
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'loop' / 'scripts'))  # this checkout's ledger, as pane_todos
 import ledger
 
 sys.path.insert(0, str(SF / 'libexec'))
+import carry
 import same_change
 
 KEY = re.compile(r'(?:github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\d+)')
-PANE_NOTE = """
+PANE_NOTE = f"""
 
 ## In this Pane run
 
 Where the text above says "Answer with" a JSON key, write that answer as plain text to a file instead and end the step with
-`"$PANE_RUNPANE_BIN" report --outcome <outcome> --summary-file <that file>`: the summary file is what the next steps read."""
+`"$PANE_RUNPANE_BIN" report --outcome <outcome> --summary-file <that file>`: the summary file is what the next steps read.
+
+When you see an improvement or a next piece of work beyond this ticket, post it as a card, once:
+`"{SF / 'pane' / 'steps' / 'next-work'}" propose --title <the work> --why <why it matters> --repo <owner/repo>`. Never write it as a
+Next steps, Follow-up or Recommended next section, or a TODO, in your summary."""
 
 
 class Stop(Exception):
@@ -195,6 +206,11 @@ def write(name, text):
     (SCRATCH / name).write_text(text)
 
 
+def brief(name, text):
+    """A step agent's brief: its task, then one pointer to the worker contract (docs/agents/worker-contract.md)."""
+    write(name, worker_contract.with_pointer(text))
+
+
 # The steps -------------------------------------------------------------------------------------------------------------------------
 
 
@@ -227,7 +243,7 @@ def survey(state):
         if refused:
             raise Stop('refused', f'{refused}.')
     state['branch'] = git('branch', '--show-current')
-    write('survey.md', render(assets()['build'], state) + handoff(state) + PANE_NOTE)
+    brief('survey.md', render(assets()['build'], state) + handoff(state) + PANE_NOTE)
     (SCRATCH / 'preflight.md').unlink(missing_ok=True)
 
 
@@ -265,7 +281,35 @@ def gated(state):
 def gate(state):
     gated(state)
     review = render(assets()['review'].split('## The method')[0], state)
-    write('review.md', review + handoff(state) + PANE_NOTE)
+    brief('review.md', review + handoff(state) + PANE_NOTE)
+
+
+def change():
+    os.chdir(WORKTREE)
+    return carry.change_of(git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD') or 'origin/main')
+
+
+def seen(state):
+    """Exit 0 (`reused`, to asks) when this change id already has a code review stored; 1 (`new`, to the code reviewer)."""
+    state.pop('reused_review', None)
+    now = change()
+    found = carry.earlier_review(now, 'code-review') if carry.committed() else None
+    if not found:
+        print(f'new: no code review stored for change {(now.get("changeId") or "none")[:12]}; the reviewer runs')
+        return False
+    state['reused_review'] = {key: value for key, value in found.items() if key != 'folder'}
+    state['reused_review']['folder'] = str(found['folder'])
+    print(f'reused: change {now["changeId"][:12]} was reviewed at {found.get("head", "")[:12]} ({found["verdict"]}); no reviewer runs')
+    return True
+
+
+def code_review(run, state):
+    """The code review of this round: the reviewer's answer, else the one reused for this change id."""
+    entries = [e for e in run.get('history') or [] if e.get('step') == 'code-review' and e.get('summary')]
+    if entries:
+        last = entries[-1]
+        return {'verdict': 'approved' if last.get('took') == 'approved' else 'findings', 'review': last['summary'], 'step': 'code-review'}
+    return state.get('reused_review') or {}
 
 
 ASK_AGENTS = ('claude', 'codex')
@@ -317,19 +361,32 @@ def keyed(text, key):
 
 def asks(state):
     """The graphs and, when screens were captured, the UI review: fresh read-only agents in parallel, their answers into the report."""
-    state['summary'] = latest(current_run(), 'implement') or state.get('summary', '')
-    jobs = {'graphs': render(assets()['graphs'], state)}
+    run = current_run()
+    state['summary'] = latest(run, 'implement') or state.get('summary', '')
+    reused = state.get('reused_review') or {}
+    stored = Path(reused['folder']) / 'graphs.mmd' if reused.get('folder') else None
+    jobs = {} if stored and stored.is_file() else {'graphs': render(assets()['graphs'], state)}
     if state.get('screens') == 'captured':
         jobs['ui_review_md'] = render(assets()['ui-review'], state) + handoff(state)
-    with ThreadPoolExecutor(len(jobs)) as pool:
-        futures = {key: pool.submit(ask, key, prompt) for key, prompt in jobs.items()}
-        try:
-            answers = {key: keyed(future.result(), key) for key, future in futures.items()}
-        except RuntimeError as failed:
-            raise Stop('review-failed', f'A reviewer could not answer: {failed}. A new round starts on your go.') from failed
+    answers = {}
+    if jobs:
+        with ThreadPoolExecutor(len(jobs)) as pool:
+            futures = {key: pool.submit(ask, key, prompt) for key, prompt in jobs.items()}
+            try:
+                answers = {key: keyed(future.result(), key) for key, future in futures.items()}
+            except RuntimeError as failed:
+                raise Stop('review-failed', f'A reviewer could not answer: {failed}. A new round starts on your go.') from failed
+    if 'graphs' not in answers:
+        answers['graphs'] = stored.read_text()
+        print(f'graphs: reused from change {reused.get("changeId", "")[:12]}; no graphs ask')
     state.update(answers)
     report = Path(state['report'])
     (report / 'graphs.mmd').write_text(state['graphs'].strip() + '\n')
+    review = code_review(run, state)
+    if review.get('review') and carry.committed():
+        write('graphs.mmd', state['graphs'].strip() + '\n')
+        now = change()
+        carry.keep_review(now, {**{k: v for k, v in review.items() if k != 'folder'}, 'head': git('rev-parse', 'HEAD')}, SCRATCH)
     if 'ui_review_md' in answers:
         try:
             script('ui_check', state)
@@ -338,7 +395,7 @@ def asks(state):
         if state['ui_review'] != 'ship':
             held = closed(state)
             raise Stop(held['outcome'], held['next'])
-    write(
+    brief(
         'qa.md',
         f"Try the change end to end on this branch. The builder's summary: {state['summary']}\n\n{state.get('diff', '')}" + handoff(state),
     )
@@ -350,7 +407,7 @@ def page(state):
     if git('rev-parse', 'HEAD') != state.get('gated_head'):
         gated(state)
     state['summary'] = latest(run, 'implement') or state.get('summary', '')
-    review, qa = latest(run, 'code-review'), latest(run, 'try-it')
+    review, qa = code_review(run, state).get('review', ''), latest(run, 'try-it')
     state['review'] = review + (f'\n\n## QA\n\n{qa}' if qa else '')
     script('page', state)
     state['reviewed_head'] = git('rev-parse', 'HEAD')
@@ -360,6 +417,11 @@ def page(state):
     write(
         'page.md', f'# The review page\n\n{state["page"]}\n\nPR #{state["pr"]} at {state["reviewed_head"]}\n\n`{state["merge_command"]}`\n'
     )
+    try:
+        readable.page(SCRATCH / 'page.md')  # page.html: the card points the person at HTML, never the raw note (pane/readable.py)
+    except readable.Unreadable as why:
+        page_opened.fail_run(runpane, f'Run failed: {why}', pr=state['pr'], head=state['reviewed_head'])
+        raise Stop('page-not-opened', f'The page note was not rendered, so no card shows it: {why}') from None
     shown = shown_page(state)
     try:
         opened = page_opened.open_page(runpane, shown, SCRATCH, title=f'Review #{state["pr"]}')
@@ -468,7 +530,16 @@ def merge(state):
     record(state, 'reviewed', f'Merged #{state["pr"]} at {merged}.', merged=merged)
 
 
-STEPS = {'survey': survey, 'preflight': preflight, 'gate': gate, 'asks': asks, 'page': page, 'changes': changes, 'merge': merge}
+STEPS = {
+    'survey': survey,
+    'preflight': preflight,
+    'gate': gate,
+    'seen': seen,
+    'asks': asks,
+    'page': page,
+    'changes': changes,
+    'merge': merge,
+}
 
 
 def main():

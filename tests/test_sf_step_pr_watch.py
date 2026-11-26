@@ -66,10 +66,21 @@ class PageWatchesThePr(unittest.TestCase):
         self.sf = self.root / 'sf'
         # sf-step imports its Pane helpers from the software-factory it runs in.
         (self.sf / 'pane').mkdir()
-        for module in ('branches.py', 'page_opened.py', 'workers.py', 'proposals.py', 'cards.py', 'review_card.py', 'choices.py'):
+        for module in (
+            'branches.py',
+            'page_opened.py',
+            'readable.py',
+            'worker_contract.py',
+            'workers.py',
+            'proposals.py',
+            'cards.py',
+            'review_card.py',
+            'choices.py',
+        ):
             (self.sf / 'pane' / module).write_text((ROOT / 'pane' / module).read_text())
         (self.sf / 'libexec').mkdir()
-        (self.sf / 'libexec' / 'same_change.py').write_text((ROOT / 'libexec' / 'same_change.py').read_text())
+        for module in ('same_change.py', 'carry.py'):  # review_card imports carry (#396)
+            (self.sf / 'libexec' / module).write_text((ROOT / 'libexec' / module).read_text())
 
         self.work = self.root / 'work'
         self.work.mkdir()
@@ -84,7 +95,8 @@ class PageWatchesThePr(unittest.TestCase):
     def page(self, **env):
         env = {**os.environ, 'FAKE_LOG': str(self.log), 'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'PANE_SESSION_ID': 'pane-1',
                'PANE_SCRATCH_DIR': str(self.scratch), 'PANE_SESSION_DIR': str(self.root / 'session'),
-               'PANE_WORKSPACE_PATH': str(self.work), 'SOFTWARE_FACTORY': str(self.sf), **env}  # fmt: skip
+               'PANE_WORKSPACE_PATH': str(self.work), 'SOFTWARE_FACTORY': str(self.sf),
+               'SF_MARKDOWN_PAGE': str(ROOT / 'review' / 'markdown-page.mjs'), **env}  # fmt: skip
         return subprocess.run([sys.executable, str(STEP), 'page'], env=env, capture_output=True, text=True, check=False)
 
     def calls(self):

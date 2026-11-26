@@ -5,7 +5,9 @@
                                         `note:` lines block nothing. --start checks only what a run needs to start: Pane
                                         reachable, and every profile in pane/profiles installed and valid (sdlc-check's start gate
                                         runs this for a driven repository)
-  pane/setup install [--replace]        copies pane/profiles/*.profile.yaml into <PANE_DIR>/profiles/, and each skill a profile
+  pane/setup check --drift [--json]     exit 1, one `drift: <profile or skill>: installed <version> (<hash>), repo <version> (<hash>)`
+                                        line for each installed copy that differs from the repo's (files only: no Pane call)
+  pane/setup install [--replace] [--json] copies pane/profiles/*.profile.yaml into <PANE_DIR>/profiles/, and each skill a profile
                                         names that software-factory keeps (skills/<name>/SKILL.md), else that the person's agent
                                         skills folder has ($AGENT_SKILLS_DIR, by default ~/.agents/skills, where Matt Pocock's skills
                                         live), into <PANE_DIR>/profiles/skills/.
@@ -19,17 +21,21 @@ The full check adds the settings the owner agreed on 2026-11-19 (Autopilot on 20
   Mission Control on         (config.json missionControlEnabled; Settings > Advanced > Experimental > Mission Control)
   Autopilot on               (config.json autopilotEnabled; Settings > Advanced > Experimental > Autopilot): it walks the Sessions and answers or closes approvals when the way is clear, with a receipt the owner can override
   Attention inbox on         (sessions.db user_preferences sidebar_attention_inbox; Settings > Advanced > Experimental > Attention inbox)
-  Headless daemon installed  (a LaunchAgent that runs Pane with --daemon-headless for this PANE_DIR), so runs go on with the app closed
+  Headless daemon installed  (a LaunchAgent on macOS, a systemd user service such as pane-remote-daemon on Linux, that runs Pane with
+                             --daemon-headless for this PANE_DIR), so runs go on with the app closed
 and compares the Pane version with the one the profiles were last tested on (pane/pane.json, a note only: an update never blocks).
 
-PANE_DIR (default ~/.pane) picks the Pane; SF_RUNPANE, SF_PANE_APP, SF_PANE_LAUNCH_AGENTS and SF_PANE_PROFILES replace runpane, the Pane executable,
-~/Library/LaunchAgents and pane/profiles (the tests use them). This is the sf-pane binding: software-factory's core never calls runpane itself.
+PANE_DIR (default ~/.pane) picks the Pane; SF_RUNPANE, SF_PANE_APP, SF_PANE_LAUNCH_AGENTS, SF_SYSTEMD_USER_DIR, SF_PANE_PLATFORM and
+SF_PANE_PROFILES replace runpane, the Pane executable, ~/Library/LaunchAgents, ~/.config/systemd/user, the platform and pane/profiles
+(the tests use them). pane/profile_sync.py runs install and the drift check on their own (after a merge, at Pane's start, on a heartbeat). This is the sf-pane binding: software-factory's core never calls runpane itself.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -41,6 +47,7 @@ PROFILES = Path(os.environ.get('SF_PANE_PROFILES') or ROOT / 'pane' / 'profiles'
 SKILLS = ROOT / 'skills'
 TESTED = ROOT / 'pane' / 'pane.json'
 NAME = re.compile(r'^name:\s*(\S+)\s*$', re.MULTILINE)
+VERSION = re.compile(r'^version:\s*(\S+)\s*$', re.MULTILINE)
 AGENT_SKILLS = Path(os.environ.get('AGENT_SKILLS_DIR') or Path.home() / '.agents' / 'skills').expanduser()
 SKILL_LIST = re.compile(r'^\s*skills:\s*\[([^\]]*)\]', re.MULTILINE)
 
@@ -184,21 +191,100 @@ def read_plist(path):
     return job if isinstance(job, dict) else None
 
 
-def daemon_problems():
-    """A LaunchAgent that starts Pane's headless daemon for this PANE_DIR, so runs go on and resume with the app closed."""
-    folder = Path(os.environ.get('SF_PANE_LAUNCH_AGENTS') or Path.home() / 'Library' / 'LaunchAgents')
-    elsewhere = []
+def platform():
+    """'darwin' or 'linux' (SF_PANE_PLATFORM in the tests): which service manager starts Pane's headless daemon."""
+    return os.environ.get('SF_PANE_PLATFORM') or ('darwin' if sys.platform == 'darwin' else 'linux')
+
+
+def launch_agents():
+    return Path(os.environ.get('SF_PANE_LAUNCH_AGENTS') or Path.home() / 'Library' / 'LaunchAgents')
+
+
+def systemd_user_dir():
+    return Path(os.environ.get('SF_SYSTEMD_USER_DIR') or Path.home() / '.config' / 'systemd' / 'user')
+
+
+def launch_agent_daemons():
+    """[(plist, the PANE_DIR it serves)] for each LaunchAgent that runs Pane with --daemon-headless."""
+    found = []
+    folder = launch_agents()
     for plist in sorted(folder.glob('*.plist')) if folder.is_dir() else []:
         job = read_plist(plist)
         if job is None:
             continue
         arguments = [str(a) for a in job.get('ProgramArguments') or [job.get('Program', '')]]
-        if '--daemon-headless' not in arguments:
+        if '--daemon-headless' in arguments:
+            found.append((plist, serves(arguments, job.get('EnvironmentVariables') or {})))
+    return found
+
+
+def unit_values(texts, key):
+    """Every value of `key=` in a systemd unit and its drop-ins, in order."""
+    prefix = key + '='
+    return [line.strip()[len(prefix) :] for text in texts for line in text.splitlines() if line.strip().startswith(prefix)]
+
+
+def unit_environment(texts):
+    env = {}
+    for value in unit_values(texts, 'Environment'):
+        try:
+            words = shlex.split(value)
+        except ValueError:
             continue
-        served = serves(arguments, job.get('EnvironmentVariables') or {})
+        for word in words:
+            name, sep, given = word.partition('=')
+            if sep:
+                env[name] = given
+    return env
+
+
+EXPORTED = re.compile(r"^\s*(?:export\s+)?PANE_DIR=['\"]?([^'\"\s$]+)", re.MULTILINE)
+
+
+def systemd_daemons():
+    """[(unit, the PANE_DIR it serves)] for each systemd user service that starts Pane with --daemon-headless, directly or through
+    the script its ExecStart runs (Pane's own pane-remote-daemon runs <PANE_DIR>/remote-daemon/start.sh)."""
+    found = []
+    folder = systemd_user_dir()
+    for unit in sorted(folder.glob('*.service')) if folder.is_dir() else []:
+        try:
+            texts = [unit.read_text()] + [conf.read_text() for conf in sorted(folder.glob(f'{unit.name}.d/*.conf'))]
+        except OSError:
+            continue
+        starts = [value for value in unit_values(texts, 'ExecStart') if value.strip()]
+        try:
+            words = shlex.split(starts[-1].lstrip('-@:+!')) if starts else []
+        except ValueError:
+            words = []
+        script = ''
+        if words and '--daemon-headless' not in words and Path(words[0]).is_file():
+            try:
+                script = Path(words[0]).read_text(errors='replace')
+            except OSError:
+                script = ''
+        if '--daemon-headless' not in words and '--daemon-headless' not in script:
+            continue
+        env = unit_environment(texts)
+        exported = EXPORTED.search(script)
+        if exported and 'PANE_DIR' not in env:
+            env['PANE_DIR'] = exported.group(1)
+        found.append((unit, serves([w for w in words if '$' not in w], env)))
+    return found
+
+
+def daemons():
+    """[(file, the PANE_DIR it serves)] for the headless daemons this machine's service manager starts."""
+    return launch_agent_daemons() if platform() == 'darwin' else systemd_daemons()
+
+
+def daemon_problems():
+    """A service that starts Pane's headless daemon for this PANE_DIR (a LaunchAgent on macOS, a systemd user service on Linux,
+    such as Pane's own pane-remote-daemon), so runs go on and resume with the app closed."""
+    elsewhere = []
+    for path, served in daemons():
         if served.resolve() == pane_dir().resolve():
             return []
-        elsewhere.append(f'{plist.name} serves {served}')
+        elsewhere.append(f'{path.name} serves {served}')
     hint = f' ({"; ".join(elsewhere)})' if elsewhere else ''
     install = f'runpane install daemon --pane-dir {pane_dir()}'
     return [
@@ -237,14 +323,92 @@ def named_skills(text):
     return {s.strip() for group in SKILL_LIST.findall(text) for s in group.split(',') if s.strip()}
 
 
-def install(replace):
+def skill_home(skill):
+    """Where install copies a named skill from: software-factory's skills/, else the person's agent skills folder; None when neither has it."""
+    return next((folder for folder in (SKILLS, AGENT_SKILLS) if (folder / skill / 'SKILL.md').is_file()), None)
+
+
+def digest(path):
+    """A short sha256 of a file, or of a folder's files (relative path and content, sorted); None when it is not there."""
+    path = Path(path)
+    if path.is_file():
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    if not path.is_dir():
+        return None
+    total = hashlib.sha256()
+    for item in sorted(f for f in path.rglob('*') if f.is_file()):
+        total.update(str(item.relative_to(path)).encode() + b'\0' + item.read_bytes() + b'\0')
+    return total.hexdigest()[:12]
+
+
+def skill_differs(source, installed):
+    """True when a file of the repo's skill folder is missing from the installed copy or differs there (install copies over and
+    never deletes, so a file only the installed copy has is not drift)."""
+    if not installed.is_dir():
+        return True
+    for item in (f for f in source.rglob('*') if f.is_file()):
+        copy = installed / item.relative_to(source)
+        if not copy.is_file() or copy.read_bytes() != item.read_bytes():
+            return True
+    return False
+
+
+def profile_version(path):
+    found = VERSION.search(path.read_text()) if path.is_file() else None
+    return found.group(1) if found else 'none'
+
+
+def drift():
+    """[{kind, name, installed, repo, line}] for every profile or skill whose installed copy in <PANE_DIR>/profiles differs from the
+    repo's, read from the files alone (no Pane call), so the heartbeat runs it with Pane closed. A disabled profile is left out."""
+    target = pane_dir() / 'profiles'
+    found = []
+    skills = {}
+    for name, source in ours().items():
+        if disabled(source):
+            continue
+        installed = target / source.name
+        if not installed.is_file() or installed.read_bytes() != source.read_bytes():
+            have = f'{profile_version(installed)} ({digest(installed)})' if installed.is_file() else 'not installed'
+            want = f'{profile_version(source)} ({digest(source)})'
+            found.append(
+                {'kind': 'profile', 'name': name, 'installed': have, 'repo': want, 'line': f'profile {name}: installed {have}, repo {want}'}
+            )
+        for skill in named_skills(source.read_text()):
+            skills.setdefault(skill, name)
+    for skill in sorted(skills):
+        home = skill_home(skill)
+        if home is None:
+            continue
+        installed = target / 'skills' / skill
+        if skill_differs(home / skill, installed):
+            have = digest(installed) or 'not installed'
+            want = digest(home / skill)
+            found.append(
+                {
+                    'kind': 'skill',
+                    'name': skill,
+                    'installed': have,
+                    'repo': want,
+                    'line': f'skill {skill} (for {skills[skill]}): installed {have}, repo {want}',
+                }
+            )
+    return found
+
+
+def install(replace, as_json=False):
+    """Copies the profiles and their skills (see the module's docstring). With as_json, prints {installed, skills, kept, disabled}
+    instead of the lines, for pane/profile_sync.py."""
+    shown = {'installed': [], 'skills': [], 'kept': [], 'disabled': []}
+    say = (lambda line: None) if as_json else print
     target = pane_dir() / 'profiles'
     target.mkdir(parents=True, exist_ok=True)
     kept = []
     for name, source in ours().items():
         installed = target / source.name
         if disabled(source):
-            print(f'{name}: disabled in {pane_dir() / "profiles.disabled"}, left out; move it back to install it')
+            shown['disabled'].append(name)
+            say(f'{name}: disabled in {pane_dir() / "profiles.disabled"}, left out; move it back to install it')
             continue
         differs = installed.is_file() and installed.read_bytes() != source.read_bytes()
         holding = active_runs(name) if differs and not replace else []
@@ -254,16 +418,21 @@ def install(replace):
                 f'{name}: the installed file differs and was left as it is, since {who} still using it (Pane does not pin a run to its '
                 'version); rerun pane/setup install when it ends, or --replace to swap now'
             )
+            shown['kept'].append({'profile': name, 'runs': holding})
         elif not installed.is_file() or differs:
             shutil.copyfile(source, installed)
-            print(f'installed {name} into {installed}')
+            shown['installed'].append(name)
+            say(f'installed {name} into {installed}')
         for skill in sorted(named_skills(source.read_text())):
-            home = next((folder for folder in (SKILLS, AGENT_SKILLS) if (folder / skill / 'SKILL.md').is_file()), None)
+            home = skill_home(skill)
             if home:
                 shutil.copytree(home / skill, target / 'skills' / skill, dirs_exist_ok=True)
-                print(f'installed skill {skill} for {name} from {home}')
+                shown['skills'].append(skill)
+                say(f'installed skill {skill} for {name} from {home}')
     for line in kept:
-        print(line)
+        say(line)
+    if as_json:
+        print(json.dumps(shown))
     return 0
 
 
@@ -273,11 +442,23 @@ def main(argv=None):
     checking = sub.add_parser('check')
     checking.add_argument('--start', action='store_true', help='only what a run needs to start')
     checking.add_argument('--json', action='store_true')
+    checking.add_argument('--drift', action='store_true', help='only whether the installed profiles and skills match the repo')
     installing = sub.add_parser('install')
     installing.add_argument('--replace', action='store_true')
+    installing.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
     if args.command == 'install':
-        return install(args.replace)
+        return install(args.replace, args.json)
+    if args.drift:
+        found = drift()
+        if args.json:
+            print(json.dumps({'drift': found}))
+        else:
+            for item in found:
+                print(f'drift: {item["line"]}')
+            if not found:
+                print(f'the profiles and skills in {pane_dir() / "profiles"} match {ROOT}')
+        return 1 if found else 0
     problems, notes = check(args.start)
     if args.json:
         print(json.dumps({'problems': problems, 'notes': notes}))

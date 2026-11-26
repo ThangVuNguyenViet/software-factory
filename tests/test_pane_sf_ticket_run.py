@@ -81,6 +81,7 @@ class SfTicketRun(unittest.TestCase):
 
         self.pane.extra_env.update(
             SOFTWARE_FACTORY=str(self.sf),
+            SF_MARKDOWN_PAGE=str(ROOT / 'review' / 'markdown-page.mjs'),  # the copy has no review/ page builder
             FAKE_DIR=str(self.fake),
             SF_PANE_PATH_PREFIX=f'{bin_dir}:{FAKEBIN}',
             SF_FAKE_AGENT_COMMITS='implement,try-it',
@@ -157,7 +158,7 @@ class SfTicketRun(unittest.TestCase):
         run = self.ended(run)
         self.assertEqual(run['state'], 'ended', run.get('error'))
         self.assertEqual(self.pane.steps(run), [
-            ('survey', 'clear'), ('implement', 'pushed'), ('preflight', 'green'), ('gate', 'green'), ('code-review', 'findings'),
+            ('survey', 'clear'), ('implement', 'pushed'), ('preflight', 'green'), ('gate', 'green'), ('seen', 'new'), ('code-review', 'findings'),
             ('asks', 'done'), ('try-it', 'issues'), ('page', 'built'), ('visual', MERGE), ('ship', 'merged'),
         ])  # fmt: skip
         self.assertEqual(self.cards(run), [('visual', MERGE)])

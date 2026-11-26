@@ -37,6 +37,7 @@ RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
 PANE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PANE_DIR))
 import cards as pane_cards
+import readable
 import review_card
 import spec_page
 from cards import Refused, Unavailable, ask
@@ -83,6 +84,11 @@ def latest_summary(run, step_names):
 
 
 def open_panel(path, title):
+    try:
+        path = readable.page(path)  # only HTML opens for the person (pane/readable.py)
+    except readable.Unreadable as why:
+        print(f'panel not opened: {why}')
+        return
     res, done = runpane('panels', 'open', '--url', Path(path).resolve().as_uri(), '--title', title, '--source', 'agent', '--yes')
     if done.returncode != 0 or res.get('ok') is False:
         print(f'panel did not open beside the run ({(done.stderr or done.stdout).strip()[:300]}); continuing with card link')

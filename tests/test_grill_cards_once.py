@@ -178,7 +178,7 @@ class GrillCardsOnce(unittest.TestCase):
         self.assertEqual(len(self.titles()), 4, self.titles())
         self.change(hold=False)
         for proc in (live, relaunched, again):
-            out, err = proc.communicate(timeout=60)
+            _, err = proc.communicate(timeout=60)
             self.assertEqual(proc.returncode, 0, err)
         round2 = [t for t in self.titles() if t.startswith('Grill round 2')]
         self.assertEqual(len(round2), 3, round2)
@@ -250,7 +250,7 @@ class GrillCardsOnce(unittest.TestCase):
         )  # fmt: skip
         time.sleep(0.6)
         self.change(hold=False)
-        out, err = live.communicate(timeout=60)
+        _, err = live.communicate(timeout=60)
         self.assertEqual(live.returncode, 0, err)
         self.assertEqual(len(self.titles()), 1, self.titles())
         self.assertTrue((self.scratch / 'answers-1.json').exists())

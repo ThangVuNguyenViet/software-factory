@@ -68,13 +68,17 @@ SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scrat
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
 SF = Path(__file__).resolve().parent.parent.parent
 CAP = int(os.environ.get('MATT_BATCH_CAP') or 3)
-POLL = float(os.environ.get('MATT_BATCH_POLL') or 20)  # seconds between looks at the ticket runs while `launch` waits
+# The fallback heartbeat only: `launch` wakes on Pane's events (pane/events.py); with none for this long it looks at the runs once.
+HEARTBEAT = float(os.environ.get('MATT_BATCH_HEARTBEAT') or os.environ.get('MATT_BATCH_POLL') or 600)
+# After a ticket's tab exits while its run still reads as going, the next event wait is this short, once (Pane writes the end after).
+SETTLE = float(os.environ.get('MATT_BATCH_SETTLE') or 20)
 sys.path.insert(0, str(SF / 'pane'))
 sys.path.insert(0, str(SF / 'libexec'))
 import batch_page
 import branches
 import cards
 import choices as choices_rule
+import events
 import page_comments
 import page_opened
 import proposals
@@ -176,7 +180,7 @@ def launch_run(batch, profile, prompt, member):
         raise Stop(f'{member["ref"]} not started: {why}') from None
     if done.returncode != 0 or not (launched.get('run') or {}).get('id'):
         raise Stop(f'{profile} did not launch: {(done.stderr or done.stdout).strip()[-600:]}')
-    return launched['run']['id']
+    return launched['run']['id'], launched['run'].get('paneId')
 
 
 def harness_args(batch, profile):
@@ -214,7 +218,7 @@ def start_queued(batch):
         note = f'\nWhat must change: {member["note"]}' if member.get('note') else ''
         note += f'\nPR: #{member["pr"]} (check out its branch with gh pr checkout {member["pr"]})' if member.get('pr') else ''
         prompt = f'{member["ref"]}: {member["kind"]} it.{note}\nBatch: {batch["id"]}\nMember: {member["ref"]}'
-        member['run'] = launch_run(batch, 'sf-matt-ticket', prompt, member)
+        member['run'], member['pane'] = launch_run(batch, 'sf-matt-ticket', prompt, member)
         member['status'] = 'building'
         building += 1
         print(f'launched {member["ref"]} as run {member["run"]}')
@@ -476,24 +480,191 @@ def start_batch(run):
     return batch_id
 
 
-def wait_for_tickets(batch_id):
-    """Until no ticket is queued or building: a ticket's own `done` step marks it ready (or done); a run that ended without that
-    (stopped by you, or failed) is marked failed, and the slot it held goes to the next queued ticket."""
-    while True:
-        listed, _ = runpane('profiles', 'runs')
-        runs = {r.get('id'): r for r in listed.get('runs') or []}
+# The batch waits on Pane's events, not a timer (pane/events.py) ------------------------------------------------------------------
+
+# What wakes `launch`, and what each starts. A kind with no step here is not asked for.
+BATCH_KINDS = ('agent.report', 'agent.blocked', 'agent.report.missing', 'panel.exited', 'pane.gone', 'pr.merged', 'pr.conflicted',
+               'pr.checks')  # fmt: skip
+NUDGE = ('Your step ended without `runpane report`. Report its outcome now with `runpane report --outcome "<outcome>"` '
+         '(one of the step\'s outcomes), or `--state blocked --question ...` when you need an answer.')  # fmt: skip
+
+
+def look_at_runs(batch_id, why):
+    """The one place that reads the runs: after an event that can end a ticket run, and on the fallback heartbeat. A ticket's own
+    `done` step marks it ready (or done); a run that ended without that (stopped by you, or failed) is marked failed, and the slot
+    it held goes to the next queued ticket. Returns the refs still queued or building."""
+    listed, _ = runpane('profiles', 'runs')
+    runs = {r.get('id'): r for r in listed.get('runs') or []}
+    with locked(batch_id) as held:
+        batch = held['batch']
+        for member in batch['members']:
+            run = runs.get(member.get('run'))
+            if run and run.get('paneId') and not member.get('pane'):
+                member['pane'] = run['paneId']
+            if member['status'] == 'building' and run and run.get('state') in ('ended', 'failed'):
+                member['status'] = 'failed'
+                print(f'{member["ref"]}: its run ended without a PR ({run.get("state")}; seen on {why})', file=sys.stderr)
+        start_queued(batch)
+        return [m['ref'] for m in batch['members'] if m['status'] in ('queued', 'building')]
+
+
+def member_of(batch_id, event):
+    """The batch member an event is about: by its Pane, else by its PR number. None for an event of another Pane."""
+    with locked(batch_id) as held:
+        members = held['batch']['members']
+    pane, number = event.get('paneId'), (event.get('pr') or {}).get('number')
+    return next((m for m in members if (pane and m.get('pane') == pane) or (number and m.get('pr') == number)), None)
+
+
+def journal(batch_id, entry):
+    """Every wake of `launch`, one JSON line: what woke it and what it started. The replay test counts these."""
+    path = batches() / f'{batch_id}-events.ndjson'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'a') as out:
+        out.write(json.dumps({'at': time.strftime('%Y-%m-%dT%H:%M:%S'), **entry}) + '\n')
+
+
+def batch_routes(batch_id, follow_up=None):
+    """Each event kind to the step it starts (one dispatcher; pane/events.py hands each event over once). `follow_up` collects the
+    refs whose tab exited while their run still read as going."""
+    follow_up = set() if follow_up is None else follow_up
+
+    def ended(event):
+        member = member_of(batch_id, event)
+        if not member:
+            return 'not this batch'
+        waiting = look_at_runs(batch_id, event['kind'])
+        if member['ref'] in waiting and member['status'] == 'building':
+            follow_up.add(member['ref'])  # its tab exited before Pane wrote the run's end: the next wait is short, once
+        return f'runs read; waiting on {len(waiting)}'
+
+    def report(event):
+        member = member_of(batch_id, event)
+        state = (event.get('report') or {}).get('state')
+        if not member:
+            return 'not this batch'
+        if state in ('done', 'failed'):  # a step finished: the run may have ended, or its `done` marked the ticket ready
+            return ended(event)
+        return f'{member["ref"]} reported {state}'
+
+    def blocked(event):
+        """The run's card goes out at once: Pane shows a blocked report as its card; a step's own card step posts its own."""
+        member = member_of(batch_id, event)
+        if not member:
+            return 'not this batch'
+        question = (
+            (event.get('report') or {}).get('question') or ' '.join(event.get('screenLines') or [])[-200:] or event.get('reason') or ''
+        )
         with locked(batch_id) as held:
-            batch = held['batch']
-            for member in batch['members']:
-                run = runs.get(member.get('run'))
-                if member['status'] == 'building' and run and run.get('state') in ('ended', 'failed'):
-                    member['status'] = 'failed'
-                    print(f'{member["ref"]}: its run ended without a PR ({run.get("state")})', file=sys.stderr)
-            start_queued(batch)
-            waiting = [m['ref'] for m in batch['members'] if m['status'] in ('queued', 'building')]
-        if not waiting:
-            return
-        time.sleep(POLL)
+            for m in held['batch']['members']:
+                if m['ref'] == member['ref']:
+                    m['blocked'] = question
+        print(f'{member["ref"]} is blocked; its card is up in Pane now: {question}')
+        return f'{member["ref"]} blocked: card up'
+
+    def missing(event):
+        member = member_of(batch_id, event)
+        if not member or not event.get('panelId'):
+            return 'not this batch'
+        _, done = runpane('panels', 'submit', '--panel', event['panelId'], '--text', NUDGE, '--no-expect-report', '--yes')
+        return f'{member["ref"]} nudged' + ('' if done.returncode == 0 else f' (refused: {(done.stderr or done.stdout).strip()[-120:]})')
+
+    def merged(event):
+        """A merge starts the next batch plan: it is written to $PANE_SCRATCH_DIR/merged.json, which plan-batch reads for the
+        tickets it unblocked, and the batch's card recommends that plan once no ticket is left building."""
+        member = member_of(batch_id, event)
+        number = (event.get('pr') or {}).get('number')
+        with locked(batch_id) as held:
+            merged_prs = held['batch'].setdefault('merged', [])
+            if number and number not in merged_prs:
+                merged_prs.append(number)
+            for m in held['batch']['members']:
+                if member and m['ref'] == member['ref']:
+                    m['merged'] = True
+            record = {'batch': batch_id, 'merged': list(merged_prs), 'url': (event.get('pr') or {}).get('url') or ''}
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        (SCRATCH / 'merged.json').write_text(json.dumps(record, indent=1))
+        if not member:
+            return f'#{number} merged (not this batch)'
+        # The run that merged it ends next; once no ticket is left the batch's card recommends the next plan, which takes what
+        # this merge unblocked.
+        return f'#{number} merged ({member["ref"]}); ' + ended(event)
+
+    def conflicted(event):
+        member = member_of(batch_id, event)
+        if not member:
+            return 'not this batch'
+        return send_to_worker(member, event, 'PR #{n} no longer merges on main: another PR merged first. Rebase it on origin/main, '
+                              'keep both sides, run the tests, push, and report.')  # fmt: skip
+
+    def checks(event):
+        member = member_of(batch_id, event)
+        if not member or event.get('checks') != 'failed':
+            return 'checks passed' if member else 'not this batch'
+        names = ', '.join(event.get('failingChecks') or []) or 'a required check'
+        return send_to_worker(member, event, f'PR #{{n}}: {names} failed on its head. Fix it, push, and report.')
+
+    return {'agent.report': report, 'agent.blocked': blocked, 'agent.report.missing': missing, 'panel.exited': ended,
+            'pane.gone': ended, 'pr.merged': merged, 'pr.conflicted': conflicted, 'pr.checks': checks}  # fmt: skip
+
+
+def send_to_worker(member, event, text):
+    """Back to the worker of that PR: its build tab's agent gets the note as a reply (it keeps any report it owes)."""
+    number = (event.get('pr') or {}).get('number') or member.get('pr')
+    note = text.replace('{n}', str(number))
+    panel = event.get('panelId') or member.get('panel')
+    if not panel:
+        member_panels, _ = runpane('panels', 'list', '--pane', member.get('pane') or '')
+        agents = [p for p in member_panels.get('panels') or [] if p.get('agentType') and p.get('running')]
+        panel = agents[-1]['id'] if agents else ''
+    if not panel:
+        print(f'{member["ref"]}: {note} (no live agent tab to send it to)', file=sys.stderr)
+        return f'{member["ref"]}: no live tab'
+    _, done = runpane('panels', 'submit', '--panel', panel, '--text', note, '--no-expect-report', '--yes')
+    return f'{member["ref"]} sent back' + ('' if done.returncode == 0 else ' (refused)')
+
+
+def wait_for_tickets(batch_id):
+    """Until no ticket is queued or building, woken by Pane's events (one dispatcher, pane/events.py), never a timer: a run's
+    report or exit reads the runs once, a blocked tab's card is up at once, a missing report nudges that worker, a conflict or a
+    failing check goes back to that PR's worker, a merge is recorded for the next plan. The cursor is kept beside the batch, so a
+    rerun of `launch` carries on from the last event it handled and handles none twice. With no event for HEARTBEAT seconds the
+    fallback heartbeat reads the runs once."""
+    cursor = events.Cursor(batches() / f'{batch_id}.cursor.json')
+    events.start(RUNPANE, cursor)  # before the runs are read: what ends after this read is an event, so none is missed
+    waiting = look_at_runs(batch_id, 'start')
+    if not waiting:
+        return
+
+    follow_up = set()
+
+    def wait():
+        with locked(batch_id) as held:
+            panes = [m['pane'] for m in held['batch']['members'] if m.get('pane')]
+        timeout = min(HEARTBEAT, SETTLE) if follow_up else HEARTBEAT
+        follow_up.clear()
+        return events.wait_one(RUNPANE, cursor, BATCH_KINDS, panes=panes, timeout=timeout)
+
+    def heartbeat(why):
+        left = look_at_runs(batch_id, f'heartbeat ({why})')
+        waiting[:] = left
+
+    def routed(kind, handler):
+        def handle(event):
+            said = handler(event)
+            if kind in ('agent.report', 'panel.exited', 'pane.gone'):
+                with locked(batch_id) as held:
+                    waiting[:] = [m['ref'] for m in held['batch']['members'] if m['status'] in ('queued', 'building')]
+            return said
+
+        return handle
+
+    routes = {kind: routed(kind, handler) for kind, handler in batch_routes(batch_id, follow_up).items()}
+    dispatcher = events.Dispatcher(cursor, routes, wait=wait, heartbeat=heartbeat, log=lambda entry: journal(batch_id, entry),
+                                   fallback_sleep=min(HEARTBEAT, 60))  # fmt: skip
+    counts = dispatcher.run(until=lambda: not waiting)
+    print(f'batch {batch_id}: woke {counts["events"]} times on events, {counts["heartbeats"]} on the fallback heartbeat, '
+          f'{counts["duplicates"]} duplicates skipped')  # fmt: skip
 
 
 def pull_request():
@@ -750,7 +921,7 @@ def decide():
     the_card = decision_card(t)
     links = [{'label': f'PR #{t["pr"]}', 'url': t['url']}]
     try:
-        key, result = review_card.post(the_card, SCRATCH, t['page'], links, extra=['--pr', str(t['pr']), '--head', t['head']])
+        key, result = review_card.post(the_card, SCRATCH, t['page'], links, pr=t['pr'], head=t['head'], repo=WORKTREE)
     except cards.Asked as why:
         raise Stop(str(why)) from None  # a bare Pane's one card is out already; a second report would replace it
     except (cards.Unavailable, cards.Refused) as why:

@@ -14,7 +14,6 @@ sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 import eligibility
 import harness
 import keeper
-import pane_watch
 
 THIS_SESSION = '__orchestration_session_52e69bfb-d8d6-488e-8241-13c22af598f3__'
 BARON = '__orchestration_session_464027ee-a1e5-40f0-92f2-97bc84f4c7c0__'
@@ -193,6 +192,21 @@ class Breach(unittest.TestCase):
         _, again = self.once(refused, now=30 * 60)
         self.assertEqual((again, len(refused.posted)), (1, 1), 'an unchanged breach exits 1 and posts no second card')
 
+    def test_an_open_pr_without_its_page_or_card_fails_the_pass(self):
+        # pane/open_prs.py (owner, 2026-11-26): the keeper runs the open-PR check for every enforced repo and exits 1 on a breach.
+        calls = []
+
+        def run(repo, sources, dry_run):
+            calls.append((repo, dry_run))
+            return {'ok': repo != 'o/baron', 'breaches': [{'number': 7}] if repo == 'o/baron' else []}
+
+        check = (lambda sources: ['o/baron', 'o/hackathon'], run)
+        report, code = keeper.once(world=FakeWorld({}), sources=SOURCES, config=dict(keeper.DEFAULTS), out=self.out, now=0, env={},
+                                   open_pr_check=check)  # fmt: skip
+        self.assertEqual(code, 1)
+        self.assertEqual(report['open_pr_breaches'], {'o/baron': [7]})
+        self.assertEqual(calls, [('o/baron', False), ('o/hackathon', False)])
+
     def test_a_new_reason_posts_again_and_a_cleared_repo_resets(self):
         world = FakeWorld({'o/baron': [issue(1)]}, refuse={1})
         self.once(world, now=0)
@@ -267,12 +281,12 @@ class Routing(unittest.TestCase):
 
 
 class Watch(unittest.TestCase):
-    """pane_watch is pane/events.py's interface (#402): the shared module when it is there, else the same calls in pane_watch."""
+    """The keeper waits through pane/events.py (#402), the one shared watch and cursor helper."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.handled = pane_watch.Handled(Path(self.tmp.name) / 'c.json')
+        self.handled = keeper.JournalPosition(Path(self.tmp.name) / 'c.json')
 
     def test_until_event_returns_an_event_of_the_default_kinds(self):
         asked = []
@@ -281,27 +295,25 @@ class Watch(unittest.TestCase):
             asked.append((binary, kinds, timeout))
             return {'gen': 6, 'epoch': 'e', 'kind': 'pr.merged'}
 
-        event = pane_watch.until_event(self.handled, runpane='rp', wait=wait)
+        event = keeper.next_event(self.handled, runpane='rp', wait=wait)
         self.assertEqual(event['kind'], 'pr.merged')
         self.assertEqual(asked[0], ('rp', ['pr.merged', 'agent.report', 'agent.blocked', 'panel.exited', 'pane.gone'], 600.0))
 
     def test_the_heartbeat_and_a_reset_return_none(self):
         for kind in ('_timeout', '_reset'):
-            self.assertIsNone(
-                pane_watch.until_event(self.handled, timeout_s=1, wait=lambda *a, kind=kind, **k: {'kind': kind}, sleep=self.fail)
-            )
+            self.assertIsNone(keeper.next_event(self.handled, timeout_s=1, wait=lambda *a, kind=kind, **k: {'kind': kind}, sleep=self.fail))
 
     def test_a_failed_watch_waits_out_the_heartbeat_instead_of_spinning(self):
         waited = []
         failed = lambda *a, **k: {'kind': '_error', 'why': 'daemon down'}
-        self.assertIsNone(pane_watch.until_event(self.handled, timeout_s=600, wait=failed, sleep=waited.append))
+        self.assertIsNone(keeper.next_event(self.handled, timeout_s=600, wait=failed, sleep=waited.append))
         self.assertEqual(waited, [600])
 
     def test_the_cursor_handles_each_event_once_across_restarts(self):
         event = {'gen': 6, 'epoch': 'e', 'kind': 'pr.merged'}
         self.assertFalse(self.handled.seen(event))
         self.handled.mark(event)
-        again = pane_watch.Handled(Path(self.tmp.name) / 'c.json')
+        again = keeper.JournalPosition(Path(self.tmp.name) / 'c.json')
         self.assertTrue(again.seen(event))
         self.assertEqual((again.epoch, again.gen), ('e', 6))
         self.assertFalse(again.seen({'gen': 7, 'epoch': 'e'}))
@@ -317,7 +329,7 @@ class Watch(unittest.TestCase):
         original = subprocess.run
         subprocess.run = run
         try:
-            event = pane_watch.until_event(self.handled, runpane='rp')
+            event = keeper.next_event(self.handled, runpane='rp')
         finally:
             subprocess.run = original
         self.assertEqual(event['gen'], 42)

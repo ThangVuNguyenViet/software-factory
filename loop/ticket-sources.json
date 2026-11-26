@@ -4,6 +4,7 @@
     "trackers": [
       "docs/wayfinder"
     ],
+    "review_artifact": "optional",
     "keeper": {
       "session": null
     }

@@ -11,8 +11,13 @@ another page, has no panel id, or the page changed after it was opened. A step t
 
 import hashlib
 import json
+import os
+import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import readable  # noqa: E402
 
 RECORD = 'page-opened.json'
 
@@ -27,10 +32,15 @@ def digest(page):
 
 def open_page(runpane, page, scratch, title=None, as_url=False):
     """Opens `page` beside the run with `panels open --file` and records Pane's answer; raises NotOpened when Pane did not open it.
+    Only HTML opens: a .md, .markdown or .txt is rendered to its page first, and a render that fails opens nothing.
     With `as_url` it opens `--url file://<page>`, a browser panel where the page's scripts run (--file opens an editor panel)."""
     page = Path(page).absolute()
     if not page.is_file():
         raise NotOpened(f'no page at {page}')
+    try:
+        page = readable.page(page).absolute()  # only HTML opens for the person: a .md is rendered first (pane/readable.py)
+    except readable.Unreadable as why:
+        raise NotOpened(str(why)) from None
     where = ['--url', page.as_uri()] if as_url else ['--file', str(page)]
     args = ['panels', 'open', *where, '--source', 'agent', '--yes']
     args += ['--title', title] if title else []
@@ -63,6 +73,8 @@ def check(scratch, page):
     except ValueError as bad:
         raise NotOpened(f'{path} is not JSON: {bad}') from None
     page = Path(page).absolute()
+    if readable.is_raw(page):
+        page = readable.html_path(page)
     if record.get('page') != str(page):
         raise NotOpened(f"{path} records {record.get('page')}, not this run's page {page}")
     if not record.get('panelId'):

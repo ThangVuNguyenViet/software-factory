@@ -3,6 +3,7 @@
 
     review-card ask --kind review|audit --artifact FILE --recommend KEY "<next step>" --other KEY "<label>" "<detail>"
                     --other KEY "<label>" "<detail>" [--why TEXT] [--link LABEL=PATH|URL]... [--folder DIR]
+                    [--pr N --head SHA [--repo DIR]]
     review-card is KEY [--folder DIR]           exit 0 when the card's answer was KEY
     review-card require [--artifact FILE] [--folder DIR]
                                                 exit 0 when the final artifact ended with its card, 1 naming why not
@@ -43,6 +44,9 @@ def main(argv):
     ask.add_argument('--why', default='')
     ask.add_argument('--link', action='append', default=[])
     ask.add_argument('--folder', default=str(SCRATCH))
+    ask.add_argument('--pr', help='the PR the card decides: a card that comes back after an earlier decision says what changed')
+    ask.add_argument('--head', help='the PR head the card is about (with --pr)')
+    ask.add_argument('--repo', help="the PR's checkout (default: the workspace)")
     pick = sub.add_parser('is')
     pick.add_argument('key')
     pick.add_argument('--folder', default=str(SCRATCH))
@@ -60,7 +64,15 @@ def main(argv):
             print(f'review-card: {bad}', file=sys.stderr)
             return 2
         try:
-            key, _ = review_card.post(the_card, args.folder, Path(args.artifact).resolve(), [link(x) for x in args.link])
+            key, _ = review_card.post(
+                the_card,
+                args.folder,
+                Path(args.artifact).resolve(),
+                [link(x) for x in args.link],
+                pr=args.pr,
+                head=args.head,
+                repo=args.repo or os.environ.get('PANE_WORKSPACE_PATH') or None,
+            )
         except (cards.Unavailable, cards.Refused) as why:
             print(f'review-card: the card reached nobody: {why}', file=sys.stderr)
             return 1

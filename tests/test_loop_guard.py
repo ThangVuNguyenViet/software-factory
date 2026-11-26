@@ -192,7 +192,8 @@ class TheProfilesRoundThroughTheGuard(unittest.TestCase):
     def test_the_rounds_that_come_back_go_through_the_guard(self):
         sends = {
             'sf-matt-pocock': [('post-round', 'answered')],
-            'sf-matt-ticket': [('retest', 'failed'), ('review', 'findings'), ('review-ui', 'findings'), ('gate', 'failed')],
+            # A reviewer's findings go through `keep` (token retro 3: stored per patch-id), a reused review's through `seen-verdict`.
+            'sf-matt-ticket': [('retest', 'failed'), ('keep', 'findings'), ('seen-verdict', 'findings'), ('gate', 'failed')],
         }
         for name, edges in sends.items():
             steps = steps_of(name)

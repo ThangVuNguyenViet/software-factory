@@ -37,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import choices as pane_choices
+import readable
 
 PER_CARD = 4  # notify --questions takes 2 to 4
 TITLE_MAX = 150  # Pane refuses a title over 160 characters
@@ -109,6 +110,7 @@ def ask(card_args, taste=False):
             pane_choices.check_card_args(card_args)
         except pane_choices.Invalid as why:
             raise Refused(f'the card breaks the answer rule (3 to 5, one recommended): {why}') from None
+    card_args = shown_as_html(card_args)
     who = asker()
     if who == 'session':
         raise Unavailable(SESSION_ONLY)
@@ -126,6 +128,15 @@ def ask(card_args, taste=False):
             reason = result['unavailable'] if isinstance(result['unavailable'], str) else ''
             raise Unavailable(reason or result.get('next') or 'notify is unavailable')
         return result
+
+
+def shown_as_html(card_args):
+    """The card's links as the person reads them: a Markdown or text file rendered to HTML first (pane/readable.py); a file that
+    cannot be rendered refuses the card, never shows it raw."""
+    try:
+        return readable.card_args(card_args)
+    except readable.Unreadable as why:
+        raise Refused(f'the card was not posted: {why}') from None
 
 
 def arg(args, name):
@@ -174,8 +185,10 @@ def runpane_json(*args):
     return result
 
 
-def poll_seconds():
-    return float(os.environ.get('SF_CARDS_POLL') or 5)
+def heartbeat_seconds():
+    """The fallback heartbeat of a card's wait: it wakes on Pane's item.answered event (pane/events.py), and with none for this
+    long it reads the inbox once anyway. SF_CARDS_POLL is the old name, kept for the tests that set it."""
+    return float(os.environ.get('SF_CARDS_HEARTBEAT') or os.environ.get('SF_CARDS_POLL') or 600)
 
 
 def relay(title, *, status_path, why='', choices=None, questions=None, files=(), summary=None, extra=(), resume=None, on_posted=None):
@@ -188,8 +201,13 @@ def relay(title, *, status_path, why='', choices=None, questions=None, files=(),
     except pane_choices.Invalid as why:
         raise Refused(f'the card breaks the answer rule (3 to 5, one recommended): {why}') from None
     needs_you = {'why': why}
+    try:
+        files = [str(readable.page(f)) for f in files]
+        summary = readable.page(summary) if summary else summary
+    except readable.Unreadable as why_not:
+        raise Refused(f'the card was not posted: {why_not}') from None
     if files:
-        needs_you['files'] = [str(f) for f in files]
+        needs_you['files'] = files
     if summary:
         needs_you['summary'] = str(summary)
     status_path.write_text(json.dumps({'needs_you': needs_you}, indent=1))
@@ -229,7 +247,14 @@ class Closed(Unavailable):
 
 def wait_for_answer(session, panel, title, asked_at, item=None):
     """The inbox answer to this tab's card, waiting for it however long the person takes. A card that leaves the inbox with no
-    answer (closed, or the worker's report superseded) is Closed. `item` names an inbox item already known to be this card."""
+    answer (closed, or the worker's report superseded) is Closed. `item` names an inbox item already known to be this card.
+    Between two reads of the inbox it waits on Pane's item.answered event for this tab's Pane (pane/events.py), not a timer; the
+    heartbeat is only the fallback."""
+    import events  # pane/events.py, beside this file
+
+    cursor = events.Cursor()
+    events.start(runpane_bin(), cursor)  # before the first read: an answer given after it is an event, never missed
+    pane = os.environ.get('PANE_SESSION_ID')
     seen, gone = item, 0
     while True:
         inbox = runpane_json('inbox', '--session', session)
@@ -244,7 +269,13 @@ def wait_for_answer(session, panel, title, asked_at, item=None):
         gone = gone + 1 if seen and not any(item.get('id') == seen for item in inbox.get('items') or []) else 0
         if gone >= 2:  # twice in a row: an answer recorded just after its item left is still read
             raise Closed(f'"{title}" was closed without an answer')
-        time.sleep(poll_seconds())
+        if gone:
+            continue  # the item left: read once more at once, for an answer recorded just after
+        woke = events.wait_one(runpane_bin(), cursor, ('item.answered',), panes=[pane] if pane else (), timeout=heartbeat_seconds())
+        if woke.get('kind') == '_error':
+            time.sleep(min(heartbeat_seconds(), 30))  # no watch: the fallback heartbeat, labelled as such
+        elif 'gen' in woke:
+            cursor.mark(woke)
 
 
 def as_result(text, questions):
