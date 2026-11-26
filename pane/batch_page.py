@@ -453,7 +453,11 @@ def compare_html(name, before, after, index=0, words=('Now', 'After')):
 def pairs_html(pr):
     """The screens the PR changes, each before and after on one Now/After slider."""
     rows = ''.join(compare_html(p['screen'], p['before'], p['after'], k) for k, p in enumerate(pr.get('pairs') or []))
-    return f'<div class="pairs" id="pr-{pr["number"]}-screens" data-comment-anchor><h3>Screens before and after</h3>{rows}</div>' if rows else ''
+    return (
+        f'<div class="pairs" id="pr-{pr["number"]}-screens" data-comment-anchor><h3>Screens before and after</h3>{rows}</div>'
+        if rows
+        else ''
+    )
 
 
 def base_name(pr):
@@ -577,7 +581,9 @@ def diff_html(pr, budget, opened):
     (every file open) for a text-only PR, right after its verdict; collapsed at the end of a UI PR. Returns (html, budget left)."""
     files = pr['files']
     adds, dels = sum(f['additions'] for f in files), sum(f['deletions'] for f in files)
-    parts = [f'<details class="diffs" id="pr-{pr["number"]}-diff"{" open" if opened else ""}><summary>Diff: {len(files)} files, {counts(adds, dels)}</summary>']
+    parts = [
+        f'<details class="diffs" id="pr-{pr["number"]}-diff"{" open" if opened else ""}><summary>Diff: {len(files)} files, {counts(adds, dels)}</summary>'
+    ]
     if files and adds == 0:
         rows = ''.join(
             f'<tr><td><code>{e(f["path"])}</code></td><td>{STATUS_WORD.get(f["status"]) or "lines removed"}</td><td>{counts(0, f["deletions"])}</td></tr>'
@@ -662,7 +668,9 @@ def missing_sliders(page):
     return missing
 
 
-SECTION = re.compile(r'<section id="pr-(\d+)" data-change="(ui|text)">(.*?)(?=<section id="pr-|<section id="in-place"|</main>|$)', re.S)
+SECTION = re.compile(
+    r'<section id="pr-(\d+)" data-change="(ui|text)">(.*?)(?=<section id="pr-|<section id="in-place"|</main>|$)', re.DOTALL
+)
 
 
 def shape_problems(page):

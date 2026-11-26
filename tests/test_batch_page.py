@@ -7,6 +7,7 @@ import sys
 import unittest
 import unittest.mock
 from pathlib import Path
+from typing import ClassVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'pane'))
 import batch_page
@@ -177,7 +178,7 @@ class TextOrUi(unittest.TestCase):
         'diff --git a/AGENTS.md b/AGENTS.md\nindex 1111111..2222222 100644\n--- a/AGENTS.md\n+++ b/AGENTS.md\n'
         '@@ -3,2 +3,2 @@ ## Rules\n keep this\n-Nothing enforces process\n+Review, not gates\n'
     )
-    PAIRS = [{'screen': 'inbox', 'before': 'data:image/png;base64,AA', 'after': 'data:image/png;base64,BB'}]
+    PAIRS: ClassVar[list[dict[str, str]]] = [{'screen': 'inbox', 'before': 'data:image/png;base64,AA', 'after': 'data:image/png;base64,BB'}]
 
     def test_a_text_only_pr_gets_its_diff_open_after_the_summary_and_no_slider(self):
         graphs = [{'title': 'Flow', 'source': 'flowchart TD\n  a --> b'}]
@@ -191,8 +192,14 @@ class TextOrUi(unittest.TestCase):
         self.assertLess(page.index('class="diffs"'), page.index('class="graph"'), 'the diff comes before the graphs')
         for ui in ('Screens before and after', 'type="range"', 'class="compare"', 'class="pairs"'):
             self.assertNotIn(ui, page)
-        self.assertIsNone(batch_page.problem(page.replace('<main>', '<main>' + batch_page.sha_line('a' * 40)).replace(
-            '<head>', '<head><meta name="review-key" content="patch=1 inputs=2">'), 'a' * 40))
+        self.assertIsNone(
+            batch_page.problem(
+                page.replace('<main>', '<main>' + batch_page.sha_line('a' * 40)).replace(
+                    '<head>', '<head><meta name="review-key" content="patch=1 inputs=2">'
+                ),
+                'a' * 40,
+            )
+        )
 
     def test_a_large_text_file_still_opens(self):
         big = 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,0 +1,80 @@\n' + ''.join(
@@ -221,9 +228,11 @@ class TextOrUi(unittest.TestCase):
         self.assertEqual(batch_page.shape_problems(closed), ['#10 is a text change but its diff is not open'])
 
     def test_render_refuses_a_ui_section_without_a_slider(self):
-        with unittest.mock.patch.object(batch_page, 'pairs_html', lambda pr: '<div class="pairs"><h3>Screens</h3></div>'):
-            with self.assertRaises(batch_page.MissingSlider) as raised:
-                batch_page.render('', '', [pr(11, CHANGE, pairs=self.PAIRS)], title='#11', lead='')
+        with (
+            unittest.mock.patch.object(batch_page, 'pairs_html', lambda pr: '<div class="pairs"><h3>Screens</h3></div>'),
+            self.assertRaises(batch_page.MissingSlider) as raised,
+        ):
+            batch_page.render('', '', [pr(11, CHANGE, pairs=self.PAIRS)], title='#11', lead='')
         self.assertIn('#11 changes UI but shows no before/after slider', str(raised.exception))
 
 

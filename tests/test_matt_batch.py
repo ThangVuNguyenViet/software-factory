@@ -375,7 +375,7 @@ class MattBatch(unittest.TestCase):
             self.assertNotIn('id="system"', html, 'no batch system view')
         self.assertFalse(list(self.root.rglob('batch-review.html')))
 
-    def test_the_page_puts_graphs_then_screens_then_the_collapsed_diff(self):
+    def test_a_text_only_page_puts_its_open_diff_before_the_graphs(self):
         script = self.root / 'scripts' / 'ship'
         script.mkdir(parents=True)
         (script / 'diagram-zoom.js').write_text('function zoomDiagrams(root) { /* pan and zoom */ }')
@@ -390,8 +390,8 @@ class MattBatch(unittest.TestCase):
         self.assertIn('<pre class="mermaid">flowchart TD', page)
         self.assertIn('function zoomDiagrams', page)
         section = page[page.index('id="pr-10"') :]
-        self.assertLess(section.index('class="graph"'), section.index('<details class="diffs">'))
-        self.assertNotIn('<details class="diffs" open', page, 'the diff starts collapsed')
+        self.assertLess(section.index('<details class="diffs" id="pr-10-diff" open>'), section.index('class="graph"'))
+        self.assertNotIn('type="range"', page, 'no slider without screens')
 
     def test_a_ticket_already_in_place_is_done_with_no_pr_and_no_page(self):
         self.add_run('entry', 'Build the map in #401')
