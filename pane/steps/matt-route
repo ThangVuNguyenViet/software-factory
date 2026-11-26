@@ -106,7 +106,7 @@ def judge_prompt(profile, prompt):
     table = ROUTES[profile]
     routes = '\n'.join(f'- "{name}": {meaning}' for name, meaning in table['routes'].items())
     return (
-        f'Decide where this request enters the {profile} flow, and change nothing. Read {table["read"]}.\n\n'
+        f'Decide where this request enters the {profile} flow. Read {table["read"]}.\n\n'
         f'The routes:\n{routes}\n\nThe request:\n{prompt}\n\n'
         'Answer with JSON only, on one line: {"route": "<one of the routes above>", "why": "<one line>"}'
     )

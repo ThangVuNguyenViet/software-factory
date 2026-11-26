@@ -59,7 +59,7 @@ flow:
                outcomes: { green: code-review, red: stopped } }
   # judgement: judge the diff against the repo standards and the ticket spec
   code-review: { agent: code-reviewer,
-               goal: "Review the head on two axes, standards and spec, from .pane/scratch/review.md; change nothing. Your summary file is the review the owner reads on the page When you see an improvement or a next piece of work beyond this task, post it as a card, once: \"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/next-work\" propose --title <the work> --why <why it matters> --repo <owner/repo>. Never write it as a Next steps, Follow-up or Recommended next section, or a TODO, in your summary.",
+               goal: "Review the head on two axes, standards and spec, from .pane/scratch/review.md. Your summary file is the review the owner reads on the page When you see an improvement or a next piece of work beyond this task, post it as a card, once: \"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/next-work\" propose --title <the work> --why <why it matters> --repo <owner/repo>. Never write it as a Next steps, Follow-up or Recommended next section, or a TODO, in your summary.",
                outcomes: { approved: asks, findings: asks } }
   asks:      { run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/sf-step" asks', title: Graphs and UI review,
                outcomes: { done: try-it, stopped: stopped } }

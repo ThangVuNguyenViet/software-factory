@@ -1,5 +1,5 @@
 Draw what this change does behind the screens, for the owner, who reviews pictures and graphs, never code. You did not build it; you
-have the builder's summary and the diff below. You change nothing: your answer is the graphs.
+have the builder's summary and the diff below. Your answer is the graphs.
 
 The builder's summary: {summary}
 

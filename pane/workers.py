@@ -4,7 +4,8 @@ is associated with a Session.
     caller_session(run=None, env=None) -> id or None   the Session of the caller: its run's, else the orchestrator's, else the
                                                        Session folder this tab works in ($PANE_SESSION_DIR)
     launch(binary, profile, prompt, ...) -> (result, completed)
-                                                       `runpane profiles launch` with --session when the caller has one; Pane puts a
+                                                       `runpane profiles launch`, its prompt ending with one pointer to the worker
+                                                       contract (worker_contract.with_pointer), with --session when the caller has one; Pane puts a
                                                        launch with none in a new Session. Then the run's Pane is associated with the
                                                        run's Session (`runpane sessions associate`), so a worker never ends up in a
                                                        bare Pane where nobody reads its reports.
@@ -24,6 +25,7 @@ import subprocess
 from pathlib import Path
 
 import proposals
+import worker_contract
 
 SESSION_DIR_PREFIX = '__orchestration_session_'
 
@@ -66,7 +68,7 @@ def launch(binary, profile, prompt, *, approval, workstream, session=None, repo=
     JSON and the completed process; result['joined'] says whether the association went through. Raises proposals.NotApproved, with
     nothing launched, unless `approval` is a recorded approval that marks `workstream` Start."""
     proposals.require(approval, workstream)
-    args = ['profiles', 'launch', profile, '--prompt', prompt]
+    args = ['profiles', 'launch', profile, '--prompt', worker_contract.with_pointer(prompt)]
     if repo is not None:
         args += ['--repo', str(repo)]
     if session:
