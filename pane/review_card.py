@@ -10,22 +10,36 @@ first choice).
     handed(card, folder, artifact)        records a card the step handed to the orchestrator as its blocked report itself
     require(folder, artifact)             the problem when the artifact has no answered or handed card, else ''
     picked(folder) -> key                 the key of the answer the card got
+    repeat_line(earlier, now)             a repeat card's first line: "Same content as approved at <sha>, only rebased." or
+                                          "Changed since <sha>: <files (+a −b)>; <what the new commits say>."
     profile_problems(path)                a profile step that opens an artifact whose success does not lead to its card (through a
                                           page-opened gate step, GATE_STEPS, when there is one)
 
 The record is <folder>/final-card.json. A step that acts on the answer (a merge, a hand-off) calls require() first, so a run
 whose final artifact has no card fails there; profile_problems() is the static half, run by `review-card lint` (ship.json) and
 tests/test_review_card.py. The module parses on Python 3.9 (macOS's /usr/bin/python3).
+
+A PR's card (post with pr, head and repo) that comes back after the person decided on an earlier head says what changed (token
+retro 4): its subtitle starts with repeat_line(), worked out from the decision stored when the earlier card was answered (its
+head, merge base, `git patch-id --stable` change id, each file's diff and the commit subjects), under
+$SF_DECISIONS_DIR (~/.dsh/state/decisions) by project and PR. The earlier head need not exist any more: its diff is stored.
 """
 
+import datetime
+import difflib
+import hashlib
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
 import cards
 import choices as pane_choices
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
+import carry
 
 REVIEW = 'Are these changes good?'
 AUDIT = 'Is this finding right?'
@@ -72,11 +86,19 @@ def in_session():
     return cards.asker() == 'session'
 
 
-def post(the_card, folder, artifact, links=(), extra=()):
-    """Asks the card and records it with its answer. Raises cards.Unavailable or cards.Refused when it reached nobody."""
+def post(the_card, folder, artifact, links=(), extra=(), pr=None, head=None, repo=None):
+    """Asks the card and records it with its answer. Raises cards.Unavailable or cards.Refused when it reached nobody.
+    With pr and head (and repo, the PR's checkout) a card that comes back after an earlier decision says what changed since, and
+    the answer is stored for the next one."""
     problem = answers_problem(the_card['choices'])
     if problem:
         raise BadCard(problem)
+    now = change_at(repo, head) if pr and head else None
+    line = repeat_line(earlier_decision(repo, pr), now) if now else ''
+    if line:
+        the_card = {**the_card, 'why': f'{line} {the_card["why"]}'.strip()}
+    if pr and head and '--pr' not in extra:
+        extra = [*extra, '--pr', str(pr), '--head', str(head)]
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     choices = shown(the_card['choices'])
@@ -106,7 +128,119 @@ def post(the_card, folder, artifact, links=(), extra=()):
             result, via = relayed(), 'orchestrator'
     key = answer_key(the_card, result)
     write(folder, the_card, artifact, via, answer=result, key=key)
+    if now:
+        remember(repo, pr, now, approved=bool(key) and key == recommended_key(the_card), key=key)
     return key, result
+
+
+def recommended_key(the_card):
+    return next((c['key'] for c in the_card['choices'] if c.get('recommended')), '')
+
+
+# A repeat card says what changed (token retro 4) -----------------------------------------------------------------------------------
+
+SHOWN_FILES = 4  # files named on the line; the rest are counted
+LINE_MAX = 400
+
+
+def decisions_dir(repo=None):
+    """Where this machine keeps the PR decisions of the project checked out at `repo`, named by its origin."""
+    root = Path(os.environ.get('SF_DECISIONS_DIR') or Path.home() / '.dsh' / 'state' / 'decisions')
+    origin = carry.git('remote', 'get-url', 'origin', cwd=repo) or carry.git(
+        'rev-parse', '--path-format=absolute', '--git-common-dir', cwd=repo
+    )
+    return root / hashlib.sha256((origin or str(repo or '')).encode()).hexdigest()[:16]
+
+
+def base_ref(repo=None):
+    return 'origin/main' if carry.git('rev-parse', '--verify', '--quiet', 'origin/main', cwd=repo) else 'main'
+
+
+def file_patches(diff):
+    """{path: that file's part of a `git diff`}, split at each `diff --git a/<path> b/<path>` header."""
+    patches, path = {}, None
+    for line in diff.split('\n'):
+        if line.startswith('diff --git '):
+            path = line.split(' b/', 1)[-1]
+            patches[path] = []
+        if path is not None:
+            patches[path].append(line)
+    return {p: '\n'.join(lines) for p, lines in patches.items()}
+
+
+def change_at(repo, head, base=None):
+    """What the PR at `head` changes over its merge base with main: {head, mergeBase, changeId, patches, subjects}, or None."""
+    change = carry.change_of(base or base_ref(repo), head, cwd=repo)
+    if not change.get('mergeBase'):
+        return None
+    merge_base = change['mergeBase']
+    diff = carry.git('diff', '--no-renames', '--no-color', merge_base, head, cwd=repo)
+    subjects = carry.git('log', '--no-merges', '--reverse', '--format=%s', f'{merge_base}..{head}', cwd=repo)
+    return {'head': carry.git('rev-parse', head, cwd=repo) or head, 'mergeBase': merge_base, 'changeId': change['changeId'],
+            'patches': file_patches(diff), 'subjects': [s for s in subjects.split('\n') if s]}  # fmt: skip
+
+
+def decision_path(repo, pr):
+    return decisions_dir(repo) / f'pr-{pr}.json'
+
+
+def earlier_decision(repo, pr):
+    return carry.read_json(decision_path(repo, pr)) if pr else None
+
+
+def remember(repo, pr, change, approved, key=''):
+    """Stores the person's decision on this PR at this head, for the card that comes back after it."""
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    carry.write_json(decision_path(repo, pr), {**change, 'approved': approved, 'key': key, 'decidedAt': stamp})
+
+
+def body(patch):
+    """A file's patch without what a rebase moves: its index line and the line numbers in its hunk headers."""
+    lines = [line for line in patch.split('\n') if not line.startswith('index ')]
+    return [re.sub(r'^@@ [^@]* @@', '@@', line) for line in lines]
+
+
+def stat(patch):
+    """(added, removed) lines of one file's patch."""
+    lines = [line for line in patch.split('\n') if not line.startswith(('+++', '---'))]
+    return sum(line.startswith('+') for line in lines), sum(line.startswith('-') for line in lines)
+
+
+def interdiff(old, new):
+    """(added, removed) lines of the patch itself between the earlier change and this one, for one file. A file only one of them
+    changes counts its own diff (with + and − swapped when the PR no longer changes it)."""
+    if not old or not new:
+        added, removed = stat(new or old)
+        return (added, removed) if new else (removed, added)
+    added = removed = 0
+    for line in difflib.ndiff(body(old), body(new)):
+        if line.startswith('+ '):
+            added += 1
+        elif line.startswith('- '):
+            removed += 1
+    return added, removed
+
+
+def repeat_line(earlier, now):
+    """The first line of a card that comes back after the person decided on `earlier`'s head; '' when there is nothing earlier or
+    the head is the same one."""
+    if not earlier or not now or not earlier.get('head') or earlier['head'] == now['head']:
+        return ''
+    sha, verb = earlier['head'][:7], 'approved' if earlier.get('approved') else 'decided'
+    if earlier.get('changeId') and earlier['changeId'] == now['changeId']:
+        return f'Same content as {verb} at {sha}, only rebased.'
+    old, new = earlier.get('patches') or {}, now.get('patches') or {}
+    changed = []
+    for path in sorted(set(old) | set(new)):
+        if body(old.get(path, '')) == body(new.get(path, '')):
+            continue
+        added, removed = interdiff(old.get(path, ''), new.get(path, ''))
+        note = ' (no longer changed)' if path not in new else ' (new in this PR)' if path not in old else ''
+        changed.append(f'{path} (+{added} −{removed}){note}')
+    files = ', '.join(changed[:SHOWN_FILES]) + (f' and {len(changed) - SHOWN_FILES} more' if len(changed) > SHOWN_FILES else '')
+    fresh = [s for s in now.get('subjects') or [] if s not in set(earlier.get('subjects') or [])]
+    said = fresh[-1] + (f' (and {len(fresh) - 1} more commits)' if len(fresh) > 1 else '') if fresh else 'the commits were rewritten'
+    return cards.short(f'Changed since {sha}: {files or "the same files"}; {said}.', LINE_MAX)
 
 
 def answer_key(the_card, result):

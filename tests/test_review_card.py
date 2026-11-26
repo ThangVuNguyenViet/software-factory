@@ -89,7 +89,7 @@ class TheRule(unittest.TestCase):
             review_card.card('summary', ('go', 'merge'), [('a', 'A', ''), ('b', 'B', '')])
 
 
-class Posting(unittest.TestCase):
+class CardFiles(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -118,6 +118,8 @@ class Posting(unittest.TestCase):
     ASK = ('ask', '--kind', 'review', '--recommend', 'go', 'merge it', '--other', 'back', 'Send it back', 'with a note',
            '--other', 'hold', 'Hold', 'stays open')  # fmt: skip
 
+
+class Posting(CardFiles):
     def test_outside_a_session_the_card_is_a_notify_card_and_its_answer_is_recorded(self):
         done, calls = self.run_cli(*self.ASK, '--artifact', str(self.artifact), replies=['pick'])
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -205,6 +207,101 @@ class Posting(unittest.TestCase):
         skill = (ROOT / 'procedures' / 'ui-research' / 'SKILL.md').read_text()
         end = skill.split('  - name: end\n', 1)[1].split('anti_patterns', 1)[0]
         self.assertIn('name: decided', end, 'the procedure cannot end without the card')
+
+
+class RepeatCard(CardFiles):
+    """A PR's card that comes back after the person decided on an earlier head says what changed (token retro 4), from the decision
+    stored when the earlier card was answered: the same patch-id is "only rebased", else the files and what the new commits say."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / 'repo'
+        self.repo.mkdir()
+        self.git('init', '-q', '-b', 'main')
+        (self.repo / 'timeout.py').write_text('def wait():\n    return 1\n')
+        (self.repo / 'export.py').write_text('def export():\n    pass\n')
+        self.commit('start')
+        self.git('checkout', '-q', '-b', 'feat')
+        (self.repo / 'timeout.py').write_text('def wait():\n    return 2\n')
+        self.commit('Wait longer')
+
+    def git(self, *args):
+        env = {**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
+        done = subprocess.run(['git', *args], cwd=self.repo, env=env, capture_output=True, text=True, check=True)
+        return done.stdout.strip()
+
+    def commit(self, subject):
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', subject)
+        return self.git('rev-parse', 'HEAD')
+
+    def ask(self, session=False):
+        """The PR's card at the current head, the recommended answer picked; returns its subtitle (the why)."""
+        head = self.git('rev-parse', 'HEAD')
+        self.state.write_text(json.dumps({'calls': [], 'replies': ['pick']}))
+        env = self.env(session, SF_DECISIONS_DIR=str(self.root / 'decisions'))
+        args = [
+            *self.ASK,
+            '--artifact',
+            str(self.artifact),
+            '--why',
+            '#7 Export CSV.',
+            '--pr',
+            '7',
+            '--head',
+            head,
+            '--repo',
+            str(self.repo),
+        ]
+        done = subprocess.run([str(CLI), *args], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        calls = json.loads(self.state.read_text())['calls']
+        if session:
+            (report,) = [c for c in calls if c[0] == 'report']
+            self.assertEqual((report[report.index('--pr') + 1], report[report.index('--head') + 1]), ('7', head))
+            status = json.loads(Path(report[report.index('--summary-file') + 1]).read_text())
+            return status['needs_you']['why']
+        (card,) = [c for c in calls if c[0] == 'notify']
+        return card[card.index('--context') + 1]
+
+    def rebase_on_a_moved_main(self):
+        self.git('checkout', '-q', 'main')
+        (self.repo / 'readme.md').write_text('main moved\n')
+        self.commit('Main moves on')
+        self.git('checkout', '-q', 'feat')
+        self.git('rebase', '-q', 'main')
+
+    def test_the_first_card_says_nothing_about_an_earlier_one(self):
+        self.assertEqual(self.ask(), '#7 Export CSV.')
+
+    def test_a_rebase_with_the_same_patch_id_says_only_rebased(self):
+        approved = self.git('rev-parse', 'HEAD')
+        self.ask()
+        self.rebase_on_a_moved_main()
+        self.assertNotEqual(self.git('rev-parse', 'HEAD'), approved)
+        why = self.ask(session=True)
+        self.assertEqual(why, f'Same content as approved at {approved[:7]}, only rebased. #7 Export CSV.')
+
+    def test_a_changed_pr_names_the_files_with_their_interdiff_and_what_the_commits_say(self):
+        approved = self.git('rev-parse', 'HEAD')
+        self.ask()
+        self.rebase_on_a_moved_main()  # main's own readme.md is not the PR's change, so it is not named
+        (self.repo / 'export.py').write_text('def export():\n    return "csv"\n')
+        self.commit('Export writes CSV')
+        why = self.ask()
+        self.assertEqual(why, f'Changed since {approved[:7]}: export.py (+1 −1) (new in this PR); Export writes CSV. #7 Export CSV.')
+
+    def test_an_edited_file_is_counted_by_its_interdiff_not_its_whole_diff(self):
+        approved = self.git('rev-parse', 'HEAD')
+        self.ask()
+        (self.repo / 'timeout.py').write_text('def wait():\n    return 3\n')
+        self.commit('Wait longer still')
+        why = self.ask()
+        self.assertTrue(why.startswith(f'Changed since {approved[:7]}: timeout.py (+1 −1); Wait longer still.'), why)
+
+    def test_the_same_head_again_is_no_repeat(self):
+        self.ask()
+        self.assertEqual(self.ask(), '#7 Export CSV.')
 
 
 class EveryProfile(unittest.TestCase):

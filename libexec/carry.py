@@ -21,23 +21,28 @@ import subprocess
 from pathlib import Path
 
 
-def git(*args):
+def git(*args, cwd=None):
     # Paths as they are, never quoted: a quoted non-ASCII name would match no glob (core.quotePath).
-    done = subprocess.run(['git', '-c', 'core.quotePath=false', *args], capture_output=True, text=True, check=False)
+    done = subprocess.run(['git', '-c', 'core.quotePath=false', *args], cwd=cwd, capture_output=True, text=True, check=False)
     return done.stdout.strip() if done.returncode == 0 else ''
 
 
-def change_of(base):
-    """{mergeBase, changeId, files} of HEAD against `base`: the PR's own diff, whatever main did since."""
-    merge_base = git('merge-base', 'HEAD', base)
+def patch_id(patch, cwd=None):
+    """`git patch-id --stable` of a diff (bytes): the same for the same change wherever it sits, line numbers and context aside."""
+    if not patch:
+        return None
+    done = subprocess.run(['git', 'patch-id', '--stable'], input=patch, cwd=cwd, capture_output=True, check=False)
+    return (done.stdout.decode().split() or [None])[0]
+
+
+def change_of(base, head='HEAD', cwd=None):
+    """{mergeBase, changeId, files} of `head` against `base`: the PR's own diff, whatever main did since."""
+    merge_base = git('merge-base', head, base, cwd=cwd)
     if not merge_base:
         return {'mergeBase': None, 'changeId': None, 'files': []}
-    patch = subprocess.run(['git', 'diff', '--binary', merge_base, 'HEAD'], capture_output=True, check=False).stdout
-    change_id = None
-    if patch:
-        done = subprocess.run(['git', 'patch-id', '--stable'], input=patch, capture_output=True, check=False)
-        change_id = (done.stdout.decode().split() or [None])[0]
-    files = [name for name in git('diff', '--name-only', '--no-renames', merge_base, 'HEAD').split('\n') if name]
+    patch = subprocess.run(['git', 'diff', '--binary', merge_base, head], cwd=cwd, capture_output=True, check=False).stdout
+    change_id = patch_id(patch, cwd)
+    files = [name for name in git('diff', '--name-only', '--no-renames', merge_base, head, cwd=cwd).split('\n') if name]
     return {'mergeBase': merge_base, 'changeId': change_id or 'empty', 'files': files}
 
 
