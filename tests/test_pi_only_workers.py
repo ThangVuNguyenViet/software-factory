@@ -1,23 +1,19 @@
 """Every worker is Pi (owner, 2026-11-26, sf#415): a launch with another agent is refused before runpane is asked, whichever door it
 comes through (pane/workers.launch, the loop harness, the PATH shim an orchestrator's runpane resolves to). runpane is a fake that logs."""
 
-import json
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'pane'))
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 import harness
 import pi_only
-import proposals
 import workers
-from test_workers_join_session import FAKE, WithFake, approval
+from test_workers_join_session import WithFake, approval
 
 SHIM = ROOT / 'pane' / 'shim' / 'runpane'
 
@@ -70,7 +66,7 @@ class Doors(WithFake):
 class Shim(WithFake):
     def run_shim(self, *args):
         env = {**os.environ, 'SF_REAL_RUNPANE': str(self.bin)}
-        return subprocess.run([sys.executable, str(SHIM), *args], capture_output=True, text=True, env=env)
+        return subprocess.run([sys.executable, str(SHIM), *args], capture_output=True, text=True, env=env, check=False)
 
     def test_the_shim_refuses_a_non_pi_agent_and_passes_everything_else_through(self):
         refused = self.run_shim('agents', 'start', '--agent', 'claude', '--name', 'x')
