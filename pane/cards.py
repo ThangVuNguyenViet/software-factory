@@ -185,8 +185,10 @@ def runpane_json(*args):
     return result
 
 
-def poll_seconds():
-    return float(os.environ.get('SF_CARDS_POLL') or 5)
+def heartbeat_seconds():
+    """The fallback heartbeat of a card's wait: it wakes on Pane's item.answered event (pane/events.py), and with none for this
+    long it reads the inbox once anyway. SF_CARDS_POLL is the old name, kept for the tests that set it."""
+    return float(os.environ.get('SF_CARDS_HEARTBEAT') or os.environ.get('SF_CARDS_POLL') or 600)
 
 
 def relay(title, *, status_path, why='', choices=None, questions=None, files=(), summary=None, extra=()):
@@ -231,7 +233,13 @@ def relay(title, *, status_path, why='', choices=None, questions=None, files=(),
 
 def wait_for_answer(session, panel, title, asked_at):
     """The inbox answer to this tab's card, waiting for it however long the person takes. A card that leaves the inbox with no
-    answer (closed, or the worker's report superseded) is Unavailable."""
+    answer (closed, or the worker's report superseded) is Unavailable. Between two reads of the inbox it waits on Pane's
+    item.answered event for this tab's Pane (pane/events.py), not a timer; the heartbeat is only the fallback."""
+    import events  # pane/events.py, beside this file
+
+    cursor = events.Cursor()
+    events.start(runpane_bin(), cursor)  # before the first read: an answer given after it is an event, never missed
+    pane = os.environ.get('PANE_SESSION_ID')
     seen, gone = None, 0
     while True:
         inbox = runpane_json('inbox', '--session', session)
@@ -246,7 +254,13 @@ def wait_for_answer(session, panel, title, asked_at):
         gone = gone + 1 if seen and not any(item.get('id') == seen for item in inbox.get('items') or []) else 0
         if gone >= 2:  # twice in a row: an answer recorded just after its item left is still read
             raise Unavailable(f'"{title}" was closed without an answer')
-        time.sleep(poll_seconds())
+        if gone:
+            continue  # the item left: read once more at once, for an answer recorded just after
+        woke = events.wait_one(runpane_bin(), cursor, ('item.answered',), panes=[pane] if pane else (), timeout=heartbeat_seconds())
+        if woke.get('kind') == '_error':
+            time.sleep(min(heartbeat_seconds(), 30))  # no watch: the fallback heartbeat, labelled as such
+        elif 'gen' in woke:
+            cursor.mark(woke)
 
 
 def as_result(text, questions):
