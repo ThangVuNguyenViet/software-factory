@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+PANE_TAB = ('PANE_SESSION_DIR', 'PANE_PANEL_ID', 'PANE_ORCHESTRATION_SESSION_ID', 'PANE_SCRATCH_DIR')
 STEP = ROOT / 'pane' / 'steps' / 'grill-cards'
 
 FAKE_RUNPANE = textwrap.dedent("""\
@@ -106,7 +107,7 @@ class GrillCards(unittest.TestCase):
         (self.scratch / 'round.json').write_text(json.dumps(rnd))
         state = {'calls': [], 'replies': list(replies), 'inbox': list(inbox), 'reports': [], 'no_session': no_session}
         self.state_path.write_text(json.dumps(state))
-        env = {k: v for k, v in os.environ.items() if k != 'PANE_SESSION_DIR'}
+        env = {k: v for k, v in os.environ.items() if k not in PANE_TAB}
         env.update({'FAKE_STATE': str(self.state_path), 'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'SF_CARDS_POLL': '0',
                     'PANE_SCRATCH_DIR': str(self.scratch), 'PANE_WORKSPACE_PATH': str(self.root)})  # fmt: skip
         if session:
@@ -320,11 +321,12 @@ class GrillCards(unittest.TestCase):
         self.assertEqual(len(self.reports()), 1)
         self.assertEqual(len(self.answers()['answers']), 2)
 
-    def test_a_tab_in_no_session_posts_its_own_card(self):
+    def test_a_tab_in_no_session_asks_once_by_its_blocked_report_and_never_by_notify(self):
         done = self.post(round_file(questions=[question(1), question(2)]), ['pick'], session=True, no_session=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(len(self.cards()), 1)
-        self.assertEqual(len(self.answers()['answers']), 2)
+        self.assertEqual(done.returncode, 1, 'the step stops; Autopilot relays the report and the answer comes to the tab')
+        self.assertEqual(self.cards(), [], 'a bare worker never calls notify')
+        self.assertEqual(len(self.reports()), 1, 'one report: the one way a bare worker asks')
+        self.assertIn('Autopilot relays it', done.stderr + done.stdout)
 
     def test_the_profile_has_no_typed_grilling_round_and_says_only_the_owner_answers(self):
         text = (ROOT / 'pane' / 'profiles' / 'sf-matt-pocock.profile.yaml').read_text()
@@ -384,7 +386,7 @@ class GrillCards(unittest.TestCase):
 
     def test_a_missing_round_file_goes_back_to_the_griller(self):
         self.state_path.write_text(json.dumps({'calls': [], 'replies': []}))
-        env = {**os.environ, 'FAKE_STATE': str(self.state_path), 'PANE_RUNPANE_BIN': str(self.bin / 'runpane'),
+        env = {**{k: v for k, v in os.environ.items() if k not in PANE_TAB}, 'FAKE_STATE': str(self.state_path), 'PANE_RUNPANE_BIN': str(self.bin / 'runpane'),
                'PANE_SCRATCH_DIR': str(self.scratch), 'PANE_WORKSPACE_PATH': str(self.root)}  # fmt: skip
         done = subprocess.run([str(STEP), 'post'], env=env, capture_output=True, text=True, check=False, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)

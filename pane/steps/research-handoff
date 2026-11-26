@@ -20,6 +20,7 @@ SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scrat
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import review_card
+import workers
 
 ARTIFACT_NAMES = {'research.md', 'references.json', 'crawl.json', 'walkthrough.json', 'research.html', 'compare.html', 'notes.md'}
 RESEARCH_STEPS = {
@@ -217,34 +218,19 @@ def main():
     prompt = build_prompt(artifacts, run=run)
     print(f'Handing off to sf-matt-pocock with {len(artifacts)} artifact group(s)')
 
-    cmd = [RUNPANE, 'profiles', 'launch', 'sf-matt-pocock', '--prompt', prompt, '--yes']
     repo = run.get('repoId') if run and run.get('repoId') is not None else str(WORKTREE)
-    cmd.extend(['--repo', str(repo)])
-    session = (run or {}).get('sessionId') or os.environ.get('SF_SESSION_ID')
-    if session:
-        cmd.extend(['--session', str(session)])
-    cmd.extend(harness_args(run))
+    extra = list(harness_args(run))
     for cli, command in ((run or {}).get('commands') or {}).items():
-        cmd.extend(['--command', f'{cli}={command}'])
-    cmd.append('--json')
-
-    try:
-        done = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        print(f'Failed to launch sf-matt-pocock: {e}', file=sys.stderr)
-        return 1
-
+        extra += ['--command', f'{cli}={command}']
+    session = workers.caller_session(run) or os.environ.get('SF_SESSION_ID')
+    result, done = workers.launch(RUNPANE, 'sf-matt-pocock', prompt, session=session, repo=repo, extra=extra, timeout=60)
     if done.returncode != 0:
         print(f'runpane profiles launch failed: {(done.stderr or done.stdout).strip()}', file=sys.stderr)
         return 1
-
-    try:
-        result = json.JSONDecoder().raw_decode(done.stdout.lstrip())[0]
-        run_id = (result.get('run') or {}).get('id') or result.get('id')
-        print(f'Launched sf-matt-pocock run: {run_id}')
-    except (ValueError, KeyError, AttributeError):
-        print(f'Launched sf-matt-pocock (output: {done.stdout.strip()})')
-
+    run_id = (result.get('run') or {}).get('id') or result.get('id')
+    print(f'Launched sf-matt-pocock run: {run_id or done.stdout.strip()}')
+    if not result.get('joined'):
+        print('sf-matt-pocock run: its Pane did not join a Session (runpane sessions associate failed)', file=sys.stderr)
     return 0
 
 

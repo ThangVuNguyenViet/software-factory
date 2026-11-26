@@ -144,7 +144,7 @@ class SpecCards(unittest.TestCase):
     def run_cmd(self, cmd, runs=(), replies=(), pane_id='pane-1'):
         self.state_path.write_text(json.dumps({'calls': [], 'runs': list(runs), 'replies': list(replies)}))
         env = {
-            **{k: v for k, v in os.environ.items() if k != 'PANE_SESSION_DIR'},
+            **{k: v for k, v in os.environ.items() if k not in ('PANE_PANEL_ID', 'PANE_SESSION_DIR', 'PANE_ORCHESTRATION_SESSION_ID')},
             'FAKE_STATE': str(self.state_path),
             'PANE_RUNPANE_BIN': str(self.bin / 'runpane'),
             'PANE_SCRATCH_DIR': str(self.scratch),

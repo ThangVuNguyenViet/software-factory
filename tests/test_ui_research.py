@@ -380,7 +380,7 @@ class AskVerdicts(unittest.TestCase):
 
     def ask(self, answers, *extra):
         self.state.write_text(json.dumps({'cards': [], 'answers': answers}))
-        env = {**os.environ, 'PANE_RUNPANE_BIN': str(self.base / 'runpane'), 'FAKE_STATE': str(self.state)}
+        env = {**{k: v for k, v in os.environ.items() if k not in ('PANE_PANEL_ID', 'PANE_SESSION_DIR', 'PANE_ORCHESTRATION_SESSION_ID')}, 'PANE_RUNPANE_BIN': str(self.base / 'runpane'), 'FAKE_STATE': str(self.state)}
         out = self.base / 'out'
         done = subprocess.run(
             [sys.executable, str(PROCEDURE / 'scripts' / 'ask_verdicts.py'), '--references', str(self.refs), '--out', str(out), '--page', str(self.base / 'references.html'), *extra],

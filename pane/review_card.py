@@ -96,10 +96,9 @@ def post(the_card, folder, artifact, links=(), extra=()):
 
     result = None
     if in_session():
-        try:
-            result, via = relayed(), 'orchestrator'
-        except cards.NoSession:
-            result = None
+        # In no Session after all, the blocked report relay sent is the card (cards.NoSession, an Asked): never a second
+        # one by notify (retro 3). The step takes its fallback.
+        result, via = relayed(), 'orchestrator'
     if result is None:
         args = ['--ui', 'options', '--title', the_card['title'], '--context', the_card['why'] or the_card['title']]
         args += ['--choices', json.dumps(choices)]

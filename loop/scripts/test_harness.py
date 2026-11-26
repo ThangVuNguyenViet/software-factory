@@ -22,7 +22,7 @@ FAKE = """#!/bin/sh
 echo "$@" >> "$RP_CALLS"
 case "$1 $2" in
   "profiles runs") cat "$RP_RUNS"; exit 0;;
-  "profiles launch") if [ -e "$RP_BUSY" ]; then echo "machine_busy" >&2; exit 1; fi; echo '{"ok":true,"run":{"id":"run-1","paneId":"pane-1"}}'; exit 0;;
+  "profiles launch") if [ -e "$RP_BUSY" ]; then echo "machine_busy" >&2; exit 1; fi; echo '{"ok":true,"run":{"id":"run-1","paneId":"pane-1","sessionId":"sess-new"}}'; exit 0;;
   "panes list") cat "$RP_PANES"; exit 0;;
 esac
 exit 0
@@ -55,6 +55,8 @@ class WithFakePane(unittest.TestCase):
         )  # fmt: skip
         env.start()
         self.addCleanup(env.stop)
+        for key in ('PANE_SESSION_DIR', 'PANE_ORCHESTRATION_SESSION_ID'):  # the tab running the tests may be in a Session
+            os.environ.pop(key, None)
         self.pane = harness.Pane(folder=root / 'ledger' / 'loop')
 
     def said(self):
@@ -68,10 +70,25 @@ class PaneStarts(WithFakePane):
     def test_a_ticket_starts_as_a_profile_run_in_its_checkout(self):
         started, detail = self.pane.start(ticket(5), 'T5', 'do it', SOURCES, owner=True)
         self.assertTrue(started, detail)
-        call = self.calls.read_text()
+        call = self.calls.read_text().split('sessions associate')[0]
         self.assertTrue(call.startswith('profiles launch sf-ticket --prompt Ticket: hackathon#5'), call)
         self.assertIn('--repo ' + str(Path('~/Workspace/hackathon').expanduser()), call)
         self.assertTrue(call.strip().endswith('--yes --json'))
+
+    def test_a_started_run_joins_its_session_with_no_caller_session(self):
+        started, _ = self.pane.start(ticket(5), 'T5', 'do it', SOURCES, owner=True)
+        self.assertTrue(started)
+        launch_call, joined = self.calls.read_text().split('sessions associate')
+        self.assertNotIn('--session', launch_call, 'no caller Session: Pane makes a new one for the launch')
+        self.assertEqual(joined.strip(), '--session sess-new --pane pane-1 --json')
+
+    def test_a_started_run_joins_the_callers_session(self):
+        with mock.patch.dict(os.environ, {'PANE_SESSION_DIR': '/x/sessions/__orchestration_session_abc__'}):
+            pane = harness.Pane(folder=self.pane.folder)
+        pane.start(ticket(5), 'T5', 'do it', SOURCES, owner=True)
+        launch_call, joined = self.calls.read_text().split('sessions associate')
+        self.assertIn('--session __orchestration_session_abc__ --yes --json', launch_call)
+        self.assertEqual(joined.strip(), '--session sess-new --pane pane-1 --json')
 
     def test_the_profile_is_loop_yamls_setting(self):
         spec = {'harness': {'pane': {'profile': 'sf-matt-pocock'}}}

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Who starts the work the ticket loop hands out: Pane (sf#353). One adapter, and it calls only `runpane`.
 
-  start a ticket        runpane profiles launch <profile> --prompt <text> --repo <checkout> --yes --json
+  start a ticket        runpane profiles launch <profile> --prompt <text> --repo <checkout> [--session <caller's>] --yes --json,
+                        then runpane sessions associate --session <its Session> --pane <its Pane> (every worker joins a Session)
   what runs now         runpane profiles runs --json   (a run's prompt starts with `Ticket: <repo>#<n>` or `Lane: <lane>`)
   tell a run's agent    runpane agents send --pane <id> --text <message> --yes
   show a page           runpane panels open --file <page> --yes
@@ -70,6 +71,7 @@ class Pane:
         self.binary = binary or env.get('SF_RUNPANE') or 'runpane'
         self.folder = Path(folder) if folder else state_dir(env)
         self.session = env.get('PANE_SESSION_ID') or None
+        self.joins = caller_session(env)  # the Session a started run joins; none: Pane makes a new one for the launch
 
     def call(self, *args, timeout=120):
         """One runpane call; a missing or stuck binary is an exit 127 or 1, never a crash."""
@@ -102,7 +104,19 @@ class Pane:
     taken = running
 
     def command(self, prompt, checkout, profile=None):
-        return [self.binary, 'profiles', 'launch', profile or self.profile, '--prompt', prompt, '--repo', str(checkout or ROOT), '--yes', '--json']
+        session = ['--session', self.joins] if self.joins else []
+        return [self.binary, 'profiles', 'launch', profile or self.profile, '--prompt', prompt, '--repo', str(checkout or ROOT), *session, '--yes', '--json']
+
+    def join(self, done):
+        """The started run's Pane associated with the run's Session, so its worker is never in a bare Pane; True when Pane took it."""
+        try:
+            run = json.loads(done.stdout).get('run') or {}
+        except (ValueError, AttributeError):
+            return False
+        session, pane = run.get('sessionId') or self.joins, run.get('paneId')
+        if not session or not pane:
+            return False
+        return self.call('sessions', 'associate', '--session', session, '--pane', pane, '--json').returncode == 0
 
     def preview(self, task, name, sources):
         ticket = task.get('ticket') or {}
@@ -122,7 +136,10 @@ class Pane:
             return False, "waiting: Pane's load gate holds new starts while the Mac is busy (machine_busy); the next event starts it: " + said[-300:]
         if done.returncode == 127:
             raise Unreachable(f'could not run runpane ({said})')
-        return (False, said[-300:]) if done.returncode else (True, said[-200:])
+        if done.returncode:
+            return False, said[-300:]
+        self.join(done)
+        return True, said[-200:]
 
     def start_agent(self, project, name, prompt, checkout=None):
         """One short run of the profile (a merge conflict's resolver): {'ok', 'detail', 'session'}."""
@@ -132,6 +149,8 @@ class Pane:
             run = json.loads(done.stdout).get('run') or {}
         except ValueError:
             run = {}
+        if done.returncode == 0:
+            self.join(done)
         return {'ok': done.returncode == 0, 'detail': said[-300:], 'session': run.get('paneId') or run.get('id')}
 
     def record(self, entry):
@@ -183,6 +202,16 @@ class Pane:
             print(f'ship: showing the page failed: {(done.stderr or done.stdout).strip()}', file=sys.stderr)
             return None
         return now()
+
+
+def caller_session(env=None):
+    """The caller's Pane Session (orchestrator, or the Session folder its tab works in), or None: same rule as pane/workers.py."""
+    env = os.environ if env is None else env
+    found = env.get('PANE_ORCHESTRATION_SESSION_ID') or ''
+    if not found and env.get('PANE_SESSION_DIR'):
+        name = Path(env['PANE_SESSION_DIR']).name
+        found = name if name.startswith('__orchestration_session_') else ''
+    return found.strip() or None
 
 
 def chosen(spec=None, env=None, **settings):

@@ -46,6 +46,7 @@ RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
 sys.path.insert(0, str(SF / 'pane'))
 import branches
 import page_opened
+import workers
 
 KEY = re.compile(r'(?:github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\d+)')
 PANE_NOTE = """
@@ -392,16 +393,13 @@ def changes(state):
     run = current_run()
     note = latest(run, 'changes', key='answer')
     record(state, 'changes', f'Your changes start a new run of {state["repo"]}#{state["number"]}.', changes=note)
-    args = ['profiles', 'launch', 'sf-ticket', '--prompt', f"{state['repo']}#{state['number']}: the owner's changes: {note}", '--yes']
-    if run.get('repoId') is not None:
-        args += ['--repo', str(run['repoId'])]
-    if run.get('sessionId'):
-        args += ['--session', run['sessionId']]
+    extra = []
     for agent, cli in (run.get('harness') or {}).items():
-        args += ['--agent-harness', f'{agent}={cli}']
+        extra += ['--agent-harness', f'{agent}={cli}']
     for cli, command in (run.get('commands') or {}).items():
-        args += ['--command', f'{cli}={command}']
-    launched, done = runpane(*args)
+        extra += ['--command', f'{cli}={command}']
+    prompt = f"{state['repo']}#{state['number']}: the owner's changes: {note}"
+    launched, done = workers.launch(RUNPANE, 'sf-ticket', prompt, session=workers.caller_session(run), repo=run.get('repoId'), extra=extra)
     if done.returncode != 0 or not launched.get('run'):
         raise Stop('changes', f'The new run did not launch: {(done.stderr or done.stdout).strip()[-600:]}')
     record(state, 'changes', f'Your changes went to run {launched["run"]["id"]}.', changes=note, next_run=launched['run']['id'])
