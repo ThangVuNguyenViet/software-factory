@@ -27,10 +27,14 @@ owner sent changes back). `unchanged` lists the tickets whose work was already i
 Python 3.9 (macOS's /usr/bin/python3).
 """
 
+import hashlib
 import html
+import json
 import os
 import re
+import subprocess
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import choices as choices_rule
@@ -543,13 +547,14 @@ def reuse_html(pr):
     return ''.join(parts)
 
 
-def pr_section(index, pr, budget):
+def pr_section(index, pr, budget, stamped=False):
     files = pr['files']
     adds, dels = sum(f['additions'] for f in files), sum(f['deletions'] for f in files)
     updated = '<span class="badge updated">updated</span>' if pr.get('updated') else ''
+    head = '' if stamped else f' · head <code>{e(pr.get("head", "")[:12])}</code>'  # a stamped page names its head on the stamp line only
     parts = [
         f'<section id="pr-{pr["number"]}"><h2>{index}. <a href="{e(pr["url"])}">#{pr["number"]}</a> {e(pr.get("title", ""))}{updated}</h2>',
-        f'<p class="muted">Ticket {e(pr.get("ref", ""))} · head <code>{e(pr.get("head", "")[:12])}</code> · {counts(adds, dels)} in {len(files)} files</p>',
+        f'<p class="muted">Ticket {e(pr.get("ref", ""))}{head} · {counts(adds, dels)} in {len(files)} files</p>',
         verdict(pr),
         findings_html(pr),
         graphs_html(pr),
@@ -630,9 +635,11 @@ def unchanged_html(unchanged):
     return f'<section id="in-place"><h2>Already in place, no change made</h2><ul>{items}</ul></section>'
 
 
-def render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=None, comments=''):
+def render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=None, comments='', stamp=None):
     """The page of a batch. With `title` (the page of ONE PR, owner 2026-11-26): that heading and `lead` under it, and no table of
-    contents or batch system view. `comments` is the Comment control (pane/page_comments.py widget), added at the end."""
+    contents or batch system view. `comments` is the Comment control (pane/page_comments.py widget), added at the end. With `stamp`
+    ({'patch', 'inputs', 'head'}, see build_once) the page carries the key it was built from and names its head on one line only, so a
+    reuse rewrites that line and nothing else."""
     single = title is not None
     prs = [dict(pr, files=parse_diff(pr.get('diff'))) for pr in prs]
     toc = ''.join(
@@ -643,7 +650,7 @@ def render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=No
     )
     budget, sections = PAGE_LINES, []
     for index, pr in enumerate(prs, 1):
-        section, budget = pr_section(index, pr, budget)
+        section, budget = pr_section(index, pr, budget, stamped=stamp is not None)
         sections.append(section)
     title = title or (f'Batch {batch_id}: {len(prs)} PRs' if prs else f'Batch {batch_id}')
     lead = (
@@ -659,9 +666,84 @@ def render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=No
     missing = missing_sliders(body)
     if missing:
         raise MissingSlider(f'screens with a before and an after but no slider: {", ".join(missing)}')
+    key = f'<meta name="review-key" content="patch={e(stamp["patch"])} inputs={e(stamp["inputs"])}">' if stamp else ''
+    shows = sha_line(stamp['head']) if stamp else ''
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-        f'<title>{e(title)}</title><style>{STYLE}</style></head><body><main>'
-        f'<h1>{e(title)}</h1><p class="muted">{lead}</p>'
+        f'{key}<title>{e(title)}</title><style>{STYLE}</style></head><body><main>'
+        f'<h1>{e(title)}</h1><p class="muted">{lead}</p>{shows}'
         f'{nav}{system}{body}{unchanged_html(unchanged)}</main>{live}{comments}</body></html>\n'
     )
+
+
+# Built once per diff (token retro 2) ---------------------------------------------------------------------------------------------
+# A page is keyed by the patch-id of its diff and a hash of what it was drawn from, never by its commit: a rebase or a CI-only commit
+# that leaves the diff alone keeps the key, so the page is reused and only its sha line is rewritten (the patch-id stays in the stamp).
+
+KEY = re.compile(r'<meta name="review-key" content="patch=([0-9a-f]*) inputs=([0-9a-f]*)">')
+SHA_LINE = re.compile(r'<p class="shows" data-head="([0-9a-f]*)">.*?</p>')
+INPUT_FILES = ('review.md', 'system.md', 'screens.yaml', 'base.json', 'drift.json')
+INPUT_FOLDERS = ('pairs', 'reference', 'built')
+
+
+def sha_line(head):
+    """The one line of a page that names the commit it shows; reuse rewrites only this."""
+    return f'<p class="shows" data-head="{e(head)}">This page shows head <code>{e(head[:12])}</code>; the PR merges only at that head.</p>'
+
+
+def patch_id(diff):
+    """git patch-id of a diff (--verbatim: line numbers and index lines do not count, whitespace does); '' for no diff."""
+    if not (diff or '').strip():
+        return ''
+    done = subprocess.run(['git', 'patch-id', '--verbatim'], input=diff, capture_output=True, text=True, check=False)
+    found = done.stdout.split()
+    return found[0] if done.returncode == 0 and found else hashlib.sha256(diff.encode()).hexdigest()
+
+
+def inputs_hash(folder, extra=None):
+    """sha256 of what a page is drawn from besides its diff: review.md, system.md, screens.yaml, the Base record and drift list, every
+    captured image (pairs/, reference/, built/), and `extra` (the review text, summary, base reference and other fields of the entry)."""
+    digest = hashlib.sha256()
+    folder = Path(folder) if folder else None
+    names = list(INPUT_FILES)
+    for sub in INPUT_FOLDERS:
+        if folder and (folder / sub).is_dir():
+            names += sorted(f'{sub}/{p.name}' for p in (folder / sub).iterdir() if p.is_file())
+    for name in names:
+        path = folder / name if folder else None
+        if path and path.is_file():
+            digest.update(name.encode() + b'\0' + path.read_bytes() + b'\0')
+    digest.update(json.dumps(extra or {}, sort_keys=True, default=str).encode())
+    return digest.hexdigest()
+
+
+def stamp_of(page):
+    """{'patch', 'inputs', 'head'} of a page build_once wrote, None for any other page."""
+    key, line = KEY.search(page or ''), SHA_LINE.search(page or '')
+    return {'patch': key.group(1), 'inputs': key.group(2), 'head': line.group(1)} if key and line else None
+
+
+def problem(page, head=None):
+    """Why a stamped page must not be shown (no stamp, another head, a before and an after with no slider), or None: the --verify
+    of this builder, and it holds for a reused page as for a fresh one."""
+    found = stamp_of(page)
+    if not found:
+        return 'the page has no review-key stamp, so build_once did not write it'
+    if head and found['head'] != head:
+        return f'the page shows head {found["head"][:12]}, not {head[:12]}'
+    missing = missing_sliders(page)
+    return f'screens with a before and an after but no slider: {", ".join(missing)}' if missing else None
+
+
+def build_once(out, entry, folder, head, draw, extra=None):
+    """The page at `out` for `entry` (its diff) and the assets in `folder`: reused when a page there has the same patch-id and inputs
+    hash, with only its sha line rewritten to `head`; else drawn with `draw(stamp)` (render with that stamp) and written. Returns
+    {'page', 'reused', 'patch', 'inputs'}."""
+    out = Path(out)
+    stamp = {'patch': patch_id(entry.get('diff')), 'inputs': inputs_hash(folder, extra), 'head': head}
+    old = out.read_text(encoding='utf-8') if out.is_file() else ''
+    found = stamp_of(old)
+    reused = bool(found) and (found['patch'], found['inputs']) == (stamp['patch'], stamp['inputs']) and not missing_sliders(old)
+    page = SHA_LINE.sub(lambda _: sha_line(head), old, count=1) if reused else draw(stamp)
+    out.write_text(page, encoding='utf-8')
+    return {'page': str(out), 'reused': reused, 'patch': stamp['patch'], 'inputs': stamp['inputs']}
