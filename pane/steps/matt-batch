@@ -750,7 +750,7 @@ def decide():
     the_card = decision_card(t)
     links = [{'label': f'PR #{t["pr"]}', 'url': t['url']}]
     try:
-        key, result = review_card.post(the_card, SCRATCH, t['page'], links, extra=['--pr', str(t['pr']), '--head', t['head']])
+        key, result = review_card.post(the_card, SCRATCH, t['page'], links, pr=t['pr'], head=t['head'], repo=WORKTREE)
     except cards.Asked as why:
         raise Stop(str(why)) from None  # a bare Pane's one card is out already; a second report would replace it
     except (cards.Unavailable, cards.Refused) as why:
