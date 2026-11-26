@@ -85,6 +85,10 @@ class Cards(unittest.TestCase):
         os.environ['PANE_RUNPANE_BIN'] = str(fake)
         self.addCleanup(os.environ.pop, 'PANE_RUNPANE_BIN')
         self.status = Path(tmp.name) / 'status.json'
+        # a caller outside any Pane tab posts notify (pane/cards.py asker); these tests may run inside one
+        for name in ('PANE_PANEL_ID', 'PANE_SESSION_DIR', 'PANE_ORCHESTRATION_SESSION_ID', 'PANE_SCRATCH_DIR'):
+            if name in os.environ:
+                self.addCleanup(os.environ.__setitem__, name, os.environ.pop(name))
 
     def test_ask_refuses_a_card_of_two_answers(self):
         with self.assertRaisesRegex(cards.Refused, 'answer rule'):
