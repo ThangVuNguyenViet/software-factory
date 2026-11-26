@@ -287,7 +287,9 @@ class Watch(unittest.TestCase):
 
     def test_the_heartbeat_and_a_reset_return_none(self):
         for kind in ('_timeout', '_reset'):
-            self.assertIsNone(pane_watch.until_event(self.handled, timeout_s=1, wait=lambda *a, kind=kind, **k: {'kind': kind}, sleep=self.fail))
+            self.assertIsNone(
+                pane_watch.until_event(self.handled, timeout_s=1, wait=lambda *a, kind=kind, **k: {'kind': kind}, sleep=self.fail)
+            )
 
     def test_a_failed_watch_waits_out_the_heartbeat_instead_of_spinning(self):
         waited = []
