@@ -15,8 +15,11 @@ DOC = Path(__file__).resolve().parent.parent / 'docs' / 'agents' / 'worker-contr
 LEAD = 'Follow the worker contract:'
 POINTER = f'{LEAD} {DOC}'
 
+# An instruction to an agent that cannot change anything anyway: "change nothing" ending a clause. An answer label on the person's card
+# ("Keep the report; change nothing now") is a choice, not an instruction, and stays.
 NO_OPS = re.compile(
-    r'read[- ]only,\s*change nothing|\bchanges? nothing\b|do not change anything|don\'t change anything|change nothing else', re.IGNORECASE
+    r'read[- ]only,\s*change nothing|\bchanges? nothing(?=\s*[.;:,"\n]|$)|do not change anything|don\'t change anything|change nothing else',
+    re.IGNORECASE,
 )
 
 

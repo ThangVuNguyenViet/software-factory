@@ -105,6 +105,9 @@ class NoOpLines(unittest.TestCase):
         for line in ('Read-only, change nothing.', 'Review it; change nothing.', 'You change nothing: your answer is the review.'):
             self.assertTrue(worker_contract.no_ops(line), line)
 
+    def test_an_answer_on_the_persons_card_is_not_a_no_op(self):
+        self.assertEqual(worker_contract.no_ops('"Keep the report; change nothing now": end'), [])
+
 
 if __name__ == '__main__':
     unittest.main()
