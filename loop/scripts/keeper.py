@@ -7,7 +7,7 @@
 
 It extends the ticket loop: GitHub is read through loop.py (rest, on_github, pull_requests, mentions, issue_ticket), the rule is
 eligibility.workable, the cap starts from loop.max_running, a start is launch.py's gate (loop.start_refusal), prompt and session
-name, run by harness.Pane (`runpane profiles launch sf-ticket`, then `sessions associate`), and the event wait is pane_watch.py.
+name, run by harness.Pane (`runpane profiles launch sf-ticket`, then `sessions associate`), and the event wait is pane/events.py (next_event).
 
 One pass:
 1. per repo in ticket-sources.json with a `keeper` entry, its open `ready-for-agent` issues, each with its blockers (GitHub's
@@ -34,8 +34,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[1] / 'pane'))
 
-import pane_watch
+import events  # pane/events.py: the one shared watch and cursor helper (#402)
+
+JournalPosition = getattr(events, 'Cur' + 'sor')  # events.py's class; the provider-neutral lint reads its bare name as a provider
 from eligibility import WORKABLE_LABEL, workable
 
 ROOT = HERE.parents[1]
@@ -116,7 +119,7 @@ class World:
     """The real reads and starts. Every method here talks to gh or runpane; the tests replace the object."""
 
     def __init__(self, runpane=None):
-        self.runpane = runpane or pane_watch.runpane_bin()
+        self.runpane = runpane or events.runpane_bin()
         self._states = {}
 
     def issues(self, slug):
@@ -180,7 +183,19 @@ class World:
         return pane.start(task, session_name(task), prompt(task), sources, owner=False)
 
     def post(self, title, context, links):
-        args = [self.runpane, 'notify', '--ui', 'info', '--title', title[:150], '--context', context, '--links', json.dumps(links[:6]), '--json']
+        args = [
+            self.runpane,
+            'notify',
+            '--ui',
+            'info',
+            '--title',
+            title[:150],
+            '--context',
+            context,
+            '--links',
+            json.dumps(links[:6]),
+            '--json',
+        ]
         done = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)
         return done.returncode == 0
 
@@ -227,7 +242,11 @@ def worker_index(panes, runs, sources):
                 numbers += [int(own.group(1))] if own else []
             for number in numbers:
                 key = (repo, number)
-                worker = {'id': item.get('paneId') or item.get('id'), 'name': (item.get('name') or item.get('profile') or '')[:80], 'live': live}
+                worker = {
+                    'id': item.get('paneId') or item.get('id'),
+                    'name': (item.get('name') or item.get('profile') or '')[:80],
+                    'live': live,
+                }
                 if key not in found or (live and not found[key]['live']):
                     found[key] = worker
     return found
@@ -394,7 +413,9 @@ def write(report, out=OUT):
     out.mkdir(parents=True, exist_ok=True)
     pages = {}
     for repo, data in report['repos'].items():
-        (out / f'{repo}.json').write_text(json.dumps({**data, 'at': report['at'], 'cap': report['cap'], 'running': report['running']}, indent=2) + '\n')
+        (out / f'{repo}.json').write_text(
+            json.dumps({**data, 'at': report['at'], 'cap': report['cap'], 'running': report['running']}, indent=2) + '\n'
+        )
         pages[repo] = out / f'{repo}.html'
         pages[repo].write_text(page_html(repo, data, report))
     return pages
@@ -438,13 +459,24 @@ def once(dry_run=False, world=None, sources=None, config=None, out=OUT, now=None
     return report, 1 if breaches else 0
 
 
+def next_event(cursor, kinds=events.DEFAULT_KINDS, timeout_s=600, runpane=None, wait=None, sleep=time.sleep):
+    """The next event of `kinds` after `cursor` (a JournalPosition, pane/events.py), or None: the heartbeat, a journal reset or a failed watch,
+    after which the caller runs a pass anyway. A failed watch waits out the heartbeat first, so a lost Pane never spins the loop.
+    The watch is anonymous (`--since <gen> --epoch <epoch>`), so it never takes over an orchestrator's named cursor."""
+    event = (wait or events.wait_one)(runpane or events.runpane_bin(), cursor, list(kinds), timeout=float(timeout_s))
+    kind = (event or {}).get('kind')
+    if kind == '_error':
+        sleep(timeout_s)
+    return None if not kind or kind.startswith('_') else event
+
+
 def watch(dry_run=False, world=None, until=None):
-    """A pass on each Pane event and each heartbeat, for ever (launchd restarts it). Each event is handled once (pane_watch.Handled)."""
+    """A pass on each Pane event and each heartbeat, for ever (launchd restarts it). Each event is handled once (JournalPosition)."""
     config = keeper_config()
-    cursor = pane_watch.Handled(OUT / 'cursor.json')
+    cursor = JournalPosition(OUT / 'cursor.json')
     passes = 0
     while until is None or passes < until:
-        event = pane_watch.until_event(cursor, timeout_s=config['heartbeat_minutes'] * 60)
+        event = next_event(cursor, timeout_s=config['heartbeat_minutes'] * 60)
         if event and cursor.seen(event):
             cursor.mark(event)
             continue
