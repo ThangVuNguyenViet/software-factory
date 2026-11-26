@@ -215,7 +215,9 @@ if __name__ == '__main__':
     unittest.main()
 
 
-REBASED = CHANGE.replace('@@ -10,3 +10,4 @@ def page():', '@@ -42,3 +42,4 @@ def other():').replace('index 1111111..2222222', 'index 5555555..6666666')
+REBASED = CHANGE.replace('@@ -10,3 +10,4 @@ def page():', '@@ -42,3 +42,4 @@ def other():').replace(
+    'index 1111111..2222222', 'index 5555555..6666666'
+)
 PNG = bytes.fromhex('89504e470d0a1a0a0000000d4948445200000001000000010806000000') + b'\0' * 16
 
 
