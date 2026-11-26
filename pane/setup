@@ -349,7 +349,7 @@ def pi_model_notes():
     found = pi_default()
     if found['model'] == SONNET:
         return []
-    now = f'Pi\'s default model is {found["model"] or "not set"} ({found["file"]}); orchestrators and unpinned workers take it. '
+    now = f"Pi's default model is {found['model'] or 'not set'} ({found['file']}); orchestrators and unpinned workers take it. "
     fix = f'Set it to {SONNET} with `pane/setup install --pi-default-model`; Opus only per Session through its launchCommand'
     return [now + fix]
 
@@ -509,7 +509,7 @@ def main(argv=None):
     installing = sub.add_parser('install')
     installing.add_argument('--replace', action='store_true')
     installing.add_argument('--json', action='store_true')
-    installing.add_argument('--pi-default-model', action='store_true', help=f'set Pi\'s defaultModel to {SONNET}')
+    installing.add_argument('--pi-default-model', action='store_true', help=f"set Pi's defaultModel to {SONNET}")
     booting = sub.add_parser('bootstrap', help='pane/profile_sync.py bootstrap: checkout, profiles, services, the keeper loaded')
     booting.add_argument('--dir', default=str(Path.home() / 'Workspace' / 'software-factory'))
     args = parser.parse_args(argv)

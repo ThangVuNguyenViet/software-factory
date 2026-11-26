@@ -76,7 +76,10 @@ class Launcher(Base):
             done = self.start('--task-class', task_class, '--reason', 'r')
             self.assertEqual(done.returncode, 0, done.stderr)
             argv = json.loads(done.stdout)['argv']
-            self.assertIn(f'pi --model claude-code/claude-{model}', ' '.join(argv) if model != 'haiku-4-5' else ' '.join(argv).replace('-20251001', ''))
+            self.assertIn(
+                f'pi --model claude-code/claude-{model}',
+                ' '.join(argv) if model != 'haiku-4-5' else ' '.join(argv).replace('-20251001', ''),
+            )
             self.assertEqual(argv[:5], ['agents', 'start', '--agent', 'pi', '--tool-command'])
 
     def test_unsure_defaults_to_sonnet(self):
@@ -171,9 +174,7 @@ class Report(Base):
         ]
         for row in rows:
             model_route.append(row, self.ledger)
-        done = self.run_cli(
-            REPORT, '--json', '--since', '2026-11-01', '--sessions-dir', str(SESSIONS), env={'SF_GH': str(gh)}
-        )
+        done = self.run_cli(REPORT, '--json', '--since', '2026-11-01', '--sessions-dir', str(SESSIONS), env={'SF_GH': str(gh)})
         self.assertEqual(done.returncode, 0, done.stderr)
         report = json.loads(done.stdout)
         haiku = report['models']['haiku']
