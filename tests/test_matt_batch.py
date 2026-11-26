@@ -423,6 +423,22 @@ class MattBatch(unittest.TestCase):
         ticket = json.loads((scratch / 'ticket.json').read_text())
         self.assertEqual((ticket['pr'], ticket['head'], ticket['page']), (10, 'a' * 40, str(scratch / 'review.html')))
 
+    def test_a_rebased_head_with_the_same_diff_reuses_the_page(self):
+        scratch = self.ticket_run(head='a' * 40)
+        first = (scratch / 'review.html').read_text()
+        scratch = self.ticket_run(head='b' * 40, name='solo')
+        page = (scratch / 'review.html').read_text()
+        builds = [json.loads(line) for line in (scratch / 'page-builds.jsonl').read_text().splitlines()]
+        self.assertEqual([b['reused'] for b in builds], [False, True])
+        self.assertEqual(builds[0]['patch'], builds[1]['patch'])
+        self.assertEqual(first.replace('a' * 40, 'b' * 40).replace('a' * 12, 'b' * 12), page, 'only the sha line moved')
+        state = self.state()
+        state['diffs'] = {'10': 'diff --git a/g.ts b/g.ts\n--- a/g.ts\n+++ b/g.ts\n@@ -1 +1 @@\n-old\n+changed\n'}
+        self.save(state)
+        self.ticket_run(head='c' * 40, name='solo')
+        last = json.loads((scratch / 'page-builds.jsonl').read_text().splitlines()[-1])
+        self.assertFalse(last['reused'], 'a changed diff draws the page again')
+
     def answered(self, scratch, answer):
         """decide outside a Session, the notify card answered with `answer` ('pick' takes the recommended one; None: Pane is off)."""
         state = self.state()

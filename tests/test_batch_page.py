@@ -213,3 +213,83 @@ class Page(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+REBASED = CHANGE.replace('@@ -10,3 +10,4 @@ def page():', '@@ -42,3 +42,4 @@ def other():').replace('index 1111111..2222222', 'index 5555555..6666666')
+PNG = bytes.fromhex('89504e470d0a1a0a0000000d4948445200000001000000010806000000') + b'\0' * 16
+
+
+class BuildOnce(unittest.TestCase):
+    """Token retro 2: a page is keyed by the patch-id of its diff and a hash of its inputs, never by its commit. A rebase with the
+    same diff reuses it and rewrites only its sha line; a changed diff or changed inputs draw it again."""
+
+    def setUp(self):
+        import tempfile
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.folder = self.root / 'assets'
+        (self.folder / 'pairs').mkdir(parents=True)
+        (self.folder / 'review.md').write_text('## Spec\n\n- None.\n')
+        (self.folder / 'system.md').write_text('## Flow\n\n```mermaid\nflowchart TD\n  A --> B\n```\n')
+        (self.folder / 'pairs' / 'home-before.png').write_bytes(PNG)
+        (self.folder / 'pairs' / 'home-after.png').write_bytes(PNG + b'after')
+        self.out = self.root / 'review.html'
+        self.draws = 0
+
+    def build(self, diff=CHANGE, head='a' * 40):
+        entry = pr(10, diff, updated=False)
+        pairs = [{'screen': 'home', 'before': 'data:image/png;base64,AA', 'after': 'data:image/png;base64,BB'}]
+
+        def draw(stamp):
+            self.draws += 1
+            return batch_page.render('', '', [dict(entry, pairs=pairs)], title='#10 Export CSV', lead='Ticket o/r#5.', stamp=stamp)
+
+        return batch_page.build_once(self.out, dict(entry, head=head), self.folder, head, draw, {'review': entry['review']})
+
+    def test_a_rebase_with_the_same_diff_reuses_the_page_and_rewrites_only_the_sha_line(self):
+        first = self.build()
+        before = self.out.read_text()
+        again = self.build(REBASED, head='b' * 40)
+        after = self.out.read_text()
+        self.assertEqual((first['reused'], again['reused'], self.draws), (False, True, 1))
+        self.assertEqual(first['patch'], again['patch'], 'line numbers and index lines are not the diff')
+        changed = [(x, y) for x, y in zip(before.split('</p>'), after.split('</p>')) if x != y]
+        self.assertEqual(len(changed), 1, 'only the sha line moved')
+        self.assertIn('data-head="' + 'b' * 40, changed[0][1])
+        self.assertEqual(before.replace('a' * 40, 'b' * 40).replace('aaaaaaaaaaaa', 'bbbbbbbbbbbb'), after)
+        self.assertIn(f'patch={first["patch"]}', after, 'the patch-id stays in the stamp')
+        self.assertEqual(batch_page.stamp_of(after)['head'], 'b' * 40)
+
+    def test_a_changed_diff_draws_the_page_again(self):
+        self.build()
+        changed = self.build(CHANGE.replace('+    more = 2', '+    more = 3'), head='b' * 40)
+        self.assertEqual((changed['reused'], self.draws), (False, 2))
+        self.assertIn('<span class="tok-num">3</span>', self.out.read_text())
+
+    def test_changed_inputs_draw_the_page_again(self):
+        self.build()
+        (self.folder / 'review.md').write_text('## Spec\n\n- Must-Fix: one more.\n')
+        self.assertFalse(self.build(head='b' * 40)['reused'], 'review.md changed')
+        (self.folder / 'pairs' / 'home-after.png').write_bytes(PNG + b'recaptured')
+        self.assertFalse(self.build(head='c' * 40)['reused'], 'a captured image changed')
+        (self.folder / 'screens.yaml').write_text('home: /\n')
+        self.assertFalse(self.build(head='d' * 40)['reused'], 'screens.yaml changed')
+        (self.folder / 'base.json').write_text('{"base": [{"path": "web/"}]}')
+        self.assertFalse(self.build(head='e' * 40)['reused'], 'the base reference changed')
+        self.assertTrue(self.build(head='f' * 40)['reused'])
+        self.assertEqual(self.draws, 5)
+
+    def test_verify_and_the_slider_check_hold_on_a_reused_page(self):
+        self.build()
+        self.build(REBASED, head='b' * 40)
+        page = self.out.read_text()
+        self.assertIsNone(batch_page.problem(page, 'b' * 40))
+        self.assertIn('type="range"', page)
+        self.assertIn('the page shows head aaaaaaaaaaaa, not bbbbbbbbbbbb', batch_page.problem(page.replace('b' * 40, 'a' * 40), 'b' * 40))
+        self.assertIn('no review-key stamp', batch_page.problem('<p>by hand</p>'))
+        broken = page.replace('type="range"', 'type="text"')
+        self.assertIn('no slider: home', batch_page.problem(broken))
+        self.out.write_text(broken)
+        self.assertFalse(self.build(REBASED, head='c' * 40)['reused'], 'a page that fails the slider check is never reused')

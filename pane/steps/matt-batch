@@ -43,6 +43,7 @@ while written, since two tickets can finish together. Exit 0 takes a step's firs
 """
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -559,33 +560,57 @@ def keep_assets(folder, ref):
 def ticket_page(pr, ref, folder, review, summary, shots=None):
     """The PR's own review page (owner, 2026-11-26: one page per PR, no batch page), drawn by code (pane/batch_page.py): graphs
     first, then the screens before and after, then the diff collapsed; opened beside the run with `runpane panels open --file` and
-    attached to the ticket's to-do. Returns its path."""
+    attached to the ticket's to-do. Built once per diff (token retro 2): a page with the same patch-id and inputs (a rebase or a
+    CI-only commit) is reused with only its sha line rewritten; each build or reuse is a line of $PANE_SCRATCH_DIR/page-builds.jsonl.
+    Returns its path."""
     diff = pr_diff(pr['number'])
-    assets = review_assets.load(folder)
-    entry = {'number': pr['number'], 'url': pr['url'], 'title': pr.get('title', ''), 'ref': ref, 'head': pr['headRefOid'],
-             'summary': summary, 'review': review, 'diff': diff, 'conflicts': conflicts(pr['number']),
-             'graphs': assets['graphs'], 'pairs': assets['pairs'], 'reference': assets['reference'], 'reuse': assets['reuse'],
-             'findings': reviewer_findings()}  # fmt: skip
+    head = pr['headRefOid']
     size = f' Screens: {screens.size_line(shots)}.' if shots and shots.get('pairs') else ''
-    lead = f'Ticket {ref}. This page shows head {pr["headRefOid"][:12]}; the PR merges only at that head.{size}'
+    lead = f'Ticket {ref}.{size}'
+    title = f'#{pr["number"]} {pr.get("title", "")}'
+    entry = {'number': pr['number'], 'url': pr['url'], 'title': pr.get('title', ''), 'ref': ref, 'head': head,
+             'summary': summary, 'review': review, 'diff': diff, 'conflicts': conflicts(pr['number']),
+             'findings': reviewer_findings()}  # fmt: skip
+    screens_yaml = SCRATCH / 'screens.yaml'
+    extra = {k: v for k, v in entry.items() if k not in ('head', 'diff')}
+    extra.update(lead=lead, screens_yaml=screens_yaml.read_text() if screens_yaml.is_file() else '')
+    zoom = review_assets.zoom_js(WORKTREE)
+    extra['zoom'] = hashlib.sha256(zoom.encode()).hexdigest()
+
     SCRATCH.mkdir(parents=True, exist_ok=True)
     out = SCRATCH / 'review.html'
-    title = f'#{pr["number"]} {pr.get("title", "")}'
     todo = pane_todos.find(runpane, ref)
-    token = page_comments.attach(out, pr=pr['number'], head=pr['headRefOid'], worktree=WORKTREE, scratch=SCRATCH, todo=todo,
-                                 pane=os.environ.get('PANE_SESSION_ID'))  # fmt: skip
+    pane = os.environ.get('PANE_SESSION_ID')
+
+    def draw(stamp):
+        assets = review_assets.load(folder)  # archify runs here, only when the page is drawn
+        full = dict(entry, graphs=assets['graphs'], pairs=assets['pairs'], reference=assets['reference'], reuse=assets['reuse'])
+        token = page_comments.attach(out, pr=pr['number'], head=head, worktree=WORKTREE, scratch=SCRATCH, todo=todo, pane=pane)
+        return batch_page.render('', '', [full], zoom_js=zoom, title=title, lead=lead, stamp=stamp,
+                                 comments=page_comments.widget(token, out))  # fmt: skip
+
+    sidecar = page_comments.sidecar_path(out)
+    if out.is_file() and not sidecar.is_file():
+        out.unlink()  # a page whose Comment control has no sidecar cannot take comments: draw it again
+    built = batch_page.build_once(out, entry, folder, head, draw, extra)
+    with (SCRATCH / 'page-builds.jsonl').open('a') as log:
+        log.write(json.dumps({'pr': pr['number'], 'head': head, 'patch': built['patch'], 'reused': built['reused']}) + '\n')
+    wrong = batch_page.problem(out.read_text(encoding='utf-8'), head)
+    if wrong:
+        raise Stop(f'{ref}: the review page does not hold: {wrong}')
+    if built['reused']:  # the page keeps its token; its comments now go to the new head
+        record = json.loads(sidecar.read_text())
+        record.update(head=head, **({'todo': todo} if todo else {}), **({'pane': pane} if pane else {}))
+        sidecar.write_text(json.dumps(record, indent=1))
     if not page_comments.ensure_running():
         print(f'{ref}: started the page comment server on 127.0.0.1:{page_comments.PORT}')
-    page = batch_page.render('', '', [entry], zoom_js=review_assets.zoom_js(WORKTREE), title=title, lead=lead,
-                             comments=page_comments.widget(token, out))  # fmt: skip
-    out.write_text(page, encoding='utf-8')
     try:
         # as_url: Pane's browser panel runs the page's Comment control; --file opens an editor panel, where no script runs
         opened = page_opened.open_page(runpane, out, SCRATCH, title=f'Review #{pr["number"]}', as_url=True)
     except page_opened.NotOpened as why:
         raise Stop(f'{ref}: the review page was not opened beside the run, so it cannot be decided: {why}') from None
     pane_todos.attach(runpane, todo, out, f'{ref} review page')
-    print(f'{ref} review page: {out} (panel {opened["panelId"]})')
+    print(f'{ref} review page: {out} (panel {opened["panelId"]}){" reused: same diff and inputs" if built["reused"] else ""}')
     return out
 
 
