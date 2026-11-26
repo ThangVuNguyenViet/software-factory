@@ -1,7 +1,9 @@
 """pane/steps/grill-cards (sf#362) puts a batch-grill-me round on Pane Approvals cards: questions split into cards of 2 to 4 (one
 question alone gets --choices), the settled decisions and facts on one page linked from every card, the answers written to
 answers-N.json and under the round in grill.md, a Confirm card when the frontier is empty, a re-post when Pane gives up waiting,
-and the typed answer-round step when notify is unavailable. runpane is a fake on PATH that answers from a script and logs calls."""
+and a Post again card (never a typed round) when the cards cannot reach the owner. In a Pane Session the cards go to the
+orchestrator as blocked reports and the answers come back from `runpane inbox`; only the owner's answer counts. runpane is a fake
+on PATH that answers from a script and logs calls."""
 
 import json
 import os
@@ -35,6 +37,39 @@ FAKE_RUNPANE = textwrap.dedent("""\
                 cs = json.loads(card[card.index('--choices') + 1])
                 reply = {'answer': next(c['label'] for c in cs if c.get('recommended'))}
         print(json.dumps(reply))
+    elif args[:1] == ['report']:
+        n = len([c for c in state['calls'] if c[0] == 'report'])
+        at = f'2026-11-26T10:00:{n:02d}.000Z'
+        q = args[args.index('--question') + 1]
+        state['reports'].append({'id': f'in-{n}', 'question': q, 'at': at})
+        if state.get('no_session'):
+            print(json.dumps({'ok': True, 'paneId': 'p', 'panelId': 'tab-1', 'sessionIds': [], 'report': {'state': 'blocked', 'reportedAt': at}}))
+        else:
+            print(json.dumps({'ok': True, 'paneId': 'p', 'panelId': 'tab-1', 'sessionIds': ['s-1'],
+                              'report': {'state': 'blocked', 'question': q, 'reportedAt': at}}))
+    elif args[:1] == ['inbox']:
+        last = state['reports'][-1]
+        given = state['inbox'].pop(0) if state['inbox'] else {'closed': True}
+        if given == 'wait':
+            state['inbox'].insert(0, 'pick') if not state['inbox'] else None
+            print(json.dumps({'ok': True, 'items': [{'id': last['id'], 'panelId': 'tab-1', 'kind': 'report',
+                                                       'report': {'state': 'blocked', 'question': last['question'], 'reportedAt': last['at']}}], 'answers': []}))
+        elif 'closed' in given:
+            print(json.dumps({'ok': True, 'items': [], 'answers': []}))
+        else:
+            if given == 'pick':
+                card = next(c for c in reversed(state['calls']) if c[0] == 'report')
+                if '--questions' in card:
+                    qs = json.loads(card[card.index('--questions') + 1])
+                    text = ' · '.join(next(c['label'] for c in q['choices'] if c.get('recommended')) for q in qs)
+                else:
+                    cs = json.loads(card[card.index('--choices') + 1])
+                    text = next(c['label'] for c in cs if c.get('recommended'))
+                given = {'answer': text}
+            answer = {'id': last['id'], 'title': last['question'], 'answer': given['answer'], 'by': given.get('by', 'you'),
+                      'worker': 'grill', 'panelId': 'tab-1', 'answeredAt': last['at'].replace('.000Z', '.500Z')}
+            print(json.dumps({'ok': True, 'items': [{'id': last['id'], 'panelId': 'tab-1', 'kind': 'report',
+                              'report': {'state': 'blocked', 'question': last['question'], 'reportedAt': last['at']}}], 'answers': [answer]}))
     else:
         sys.exit(f'fake runpane: {args}')
     json.dump(state, open(state_path, 'w'))
@@ -67,11 +102,15 @@ class GrillCards(unittest.TestCase):
         self.state_path = self.root / 'state.json'
         (self.scratch / 'grill.md').write_text('# Grill\n\n## Round 1\n\n1. Question 1? (rec: option 0)\n')
 
-    def post(self, rnd, replies):
+    def post(self, rnd, replies, inbox=(), session=False, no_session=False):
         (self.scratch / 'round.json').write_text(json.dumps(rnd))
-        self.state_path.write_text(json.dumps({'calls': [], 'replies': list(replies)}))
-        env = {**os.environ, 'FAKE_STATE': str(self.state_path), 'PANE_RUNPANE_BIN': str(self.bin / 'runpane'),
-               'PANE_SCRATCH_DIR': str(self.scratch), 'PANE_WORKSPACE_PATH': str(self.root)}  # fmt: skip
+        state = {'calls': [], 'replies': list(replies), 'inbox': list(inbox), 'reports': [], 'no_session': no_session}
+        self.state_path.write_text(json.dumps(state))
+        env = {k: v for k, v in os.environ.items() if k != 'PANE_SESSION_DIR'}
+        env.update({'FAKE_STATE': str(self.state_path), 'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'SF_CARDS_POLL': '0',
+                    'PANE_SCRATCH_DIR': str(self.scratch), 'PANE_WORKSPACE_PATH': str(self.root)})  # fmt: skip
+        if session:
+            env['PANE_SESSION_DIR'] = str(self.root / 'session')
         return subprocess.run([str(STEP), 'post'], env=env, capture_output=True, text=True, check=False, timeout=60)
 
     def calls(self, kind='notify'):
@@ -160,31 +199,20 @@ class GrillCards(unittest.TestCase):
         self.assertEqual(self.arg(calls[3], '--resume'), 'Q-4')
         self.assertEqual(len(self.answers()['answers']), 2)
 
-    def test_notify_unavailable_falls_back_to_the_typed_round(self):
+    def test_notify_unavailable_ends_the_step_with_no_typed_round(self):
         done = self.post(round_file(questions=[question(1), question(2)]), [{'unavailable': True, 'next': 'Notify is off'}])
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('unavailable', done.stderr)
-        self.assertFalse((self.scratch / 'answers-1.json').exists())
-        self.assertNotIn('answers', (self.scratch / 'grill.md').read_text().lower())
-
-    def test_a_pane_session_refusing_workers_is_named_as_the_cause_and_the_round_stays_on_the_page(self):
-        why = 'Not shown to the person: in a Pane Session, only the orchestrator asks the person.'
-        nxt = 'Ask the orchestrator instead: run runpane report --state blocked --question "<your question>"'
-        done = self.post(round_file(questions=[question(1), question(2)]), [{'unavailable': why, 'next': nxt}])
         self.assertEqual(done.returncode, 1)
-        self.assertIn('Pane Session', done.stderr)
-        self.assertNotIn('runpane report', done.stderr)
-        self.assertTrue((self.scratch / 'round-1.html').is_file())
+        self.assertIn('did not reach you', done.stderr)
+        self.assertFalse((self.scratch / 'answers-1.json').exists())
         grill = (self.scratch / 'grill.md').read_text()
-        self.assertIn('Round 1 typed', grill)
-        self.assertIn('Question 1?', grill)
-        self.assertIn('Q1 option 0', grill)
+        self.assertNotIn('typed', grill.lower())
+        self.assertIn('### Round 1 not answered', grill)
+        self.assertIn('Still open: q1 Question 1? (recommended: Q1 option 0)', grill)
 
-    def test_answers_given_before_notify_went_away_are_kept_for_the_typed_round(self):
+    def test_answers_given_before_the_cards_stopped_are_kept_and_posting_again_asks_only_the_rest(self):
         rnd = round_file(questions=[question(n) for n in range(1, 6)])
         done = self.post(rnd, [{'answer': 'Q1 option 1', 'answers': ['Q1 option 1', 'Q2 option 0', 'Q3 option 0'], 'note': 'keep q1'}])
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('unavailable', done.stderr)
+        self.assertEqual(done.returncode, 1)
         answers = self.answers()
         self.assertEqual([a['id'] for a in answers['answers']], ['q1', 'q2', 'q3'])
         self.assertEqual(answers['unanswered'], ['q4', 'q5'])
@@ -193,6 +221,117 @@ class GrillCards(unittest.TestCase):
         self.assertIn('- q1 Question 1?: Q1 option 1', grill)
         self.assertIn('- Note: keep q1', grill)
         self.assertIn('q4, q5', grill)
+        again = self.post(rnd, ['pick'])
+        self.assertEqual(again.returncode, 0, again.stderr)
+        (card,) = self.cards()
+        self.assertEqual([q['title'] for q in json.loads(self.arg(card, '--questions'))], ['Question 4?', 'Question 5?'])
+        answers = self.answers()
+        self.assertEqual([a['id'] for a in answers['answers']], ['q1', 'q2', 'q3', 'q4', 'q5'])
+        self.assertNotIn('unanswered', answers)
+        self.assertEqual(answers['notes'], ['keep q1'])
+
+    # In a Pane Session only the orchestrator asks the person: the round goes to it, never as an empty card.
+
+    def reports(self):
+        return self.calls('report')
+
+    def test_in_a_session_the_round_goes_to_the_orchestrator_with_every_question_and_its_recommended_answer_on_the_card(self):
+        rnd = round_file(questions=[question(n, recommended=1, choices=3) for n in range(1, 4)])
+        done = self.post(rnd, [], inbox=['wait', 'pick'], session=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.calls(), [], 'no notify card from a Session worker')
+        (report,) = self.reports()
+        self.assertEqual(self.arg(report, '--state'), 'blocked')
+        self.assertEqual(self.arg(report, '--question'), 'Grill round 1, card 1/1: Question 1?')
+        shown = json.loads(self.arg(report, '--questions'))
+        self.assertEqual([q['title'] for q in shown], ['Question 1?', 'Question 2?', 'Question 3?'])
+        for q in shown:
+            best = [c for c in q['choices'] if c.get('recommended')]
+            self.assertEqual(len(best), 1)
+            self.assertEqual(best[0]['detail'], 'what 1 does')
+            self.assertEqual(len(q['choices']), 3)
+        status = json.loads(Path(self.arg(report, '--summary-file')).read_text())['needs_you']
+        page = str(self.scratch / 'round-1.html')
+        self.assertEqual(status['summary'], page)
+        self.assertEqual(status['files'], [page])
+        self.assertIn('the recommended one is marked', status['why'])
+        self.assertIn('Autopilot', status['why'])
+        self.assertEqual([a['answer'] for a in self.answers()['answers']], ['Q1 option 1', 'Q2 option 1', 'Q3 option 1'])
+
+    def test_in_a_session_one_question_goes_with_its_choices(self):
+        done = self.post(round_file(questions=[question(1)]), [], inbox=['pick'], session=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (report,) = self.reports()
+        self.assertIsNone(self.arg(report, '--questions'))
+        self.assertEqual([c['label'] for c in json.loads(self.arg(report, '--choices'))], ['Q1 option 0', 'Q1 option 1'])
+        self.assertEqual(self.answers()['answers'][0]['answer'], 'Q1 option 0')
+
+    def test_an_answer_by_autopilot_or_the_orchestrator_is_not_taken_and_the_card_is_asked_again(self):
+        inbox = [
+            {'answer': 'Q1 option 1 · Q2 option 1', 'by': 'autopilot'},
+            {'answer': 'Q1 option 1 · Q2 option 1', 'by': 'orchestrator'},
+            'pick',
+        ]
+        done = self.post(round_file(questions=[question(1), question(2)]), [], inbox=inbox, session=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.reports()), 3)
+        self.assertIn('not by you', done.stdout)
+        self.assertEqual([a['answer'] for a in self.answers()['answers']], ['Q1 option 0', 'Q2 option 0'])
+
+    def test_a_card_never_answered_by_the_owner_stops_the_step(self):
+        inbox = [{'answer': 'Q1 option 1 · Q2 option 1', 'by': 'autopilot'}] * 3
+        done = self.post(round_file(questions=[question(1), question(2)]), [], inbox=inbox, session=True)
+        self.assertEqual(done.returncode, 1)
+        self.assertFalse((self.scratch / 'answers-1.json').exists())
+        self.assertIn('Round 1 not answered', (self.scratch / 'grill.md').read_text())
+
+    def test_the_owners_note_and_typed_reply_come_back_from_the_inbox(self):
+        inbox = [{'answer': 'Q1 option 1 · Q2 option 0 — "only for brands"'}]
+        done = self.post(round_file(questions=[question(1), question(2)]), [], inbox=inbox, session=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        answers = self.answers()
+        self.assertEqual([a['answer'] for a in answers['answers']], ['Q1 option 1', 'Q2 option 0'])
+        self.assertEqual(answers['notes'], ['only for brands'])
+        done = self.post(
+            round_file(n=2, questions=[question(1), question(2)]), [], inbox=[{'answer': 'what does option 1 cost?'}], session=True
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        answers = self.answers(2)
+        self.assertEqual([a['answer'] for a in answers['answers']], ['', ''])
+        self.assertEqual(answers['notes'], ['what does option 1 cost?'])
+
+    def test_a_card_closed_with_no_answer_stops_the_step(self):
+        done = self.post(round_file(questions=[question(1), question(2)]), [], inbox=['wait', {'closed': True}], session=True)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('closed without an answer', done.stderr)
+
+    def test_the_confirm_card_goes_to_the_orchestrator_too(self):
+        done = self.post(round_file(n=3), [], inbox=['pick'], session=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (report,) = self.reports()
+        self.assertEqual([c['label'] for c in json.loads(self.arg(report, '--choices'))], ['Confirm', 'Change something'])
+        self.assertTrue(self.answers(3)['confirmed'])
+
+    def test_a_pane_session_refusing_a_notify_card_hands_the_round_to_the_orchestrator(self):
+        why = 'Not shown to the person: in a Pane Session, only the orchestrator asks the person.'
+        nxt = 'Ask the orchestrator instead: run runpane report --state blocked --question "<your question>"'
+        done = self.post(round_file(questions=[question(1), question(2)]), [{'unavailable': why, 'next': nxt}], inbox=['pick'])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.reports()), 1)
+        self.assertEqual(len(self.answers()['answers']), 2)
+
+    def test_a_tab_in_no_session_posts_its_own_card(self):
+        done = self.post(round_file(questions=[question(1), question(2)]), ['pick'], session=True, no_session=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.cards()), 1)
+        self.assertEqual(len(self.answers()['answers']), 2)
+
+    def test_the_profile_has_no_typed_grilling_round_and_says_only_the_owner_answers(self):
+        text = (ROOT / 'pane' / 'profiles' / 'sf-matt-pocock.profile.yaml').read_text()
+        self.assertNotIn('answer-round', text)
+        self.assertRegex(text, r'outcomes: \{ answered: grill, unavailable: post-again \}')
+        self.assertRegex(text, r'post-again:\n    ask: .*\n    choices: \{ Post the round again: post-round, end: end \}')
+        self.assertIn('never let the orchestrator or Autopilot answer one', text)
 
     def test_a_question_without_exactly_one_recommended_choice_goes_back_to_the_griller_before_any_card(self):
         bad = question(1)

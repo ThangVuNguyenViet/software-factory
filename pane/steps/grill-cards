@@ -8,17 +8,21 @@ reply box. batch-grill-me is unchanged; its griller also writes the round as $PA
     grill-cards post
 
 1. renders `settled` and `facts` (and the round's questions) to round-N.html in the scratch, opens it beside the run, and links
-   it on every card;
-2. splits the questions into ⌈N/4⌉ cards of 2 to 4 (`notify --questions`); a round of one question is one card with --choices;
-   every card keeps its note box;
-3. waits for every card: `waiting` goes on with --resume, and when Pane gives up waiting (unavailable after waiting) the card is
-   posted again, never dropped; a typed reply is kept as a note for the griller;
+   it on every card as its Summary;
+2. splits the questions into ⌈N/4⌉ cards of 2 to 4 (`--questions`); a round of one question is one card with --choices; every
+   question carries its choices on the card itself, the recommended one marked with its detail, so no card needs the page;
+3. in a Pane Session (PANE_SESSION_DIR set), where only the orchestrator asks the person (Pane D-79), hands each card to the
+   orchestrator as `runpane report --state blocked --questions ...` (cards.relay) and waits for the answer in `runpane inbox`;
+   only the person answers a grilling card: an answer by Autopilot, the orchestrator or Pane is not taken and the card is asked
+   again. Outside a Session it posts the card with `runpane notify`: `waiting` goes on with --resume, and when Pane gives up
+   waiting the card is posted again, never dropped. A typed reply is kept as a note for the griller;
 4. writes the answers to answers-N.json and appends them under the round in grill.md, which the griller reads next.
 
 An empty frontier posts one Confirm / Change something card; answers-N.json records `confirmed`, and the griller reports
-understood only after Confirm. When notify becomes unavailable (Approvals off, Pane not running) the step exits 1 and the
-profile takes its second outcome, the typed answer-round ask; the cards answered before that are written back first, with the
-questions still open listed, so the typed round asks only those. A round the griller wrote wrong (no round.json, a question
+understood only after Confirm. When the cards cannot reach the person (Approvals off, Pane not running, a card closed with no
+answer, or answered three times by someone else) the step exits 1 and the profile takes its second outcome, a Post again / End
+card; the cards answered before that are written back first and the questions still open are listed under the round, so the
+next post asks only what is left. There is no typed fallback: a grilling question is always a card with its options. A round the griller wrote wrong (no round.json, a question
 without exactly one recommended choice) posts no card: the problem goes under the round in grill.md and the step exits 0, back
 to the griller, never to the owner. Exit 0 takes the first outcome.
 
@@ -40,6 +44,7 @@ import cards as pane_cards
 from cards import Refused, Unavailable, ask, split
 
 CONFIRM, CHANGE = 'Confirm', 'Change something'
+PERSON_ONLY = 'Grilling answers are yours: Autopilot and the orchestrator leave this card to you.'
 
 
 class Stop(Exception):
@@ -131,15 +136,43 @@ def page(rnd):
 # The cards ----------------------------------------------------------------------------------------------------------------------
 
 
-def post_questions(rnd, link):
+def in_session():
+    """A step's tab in a Pane Session hands its cards to the orchestrator: only the orchestrator asks the person there."""
+    return bool(os.environ.get('PANE_SESSION_DIR'))
+
+
+def answer_card(card_title, context, page, link, choices=None, questions=None, number=1):
+    """One card, answered by the person. In a Session it goes to the orchestrator as a blocked report (cards.relay), its
+    questions and recommended answers on the card itself, the round page as its Summary; elsewhere it is a notify card, and a
+    notify Pane refuses because only the orchestrator asks the person goes to the orchestrator the same way."""
+
+    def relayed():
+        status = SCRATCH / f'round-card-{number}.json'
+        why = f'{context} {PERSON_ONLY}'
+        return pane_cards.relay(card_title, status_path=status, why=why, choices=choices, questions=questions, files=[page], summary=page)
+
+    if in_session():
+        try:
+            return relayed()
+        except pane_cards.NoSession:
+            pass
+    args = ['--ui', 'options', '--title', card_title, '--context', context]
+    args += ['--questions', json.dumps(questions)] if questions else ['--choices', json.dumps(choices)]
+    args += ['--links', json.dumps(link)]
+    try:
+        return ask(args)
+    except Unavailable as why:
+        if 'only the orchestrator' not in str(why):
+            raise
+        return relayed()
+
+
+def post_questions(rnd, page, link, earlier=None):
     n, cards = rnd['round'], split(rnd['questions'])
-    answers, notes = [], []
+    answers, notes = list((earlier or {}).get('answers', [])), list((earlier or {}).get('notes', []))
     for k, card in enumerate(cards, 1):
-        args = ['--ui', 'options', '--title', title(f'Grill round {n}, card {k}/{len(cards)}: {card[0]["title"]}')]
-        args += [
-            '--context',
-            'Pick one answer for each question; the recommended one is marked. Settled decisions and facts are on the linked page.',
-        ]
+        card_title = title(f'Grill round {n}, card {k}/{len(cards)}: {card[0]["title"]}')
+        context = 'Pick one answer for each question; the recommended one is marked.'
         shown = [
             {
                 'title': q['title'],
@@ -147,13 +180,11 @@ def post_questions(rnd, link):
             }
             for q in card
         ]
-        if len(card) == 1:
-            args += ['--choices', json.dumps(shown[0]['choices'])]
-        else:
-            args += ['--questions', json.dumps(shown)]
-        args += ['--links', json.dumps(link)]
         try:
-            result = ask(args)
+            if len(card) == 1:
+                result = answer_card(card_title, context, page, link, choices=shown[0]['choices'], number=k)
+            else:
+                result = answer_card(card_title, context, page, link, questions=shown, number=k)
         except (Unavailable, Refused) as stopped:
             record = None
             if answers or notes:
@@ -169,17 +200,16 @@ def post_questions(rnd, link):
     return {'round': n, 'answers': answers, 'notes': notes}
 
 
-def post_confirm(rnd, link):
+def post_confirm(rnd, page, link):
     n = rnd['round']
     choices = [
         {'label': CONFIRM, 'detail': 'The settled decisions on the page are the shared understanding; write the spec', 'recommended': True},
         {'label': CHANGE, 'detail': 'Say what in the note; the griller opens another round'},
     ]
-    args = ['--ui', 'options', '--title', title(f'Grill round {n}: is this the shared understanding?')]
-    args += ['--context', 'Every question is answered. The page lists what was settled and the facts found.']
-    args += ['--choices', json.dumps(choices), '--links', json.dumps(link)]
+    card_title = title(f'Grill round {n}: is this the shared understanding?')
+    context = 'Every question is answered. The page lists what was settled and the facts found.'
     try:
-        result = ask(args)
+        result = answer_card(card_title, context, page, link, choices=choices)
     except Refused as refused:
         raise Malformed(str(refused), n) from None
     confirmed = result.get('answer') == CONFIRM and not pane_cards.typed(result)
@@ -215,19 +245,31 @@ def append_to_grill(lines):
     grill.write_text(before.rstrip('\n') + ('\n\n' if before.strip() else '') + '\n'.join(lines) + '\n')
 
 
-def write_typed_round(why):
-    """Notify went away: list the questions still open, with the recommended answers, under the round for the typed step."""
+def write_unposted(why):
+    """The cards could not reach the person: say so under the round, with the questions still open, for the step that follows."""
     try:
         rnd = read_round()
     except Malformed:
         return
     done = {a['id'] for a in (why.record or {}).get('answers', [])}
-    lines = [f'### Round {rnd["round"]} typed', '', f'- Cards were not available: {why}']
+    lines = [f'### Round {rnd["round"]} not answered', '', f'- The cards did not reach you: {why}']
     for q in rnd['questions']:
         if q['id'] not in done:
             best = next(c['label'] for c in q['choices'] if c.get('recommended'))
-            lines.append(f'- {q["id"]} {q["title"]} (recommended: {best})')
+            lines.append(f'- Still open: {q["id"]} {q["title"]} (recommended: {best})')
     append_to_grill(lines)
+
+
+def cut_short(rnd):
+    """The answers of this round's earlier post that the cards cut short: posting again asks only the questions still open."""
+    path = SCRATCH / f'answers-{rnd["round"]}.json'
+    try:
+        earlier = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(earlier, dict) or not earlier.get('unanswered') or not rnd['questions']:
+        return None
+    return earlier
 
 
 def post():
@@ -239,7 +281,11 @@ def post():
     except Stop as why:
         print(f'the page did not open beside the run ({why}); it stays linked on every card')
     link = [{'label': f'Round {rnd["round"]}: settled and facts', 'path': str(out)}]
-    record = post_questions(rnd, link) if rnd['questions'] else post_confirm(rnd, link)
+    earlier = cut_short(rnd)
+    if earlier:
+        open_ids = set(earlier['unanswered'])
+        rnd = {**rnd, 'questions': [q for q in rnd['questions'] if q['id'] in open_ids]}
+    record = post_questions(rnd, out, link, earlier) if rnd['questions'] else post_confirm(rnd, out, link)
     write_back(record)
     n = rnd['round']
     answers = SCRATCH / f'answers-{n}.json'
@@ -254,8 +300,8 @@ def main():
     except Unavailable as why:
         if why.record:
             write_back(why.record)
-        write_typed_round(why)
-        print(f'grill-cards: notify is unavailable ({why}); the round goes to the typed answer-round step', file=sys.stderr)
+        write_unposted(why)
+        print(f'grill-cards: the cards did not reach you ({why}); the run asks whether to post the round again', file=sys.stderr)
         return 1
     except Malformed as bad:
         SCRATCH.mkdir(parents=True, exist_ok=True)
