@@ -63,7 +63,9 @@ class Progress(unittest.TestCase):
             ],
         )
         status = json.loads((folder / 'progress.json').read_text())
-        self.assertEqual((status['repo'], status['stage'], status['pr'], status['line']), ('o/r', 'stopped', 8, 'stopped #8: fails at tests'))
+        self.assertEqual(
+            (status['repo'], status['stage'], status['pr'], status['line']), ('o/r', 'stopped', 8, 'stopped #8: fails at tests')
+        )
         self.assertEqual(status['why'], 'fails at tests')
         self.assertEqual([entry['line'] for entry in status['lines']], lines)
         self.assertTrue(status['at'].endswith('Z'))
