@@ -21,7 +21,9 @@ The profiles install on their own (`pane/profile_sync.py`): a software-factory m
     git clone https://github.com/ThangVuNguyenViet/software-factory.git ~/Workspace/software-factory
     PANE_DIR=~/.pane_remote python3 ~/Workspace/software-factory/pane/profile_sync.py bootstrap
 
-`bootstrap [--dir D]` (default `~/Workspace/software-factory`) clones software-factory at main when D has no checkout, else fast-forwards D's main (and refuses a checkout on another branch), installs the profiles from it and installs the service; a rerun changes nothing.
+`bootstrap [--dir D]` (default `~/Workspace/software-factory`) clones software-factory at main when D has no checkout, else fast-forwards D's main (and refuses a checkout on another branch), installs the profiles from it and installs the service and the queue keeper's service, loaded (`pane/setup bootstrap` runs the same); a rerun changes nothing.
+
+Merged is live (sf#411): whatever merged a change (the ship command, plain `gh pr merge`, the web), each queue keeper pass (`loop/scripts/keeper.py`, the LaunchAgent `dev.dartdesk.queue-keeper` on macOS, the systemd user unit `sf-queue-keeper.service` on Linux) fast-forwards the checkout of main it runs from when it is behind origin/main, then runs `profile_sync.py sync` (idle-only); a pass that moved the checkout ends `watch`, so the service restarts on the new code. A checkout on another branch is never moved. `pane/setup check` exits 1 when the checkout (`SF_CHECKOUT`, default `~/Workspace/software-factory`) is behind origin/main or off main, the keeper is not loaded, or its last pass (`plans/reports/loop/keeper/last.json`) is 15 minutes old or more (`pane/live.py`).
 
 A new Pane worktree gets its gitignored files and dependencies from the repository's Pane build script (`runpane repos update --repo <r> --build-script "<command>"`, run in each new worktree); software-factory keeps no worktree bootstrap, sweep or clean-up of its own (sf#349). Pane's Machine health shows where the disk went.
 

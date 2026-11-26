@@ -19,6 +19,9 @@ One pass:
    (`runpane notify --ui info`) naming the repo, the queue and why nothing started; a card for the same repo and reason is not
    posted again, and the pass exits 1;
 5. the queue (ticket, state, worker, PR) of each repo goes to plans/reports/loop/keeper/<repo>.json and .html.
+Before it, merged is live (sf#411, keep_live): this checkout, when on main and behind origin/main, is fast-forwarded whatever merged
+it, and the profiles install from it (pane/profile_sync.py sync, idle-only); a move ends `watch`, so its service restarts on the new
+code. last.json's `at` is the pass pane/setup check reads (stale after 15 minutes). pane/profile_sync.py bootstrap loads the service.
 Parses on Python 3.9 (macOS's /usr/bin/python3 under launchd).
 """
 
@@ -459,11 +462,33 @@ def open_pr_breaches(sources, dry_run, check=None):
     return found
 
 
-def once(dry_run=False, world=None, sources=None, config=None, out=OUT, now=None, env=None, open_pr_check=None):
+def keep_live(root=ROOT, run=subprocess.run):
+    """Merged is live (sf#411): fast-forward this checkout when it is behind origin/main, whatever merged it, then install the
+    profiles from it (pane/profile_sync.py sync: idle-only, a profile a run holds waits for the run to end). A checkout on another
+    branch (a worktree) is neither moved nor installed from. Returns pane/live.py catch_up's answer with `install`."""
+    import live
+
+    done = live.catch_up(root)
+    if done.get('skipped'):
+        return done
+    try:
+        synced = run(
+            [sys.executable, str(Path(root) / 'pane' / 'profile_sync.py'), 'sync'],
+            capture_output=True, text=True, timeout=600, check=False, cwd=str(root),
+        )  # fmt: skip
+        done['install'] = json.loads(synced.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError) as why:
+        done['install'] = {'error': str(why)[-300:]}
+    return done
+
+
+def once(dry_run=False, world=None, sources=None, config=None, out=OUT, now=None, env=None, open_pr_check=None, live=None):
     """One pass with its files and cards. Returns (report, exit status): 1 on a breach of the queue invariant or of the open-PR
-    check (pane/open_prs.py; skipped with a fake world unless the test passes `open_pr_check`)."""
+    check (pane/open_prs.py; skipped with a fake world unless the test passes `open_pr_check`), or when the checkout could not be
+    brought to origin/main (keep_live; skipped with a fake world unless the test passes `live`)."""
     from loop import SOURCES
 
+    checkout = (live or keep_live)() if (world is None or live is not None) and not dry_run else {}
     sources = json.loads(SOURCES.read_text()) if sources is None else sources
     check_prs = world is None or open_pr_check is not None
     world = world or World()
@@ -479,8 +504,9 @@ def once(dry_run=False, world=None, sources=None, config=None, out=OUT, now=None
     out.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(state, indent=2) + '\n')
     report['open_pr_breaches'] = open_pr_breaches(sources, dry_run, open_pr_check) if check_prs else {}
+    report['checkout'] = checkout
     (out / 'last.json').write_text(json.dumps(report, indent=2) + '\n')
-    return report, 1 if breaches or report['open_pr_breaches'] else 0
+    return report, 1 if breaches or report['open_pr_breaches'] or checkout.get('error') else 0
 
 
 def next_event(cursor, kinds=events.DEFAULT_KINDS, timeout_s=600, runpane=None, wait=None, sleep=time.sleep):
@@ -494,10 +520,11 @@ def next_event(cursor, kinds=events.DEFAULT_KINDS, timeout_s=600, runpane=None, 
     return None if not kind or kind.startswith('_') else event
 
 
-def watch(dry_run=False, world=None, until=None):
-    """A pass on each Pane event and each heartbeat, for ever (launchd restarts it). Each event is handled once (JournalPosition)."""
+def watch(dry_run=False, world=None, until=None, out=OUT, next_event=next_event, once=once):
+    """A pass on each Pane event and each heartbeat, for ever (launchd or systemd restarts it). Each event is handled once
+    (JournalPosition). A pass that fast-forwarded the checkout ends the watch, so its service restarts it on the new code."""
     config = keeper_config()
-    cursor = JournalPosition(OUT / 'cursor.json')
+    cursor = JournalPosition(out / 'cursor.json')
     passes = 0
     while until is None or passes < until:
         event = next_event(cursor, timeout_s=config['heartbeat_minutes'] * 60)
@@ -514,10 +541,16 @@ def watch(dry_run=False, world=None, until=None):
         if event:
             cursor.mark(event)
         passes += 1
+        checkout = report.get('checkout') or {}
         said = {'event': (event or {}).get('kind', 'heartbeat'), 'started': report['started'], 'breaches': len(report['breaches'])}
-        print(json.dumps(said), flush=True)
-        if status:
+        print(json.dumps({**said, 'checkout': checkout.get('to') if checkout.get('moved') else None}), flush=True)
+        if report['breaches']:
             print(f'keeper: invariant breach in {", ".join(b["repo"] for b in report["breaches"])}', file=sys.stderr, flush=True)
+        if checkout.get('error'):
+            print(f'keeper: {checkout["error"]}', file=sys.stderr, flush=True)
+        if checkout.get('moved'):
+            print(f'keeper: the checkout moved to {checkout["to"][:12]}; ending so the service restarts on it', flush=True)
+            return 0
     return 0
 
 

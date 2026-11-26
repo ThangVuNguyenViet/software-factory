@@ -11,6 +11,7 @@
   </array>
   <key>EnvironmentVariables</key>
   <dict>
+    <key>PANE_DIR</key><string>/Users/vietthangvunguyen/.pane</string>
     <key>PATH</key><string>/Users/vietthangvunguyen/.pane/bin:/opt/homebrew/bin:/Users/vietthangvunguyen/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>RunAtLoad</key><true/>

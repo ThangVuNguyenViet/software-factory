@@ -1,0 +1,3 @@
+#!/bin/sh
+# A fake launchctl or systemctl that has the queue keeper loaded (pane/live.py keeper_loaded): `print` exits 0, `is-active` says active.
+echo active
