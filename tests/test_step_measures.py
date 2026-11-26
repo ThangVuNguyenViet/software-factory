@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -201,13 +202,23 @@ class OneCard(Fixture):
             os.environ.pop(key, None)
         self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in keep.items()])
         now_min = (step_measures.now_ms() - T0) // MIN
+        self.seed(now_min - 120)  # the check was installed two hours ago
         # budget of build in sf-matt-ticket is $1.15 / 12 min: 3M tokens in on sonnet is $6, far over
         self.over = self.run_row(
             'over1', now_min - 30, [('implementer · build', now_min - 30)], [(now_min - 29, 'claude-sonnet-5-5', 3_000_000, 0)]
         )
 
-    def cards(self):
-        return [c for c in json.loads(self.state.read_text())['calls'] if c[0] == 'notify']
+    def seed(self, minutes_since_t0):
+        (self.root / 'ledger.json').write_text(json.dumps({step_measures.SINCE_KEY: {'state': 'mark', 'at': T0 + minutes_since_t0 * MIN}}))
+
+    def cards(self, expect=None):
+        """The notify calls so far; with `expect`, waits (at most 10 s) for the detached poster to have made that many."""
+        end = time.time() + 10
+        while True:
+            found = [c for c in json.loads(self.state.read_text())['calls'] if c[0] == 'notify']
+            if expect is None or len(found) >= expect or time.time() > end:
+                return found
+            time.sleep(0.05)
 
     def check(self):
         db = sqlite3.connect(f'file:{self.db_file}?mode=ro', uri=True)
@@ -219,7 +230,7 @@ class OneCard(Fixture):
         self.assertEqual(len(first), 1, first)
         self.assertTrue(first[0]['posted'])
         self.assertFalse(second[0]['posted'])
-        self.assertEqual(len(self.cards()), 1)
+        self.assertEqual(len(self.cards(1)), 1)
         card = self.cards()[0]
         self.assertTrue(card[card.index('--title') + 1].startswith('Over budget: build'))
         choices = json.loads(card[card.index('--choices') + 1])
@@ -227,18 +238,40 @@ class OneCard(Fixture):
 
     def test_a_new_run_posts_again_and_a_step_within_budget_posts_nothing(self):
         self.check()
+        self.cards(1)  # the detached poster of the first card has finished its call
         now_min = (step_measures.now_ms() - T0) // MIN
         self.run_row('over2', now_min - 20, [('implementer · build', now_min - 20)], [(now_min - 19, 'claude-sonnet-5-5', 3_000_000, 0)])
         self.run_row('fine', now_min - 10, [('implementer · build', now_min - 10)], [(now_min - 9, 'claude-sonnet-5-5', 100_000, 0)])
         again = self.check()
         self.assertEqual(sorted((r['run'][-5:], r['posted']) for r in again), [('over1', False), ('over2', True)])
-        self.assertEqual(len(self.cards()), 2)
+        self.assertEqual(len(self.cards(2)), 2)
 
     def test_a_restart_with_the_same_ledger_posts_nothing(self):
         self.check()
         subprocess.run([sys.executable, '-c', 'pass'], check=True)  # a new process shares nothing but the ledger file
         self.assertFalse(self.check()[0]['posted'])
-        self.assertEqual(len(self.cards()), 1)
+        self.assertEqual(len(self.cards(1)), 1)
+
+    def test_a_notify_that_never_returns_does_not_hold_the_check(self):
+        (self.bin / 'runpane').write_text('#!/bin/sh\nsleep 60\n')
+        started = time.time()
+        got = self.check()
+        self.assertLess(time.time() - started, 1.0)
+        self.assertTrue(got[0]['posted'])
+        subprocess.run(['pkill', '-f', 'step_measures.py post'], check=False)
+
+    def test_the_first_check_only_seeds_the_mark_and_cards_nothing_that_ended_before_it(self):
+        (self.root / 'ledger.json').unlink()  # the check was never run
+        first = self.check()
+        self.assertEqual(first, [], 'the over-budget run ended before the check was installed')
+        self.assertEqual(self.cards(), [])
+        mark = json.loads((self.root / 'ledger.json').read_text())[step_measures.SINCE_KEY]['at']
+        self.assertAlmostEqual(mark, step_measures.now_ms(), delta=5000)
+        # a step of that run that reports after the install is checked (its tab ends after the mark)
+        (self.root / 'ledger.json').write_text(
+            json.dumps({step_measures.SINCE_KEY: {'state': 'mark', 'at': step_measures.now_ms() - 3_600_000}})
+        )
+        self.assertEqual(len(self.check()), 1)
 
 
 if __name__ == '__main__':

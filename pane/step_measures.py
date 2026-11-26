@@ -207,7 +207,7 @@ def instances(panels, calls, ledger=None):
             sum(min(b['at'] - a['at'], IDLE_MS) for a, b in zip(used, used[1:])) / 60000
         )  # working time: a pause over 5 min is waiting
         model = ledger.get(step['panel']) or (max(spent, key=spent.get) if spent else None)
-        out.append({'step': step['step'], 'agent': step['agent'], 'at': step['at'], 'tokens': sum(c['tokens'] for c in used),
+        out.append({'step': step['step'], 'agent': step['agent'], 'at': step['at'], 'end': step['end'], 'tokens': sum(c['tokens'] for c in used),
                     'usd': sum(c['usd'] for c in used), 'minutes': minutes, 'model': model, 'calls': len(used)})  # fmt: skip
     return out
 
@@ -512,10 +512,14 @@ def tidy(value, unit):
     return max(unit, round(-(-value // unit) * unit, 2))
 
 
-def over_budget(run, shape, hours=24, at=None):
-    """[{step, usd, minutes, budget, class}] of the steps in one run that are over their budget (the run's own totals)."""
+def over_budget(run, shape, since=0):
+    """[{step, usd, minutes, budget, class}] of the steps in one run that are over their budget (the run's own totals), counting only
+    steps that have a tab ending at or after `since` (ms): a step that reports after the check was installed."""
     out = []
+    live = {item['step'] for item in run['steps'] if item['end'] >= since}
     for step, row in per_run_steps(run).items():
+        if step not in live:
+            continue
         budget = (shape.get(step) or {}).get('budget')
         state = verdict(row, budget)
         if state in ('over', 'far'):
@@ -545,23 +549,65 @@ def alert_card(run, item):
     return {'kind': 'budget', 'title': cards.short(f'Over budget: {item["step"]} in {run["name"][-40:]}'), 'why': why, 'choices': built}
 
 
+SINCE_KEY = '_since:over-budget'  # the ledger's mark: the time the check first ran; earlier steps are never carded
+
+
+def since_mark(at=None):
+    """The ms the check first ran: seeded to now by the first call, then kept in the ledger (next_work's file)."""
+    with next_work.ledger() as entries:
+        mark = entries.get(SINCE_KEY)
+        if mark is None:
+            mark = entries[SINCE_KEY] = {'title': 'over-budget check installed', 'state': 'mark', 'at': at or now_ms()}
+        return int(mark['at'])
+
+
 def alert(run, item, folder=None):
-    """Posts the over-budget card of one (run, step) once: the next-work ledger holds it, so a second check, a restart or a second
-    process posts nothing. Returns {'posted': bool, 'key': answer key}."""
+    """Posts the over-budget card of one (run, step) once, without waiting for the answer: the ledger says `asked` before anything is
+    posted (so a second check, a restart or a second process posts nothing), and a detached child (`step_measures.py post`) does the
+    notify call and records the answer. A keeper pass never waits on the person. Returns {'posted', 'pid'}."""
+    import subprocess
+
     the_card = alert_card(run, item)
-    return next_work.once(alert_key(run['id'], item['step']), the_card, folder or Path(os.environ.get('PANE_SCRATCH_DIR') or Path.cwd() / '.pane' / 'scratch'),
-                          status_name='over-budget-status.json')  # fmt: skip
+    key = alert_key(run['id'], item['step'])
+    with next_work.ledger() as entries:
+        if key in entries:
+            return {'posted': False, 'key': entries[key].get('answer') or ''}
+        entries[key] = {'title': the_card['title'], 'state': 'asked', 'answer': ''}
+    folder = Path(folder or os.environ.get('PANE_SCRATCH_DIR') or Path.cwd() / '.pane' / 'scratch')
+    child = subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve()), 'post', key, json.dumps(the_card), str(folder)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )  # fmt: skip
+    return {'posted': True, 'pid': child.pid}
+
+
+def post_card(key, the_card, folder):
+    """The detached child's work: the notify call (which waits for the person), then the answer in the ledger. A card that reached
+    nobody leaves no entry, so the next check posts it again."""
+    try:
+        result, via = review_card.ask_choices(the_card, folder, status_name='over-budget-status.json')
+    except cards.Asked:
+        return 0  # a bare Pane's blocked report is the card; the ledger already says asked
+    except (cards.Unavailable, cards.Refused):
+        with next_work.ledger() as entries:
+            entries.pop(key, None)
+        return 1
+    with next_work.ledger() as entries:
+        entries[key] = {'title': the_card['title'], 'state': 'answered', 'answer': review_card.answer_key(the_card, result), 'via': via}
+    return 0
 
 
 def check(profile, hours=24, db=None, folder=None, post=alert):
-    """Posts a card for each step over its budget in the runs that started in the last `hours` hours. Returns [{run, step, posted}]."""
+    """Posts a card for each step over its budget that ended after the check was first run, in runs that started in the last `hours`
+    hours. The first call seeds that mark to now and posts nothing. Returns [{run, step, posted}]."""
     shape = flow(profile)
+    mark = since_mark()
     since = now_ms() - int(hours * 3600 * 1000)
     out = []
     for run in runs(profile, 50, db):
         if run['started'] < since:
             continue
-        for item in over_budget(run, shape):
+        for item in over_budget(run, shape, mark):
             got = post(run, item, folder)
             out.append({'run': run['name'], 'step': item['step'], 'posted': bool(got.get('posted'))})
     return out
@@ -572,6 +618,9 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(prog='step-measures', description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='command', required=True)
+    posting = sub.add_parser('post')
+    for field in ('key', 'card', 'folder'):
+        posting.add_argument(field)
     for name in ('measure', 'budgets', 'graph', 'check'):
         one = sub.add_parser(name)
         one.add_argument('profile', nargs='?', default='sf-matt-ticket')
@@ -579,6 +628,8 @@ def main(argv=None):
         one.add_argument('--hours', type=float, default=24)
         one.add_argument('--plain', action='store_true')
     args = parser.parse_args(argv)
+    if args.command == 'post':
+        return post_card(args.key, json.loads(args.card), Path(args.folder))
     if args.command == 'check':
         print(json.dumps(check(args.profile, args.hours), indent=1))
         return 0
