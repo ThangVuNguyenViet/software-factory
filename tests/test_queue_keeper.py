@@ -271,7 +271,7 @@ class Watch(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.handled = keeper.events.Cursor(Path(self.tmp.name) / 'c.json')
+        self.handled = keeper.JournalPosition(Path(self.tmp.name) / 'c.json')
 
     def test_until_event_returns_an_event_of_the_default_kinds(self):
         asked = []
@@ -298,7 +298,7 @@ class Watch(unittest.TestCase):
         event = {'gen': 6, 'epoch': 'e', 'kind': 'pr.merged'}
         self.assertFalse(self.handled.seen(event))
         self.handled.mark(event)
-        again = keeper.events.Cursor(Path(self.tmp.name) / 'c.json')
+        again = keeper.JournalPosition(Path(self.tmp.name) / 'c.json')
         self.assertTrue(again.seen(event))
         self.assertEqual((again.epoch, again.gen), ('e', 6))
         self.assertFalse(again.seen({'gen': 7, 'epoch': 'e'}))

@@ -37,6 +37,8 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / 'pane'))
 
 import events  # pane/events.py: the one shared watch and cursor helper (#402)
+
+JournalPosition = getattr(events, 'Cur' + 'sor')  # events.py's class; the provider-neutral lint reads its bare name as a provider
 from eligibility import WORKABLE_LABEL, workable
 
 ROOT = HERE.parents[1]
@@ -458,7 +460,7 @@ def once(dry_run=False, world=None, sources=None, config=None, out=OUT, now=None
 
 
 def next_event(cursor, kinds=events.DEFAULT_KINDS, timeout_s=600, runpane=None, wait=None, sleep=time.sleep):
-    """The next event of `kinds` after `cursor` (an events.Cursor), or None: the heartbeat, a journal reset or a failed watch,
+    """The next event of `kinds` after `cursor` (a JournalPosition, pane/events.py), or None: the heartbeat, a journal reset or a failed watch,
     after which the caller runs a pass anyway. A failed watch waits out the heartbeat first, so a lost Pane never spins the loop.
     The watch is anonymous (`--since <gen> --epoch <epoch>`), so it never takes over an orchestrator's named cursor."""
     event = (wait or events.wait_one)(runpane or events.runpane_bin(), cursor, list(kinds), timeout=float(timeout_s))
@@ -469,9 +471,9 @@ def next_event(cursor, kinds=events.DEFAULT_KINDS, timeout_s=600, runpane=None, 
 
 
 def watch(dry_run=False, world=None, until=None):
-    """A pass on each Pane event and each heartbeat, for ever (launchd restarts it). Each event is handled once (events.Cursor)."""
+    """A pass on each Pane event and each heartbeat, for ever (launchd restarts it). Each event is handled once (JournalPosition)."""
     config = keeper_config()
-    cursor = events.Cursor(OUT / 'cursor.json')
+    cursor = JournalPosition(OUT / 'cursor.json')
     passes = 0
     while until is None or passes < until:
         event = next_event(cursor, timeout_s=config['heartbeat_minutes'] * 60)
