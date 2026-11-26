@@ -327,10 +327,14 @@ class Page(unittest.TestCase):
         reference = {'shots': [{'name': 'landing', 'reference': 'data:ref', 'built': 'data:built'}],
                      'drift': [{'where': 'hero', 'width': 1440, 'what': 'serif headline', 'status': 'open'},
                                {'where': 'footer', 'what': 'missing address', 'status': 'fixed'}]}  # fmt: skip
-        page = batch_page.render('', '', [dict(self.PR, reuse=self.REUSE, reference=reference, diff=self.DIFF)], title='#9 Landing', lead='')
+        page = batch_page.render(
+            '', '', [dict(self.PR, reuse=self.REUSE, reference=reference, diff=self.DIFF)], title='#9 Landing', lead=''
+        )
         self.assertIn('<h3>Built on top of docs/base/proto</h3>', page)
         self.assertNotIn('Reference beside', page)
-        order = [page.index(x) for x in ('Built on top of', '<h4>Reuse</h4>', '<h4>What is new on top</h4>', 'type="range"', 'serif headline')]
+        order = [
+            page.index(x) for x in ('Built on top of', '<h4>Reuse</h4>', '<h4>What is new on top</h4>', 'type="range"', 'serif headline')
+        ]
         self.assertEqual(order, sorted(order))
         new = page[page.index('What is new on top') : page.index('type="range"')]
         for group in ('Astro components', 'EN/VI strings', 'Content loaders'):
