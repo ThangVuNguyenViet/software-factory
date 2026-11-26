@@ -3,7 +3,7 @@
 decision per PR, no batch page): one profile run is one Pane and one branch, so a batch of tickets is one sf-matt-ticket run per
 ticket. All of it is code; no step needs judgement.
 
-    matt-batch launch | done | none | decide | is-merge | is-send-back | merge
+    matt-batch launch | done | none | decide | do-recommended | is-merge | is-send-back | merge | remains | is-next | is-retry | retry
 
 launch        (sf-matt-pocock) reads $PANE_SCRATCH_DIR/batch.json, saves the batch to $PANE_SESSION_DIR/matt-batches/<id>.json,
               launches sf-matt-ticket runs CAP at a time and waits until every ticket run has ended (a slot that frees starts the
@@ -14,11 +14,15 @@ done          (sf-matt-ticket) has Pane watch this run's PR at its head (`runpan
               fallback), builds the PR's own review page (pane/batch_page.py: graphs first, then the screens before and after, then
               the diff collapsed), opens it beside the run (`runpane panels open --file`) and writes $PANE_SCRATCH_DIR/ticket.json.
 none          (sf-matt-ticket) a ticket whose work is already in place: done, with no PR.
-decide        (sf-matt-ticket) one Approvals card for this PR (Merge, Send back, Hold; one recommended) into decision.json. In a
-              Pane Session only the orchestrator asks the person, so the card goes to it as the run's blocked report (same choices,
-              page linked) and the step exits 1: the profile's typed `decision` ask takes the answer it relays.
+decide        (sf-matt-ticket) the PR's decision card (pane/review_card.py, retro 2): "Are these changes good?", 3 answers, the
+              recommended one "Do what is recommended: merge #n at head ..." (or send it back, on Must-Fix or a conflict), into
+              decision.json and final-card.json. In a Pane Session the orchestrator posts it (`runpane report --state blocked --pr
+              --head --choices`, cards.relay) and the answer comes back from `runpane inbox`; else notify. A card that reached nobody
+              exits 1, and the profile's typed `decision` ask is the same card (`do-recommended` acts on its first answer).
 is-merge      exit 0 when decision.json says Merge; is-send-back the same for Send back (a command step has two outcomes).
-merge         (sf-matt-ticket) merges this ONE PR at the head its page showed (gh pr merge --match-head-commit), refused when the PR
+remains       (sf-matt-pocock) the batch's report (remains.md: each ticket's outcome, PR and page) ends with its card: plan the next
+              batch, start the failed tickets again (`retry` queues them for `launch`), or stop. is-next / is-retry read its answer.
+merge         (sf-matt-ticket) refused unless the page ended with its card (final-card.json); merges this ONE PR at the head its page showed (gh pr merge --match-head-commit), refused when the PR
               moved since, and fires the ticket loop's merge event (loop/scripts/merge_event.py).
 
 A command step gets no input but its environment, so this reads its own run from `runpane profiles runs`; batch files are locked
@@ -53,6 +57,7 @@ import batch_page
 import branches
 import cards
 import review_assets
+import review_card
 import screens
 
 BATCH_LINE = re.compile(r'^Batch: (\S+)$', re.MULTILINE)
@@ -225,6 +230,90 @@ def launch():
         pr = f' PR #{member["pr"]}' if member.get('pr') else ''
         print(f'{member["ref"]}: {member["status"]}{pr}{page}{" (" + member["held"] + ")" if member.get("held") else ""}')
     print(f'batch {batch_id}: {outcome}')
+    write_remains(batch)
+
+
+# The batch's remains: what every ticket ended with, and its card (retro 2) -------------------------------------------------------
+
+NEXT, RETRY, STOP_BATCH = 'next', 'retry', 'stop'
+
+
+def write_remains(batch):
+    """$PANE_SCRATCH_DIR/remains.md: each ticket, its outcome, its PR and page. The batch's own report, ended by its card."""
+    lines = [
+        f'# Batch {batch["id"]}',
+        '',
+        f'Map: {batch.get("map") or "none"}',
+        '',
+        '| Ticket | Outcome | PR | Page |',
+        '| --- | --- | --- | --- |',
+    ]
+    for m in batch['members']:
+        pr = f'#{m["pr"]}' if m.get('pr') else ''
+        lines.append(f'| {m["ref"]} | {m["status"]}{" (" + m["held"] + ")" if m.get("held") else ""} | {pr} | {m.get("page") or ""} |')
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    (SCRATCH / 'remains.md').write_text('\n'.join(lines) + '\n')
+    (SCRATCH / 'remains.json').write_text(json.dumps({'batch': batch['id']}))
+
+
+def remains_card(batch):
+    failed = [m['ref'] for m in batch['members'] if m['status'] in ('failed', 'held')]
+    ready = [m['ref'] for m in batch['members'] if m['status'] == 'ready']
+    plan = (NEXT, 'Plan the next batch', 'The planner collects the tickets now unblocked; each open PR keeps its own card')
+    retry = (RETRY, f'Start the {len(failed)} failed or held tickets again', 'Each starts a new run on its ticket in this batch')
+    stop = (STOP_BATCH, 'Stop the batch here', 'Nothing more starts; each open PR keeps its own card')
+    if failed:
+        step, others = (RETRY, f'start {", ".join(failed)[:90]} again'), [plan, stop]
+    else:
+        step, others = (NEXT, 'plan the next batch'), [(RETRY, 'Start a ticket again', 'Name it in the note; it starts a new run'), stop]
+    why = f'{len(ready)} tickets have a PR with its own card; {len(failed)} ended without one. The batch report lists each.'
+    return review_card.card('review', step, others, why=why, recommend_detail=(retry if failed else plan)[2])
+
+
+def remains():
+    """The batch's card: in a Session through the orchestrator, else notify. Exit 1 when it reached nobody (the typed ask follows)."""
+    run = current_run()
+    batch_id = batch_id_of(run)
+    with locked(batch_id) as held:
+        batch = held['batch']
+    report = SCRATCH / 'remains.md'
+    if not report.is_file():
+        write_remains(batch)
+    the_card = remains_card(batch)
+    try:
+        key, result = review_card.post(the_card, SCRATCH, report.resolve())
+    except (cards.Unavailable, cards.Refused) as why:
+        review_card.handed(the_card, SCRATCH, report.resolve())
+        raise Stop(f'the card reached nobody, so the typed remains card asks it: {why}') from None
+    if key == RETRY:
+        (SCRATCH / 'retry-note.md').write_text('\n'.join(cards.notes(result)) + '\n')
+    print(f'batch {batch_id}: {key or "a typed reply"}')
+
+
+def retry():
+    """The failed or held tickets of this run's batch (or the ones the card's note names) go back to the queue; launch follows."""
+    problem = review_card.require(SCRATCH, SCRATCH / 'remains.md')
+    if problem:
+        raise Stop(problem)
+    run = current_run()
+    batch_id = batch_id_of(run)
+    note = (SCRATCH / 'retry-note.md').read_text() if (SCRATCH / 'retry-note.md').is_file() else ''
+    with locked(batch_id) as held:
+        named = [m for m in held['batch']['members'] if m['ref'] in note]
+        again = named or [m for m in held['batch']['members'] if m['status'] in ('failed', 'held')]
+        for member in again:
+            member.update(status='queued', run=None)
+            member.pop('held', None)
+    if not again:
+        raise Stop('no ticket of the batch failed, was held or is named in the note')
+    print(f'queued again: {", ".join(m["ref"] for m in again)}')
+
+
+def remains_is(key):
+    got = review_card.picked(SCRATCH)
+    print(got or 'no answer')
+    if got != key:
+        raise Stop(f'the answer is {got or "missing"}, not {key}')
 
 
 def start_batch(run):
@@ -450,18 +539,21 @@ def why_line(ticket):
     return 'Approved on Standards and Spec; merges cleanly on main.'
 
 
-def choices(ticket):
-    """Merge at the reviewed head, Send back or Hold, exactly one recommended."""
-    found = [
-        {'label': MERGE, 'detail': f'Merges at head {ticket["head"][:7]}, the one on the page; refused if the PR moved since'},
-        {'label': SEND_BACK, 'detail': "The builder changes it, with the card's note, and the PR comes back with a new page"},
-        {'label': HOLD, 'detail': 'Stays open as it is; nothing merges or goes back'},
-    ]
-    pick = recommended(ticket)
-    for choice in found:
-        if choice['label'] == pick:
-            choice['recommended'] = True
-    return found
+def decision_card(ticket):
+    """The PR's decision card (pane/review_card.py, retro 2): "Are these changes good?", 3 answers, the recommended one first."""
+    head = ticket['head'][:7]
+    merge = (MERGE, f'Merge at head {head}', f'Merges at head {head}, the one on the page; refused if the PR moved since')
+    back = (SEND_BACK, 'Send it back with my note', "The builder changes it, with the card's note, and the PR comes back with a new page")
+    hold = (HOLD, 'Hold: leave the PR open', 'Stays open as it is; nothing merges or goes back')
+    if recommended(ticket) == MERGE:
+        step = (MERGE, f'merge #{ticket["pr"]} at head {head}')
+        others = [back, hold]
+    else:
+        step = (SEND_BACK, f'send #{ticket["pr"]} back to fix it ({default_note(ticket)[:80]})')
+        others = [(MERGE, f'Merge anyway at head {head}', merge[2]), hold]
+    detail = merge[2] if step[0] == MERGE else back[2]
+    return review_card.card('review', step, others, why=f'#{ticket["pr"]} {ticket.get("title", "")}. {why_line(ticket)} '
+                            'The review page is open beside this run: graphs, screens, then the diff.', recommend_detail=detail)  # fmt: skip
 
 
 def ticket():
@@ -471,30 +563,19 @@ def ticket():
     return json.loads(path.read_text())
 
 
-def card_title(t):
-    return cards.short(f'#{t["pr"]} {t.get("title", "")}: merge, send back or hold')
-
-
 def decide():
-    """One Approvals card for this PR: Merge, Send back or Hold, with links to its page and the PR. Inside a Pane Session only the
-    orchestrator asks the person (Pane D-79), so a card Pane will not show is handed to the orchestrator as this run's blocked report,
-    with the same choices and the page linked, and the step exits 1: the profile's `decision` ask takes the answer the orchestrator
-    relays. Writes $PANE_SCRATCH_DIR/decision.json when the card was answered here."""
+    """This PR's decision card: in a Pane Session the orchestrator posts it (cards.relay: `runpane report --state blocked --pr --head
+    --choices`) and its answer comes back from `runpane inbox`; elsewhere it is a notify card. A card that reached nobody is recorded
+    as handed and the step exits 1: the profile's typed `decision` ask is the same card. Writes $PANE_SCRATCH_DIR/decision.json."""
     t = ticket()
-    args = ['--ui', 'options', '--title', card_title(t)]
-    args += [
-        '--context',
-        json.dumps({'needs_you': {'why': f'{why_line(t)} The review page is open beside this run: graphs, screens, then the diff.'}}),
-    ]
-    args += ['--choices', json.dumps(choices(t))]
-    args += ['--links', json.dumps([{'label': 'Review page', 'path': t['page']}, {'label': f'PR #{t["pr"]}', 'url': t['url']}])]
+    the_card = decision_card(t)
+    links = [{'label': f'PR #{t["pr"]}', 'url': t['url']}]
     try:
-        result = cards.ask(args)
+        key, result = review_card.post(the_card, SCRATCH, t['page'], links, extra=['--pr', str(t['pr']), '--head', t['head']])
     except (cards.Unavailable, cards.Refused) as why:
-        hand_to_orchestrator(t, why)
-        raise Stop(f'the card went to the orchestrator: {why}') from None
-    pick = result.get('answer') if not cards.typed(result) else ''
-    pick = pick if pick in (MERGE, SEND_BACK) else HOLD
+        review_card.handed(the_card, SCRATCH, t['page'])
+        raise Stop(f'the card reached nobody, so the typed decision asks it: {why}') from None
+    pick = key if key in (MERGE, SEND_BACK) else HOLD
     note = '\n'.join(cards.notes(result))
     (SCRATCH / 'decision.json').write_text(json.dumps({'pick': pick, 'note': note}, indent=1))
     if pick == SEND_BACK:
@@ -502,13 +583,16 @@ def decide():
     print(f'#{t["pr"]}: {pick}')
 
 
-def hand_to_orchestrator(t, why):
-    """The run's blocked report, for the orchestrator to post as the person's one card for this PR."""
-    summary = f'{why_line(t)}\nReview page: {t["page"]}\nPR: {t["url"]} at head {t["head"]}\n(Pane did not show the card here: {why})'
-    _, done = runpane('report', '--state', 'blocked', '--pr', str(t['pr']), '--head', t['head'], '--question', card_title(t),
-                      '--choices', json.dumps(choices(t)), '--summary', summary)  # fmt: skip
-    if done.returncode != 0:
-        print(f'the blocked report did not go through: {(done.stderr or done.stdout).strip()[-300:]}', file=sys.stderr)
+def do_recommended():
+    """The typed card's Do what is recommended: exit 0 when that is Merge (the merge step follows), else send it back and exit 1."""
+    t = ticket()
+    if recommended(t) == MERGE:
+        (SCRATCH / 'decision.json').write_text(json.dumps({'pick': MERGE, 'note': ''}, indent=1))
+        print(f'#{t["pr"]}: merge recommended')
+        return
+    (SCRATCH / 'decision.json').write_text(json.dumps({'pick': SEND_BACK, 'note': ''}, indent=1))
+    send_back(t, '')
+    raise Stop(f'#{t["pr"]} goes back to the builder: {why_line(t)}')
 
 
 def send_back(t, note):
@@ -544,6 +628,9 @@ def merge():
     """Merges this run's ONE PR, only after the owner picked Merge on its card, at the head its page showed (gh pr merge
     --match-head-commit); refused when the PR moved since, and fires the ticket loop's merge event."""
     t = ticket()
+    problem = review_card.require(SCRATCH, t['page'])
+    if problem:
+        raise Stop(f'#{t["pr"]} is not merged: {problem}')
     now = head_now(t['pr'])
     if now and now != t['head']:
         raise Stop(f'#{t["pr"]} moved to {now[:12]} since its page showed {t["head"][:12]}; nothing merged')
@@ -575,6 +662,11 @@ STEPS = {
     'is-merge': lambda: picked(MERGE),
     'is-send-back': lambda: picked(SEND_BACK),
     'merge': merge,
+    'do-recommended': do_recommended,
+    'remains': remains,
+    'is-next': lambda: remains_is(NEXT),
+    'is-retry': lambda: remains_is(RETRY),
+    'retry': retry,
 }
 
 

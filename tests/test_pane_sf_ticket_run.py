@@ -20,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from isolated_pane import FAKEBIN, PROFILES, IsolatedPane, pane_installed
 from ticket_fakes import GH, SHIP
 
+MERGE = 'Do what is recommended: merge it at the head the page shows'
+
 PROMPT = 'o/r#7: make the widget'
 OWN_PR = {
     'number': 13,
@@ -148,14 +150,14 @@ class SfTicketRun(unittest.TestCase):
         self.assertEqual(len(asked), 1)
         self.assertIn('Mermaid', asked[0]['question'])
 
-        self.pane.answer(run, choice='Merge')
+        self.pane.answer(run, choice=MERGE)
         run = self.ended(run)
         self.assertEqual(run['state'], 'ended', run.get('error'))
         self.assertEqual(self.pane.steps(run), [
             ('survey', 'clear'), ('implement', 'pushed'), ('preflight', 'green'), ('gate', 'green'), ('code-review', 'findings'),
-            ('asks', 'done'), ('try-it', 'issues'), ('page', 'built'), ('visual', 'Merge'), ('ship', 'merged'),
+            ('asks', 'done'), ('try-it', 'issues'), ('page', 'built'), ('visual', MERGE), ('ship', 'merged'),
         ])  # fmt: skip
-        self.assertEqual(self.cards(run), [('visual', 'Merge')])
+        self.assertEqual(self.cards(run), [('visual', MERGE)])
         self.assertEqual(self.ship_calls()[-1], f'merge 13 --repo o/r --commit {reviewed}')
         self.assertEqual(self.outcome(run)['merged'], reviewed)
         self.assertFalse([call for call in self.gh_calls() if call.startswith('pr merge')])  # never greenfield's gh pr merge
@@ -197,7 +199,7 @@ class SfTicketRun(unittest.TestCase):
         git(other, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'late push')
         git(other, 'push', '-q', 'origin', 'ticket-7')
 
-        self.pane.answer(run, choice='Merge')
+        self.pane.answer(run, choice=MERGE)
         run = self.pane.waiting_on(run['id'], 'stopped')
         self.assertEqual(self.pane.steps(run)[-1], ('ship', 'stopped'))
         record = self.outcome(run)
@@ -297,10 +299,10 @@ class SfTicketRun(unittest.TestCase):
         self.assertEqual(self.pane.steps(run), before)  # still at the Merge card, with every finished step on record
         self.assertEqual(sorted(self.pane.briefs()), briefs)  # no agent started again
         self.assertEqual(self.ship_calls(), calls)  # no script ran again
-        self.pane.answer(run, choice='Merge')
+        self.pane.answer(run, choice=MERGE)
         run = self.ended(run)
         self.assertEqual(run['state'], 'ended', run.get('error'))
-        self.assertEqual(self.pane.steps(run)[-2:], [('visual', 'Merge'), ('ship', 'merged')])
+        self.assertEqual(self.pane.steps(run)[-2:], [('visual', MERGE), ('ship', 'merged')])
 
     def test_the_same_ticket_started_twice_has_one_pane_on_its_prs_branch(self):
         # The first run continues PR #13 on ticket-7 and waits for the owner with its Pane on that branch.

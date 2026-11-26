@@ -98,7 +98,7 @@ def poll_seconds():
     return float(os.environ.get('SF_CARDS_POLL') or 5)
 
 
-def relay(title, *, status_path, why='', choices=None, questions=None, files=(), summary=None):
+def relay(title, *, status_path, why='', choices=None, questions=None, files=(), summary=None, extra=()):
     """One card handed to the orchestrator as a blocked report, answered by the person. Returns notify's result shape
     ({answer, answers?, note?} or {reply}), so picks() and notes() read it as they read a notify answer."""
     needs_you = {'why': why}
@@ -109,6 +109,7 @@ def relay(title, *, status_path, why='', choices=None, questions=None, files=(),
     status_path.write_text(json.dumps({'needs_you': needs_you}, indent=1))
     args = ['report', '--state', 'blocked', '--question', title, '--summary-file', str(status_path)]
     args += ['--questions', json.dumps(questions)] if questions else ['--choices', json.dumps(choices)]
+    args += list(extra)  # such as --pr <n> --head <sha>, so the orchestrator's card names the PR
     others = []
     for _ in range(RELAY_ASKS):
         reported = runpane_json(*args)

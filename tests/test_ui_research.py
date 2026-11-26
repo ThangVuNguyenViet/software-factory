@@ -269,6 +269,7 @@ class UiResearch(unittest.TestCase):
             'write_research.py',
             'write_references.py',
             'page.py',
+            'card.py',
         ):
             self.assertIn(f'scripts/{script}', text)
         tools = text.split('  tools:\n', 1)[1].split('\n\n', 1)[0]

@@ -16,7 +16,8 @@
     { "name": "Pi sees every skill", "run": "bin/harness agent-skills --check && node --test pi/agent-skills/*.test.mjs", "static": true },
     { "name": "ship scripts", "run": "node --test ship/*.test.mjs", "static": true },
     { "name": "no PR or issue comments from scripts", "run": "node lint/check-no-pr-comments.mjs", "static": true },
-    { "name": "provider-neutral ship", "run": "node lint/check-ship-provider-neutral.mjs && node --test lint/*.test.mjs", "static": true }
+    { "name": "provider-neutral ship", "run": "node lint/check-ship-provider-neutral.mjs && node --test lint/*.test.mjs", "static": true },
+    { "name": "every review artifact ends with its card", "run": "pane/steps/review-card lint", "static": true }
   ],
   "ui": { "globs": [] },
   "design": {

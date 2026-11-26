@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Syntax-highlighted spec & research HTML rendering and Approvals cards (follows grill-cards & matt-batch):
 
-    spec-cards page | decide | route | research-page | research-decide | research-route
+    spec-cards page | decide | route | research-page | research-decide | research-route | research-again
 
 Spec flow (sf-matt-pocock):
   page             reads $PANE_SCRATCH_DIR/spec.md (or the spec step's summary), renders spec.html, opens it beside the run.
@@ -12,8 +12,11 @@ Spec flow (sf-matt-pocock):
 Research flow (sf-research):
   research-page    finds the newest research HTML page (research.html, compare.html, round-*/index.html) or renders
                    research.md + ADR .md via pane/spec_page.py into research.html, and opens it beside the run.
-  research-decide  posts Proceed to sf-matt-pocock / Done (research only) on Approvals cards linking the HTML page.
-  research-route   reads research-decision.json; exit 0 for proceed, exit 1 for done.
+  research-decide  ends the research with its decision card (pane/review_card.py): "Are these changes good?", Do what is
+                   recommended (hand off to sf-matt-pocock), Research again with a note, or Done; through the orchestrator in a
+                   Session, else notify. Records final-card.json and research-decision.json.
+  research-route   reads research-decision.json; exit 0 for proceed, exit 1 otherwise.
+  research-again   exit 0 when the answer was Research again (its note is in research-feedback.md).
 
 Parses on Python 3.9.
 """
@@ -33,6 +36,7 @@ RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
 PANE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PANE_DIR))
 import cards as pane_cards
+import review_card
 import spec_page
 from cards import Refused, Unavailable, ask
 
@@ -313,65 +317,65 @@ def cmd_research_page():
     return 0
 
 
+RESEARCH_CARD_KEYS = {'proceed': PROCEED_RESEARCH, 'again': 'Research again', 'done': DONE_RESEARCH}
+
+
+def research_card(links):
+    """The research report's card (pane/review_card.py): "Are these changes good?", 3 answers, the hand-off recommended."""
+    return review_card.card(
+        'review',
+        ('proceed', 'hand the research to sf-matt-pocock to plan and build'),
+        [
+            ('again', 'Research again with my note', 'The router reads your note and the researcher goes deeper before you decide'),
+            ('done', DONE_RESEARCH, 'Stop here; the research artifacts stay saved'),
+        ],
+        why='The research page is open beside this run and linked below. Proceed hands its findings, references and ADR paths to sf-matt-pocock.',
+        recommend_detail='Hand off the research, references and ADR paths to sf-matt-pocock',
+    )
+
+
 def cmd_research_decide():
     page_record = SCRATCH / 'research-page.json'
     if page_record.is_file():
         data = json.loads(page_record.read_text())
-        links = data.get('links') or []
+        links, primary = data.get('links') or [], data.get('html')
     else:
         primary, links = build_research_page()
         if primary is None:
             print('spec-cards: no research findings to decide on', file=sys.stderr)
             return 1
-
-    choices = [
-        {
-            'label': PROCEED_RESEARCH,
-            'detail': 'Hand off the research, references and ADR paths to sf-matt-pocock',
-            'recommended': True,
-        },
-        {
-            'label': DONE_RESEARCH,
-            'detail': 'Stop here with the research artifacts saved',
-        },
-    ]
-    args = [
-        '--ui',
-        'options',
-        '--title',
-        'Research ready: proceed to sf-matt-pocock?',
-        '--context',
-        'The research HTML page is open beside this run and linked below. Proceed to plan & build, or finish with research only.',
-        '--choices',
-        json.dumps(choices),
-        '--links',
-        json.dumps(links),
-    ]
+    the_card = research_card(links)
     try:
-        result = ask(args)
-    except Unavailable as why:
-        print(f'spec-cards: notify is unavailable ({why}); falling back to decide', file=sys.stderr)
+        key, result = review_card.post(the_card, SCRATCH, primary, links[1:])
+    except (Unavailable, Refused) as why:
+        review_card.handed(the_card, SCRATCH, primary)  # the profile's `decide` ask is this card, typed
+        print(f'spec-cards: the card reached nobody ({why}); falling back to decide', file=sys.stderr)
         return 1
-    except Refused as refused:
-        print(f'spec-cards: {refused}', file=sys.stderr)
-        return 1
-
-    choice = result.get('answer') or ''
-    proceed = choice == PROCEED_RESEARCH and not pane_cards.typed(result)
     notes = pane_cards.notes(result)
     SCRATCH.mkdir(parents=True, exist_ok=True)
-    (SCRATCH / 'research-decision.json').write_text(json.dumps({'proceed': proceed, 'choice': choice, 'notes': notes}, indent=1))
-    print(f'research decision: {"proceed" if proceed else "done"}')
+    decision = {'proceed': key == 'proceed', 'key': key or 'done', 'choice': RESEARCH_CARD_KEYS.get(key, ''), 'notes': notes}
+    (SCRATCH / 'research-decision.json').write_text(json.dumps(decision, indent=1))
+    if key == 'again':
+        with open(SCRATCH / 'research-feedback.md', 'a') as out:
+            out.write('\n'.join(['# Research again', ''] + [f'- {n}' for n in notes] + ['']))
+    print(f'research decision: {decision["key"]}')
     return 0
 
 
 def cmd_research_route():
+    """Exit 0 for proceed, 1 for anything else; `research-again` is the same for Research again."""
     path = SCRATCH / 'research-decision.json'
     if not path.is_file():
         print(f'spec-cards: missing {path}', file=sys.stderr)
         return 1
     decision = json.loads(path.read_text())
     return 0 if decision.get('proceed') is True else 1
+
+
+def cmd_research_again():
+    path = SCRATCH / 'research-decision.json'
+    decision = json.loads(path.read_text()) if path.is_file() else {}
+    return 0 if decision.get('key') == 'again' else 1
 
 
 COMMANDS = {
@@ -381,6 +385,7 @@ COMMANDS = {
     'research-page': cmd_research_page,
     'research-decide': cmd_research_decide,
     'research-route': cmd_research_route,
+    'research-again': cmd_research_again,
 }
 
 

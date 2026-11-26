@@ -7,7 +7,8 @@
 # unblocked now. One step, `launch` (pane/steps/matt-batch), launches one sf-matt-ticket run per ticket (3 at a time) and waits for
 # all of them. There is no batch page and no batch merge (owner, 2026-11-26): each ticket run builds its PR's own review page
 # (graphs first, then the UI before/after, then the diff collapsed), asks its own Merge, Send back or Hold card and merges only that
-# PR at the head its page showed. A grill round reaches you as Approvals cards (pane/steps/grill-cards,
+# PR at the head its page showed. The batch ends with its own report (remains.md) and decision card, "Are these changes good?"
+# (pane/review_card.py, retro 2): plan the next batch, start the failed tickets again, or stop. A grill round reaches you as Approvals cards (pane/steps/grill-cards,
 # sf#362) over batch-grill-me unchanged. In a Pane Session the post-round step hands each card to the orchestrator (runpane report
 # --state blocked --questions), which relays it to you: every question with its options and the recommended one's detail on the card.
 # Only you answer grilling questions; Autopilot and the orchestrator never do, and an answer from either is asked again. There is no
@@ -15,7 +16,7 @@
 # installed by pane/setup.
 format: pane-profile/1
 name: sf-matt-pocock
-version: 0.6.0
+version: 0.7.0
 title: Matt Pocock's flow, from an idea to a batch of tickets
 description: A route step picks the entry; ideas are grilled in rounds you answer on cards, written up as a spec and tickets, and every unblocked ticket starts building in its own Pane, each PR with its own review page and decision.
 loop_limit: 6
@@ -112,7 +113,27 @@ flow:
   launch:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" launch'
     title: Start the batch and wait for every ticket; each PR asks for its own decision
-    outcomes: { built: end, failed: launch-failed }
+    outcomes: { built: remains, failed: launch-failed }
+  # The batch's report (remains.md) ends with its decision card (pane/review_card.py, retro 2); in a Session the orchestrator posts it.
+  remains:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" remains'
+    title: Are these changes good? (the batch's decision card)
+    outcomes: { decided: is-next, unavailable: remains-typed }
+  remains-typed:
+    ask: "Are these changes good? The batch's report ($PANE_SCRATCH_DIR/remains.md) lists each ticket, its PR and its page"
+    choices: { "Do what is recommended: start the failed tickets again, else plan the next batch": retry, "Plan the next batch": plan-batch, "Stop the batch here": end }
+  is-next:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" is-next'
+    title: Did you pick the next batch
+    outcomes: { yes: plan-batch, no: is-retry }
+  is-retry:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" is-retry'
+    title: Did you pick starting tickets again
+    outcomes: { yes: retry, no: end }
+  retry:
+    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-batch" retry'
+    title: Queue the failed or held tickets again
+    outcomes: { queued: launch, none: plan-batch }
   launch-failed:
     ask: "The batch did not finish; the launch tab says which ticket and why. Try again carries on with the same batch"
     choices: { try again: launch, end: end }
@@ -231,3 +252,6 @@ runs:
     - is-tickets: tickets
     - plan-batch: "batch ready #1"
     - launch: built
+    - remains: decided
+    - is-next: "no"
+    - is-retry: "no"
