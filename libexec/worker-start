@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Start a Pi worker on the model its task calls for, and keep the ledger (sf#424, docs/agents/model-routing.md).
+
+  worker-start start --reason "<why this model>" [--task-class mechanical|coding|planning|architecture|risky-review|hard-debug]
+                     [--model haiku|sonnet|opus] [--person-said "<quote>" (fable only)] --name N --prompt P
+                     [--repo R] [--todo T-n] [--session S] [--pane ID] [--dry-run]
+  worker-start failed --todo T-n --model M       record a failed worker
+  worker-start done --todo T-n --model M [--pr N] [--resume ID]
+  worker-start orchestrator --session S --resume ID
+  worker-start next --todo T-n                   print the escalation decision as JSON
+
+A todo whose worker failed twice on its model is rerun once on the next model up (haiku, sonnet, opus); after that `start` exits 3
+("blocked") and the orchestrator is told, never a silent retry loop. SF_WORKER_MODELS_LEDGER moves the ledger, SF_RUNPANE the binary.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'pane'))
+import model_route as route
+
+
+def start(args):
+    todo_state = route.decide(args.todo) if args.todo else {'action': 'fresh', 'attempt': 1}
+    try:
+        if todo_state['action'] == 'blocked':
+            print(f'blocked: {todo_state["why"]}', file=sys.stderr)
+            return 3
+        reason = args.reason
+        if todo_state['action'] == 'escalate':
+            chosen = todo_state['model']
+            reason = f'escalated from {todo_state["escalated_from"]} after two failures: {args.reason or "no new reason"}'
+            chosen, reason = route.choose(model=chosen, reason=reason)
+        elif todo_state['action'] == 'retry':
+            chosen, reason = route.choose(model=todo_state['model'], reason=reason)
+        else:
+            chosen, reason = route.choose(args.task_class, args.model, reason, args.person_said)
+    except route.Refused as refusal:
+        print(f'refused: {refusal}', file=sys.stderr)
+        return 2
+    argv = route.command(chosen, args.name, args.prompt, args.repo, args.todo, args.pane)
+    if args.dry_run:
+        print(json.dumps({'model': chosen, 'reason': reason, 'argv': argv, 'attempt': todo_state['attempt']}))
+        return 0
+    done = subprocess.run([os.environ.get('SF_RUNPANE', 'runpane'), *argv], capture_output=True, text=True, check=False)
+    try:
+        started = json.loads(done.stdout) if done.stdout.strip() else {}
+    except ValueError:
+        started = {}
+    found = started.get('data') if isinstance(started.get('data'), dict) else started
+    if done.returncode == 0:
+        route.append(
+            route.launch_row(
+                chosen,
+                reason,
+                args.task_class or route.DEFAULT_CLASS,
+                args.session,
+                args.todo,
+                found.get('paneId') or found.get('pane') or args.pane,
+                found.get('panelId') or found.get('panel'),
+                todo_state['attempt'],
+                todo_state.get('escalated_from'),
+            )
+        )
+    sys.stdout.write(done.stdout)
+    sys.stderr.write(done.stderr)
+    return done.returncode
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest='command', required=True)
+    s = sub.add_parser('start')
+    for flag in ('--reason', '--task-class', '--model', '--person-said', '--name', '--prompt', '--repo', '--todo', '--session', '--pane'):
+        s.add_argument(flag)
+    s.add_argument('--dry-run', action='store_true')
+    for kind in ('failed', 'done'):
+        p = sub.add_parser(kind)
+        p.add_argument('--todo', required=True)
+        p.add_argument('--model', required=True)
+        p.add_argument('--pr', type=int)
+        p.add_argument('--resume')
+    o = sub.add_parser('orchestrator')
+    o.add_argument('--session', required=True)
+    o.add_argument('--resume', required=True)
+    n = sub.add_parser('next')
+    n.add_argument('--todo', required=True)
+    args = parser.parse_args(argv)
+    if args.command == 'start':
+        if not (args.name and args.prompt):
+            parser.error('start needs --name and --prompt')
+        return start(args)
+    if args.command in ('failed', 'done'):
+        row = {'event': args.command, 'ts': route.now(), 'todo': args.todo, 'model': route.tier(args.model)}
+        if args.command == 'done':
+            row.update(pr=args.pr, resume=args.resume)
+        route.append(row)
+        return 0
+    if args.command == 'orchestrator':
+        route.append({'event': 'orchestrator', 'ts': route.now(), 'session': args.session, 'resume': args.resume})
+        return 0
+    print(json.dumps(route.decide(args.todo)))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

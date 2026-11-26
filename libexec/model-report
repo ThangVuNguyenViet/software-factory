@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Per-model worker numbers and the coordination ratio (sf#424). Reads the launch ledger (pane/model_route.py), Pi's own session files
+(libexec/pi-cost) and the merged PRs `gh` lists.
+
+  model-report [--since YYYY-MM-DD] [--repo OWNER/NAME] [--sessions-dir DIR] [--json]
+
+Per model: workers (todos whose last launch ran on it), merged PRs (their `done` row names a PR that gh lists as merged), merge rate,
+cost per merged PR. Then coordination / work: orchestrator Pi spend (`orchestrator` rows) over worker spend (`done` rows), the same
+method as the token-cost retro (baseline 0.49, target 0.25). SF_GH replaces gh, SF_WORKER_MODELS_LEDGER moves the ledger.
+"""
+
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'pane'))
+import model_route as route
+
+BASELINE, TARGET = 0.49, 0.25
+
+
+def pi_cost():
+    path = Path(__file__).resolve().parent / 'pi-cost'
+    loader = importlib.machinery.SourceFileLoader('pi_cost', str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader('pi_cost', loader))
+    loader.exec_module(module)
+    return module
+
+
+def merged_prs(repo):
+    argv = [os.environ.get('SF_GH', 'gh'), 'pr', 'list', '--state', 'merged', '--limit', '500', '--json', 'number']
+    if repo:
+        argv += ['--repo', repo]
+    done = subprocess.run(argv, capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise SystemExit(f'model-report: gh failed: {done.stderr.strip()}')
+    return {p['number'] for p in json.loads(done.stdout or '[]')}
+
+
+def spend(module, resume, sessions):
+    """USD Pi billed for one session, 0 when its file is not there yet."""
+    if not resume:
+        return 0.0
+    path = module.find(resume, Path(sessions))
+    return module.report(path, resume)['cost'] if path else 0.0
+
+
+def build(since, repo, sessions):
+    module = pi_cost()
+    log = [r for r in route.rows() if (r.get('ts') or '') >= (since or '')]
+    merged = merged_prs(repo)
+    models = {name: {'workers': 0, 'merged': 0, 'cost': 0.0} for name in route.LADDER}
+    last_model = {}
+    for row in log:
+        if row['event'] == 'launch':
+            last_model[row['todo'] or id(row)] = route.tier(row['model'])
+    for name in last_model.values():
+        if name in models:
+            models[name]['workers'] += 1
+    work = 0.0
+    for row in log:
+        if row['event'] != 'done' or route.tier(row['model']) not in models:
+            continue
+        entry = models[route.tier(row['model'])]
+        cost = spend(module, row.get('resume'), sessions)
+        entry['cost'] += cost
+        work += cost
+        if row.get('pr') in merged:
+            entry['merged'] += 1
+    coordination = sum(spend(module, r.get('resume'), sessions) for r in log if r['event'] == 'orchestrator')
+    for entry in models.values():
+        entry['merge_rate'] = round(entry['merged'] / entry['workers'], 4) if entry['workers'] else None
+        entry['cost_per_merged_pr'] = round(entry['cost'] / entry['merged'], 6) if entry['merged'] else None
+        entry['cost'] = round(entry['cost'], 6)
+    ratio = round(coordination / work, 4) if work else None
+    return {
+        'since': since,
+        'models': models,
+        'coordination_cost': round(coordination, 6),
+        'work_cost': round(work, 6),
+        'coordination_over_work': ratio,
+        'baseline': BASELINE,
+        'target': TARGET,
+    }
+
+
+def show(report):
+    print(f'since {report["since"] or "the start"}')
+    print(f'{"model":8} {"workers":>7} {"merged":>6} {"rate":>6} {"$/merged PR":>12}')
+    for name, m in report['models'].items():
+        rate = '-' if m['merge_rate'] is None else f'{m["merge_rate"]:.2f}'
+        per = '-' if m['cost_per_merged_pr'] is None else f'{m["cost_per_merged_pr"]:.4f}'
+        print(f'{name:8} {m["workers"]:>7} {m["merged"]:>6} {rate:>6} {per:>12}')
+    ratio = report['coordination_over_work']
+    print(
+        f'coordination / work: {"-" if ratio is None else f"{ratio:.2f}"} '
+        f'(orchestrators ${report["coordination_cost"]:.2f}, workers ${report["work_cost"]:.2f}; baseline {BASELINE}, target {TARGET})'
+    )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--since')
+    parser.add_argument('--repo')
+    parser.add_argument('--sessions-dir')
+    parser.add_argument('--json', action='store_true')
+    args = parser.parse_args(argv)
+    sessions = args.sessions_dir or pi_cost().sessions_dir(None)
+    report = build(args.since, args.repo, sessions)
+    print(json.dumps(report)) if args.json else show(report)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

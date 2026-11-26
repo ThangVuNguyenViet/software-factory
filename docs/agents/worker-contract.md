@@ -34,3 +34,7 @@ pointing here and does not repeat these rules.
 ## Never end silently
 
 Open the page, then report: ready with the PR, or blocked with the question. A run that stops without a report is lost work.
+
+## Model
+
+Pick the worker model by the rubric in `docs/agents/model-routing.md` (haiku mechanical, sonnet coding, opus planning and hard debugging).

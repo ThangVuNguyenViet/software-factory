@@ -15,6 +15,9 @@
                                         active run of it (Pane reads the file live and does not pin a run's version, so a swap
                                         changes runs already under way, sf#297); otherwise the old file stays, the note names the
                                         runs holding it, and a rerun after they end installs it. --replace swaps it anyway
+  pane/setup install --pi-default-model [--json]
+                                        sets defaultModel to claude-sonnet-5-5 in Pi's settings.json ($PI_CODING_AGENT_DIR, else
+                                        ~/.pi/agent), keeping the provider and every other key (sf#424, docs/agents/model-routing.md)
   pane/setup bootstrap [--dir D]        a new machine: pane/profile_sync.py bootstrap (the checkout at origin/main in D, the profiles,
                                         the profile-sync service and the queue keeper's service, loaded)
 
@@ -27,6 +30,8 @@ The full check adds the settings the owner agreed on 2026-11-19 (Autopilot on 20
                              --daemon-headless for this PANE_DIR), so runs go on with the app closed
   Merged is live (sf#411)    the checkout (SF_CHECKOUT, default ~/Workspace/software-factory) is on main and not behind origin/main,
                              the queue keeper's service is loaded and its last pass is under 15 minutes old (pane/live.py)
+and notes the Pi default model every orchestrator and unpinned worker takes (`effective.piDefaultModel` in --json); anything but
+claude-sonnet-5-5 is a `note:`, never a block, since a Session may choose Opus through its launchCommand (docs/agents/model-routing.md),
 and compares the Pane version with the one the profiles were last tested on (pane/pane.json, a note only: an update never blocks).
 
 PANE_DIR (default ~/.pane) picks the Pane; SF_RUNPANE, SF_PANE_APP, SF_PANE_LAUNCH_AGENTS, SF_SYSTEMD_USER_DIR, SF_PANE_PLATFORM and
@@ -322,12 +327,59 @@ def live_problems():
     return live.problems()
 
 
+SONNET = 'claude-sonnet-5-5'
+
+
+def pi_settings_path():
+    agent = os.environ.get('PI_CODING_AGENT_DIR')
+    return (Path(agent).expanduser() if agent else Path.home() / '.pi' / 'agent') / 'settings.json'
+
+
+def pi_default():
+    """{provider, model, file}: Pi's default as settings.json sets it (None for a key that is not there)."""
+    path = pi_settings_path()
+    try:
+        settings = json.loads(path.read_text())
+    except (OSError, ValueError):
+        settings = {}
+    return {'provider': settings.get('defaultProvider'), 'model': settings.get('defaultModel'), 'file': str(path)}
+
+
+def pi_model_notes():
+    found = pi_default()
+    if found['model'] == SONNET:
+        return []
+    return [
+        f'Pi\'s default model is {found["model"] or "not set"} ({found["file"]}); orchestrators and unpinned workers take it. '
+        f'Set it to {SONNET} with `pane/setup install --pi-default-model`; Opus only per Session through its launchCommand'
+    ]
+
+
+def install_pi_model(as_json=False):
+    """Sets defaultModel to Sonnet in Pi's settings.json, keeping every other key."""
+    path = pi_settings_path()
+    try:
+        settings = json.loads(path.read_text())
+    except OSError:
+        settings = {}
+    except ValueError:
+        print(f'{path} is not JSON; left as it is', file=sys.stderr)
+        return 1
+    before = settings.get('defaultModel')
+    settings['defaultModel'] = SONNET
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(settings, indent=2) + '\n')
+    shown = {'file': str(path), 'was': before, 'defaultModel': SONNET, 'defaultProvider': settings.get('defaultProvider')}
+    print(json.dumps(shown) if as_json else f'{path}: defaultModel {before or "not set"} -> {SONNET}')
+    return 0
+
+
 def check(start_only):
     problems = start_problems()
     notes = []
     if not start_only:
         problems += setting_problems() + daemon_problems() + live_problems()
-        notes = version_notes()
+        notes = version_notes() + pi_model_notes()
     return problems, notes
 
 
@@ -458,12 +510,15 @@ def main(argv=None):
     installing = sub.add_parser('install')
     installing.add_argument('--replace', action='store_true')
     installing.add_argument('--json', action='store_true')
+    installing.add_argument('--pi-default-model', action='store_true', help=f'set Pi\'s defaultModel to {SONNET}')
     booting = sub.add_parser('bootstrap', help='pane/profile_sync.py bootstrap: checkout, profiles, services, the keeper loaded')
     booting.add_argument('--dir', default=str(Path.home() / 'Workspace' / 'software-factory'))
     args = parser.parse_args(argv)
     if args.command == 'bootstrap':
         script = Path(__file__).resolve().parent / 'profile_sync.py'
         return subprocess.run([sys.executable, str(script), 'bootstrap', '--dir', args.dir], check=False).returncode
+    if args.command == 'install' and args.pi_default_model:
+        return install_pi_model(args.json)
     if args.command == 'install':
         return install(args.replace, args.json)
     if args.drift:
@@ -478,7 +533,7 @@ def main(argv=None):
         return 1 if found else 0
     problems, notes = check(args.start)
     if args.json:
-        print(json.dumps({'problems': problems, 'notes': notes}))
+        print(json.dumps({'problems': problems, 'notes': notes, 'effective': {'piDefaultModel': pi_default()['model'], 'wanted': SONNET}}))
     else:
         for line in problems:
             print(f'- {line}')
