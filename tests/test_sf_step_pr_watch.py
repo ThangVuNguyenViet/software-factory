@@ -72,6 +72,7 @@ class PageWatchesThePr(unittest.TestCase):
             'readable.py',
             'worker_contract.py',
             'workers.py',
+            'worker_cap.py',  # workers imports it (T-72)
             'proposals.py',
             'cards.py',
             'card_dedup.py',  # cards imports it (#417)
