@@ -267,40 +267,61 @@ class Routing(unittest.TestCase):
 
 
 class Watch(unittest.TestCase):
-    def test_until_event_parses_the_event_and_skips_the_reset_line(self):
-        out = '{"kind":"_reset","generation":5}\n{"gen":6,"epoch":"e","kind":"pr.merged"}\n'
-        seen = []
+    """pane_watch is pane/events.py's interface (#402): the shared module when it is there, else the same calls in pane_watch."""
 
-        def fake(cmd, **kw):
-            seen.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, out, '')
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.handled = pane_watch.Handled(Path(self.tmp.name) / 'c.json')
 
-        event = pane_watch.until_event('keeper', run=fake, runpane='rp')
+    def test_until_event_returns_an_event_of_the_default_kinds(self):
+        asked = []
+
+        def wait(binary, cursor, kinds, timeout):
+            asked.append((binary, kinds, timeout))
+            return {'gen': 6, 'epoch': 'e', 'kind': 'pr.merged'}
+
+        event = pane_watch.until_event(self.handled, runpane='rp', wait=wait)
         self.assertEqual(event['kind'], 'pr.merged')
-        self.assertEqual(seen[0][:6], ['rp', 'watch', '--until-event', '--json', '--as', 'keeper'])
-        self.assertIn('pr.merged,agent.report,agent.blocked,panel.exited,pane.gone', seen[0])
+        self.assertEqual(asked[0], ('rp', ['pr.merged', 'agent.report', 'agent.blocked', 'panel.exited', 'pane.gone'], 600.0))
 
-    def test_the_heartbeat_is_a_timeout_and_returns_none(self):
-        def slow(cmd, **kw):
-            raise subprocess.TimeoutExpired(cmd, kw['timeout'])
-
-        self.assertIsNone(pane_watch.until_event('keeper', timeout_s=1, run=slow))
+    def test_the_heartbeat_and_a_reset_return_none(self):
+        for kind in ('_timeout', '_reset'):
+            self.assertIsNone(pane_watch.until_event(self.handled, timeout_s=1, wait=lambda *a, kind=kind, **k: {'kind': kind}, sleep=self.fail))
 
     def test_a_failed_watch_waits_out_the_heartbeat_instead_of_spinning(self):
         waited = []
-        failed = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, '', 'daemon down')
-        self.assertIsNone(pane_watch.until_event('keeper', timeout_s=600, run=failed, sleep=waited.append))
-        self.assertGreater(waited[0], 590)
+        failed = lambda *a, **k: {'kind': '_error', 'why': 'daemon down'}
+        self.assertIsNone(pane_watch.until_event(self.handled, timeout_s=600, wait=failed, sleep=waited.append))
+        self.assertEqual(waited, [600])
 
-    def test_the_cursor_handles_each_event_once(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            cursor = pane_watch.Handled(Path(tmp) / 'c.json')
-            event = {'gen': 6, 'epoch': 'e', 'kind': 'pr.merged'}
-            self.assertTrue(cursor.fresh(event))
-            cursor.mark(event)
-            self.assertFalse(cursor.fresh(event))
-            self.assertTrue(cursor.fresh({'gen': 7, 'epoch': 'e'}))
-            self.assertTrue(cursor.fresh({'gen': 1, 'epoch': 'reset'}), 'a new journal epoch starts over')
+    def test_the_cursor_handles_each_event_once_across_restarts(self):
+        event = {'gen': 6, 'epoch': 'e', 'kind': 'pr.merged'}
+        self.assertFalse(self.handled.seen(event))
+        self.handled.mark(event)
+        again = pane_watch.Handled(Path(self.tmp.name) / 'c.json')
+        self.assertTrue(again.seen(event))
+        self.assertEqual((again.epoch, again.gen), ('e', 6))
+        self.assertFalse(again.seen({'gen': 7, 'epoch': 'e'}))
+
+    def test_the_real_wait_reads_the_journal_with_since_and_epoch_never_a_named_cursor(self):
+        self.handled.epoch, self.handled.gen = 'e', 41
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, '{"gen":42,"epoch":"e","kind":"pane.gone"}\n', '')
+
+        original = subprocess.run
+        subprocess.run = run
+        try:
+            event = pane_watch.until_event(self.handled, runpane='rp')
+        finally:
+            subprocess.run = original
+        self.assertEqual(event['gen'], 42)
+        self.assertIn('--since', calls[0])
+        self.assertEqual(calls[0][calls[0].index('--since') + 1], '41')
+        self.assertNotIn('--as', calls[0])
 
 
 if __name__ == '__main__':

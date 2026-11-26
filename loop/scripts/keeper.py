@@ -438,17 +438,19 @@ def once(dry_run=False, world=None, sources=None, config=None, out=OUT, now=None
     return report, 1 if breaches else 0
 
 
-def watch(dry_run=False, cursor_name='sf-queue-keeper', world=None, until=None):
+def watch(dry_run=False, world=None, until=None):
     """A pass on each Pane event and each heartbeat, for ever (launchd restarts it). Each event is handled once (pane_watch.Handled)."""
     config = keeper_config()
     cursor = pane_watch.Handled(OUT / 'cursor.json')
     passes = 0
     while until is None or passes < until:
-        event = pane_watch.until_event(cursor_name, timeout_s=config['heartbeat_minutes'] * 60)
-        if event and not cursor.fresh(event):
+        event = pane_watch.until_event(cursor, timeout_s=config['heartbeat_minutes'] * 60)
+        if event and cursor.seen(event):
+            cursor.mark(event)
             continue
         report, status = once(dry_run=dry_run, world=world, config=config)
-        cursor.mark(event)
+        if event:
+            cursor.mark(event)
         passes += 1
         said = {'event': (event or {}).get('kind', 'heartbeat'), 'started': report['started'], 'breaches': len(report['breaches'])}
         print(json.dumps(said), flush=True)
