@@ -17,7 +17,10 @@ used), and the Approvals card carries only the decision and a link to it. Per PR
 (from the one fresh reviewer's system.md: archify's finalized animated lifecycle when pane/archify_graph.py drew it, else Mermaid),
 then "Built on top of <base>" (the Reuse table, what is new on top, then the Base and the build on one Base/Built slider, the drift
 list under it), then the UI before/after pairs, each on the Now/After slider of the hackathon's scripts/ship/review-page.mjs, then
-the diff, collapsed. A page that shows a before and an after with no slider is refused (MissingSlider). A page with no Mermaid
+the diff, collapsed. That is a UI PR (one with captured screens, `is_ui`). A text-only PR (docs, AGENTS.md, config, code with no
+screen; owner, 2026-11-26: "FOR TEXT DIFF ... IT IS CALLED DIFF LIKE A PULL REQUEST DIFF") has no screens section and no slider:
+its diff comes right after the verdict, open, every file open, like a pull request's. A page that shows a before and an after with
+no slider, a UI section with no slider, or a text section whose diff is closed is refused (MissingSlider, shape_problems). A page with no Mermaid
 graph and no slider runs no script and loads nothing. Each `pr` is a dict with number, url, title, ref, head, summary, review,
 diff and conflicts, and optionally findings ([{title, why, change, smaller, keep}]), graphs ([{title, source, animated}]), pairs ([{screen, before, after}], image data URIs),
 reference ({shots: [{name, reference, built}], drift: [{where, what, width, status}]}: the Base's screen and the built screen at
@@ -362,8 +365,8 @@ def system_view(prs):
     )
 
 
-def file_block(file, budget):
-    """One file's diff as a collapsible table; returns (html, lines shown)."""
+def file_block(file, budget, opened=False):
+    """One file's diff as a collapsible table, open when `opened` or small; returns (html, lines shown)."""
     changed = file['additions'] + file['deletions']
     title = f'<code>{e(file["path"])}</code>'
     if file['status'] == 'renamed':
@@ -398,7 +401,7 @@ def file_block(file, budget):
             old_no, new_no = old_no + 1, new_no + 1
     left = len(file['lines']) - len(shown)
     cut = f'<p class="cut">{left} more lines in this file; open it on GitHub.</p>' if left else ''
-    opened = ' open' if changed < OPEN_BELOW else ''
+    opened = ' open' if opened or changed < OPEN_BELOW else ''
     return f'<details class="file"{opened}>{head}<table class="diff">{"".join(rows)}</table>{cut}</details>', len(shown)
 
 
@@ -450,7 +453,11 @@ def compare_html(name, before, after, index=0, words=('Now', 'After')):
 def pairs_html(pr):
     """The screens the PR changes, each before and after on one Now/After slider."""
     rows = ''.join(compare_html(p['screen'], p['before'], p['after'], k) for k, p in enumerate(pr.get('pairs') or []))
-    return f'<div class="pairs" id="pr-{pr["number"]}-screens" data-comment-anchor><h3>Screens before and after</h3>{rows}</div>' if rows else ''
+    return (
+        f'<div class="pairs" id="pr-{pr["number"]}-screens" data-comment-anchor><h3>Screens before and after</h3>{rows}</div>'
+        if rows
+        else ''
+    )
 
 
 def base_name(pr):
@@ -561,24 +568,22 @@ def reuse_html(pr):
     return ''.join(parts)
 
 
-def pr_section(index, pr, budget, stamped=False):
+def is_ui(pr):
+    """A PR that changes rendered UI: it has captured screens (pairs). Only such a PR gets "Screens before and after" and the
+    Now/After slider; a text-only PR (docs, AGENTS.md, config, code with no screen) gets its diff open instead (owner, 2026-11-26:
+    "THIS IS ONLY FOR UI DIFF. FOR TEXT DIFF ... IT IS CALLED DIFF LIKE A PULL REQUEST DIFF")."""
+    shots = (pr.get('reference') or {}).get('shots') or []
+    return bool(pr.get('pairs')) or any(shot.get('built') for shot in shots)
+
+
+def diff_html(pr, budget, opened):
+    """The PR's diff like a pull request's: unified, red and green lines, line numbers, one block per file under its header. Open
+    (every file open) for a text-only PR, right after its verdict; collapsed at the end of a UI PR. Returns (html, budget left)."""
     files = pr['files']
     adds, dels = sum(f['additions'] for f in files), sum(f['deletions'] for f in files)
-    updated = '<span class="badge updated">updated</span>' if pr.get('updated') else ''
-    head = '' if stamped else f' · head <code>{e(pr.get("head", "")[:12])}</code>'  # a stamped page names its head on the stamp line only
     parts = [
-        f'<section id="pr-{pr["number"]}"><h2>{index}. <a href="{e(pr["url"])}">#{pr["number"]}</a> {e(pr.get("title", ""))}{updated}</h2>',
-        f'<p class="muted">Ticket {e(pr.get("ref", ""))}{head} · {counts(adds, dels)} in {len(files)} files</p>',
-        verdict(pr),
-        findings_html(pr),
-        graphs_html(pr),
-        tables_html(pr),
-        built_on_html(pr),
-        pairs_html(pr),
+        f'<details class="diffs" id="pr-{pr["number"]}-diff"{" open" if opened else ""}><summary>Diff: {len(files)} files, {counts(adds, dels)}</summary>'
     ]
-    if (pr.get('summary') or '').strip():
-        parts.append(f'<details><summary class="muted">What the builder said</summary><pre>{e(pr["summary"].strip())}</pre></details>')
-    parts.append(f'<details class="diffs"><summary>Diff: {len(files)} files, {counts(adds, dels)}</summary>')
     if files and adds == 0:
         rows = ''.join(
             f'<tr><td><code>{e(f["path"])}</code></td><td>{STATUS_WORD.get(f["status"]) or "lines removed"}</td><td>{counts(0, f["deletions"])}</td></tr>'
@@ -589,12 +594,36 @@ def pr_section(index, pr, budget, stamped=False):
         )
     else:
         for file in files:
-            block, used = file_block(file, budget)
+            block, used = file_block(file, budget, opened=opened)
             budget -= used
             parts.append(block)
     if not files:
         parts.append('<p class="muted">GitHub returned no diff for this PR.</p>')
-    parts.append('</details></section>')
+    parts.append('</details>')
+    return ''.join(parts), budget
+
+
+def pr_section(index, pr, budget, stamped=False):
+    files = pr['files']
+    adds, dels = sum(f['additions'] for f in files), sum(f['deletions'] for f in files)
+    ui = is_ui(pr)
+    updated = '<span class="badge updated">updated</span>' if pr.get('updated') else ''
+    head = '' if stamped else f' · head <code>{e(pr.get("head", "")[:12])}</code>'  # a stamped page names its head on the stamp line only
+    parts = [
+        f'<section id="pr-{pr["number"]}" data-change="{"ui" if ui else "text"}"><h2>{index}. <a href="{e(pr["url"])}">#{pr["number"]}</a> {e(pr.get("title", ""))}{updated}</h2>',
+        f'<p class="muted">Ticket {e(pr.get("ref", ""))}{head} · {counts(adds, dels)} in {len(files)} files</p>',
+        verdict(pr),
+    ]
+    if not ui:  # a text change is read as its diff, first and open, like a pull request
+        diff, budget = diff_html(pr, budget, opened=True)
+        parts.append(diff)
+    parts += [findings_html(pr), graphs_html(pr), tables_html(pr), built_on_html(pr), pairs_html(pr) if ui else '']
+    if (pr.get('summary') or '').strip():
+        parts.append(f'<details><summary class="muted">What the builder said</summary><pre>{e(pr["summary"].strip())}</pre></details>')
+    if ui:
+        diff, budget = diff_html(pr, budget, opened=False)
+        parts.append(diff)
+    parts.append('</section>')
     return ''.join(parts), budget
 
 
@@ -639,8 +668,28 @@ def missing_sliders(page):
     return missing
 
 
+SECTION = re.compile(
+    r'<section id="pr-(\d+)" data-change="(ui|text)">(.*?)(?=<section id="pr-|<section id="in-place"|</main>|$)', re.DOTALL
+)
+
+
+def shape_problems(page):
+    """What a page gets wrong for the kind of its change (owner, 2026-11-26): a UI PR's section with no Now/After slider, and a
+    text-only PR's section whose diff is not open or that shows screens before and after. A page drawn before the sections were
+    marked has nothing to check here; missing_sliders still holds for it."""
+    problems = []
+    for number, kind, body in SECTION.findall(page or ''):
+        if kind == 'ui' and 'type="range"' not in body:
+            problems.append(f'#{number} changes UI but shows no before/after slider')
+        if kind == 'text' and f'<details class="diffs" id="pr-{number}-diff" open>' not in body:
+            problems.append(f'#{number} is a text change but its diff is not open')
+        if kind == 'text' and 'class="pairs"' in body:
+            problems.append(f'#{number} is a text change but shows screens before and after')
+    return problems
+
+
 class MissingSlider(ValueError):
-    """A review page that shows a before and an after with no slider."""
+    """A review page that shows a before and an after with no slider, or a UI change with none."""
 
 
 def unchanged_html(unchanged):
@@ -681,6 +730,9 @@ def render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=No
     missing = missing_sliders(body)
     if missing:
         raise MissingSlider(f'screens with a before and an after but no slider: {", ".join(missing)}')
+    wrong = shape_problems(body)
+    if wrong:
+        raise MissingSlider('; '.join(wrong))
     key = f'<meta name="review-key" content="patch={e(stamp["patch"])} inputs={e(stamp["inputs"])}">' if stamp else ''
     shows = sha_line(stamp['head']) if stamp else ''
     return (
@@ -747,7 +799,10 @@ def problem(page, head=None):
     if head and found['head'] != head:
         return f'the page shows head {found["head"][:12]}, not {head[:12]}'
     missing = missing_sliders(page)
-    return f'screens with a before and an after but no slider: {", ".join(missing)}' if missing else None
+    if missing:
+        return f'screens with a before and an after but no slider: {", ".join(missing)}'
+    wrong = shape_problems(page)
+    return '; '.join(wrong) if wrong else None
 
 
 def build_once(out, entry, folder, head, draw, extra=None):
@@ -759,6 +814,7 @@ def build_once(out, entry, folder, head, draw, extra=None):
     old = out.read_text(encoding='utf-8') if out.is_file() else ''
     found = stamp_of(old)
     reused = bool(found) and (found['patch'], found['inputs']) == (stamp['patch'], stamp['inputs']) and not missing_sliders(old)
+    reused = reused and not shape_problems(old)
     page = SHA_LINE.sub(lambda _: sha_line(head), old, count=1) if reused else draw(stamp)
     out.write_text(page, encoding='utf-8')
     return {'page': str(out), 'reused': reused, 'patch': stamp['patch'], 'inputs': stamp['inputs']}
