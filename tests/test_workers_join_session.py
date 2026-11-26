@@ -6,7 +6,6 @@ reports blocked once (Autopilot relays), and only a caller outside any Pane tab 
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import textwrap
@@ -92,16 +91,14 @@ class Launch(WithFake):
 
 class OnePathToAsk(WithFake):
     def test_a_session_worker_never_calls_notify(self):
-        with mock.patch.dict(os.environ, {'PANE_PANEL_ID': 'tab-1', 'PANE_SESSION_DIR': str(self.root)}):
-            with self.assertRaises(cards.Unavailable) as raised:
-                cards.ask(CARD)
+        with mock.patch.dict(os.environ, {'PANE_PANEL_ID': 'tab-1', 'PANE_SESSION_DIR': str(self.root)}), self.assertRaises(cards.Unavailable) as raised:
+            cards.ask(CARD)
         self.assertNotIsInstance(raised.exception, cards.Asked)
         self.assertEqual(self.calls(), [], 'nothing posted: the step hands the card to its orchestrator')
 
     def test_a_bare_worker_asks_once_by_its_blocked_report_with_the_cards_buttons(self):
-        with mock.patch.dict(os.environ, {'PANE_PANEL_ID': 'tab-1', 'PANE_SCRATCH_DIR': str(self.root)}):
-            with self.assertRaises(cards.Asked) as raised:
-                cards.ask(CARD)
+        with mock.patch.dict(os.environ, {'PANE_PANEL_ID': 'tab-1', 'PANE_SCRATCH_DIR': str(self.root)}), self.assertRaises(cards.Asked) as raised:
+            cards.ask(CARD)
         self.assertIn('Autopilot relays it', str(raised.exception))
         self.assertEqual(self.calls(['notify']), [], 'a bare worker never calls notify')
         (report,) = self.calls(['report'])
@@ -124,7 +121,7 @@ class EveryLaunchSiteJoins(unittest.TestCase):
     """The step scripts start workers only through pane/workers.py, never with their own `profiles launch`, `panes create` or
     `panels create`, and no script calls notify outside pane/cards.py."""
 
-    SCRIPTS = [ROOT / 'pane' / 'steps' / n for n in ('matt-batch', 'sf-step', 'research-handoff', 'grill-cards', 'spec-cards')]
+    SCRIPTS = tuple(ROOT / 'pane' / 'steps' / n for n in ('matt-batch', 'sf-step', 'research-handoff', 'grill-cards', 'spec-cards'))
 
     def test_no_step_launches_a_worker_by_hand(self):
         for path in self.SCRIPTS:
