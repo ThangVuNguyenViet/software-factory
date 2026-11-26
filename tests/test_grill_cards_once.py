@@ -45,10 +45,11 @@ FAKE_RUNPANE = textwrap.dedent("""\
                    'report': {'state': 'blocked', 'question': q, 'reportedAt': at}}
         elif args[:1] == ['inbox']:
             items, answers = [], []
-            for r in state['reports'] + state.get('elsewhere', []):
+            held_from = state.get('hold_from')
+            for i, r in enumerate(state['reports'] + state.get('elsewhere', [])):
                 if r['id'] in state['closed']:
                     continue
-                if state['hold']:
+                if state['hold'] or (held_from is not None and i >= held_from):
                     items.append({'id': r['id'], 'panelId': r['panel'], 'kind': 'report',
                                   'report': {'state': 'blocked', 'question': r['question'], 'reportedAt': r['at']}})
                     continue
@@ -156,6 +157,13 @@ class GrillCardsOnce(unittest.TestCase):
         calls = self.state()['calls']
         last = max(i for i, c in enumerate(calls) if c[1] == 'report')
         return any(c[0] == panel and c[1] == 'inbox' for c in calls[last:])
+
+    def open_in_ledger(self):
+        try:
+            book = json.loads((self.scratch / 'cards-posted.json').read_text())
+        except (OSError, ValueError):
+            return 0
+        return sum(1 for v in book.values() if v.get('state') == 'open')
 
     def titles(self):
         return [r['question'] for r in self.state()['reports']]
@@ -265,6 +273,34 @@ class GrillCardsOnce(unittest.TestCase):
         grill = (self.scratch / 'grill.md').read_text()
         self.assertIn('### Round 2 not posted', grill)
         self.assertIn('as round 3', grill)
+
+    def test_a_rerun_after_the_tab_died_between_cards_posts_only_the_cards_not_answered(self):
+        # sf#408: tab e38e3733 had card 1/2 of round 2 answered and died (Pane relaunched it) before answers-2.json was written.
+        self.write_round(round_file(2, range(1, 7)))
+        self.change(hold_from=1)  # card 1 is answered; card 2 waits
+        first = self.start_tab('e38e3733')
+        self.until(lambda: self.open_in_ledger() == 1 and len(self.titles()) == 2, 'card 2 to go out and be recorded')
+        first.kill()
+        first.wait()
+        self.assertFalse((self.scratch / 'answers-2.json').exists())
+        self.change(hold_from=None)
+        done = self.run_tab('e38e3733')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        titles = self.titles()
+        self.assertEqual(len(titles), 2, titles)  # card 1 read back from the ledger, card 2 waited on: zero new cards
+        self.assertEqual(len(json.loads((self.scratch / 'answers-2.json').read_text())['answers']), 6)
+        again = self.run_tab('a73d4218')  # and a second rerun of the same round posts nothing either
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(len(self.titles()), 2)
+
+    def test_each_cards_status_file_is_keyed_by_its_round(self):
+        self.write_round(round_file(1, [1, 2]))
+        self.assertEqual(self.run_tab('tab-a').returncode, 0)
+        self.write_round(round_file(2, [3, 4]))
+        self.assertEqual(self.run_tab('tab-a').returncode, 0)
+        names = sorted(p.name for p in self.scratch.glob('round-*-card-*.json'))
+        self.assertEqual(names, ['round-1-card-1.json', 'round-2-card-1.json'])
+        self.assertFalse(list(self.scratch.glob('round-card-*.json')))
 
     def test_a_lock_left_by_a_dead_tab_is_taken_over(self):
         self.write_round(round_file(1, [1, 2]))

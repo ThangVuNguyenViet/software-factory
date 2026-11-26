@@ -1078,8 +1078,32 @@ def merge():
         raise
 
 
+MERGED_RECORD = 'merged.json'
+
+
+def already_merged(t):
+    """A rerun of this step after its merge (sf#408: Pane relaunches an ended step tab and reruns its command) merges nothing: the
+    head the PR was merged at when it is the approved head or the head this step merged (merged.json), else ''. A PR merged at any
+    other head stops: this step never calls that merge its own."""
+    if pr_state(t['pr']) != 'MERGED':
+        return ''
+    at = head_now(t['pr'])
+    try:
+        mine = json.loads((SCRATCH / MERGED_RECORD).read_text())
+    except (OSError, ValueError):
+        mine = {}
+    if at and (at == t['head'] or (mine.get('pr') == t['pr'] and mine.get('head') == at)):
+        return at
+    raise Stop(f'#{t["pr"]} was merged at {at[:12] or "an unknown head"}, not at the head you approved ({t["head"][:12]}); nothing merged')
+
+
 def merge_once():
     t = ticket()
+    done_at = already_merged(t)
+    if done_at:
+        (SCRATCH / 'merge-stopped.txt').unlink(missing_ok=True)
+        print(f'#{t["pr"]} is already merged at {done_at[:12]}; nothing merged again')
+        return
     page_was_opened(t)
     problem = review_card.require(SCRATCH, t['page']) or open_prs.merge_refusal(
         repo_of(t), t['pr'], t['head'], patch=t.get('patchId') or ''
@@ -1101,6 +1125,7 @@ def merge_once():
         print(f'#{t["pr"]}: GitHub answered with a transient error, retrying ({attempt + 1}/{MERGE_TRIES}): {said[-160:]}', file=sys.stderr)
         time.sleep(MERGE_DELAY * (attempt + 1))
     (SCRATCH / 'merge-stopped.txt').unlink(missing_ok=True)
+    (SCRATCH / MERGED_RECORD).write_text(json.dumps({'pr': t['pr'], 'head': at, 'at': time.strftime('%Y-%m-%dT%H:%M:%S%z')}))
     if same:
         # No PR comment (owner, 2026-11-17): the sentence is printed and kept as the PR's note in the ship ledger.
         print(same)

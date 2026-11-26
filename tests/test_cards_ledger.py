@@ -75,7 +75,7 @@ class Tabs(unittest.TestCase):
         self.assertEqual(self.waits[-1]['asked_at'], '2026-11-26T19:39:04.000Z')
 
     def test_the_guard_returns_the_first_cards_id_with_no_row_in_panes_ledger(self):
-        record = lambda result: {'id': result, 'state': 'open'}  # noqa: E731
+        record = lambda result: {'id': result, 'state': 'open'}
         first = card_dedup.once(SESSION, 'Which fix?', CHOICES, post=lambda: 'in-first', record=record, log=lambda _: None)
         second = card_dedup.once(SESSION, '  which FIX? ', CHOICES, post=lambda: 'in-second', record=record, log=lambda _: None)
         self.assertEqual(first, 'in-first')

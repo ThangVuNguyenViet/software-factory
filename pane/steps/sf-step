@@ -509,9 +509,28 @@ def keep_merge(state, reviewed):
                            by=row and row['by'], approval=row and row['id'], patch_id=state.get('reviewed_patch_id'))  # fmt: skip
 
 
+def merged_before(state):
+    """The head this run's `ship` step merged its PR at (the run's outcome record), or '' (sf#408: Pane relaunches an ended step
+    tab and reruns its command, so a rerun after the merge must merge nothing)."""
+    path = Path(os.environ.get('PANE_SESSION_DIR') or SCRATCH) / 'sf-runs' / state.get('run', '-') / 'outcome.json'
+    try:
+        held = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return ''
+    merged = held.get('merged') or ''
+    same_pr = held.get('pr') == state.get('pr')
+    return merged if merged and same_pr and merged in (state.get('reviewed_head'), state.get('merged')) else ''
+
+
 def merge(state):
-    """The owner pressed Merge: our merge script at the head the page shows, never a merge of anything pushed after it."""
+    """The owner pressed Merge: our merge script at the head the page shows, never a merge of anything pushed after it. A rerun
+    after the merge exits 0 and merges nothing."""
     head, reviewed = git('rev-parse', 'HEAD'), state.get('reviewed_head', '')
+    done_at = merged_before(state)
+    if done_at:
+        print(f'#{state.get("pr")} is already merged at {done_at[:12]}; nothing merged again')
+        record(state, 'reviewed', f'Merged #{state["pr"]} at {done_at}.', merged=done_at)
+        return
     try:
         page_opened.check(SCRATCH, state.get('shown_page') or SCRATCH / 'review-page' / 'page.html')
     except page_opened.NotOpened as why:
@@ -541,6 +560,7 @@ def merge(state):
     if done.returncode != 0:
         raise Stop('merge-failed', f'ship merge refused #{state["pr"]}: {(done.stdout + done.stderr).strip()[-600:]}')
     merged = head if rebased else reviewed
+    state['merged'] = merged
     record(state, 'reviewed', f'Merged #{state["pr"]} at {merged}.', merged=merged)
 
 
