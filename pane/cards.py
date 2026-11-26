@@ -89,9 +89,9 @@ def asker(env=None):
     env = os.environ if env is None else env
     if env.get('PANE_ORCHESTRATION_SESSION_ID'):
         return 'orchestrator'
-    if not env.get('PANE_PANEL_ID'):
-        return 'outside'
-    return 'session' if env.get('PANE_SESSION_DIR') else 'bare'
+    if env.get('PANE_SESSION_DIR'):
+        return 'session'
+    return 'bare' if env.get('PANE_PANEL_ID') else 'outside'
 
 
 def ask(card_args):

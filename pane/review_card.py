@@ -74,8 +74,9 @@ def shown(choices):
 
 
 def in_session():
-    """A step's tab in a Pane Session hands its cards to the orchestrator: only the orchestrator asks the person there."""
-    return bool(os.environ.get('PANE_SESSION_DIR'))
+    """A step's tab in a Pane Session hands its cards to the orchestrator: only the orchestrator asks the person there. A caller
+    outside any Pane tab, or the orchestrator itself, posts the card with notify (cards.asker, retro 3)."""
+    return cards.asker() == 'session'
 
 
 def post(the_card, folder, artifact, links=(), extra=()):

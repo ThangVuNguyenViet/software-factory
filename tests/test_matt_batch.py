@@ -174,7 +174,7 @@ class MattBatch(unittest.TestCase):
         self.save(state)
 
     def step(self, name, pane, scratch=None, session=True, **files):
-        """session=False: the tab is in no Pane Session (`report` names none), so a card is a notify card."""
+        """session=False: the caller is in no Pane Session and no Pane tab, so a card is a notify card."""
         state = self.state()
         state['no_session'] = not session
         self.save(state)
@@ -186,6 +186,12 @@ class MattBatch(unittest.TestCase):
                'SHIP_LEDGER_DIR': str(self.root / 'ledger'), 'MERGE_EVENT_COMMAND': 'true',
                'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'MATT_BATCH_POLL': '0', 'FAKE_ROOT': str(self.root), 'FAKE_STEP': str(STEP), 'PANE_SESSION_ID': pane, 'PANE_SCRATCH_DIR': str(scratch),
                'PANE_SESSION_DIR': str(self.session), 'PANE_WORKSPACE_PATH': str(self.root), 'SF_CARDS_POLL': '0', 'ARCHIFY_BIN': 'none'}  # fmt: skip
+        if not session:  # a caller outside any Pane Session or tab posts notify cards (retro 3); the batch folder stays shared
+            env.pop('PANE_SESSION_DIR')
+            shared = scratch / 'matt-batches'
+            if not shared.exists():
+                self.session.joinpath('matt-batches').mkdir(parents=True, exist_ok=True)
+                shared.symlink_to(self.session / 'matt-batches')
         return subprocess.run([str(STEP), name], env=env, capture_output=True, text=True, check=False)
 
     def batch(self):
