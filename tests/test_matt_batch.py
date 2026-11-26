@@ -432,6 +432,9 @@ class MattBatch(unittest.TestCase):
         self.assertEqual([b['reused'] for b in builds], [False, True])
         self.assertEqual(builds[0]['patch'], builds[1]['patch'])
         self.assertEqual(first.replace('a' * 40, 'b' * 40).replace('a' * 12, 'b' * 12), page, 'only the sha line moved')
+        sidecar = json.loads((scratch / 'review.html.comments.json').read_text())
+        self.assertEqual(sidecar['head'], 'b' * 40, 'comments on the reused page go to the new head')
+        self.assertIn(sidecar['token'], page, 'the reused page keeps its token')
         state = self.state()
         state['diffs'] = {'10': 'diff --git a/g.ts b/g.ts\n--- a/g.ts\n+++ b/g.ts\n@@ -1 +1 @@\n-old\n+changed\n'}
         self.save(state)
