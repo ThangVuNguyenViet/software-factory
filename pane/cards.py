@@ -1,6 +1,7 @@
 """Pane Approvals cards, shared by the steps that ask the owner on them (grill-cards, sf#362; matt-batch decide, one card per PR).
 
     ask(card_args) -> result     one card, answered
+    relay(title, ...) -> result  one card a Session worker hands to its orchestrator, answered by the person
     split(items) -> [[...]]      ⌈N/4⌉ cards of 2 to 4 (`notify --questions` takes 2 to 4)
     short(text, limit)           one line, cut with … (Pane refuses a title over 160 characters)
     picks(result, count)         the label picked for each question
@@ -8,18 +9,27 @@
 
 `runpane notify` waits for the owner up to Pane's own limit, so a call has no timeout of ours. `waiting` goes on with --resume;
 Pane giving up after a wait (unavailable after waiting) posts the card again, never drops it. Unavailable at once (Approvals
-off, Pane not running, no result printed) raises Unavailable, which the step answers with its typed fallback; `ok: false` raises
+off, Pane not running, no result printed) raises Unavailable, which the step answers with its own fallback; `ok: false` raises
 Refused: the owner never saw the card, and the card is wrong, not Approvals off. PANE_RUNPANE_BIN names runpane (the tests use
 a fake). The module parses on Python 3.9 (macOS's /usr/bin/python3).
+
+In a Pane Session only the orchestrator asks the person (Pane D-79): `notify` from a step's tab comes back unavailable. `relay`
+is that tab's way: `runpane report --state blocked --question <title> --questions|--choices <json> --summary-file <status>`,
+whose needs_you gives the card its subtitle, files and Summary page; Pane shows the card at once and the orchestrator relays it.
+The answer is read back from `runpane inbox` (its `answers`, matched to this tab and card). Only the person's answer counts:
+one by Autopilot, the orchestrator or Pane is not taken, and the card is asked again.
 """
 
 import json
 import math
 import os
 import subprocess
+import time
 
 PER_CARD = 4  # notify --questions takes 2 to 4
 TITLE_MAX = 150  # Pane refuses a title over 160 characters
+PERSON = 'you'  # how `runpane inbox` names an answer the person gave
+RELAY_ASKS = 3  # a card answered by someone else is asked again this many times in all, then the step stops
 
 
 class Unavailable(Exception):
@@ -28,6 +38,10 @@ class Unavailable(Exception):
     def __init__(self, why, record=None):
         super().__init__(why)
         self.record = record
+
+
+class NoSession(Unavailable):
+    """The tab is in no Pane Session: there is no orchestrator to hand the card to, so the step posts it with notify itself."""
 
 
 class Refused(Exception):
@@ -67,6 +81,90 @@ def ask(card_args):
             reason = result['unavailable'] if isinstance(result['unavailable'], str) else ''
             raise Unavailable(reason or result.get('next') or 'notify is unavailable')
         return result
+
+
+def runpane_json(*args):
+    done = subprocess.run([runpane_bin(), *args, '--json'], capture_output=True, text=True, check=False)
+    try:
+        result = json.JSONDecoder().raw_decode(done.stdout.lstrip())[0]
+    except ValueError:
+        raise Unavailable(f'runpane {args[0]} printed no result: {(done.stderr or done.stdout).strip()[-500:]}') from None
+    if not isinstance(result, dict):
+        raise Unavailable(f'runpane {args[0]} printed {json.dumps(result)[:300]}')
+    return result
+
+
+def poll_seconds():
+    return float(os.environ.get('SF_CARDS_POLL') or 5)
+
+
+def relay(title, *, status_path, why='', choices=None, questions=None, files=(), summary=None):
+    """One card handed to the orchestrator as a blocked report, answered by the person. Returns notify's result shape
+    ({answer, answers?, note?} or {reply}), so picks() and notes() read it as they read a notify answer."""
+    needs_you = {'why': why}
+    if files:
+        needs_you['files'] = [str(f) for f in files]
+    if summary:
+        needs_you['summary'] = str(summary)
+    status_path.write_text(json.dumps({'needs_you': needs_you}, indent=1))
+    args = ['report', '--state', 'blocked', '--question', title, '--summary-file', str(status_path)]
+    args += ['--questions', json.dumps(questions)] if questions else ['--choices', json.dumps(choices)]
+    others = []
+    for _ in range(RELAY_ASKS):
+        reported = runpane_json(*args)
+        if reported.get('ok') is False or reported.get('error'):
+            error = reported.get('error')
+            why_not = (error.get('message') or error.get('code')) if isinstance(error, dict) else error
+            raise Refused(f'Pane refused the card: {why_not or json.dumps(reported)}')
+        sessions = reported.get('sessionIds') or []
+        if not sessions:
+            raise NoSession('this tab is in no Pane Session, so no orchestrator receives its question')
+        got = wait_for_answer(sessions[0], reported.get('panelId'), title, (reported.get('report') or {}).get('reportedAt') or '')
+        if got.get('by') == PERSON:
+            return as_result(got.get('answer') or '', questions or [{'title': title, 'choices': choices}])
+        others.append(got.get('by') or 'someone else')
+        print(f'"{title}" was answered by {got.get("by")}, not by you; asking again: only you answer it')
+    raise Unavailable(f'the card was answered by {", ".join(others)}, never by you, {RELAY_ASKS} times')
+
+
+def wait_for_answer(session, panel, title, asked_at):
+    """The inbox answer to this tab's card, waiting for it however long the person takes. A card that leaves the inbox with no
+    answer (closed, or the worker's report superseded) is Unavailable."""
+    seen, gone = None, 0
+    while True:
+        inbox = runpane_json('inbox', '--session', session)
+        for item in inbox.get('items') or []:
+            report = item.get('report') or {}
+            if item.get('panelId') == panel and report.get('question') and report.get('reportedAt') == asked_at:
+                seen = item.get('id')
+        for answer in inbox.get('answers') or []:
+            mine = answer.get('id') == seen if seen else answer.get('panelId') == panel and answer.get('title') == title
+            if mine and (answer.get('answeredAt') or '') >= asked_at:
+                return answer
+        gone = gone + 1 if seen and not any(item.get('id') == seen for item in inbox.get('items') or []) else 0
+        if gone >= 2:  # twice in a row: an answer recorded just after its item left is still read
+            raise Unavailable(f'"{title}" was closed without an answer')
+        time.sleep(poll_seconds())
+
+
+def as_result(text, questions):
+    """An inbox answer (`a · b — "note"`, or a typed reply) in notify's result shape. Picks that are not the card's own labels
+    are a typed reply: kept whole as a note, never guessed into a pick."""
+    head, note = text, ''
+    if text.endswith('"') and ' — "' in text:
+        head, note = text.split(' — "', 1)
+        note = note[:-1]
+    parts = head.split(' · ') if len(questions) > 1 else [head]
+    fits = len(parts) == len(questions) and all(
+        part == '—' or any(c.get('label') == part for c in q.get('choices') or []) for part, q in zip(parts, questions)
+    )
+    if not fits:
+        return {'reply': text}
+    picks = ['' if part == '—' else part for part in parts]
+    result = {'answer': picks[0], 'answers': picks} if len(questions) > 1 else {'answer': picks[0]}
+    if note:
+        result['note'] = note
+    return result
 
 
 def split(items):
