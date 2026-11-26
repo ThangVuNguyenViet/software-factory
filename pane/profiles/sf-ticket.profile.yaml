@@ -12,7 +12,7 @@
 # with no Merge of its own, so a round's changes always come back through a new page and card.
 format: pane-profile/1
 name: sf-ticket
-version: 0.3.3
+version: 0.3.4
 extends: greenfield@^1.0
 title: Build a ticket, review it, and wait for the owner's Merge
 description: The survey checks the run's worktree, the builder builds test-first, scripts run the preflight, the gate and the page, the reviewers read the head, QA tries it, and the owner merges from the review page.
