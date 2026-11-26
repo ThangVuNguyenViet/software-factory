@@ -355,5 +355,48 @@ class Replay(unittest.TestCase):
         self.assertLess(replay(early), replay(early, poll=20))
 
 
+class NamedCursor(unittest.TestCase):
+    """The queue keeper's API (fix/queue-keeper, loop/scripts/keeper.py) lives here too, so both loops share one module: these are
+    its tests from tests/test_queue_keeper.py (Watch), pointed at pane/events.py."""
+
+    def test_until_event_parses_the_event_and_skips_the_reset_line(self):
+        out = '{"kind":"_reset","generation":5}\n{"gen":6,"epoch":"e","kind":"pr.merged"}\n'
+        seen = []
+
+        def fake(cmd, **kw):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, out, '')
+
+        event = events.until_event('keeper', run=fake, runpane='rp')
+        self.assertEqual(event['kind'], 'pr.merged')
+        self.assertEqual(seen[0][:6], ['rp', 'watch', '--until-event', '--json', '--as', 'keeper'])
+        self.assertIn('pr.merged,agent.report,agent.blocked,panel.exited,pane.gone', seen[0])
+
+    def test_the_heartbeat_is_a_timeout_and_returns_none(self):
+        def slow(cmd, **kw):
+            raise subprocess.TimeoutExpired(cmd, kw['timeout'])
+
+        self.assertIsNone(events.until_event('keeper', timeout_s=1, run=slow))
+
+    def test_a_failed_watch_waits_out_the_heartbeat_instead_of_spinning(self):
+        waited = []
+
+        def failed(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 1, '', 'daemon down')
+
+        self.assertIsNone(events.until_event('keeper', timeout_s=600, run=failed, sleep=waited.append))
+        self.assertGreater(waited[0], 590)
+
+    def test_the_cursor_handles_each_event_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cursor = events.Handled(Path(tmp) / 'c.json')
+            event = {'gen': 6, 'epoch': 'e', 'kind': 'pr.merged'}
+            self.assertTrue(cursor.fresh(event))
+            cursor.mark(event)
+            self.assertFalse(cursor.fresh(event))
+            self.assertTrue(cursor.fresh({'gen': 7, 'epoch': 'e'}))
+            self.assertTrue(cursor.fresh({'gen': 1, 'epoch': 'reset'}), 'a new journal epoch starts over')
+
+
 if __name__ == '__main__':
     unittest.main()
