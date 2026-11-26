@@ -76,6 +76,7 @@ class PageWatchesThePr(unittest.TestCase):
             'cards.py',
             'card_dedup.py',  # cards imports it (#417)
             'review_card.py',
+            'approvals.py',  # review_card imports it (#412)
             'choices.py',
         ):
             (self.sf / 'pane' / module).write_text((ROOT / 'pane' / module).read_text())

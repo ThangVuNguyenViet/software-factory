@@ -294,7 +294,9 @@ def _relay(title, args, questions, choices, resume, on_posted):
             on_posted(posted)
         got = wait_for_answer(posted['session'], posted['panel'], title, posted['asked_at'])
         if got.get('by') == PERSON:
-            return as_result(got.get('answer') or '', questions or [{'title': title, 'choices': choices}])
+            # who answered and the card's id travel with the answer, so a PR's decision is kept as the person's (sf#412)
+            return {**as_result(got.get('answer') or '', questions or [{'title': title, 'choices': choices}]), 'by': PERSON,
+                    'approval': got.get('id')}  # fmt: skip
         others.append(got.get('by') or 'someone else')
         print(f'"{title}" was answered by {got.get("by")}, not by you; asking again: only you answer it')
     raise Unavailable(f'the card was answered by {", ".join(others)}, never by you, {RELAY_ASKS} times')

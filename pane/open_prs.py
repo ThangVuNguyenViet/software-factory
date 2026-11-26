@@ -41,6 +41,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
+import approvals
 import batch_page
 import branches
 import ledger
@@ -470,14 +471,51 @@ def act(repo, report, world):
     save_state(repo, state)
 
 
-def merge_refusal(repo, pr, head, diff=''):
-    """Why `repo#pr` must not merge at `head` (no Merge answer recorded for that head or its patch-id), or None. An exempt repo: None."""
-    if not required(source_for(repo, load_sources())):
+def merge_refusal(repo, pr, head, diff='', patch=None, answers=None, sources=None):
+    """THE merge check (sf#412): why `repo#pr` must not merge at `head`, or None. Every merge path calls it: bin/ship merge
+    (libexec/ship-merge), matt-batch merge and the gh shim (libexec/gh-shim).
+
+    It passes only on a Merge answered by the person for this head, or for an earlier head with the same patch-id (`patch`, else
+    `git patch-id` of `diff`): either a decision in the ship ledger whose `by` is the person, or an answered card in Pane's approvals
+    (pane/approvals.py; `answers` stands in for them) that links this PR and names that head. Pane has the last word on who answered
+    a card the ledger names by its approval id. An answer by Autopilot, the orchestrator or anyone else never merges, nor does one
+    whose answerer was not recorded. A repository whose review artifact is optional (software-factory) is exempt: None."""
+    if not required(source_for(repo, load_sources() if sources is None else sources)):
         return None
-    found = decision_for(repo, pr, head, patch_id(diff))
-    if not found or found.get('pick') != MERGE:
-        return f'{repo}#{pr} has no Merge answer from the person for head {head[:12]}'
-    return None
+    pid = patch if patch is not None else patch_id(diff)
+    records = [(sha, r) for sha, r in decisions(repo, pr) if sha == head or (pid and pid in (r.get('patchId'), r.get('patch_id')))]
+    rows = approvals.answered() if answers is None else answers
+    by_id = {row['id']: row for row in rows or []}
+    merges = []  # (who answered, where it is recorded)
+    for sha, record in records:
+        if record.get('pick') == MERGE:
+            row = by_id.get(record.get('approval'))
+            merges.append((row['by'] if row else record.get('by'), f'ledger decision at {sha[:12]}'))
+    patched = {sha for sha, r in decisions(repo, pr) if pid and pid in (r.get('patchId'), r.get('patch_id'))}
+    for row in rows or []:
+        if approvals.is_merge(row) and approvals.about(row, repo, pr):
+            named = approvals.shas(row)
+            if any(head.startswith(sha) or any(full.startswith(sha) for full in patched) for sha in named):
+                merges.append((row['by'], f'card {row.get("qn") or row["id"]}'))
+    if any(who == approvals.PERSON for who, _ in merges):
+        return None
+    if merges:
+        said = '; '.join(
+            f'the Merge was answered by {who}, not by the person ({where})'
+            if who
+            else f'the Merge is there, but who answered was not recorded ({where})'
+            for who, where in merges
+        )
+        return (
+            f"{repo}#{pr} at {head[:12]} cannot merge: {said}. Only the person's own Merge on the PR's card merges it; ask them on it again"
+        )
+    others = [r.get('pick') for _, r in records if r.get('pick')]
+    if others:
+        return f'{repo}#{pr} at {head[:12]} was decided {others[-1]}, not Merge'
+    return (
+        f'{repo}#{pr} has no decision for head {head[:12]}: no Merge answer from the person for this head or its patch-id. '
+        'Its review page needs its own card, answered Merge by the person, first'
+    )
 
 
 # Output --------------------------------------------------------------------------------------------------------------------------

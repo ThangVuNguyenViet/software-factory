@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""`gh` for agents, first on PATH (sf#412): a merge runs the one merge check first, everything else is gh itself.
+
+`gh pr merge [<number>|<url>|<branch>] [--repo OWNER/NAME] ...` and a write to the merge API through `gh api` (`-X PUT
+repos/O/N/pulls/K/merge`) are refused, exit 1 with the reason on stderr, unless pane/open_prs.py `merge_refusal` passes: the
+person's own Merge on the PR's card for its head or patch-id (an Autopilot answer, or none, never merges; software-factory is
+exempt). Orchestrators and workers in any harness (Pi, Claude Code, Codex) run gh through PATH, so this holds where the Claude
+Code hook (libexec/merge-guard) does not reach. Every other command runs the real gh unchanged.
+
+The real gh is SF_REAL_GH, else the first `gh` on PATH that is not this shim. Install it as `gh` in a folder ahead of the real
+one: `bin/harness merge-guard install-shim` (default ~/.local/bin); `bin/harness merge-guard check-shim` says whether `gh` on PATH
+is the shim.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parent.parent / 'pane'))
+
+MERGE_PATH = re.compile(r'(?:^|/)repos/([^/\s]+/[^/\s]+)/pulls/(\d+)/merge\b')
+PR_URL = re.compile(r'github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)')
+VALUE_FLAGS = {'-R', '--repo', '-b', '--body', '-F', '--body-file', '-t', '--subject', '-A', '--author-email', '--match-head-commit'}
+
+
+def real_gh():
+    if os.environ.get('SF_REAL_GH'):
+        return os.environ['SF_REAL_GH']
+    for folder in os.environ.get('PATH', '').split(os.pathsep):
+        candidate = Path(folder or '.') / 'gh'
+        if candidate.is_file() and os.access(candidate, os.X_OK) and candidate.resolve() != HERE:
+            return str(candidate)
+    sys.exit('gh-shim: no real gh on PATH (set SF_REAL_GH)')
+
+
+def flag(args, *names):
+    for i, arg in enumerate(args):
+        for name in names:
+            if arg == name and i + 1 < len(args):
+                return args[i + 1]
+            if arg.startswith(name + '=') and name.startswith('--'):
+                return arg.split('=', 1)[1]
+    return None
+
+
+def selector(args):
+    """The PR argument of `pr merge`: the first word that is not a flag or a flag's value."""
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        if arg in VALUE_FLAGS:
+            skip = True
+            continue
+        if not arg.startswith('-'):
+            return arg
+    return None
+
+
+def gh_json(gh, *args):
+    done = subprocess.run([gh, *args], capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise SystemExit(f'gh-shim: the merge was not checked, so it did not run: gh {" ".join(args)} failed: {done.stderr.strip()[-300:]}')
+    return json.loads(done.stdout)
+
+
+def merge_target(args):
+    """(repo, pr selector) when the command merges a PR, else None."""
+    if args[:2] == ['pr', 'merge']:
+        rest = args[2:]
+        return flag(rest, '-R', '--repo'), selector(rest) or ''
+    if args[:1] == ['api']:
+        for arg in args[1:]:
+            found = MERGE_PATH.search(arg)
+            if found:
+                method = (flag(args, '-X', '--method') or '').upper()
+                fields = any(a in ('-f', '-F', '--field', '--raw-field', '--input') for a in args)
+                if (method or ('POST' if fields else 'GET')) != 'GET':
+                    return found.group(1), found.group(2)
+    return None
+
+
+def refusal(gh, repo, chosen):
+    """Why this merge must not run, or None; it reads the PR's head and diff with the real gh, then runs the one check."""
+    import open_prs
+
+    url = PR_URL.search(chosen or '')
+    if url:
+        repo, chosen = url.group(1), url.group(2)
+    where = ['--repo', repo] if repo else []
+    view = gh_json(gh, 'pr', 'view', *([chosen] if chosen else []), *where, '--json', 'number,headRefOid,url')
+    found = PR_URL.search(view.get('url') or '')
+    repo = found.group(1) if found else repo
+    if not repo:
+        return f'could not tell which repository PR {chosen or "(current branch)"} is in'
+    number, head = view['number'], view['headRefOid']
+    diff = subprocess.run([gh, 'pr', 'diff', str(number), '--repo', repo], capture_output=True, text=True, check=False).stdout
+    return open_prs.merge_refusal(repo, number, head, diff)
+
+
+def main(args):
+    gh = real_gh()
+    target = merge_target(args)
+    if target:
+        why = refusal(gh, *target)
+        if why:
+            print(f'gh-shim: the merge was refused: {why}', file=sys.stderr)
+            return 1
+    os.execv(gh, [gh, *args])
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
