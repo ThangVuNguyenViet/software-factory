@@ -68,13 +68,15 @@ class Pane:
     reviewer = False  # the code review is the profile's review step
     unreachable = None
 
-    def __init__(self, profile=None, binary=None, folder=None, env=None):
+    def __init__(self, profile=None, binary=None, folder=None, env=None, joins=None):
         env = os.environ if env is None else env
         self.profile = profile or 'sf-ticket'
         self.binary = binary or env.get('SF_RUNPANE') or 'runpane'
         self.folder = Path(folder) if folder else state_dir(env)
         self.session = env.get('PANE_SESSION_ID') or None
-        self.joins = caller_session(env)  # the Session a started run joins; none: Pane makes a new one for the launch
+        # The Session a started run joins: `joins` (the queue keeper passes the repo's own Session), else the caller's; none: Pane
+        # makes a new one for the launch.
+        self.joins = joins or caller_session(env)
 
     def call(self, *args, timeout=120):
         """One runpane call; a missing or stuck binary is an exit 127 or 1, never a crash."""

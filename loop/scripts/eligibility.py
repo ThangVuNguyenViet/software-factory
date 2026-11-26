@@ -46,6 +46,31 @@ ENDS_LIKE_A_PATH = re.compile(r'/$|\.\w+$')
 TRAILER = re.compile(r'(?im)^\s*Ticket:\s*#?(\d+)\b|\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b')
 
 
+# The queue keeper's rule (keeper.py, owner 2026-11-26): an open issue labelled `ready-for-agent` with none of these, every blocker
+# closed, no open PR and no worker running for it is workable, and a workable ticket is always queued or running.
+WORKABLE_LABEL = 'ready-for-agent'
+HOLD_LABELS = ('needs-info', 'needs-triage', 'needs-human', 'ready-for-human', 'parked',
+               'wayfinder:map', 'wayfinder:grilling', 'wayfinder:research', 'wayfinder:prototype')  # fmt: skip
+
+
+def workable(labels, open_state=True, open_blockers=(), open_pulls=(), running=False):
+    """(True, 'workable') or (False, why not), checked in the order the owner listed the rule."""
+    if not open_state:
+        return False, 'closed'
+    if WORKABLE_LABEL not in labels:
+        return False, f'not labelled {WORKABLE_LABEL}'
+    held = [name for name in HOLD_LABELS if name in labels]
+    if held:
+        return False, 'labelled ' + ', '.join(held)
+    if open_blockers:
+        return False, 'blocked by ' + ', '.join(f'#{n}' for n in open_blockers)
+    if open_pulls:
+        return False, 'open PR ' + ', '.join(f'#{n}' for n in open_pulls)
+    if running:
+        return False, 'running'
+    return True, 'workable'
+
+
 def settings(spec):
     return {**DEFAULTS, **(spec.get('eligibility') or {})}
 

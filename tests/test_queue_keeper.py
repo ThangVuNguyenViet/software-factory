@@ -1,0 +1,307 @@
+"""The queue keeper (loop/scripts/keeper.py, owner 2026-11-26): every workable open ticket is queued or running, in code.
+Fakes stand in for gh, runpane and the Mac's memory; nothing here reaches the network or starts a worker."""
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
+
+import eligibility
+import harness
+import keeper
+import pane_watch
+
+THIS_SESSION = '__orchestration_session_52e69bfb-d8d6-488e-8241-13c22af598f3__'
+BARON = '__orchestration_session_464027ee-a1e5-40f0-92f2-97bc84f4c7c0__'
+CAREHUB = '__orchestration_session_79e4d422-03f9-41a1-a645-7ffa2ec2108f__'
+SOURCES = {
+    'baron': {'remote': 'https://github.com/o/baron', 'trackers': [], 'keeper': {'session': BARON}},
+    'hackathon': {'remote': 'https://github.com/o/hackathon', 'trackers': [], 'keeper': {'session': CAREHUB}},
+}
+
+
+def issue(number, labels=('ready-for-agent',), body='', created='2026-11-01T00:00:00Z', blocking=0, blocked_by=0):
+    return {
+        'number': number, 'title': f'Ticket {number}', 'body': body, 'html_url': f'https://github.com/o/x/issues/{number}',
+        'labels': [{'name': n} for n in labels], 'created_at': created, 'updated_at': created, 'assignees': [],
+        'issue_dependencies_summary': {'blocking': blocking, 'blocked_by': blocked_by},
+    }  # fmt: skip
+
+
+class FakeWorld:
+    def __init__(self, issues=None, closed=(), pulls=(), panes=(), runs=(), free=16.0, refuse=()):
+        self.by_slug = issues or {}
+        self.closed = set(closed)
+        self._pulls = list(pulls)
+        self._panes, self._runs = list(panes), list(runs)
+        self.free = free
+        self.refuse = set(refuse)
+        self.started, self.posted = [], []
+
+    def issues(self, slug):
+        return self.by_slug.get(slug, [])
+
+    def dependency_blockers(self, slug, number):
+        return [(slug, 1)]
+
+    def is_open(self, slug, number):
+        return (slug, number) not in self.closed
+
+    def pulls(self, sources):
+        return self._pulls
+
+    def panes(self):
+        return self._panes
+
+    def runs(self):
+        return self._runs
+
+    def free_gb(self):
+        return self.free
+
+    def gate(self, ticket):
+        return ['no Base line'] if ticket['number'] in self.refuse else []
+
+    def start(self, ticket, session, profile, sources):
+        self.started.append((ticket['repo'], ticket['number'], session))
+        return True, 'run-1'
+
+    def post(self, title, context, links):
+        self.posted.append((title, context))
+        return True
+
+
+def run(world, sources=SOURCES, state=None, now=1000.0, config=None, dry_run=False):
+    state = {} if state is None else state
+    return keeper.run_once(sources, config, world, state, now=now, dry_run=dry_run, env={})
+
+
+class LabelFilter(unittest.TestCase):
+    def test_only_open_ready_for_agent_without_a_hold_label_is_workable(self):
+        self.assertEqual(eligibility.workable(['ready-for-agent', 'wayfinder:task']), (True, 'workable'))
+        self.assertEqual(eligibility.workable(['ready-for-agent'], open_state=False), (False, 'closed'))
+        self.assertFalse(eligibility.workable(['bug'])[0])
+        for held in ('needs-info', 'needs-triage', 'needs-human', 'ready-for-human', 'parked', 'wayfinder:map', 'wayfinder:grilling',
+                     'wayfinder:research', 'wayfinder:prototype'):  # fmt: skip
+            ok, why = eligibility.workable(['ready-for-agent', held])
+            self.assertFalse(ok, held)
+            self.assertIn(held, why)
+
+    def test_a_held_issue_is_listed_but_never_started(self):
+        world = FakeWorld({'o/baron': [issue(1, ('ready-for-agent', 'parked')), issue(2)]})
+        report, _ = run(world)
+        self.assertEqual(world.started, [('baron', 2, BARON)])
+        self.assertEqual(report['repos']['baron']['queue'][0]['state'], 'held')
+
+
+class Blockers(unittest.TestCase):
+    def test_body_blockers_reads_a_line_and_a_section(self):
+        self.assertEqual(keeper.body_blockers('Blocked by: o/other#249', 'o/r'), [('o/other', 249)])
+        self.assertEqual(
+            keeper.body_blockers('## Blocked by\n\n- #240 (the page)\n- #241\n\n## Next\n#9', 'o/r'), [('o/r', 240), ('o/r', 241)]
+        )
+        self.assertEqual(keeper.body_blockers('No blockers here, see #5.', 'o/r'), [])
+
+    def test_an_open_blocker_holds_a_ticket_and_a_closed_one_does_not(self):
+        world = FakeWorld({'o/baron': [issue(3, body='Blocked by #7'), issue(4, body='Blocked by #8')]}, closed={('o/baron', 8)})
+        report, _ = run(world)
+        rows = {r['number']: r for r in report['repos']['baron']['queue']}
+        self.assertEqual(rows[3]['why'], 'blocked by #7')
+        self.assertEqual(world.started, [('baron', 4, BARON)])
+
+    def test_githubs_dependencies_count_too(self):
+        world = FakeWorld({'o/baron': [issue(5, blocked_by=1)]})
+        report, _ = run(world)
+        self.assertEqual(report['repos']['baron']['queue'][0]['why'], 'blocked by #1')
+        self.assertEqual(world.started, [])
+
+
+class OpenPullAndRunning(unittest.TestCase):
+    def test_a_ticket_with_an_open_pr_is_skipped(self):
+        pulls = [{'number': 94, 'state': 'OPEN', 'repo': 'baron', 'title': 'x', 'body': 'Closes #9', 'headRefName': 'b'}]
+        world = FakeWorld({'o/baron': [issue(9), issue(10)]}, pulls=pulls)
+        report, _ = run(world)
+        rows = {r['number']: r for r in report['repos']['baron']['queue']}
+        self.assertEqual((rows[9]['why'], rows[9]['prs']), ('open PR #94', [94]))
+        self.assertEqual(world.started, [('baron', 10, BARON)])
+
+    def test_a_ticket_a_worker_pane_or_run_holds_is_running(self):
+        panes = [{'paneId': 'p1', 'name': 'ticket-11', 'repoName': 'baron', 'status': 'running'}]
+        runs = [{'id': 'r1', 'paneId': 'p2', 'state': 'running', 'prompt': 'Ticket: o/baron#12 build it'}]
+        world = FakeWorld({'o/baron': [issue(11), issue(12), issue(13)]}, panes=panes, runs=runs)
+        report, _ = run(world)
+        states = {r['number']: r['state'] for r in report['repos']['baron']['queue']}
+        self.assertEqual(states, {11: 'running', 12: 'running', 13: 'running'})
+        self.assertEqual(world.started, [('baron', 13, BARON)])
+        self.assertEqual(report['running'], 3)
+
+
+class Cap(unittest.TestCase):
+    def test_starts_until_the_cap_most_unblocking_then_oldest_across_repos(self):
+        world = FakeWorld({
+            'o/baron': [issue(1, created='2026-11-03T00:00:00Z'), issue(2, created='2026-11-01T00:00:00Z'), issue(3, blocking=2, created='2026-11-09T00:00:00Z')],
+            'o/hackathon': [issue(7), issue(8)],
+        })  # fmt: skip
+        report, _ = run(world)
+        self.assertEqual([s[:2] for s in world.started], [('baron', 3), ('hackathon', 7), ('baron', 2), ('hackathon', 8)])
+        self.assertEqual(report['cap'], 4)
+        self.assertEqual([r['state'] for r in report['repos']['baron']['queue'] if r['number'] == 1], ['queued'])
+
+    def test_running_workers_count_against_the_cap(self):
+        panes = [{'paneId': f'p{n}', 'name': f'ticket-{n}', 'repoName': 'hackathon', 'status': 'running'} for n in (50, 51, 52)]
+        world = FakeWorld({'o/baron': [issue(1), issue(2)]}, panes=panes)
+        run(world)
+        self.assertEqual(len(world.started), 1)
+
+    def test_the_low_memory_cap_is_a_pure_function_of_free_memory(self):
+        self.assertEqual([keeper.cap_for(gb) for gb in (16, 3.0, 2.9, 2.0, 1.2, 0.5, None)], [4, 4, 2, 2, 1, 0, 4])
+        world = FakeWorld({'o/baron': [issue(1), issue(2), issue(3)]}, free=1.5)
+        report, _ = run(world)
+        self.assertEqual((report['cap'], len(world.started)), (1, 1))
+
+    def test_free_memory_is_read_from_vm_stat(self):
+        out = 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:  65536.\nPages inactive:  65536.\nPages wired down: 9.\n'
+        found = keeper.free_memory_gb(run=lambda *a, **k: subprocess.CompletedProcess(a, 0, out, ''))
+        self.assertAlmostEqual(found, 2.0)
+
+
+class Breach(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name)
+
+    def once(self, world, now, sources=SOURCES):
+        return keeper.once(world=world, sources=sources, config=dict(keeper.DEFAULTS), out=self.out, now=now, env={})
+
+    def test_posted_once_deduplicated_and_the_pass_exits_non_zero(self):
+        refused = FakeWorld({'o/baron': [issue(1)]}, refuse={1})
+        _, first = self.once(refused, now=0)
+        self.assertEqual((first, refused.posted), (0, []), 'the first 10 minutes are a grace period')
+        _, code = self.once(refused, now=11 * 60)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(refused.posted), 1)
+        title, context = refused.posted[0]
+        self.assertIn('baron', title)
+        self.assertIn('#1', context)
+        self.assertIn('no Base line', context)
+        _, again = self.once(refused, now=30 * 60)
+        self.assertEqual((again, len(refused.posted)), (1, 1), 'an unchanged breach exits 1 and posts no second card')
+
+    def test_a_new_reason_posts_again_and_a_cleared_repo_resets(self):
+        world = FakeWorld({'o/baron': [issue(1)]}, refuse={1})
+        self.once(world, now=0)
+        self.once(world, now=11 * 60)
+        world.refuse = set()
+        world.start = lambda *a: (False, 'machine_busy')
+        self.once(world, now=12 * 60)
+        self.assertEqual(len(world.posted), 2)
+        self.assertIn('machine_busy', world.posted[1][1])
+        world.by_slug = {}
+        _, code = self.once(world, now=13 * 60)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads((self.out / 'state.json').read_text())['since'], {})
+
+    def test_a_full_cap_is_no_breach(self):
+        panes = [{'paneId': f'p{n}', 'name': f'ticket-{n}', 'repoName': 'hackathon', 'status': 'running'} for n in range(60, 64)]
+        world = FakeWorld({'o/baron': [issue(1)]}, panes=panes)
+        self.once(world, now=0)
+        _, code = self.once(world, now=60 * 60)
+        self.assertEqual((code, world.posted, world.started), (0, [], []))
+
+    def test_the_queue_is_written_as_json_and_html(self):
+        world = FakeWorld({'o/baron': [issue(1), issue(2, ('ready-for-agent', 'needs-info'))]})
+        self.once(world, now=0)
+        data = json.loads((self.out / 'baron.json').read_text())
+        self.assertEqual([(r['number'], r['state']) for r in data['queue']], [(1, 'running'), (2, 'held')])
+        page = (self.out / 'baron.html').read_text()
+        self.assertTrue(page.startswith('<!doctype html>'))
+        self.assertIn('labelled needs-info', page)
+
+
+class Routing(unittest.TestCase):
+    def test_each_worker_joins_its_repos_session(self):
+        world = FakeWorld({'o/baron': [issue(1)], 'o/hackathon': [issue(2)]})
+        run(world)
+        self.assertEqual(sorted(world.started), [('baron', 1, BARON), ('hackathon', 2, CAREHUB)])
+
+    def test_never_this_session_and_none_without_one(self):
+        sources = {
+            'software-factory': {'remote': 'https://github.com/o/sf', 'trackers': [], 'keeper': {'session': THIS_SESSION}},
+            'nestle-vn': {'remote': 'https://github.com/o/n', 'trackers': [], 'keeper': {'session': None}},
+        }
+        world = FakeWorld({'o/sf': [issue(1)], 'o/n': [issue(2)]})
+        report, _ = run(world, sources=sources)
+        self.assertEqual(world.started, [])
+        self.assertIn('no Session', report['repos']['software-factory']['why_not'])
+        self.assertIn('no Session', report['repos']['nestle-vn']['why_not'])
+
+    def test_the_harness_launches_into_the_session_it_is_given_not_the_callers(self):
+        pane = harness.Pane(binary='runpane', env={'PANE_SESSION_DIR': f'/x/{THIS_SESSION}'}, joins=BARON)
+        command = pane.command('Ticket: baron#1', '/tmp')
+        self.assertEqual(command[command.index('--session') + 1], BARON)
+
+    def test_the_real_sources_route_each_repo_to_its_own_session(self):
+        sources = json.loads((ROOT / 'loop' / 'ticket-sources.json').read_text())
+        config = dict(keeper.DEFAULTS)
+        self.assertEqual(keeper.session_for('baron', sources['baron'], config, env={}), BARON)
+        self.assertEqual(keeper.session_for('hackathon', sources['hackathon'], config, env={}), CAREHUB)
+        self.assertEqual(
+            keeper.session_for('nestle-vn', sources['nestle-vn'], config, env={}),
+            '__orchestration_session_dac43fd2-f120-485a-ba34-ac77d525be41__',
+        )
+        self.assertIn('keeper', sources['software-factory'])
+        for repo, source in sources.items():
+            self.assertNotEqual(keeper.session_for(repo, source, config, env={}), THIS_SESSION)
+
+    def test_dry_run_starts_nothing(self):
+        world = FakeWorld({'o/baron': [issue(1)]})
+        report, _ = run(world, dry_run=True)
+        self.assertEqual(world.started, [])
+        self.assertIn('dry', report['repos']['baron']['why_not'])
+
+
+class Watch(unittest.TestCase):
+    def test_until_event_parses_the_event_and_skips_the_reset_line(self):
+        out = '{"kind":"_reset","generation":5}\n{"gen":6,"epoch":"e","kind":"pr.merged"}\n'
+        seen = []
+
+        def fake(cmd, **kw):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, out, '')
+
+        event = pane_watch.until_event('keeper', run=fake, runpane='rp')
+        self.assertEqual(event['kind'], 'pr.merged')
+        self.assertEqual(seen[0][:6], ['rp', 'watch', '--until-event', '--json', '--as', 'keeper'])
+        self.assertIn('pr.merged,agent.report,agent.blocked,panel.exited,pane.gone', seen[0])
+
+    def test_the_heartbeat_is_a_timeout_and_returns_none(self):
+        def slow(cmd, **kw):
+            raise subprocess.TimeoutExpired(cmd, kw['timeout'])
+
+        self.assertIsNone(pane_watch.until_event('keeper', timeout_s=1, run=slow))
+
+    def test_a_failed_watch_waits_out_the_heartbeat_instead_of_spinning(self):
+        waited = []
+        failed = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, '', 'daemon down')
+        self.assertIsNone(pane_watch.until_event('keeper', timeout_s=600, run=failed, sleep=waited.append))
+        self.assertGreater(waited[0], 590)
+
+    def test_the_cursor_handles_each_event_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cursor = pane_watch.Cursor(Path(tmp) / 'c.json')
+            event = {'gen': 6, 'epoch': 'e', 'kind': 'pr.merged'}
+            self.assertTrue(cursor.fresh(event))
+            cursor.mark(event)
+            self.assertFalse(cursor.fresh(event))
+            self.assertTrue(cursor.fresh({'gen': 7, 'epoch': 'e'}))
+            self.assertTrue(cursor.fresh({'gen': 1, 'epoch': 'reset'}), 'a new journal epoch starts over')
+
+
+if __name__ == '__main__':
+    unittest.main()
