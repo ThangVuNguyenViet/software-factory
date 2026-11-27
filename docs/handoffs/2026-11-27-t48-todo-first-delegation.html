@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Handoff: T-48 to-do-first delegation</title>
+<style>body{font:15px/1.5 -apple-system,system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;color:#222}h1{font-size:1.4rem}h2{font-size:1.1rem;margin-top:1.6rem}code,pre{font:13px ui-monospace,Menlo,monospace;background:#f4f4f4}pre{padding:.7rem;overflow-x:auto;white-space:pre-wrap}td,th{text-align:left;padding:.3rem .6rem;border-bottom:1px solid #ddd}</style></head>
+<body>
+<h1>Handoff: T-48: agents prefer to-dos when delegating</h1>
+<p>2026-11-27 · Session "T-48 · Agents prefer to-dos when delegating" · requested by "Fix approval noise in software-factory orchestrator" · <b>Accepted and done</b></p>
+
+<h2>What changed</h2>
+<p>The person approved two instruction edits word for word (plan: <code>todo-first-delegation.html</code> in Session 52e69bfb). Both files are local to this Mac and are not in any repo:</p>
+<table>
+<tr><th>File</th><th>Change</th></tr>
+<tr><td><code>~/.pane/autopilot/instructions.md</code></td><td>Line 5 appended; lines 1–4 unchanged</td></tr>
+<tr><td><code>~/AGENTS.md</code></td><td>New <code>## Delegation (owner, 2026-11-27)</code> section (a heading and 4 bullets) between <code>## Tool use</code> and <code>## UI copy</code>. Nothing else changed.</td></tr>
+</table>
+
+<h2>Diff (git diff --no-index against copies taken before the edit)</h2>
+<pre>~/.pane/autopilot/instructions.md
++Create new work that has a finish line (a fix, a ticket, a trial, a PR) as a to-do with --agent pi and done-when checks, not as a plain Session. Use a plain Session only for open-ended discussion or research, and for a project home I ask for by name.
+
+~/AGENTS.md  @@ -9,6 +9,12 @@ (after ## Tool use)
++## Delegation (owner, 2026-11-27)
++- Hand finishable work to a to-do: `runpane todos create "&lt;title&gt;" --agent pi --done-when "&lt;check&gt;" --attach &lt;brief&gt;`. Pane's supervisor and load gate then keep it moving, and its questions come back to you as its requester.
++- Inside a Session that is itself a to-do, split work into sub-to-dos (`--parent T-n`) instead.
++- Start a Pane worker yourself only for work you drive step by step in this Session: a merge train, a rebase of your own PR, a quick check.
++- Keep discussion and research in the Session's own chat; turn what comes out of it into to-dos.
++</pre>
+
+<h2>Worktrees</h2>
+<table>
+<tr><th>Worktree / branch</th><th>Result</th></tr>
+<tr><td>software-factory <code>t48-agents-md</code> (Pane d5ecb8e0)</td><td>0 commits ahead of origin/main and no uncommitted changes (the edit was to ~/AGENTS.md, outside the repo). Pane archived; nothing to merge.</td></tr>
+</table>
+<p>No branch was kept as wip/. This work wrote no handoff or resume scripts.</p>
+
+<h2>To-dos</h2>
+<ul><li>T-48: accepted by the person, archived, done.</li><li>T-49 (sub-to-do, ~/AGENTS.md edit): done.</li></ul>
+
+<h2>Resume notes</h2>
+<p>Nothing is open. To undo either edit, delete the added lines shown above. Neither file is under version control, so this page is the record.</p>
+</body></html>
