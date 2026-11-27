@@ -27,6 +27,7 @@ WORKTREE = Path(os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd()).resolve()
 SCRATCH = Path(os.environ.get('PANE_SCRATCH_DIR') or WORKTREE / '.pane' / 'scratch')
 RUNPANE = os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import pi_only
 import proposals
 import review_card
 import workers
@@ -299,6 +300,9 @@ def main():
             time.sleep(POLL)
     except proposals.NotApproved as why:
         print(f'research-handoff: nothing launched, not approved: {why}', file=sys.stderr)
+        return 1
+    except pi_only.NotPi as why:
+        print(f'research-handoff: nothing launched: {why}', file=sys.stderr)
         return 1
     if done.returncode != 0:
         print(f'runpane profiles launch failed: {(done.stderr or done.stdout).strip()}', file=sys.stderr)

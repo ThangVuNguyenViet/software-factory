@@ -16,6 +16,9 @@ refuses (proposals.NotApproved, before any runpane call) unless pane/proposals.p
 marked Start. An idea gets its approval from a proposal page and its card (proposals.ask); a start the person already chose on a card
 records it with proposals.from_answer.
 
+Every worker is Pi (person, 2026-11-26, sf#415): `launch` refuses (pi_only.NotPi, before any runpane call) a launch whose extra
+arguments name another CLI (--harness, --agent-harness, --command); the profiles run every agent on pi.
+
 Nothing here calls `panes create` or `panels create`: software-factory starts workers only as profile runs. Parses on Python 3.9.
 """
 
@@ -24,6 +27,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import pi_only
 import proposals
 import worker_cap
 import worker_contract
@@ -76,7 +80,8 @@ def launch(binary, profile, prompt, *, approval, workstream, session=None, repo=
     ({'queued': True, 'position': n, 'queue_id': id}, a completed process with exit 0) and `drain_queue` starts it when a slot frees.
     `cap=False` is the drain's own start. Otherwise a profile run in the caller's Session (or the new one Pane makes), its Pane associated with that Session. Returns the launch's
     JSON and the completed process; result['joined'] says whether the association went through. Raises proposals.NotApproved, with
-    nothing launched, unless `approval` is a recorded approval that marks `workstream` Start."""
+    nothing launched, unless `approval` is a recorded approval that marks `workstream` Start, and pi_only.NotPi when `extra` would
+    start an agent on a CLI other than pi."""
     proposals.require(approval, workstream)
     if cap and repo is not None:
         panes = running_panes(binary)
@@ -95,6 +100,7 @@ def launch(binary, profile, prompt, *, approval, workstream, session=None, repo=
     if session:
         args += ['--session', session]
     args += [*extra, '--yes']
+    pi_only.require(args)
     result, done = call(binary, *args, timeout=timeout)
     run = result.get('run') or {}
     if done.returncode == 0 and run:
