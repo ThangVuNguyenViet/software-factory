@@ -1,0 +1,53 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>T-66 handoff</title>
+<style>body{font:15px/1.55 -apple-system,system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 20px;color:#1d1d1f}
+h1{font-size:22px;margin-bottom:4px}h2{font-size:16px;margin-top:28px;border-bottom:1px solid #ddd;padding-bottom:4px}
+.meta{color:#666;font-size:13px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:6px 8px;text-align:left;font-size:14px}
+th{background:#f5f5f7}code,pre{font:13px ui-monospace,Menlo,monospace;background:#f5f5f7;border-radius:4px}code{padding:1px 4px}pre{padding:10px;overflow-x:auto}
+.ok{color:#1a7f37;font-weight:600}</style></head><body>
+<h1>T-66 · Token-cost retro tickets: handoff</h1>
+<p class="meta">Session __orchestration_session_778f314c-7d4c-4a11-955d-33979e839001__ · written 27 Nov 2026 · repo copy: software-factory/docs/handoffs/2026-11-27-t66-token-retro-tickets.html</p>
+
+<h2>Where it stands</h2>
+<p class="ok">Done. You accepted T-66, and it is marked done. The Session is archived.</p>
+<ul>
+<li>The six recommendations that needed a ticket are filed in software-factory and linked from the retro page.</li>
+<li><code>bin/sdlc retro-check</code> exits 0 on the Markdown copy of the retro. I reran it myself.</li>
+<li>Sub-to-do T-69 is done. Its worker Pane <code>t66-token-retro-tickets</code> was archived clean, with no commits and no PR.</li>
+<li>No code, config or model defaults were changed by this Session.</li>
+</ul>
+<table><tr><th>Rec</th><th>Issue</th><th>State now</th></tr>
+<tr><td>R1 Sonnet as default for Pi orchestrators and their workers</td><td><a href="https://github.com/ThangVuNguyenViet/software-factory/issues/424">sf#424</a></td><td>Closed by PR #430 (T-70, outside this Session)</td></tr>
+<tr><td>R2 Pane records Pi usage, Claude weekly %, roles (Pane work)</td><td><a href="https://github.com/ThangVuNguyenViet/software-factory/issues/425">sf#425</a></td><td>Open</td></tr>
+<tr><td>R3 Daily usage ledger</td><td><a href="https://github.com/ThangVuNguyenViet/software-factory/issues/426">sf#426</a></td><td>Open</td></tr>
+<tr><td>R5 Orchestrator handoff at 150k context</td><td><a href="https://github.com/ThangVuNguyenViet/software-factory/issues/427">sf#427</a></td><td>Open</td></tr>
+<tr><td>R6 Batch to-do notices (Pane work)</td><td><a href="https://github.com/ThangVuNguyenViet/software-factory/issues/428">sf#428</a></td><td>Open</td></tr>
+<tr><td>R8 Capture outside the ship-gate lock</td><td><a href="https://github.com/ThangVuNguyenViet/software-factory/issues/429">sf#429</a></td><td>Open</td></tr></table>
+<p>The issues for R2 and R6 are in software-factory because the Pane repo has issues turned off. Each body starts with "Target repo: ThangVuNguyenViet/Pane".</p>
+
+<h2>Blocked, and on whom</h2>
+<p>Nothing is blocked. No question is waiting on you.</p>
+
+<h2>Next 3 steps (none started; each is your call)</h2>
+<ol>
+<li>Choose which open ticket to schedule first. sf#426, the usage ledger, measures the other changes, so starting there makes sense.</li>
+<li>Decide where the Pane tickets go: either Pane gets them (sf#425, sf#428), or Pane turns issues on so they can be moved there.</li>
+<li>One week after #430, check the Opus share of spend against R1's target: below 35% outside the review and planning roles. T-70 already has a snooze for its one-day report.</li>
+</ol>
+
+<h2>Commands to resume</h2>
+<pre>runpane todos show T-66
+cd ~/Workspace/software-factory
+bin/sdlc retro-check /Users/vietthangvunguyen/.pane/autopilot/runs/2026-11-26T05-26-36-717-93cd75/docs/retro-261126-0344-token-cost.md
+gh issue list -R ThangVuNguyenViet/software-factory --search "425 426 427 428 429 in:number" --state all
+# to work a ticket: runpane todos create "&lt;title&gt;" --agent pi --done-when "&lt;check&gt;"</pre>
+
+<h2>Ports and processes I started</h2>
+<p>None are running. The only background job, a <code>runpane watch --until-event</code>, exited on its own (exit 0). Nothing listens on a port, and no launchd job was added. There is nothing to stop.</p>
+
+<h2>Files</h2>
+<ul>
+<li>Retro page (now with the ticket links): <a href="file:///Users/vietthangvunguyen/.pane/autopilot/runs/2026-11-26T05-26-36-717-93cd75/docs/retro-token-cost-2026-11-26.html">retro-token-cost-2026-11-26.html</a></li>
+<li>Markdown copy that retro-check reads: <a href="file:///Users/vietthangvunguyen/.pane/autopilot/runs/2026-11-26T05-26-36-717-93cd75/docs/retro-261126-0344-token-cost.md">retro-261126-0344-token-cost.md</a></li>
+<li>Worker brief: <code>/Users/vietthangvunguyen/.pane/sessions/__orchestration_session_778f314c-7d4c-4a11-955d-33979e839001__/briefs/t66-worker.md</code> (a brief, not a script; no scripts were written)</li>
+</ul>
+</body></html>
