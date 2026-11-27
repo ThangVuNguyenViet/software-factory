@@ -14,7 +14,20 @@ both decide to post; the marker (its pid and key) stands for the card until Pane
 returns. A card that is answered, expired or closed is no longer `waiting`, so it blocks nothing. With no Session, or a ledger that
 cannot be read, the card posts: the guard never stops a card it cannot prove is a duplicate.
 
-SF_PANE_LEDGER names the ledger (default <PANE_DIR or ~/.pane>/sessions.db); SF_CARD_LOCKS the lock folder (default
+Pane's ledger does not see every card: a worker's relayed card (`runpane report --state blocked`) is not a `waiting` approval, so
+a relaunched step tab (sf#408: Pane reran an ended post-round tab and the person answered round 2 card 1/3 three times) found
+nothing open and posted again. So once() keeps its own ledger of what software-factory posted, cards-posted.json, one per Session:
+
+    entry(key) -> {id, key, scope, state: open|answered|closed|superseded, posted, result, at}
+    once(..., record=fn, scope=s)   record(result) -> the entry to keep for a post (None keeps nothing); an entry `open` with the
+                                    same key is a duplicate ({'duplicate': its id}); with a scope, an `answered` entry of that scope and
+                                    key is too ({'duplicate': its id, 'answered': its result})
+    mark(path, key, scope, **facts) updates an entry (answered with its result, closed, superseded)
+
+An open entry older than MARKER_HOURS is stale. The ledger lives in the Session folder (PANE_SESSION_DIR, when it exists), else
+beside the lock (<locks>/<session>.posted.json), else in the tab's scratch (PANE_SCRATCH_DIR): relaunched tabs of one Pane share it.
+
+SF_PANE_LEDGER names Pane's ledger (default <PANE_DIR or ~/.pane>/sessions.db); SF_CARD_LOCKS the lock folder (default
 <that dir>/sf-card-locks). Parses on Python 3.9.
 """
 
@@ -101,8 +114,77 @@ def _alive(pid):
         return True
 
 
-def _markers(folder, session):
-    path = folder / f'{session}.pending.json'
+POSTED = 'cards-posted.json'
+OPEN, ANSWERED, CLOSED, SUPERSEDED = 'open', 'answered', 'closed', 'superseded'
+
+
+def posted_path(session, env=None):
+    """This Session's ledger of posted cards (see the module doc), or None when there is nowhere to keep it."""
+    env = os.environ if env is None else env
+    folder = env.get('PANE_SESSION_DIR')
+    if folder and Path(folder).is_dir():
+        return Path(folder) / POSTED
+    if session:
+        return locks_dir(env) / f'{session}.posted.json'
+    if env.get('PANE_SCRATCH_DIR'):
+        return Path(env['PANE_SCRATCH_DIR']) / POSTED
+    return None
+
+
+def _slot(key_, scope):
+    return f'{scope}|{key_}' if scope else key_
+
+
+def read_posted(path):
+    try:
+        found = json.loads(Path(path).read_text())
+    except (OSError, ValueError, TypeError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _write_posted(path, book):
+    temp = Path(f'{path}.{os.getpid()}.{threading.get_ident()}')
+    temp.write_text(json.dumps(book, indent=1))
+    os.replace(temp, path)
+
+
+def _fresh(entry):
+    return entry.get('state') != OPEN or time.time() - entry.get('at', 0) < MARKER_HOURS * 3600
+
+
+def posted_match(path, key_, scope=None):
+    """The entry that makes a post of `key_` a duplicate: an open one of any scope, or an answered one of this scope."""
+    book = read_posted(path) if path else {}
+    if scope:
+        mine = book.get(_slot(key_, scope)) or {}
+        if mine.get('state') == ANSWERED:
+            return mine
+    for entry in book.values():
+        if isinstance(entry, dict) and entry.get('key') == key_ and entry.get('state') == OPEN and _fresh(entry):
+            return entry
+    return None
+
+
+def mark(path, key_, scope=None, **facts):
+    """Updates the entry of (key, scope) under the ledger's lock, e.g. state='answered', result=..."""
+    if not path:
+        return
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _threads, open(f'{path}.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            book = read_posted(path)
+            slot = _slot(key_, scope)
+            book[slot] = {**(book.get(slot) or {'key': key_, 'scope': scope}), **facts, 'at': time.time()}
+            _write_posted(path, book)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def _markers(folder, name):
+    path = folder / f'{name}.pending.json'
     try:
         found = json.loads(path.read_text())
     except (OSError, ValueError):
@@ -111,34 +193,52 @@ def _markers(folder, session):
     return path, [m for m in found if _alive(m.get('pid', 0)) and now - m.get('at', 0) < MARKER_HOURS * 3600]
 
 
-def once(session, title, choices=None, questions=None, post=None, env=None, log=print):
-    """post() unless an open card in `session` already asks the same; then {'duplicate': <its id>} and a log line."""
+def once(session, title, choices=None, questions=None, post=None, env=None, log=print, record=None, scope=None):
+    """post() unless an open card in `session` already asks the same (Pane's ledger, or ours), or with a scope the card was answered
+    for it; then {'duplicate': <its id>} (with 'answered' and 'entry' when ours knows more) and a log line."""
     env = os.environ if env is None else env
-    if not session:
+    ledger = posted_path(session, env)
+    if not session and not ledger:
         return post()
     wanted = key(title, choices, questions)
-    folder = locks_dir(env)
+    folder = locks_dir(env) if session else ledger.parent
+    name = session or 'tab'
     folder.mkdir(parents=True, exist_ok=True)
     token = f'{os.getpid()}-{threading.get_ident()}-{time.time_ns()}'
-    with _threads, open(folder / f'{session}.lock', 'a') as lock:
+    lock_path = folder / f'{name}.lock'
+    with _threads, open(lock_path, 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            cards = open_cards(session, env) or []
-            path, markers = _markers(folder, session)
-            same = [ident for ident, k in cards if k == wanted] + [f'pending:{m["token"]}' for m in markers if m['key'] == wanted]
+            cards = (open_cards(session, env) or []) if session else []
+            path, markers = _markers(folder, name)
+            same = [{'id': ident} for ident, k in cards if k == wanted]
+            ours = posted_match(ledger, wanted, scope)
+            same += [ours] if ours else []
+            same += [{'id': f'pending:{m["token"]}'} for m in markers if m['key'] == wanted]
             if same:
-                log(f'duplicate of {same[0]}: "{" ".join(str(title).split())[:120]}" is already open in {session}; not posted')
-                return {'duplicate': same[0]}
+                first = same[0]
+                said = 'was answered already' if first.get('state') == ANSWERED else 'is already open'
+                log(f'duplicate of {first.get("id")}: "{" ".join(str(title).split())[:120]}" {said} in {session or ledger}; not posted')
+                found = {'duplicate': first.get('id')}
+                if first.get('state'):
+                    found['entry'] = first
+                if first.get('state') == ANSWERED:
+                    found['answered'] = first.get('result')
+                return found
             path.write_text(json.dumps([*markers, {'token': token, 'key': wanted, 'pid': os.getpid(), 'at': time.time()}]))
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
     try:
-        return post()
+        result = post()
+        entry = record(result) if record and ledger else None
+        if entry:
+            mark(ledger, wanted, scope, **{'state': OPEN, **entry})
+        return result
     finally:
-        with _threads, open(folder / f'{session}.lock', 'a') as lock:
+        with _threads, open(lock_path, 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             try:
-                path, markers = _markers(folder, session)
+                path, markers = _markers(folder, name)
                 path.write_text(json.dumps([m for m in markers if m['token'] != token]))
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)

@@ -172,6 +172,8 @@ FAKE_GH = textwrap.dedent("""\
         print(json.dumps(state['pr']))
     elif args[:2] == ['pr', 'merge']:
         state['merges'].append(args[2:])
+        if state.get('merge_lands'):  # GitHub merged it, whatever the call answered
+            state.setdefault('merged', []).append(args[2])
         failure = state['merge_fail'].pop(0) if state.get('merge_fail') else None
         json.dump(state, open(state_path, 'w'))
         if failure:
@@ -836,6 +838,33 @@ class MattBatch(unittest.TestCase):
             text, r'opened:\n    run: .*matt-batch" opened\'\n    title: .*\n    outcomes: \{ open: decide, not opened: end \}'
         )
 
+    def test_a_rerun_of_merge_after_the_merge_exits_0_and_merges_nothing(self):
+        # sf#408: Pane relaunches an ended step tab and reruns its command; the merge step must not merge or fire the loop again.
+        scratch = self.ticket_run()
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
+        self.assertEqual(self.step('merge', 'solo', scratch=scratch).returncode, 0)
+        state = self.state()
+        state['merged'] = ['10']
+        self.save(state)
+        again = self.step('merge', 'solo', scratch=scratch)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(len(self.state()['merges']), 1, 'the rerun called gh pr merge again')
+        self.assertIn('already merged at aaaaaaaaaaaa', again.stdout)
+        log = self.root / 'ledger' / 'merge-events.log'
+        self.assertEqual(len(log.read_text().splitlines()), 1, 'the rerun fired the merge event again')
+
+    def test_a_pr_merged_at_another_head_is_not_called_merged_by_this_step(self):
+        scratch = self.ticket_run()
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
+        state = self.state()
+        state['merged'] = ['10']
+        state['heads'] = {'10': 'f' * 40}
+        self.save(state)
+        done = self.step('merge', 'solo', scratch=scratch)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(self.state()['merges'], [])
+        self.assertIn('merged at ffffffffffff, not at the head you approved', (scratch / 'merge-stopped.txt').read_text())
+
     def test_a_github_5xx_on_merge_is_retried_and_the_pr_merges(self):
         scratch = self.ticket_run()
         self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
@@ -853,7 +882,7 @@ class MattBatch(unittest.TestCase):
         self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
         state = self.state()
         state['merge_fail'] = ['GraphQL: 502 Bad Gateway']
-        state['merged'] = ['10']
+        state['merge_lands'] = True
         self.save(state)
         done = self.step('merge', 'solo', scratch=scratch)
         self.assertEqual(done.returncode, 0, done.stderr)
