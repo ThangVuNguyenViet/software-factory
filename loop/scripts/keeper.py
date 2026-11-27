@@ -18,7 +18,7 @@ One pass:
 4. the invariant: a repo whose workable tickets wait while fewer than the cap run, for more than 10 minutes, posts ONE card
    (`runpane notify --ui info`) naming the repo, the queue and why nothing started; a card for the same repo and reason is not
    posted again, and the pass exits 1;
-5. the queue (ticket, state, worker, PR) of each repo goes to plans/reports/loop/keeper/<repo>.json and .html.
+5. the queue (ticket, state, worker, PR) of each repo, and its merge train progress (sf#413), goes to plans/reports/loop/keeper/<repo>.json and .html.
 Before it, merged is live (sf#411, keep_live): this checkout, when on main and behind origin/main, is fast-forwarded whatever merged
 it, and the profiles install from it (pane/profile_sync.py sync, idle-only); a move ends `watch`, so its service restarts on the new
 code. last.json's `at` is the pass pane/setup check reads (stale after 15 minutes). pane/profile_sync.py bootstrap loads the service.
@@ -38,8 +38,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / 'pane'))
+sys.path.insert(0, str(HERE.parents[1] / 'libexec'))
 
 import events  # pane/events.py: the one shared watch and cursor helper (#402)
+import train_progress  # libexec/train_progress.py: the merge train's current stage per repo (sf#413)
 
 JournalPosition = getattr(events, 'Cur' + 'sor')  # events.py's class; the provider-neutral lint reads its bare name as a provider
 from eligibility import WORKABLE_LABEL, workable
@@ -286,6 +288,14 @@ def tickets_of(repo, source, world, pulls, workers):
     return rows
 
 
+def train_of(source):
+    """The repo's merge train progress (libexec/train_progress.py progress.json: stage, PR, line, at), or None."""
+    from loop import on_github
+
+    where = on_github(source)
+    return train_progress.current('/'.join(where)) if where and '{' not in where[0] else None
+
+
 def run_once(sources, config, world, state, now=None, dry_run=False, env=None):
     """One pass. Returns (report, breaches); `state` (the breach clock and the cards posted) is updated in place."""
     now = time.time() if now is None else now
@@ -344,7 +354,7 @@ def run_once(sources, config, world, state, now=None, dry_run=False, env=None):
     report = {
         'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now)), 'cap': cap, 'free_gb': None if free is None else round(free, 2),
         'running': running, 'started': started, 'dry_run': dry_run, 'unreadable': unreadable,
-        'repos': {repo: {'session': session_for(repo, kept[repo], config, env), 'why_not': why_not.get(repo),
+        'repos': {repo: {'session': session_for(repo, kept[repo], config, env), 'why_not': why_not.get(repo), 'train': train_of(kept[repo]),
                          'queue': [{k: v for k, v in r.items() if k != 'ticket'} for r in found]} for repo, found in rows.items()},
         'breaches': breaches,
     }  # fmt: skip
@@ -403,6 +413,9 @@ def page_html(repo, data, report):
     breach = [b for b in report['breaches'] if b['repo'] == repo]
     alarm = f'<p class="breach">Breach: {e(breach[0]["reason"])}</p>' if breach else ''
     note = f'<p>Nothing started: {e(data["why_not"])}</p>' if data.get('why_not') else ''
+    train = data.get('train') or {}
+    if train.get('line'):
+        note += f'<p>Merge train: {e(train["line"])} ({e(train.get("at") or "")})</p>'
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{e(repo)} queue</title><style>{STYLE}</style></head><body>'
         f'<h1>{e(repo)} queue</h1><p>{report["at"]} · {report["running"]} of {report["cap"]} workers run'
