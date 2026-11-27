@@ -310,7 +310,7 @@ class Bootstrap(Fixture):
         del os.environ['SF_PANE_PROFILES']  # bootstrap installs from the checkout it makes
         origin = self.root / 'origin'
         (origin / 'pane' / 'profiles').mkdir(parents=True)
-        for name in ('setup', 'profile_sync.py', 'live.py', 'cards.py', 'choices.py'):
+        for name in ('setup', 'profile_sync.py', 'live.py', 'cards.py', 'choices.py', 'pi_only.py'):
             (origin / 'pane' / name).write_bytes((ROOT / 'pane' / name).read_bytes())
         (origin / 'pane' / 'setup').chmod(0o755)
         (origin / 'pane' / 'profiles' / 'sf-probe.profile.yaml').write_text(PROBE.format(version='1.0.0'))

@@ -1,5 +1,5 @@
-# Harness: the agents run on Claude by default; launch on another CLI with `runpane profiles launch <name> --prompt <text> --harness <cli[/model]> --yes`
-# (or --agent-harness <agent>=<cli>). A batch carries that harness to every ticket and review run it starts (sf#345).
+# Harness: every agent runs on Pi (`runs: pi/<model>`; person, 2026-11-26, sf#415: every worker is Pi, never Claude Code or Codex).
+# A launch with `--harness` or `--agent-harness` naming another CLI is refused (pane/pi_only.py); a batch carries its harness (sf#345).
 # sf-ticket (sf#254): software-factory's ticket run as an overlay on Pane's greenfield, one round from build to the owner's Merge.
 # It keeps greenfield's implementer (Agent Farm, with tdd) and qa-lead, adds Agent Farm's claude-pr-reviewer as the code reviewer,
 # and replaces greenfield's whole flow with ours (spec #248, "Engine: Pane profiles"). Every `run:` step is pane/steps/sf-step, which

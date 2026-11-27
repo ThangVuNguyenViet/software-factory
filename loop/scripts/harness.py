@@ -25,6 +25,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / 'pane'))
+import pi_only  # noqa: E402  every worker is Pi (person, 2026-11-26, sf#415): a start naming another CLI is refused
 import proposals  # noqa: E402  the approval guard: no run starts without the person's recorded approval (owner, 2026-11-26)
 
 LIVE = ('running', 'asking', 'paused')
@@ -79,7 +80,9 @@ class Pane:
         self.joins = joins or caller_session(env)
 
     def call(self, *args, timeout=120):
-        """One runpane call; a missing or stuck binary is an exit 127 or 1, never a crash."""
+        """One runpane call; a missing or stuck binary is an exit 127 or 1, never a crash. A call that would start a worker on a
+        CLI other than pi raises pi_only.NotPi before runpane runs (sf#415)."""
+        pi_only.require(args)
         command = [self.binary, *args]
         try:
             return subprocess.run(command, text=True, capture_output=True, timeout=timeout, check=False)
@@ -141,7 +144,10 @@ class Pane:
         ticket = task.get('ticket') or {}
         checkout = ((sources or {}).get(ticket.get('repo')) or {}).get('checkout')
         head = f'Lane: {task["lane"]}' if task['step'] == 'propose' else f'Ticket: {key(task)}'
-        done = self.call(*self.command(f'{head}\n\n{prompt}', Path(checkout).expanduser() if checkout else ROOT)[1:])
+        try:
+            done = self.call(*self.command(f'{head}\n\n{prompt}', Path(checkout).expanduser() if checkout else ROOT)[1:])
+        except pi_only.NotPi as why:
+            return False, str(why)
         said = ((done.stderr or '') + (done.stdout or '')).strip()
         if done.returncode and 'machine_busy' in said:
             return (
