@@ -431,6 +431,20 @@ def load_state(path):
         return {}
 
 
+def drain_worker_queue():
+    """Starts the worker starts the cap queued (pane/worker_cap.py, T-72) that have room now: a worker ended or memory came back.
+    Never raises; the pass goes on."""
+    try:
+        sys.path.insert(0, str(ROOT / 'pane'))
+        import workers
+
+        started = workers.drain_queue()
+        if started:
+            print(json.dumps({'queued_starts': started}), flush=True)
+    except Exception as failed:  # noqa: BLE001 - the keeper's own pass must still run
+        print(f'keeper: the worker queue drain failed: {failed}', file=sys.stderr, flush=True)
+
+
 def keeper_config():
     """loop.yaml's `keeper` section over DEFAULTS. Without PyYAML (macOS's python under launchd), the defaults."""
     try:
@@ -482,7 +496,31 @@ def keep_live(root=ROOT, run=subprocess.run):
     return done
 
 
-def once(dry_run=False, world=None, sources=None, config=None, out=OUT, now=None, env=None, open_pr_check=None, live=None):
+BUDGET_PROFILES = ('sf-matt-ticket', 'sf-matt-pocock')
+
+
+def over_budget_cards(dry_run=False, check=None, profiles=BUDGET_PROFILES):
+    """T-73: a step over its budget raises one card per (run, step) (pane/step_measures.py check; its ledger makes a repeat post nothing).
+    Run on every pass, so a profile agent step that reports (agent.report wakes the pass) is checked at its end. It never blocks the
+    pass: a failure is returned as {'error'}. Returns {profile: [{run, step, posted}] | {'error'}}."""
+    if dry_run:
+        return {}
+    if check is None:
+        import step_measures
+
+        check = step_measures.check
+    found = {}
+    for profile in profiles:
+        try:
+            found[profile] = check(profile)
+        except Exception as why:  # a measure must never stop the keeper or a run
+            found[profile] = {'error': str(why)[-300:]}
+    return found
+
+
+def once(
+    dry_run=False, world=None, sources=None, config=None, out=OUT, now=None, env=None, open_pr_check=None, live=None, budget_check=None
+):
     """One pass with its files and cards. Returns (report, exit status): 1 on a breach of the queue invariant or of the open-PR
     check (pane/open_prs.py; skipped with a fake world unless the test passes `open_pr_check`), or when the checkout could not be
     brought to origin/main (keep_live; skipped with a fake world unless the test passes `live`)."""
@@ -505,6 +543,7 @@ def once(dry_run=False, world=None, sources=None, config=None, out=OUT, now=None
     state_path.write_text(json.dumps(state, indent=2) + '\n')
     report['open_pr_breaches'] = open_pr_breaches(sources, dry_run, open_pr_check) if check_prs else {}
     report['checkout'] = checkout
+    report['over_budget'] = over_budget_cards(dry_run, budget_check) if (world is None or budget_check is not None) else {}
     (out / 'last.json').write_text(json.dumps(report, indent=2) + '\n')
     return report, 1 if breaches or report['open_pr_breaches'] or checkout.get('error') else 0
 
@@ -537,6 +576,8 @@ def watch(dry_run=False, world=None, until=None, out=OUT, next_event=next_event,
             unblocker.once(dry_run=dry_run, config=config)
         except (RuntimeError, ValueError, OSError, SystemExit) as failed:  # the keeper's own pass still runs
             print(f'keeper: the unblocker pass failed: {failed}', file=sys.stderr, flush=True)
+        if not dry_run:
+            drain_worker_queue()
         report, status = once(dry_run=dry_run, world=world, config=config)
         if event:
             cursor.mark(event)

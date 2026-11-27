@@ -25,6 +25,7 @@ import subprocess
 from pathlib import Path
 
 import proposals
+import worker_cap
 import worker_contract
 
 SESSION_DIR_PREFIX = '__orchestration_session_'
@@ -63,11 +64,31 @@ def join(binary, session, pane):
     return done.returncode == 0 and result.get('ok') is not False
 
 
-def launch(binary, profile, prompt, *, approval, workstream, session=None, repo=None, extra=(), timeout=300):
-    """A profile run in the caller's Session (or the new one Pane makes), its Pane associated with that Session. Returns the launch's
+def running_panes(binary):
+    """`runpane panes list`'s Panes, or None when Pane cannot be read (then no cap applies: the guard never stops a start it cannot judge)."""
+    result, done = call(binary, 'panes', 'list')
+    panes = result.get('panes')
+    return panes if done.returncode == 0 and isinstance(panes, list) else None
+
+
+def launch(binary, profile, prompt, *, approval, workstream, session=None, repo=None, extra=(), timeout=300, cap=True):
+    """Under the worker cap (pane/worker_cap.py, caps in pane/limits.json): a start with no room is queued, not refused; it returns
+    ({'queued': True, 'position': n, 'queue_id': id}, a completed process with exit 0) and `drain_queue` starts it when a slot frees.
+    `cap=False` is the drain's own start. Otherwise a profile run in the caller's Session (or the new one Pane makes), its Pane associated with that Session. Returns the launch's
     JSON and the completed process; result['joined'] says whether the association went through. Raises proposals.NotApproved, with
     nothing launched, unless `approval` is a recorded approval that marks `workstream` Start."""
     proposals.require(approval, workstream)
+    if cap and repo is not None:
+        panes = running_panes(binary)
+        if panes is not None:
+            entry = {'repo': str(repo), 'binary': binary, 'profile': profile, 'prompt': prompt, 'approval': approval,
+                     'workstream': workstream, 'session': session, 'extra': list(extra)}  # fmt: skip
+            verdict, position, ident = worker_cap.admit(
+                worker_cap.Queue(worker_cap.state_path()), entry, panes, worker_cap.free_memory_gb()
+            )
+            if verdict == 'queued':
+                done = subprocess.CompletedProcess([binary], 0, '', '')
+                return {'queued': True, 'position': position, 'queue_id': ident}, done
     args = ['profiles', 'launch', profile, '--prompt', worker_contract.with_pointer(prompt)]
     if repo is not None:
         args += ['--repo', str(repo)]
@@ -80,3 +101,23 @@ def launch(binary, profile, prompt, *, approval, workstream, session=None, repo=
         result['joined'] = join(binary, run.get('sessionId') or session, run.get('paneId'))
         proposals.mark_started(approval, workstream, run.get('id') or '')
     return result, done
+
+
+def drain_queue(binary=None, queue=None, panes=None, free_gb=None):
+    """Starts the queued starts that now have room, oldest first (a worker ended, or memory came back); returns the ids started.
+    Called wherever Pane reports a worker's end (the queue keeper's pass, loop/scripts/keeper.py)."""
+    queue = queue or worker_cap.Queue(worker_cap.state_path())
+    if not queue.entries():
+        return []
+    entries = queue.entries()
+    binary = binary or entries[0]['binary']
+    panes = running_panes(binary) if panes is None else panes
+    if panes is None:
+        return []
+    free = worker_cap.free_memory_gb() if free_gb is None else free_gb
+
+    def start(entry):
+        launch(entry['binary'], entry['profile'], entry['prompt'], approval=entry['approval'], workstream=entry['workstream'],
+               session=entry['session'], repo=entry['repo'], extra=entry['extra'], cap=False)  # fmt: skip
+
+    return worker_cap.drain(queue, panes, free, start)

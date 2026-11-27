@@ -1,0 +1,3 @@
+{"sessions": [{"id": "__orchestration_session_aaaa1111__", "name": "Fix", "associations": [{"paneId": "pane-358"}, {"paneId": "pane-loop"}]}],
+ "panes": [{"id": "pane-358", "name": "pr-358-rebase", "worktreePath": "/Users/dev/Workspace/software-factory/worktrees/pr-358-rebase"},
+           {"id": "pane-loop", "name": "loop-scripts", "worktreePath": "/Users/dev/Workspace/software-factory/loop/scripts"}]}

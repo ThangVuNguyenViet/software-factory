@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
@@ -206,6 +207,35 @@ class Breach(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(report['open_pr_breaches'], {'o/baron': [7]})
         self.assertEqual(calls, [('o/baron', False), ('o/hackathon', False)])
+
+    def test_a_pass_checks_each_profiles_steps_against_their_budgets_once_and_a_failure_blocks_nothing(self):
+        # T-73: agent.report wakes a pass, and each pass runs step_measures.check once per profile; a failing check is reported, not raised.
+        calls = []
+
+        def check(profile):
+            calls.append(profile)
+            if profile == 'sf-matt-pocock':
+                raise RuntimeError('sessions.db is locked')
+            return [{'run': 'r', 'step': 'build', 'posted': True}]
+
+        report, code = keeper.once(world=FakeWorld({}), sources=SOURCES, config=dict(keeper.DEFAULTS), out=self.out, now=0, env={},
+                                   budget_check=check)  # fmt: skip
+        self.assertEqual(calls, ['sf-matt-ticket', 'sf-matt-pocock'])
+        self.assertEqual(code, 0)
+        self.assertEqual(report['over_budget']['sf-matt-ticket'][0]['step'], 'build')
+        self.assertIn('locked', report['over_budget']['sf-matt-pocock']['error'])
+
+    def test_each_step_end_event_runs_one_pass_and_so_one_check_per_profile(self):
+        # agent.report (a profile agent step ends) wakes watch(); each wake runs one pass, which runs the budget check once per profile.
+        queue = [{'kind': 'agent.report', 'epoch': 'e', 'gen': 1}, {'kind': 'agent.report', 'epoch': 'e', 'gen': 2}]
+        calls = []
+
+        def one_pass(**kw):
+            return keeper.once(sources=SOURCES, out=self.out, now=0, env={}, budget_check=lambda profile: calls.append(profile) or [], **kw)
+
+        with mock.patch('unblocker.once'):
+            keeper.watch(world=FakeWorld({}), until=2, out=self.out, next_event=lambda cursor, **kw: queue.pop(0), once=one_pass)
+        self.assertEqual(calls, ['sf-matt-ticket', 'sf-matt-pocock'] * 2)
 
     def test_a_new_reason_posts_again_and_a_cleared_repo_resets(self):
         world = FakeWorld({'o/baron': [issue(1)]}, refuse={1})

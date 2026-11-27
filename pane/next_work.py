@@ -131,6 +131,29 @@ def propose_next(title, why, choices=None, *, repo=None, body='', folder=None, l
     return {'key': picked, 'posted': True, 'issue': issue, 'result': result}
 
 
+def once(key, the_card, folder, links=(), status_name='card-status.json'):
+    """Posts any card (pane/choices.py rules) once per key, through the same ledger, lock and routes as propose_next (T-73: the
+    over-budget alert reuses it, one card per run and step). Returns {'posted', 'key', 'asked'}; a key already in the ledger asks nothing."""
+    with ledger() as entries:
+        if key in entries:
+            return {'key': entries[key].get('answer') or '', 'posted': False}
+        entries[key] = {'title': the_card['title'], 'state': 'asking', 'answer': ''}
+    try:
+        result, via = review_card.ask_choices(the_card, folder, links=links, status_name=status_name)
+    except cards.Asked as asked:
+        with ledger() as entries:
+            entries[key] = {'title': the_card['title'], 'state': 'asked', 'answer': '', 'via': 'report'}
+        return {'key': '', 'posted': True, 'asked': str(asked)}
+    except (cards.Unavailable, cards.Refused):
+        with ledger() as entries:
+            entries.pop(key, None)
+        raise
+    picked = review_card.answer_key(the_card, result)
+    with ledger() as entries:
+        entries[key] = {'title': the_card['title'], 'state': 'answered', 'answer': picked, 'via': via}
+    return {'key': picked, 'posted': True, 'result': result}
+
+
 # The template lint -----------------------------------------------------------------------------------------------------------
 
 # A section for the person that lists next work: the work goes on a card instead.
