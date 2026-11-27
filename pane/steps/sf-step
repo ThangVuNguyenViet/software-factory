@@ -52,6 +52,7 @@ import branches
 import page_opened
 import proposals
 import readable
+import review_graphs
 import worker_contract
 import workers
 
@@ -359,12 +360,38 @@ def keyed(text, key):
     return value[key] if isinstance(value, dict) and isinstance(value.get(key), str) else text
 
 
+def graphs_needs(state):
+    """The archify chart types the round's diff needs (pane/review_graphs.py), as lines for the graphs prompt."""
+    patch = Path(state.get('report') or '.') / 'diff.patch'
+    needs = review_graphs.required(patch.read_text(errors='replace') if patch.is_file() else '')
+    state['needs'] = review_graphs.needs_text(needs)
+    return needs
+
+
+def checked_graphs(answer, needs, state):
+    """The graphs answer once it holds (every needed type, archify's schema, a statechart model for a state change): one more ask
+    with the problems named when it does not, then it is kept as it is and the page leaves off what archify cannot draw."""
+    wrong = review_graphs.problems(answer, needs)
+    if not wrong:
+        return answer
+    print('graphs: ' + '; '.join(wrong), file=sys.stderr)
+    again = render(assets()['graphs'], state) + '\n\nYour last answer does not hold:\n' + '\n'.join(f'- {w}' for w in wrong)
+    again += f'\n\nYour last answer:\n{answer}\n'
+    try:
+        return keyed(ask('graphs', again), 'graphs')
+    except RuntimeError as failed:
+        print(f'graphs: the second ask failed ({failed}); the first answer is kept', file=sys.stderr)
+        return answer
+
+
 def asks(state):
-    """The graphs and, when screens were captured, the UI review: fresh read-only agents in parallel, their answers into the report."""
+    """The graphs and, when screens were captured, the UI review: fresh read-only agents in parallel, their answers into the report.
+    The graphs prompt names the archify chart types the diff needs; the answer is checked against them (pane/review_graphs.py)."""
     run = current_run()
     state['summary'] = latest(run, 'implement') or state.get('summary', '')
     reused = state.get('reused_review') or {}
-    stored = Path(reused['folder']) / 'graphs.mmd' if reused.get('folder') else None
+    stored = Path(reused['folder']) / 'graphs.json' if reused.get('folder') else None
+    needs = graphs_needs(state)
     jobs = {} if stored and stored.is_file() else {'graphs': render(assets()['graphs'], state)}
     if state.get('screens') == 'captured':
         jobs['ui_review_md'] = render(assets()['ui-review'], state) + handoff(state)
@@ -376,15 +403,17 @@ def asks(state):
                 answers = {key: keyed(future.result(), key) for key, future in futures.items()}
             except RuntimeError as failed:
                 raise Stop('review-failed', f'A reviewer could not answer: {failed}. A new round starts on your go.') from failed
-    if 'graphs' not in answers:
+    if 'graphs' in answers:
+        answers['graphs'] = checked_graphs(answers['graphs'], needs, state)
+    else:
         answers['graphs'] = stored.read_text()
         print(f'graphs: reused from change {reused.get("changeId", "")[:12]}; no graphs ask')
     state.update(answers)
     report = Path(state['report'])
-    (report / 'graphs.mmd').write_text(state['graphs'].strip() + '\n')
+    (report / 'graphs.json').write_text(state['graphs'].strip() + '\n')
     review = code_review(run, state)
     if review.get('review') and carry.committed():
-        write('graphs.mmd', state['graphs'].strip() + '\n')
+        write('graphs.json', state['graphs'].strip() + '\n')
         now = change()
         carry.keep_review(now, {**{k: v for k, v in review.items() if k != 'folder'}, 'head': git('rev-parse', 'HEAD')}, SCRATCH)
     if 'ui_review_md' in answers:

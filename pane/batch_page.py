@@ -406,9 +406,11 @@ def file_block(file, budget, opened=False):
 
 
 def graphs_html(pr):
-    """The PR's graphs. A graph archify drew (pane/archify_graph.py, review_assets.load sets `animated`) is its finalized page,
-    embedded whole so its Flow/Live toggle, Route, Lens, Export and legend work, with the Mermaid source under it; a graph archify
-    did not draw stays a Mermaid diagram in a pan-and-zoom box, drawn when the page loads."""
+    """The PR's graphs, of the archify types the diff called for (pane/review_graphs.py). A graph archify drew (`animated`) is its
+    finalized page, embedded whole so its Flow/Live toggle, Route, Lens, Export and legend work, with its source under it. Only when
+    archify is not installed does a graph show its Mermaid in a pan-and-zoom box, with that reason (`fallback`) above it. Then the
+    /statechart check of a state change (pr['statechart']): its chart drawn by archify and its report, the shortest path to each
+    broken rule."""
     out = []
     for k, graph in enumerate(pr.get('graphs') or [], 1):
         title = f'<h3>{e(graph.get("title") or f"Graph {k}")}</h3>'
@@ -416,12 +418,40 @@ def graphs_html(pr):
         if graph.get('animated'):
             out.append(
                 f'<div class="graph" {anchor}>{title}<iframe class="archify" {ARCHIFY_MARKER} title="{e(graph.get("title") or "Graph")}" '
-                f'srcdoc="{e(graph["animated"])}"></iframe><details><summary class="muted">Mermaid source</summary>'
-                f'<pre>{e(graph["source"])}</pre></details></div>'
+                f'srcdoc="{e(graph["animated"])}"></iframe><details><summary class="muted">Source</summary>'
+                f'<pre>{e(graph.get("source") or "")}</pre></details></div>'
             )
             continue
-        out.append(f'<div class="graph" {anchor}>{title}<div class="zoombox"><pre class="mermaid">{e(graph["source"])}</pre></div></div>')
+        reason = f'<p class="muted">{e(graph["fallback"])}</p>' if graph.get('fallback') else ''
+        out.append(
+            f'<div class="graph" {anchor}>{title}{reason}<div class="zoombox"><pre class="mermaid">{e(graph["source"])}</pre></div></div>'
+        )
+    out.append(statechart_html(pr))
     return ''.join(out)
+
+
+def statechart_html(pr):
+    """The /statechart check of the change's states: the chart archify drew from it, then its report; the reason when it did not run."""
+    check = pr.get('statechart') or None
+    if not check:
+        return ''
+    anchor = f'id="pr-{pr["number"]}-statechart" data-comment-anchor'
+    if not check.get('ran'):
+        return f'<div class="graph statechart" {anchor}><h3>State check</h3><p class="muted">{e(check.get("reason") or "")}</p></div>'
+    broken = check.get('broken') or []
+    verdict_line = (
+        f'<p class="verdict fix">Breaks {e(", ".join(broken))}: the shortest path to each is below.</p>'
+        if broken
+        else '<p class="verdict">Every rule holds in every state the model reaches.</p>'
+    )
+    chart = ''
+    if check.get('animated'):
+        chart = f'<iframe class="archify" {ARCHIFY_MARKER} title="State check" srcdoc="{e(check["animated"])}"></iframe>'
+    elif check.get('chart'):
+        reason = f'<p class="muted">{e(check["fallback"])}</p>' if check.get('fallback') else ''
+        chart = f'{reason}<div class="zoombox"><pre class="mermaid">{e(check["chart"])}</pre></div>'
+    return (f'<div class="graph statechart" {anchor}><h3>State check</h3>{verdict_line}{chart}'
+            f'<pre class="report">{e(check.get("report") or "")}</pre></div>')  # fmt: skip
 
 
 def tables_html(pr):
@@ -722,7 +752,9 @@ def render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=No
         if lead is not None
         else (f'Map {e(map_ref)}. ' if map_ref else '') + 'Each PR merges only at the head shown here. Decide each one on the card.'
     )
-    mermaid = any(not g.get('animated') for pr in prs for g in pr.get('graphs') or [])
+    mermaid = any(not g.get('animated') for pr in prs for g in pr.get('graphs') or []) or any(
+        (pr.get('statechart') or {}).get('chart') and not (pr.get('statechart') or {}).get('animated') for pr in prs
+    )
     body = ''.join(sections)
     live = live_script(zoom_js, mermaid=mermaid, slider='class="compare"' in body)
     system = system_view(prs) if prs and not single else ''
@@ -749,7 +781,7 @@ def render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=No
 
 KEY = re.compile(r'<meta name="review-key" content="patch=([0-9a-f]*) inputs=([0-9a-f]*)">')
 SHA_LINE = re.compile(r'<p class="shows" data-head="([0-9a-f]*)">.*?</p>')
-INPUT_FILES = ('review.md', 'system.md', 'screens.yaml', 'base.json', 'drift.json')
+INPUT_FILES = ('review.md', 'graphs.json', 'system.md', 'screens.yaml', 'base.json', 'drift.json')
 INPUT_FOLDERS = ('pairs', 'reference', 'built')
 
 

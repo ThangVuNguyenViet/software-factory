@@ -104,7 +104,7 @@ const blocks = (html, tag) => [...html.matchAll(new RegExp(`<${tag}\\b([^>]*)>([
 /** Whether `html` is a ship review page: built with --ship, or stamped for a head by ship/stamp.mjs. */
 export const isShipPage = (html) => /<meta\s+name=["']review-page["']\s+content=["']ship review["']/i.test(html) || /<section\s+data-ship-facts\b/i.test(html) || /<meta\s+name=["']ship-review["']/i.test(html)
 
-const VISUAL = /<(?:pre|div)\b[^>]*\bclass=["']?[^"'>]*\bmermaid\b|<img\b|<svg\b|<figure\b/i
+const VISUAL = /<(?:pre|div)\b[^>]*\bclass=["']?[^"'>]*\bmermaid\b|<img\b|<svg\b|<figure\b|<iframe\b[^>]*\bsrcdoc=/i
 // Elements whose words are not prose: tables, code, figures and captions, the head/ship block, and what a reader never sees as text.
 const NOT_PROSE_TAGS = new Set(['head', 'script', 'style', 'title', 'template', 'table', 'pre', 'code', 'kbd', 'samp', 'figure', 'figcaption', 'caption', 'svg'])
 const NOT_PROSE_CLASSES = /(?:^|\s)(?:ship|shipcmd|meta|head|sha|gate)(?:\s|$)/
@@ -156,7 +156,7 @@ export function proseProblems(name, html, { proseWords = DEFAULTS.proseWords, le
   const { words, lead, visualAt, blocks } = proseOf(html)
   const problems = []
   if (visualAt === -1) {
-    problems.push(`${name}:1: a ship review page shows, it does not tell, and this one has no diagram or picture: lead with a Mermaid diagram of what changed (<pre class="mermaid">), and show the result in screenshots or before/after images (<img>, <figure>, <svg>)`)
+    problems.push(`${name}:1: a ship review page shows, it does not tell, and this one has no diagram or picture: lead with an archify graph of what changed (pane/review_graphs.py, in a <figure>), and show the result in screenshots or before/after images (<img>, <figure>, <svg>)`)
   } else if (lead > leadWords) {
     problems.push(`${name}:${lineOf(html, visualAt)}: ${lead} words of prose come before the first diagram or picture, more than ${leadWords} (ship.json review.leadWords): put the diagram of what changed first and move the summary under it`)
   }

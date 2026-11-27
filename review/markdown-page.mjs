@@ -4,6 +4,8 @@
 //   node review/markdown-page.mjs --in note.md --out page.html [--title T] [--ship] [--pr N [--commit SHA] [--repo OWNER/NAME]]
 //       --ship makes it a ship review page, held to review-page.mjs's prose budget: few words, mostly visual.
 //       --pr puts the terminal merge command for PR N at the top and foot, as `bin/ship review-page build` does.
+//       --archify draws each Mermaid diagram with archify (pane/archify_graph.py) in a frame; pane/readable.py passes it when
+//       archify is installed, so a page opened for the person shows no Mermaid box then.
 //
 // The page is review/review-page.mjs's: the shared stylesheet (review-page.css, the reader's light or dark theme) and
 // review-theme.js, which draws every ```mermaid fence (flowchart, stateDiagram-v2, ...) in a box of its own that zooms with the wheel,
@@ -17,6 +19,7 @@
 //   markdownPage({ markdown, title, ship, command }) -> the page's HTML
 //   writeMarkdownPage({ markdown, out, base, ship, command }) -> { out, title, images, missing }: the page written, its pictures copied
 
+import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -166,6 +169,26 @@ function renderList(lines, start) {
   return [`<${tag}${ordered && first !== 1 ? ` start="${first}"` : ''}>${items.join('\n')}</${tag}>`, at]
 }
 
+const DRAWER = join(dirname(fileURLToPath(import.meta.url)), '..', 'pane', 'archify_graph.py')
+const unescapeHtml = (text) => text.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
+
+/**
+ * The body with each Mermaid diagram drawn by archify (pane/archify_graph.py: a sequenceDiagram an archify sequence, a flowchart or
+ * stateDiagram a lifecycle), each in a frame titled by the heading above it. A diagram archify cannot draw stays as it is.
+ */
+export function drawWithArchify(body, drawer = DRAWER) {
+  let heading = ''
+  return body.replace(/<h[1-6]>([\s\S]*?)<\/h[1-6]>|<pre class="mermaid">([\s\S]*?)<\/pre>/g, (whole, title, source) => {
+    if (title !== undefined) {
+      heading = title.replace(/<[^>]*>/g, '')
+      return whole
+    }
+    const done = spawnSync('python3', [drawer], { input: JSON.stringify({ title: unescapeHtml(heading) || 'Graph', source: unescapeHtml(source) }), encoding: 'utf8', maxBuffer: 64 << 20, timeout: 300_000 })
+    if (done.status !== 0 || !done.stdout) return whole
+    return `<figure class="archify"><iframe title="${escapeHtml(unescapeHtml(heading) || 'Graph')}" srcdoc="${escapeHtml(done.stdout)}" loading="lazy"></iframe></figure>`
+  })
+}
+
 /** The page for a Markdown note: its title is `title`, else the note's first level-one heading, else "Notes". */
 export function markdownPage({ markdown, title, ship = false, command = null }) {
   const rendered = renderMarkdown(markdown)
@@ -179,8 +202,9 @@ const unescapeAttr = (value) => value.replaceAll('&quot;', '"').replaceAll('&lt;
  * Writes the page for `markdown` to `out` and copies its local pictures (relative to `base`, or absolute) into `<out stem>-files/`.
  * A picture that does not exist is dropped from the page and listed in `missing`.
  */
-export function writeMarkdownPage({ markdown, out, base = process.cwd(), title, ship = false, command = null }) {
+export function writeMarkdownPage({ markdown, out, base = process.cwd(), title, ship = false, command = null, archify = false }) {
   const rendered = renderMarkdown(markdown)
+  if (archify) rendered.body = drawWithArchify(rendered.body)
   const folderName = `${basename(out, extname(out))}-files`
   const folder = join(dirname(out), folderName)
   const images = []
@@ -222,7 +246,7 @@ export async function main(args) {
   const input = option(args, '--in')
   const out = option(args, '--out')
   if (!input || !out) {
-    console.error('Usage: markdown-page.mjs --in NOTE.md --out PAGE.html [--title TITLE] [--ship] [--pr N [--commit SHA] [--repo OWNER/NAME]]')
+    console.error('Usage: markdown-page.mjs --in NOTE.md --out PAGE.html [--title TITLE] [--ship] [--archify] [--pr N [--commit SHA] [--repo OWNER/NAME]]')
     return 2
   }
   if (!existsSync(input)) {
@@ -234,6 +258,7 @@ export async function main(args) {
   const ship = args.includes('--ship')
   // A note is not always the review of a PR: the terminal command goes on it only when it names --pr N.
   const command = args.includes('--pr') ? shipFromArgs(args) : null
+  const archify = args.includes('--archify')
   const html = markdownPage({ markdown, title: option(args, '--title'), ship, command })
   const { checkText } = await import('./mermaid-check.mjs')
   const problems = [...check(out, html, proseBudget()), ...(await checkText(out, html))]
@@ -241,7 +266,7 @@ export async function main(args) {
     console.error(`${problems.join('\n')}\n\nThe page was not written.`)
     return 1
   }
-  const written = writeMarkdownPage({ markdown, out, base: dirname(resolve(input)), title: option(args, '--title'), ship, command })
+  const written = writeMarkdownPage({ markdown, out, base: dirname(resolve(input)), title: option(args, '--title'), ship, command, archify })
   for (const src of written.missing) console.error(`${input}: picture ${src} does not exist; the page leaves it out`)
   console.log(`${out}: ${written.title}${written.images.length ? `, ${written.images.length} picture${written.images.length === 1 ? '' : 's'} in ${basename(out, extname(out))}-files/` : ''}`)
   return 0

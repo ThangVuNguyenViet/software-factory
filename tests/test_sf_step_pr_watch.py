@@ -80,6 +80,8 @@ class PageWatchesThePr(unittest.TestCase):
             'review_card.py',
             'approvals.py',  # review_card imports it (#412)
             'choices.py',
+            'review_graphs.py',  # sf-step names the diff's archify chart types (T-5)
+            'archify_graph.py',  # review_graphs imports it
         ):
             (self.sf / 'pane' / module).write_text((ROOT / 'pane' / module).read_text())
         (self.sf / 'libexec').mkdir()

@@ -238,7 +238,7 @@ test('baron PR 26: its summary comes before its first diagram, so it fails the l
 test('baron PR 26 without its diagrams has no visual at all', () => {
   const body = fixture('baron-pr-26-body.html').replace(/<pre class="mermaid">[\s\S]*?<\/pre>/g, '')
   const problems = check('prose.html', build({ title: 'T', body, ship: true })).join('\n')
-  assert.match(problems, /prose\.html:1: a ship review page shows, it does not tell, and this one has no diagram or picture: lead with a Mermaid diagram of what changed/)
+  assert.match(problems, /prose\.html:1: a ship review page shows, it does not tell, and this one has no diagram or picture: lead with an archify graph of what changed/)
 })
 
 test('a wall of text fails the word budget and names its longest paragraphs', () => {

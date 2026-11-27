@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The design diff of a change, drawn from the code with no model: each layer a repository declares in ship.json (`design.layers`)
 // is read at the base and at the head commit, the two graphs are diffed, and the difference is drawn as Mermaid in design.md, a
-// "Design diff" section that bin/ship puts in the approval page and the PR description.
+// "Design diff" section that bin/ship puts in the approval page and the PR description, and as archify architectures in
+// design-graphs.json, which the review page draws with archify (pane/review_graphs.py).
 //
 //   node design/design-diff.mjs --repo <checkout> --base <ref> [--head <ref>] [--config <ship.json>] --report <dir>
 //                                                       writes <dir>/design.md and <dir>/design.json
@@ -19,7 +20,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { KINDS, REGISTRY } from './extractors.mjs'
-import { caption, cut, diff, isEmpty, mermaid, oneHop } from './graph.mjs'
+import { archify, caption, cut, diff, isEmpty, mermaid, oneHop } from './graph.mjs'
 
 const git = (repo, ...args) => {
   const done = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' })
@@ -65,7 +66,7 @@ export function layerSection(layer, base, head, changed) {
   const source = REGISTRY[layer.kind] ? ` Read from ${REGISTRY[layer.kind]}.` : ''
   const sections = [`### ${layer.name}\n\n${caption(delta, view)}${source}\n\n\`\`\`mermaid\n${mermaid(view)}\n\`\`\``]
   if (wide) sections.push(`<details><summary>${layer.name}, one hop around the change</summary>\n\nEvery unchanged part linked to the parts above${wide.hidden ? `, less ${wide.hidden} not drawn` : ''}.\n\n\`\`\`mermaid\n${mermaid(wide)}\n\`\`\`\n\n</details>`)
-  return { text: sections.join('\n\n'), record: { name: layer.name, kind: layer.kind, shown: view.nodes.length, otherChanged: view.otherChanged, nodes: { base: base.graph.nodes.length, head: head.graph.nodes.length }, delta } }
+  return { text: sections.join('\n\n'), archify: archify(view, layer.name), record: { name: layer.name, kind: layer.kind, shown: view.nodes.length, otherChanged: view.otherChanged, nodes: { base: base.graph.nodes.length, head: head.graph.nodes.length }, delta } }
 }
 
 /** A detached checkout of `commit` that borrows the repository's installed folders; the returned function removes it. */
@@ -96,6 +97,7 @@ export async function designDiff({ repo, base, head = 'HEAD', report, config = j
   const touched = layers.filter((layer) => touches(layer, changed))
   const untouched = layers.filter((layer) => !touched.includes(layer)).map((layer) => layer.name)
   const records = []
+  const graphs = []
   const texts = []
   if (touched.length) {
     const scratch = mkdtempSync(join(tmpdir(), 'design-diff-'))
@@ -108,9 +110,10 @@ export async function designDiff({ repo, base, head = 'HEAD', report, config = j
         at[side] = { root: join(scratch, side), scratch }
       }
       for (const layer of touched) {
-        const { text, record } = layerSection(layer, await read(layer, at.base, extractors), await read(layer, at.head, extractors), changed)
+        const { text, record, archify: drawn } = layerSection(layer, await read(layer, at.base, extractors), await read(layer, at.head, extractors), changed)
         records.push(record)
         if (text) texts.push(text)
+        if (drawn) graphs.push({ type: 'architecture', title: layer.name, candidate: drawn })
       }
     } finally {
       for (const remove of removals) remove()
@@ -127,6 +130,8 @@ export async function designDiff({ repo, base, head = 'HEAD', report, config = j
   mkdirSync(report, { recursive: true })
   writeFileSync(join(report, 'design.md'), text)
   writeFileSync(join(report, 'design.json'), JSON.stringify({ base: baseCommit, head: headCommit, layers: records }, null, 2) + '\n')
+  // The same layers as archify architectures (pane/review_graphs.py draws them on the review page; design.md keeps Mermaid for GitHub).
+  writeFileSync(join(report, 'design-graphs.json'), JSON.stringify({ graphs }, null, 2) + '\n')
   return { drawn: texts.length, records }
 }
 

@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { markdownPage, renderMarkdown, writeMarkdownPage } from './markdown-page.mjs'
+import { drawWithArchify, markdownPage, renderMarkdown, writeMarkdownPage } from './markdown-page.mjs'
 import { inside, inspectPage, withBrowser } from './page-browser.mjs'
 import { check } from './review-page.mjs'
 
@@ -190,4 +190,14 @@ test('two pictures with one file name get distinct copies', () => {
   const written = writeMarkdownPage({ markdown: '![a](shots/panel.png) ![b](other/panel.png) ![a again](shots/panel.png)', out: join(dir, 'twice.html'), base: dir })
   assert.deepEqual(written.images.map((image) => image.to.split('/').pop()), ['panel.png', 'panel-2.png'])
   assert.match(written.html, /src="twice-files\/panel\.png"[\s\S]*src="twice-files\/panel-2\.png"[\s\S]*src="twice-files\/panel\.png"/)
+})
+
+test('with --archify each Mermaid diagram is drawn by archify in a frame titled by its heading, and no Mermaid box is left', () => {
+  // pane/archify_graph.py is the drawer; a fake one shows the swap without archify on the machine.
+  const drawer = join(dir, 'drawer.py')
+  writeFileSync(drawer, 'import json, sys\ng = json.load(sys.stdin)\nif g["source"].startswith("sequenceDiagram"):\n    sys.exit(1)\nprint("<!doctype html><title>" + g["title"] + "</title>", end="")\n')
+  const body = renderMarkdown(`# Note\n\n## The flow\n\n\`\`\`mermaid\n${FLOW}\n\`\`\`\n\n## Calls\n\n\`\`\`mermaid\nsequenceDiagram\n  A->>B: hi\n\`\`\`\n`).body
+  const drawn = drawWithArchify(body, drawer)
+  assert.match(drawn, /<figure class="archify"><iframe title="The flow" srcdoc="&lt;!doctype html&gt;&lt;title&gt;The flow/)
+  assert.equal((drawn.match(/<pre class="mermaid">/g) ?? []).length, 1, 'a diagram the drawer refuses stays as it is')
 })
