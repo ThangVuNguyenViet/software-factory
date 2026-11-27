@@ -142,11 +142,47 @@ class NoArchify(unittest.TestCase):
         self.assertIn('archify is not installed', page)
 
 
+class ArchifyRefuses(unittest.TestCase):
+    """With archify installed but finalize failing (no browser, a schema it refuses), the page keeps the graph's place and shows
+    archify's own reason; it never silently loses the graph, and never falls back to a Mermaid box."""
+
+    def test_the_reason_is_on_the_page(self):
+        answer = {'graphs': [{'type': 'sequence', 'title': 'Posting', 'candidate': SEQUENCE, 'mermaid': 'sequenceDiagram\n  S->>P: post'}]}
+        said = 'browser-check: No supported browser found. Install Chrome/Chromium (or Microsoft Edge), or set ARCHIFY_CHROME to its executable path.'
+        with mock.patch.object(review_graphs.archify_graph, 'finalize', return_value=''), \
+                mock.patch.object(review_graphs.archify_graph, 'why_not', return_value=said):  # fmt: skip
+            drawn = review_graphs.draw(answer, command=['node', 'archify.mjs'])
+        graph = drawn['graphs'][0]
+        self.assertEqual(graph['animated'], '')
+        self.assertIn('No supported browser found', graph['not_drawn'])
+        page = batch_page.render('', '', [dict(PR, graphs=drawn['graphs'])], title='#9', lead='')
+        self.assertIn('Posting', page)
+        self.assertIn('archify could not draw this graph: browser-check: No supported browser found', page)
+        self.assertNotIn('<pre class="mermaid">', page)
+        self.assertNotIn('cdn.jsdelivr.net/npm/mermaid', page)
+
+    def test_the_state_check_says_why_its_chart_is_missing(self):
+        check = {'ran': True, 'report': '# T\n\n## Rules that hold\nR', 'chart': 'stateDiagram-v2\n  [*] --> a\n  a --> b: go',
+                 'broken': [], 'title': 'T', 'reason': ''}  # fmt: skip
+        with mock.patch.object(review_graphs, 'run_statechart', return_value=check), \
+                mock.patch.object(review_graphs.archify_graph, 'finalize', return_value=''), \
+                mock.patch.object(review_graphs.archify_graph, 'why_not', return_value='browser-check: no browser'):  # fmt: skip
+            drawn = review_graphs.draw({'graphs': [], 'statechart': {'spec': 'x'}}, command=['node', 'archify.mjs'])
+        page = batch_page.render('', '', [dict(PR, statechart=drawn['statechart'])], title='#9', lead='')
+        self.assertIn('archify could not draw this graph: browser-check: no browser', page)
+        self.assertIn('Rules that hold', page)
+        self.assertNotIn('<pre class="mermaid">', page)
+
+
 def tools_here():
     return review_graphs.archify() and review_graphs.statechart_tool()
 
 
-@unittest.skipUnless(review_graphs.archify(), 'archify is not installed on this Mac')
+DRAWS = review_graphs.archify() and review_graphs.archify_graph.chrome_path()
+NO_DRAW = "archify is not installed, or no Chrome or Chromium was found for its browser-check (CHROME_PATH, a system one, Playwright's)"
+
+
+@unittest.skipUnless(DRAWS, NO_DRAW)
 class Drawn(unittest.TestCase):
     """With archify on the Mac, every graph on the page is archify's finalized page of its own type, never a Mermaid box."""
 
