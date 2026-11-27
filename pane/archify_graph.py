@@ -1,12 +1,15 @@
 """The animated graphs of a review page (owner, 2026-11-26, fix 13, confirmed: archify's, as hackathon
-docs/ui/flow-drawings/first-run.lifecycle.json): each Mermaid graph the page would show is authored again as an archify `lifecycle`
-diagram with the same preset (signal-flow), animation (trace) and quality profile (showcase), run through `archify finalize`
-(validate, deliver, check, browser-check), and the finalized standalone HTML, with its Flow/Live toggle, Route, Lens, Export and
-legend, is embedded in the page. Without archify, or for a graph no candidate of which passes finalize, the page keeps the Mermaid box.
+docs/ui/flow-drawings/first-run.lifecycle.json): each Mermaid graph the page would show is authored again as archify JSON (a
+sequenceDiagram an archify `sequence`; a flowchart or stateDiagram a `lifecycle` with the same preset (signal-flow), animation
+(trace) and quality profile (showcase)), run through `archify finalize` (validate, deliver, check, browser-check), and the finalized
+standalone HTML, with its Flow/Live toggle, Route, Lens, Export and legend, is embedded in the page. A reviewer's graphs come as
+archify JSON already (pane/review_graphs.py); this module draws the Mermaid that is left (an older system.md, a Markdown note).
 
     find()                        -> the archify command line ([node, .../bin/archify.mjs]) or None
     parse(source)                 -> ({id: {label, cls, shape}}, [(from, to, label)]) of a flowchart or stateDiagram, or None
     lifecycle(source, title)      -> the archify lifecycle candidate, or None
+    sequence(source, title)       -> the archify sequence candidate of a sequenceDiagram, or None
+    finalize(candidate, command)  -> archify's finalized HTML of a candidate of any type, or ''
     animate(graph, command=None)  -> the finalized archify HTML of a {title, source} graph, or ''
     python3 pane/archify_graph.py < graph.json   the same for other builders (hackathon scripts/ship/review-page.mjs)
 
@@ -112,7 +115,9 @@ def parse_states(lines):
             ends = []
             for k, ident in enumerate(found.group(1, 2)):
                 name = ('start' if k == 0 else 'done') if ident == '[*]' else ident
-                nodes.setdefault(name, {'label': 'Start' if name == 'start' and ident == '[*]' else 'Done' if ident == '[*]' else ident, 'cls': ''})
+                nodes.setdefault(
+                    name, {'label': 'Start' if name == 'start' and ident == '[*]' else 'Done' if ident == '[*]' else ident, 'cls': ''}
+                )
                 ends.append(name)
             edges.append((ends[0], ends[1], clean(found.group(3) or '')))
             continue
@@ -218,23 +223,38 @@ def lifecycle(source, title, labels=True, quality='showcase', chars=LABEL_CHARS,
     return {
         'schema_version': 3,
         'diagram_type': 'lifecycle',
-        'meta': {'title': short(clean(title) or 'Flow', 80), 'output': 'graph.html', 'animation': 'trace',
-                 'visual_preset': 'signal-flow', 'quality_profile': quality},  # fmt: skip
+        'meta': {
+            'title': short(clean(title) or 'Flow', 80),
+            'output': 'graph.html',
+            'animation': 'trace',
+            'visual_preset': 'signal-flow',
+            'quality_profile': quality,
+        },  # fmt: skip
         'mainPath': [ids[n] for n in path],
         'states': states,
         'transitions': transitions,
     }
 
 
+def browser_env():
+    """The environment archify's browser-check runs in: $CHROME_PATH (the review pages' Chrome, review/page-browser.mjs) is archify's
+    Chrome when $ARCHIFY_CHROME names none."""
+    env = dict(os.environ)
+    if not env.get('ARCHIFY_CHROME') and env.get('CHROME_PATH'):
+        env['ARCHIFY_CHROME'] = env['CHROME_PATH']
+    return env
+
+
 def finalize(candidate, command, timeout=180):
-    """archify's finalized HTML for one candidate (validate, deliver, check and browser-check all passed), or ''."""
+    """archify's finalized HTML for one candidate of its own diagram_type (validate, deliver, check and browser-check all passed), or ''."""
     quality = candidate['meta']['quality_profile']
     with tempfile.TemporaryDirectory() as tmp:
         spec, out = Path(tmp) / 'graph.json', Path(tmp) / 'graph.html'
         spec.write_text(json.dumps(candidate))
         try:
-            done = subprocess.run([*command, 'finalize', 'lifecycle', str(spec), str(out), '--quality', quality, '--json'],
-                                  cwd=tmp, capture_output=True, text=True, timeout=timeout, check=False)  # fmt: skip
+            done = subprocess.run([*command, 'finalize', candidate.get('diagram_type') or 'lifecycle', str(spec), str(out), '--quality',
+                                   quality, '--json'], cwd=tmp, capture_output=True, text=True, timeout=timeout, check=False,
+                                  env=browser_env())  # fmt: skip
         except (OSError, subprocess.TimeoutExpired):
             return ''
         try:
@@ -244,20 +264,105 @@ def finalize(candidate, command, timeout=180):
         return out.read_text() if done.returncode == 0 and passed and out.is_file() else ''
 
 
+SEQUENCE = re.compile(r'^\s*sequenceDiagram\b', re.IGNORECASE)
+PARTICIPANT = re.compile(r'^\s*(?:participant|actor)\s+(\w+)(?:\s+as\s+(.+))?\s*$')
+MESSAGE = re.compile(r'^\s*(\w+)\s*(-->>|->>|--\)|-\)|-->|->|--x|-x)\s*([+-]?)(\w+)\s*:\s*(.*)$')
+SEQ_SKIP = re.compile(
+    r'^\s*(?:%%|autonumber|activate|deactivate|note\b|loop\b|alt\b|else\b|opt\b|par\b|and\b|rect\b|critical\b|break\b|end\s*$)',
+    re.IGNORECASE,
+)
+MESSAGE_STEP = 40
+
+
+def sequence(source, title):
+    """The archify sequence candidate of a Mermaid sequenceDiagram: its participants in order and its messages top to bottom, a dashed
+    arrow (-->>, -->) a return. None for any other diagram."""
+    lines = (source or '').strip().splitlines()
+    if not lines or not SEQUENCE.match(lines[0]):
+        return None
+    names, messages = {}, []
+
+    def participant(ident, label=None):
+        names.setdefault(ident, clean(label) if label else ident)
+        if label:
+            names[ident] = clean(label)
+
+    for line in lines[1:]:
+        if SEQ_SKIP.match(line) or not line.strip():
+            continue
+        found = PARTICIPANT.match(line)
+        if found:
+            participant(found.group(1), found.group(2))
+            continue
+        found = MESSAGE.match(line)
+        if found:
+            a, arrow, _, b, label = found.groups()
+            participant(a)
+            participant(b)
+            messages.append((a, b, clean(label) or 'call', arrow.startswith('--')))
+    if len(names) < 2 or not messages:
+        return None
+    ids = {n: f'p{i}' for i, n in enumerate(names)}
+    height = max(480, 230 + MESSAGE_STEP * len(messages))  # archify's reader fits a sequence about 1.6 times as wide as it is tall
+    return {
+        'schema_version': 1,
+        'diagram_type': 'sequence',
+        'meta': {
+            'title': short(clean(title) or 'Calls', 80),
+            'output': 'graph.html',
+            'animation': 'trace',
+            'quality_profile': 'showcase',
+            'column_fit': 'spread',
+            'viewBox': [max(int(height * 1.8), 180 * len(names)), height],
+        },  # fmt: skip
+        'participants': [{'id': ids[n], 'type': 'backend', 'label': short(label, LABEL_CHARS)} for n, label in names.items()],
+        'messages': [
+            {
+                'id': f'm{k}',
+                'from': ids[a],
+                'to': ids[b],
+                'y': 170 + MESSAGE_STEP * k,
+                'label': short(label, 40),
+                **({'variant': 'return'} if back else {}),
+            }  # fmt: skip
+            for k, (a, b, label, back) in enumerate(messages)
+        ],
+    }
+
+
+def candidate(source, title):
+    """The archify candidate of a Mermaid graph by its kind: a sequenceDiagram a sequence, a flowchart or stateDiagram a lifecycle;
+    None for any other."""
+    return sequence(source, title) or lifecycle(source, title)
+
+
+def animate_source(source, title, command, marks=()):
+    """The finalized archify lifecycle of a flowchart or stateDiagram source, trying ATTEMPTS in order; `marks` are node ids drawn as
+    failure states (a state the /statechart check found breaking a rule). '' when none passes."""
+    for quality, labels, chars, longest in ATTEMPTS:
+        candidate = lifecycle(source, title, labels, quality, chars, longest)
+        if candidate is None:
+            return ''
+        ids = {f's{i}': n for i, n in enumerate((parse(source) or ({}, []))[0])}
+        for state in candidate['states']:
+            if ids.get(state['id']) in marks:
+                state['type'] = 'failure'
+        page = finalize(candidate, command)
+        if page:
+            return page
+    return ''
+
+
 def animate(graph, command=None):
     """The finalized archify HTML of a {title, source} graph; '' when archify is missing, the graph is not a flowchart, or no
     candidate passes finalize. ATTEMPTS go from the full graph at showcase to shorter labels, a shorter main path, no edge labels."""
     command = command or find()
     if not command:
         return ''
-    for quality, labels, chars, longest in ATTEMPTS:
-        candidate = lifecycle(graph.get('source', ''), graph.get('title', ''), labels, quality, chars, longest)
-        if candidate is None:
-            return ''
-        page = finalize(candidate, command)
-        if page:
-            return page
-    return ''
+    drawn = sequence(graph.get('source', ''), graph.get('title', ''))
+    if drawn:
+        return finalize(drawn, command) or finalize({**drawn, 'meta': {**drawn['meta'], 'quality_profile': 'standard'}}, command)
+    return animate_source(graph.get('source', ''), graph.get('title', ''), command)
 
 
 if __name__ == '__main__':

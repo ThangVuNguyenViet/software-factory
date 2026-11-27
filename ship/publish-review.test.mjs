@@ -71,7 +71,7 @@ test('--record writes the link of the page open in Pane, replacing an older bloc
 
 test('refuses a page that is all words and no picture (owner, 2026-11-15)', () => {
   writeFileSync(page, `<html><body><p>Review of ${commit}, told in words only.</p></body></html>`);
-  assert.throws(() => main(args('--page', page), { env: bare, call: fakeGh(), root }), /no diagram or picture: lead with a Mermaid diagram of what changed/);
+  assert.throws(() => main(args('--page', page), { env: bare, call: fakeGh(), root }), /no diagram or picture: lead with an archify graph of what changed/);
 });
 
 test('refuses a page for another commit, a short sha, a PR that moved on, and a record without a link', () => {

@@ -191,7 +191,7 @@ def carry_ui(earlier, report, commit, change_id):
 
 # The reviewer's answer per change id (token retro 3): a new head with the same patch-id reuses it and runs no agent ------------------
 
-REVIEW_FILES = ('system.md', 'graphs.mmd', 'drift.json', 'screens.yaml')
+REVIEW_FILES = ('system.md', 'graphs.json', 'graphs.mmd', 'drift.json', 'screens.yaml')
 REVIEW_DIRS = ('screens', 'built', 'reference')
 
 

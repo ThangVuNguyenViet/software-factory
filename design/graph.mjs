@@ -101,6 +101,36 @@ export function mermaid(view) {
   return lines.join('\n')
 }
 
+const ARCHIFY_TAG = { added: 'added', removed: 'removed', changed: 'changed' }
+const ARCHIFY_VARIANT = { added: 'emphasis', removed: 'dashed' }
+
+/**
+ * The archify architecture candidate of a view (owner, 2026-11-27: anything drawn as Mermaid is drawn with archify): one component
+ * per node on a grid, tagged added, removed or changed, and one connection per edge, an added one emphasised and a removed one dashed.
+ * `archify finalize architecture` draws it; `mermaid(view)` stays for GitHub's PR description, which cannot run archify's page.
+ */
+export function archify(view, title = 'Design diff') {
+  const ids = new Map(view.nodes.map((node, at) => [node.id, `n${at}`]))
+  const cols = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(view.nodes.length))))
+  const label = (node) => `${node.label ?? node.id}${node.inferred ? ' (inferred)' : ''}`
+  const width = Math.max(140, ...view.nodes.map((node) => label(node).length * 7 + 40))
+  return {
+    schema_version: 1,
+    diagram_type: 'architecture',
+    meta: { title, output: 'graph.html', quality_profile: 'showcase' },
+    layout: { mode: 'grid', cols, cellW: width, cellH: 56, gapX: 80, gapY: 70 },
+    components: view.nodes.map((node, at) => ({
+      id: ids.get(node.id), type: 'backend', label: label(node), row: Math.floor(at / cols), col: at % cols, size: [width, 56],
+      ...(ARCHIFY_TAG[node.status] ? { tag: ARCHIFY_TAG[node.status] } : {}),
+    })),
+    connections: view.edges.map((edge, at) => ({
+      id: `e${at}`, from: ids.get(edge.from), to: ids.get(edge.to),
+      ...(edge.kind && edge.kind !== 'import' ? { label: edge.kind } : {}),
+      ...(ARCHIFY_VARIANT[edge.status] ? { variant: ARCHIFY_VARIANT[edge.status] } : {}),
+    })),
+  }
+}
+
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 /** One sentence per layer saying what the picture shows, and what it leaves out. */

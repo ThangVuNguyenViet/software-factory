@@ -624,8 +624,18 @@ def has_evidence(report, documents):
     return (
         bool(documents)
         or (pairs.exists() and any(pairs.glob('*.png')))
+        or has_archify_graphs(report / 'graphs.json')
         or any(path.exists() and '```mermaid' in path.read_text() for path in graphs)
     )
+
+
+def has_archify_graphs(path):
+    """Whether the reviewer's graphs.json (pane/review_graphs.py: archify's JSON per chart type the diff needs) holds a graph."""
+    try:
+        found = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(found, dict) and bool(found.get('graphs') or (found.get('statechart') or {}).get('spec'))
 
 
 def design_diff(report, base):
@@ -825,7 +835,7 @@ def request_approval(args):
     design = design_diff(report, base)
     if not has_evidence(report, documents):
         sys.exit(
-            f'ship: nothing the owner can review: add before and after images to {report}/pairs/ or a Mermaid graph to {report}/system.md.'
+            f'ship: nothing the owner can review: add before and after images to {report}/pairs/ or the archify graphs to {report}/graphs.json.'
         )
     # A revision after the owner's changes says what moved since the commit they last saw.
     previous = read_json(report / 'request.json') or {}

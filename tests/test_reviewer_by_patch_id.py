@@ -25,7 +25,10 @@ FAKE_RUNPANE = textwrap.dedent("""\
                                     'history': json.load(open(os.environ['FAKE_HISTORY']))}]}))
     else:
         open(os.environ['FAKE_LOG'], 'a').write(json.dumps(args) + '\\n')
-        print(json.dumps({'ok': True, 'answer': json.dumps({'graphs': 'flowchart TD\\n  a --> b'})}))
+        flow = {'schema_version': 2, 'diagram_type': 'workflow', 'meta': {'title': 'a to b', 'output': 'graph.html'},
+                'lanes': [{'id': 'l', 'label': 'Run'}], 'nodes': [{'id': 'a', 'lane': 'l', 'col': 0, 'type': 'backend', 'label': 'a'},
+                {'id': 'b', 'lane': 'l', 'col': 1, 'type': 'backend', 'label': 'b'}], 'edges': [{'from': 'a', 'to': 'b'}]}
+        print(json.dumps({'ok': True, 'answer': json.dumps({'graphs': json.dumps({'graphs': [{'type': 'workflow', 'title': 'a to b', 'candidate': flow}]})})}))
 """)
 
 
@@ -203,7 +206,7 @@ class SfTicketSamePatchId(Repo):
         self.assertTrue(self.sf.seen(state), 'same patch-id: no code reviewer')
         self.history.write_text('[]')
         self.assertEqual(len(self.asks(state)), 1, 'still one: the graphs were reused')
-        self.assertIn('a --> b', (self.report / 'graphs.mmd').read_text())
+        self.assertIn('a to b', (self.report / 'graphs.json').read_text())
         self.assertEqual(self.sf.code_review({'history': []}, state)['review'], '## Must-Fix\n\nNone.')
 
     def test_a_changed_diff_runs_the_reviewer_again(self):

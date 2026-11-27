@@ -138,7 +138,7 @@ steps:
     inputs_to: graphs
   - name: graphs
     kind: client_task
-    description: A fresh agent draws what changed behind the screens as Mermaid graphs.
+    description: A fresh agent draws what changed behind the screens as archify charts of the types the diff needs (pane/review_graphs.py), with a /statechart model for a change to states.
     agent: {tools: review, minutes: 20, detached: true}
     inputs:
       - {name: summary, type: string}
@@ -146,7 +146,7 @@ steps:
       - {name: report, type: string}
     template: assets/graphs.md
     outputs:
-      - {name: graphs, type: string, description: Mermaid source, one or more diagrams separated by a line holding only ---.}
+      - {name: graphs, type: string, description: 'JSON {graphs: [{type, title, candidate}], statechart: {spec, cfg, view}}: archify''s JSON per chart, checked by pane/review_graphs.py problems.'}
     inputs_to: by-screens
   - name: by-screens
     kind: router
