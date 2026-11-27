@@ -9,7 +9,8 @@ archify JSON already (pane/review_graphs.py); this module draws the Mermaid that
     parse(source)                 -> ({id: {label, cls, shape}}, [(from, to, label)]) of a flowchart or stateDiagram, or None
     lifecycle(source, title)      -> the archify lifecycle candidate, or None
     sequence(source, title)       -> the archify sequence candidate of a sequenceDiagram, or None
-    finalize(candidate, command)  -> archify's finalized HTML of a candidate of any type, or ''
+    finalize(candidate, command)  -> archify's finalized HTML of a candidate of any type, or '' (why_not() says why)
+    chrome_path()                 -> the Chrome archify's browser-check drives, found as review/page-browser.mjs finds one, or None
     animate(graph, command=None)  -> the finalized archify HTML of a {title, source} graph, or ''
     python3 pane/archify_graph.py < graph.json   the same for other builders (hackathon scripts/ship/review-page.mjs)
 
@@ -23,6 +24,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -221,17 +223,90 @@ def lifecycle(source, title, labels=True, quality='showcase', chars=LABEL_CHARS,
     }
 
 
+def chrome_path():
+    """The Chrome archify's browser-check drives, found the way review/page-browser.mjs finds the review pages' Chrome: $ARCHIFY_CHROME,
+    $CHROME_PATH, a system Chrome or Chromium, then Playwright's own (~/Library/Caches/ms-playwright on a Mac, ~/.cache/ms-playwright on
+    Linux), its headless shell included. None when there is none."""
+    named = os.environ.get('ARCHIFY_CHROME') or os.environ.get('CHROME_PATH')
+    found = [Path(named)] if named else []
+    found += [Path(p) for p in (
+        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+        '/Applications/Chromium.app/Contents/MacOS/Chromium',
+        '/usr/bin/google-chrome',
+        '/usr/bin/google-chrome-stable',
+        '/usr/bin/chromium',
+        '/usr/bin/chromium-browser',
+    )]  # fmt: skip
+    for cache in (Path.home() / 'Library/Caches/ms-playwright', Path.home() / '.cache/ms-playwright'):
+        if not cache.is_dir():
+            continue
+        for folder in sorted((d for d in cache.iterdir() if d.name.startswith('chromium')), reverse=True):
+            found += [
+                folder / 'chrome-mac/Chromium.app/Contents/MacOS/Chromium',
+                folder / 'chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium',
+                folder / 'chrome-linux/chrome',
+                folder / 'chrome-linux64/chrome',
+                folder / 'chrome-headless-shell-mac-arm64/chrome-headless-shell',
+                folder / 'chrome-headless-shell-mac-x64/chrome-headless-shell',
+                folder / 'chrome-headless-shell-linux64/chrome-headless-shell',
+            ]
+    return next((str(path) for path in found if path.is_file() and os.access(path, os.X_OK)), None)
+
+
+def no_sandbox_needed():
+    """Whether Chrome has to run without its sandbox here. Only on Linux, and only when the kernel will not give an unprivileged
+    process the user namespace Chrome's sandbox needs: as root (Chrome refuses its sandbox as root), or with Ubuntu 23.10+'s AppArmor
+    restriction or a kernel that turns unprivileged user namespaces off. Playwright's Chromium has no SUID helper to fall back on, so
+    Chrome then exits with "No usable sandbox!" and archify's browser-check fails. The pages it opens are archify's own, built here."""
+    if not sys.platform.startswith('linux'):
+        return False
+    if os.geteuid() == 0:
+        return True
+    for flag, blocked in (('/proc/sys/kernel/apparmor_restrict_unprivileged_userns', '1'), ('/proc/sys/kernel/unprivileged_userns_clone', '0')):
+        try:
+            if Path(flag).read_text().strip() == blocked:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def browser_env():
-    """The environment archify's browser-check runs in: $CHROME_PATH (the review pages' Chrome, review/page-browser.mjs) is archify's
-    Chrome when $ARCHIFY_CHROME names none."""
+    """The environment archify's browser-check runs in: the Chrome chrome_path() finds as $ARCHIFY_CHROME, and on Linux, where the
+    kernel blocks Chrome's sandbox, ARCHIFY_CHROME_NO_SANDBOX=1 (no_sandbox_needed says why)."""
     env = dict(os.environ)
-    if not env.get('ARCHIFY_CHROME') and env.get('CHROME_PATH'):
-        env['ARCHIFY_CHROME'] = env['CHROME_PATH']
+    chrome = chrome_path()
+    if chrome:
+        env['ARCHIFY_CHROME'] = chrome
+    if no_sandbox_needed() and 'ARCHIFY_CHROME_NO_SANDBOX' not in env:
+        env['ARCHIFY_CHROME_NO_SANDBOX'] = '1'
     return env
 
 
+_last = {'why': ''}
+
+
+def why_not():
+    """Why the last finalize drew nothing, in archify's own words ('' after one that passed)."""
+    return _last['why']
+
+
+def refusal(done):
+    """archify's reason for a finalize that did not pass: its failed gate and first error."""
+    try:
+        said = json.loads(done.stdout)
+    except ValueError:
+        return (done.stderr or done.stdout).strip()[-300:] or f'archify finalize exited {done.returncode}'
+    errors = [d.get('message', '') for d in said.get('diagnostics') or [] if d.get('severity') == 'error'] or [
+        d.get('message', '') for d in said.get('diagnostics') or []
+    ]
+    stage = said.get('failedStage') or said.get('stage') or 'finalize'
+    return f'{stage}: {errors[0] if errors else said.get("error") or said.get("status")}'[:400]
+
+
 def finalize(candidate, command, timeout=180):
-    """archify's finalized HTML for one candidate of its own diagram_type (validate, deliver, check and browser-check all passed), or ''."""
+    """archify's finalized HTML for one candidate of its own diagram_type (validate, deliver, check and browser-check all passed), or ''
+    with the reason in why_not()."""
     quality = candidate['meta']['quality_profile']
     with tempfile.TemporaryDirectory() as tmp:
         spec, out = Path(tmp) / 'graph.json', Path(tmp) / 'graph.html'
@@ -240,13 +315,18 @@ def finalize(candidate, command, timeout=180):
             done = subprocess.run([*command, 'finalize', candidate.get('diagram_type') or 'lifecycle', str(spec), str(out), '--quality',
                                    quality, '--json'], cwd=tmp, capture_output=True, text=True, timeout=timeout, check=False,
                                   env=browser_env())  # fmt: skip
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as why:
+            _last['why'] = f'archify finalize did not finish: {why}'
             return ''
         try:
             passed = json.loads(done.stdout).get('status') == 'pass'
         except ValueError:
             passed = False
-        return out.read_text() if done.returncode == 0 and passed and out.is_file() else ''
+        if done.returncode == 0 and passed and out.is_file():
+            _last['why'] = ''
+            return out.read_text()
+        _last['why'] = refusal(done)
+        return ''
 
 
 SEQUENCE = re.compile(r'^\s*sequenceDiagram\b', re.IGNORECASE)
@@ -352,9 +432,9 @@ def animate(graph, command=None):
 
 if __name__ == '__main__':
     # The command line other builders call (hackathon scripts/ship/review-page.mjs): a {title, source} graph as JSON on stdin, its
-    # archify HTML on stdout; exit 1 with nothing printed when the page keeps its Mermaid box.
-    import sys
-
+    # archify HTML on stdout; exit 1 with nothing printed, and archify's reason on stderr, when the page keeps its Mermaid box.
     drawn = animate(json.loads(sys.stdin.read() or '{}'))
     sys.stdout.write(drawn)
+    if not drawn and why_not():
+        sys.stderr.write(why_not() + '\n')
     sys.exit(0 if drawn else 1)

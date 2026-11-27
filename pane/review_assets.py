@@ -116,8 +116,9 @@ def load(folder, animate=archify_graph.animate):
     else:
         system = folder / 'system.md'
         drawn = [dict(g, animated=animate(g) if animate else '') for g in (graphs(system.read_text()) if system.is_file() else [])]
-        if archify_graph.find():
-            drawn = [g for g in drawn if g['animated']]  # with archify on the Mac, a graph it could not draw is left off, never raw Mermaid
+        if archify_graph.find():  # with archify on the Mac, a graph it could not draw shows archify's reason, never raw Mermaid
+            said = review_graphs.NOT_DRAWN.format(why=archify_graph.why_not() or 'finalize did not pass')
+            drawn = [g if g['animated'] else dict(g, not_drawn=said) for g in drawn]
         else:
             drawn = [dict(g, fallback=review_graphs.NO_ARCHIFY) for g in drawn]
     found = {'graphs': drawn, 'pairs': pairs(folder), 'reference': reference(folder), 'reuse': reuse(folder)}

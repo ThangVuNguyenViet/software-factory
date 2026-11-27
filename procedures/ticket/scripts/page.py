@@ -61,14 +61,16 @@ title = f'#{pr} {given["ticket"].get("title") or branch}'
 
 
 def graphs_html(drawn):
-    """Each graph as archify drew it, in a frame (an <iframe> is a picture to the page check); the Mermaid source with its reason only
-    when archify is not installed; then the state check's chart and report."""
+    """Each graph as archify drew it, in a frame (an <iframe> is a picture to the page check); archify's reason when it is installed but
+    could not draw one; the Mermaid source with its reason only when archify is not installed; then the state check's chart and report."""
     out = []
     for graph in drawn['graphs']:
         title = f'<h3>{html.escape(graph["title"])}</h3>'
         if graph['animated']:
             out.append(f'<figure class="archify">{title}<iframe title="{html.escape(graph["title"])}" srcdoc="{html.escape(graph["animated"])}" '
                        f'style="width:100%;height:560px;border:0"></iframe></figure>')  # fmt: skip
+        elif graph.get('not_drawn'):  # archify is installed but could not draw it: its own reason, never Mermaid
+            out.append(f'{title}<p>{html.escape(graph["not_drawn"])}</p>')
         else:
             out.append(f'{title}<p>{html.escape(graph["fallback"])}</p><pre class="mermaid">{html.escape(graph["source"])}</pre>')
     check = drawn.get('statechart')
@@ -77,6 +79,8 @@ def graphs_html(drawn):
         if check.get('animated'):
             out.append(f'<figure class="archify"><iframe title="State check" srcdoc="{html.escape(check["animated"])}" '
                        f'style="width:100%;height:560px;border:0"></iframe></figure>')  # fmt: skip
+        elif check.get('not_drawn'):
+            out.append(f'<p>{html.escape(check["not_drawn"])}</p>')
         out.append(f'<pre>{html.escape(check.get("report") or check.get("reason") or "")}</pre>')
     return ''.join(out)
 

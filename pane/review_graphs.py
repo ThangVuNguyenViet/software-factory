@@ -39,6 +39,7 @@ import archify_graph  # noqa: E402
 TYPES = ('architecture', 'workflow', 'sequence', 'dataflow', 'lifecycle', 'erd', 'class', 'tree', 'timeline', 'waterfall')
 NO_ARCHIFY = 'archify is not installed on this Mac, so this graph is drawn from its Mermaid source.'
 NO_TLC = 'The state check did not run: statechart or TLC is not installed on this Mac.'
+NOT_DRAWN = 'archify could not draw this graph: {why}'
 
 # The kinds of change a diff holds, in the order the page shows their charts --------------------------------------------------------
 
@@ -332,9 +333,10 @@ def statechart_lifecycle(chart, title):
 
 
 def draw(answer, folder=None, command=DEFAULT):
-    """{graphs, statechart} for the page. Each graph: {type, title, source, animated, fallback}: `animated` archify's finalized page,
-    `fallback` the reason a graph shows its Mermaid (only when archify is not installed). A graph archify refuses is left out and
-    named on stderr, never shown as a Mermaid box. `statechart` is the check's report and its chart drawn by archify, or None."""
+    """{graphs, statechart} for the page. Each graph: {type, title, source, animated, fallback, not_drawn}: `animated` archify's
+    finalized page; `fallback` the reason a graph shows its Mermaid (only when archify is not installed); `not_drawn` archify's own
+    reason when it is installed and finalize failed (no browser, a candidate it refuses), which the page shows in the graph's place,
+    never a Mermaid box. `statechart` is the check's report and its chart drawn by archify, or None."""
     answer = parse(answer)
     command = archify() if command is DEFAULT else command
     graphs = []
@@ -346,13 +348,13 @@ def draw(answer, folder=None, command=DEFAULT):
             if source:
                 graphs.append({'type': kind, 'title': title, 'source': source, 'animated': '', 'fallback': NO_ARCHIFY})
             continue
-        page = finalized(candidate, command) if kind in TYPES and candidate.get('diagram_type') == kind else ''
-        if page:
-            graphs.append(
-                {'type': kind, 'title': title, 'source': source or json.dumps(candidate, indent=1), 'animated': page, 'fallback': ''}
-            )
-        else:
-            print(f'review_graphs: archify did not finalize graph {k} ({kind}, {title}); it is left off the page', file=sys.stderr)
+        fits = kind in TYPES and candidate.get('diagram_type') == kind
+        page = finalized(candidate, command) if fits else ''
+        why = '' if page else (archify_graph.why_not() if fits else f'its candidate is not an archify {kind or "graph"}')
+        graphs.append({'type': kind, 'title': title, 'source': source or json.dumps(candidate, indent=1), 'animated': page,
+                       'fallback': '', 'not_drawn': NOT_DRAWN.format(why=why or 'finalize did not pass') if not page else ''})  # fmt: skip
+        if not page:
+            print(f'review_graphs: graph {k} ({kind}, {title}): {graphs[-1]["not_drawn"]}', file=sys.stderr)
     check = None
     if (answer.get('statechart') or {}).get('spec'):
         check = run_statechart(answer['statechart'])
@@ -361,6 +363,8 @@ def draw(answer, folder=None, command=DEFAULT):
             if command:
                 source, marked = statechart_source(check['chart'])
                 check['animated'] = archify_graph.animate_source(source, check.get('title') or 'States', command, marked)
+                if not check['animated']:
+                    check['not_drawn'] = NOT_DRAWN.format(why=archify_graph.why_not() or 'finalize did not pass')
             else:
                 check['fallback'] = NO_ARCHIFY
     if folder:
