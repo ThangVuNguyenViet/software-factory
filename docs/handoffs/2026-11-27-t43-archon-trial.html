@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Handoff · T-43 Archon trial (sf #414)</title>
+<style>
+body{font:15px/1.55 -apple-system,system-ui,sans-serif;max-width:860px;margin:32px auto;padding:0 20px;color:#1d1d1f;background:#fff}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:28px 0 8px;border-bottom:1px solid #e5e5e5;padding-bottom:4px}
+.sub{color:#666;margin:0 0 20px}code,pre{font:13px ui-monospace,Menlo,monospace;background:#f5f5f7;border-radius:4px}
+code{padding:1px 4px}pre{padding:10px 12px;overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid #e5e5e5;padding:6px 8px;text-align:left;vertical-align:top}th{background:#fafafa}
+.ok{color:#1a7f37;font-weight:600}.warn{color:#9a6700;font-weight:600}
+@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#eee}code,pre{background:#2c2c2e}th{background:#2a2a2c}td,th{border-color:#3a3a3c}.sub{color:#aaa}}
+</style></head><body>
+<h1>Handoff: T-43, Archon trial as the sf-ticket runner (sf #414)</h1>
+<p class="sub">Written 2026-11-27 by the T-43 Session orchestrator, MacBook-Pro. Session folder: <code>~/.pane/sessions/__orchestration_session_80402ec8-84b3-418d-a351-6a5ff5df1e55__/</code></p>
+
+<h2>Goal and outcome</h2>
+<p>Trial Archon (github.com/coleam00/Archon) with the Pi provider for one day, running sf-ticket, before rewriting #414 as our own runner. <span class="ok">Done and accepted by the person.</span> Decision D-1: <b>build our own runner for #414</b>, not Archon. Borrow four ideas from Archon: outcomes that must be one word from a fixed list, checkpoint and resume per node, stub runs that test every route, and a hard time limit per node.</p>
+
+<h2>Done</h2>
+<ul>
+<li>T-43 and its sub-to-dos T-45 (translate), T-46 (real run) and T-47 (findings) are all done. T-43 was accepted.</li>
+<li>Findings page: <a href="2026-11-27-t43-archon-trial/archon-trial.html">reports/archon-trial.html</a>. Run log: <a href="2026-11-27-t43-archon-trial/archon-run.log">reports/archon-run.log</a>. Both are attached to T-43.</li>
+<li>Comment with the result posted on <a href="https://github.com/ThangVuNguyenViet/software-factory/issues/414#issuecomment-7203611836">sf #414</a>.</li>
+<li>Pane <code>archon-trial</code> is archived. Its safety check found nothing uncommitted or unpushed.</li>
+<li>Nothing merged. No PR was opened.</li>
+</ul>
+
+<h2>Git state (all pushed, nothing only on disk)</h2>
+<table>
+<tr><th>Branch</th><th>Head</th><th>What it is</th><th>State</th></tr>
+<tr><td><a href="https://github.com/ThangVuNguyenViet/software-factory/tree/trial/archon-sf-ticket"><code>trial/archon-sf-ticket</code></a></td><td><code>f1c9cfe</code></td><td>sf-ticket as an Archon workflow (<code>.archon/workflows/sf/</code>), plus local review/QA and probe workflows</td><td>Pushed. No PR. Reference only. It was the archon-trial Pane's own branch, already pushed when the Pane was archived.</td></tr>
+<tr><td><a href="https://github.com/ThangVuNguyenViet/software-factory/tree/wip/archon-trial"><code>wip/archon-trial</code></a></td><td><code>aa5f739</code></td><td>#415 commits the Archon run built (5 commits on main). Until now they existed only in Archon's local worktree.</td><td>Pushed 2026-11-27. <span class="warn">Superseded by PR #422</span> (another worker's #415 fix). Don't merge; delete when #422 lands.</td></tr>
+</table>
+<p>No other worktrees are owned by this Session. No uncommitted changes anywhere.</p>
+
+<h2>In flight</h2>
+<p>None. Work on new tickets has stopped.</p>
+
+<h2>Blocked / waiting on someone</h2>
+<ul>
+<li><b>The person:</b> whether to start the #414 rewrite as a to-do.</li>
+</ul>
+
+<h2>Next 3 steps</h2>
+<ol>
+<li>Start #414 as a to-do in software-factory: restore Pane's deleted <code>flowMachine.ts</code> (from Pane commit <code>14d543f^</code>, about 230 lines) as an sf runner that opens Pi tabs with <code>runpane agents start</code> and posts asks as Pane cards. Add typed outcomes, checkpoint and resume, route fixtures and a time limit per step (see "Recommendation" on the findings page).</li>
+<li>Fix our own gate gap: <code>ship gate</code> can't mark a failure as already known on main. <code>test_merge_guard</code> cloud-session has failed on main since <code>319e798</code>, so every new branch gets a red gate.</li>
+<li>Once PR #422 merges, delete <code>wip/archon-trial</code>. If Archon won't be used, remove <code>~/tools/archon</code> and <code>~/.archon/</code>.</li>
+</ol>
+
+<h2>Commands to resume</h2>
+<pre>runpane todos show T-43                       # history, attachments
+git fetch origin trial/archon-sf-ticket wip/archon-trial
+# rerun the Archon workflow (from a checkout of trial/archon-sf-ticket):
+.archon/workflows/sf/bin/run-sf-ticket ThangVuNguyenViet/software-factory#&lt;n&gt;   # README in .archon/workflows/sf/
+~/tools/bin/archon workflow test sf-ticket    # 4 stub routes, no tokens</pre>
+
+<h2>Processes, ports, local leftovers</h2>
+<ul>
+<li>No servers, ports or watches are running. The Archon processes ended, and the orchestrator's <code>runpane watch</code> (cursor <code>t43-orch</code>) is not armed.</li>
+<li>Local, kept on the person's answer (D-2, 2026-11-27: "Keep them"):
+  <ul>
+  <li>Archon source at <code>~/tools/archon</code> (about 1.6 GB) and <code>~/tools/bin/archon</code>.</li>
+  <li><code>~/.archon/</code>: Archon's state, logs and worktree <code>~/.archon/workspaces/ThangVuNguyenViet/software-factory/worktrees/archon/sf-415</code>. That worktree's work is now on <code>wip/archon-trial</code>.</li>
+  </ul>
+  Remove them with <code>rm -rf ~/tools/archon ~/tools/bin/archon</code>, then <code>git -C ~/Workspace/software-factory worktree prune</code>, then delete <code>~/.archon</code> if it's no longer wanted.</li>
+</ul>
+
+<h2>Lessons</h2>
+<ul>
+<li>Archon prompt nodes have no timeout, and the idle timer pauses while a tool call is open. A stuck test run hung the builder for 27 minutes.</li>
+<li>Pi on the Claude plan needs an explicit <code>systemPrompt</code> on each agent node. With Pi's default prompt, the request is refused as third-party use.</li>
+<li>An ask from an Archon bash node posts a Pane card (<code>runpane report --state blocked</code>), but that command returns at once, so the node can't wait for the answer.</li>
+<li>Archon's worktrees are invisible to Pane: another worker's PR #422 for the same ticket moved the branch without Archon noticing.</li>
+</ul>
+</body></html>
