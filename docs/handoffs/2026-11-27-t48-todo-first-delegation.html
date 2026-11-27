@@ -1,7 +1,138 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Handoff: T-48 to-do-first delegation</title>
-<style>body{font:15px/1.5 -apple-system,system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;color:#222}h1{font-size:1.4rem}h2{font-size:1.1rem;margin-top:1.6rem}code,pre{font:13px ui-monospace,Menlo,monospace;background:#f4f4f4}pre{padding:.7rem;overflow-x:auto;white-space:pre-wrap}td,th{text-align:left;padding:.3rem .6rem;border-bottom:1px solid #ddd}</style></head>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="generator" content="software-factory review/review-page.mjs">
+<meta name="review-page" content="owner review">
+<title>Handoff: T-48 to-do-first delegation</title>
+<style data-review-shared>
+/* The one stylesheet for every review page: bin/review-page inlines it, and the explainer renderer puts it under explainer.css.
+   Inside Orchestrator, colours come from the theme variables it injects on :root (--background, --foreground, ...), which follow its
+   light/dark mode live. Opened anywhere else, those are missing and the --rp-light / --rp-dark fallbacks below follow the system.
+   This file and review-theme.js are the only places bin/review-page check lets a colour be written down.
+   Inlined as <style data-review-shared>, it is also the page marker: a page
+   carrying it is an owner-reading page, not product UI, and needs no ui-research references to write it. */
+:root{
+  color-scheme:light dark;
+  --rp-fb-bg:#ffffff;--rp-fb-fg:#1d2329;--rp-fb-muted:#eef1f4;--rp-fb-muted-fg:#56616c;--rp-fb-card:#f7f8fa;
+  --rp-fb-rule:#d9dee3;--rp-fb-rule-strong:#b9c1c9;--rp-fb-good:#16a34a;--rp-fb-bad:#c2410c;--rp-fb-warn:#b45309;
+  --rp-fb-link:#2563eb;--rp-fb-code:#1e40af;
+  --rp-fb-chart-1:#2563eb;--rp-fb-chart-2:#0d9488;--rp-fb-chart-3:#d97706;--rp-fb-chart-4:#9333ea;--rp-fb-chart-5:#e11d48;--rp-fb-chart-6:#65a30d;
+}
+@media (prefers-color-scheme:dark){:root{
+  --rp-fb-bg:#1a1c1e;--rp-fb-fg:#f3f4f5;--rp-fb-muted:#2a2d30;--rp-fb-muted-fg:#adb3b9;--rp-fb-card:#222528;
+  --rp-fb-rule:#34383c;--rp-fb-rule-strong:#4a4f55;--rp-fb-good:#4ade80;--rp-fb-bad:#f87171;--rp-fb-warn:#fbbf24;
+  --rp-fb-link:#79b0dc;--rp-fb-code:#79b0dc;
+  --rp-fb-chart-1:#79b0dc;--rp-fb-chart-2:#2dd4bf;--rp-fb-chart-3:#fbbf24;--rp-fb-chart-4:#c084fc;--rp-fb-chart-5:#fb7185;--rp-fb-chart-6:#a3e635;
+}}
+:root{
+  --rp-bg:var(--background,var(--rp-fb-bg));
+  --rp-fg:var(--foreground,var(--rp-fb-fg));
+  --rp-muted:var(--muted,var(--rp-fb-muted));
+  --rp-muted-fg:var(--muted-foreground,var(--rp-fb-muted-fg));
+  --rp-card:var(--card,var(--rp-fb-card));
+  --rp-card-fg:var(--card-foreground,var(--rp-fg));
+  --rp-rule:var(--border,var(--rp-fb-rule));
+  /* AO's --border is a 7% white wash in dark mode, too faint for table rules; mix in the muted text so a rule shows in both modes. */
+  --rp-rule-strong:color-mix(in oklab,var(--rp-muted-fg) 35%,var(--rp-bg));
+  --rp-good:var(--success,var(--rp-fb-good));
+  /* --destructive is a red in both of AO's themes; --warning is AO's orange-red, so it is used only for "wait" states. */
+  --rp-bad:var(--destructive,var(--rp-fb-bad));
+  --rp-warn:var(--chart-3,var(--rp-fb-warn));
+  --rp-link:var(--link,var(--rp-fb-link));
+  --rp-code:var(--code,var(--rp-fb-code));
+  --rp-chart-1:var(--chart-1,var(--rp-fb-chart-1));--rp-chart-2:var(--chart-2,var(--rp-fb-chart-2));--rp-chart-3:var(--chart-3,var(--rp-fb-chart-3));
+  --rp-chart-4:var(--chart-4,var(--rp-fb-chart-4));--rp-chart-5:var(--chart-5,var(--rp-fb-chart-5));--rp-chart-6:var(--chart-6,var(--rp-fb-chart-6));
+  --rp-good-wash:color-mix(in oklab,var(--rp-good) 16%,var(--rp-card));
+  --rp-bad-wash:color-mix(in oklab,var(--rp-bad) 16%,var(--rp-card));
+  --rp-warn-wash:color-mix(in oklab,var(--rp-warn) 16%,var(--rp-card));
+  --rp-radius:var(--radius,0.5rem);
+  --rp-sans:var(--font-sans,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif);
+  --rp-mono:var(--font-mono,ui-monospace,Menlo,Consolas,monospace);
+}
+*{box-sizing:border-box}
+html{background:var(--rp-bg);color:var(--rp-fg)}
+body{margin:0;background:var(--rp-bg);color:var(--rp-fg);font:15px/1.55 var(--rp-sans);-webkit-font-smoothing:antialiased}
+main{max-width:1100px;margin:0 auto;padding:4px 0 24px}
+h1,h2,h3,h4{color:var(--rp-fg);line-height:1.25;text-wrap:balance}
+h1{font-size:22px;margin:4px 0 6px}
+h2{font-size:17px;margin:28px 0 10px;padding-bottom:4px;border-bottom:1px solid var(--rp-rule-strong)}
+h3{font-size:14px;margin:0 0 6px}
+p{margin:6px 0}
+a{color:var(--rp-link)}
+ul,ol{margin:4px 0;padding-left:20px}
+li{margin:2px 0}
+img{max-width:100%;height:auto;display:block;border:1px solid var(--rp-rule-strong);border-radius:calc(var(--rp-radius) - 2px)}
+code,kbd,samp{font:0.88em var(--rp-mono);color:var(--rp-code);background:var(--rp-muted);padding:0 4px;border-radius:4px}
+pre{font:12.5px/1.45 var(--rp-mono);color:var(--rp-card-fg);background:var(--rp-muted);border:1px solid var(--rp-rule);
+  padding:10px;border-radius:calc(var(--rp-radius) - 2px);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+pre code{background:none;padding:0;color:inherit}
+table{border-collapse:collapse;width:100%;font-size:14px;color:var(--rp-fg)}
+th,td{text-align:left;vertical-align:top;padding:7px 9px;border:1px solid var(--rp-rule-strong);color:inherit;overflow-wrap:anywhere}
+@media (max-width:700px){table{display:block;overflow-x:auto;font-size:13px}th,td{padding:6px 7px;min-width:7em}}
+th{background:var(--rp-muted);color:var(--rp-fg);font-weight:600}
+.scroll{overflow-x:auto}
+.meta,.lede,.small,.note{color:var(--rp-muted-fg)}
+.meta,.small,.note{font-size:13px}
+.head,.sha{font-family:var(--rp-mono)}
+/* Two or three columns, one on a phone. .pair and .grid are the names the existing hand-written pages use. */
+.pair,.grid,.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media (max-width:700px){.pair,.grid,.grid2,.grid3{grid-template-columns:minmax(0,1fr)}}
+.pair>div,.card,.pane,.ship,.ask{background:var(--rp-card);color:var(--rp-card-fg);border:1px solid var(--rp-rule-strong);
+  border-radius:var(--rp-radius);padding:10px 12px;min-width:0}
+.ask{border-left:4px solid var(--rp-warn)}
+.card.rec{border:2px solid var(--rp-good)}
+.before h3,h3.before,.before>h3{color:var(--rp-bad)}
+.after h3,h3.after,.after>h3{color:var(--rp-good)}
+.ok,.pass,.good{color:var(--rp-good);font-weight:600}
+.bad,.fail{color:var(--rp-bad);font-weight:600}
+.warn,.wait{color:var(--rp-warn);font-weight:600}
+td.ok,td.bad,td.warn{font-weight:600}
+.tag{display:inline-block;font-size:12px;font-weight:600;padding:1px 8px;border-radius:10px;margin-bottom:6px;background:var(--rp-muted);color:var(--rp-fg)}
+.tag.good{background:var(--rp-good-wash);color:var(--rp-good)}
+.tag.bad{background:var(--rp-bad-wash);color:var(--rp-bad)}
+.tag.mid,.tag.warn{background:var(--rp-warn-wash);color:var(--rp-warn)}
+.num{font-size:26px;font-weight:700}
+.stat{color:var(--rp-muted-fg);font-size:13px}
+/* Diagrams: no panel of their own, the card or page shows through. review-theme.js swaps each <pre class="mermaid"> for a .rp-diagram. */
+.rp-diagram,pre.mermaid{background:transparent;border:0;padding:4px 0;margin:0;overflow-x:auto;min-height:60px;color:var(--rp-fg)}
+.rp-diagram svg{display:block;max-width:100%;height:auto;margin:0 auto;background:transparent!important;overflow:visible}
+.rp-diagram svg foreignObject{overflow:visible}
+.rp-diagram svg .label,.rp-diagram svg .nodeLabel,.rp-diagram svg .edgeLabel{font-family:var(--rp-sans);line-height:1.3}
+/* A drawn diagram's box: review-theme.js sizes it from the SVG's viewBox; the wheel zooms, a drag pans, a double-click fits. */
+.rp-diagram.rp-zoom{position:relative;overflow:hidden;padding:0;margin:8px 0;cursor:grab;touch-action:none;user-select:none;
+  border:1px solid var(--rp-rule);border-radius:calc(var(--rp-radius) - 2px)}
+.rp-diagram.rp-zoom.rp-dragging{cursor:grabbing}
+.rp-diagram.rp-zoom .rp-stage{position:absolute;left:0;top:0;transform-origin:0 0}
+.rp-diagram.rp-zoom svg{max-width:none;margin:0}
+/* Pictures open at full size on a tap. */
+img.rp-enlarge{cursor:zoom-in}
+.rp-lightbox{padding:0;border:0;background:transparent;max-width:96vw;max-height:96vh}
+.rp-lightbox::backdrop{background:color-mix(in oklab,var(--rp-bg) 88%,transparent);backdrop-filter:blur(2px)}
+.rp-lightbox img{max-width:96vw;max-height:96vh;width:auto;height:auto;cursor:zoom-out;border:0}
+.rp-diagram-source{font-size:12px}
+.rp-failed::before{content:"Diagram source:";display:block;font-size:12px;color:var(--rp-muted-fg);margin-bottom:4px}
+.gate{font:13px/1.45 var(--rp-mono)}
+.shots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media (max-width:700px){.shots{grid-template-columns:minmax(0,1fr)}}
+blockquote{margin:6px 0;padding:2px 12px;border-left:3px solid var(--rp-rule-strong);color:var(--rp-muted-fg)}
+hr{border:0;border-top:1px solid var(--rp-rule-strong);margin:16px 0}
+figure{margin:0}
+figcaption{font-size:13px;color:var(--rp-muted-fg);margin:4px 0}
+.shipcmd{background:var(--rp-card);color:var(--rp-card-fg);border:1px solid var(--rp-rule-strong);border-left:4px solid var(--rp-good);
+  border-radius:var(--rp-radius);padding:10px 12px;margin:10px 0}
+.shipcmd p{margin:4px 0 0}
+code.command{display:inline-block;max-width:100%;padding:3px 6px;font:13px/1.45 var(--rp-mono);overflow-wrap:anywhere;user-select:all}
+.shipcmd button{font:600 13px var(--rp-sans);color:var(--rp-fg);background:var(--rp-muted);border:1px solid var(--rp-rule-strong);
+  border-radius:calc(var(--rp-radius) - 2px);padding:3px 10px;cursor:pointer;vertical-align:middle}
+.shipcmd.end{margin-top:24px}
+</style>
+</head>
 <body>
+<main>
 <h1>Handoff: T-48: agents prefer to-dos when delegating</h1>
 <p>2026-11-27 · Session "T-48 · Agents prefer to-dos when delegating" · requested by "Fix approval noise in software-factory orchestrator" · <b>Accepted and done</b></p>
 
@@ -37,4 +168,318 @@
 
 <h2>Resume notes</h2>
 <p>Nothing is open. To undo either edit, delete the added lines shown above. Neither file is under version control, so this page is the record.</p>
-</body></html>
+</main>
+<script data-review-theme>
+// Draws every <pre class="mermaid"> (or <div class="mermaid">) on a review page in the page's own theme, and draws it again when the theme changes.
+// The single place a review page's Mermaid gets its colours; bin/check-review-colours exempts this file and review-page.css only.
+// Mermaid cannot read CSS variables or oklch(), so each variable is resolved to an opaque hex through a canvas, over the page background.
+(() => {
+  const MERMAID = 'https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs';
+  const TOKENS = ['--rp-bg', '--rp-fg', '--rp-muted', '--rp-muted-fg', '--rp-card', '--rp-rule', '--rp-rule-strong', '--rp-good', '--rp-bad', '--rp-warn', '--rp-link', '--rp-chart-1', '--rp-chart-2', '--rp-chart-3', '--rp-chart-4', '--rp-chart-5', '--rp-chart-6', '--rp-good-wash', '--rp-bad-wash', '--rp-warn-wash', '--rp-sans'];
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const paint = canvas.getContext('2d', { willReadFrequently: true });
+  const probe = document.createElement('span');
+
+  // One CSS colour as #rrggbb, composited over the background so a translucent border becomes the colour a reader sees.
+  const hex = (colour, over) => {
+    probe.style.color = '';
+    probe.style.color = colour;
+    const resolved = getComputedStyle(probe).color;
+    paint.clearRect(0, 0, 1, 1);
+    if (over) { paint.fillStyle = over; paint.fillRect(0, 0, 1, 1); }
+    paint.fillStyle = resolved;
+    paint.fillRect(0, 0, 1, 1);
+    const [r, g, b] = paint.getImageData(0, 0, 1, 1).data;
+    return `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+  };
+
+  const palette = () => {
+    document.body.appendChild(probe);
+    const css = getComputedStyle(document.documentElement);
+    const raw = Object.fromEntries(TOKENS.map((name) => [name, css.getPropertyValue(name).trim()]));
+    const bg = hex(raw['--rp-bg']);
+    const colours = Object.fromEntries(TOKENS.filter((name) => name !== '--rp-sans').map((name) => [name, hex(raw[name], bg)]));
+    probe.remove();
+    return { ...colours, font: raw['--rp-sans'] };
+  };
+
+  const luminance = (value) => {
+    const [r, g, b] = [1, 3, 5].map((at) => parseInt(value.slice(at, at + 2), 16) / 255);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+
+  // Mermaid's base theme is the only one that takes every colour from themeVariables.
+  const config = (p) => ({
+    startOnLoad: false,
+    theme: 'base',
+    securityLevel: 'strict',
+    flowchart: { htmlLabels: true, padding: 12, wrappingWidth: 220 },
+    state: { padding: 12 },
+    themeVariables: {
+      darkMode: luminance(p['--rp-bg']) < 0.5,
+      fontFamily: p.font || 'system-ui, sans-serif',
+      fontSize: '14px',
+      background: p['--rp-card'],
+      primaryColor: p['--rp-muted'],
+      primaryTextColor: p['--rp-fg'],
+      primaryBorderColor: p['--rp-muted-fg'],
+      secondaryColor: p['--rp-card'],
+      secondaryTextColor: p['--rp-fg'],
+      secondaryBorderColor: p['--rp-muted-fg'],
+      tertiaryColor: p['--rp-bg'],
+      tertiaryTextColor: p['--rp-fg'],
+      tertiaryBorderColor: p['--rp-rule-strong'],
+      mainBkg: p['--rp-muted'],
+      nodeBorder: p['--rp-muted-fg'],
+      nodeTextColor: p['--rp-fg'],
+      textColor: p['--rp-fg'],
+      titleColor: p['--rp-fg'],
+      lineColor: p['--rp-muted-fg'],
+      defaultLinkColor: p['--rp-muted-fg'],
+      edgeLabelBackground: p['--rp-card'],
+      labelBackground: p['--rp-card'],
+      labelTextColor: p['--rp-fg'],
+      clusterBkg: p['--rp-bg'],
+      clusterBorder: p['--rp-rule-strong'],
+      noteBkgColor: p['--rp-muted'],
+      noteTextColor: p['--rp-fg'],
+      noteBorderColor: p['--rp-muted-fg'],
+      // State diagrams
+      stateBkg: p['--rp-muted'],
+      stateLabelColor: p['--rp-fg'],
+      compositeBackground: p['--rp-bg'],
+      compositeTitleBackground: p['--rp-muted'],
+      altBackground: p['--rp-bg'],
+      transitionColor: p['--rp-muted-fg'],
+      transitionLabelColor: p['--rp-fg'],
+      specialStateColor: p['--rp-fg'],
+      innerEndBackground: p['--rp-fg'],
+      // Sequence diagrams
+      actorBkg: p['--rp-muted'],
+      actorBorder: p['--rp-muted-fg'],
+      actorTextColor: p['--rp-fg'],
+      actorLineColor: p['--rp-muted-fg'],
+      signalColor: p['--rp-fg'],
+      signalTextColor: p['--rp-fg'],
+      activationBkgColor: p['--rp-card'],
+      activationBorderColor: p['--rp-muted-fg'],
+      sequenceNumberColor: p['--rp-bg'],
+      ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`cScale${n - 1}`, p[`--rp-chart-${n}`]])),
+      ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`pie${n}`, p[`--rp-chart-${n}`]])),
+    },
+  });
+
+  // The classes a diagram may name, drawn in the theme: good/bad/warn/context for hand-written diagrams (review-page.mjs restyle
+  // turns `style X fill:#...` into them) and added/removed/changed/context for design/graph.mjs, whose own classDefs are replaced,
+  // and model/code/people/third/unbuilt for the explainer's diagrams.
+  const CLASSES = ['good', 'bad', 'warn', 'context', 'added', 'removed', 'changed', 'model', 'code', 'people', 'third', 'unbuilt']
+  const classDefs = (p) => {
+    const fg = `color:${p['--rp-fg']}`
+    const defs = {
+      good: `fill:${p['--rp-good-wash']},stroke:${p['--rp-good']},${fg}`,
+      bad: `fill:${p['--rp-bad-wash']},stroke:${p['--rp-bad']},${fg}`,
+      warn: `fill:${p['--rp-warn-wash']},stroke:${p['--rp-warn']},${fg}`,
+      context: `fill:${p['--rp-card']},stroke:${p['--rp-muted-fg']},stroke-dasharray:4 3,${fg}`,
+    }
+    defs.added = defs.good
+    // The explainer's system and data-flow diagrams: model green, our plain code teal, people and client gray, third party amber,
+    // not built or not wired dashed.
+    defs.model = defs.good
+    defs.code = `fill:${p['--rp-card']},stroke:${p['--rp-chart-2']},stroke-width:2.5px,${fg}`
+    defs.people = `fill:${p['--rp-muted']},stroke:${p['--rp-muted-fg']},${fg}`
+    defs.third = defs.warn
+    defs.unbuilt = defs.context
+    defs.removed = `${defs.bad},stroke-dasharray:4 3`
+    defs.changed = `${defs.warn},stroke-width:3px`
+    return defs
+  }
+  const hue = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255)
+    const max = Math.max(r, g, b)
+    const spread = max - Math.min(r, g, b)
+    if (spread < 0.06) return null
+    const h = (max === r ? ((g - b) / spread + 6) % 6 : max === g ? (b - r) / spread + 2 : (r - g) / spread + 4) * 60
+    return h < 25 || h >= 330 ? 'bad' : h < 70 ? 'warn' : h < 170 ? 'good' : null
+  }
+  const themed = (source, p) => {
+    // In a state diagram `;` ends a statement, so a `;` inside a transition label splits the label into stray states.
+    if (/^\s*stateDiagram/m.test(source)) source = source.replace(/^(\s*\S+\s*-->\s*\S+\s*:)(.*)$/gm, (_, head, label) => head + label.replaceAll(';', '#59;'))
+    const kind = (source.match(/^\s*(flowchart|graph|stateDiagram(?:-v2)?)\b/m) ?? [])[1]
+    if (!kind) return source
+    const defs = classDefs(p)
+    const tones = { good: p['--rp-good'], bad: p['--rp-bad'], warn: p['--rp-warn'] }
+    const lines = source.split('\n').filter((line) => !new RegExp(`^\\s*classDef\\s+(${CLASSES.join('|')})\\b`).test(line))
+      .map((line) => (/^\s*linkStyle\b/.test(line) ? line.replace(/(stroke|color)\s*:\s*(#[0-9a-fA-F]{6})/g, (all, prop, hex) => (hue(hex) ? `${prop}:${tones[hue(hex)]}` : `${prop}:${p['--rp-muted-fg']}`)) : line))
+    const used = CLASSES.filter((name) => new RegExp(`(:::${name}\\b|^\\s*class\\s+\\S+\\s+${name}\\s*$)`, 'm').test(source))
+    return [...lines, ...used.map((name) => `  classDef ${name} ${defs[name]}`)].join('\n')
+  }
+
+  // A tap on a picture opens it at full size over the page; a tap or Escape closes it.
+  let lightbox = null;
+  const enlarge = (img) => {
+    if (!lightbox) {
+      lightbox = document.createElement('dialog');
+      lightbox.className = 'rp-lightbox';
+      lightbox.appendChild(document.createElement('img'));
+      lightbox.addEventListener('click', () => lightbox.close());
+      document.body.appendChild(lightbox);
+    }
+    const big = lightbox.querySelector('img');
+    big.src = img.currentSrc || img.src;
+    big.alt = img.alt;
+    lightbox.showModal();
+  };
+  for (const img of document.querySelectorAll('main img')) {
+    img.classList.add('rp-enlarge');
+    img.addEventListener('click', () => enlarge(img));
+  }
+
+  // Each diagram sits in a box of its own: the wheel zooms about the pointer, a drag pans, a double-click fits it again.
+  // The box is sized from the SVG's viewBox and the transform goes on a wrapper, so the SVG keeps its own size; svg-pan-zoom's
+  // fit shrank diagrams to a speck and blew a state diagram up until only its start dot showed.
+  const MAX_SCALE = 8;
+  const MIN_SCALE = 0.1;
+  const zoomable = (host) => {
+    const svg = host.querySelector('svg');
+    if (!svg) return;
+    const box = svg.viewBox?.baseVal;
+    let w = box?.width;
+    let h = box?.height;
+    if (!w || !h) ({ width: w, height: h } = svg.getBBox());
+    if (!w || !h) return;
+    svg.removeAttribute('style');
+    svg.setAttribute('width', String(w));
+    svg.setAttribute('height', String(h));
+    const stage = document.createElement('div');
+    stage.className = 'rp-stage';
+    host.replaceChildren(stage);
+    stage.appendChild(svg);
+    host.classList.add('rp-zoom');
+    host.title = 'Scroll to zoom, drag to pan, double-click to fit';
+    // At most its own size, never wider than the page: the box is as tall as the diagram drawn at that scale.
+    const natural = Math.min(1, (host.clientWidth - 16) / w);
+    const tallest = Math.max(240, Math.min(window.innerHeight * 0.75, 640));
+    host.style.height = `${Math.round(Math.max(120, Math.min(tallest, h * natural + 16)))}px`;
+    const view = { s: 1, x: 0, y: 0 };
+    const apply = () => { stage.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.s})`; };
+    const fit = () => {
+      const bw = host.clientWidth;
+      const bh = host.clientHeight;
+      view.s = Math.min(1, (bw - 16) / w, (bh - 16) / h);
+      view.x = (bw - w * view.s) / 2;
+      view.y = (bh - h * view.s) / 2;
+      apply();
+    };
+    host.rpView = { view, apply, fit, size: { w, h } };
+    fit();
+    if (host.rpZoomBound) return;
+    host.rpZoomBound = true;
+    host.addEventListener('wheel', (event) => {
+      const z = host.rpView;
+      if (!z) return;
+      event.preventDefault();
+      const rect = host.getBoundingClientRect();
+      const mx = event.clientX - rect.left;
+      const my = event.clientY - rect.top;
+      const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+      const next = Math.min(MAX_SCALE, Math.max(MIN_SCALE, z.view.s * Math.exp(-event.deltaY * step * 0.0015)));
+      z.view.x = mx - ((mx - z.view.x) * next) / z.view.s;
+      z.view.y = my - ((my - z.view.y) * next) / z.view.s;
+      z.view.s = next;
+      z.apply();
+    }, { passive: false });
+    let drag = null;
+    host.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || !host.rpView) return;
+      drag = { px: event.clientX, py: event.clientY, x: host.rpView.view.x, y: host.rpView.view.y };
+      host.setPointerCapture?.(event.pointerId);
+      host.classList.add('rp-dragging');
+    });
+    host.addEventListener('pointermove', (event) => {
+      if (!drag) return;
+      host.rpView.view.x = drag.x + event.clientX - drag.px;
+      host.rpView.view.y = drag.y + event.clientY - drag.py;
+      host.rpView.apply();
+    });
+    const stop = () => { drag = null; host.classList.remove('rp-dragging'); };
+    host.addEventListener('pointerup', stop);
+    host.addEventListener('pointercancel', stop);
+    host.addEventListener('dblclick', () => host.rpView?.fit());
+  };
+
+  // Each source moves out of its <pre> into a plain <div>: inside a <pre>, white-space and the monospace font leak into
+  // Mermaid's label boxes, which it measured in another font, and the labels come out clipped.
+  const diagrams = [...document.querySelectorAll('pre.mermaid, div.mermaid')].map((pre) => {
+    const host = document.createElement('div');
+    host.className = 'rp-diagram';
+    // A <br> in a label is parsed as an element inside <pre>; put it back as text so Mermaid still breaks the line there.
+    for (const br of pre.querySelectorAll('br')) br.replaceWith('<br>');
+    const source = pre.textContent;
+    host.dataset.source = source;
+    const fallback = document.createElement('pre');
+    fallback.className = 'rp-diagram-source';
+    fallback.textContent = source;
+    host.appendChild(fallback);
+    pre.replaceWith(host);
+    return host;
+  });
+  if (!diagrams.length) {
+    document.documentElement.dataset.rpDrawn = '0';
+    return;
+  }
+
+  let mermaid = null;
+  let drawn = '';
+  let drawing = Promise.resolve();
+  const draw = () => {
+    drawing = drawing.then(async () => {
+      const p = palette();
+      const key = JSON.stringify(p);
+      if (key === drawn) return;
+      drawn = key;
+      mermaid.initialize(config(p));
+      for (const [at, host] of diagrams.entries()) {
+        try {
+          const { svg } = await mermaid.render(`rp-diagram-${at}-${Date.now()}`, themed(host.dataset.source, p));
+          host.innerHTML = svg;
+          host.classList.remove('rp-failed');
+          zoomable(host);
+        } catch (error) {
+          host.innerHTML = '';
+          host.classList.remove('rp-zoom');
+          host.style.height = '';
+          host.rpView = null;
+          const source = document.createElement('pre');
+          source.className = 'rp-diagram-source';
+          source.textContent = host.dataset.source;
+          host.appendChild(source);
+          host.classList.add('rp-failed');
+          console.warn(`review page: diagram ${at + 1} did not draw: ${error.message ?? error}`);
+        }
+      }
+    });
+    return drawing;
+  };
+
+  const start = async () => {
+    try {
+      ({ default: mermaid } = await import(MERMAID));
+    } catch {
+      // Offline: each diagram stays as its source, in the page's own colours.
+      return;
+    }
+    if (document.fonts?.ready) await document.fonts.ready;
+    await draw();
+    document.documentElement.dataset.rpDrawn = String(diagrams.length);
+    // The reader switches light or dark: the system setting outside AO, AO's own theme inside it (AO swaps the variables live).
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
+    const watch = new MutationObserver(draw);
+    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+    watch.observe(document.head, { childList: true, subtree: true, characterData: true });
+  };
+  start();
+})();
+</script>
+</body>
+</html>
