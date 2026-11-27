@@ -39,7 +39,9 @@ merge         (sf-matt-ticket) refused unless the page ended with its card (fina
               (loop/scripts/merge_event.py). A PR that moved since merges at its new head with no new card only when the patch-id of
               its diff is the one decision.json recorded with the approval and its checks are green (libexec/same_change.py, token
               retro 1), printing and keeping "Merged at <new>: same content as approved at <old>, only rebased (patch-id <id>)";
-              any other move is refused, so the person is asked again.
+              any other move is refused, so the person is asked again. A GitHub 5xx or timeout is tried again up to 3 times; a stop
+              writes its reason to $PANE_SCRATCH_DIR/merge-stopped.txt, which the profile's stopped ask names.
+launch        also waits when Pane answers machine_busy (its load gate): the ticket stays queued and the next look at the runs starts it.
 
 A command step gets no input but its environment, so this reads its own run from `runpane profiles runs`; batch files are locked
 while written, since two tickets can finish together. Exit 0 takes a step's first outcome, anything else its second.
@@ -72,6 +74,9 @@ CAP = int(os.environ.get('MATT_BATCH_CAP') or 3)
 HEARTBEAT = float(os.environ.get('MATT_BATCH_HEARTBEAT') or os.environ.get('MATT_BATCH_POLL') or 600)
 # After a ticket's tab exits while its run still reads as going, the next event wait is this short, once (Pane writes the end after).
 SETTLE = float(os.environ.get('MATT_BATCH_SETTLE') or 20)
+MERGE_TRIES = 3
+MERGE_DELAY = float(os.environ.get('MATT_BATCH_MERGE_DELAY') or 5)  # seconds before a retry, doubled each time
+TRANSIENT = re.compile(r'\b5\d\d\b|bad gateway|service unavailable|timed? ?out|not mergeable yet|connection (reset|refused)', re.IGNORECASE)
 sys.path.insert(0, str(SF / 'pane'))
 sys.path.insert(0, str(SF / 'libexec'))
 import batch_page
@@ -178,6 +183,8 @@ def launch_run(batch, profile, prompt, member):
                                         extra=extra)  # fmt: skip
     except proposals.NotApproved as why:
         raise Stop(f'{member["ref"]} not started: {why}') from None
+    if done.returncode != 0 and 'machine_busy' in f'{done.stderr or ""}{done.stdout or ""}':
+        return None  # Pane's load gate holds the start while the Mac is busy: a wait, not a failure
     if done.returncode != 0 or not (launched.get('run') or {}).get('id'):
         raise Stop(f'{profile} did not launch: {(done.stderr or done.stdout).strip()[-600:]}')
     return launched['run']['id'], launched['run'].get('paneId')
@@ -218,7 +225,11 @@ def start_queued(batch):
         note = f'\nWhat must change: {member["note"]}' if member.get('note') else ''
         note += f'\nPR: #{member["pr"]} (check out its branch with gh pr checkout {member["pr"]})' if member.get('pr') else ''
         prompt = f'{member["ref"]}: {member["kind"]} it.{note}\nBatch: {batch["id"]}\nMember: {member["ref"]}'
-        member['run'], member['pane'] = launch_run(batch, 'sf-matt-ticket', prompt, member)
+        started = launch_run(batch, 'sf-matt-ticket', prompt, member)
+        if started is None:
+            print(f"{member['ref']} waits: Pane's load gate holds new starts while the Mac is busy (machine_busy); retrying", file=sys.stderr)
+            break  # every start is held while the Mac is busy; the member stays queued and the next look at the runs tries again
+        member['run'], member['pane'] = started
         member['status'] = 'building'
         building += 1
         print(f'launched {member["ref"]} as run {member["run"]}')
@@ -501,7 +512,11 @@ def look_at_runs(batch_id, why):
             run = runs.get(member.get('run'))
             if run and run.get('paneId') and not member.get('pane'):
                 member['pane'] = run['paneId']
-            if member['status'] == 'building' and run and run.get('state') in ('ended', 'failed'):
+            if member['status'] == 'building' and run and run.get('state') == 'failed' and 'machine_busy' in (run.get('error') or ''):
+                member.pop('run', None)  # Pane's load gate failed the start itself: a wait, so the ticket goes back in the queue
+                member['status'] = 'queued'
+                print(f'{member["ref"]}: its start was held by the load gate (machine_busy); queued again', file=sys.stderr)
+            elif member['status'] == 'building' and run and run.get('state') in ('ended', 'failed'):
                 member['status'] = 'failed'
                 print(f'{member["ref"]}: its run ended without a PR ({run.get("state")}; seen on {why})', file=sys.stderr)
         start_queued(batch)
@@ -1026,6 +1041,11 @@ def opened():
     print(f'#{t["pr"]}: page {record["page"]} open in panel {record["panelId"]}')
 
 
+def pr_state(number):
+    done = subprocess.run(['gh', 'pr', 'view', str(number), '--json', 'state'], cwd=WORKTREE, capture_output=True, text=True, check=False)
+    return json.loads(done.stdout).get('state') or '' if done.returncode == 0 else ''
+
+
 def merge():
     """Merges this run's ONE PR, only after the owner picked Merge on its card, at the head its page showed (gh pr merge
     --match-head-commit); refused when the PR moved since or its page was never opened, and fires the ticket loop's merge event."""
@@ -1034,11 +1054,26 @@ def merge():
     problem = review_card.require(SCRATCH, t['page']) or ledger.merge_decision_problem(repo_of(t), t['pr'], t['head'])
     if problem:
         raise Stop(f'#{t["pr"]} is not merged: {problem}')
-    at, same = merge_head(t)
-    done = subprocess.run(['gh', 'pr', 'merge', str(t['pr']), '--merge', '--match-head-commit', at],
-                          cwd=WORKTREE, capture_output=True, text=True, check=False)  # fmt: skip
-    if done.returncode != 0:
-        raise Stop(f'#{t["pr"]} did not merge at {at[:12]}: {(done.stderr or done.stdout).strip()[-400:]}')
+    try:
+        at, same = merge_head(t)
+    except Stop as stop:
+        (SCRATCH / 'merge-stopped.txt').write_text(f'{stop}\n')
+        raise
+    for attempt in range(MERGE_TRIES):
+        done = subprocess.run(['gh', 'pr', 'merge', str(t['pr']), '--merge', '--match-head-commit', at],
+                              cwd=WORKTREE, capture_output=True, text=True, check=False)  # fmt: skip
+        said = (done.stderr or done.stdout).strip()
+        if done.returncode == 0 or pr_state(t['pr']) == 'MERGED':  # a 5xx can come after GitHub merged it
+            break
+        if not TRANSIENT.search(said) or attempt == MERGE_TRIES - 1:
+            why = f'#{t["pr"]} did not merge at {at[:12]}: {said[-400:]}'
+            if TRANSIENT.search(said):
+                why += f' (GitHub failed {MERGE_TRIES} times; the PR itself is unchanged, so merging again is safe)'
+            (SCRATCH / 'merge-stopped.txt').write_text(why + '\n')
+            raise Stop(why)
+        print(f'#{t["pr"]}: GitHub answered with a transient error, retrying ({attempt + 1}/{MERGE_TRIES}): {said[-160:]}', file=sys.stderr)
+        time.sleep(MERGE_DELAY * (attempt + 1))
+    (SCRATCH / 'merge-stopped.txt').unlink(missing_ok=True)
     if same:
         # No PR comment (owner, 2026-11-17): the sentence is printed and kept as the PR's note in the ship ledger.
         print(same)

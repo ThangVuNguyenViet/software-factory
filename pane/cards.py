@@ -6,6 +6,7 @@
     short(text, limit)           one line, cut with … (Pane refuses a title over 160 characters)
     picks(result, count)         the label picked for each question
     notes(result)                the note and any typed reply, as a list
+    remember(why)                why a card was not shown, kept in $PANE_SCRATCH_DIR/notify.err for the typed fallback ask
 
 `runpane notify` waits for the owner up to Pane's own limit, so a call has no timeout of ours. `waiting` goes on with --resume;
 Pane giving up after a wait (unavailable after waiting) posts the card again, never drops it. Unavailable at once (Approvals
@@ -40,6 +41,7 @@ import choices as pane_choices
 import readable
 
 PER_CARD = 4  # notify --questions takes 2 to 4
+NOTIFY_ERR = 'notify.err'
 TITLE_MAX = 150  # Pane refuses a title over 160 characters
 PERSON = 'you'  # how `runpane inbox` names an answer the person gave
 RELAY_ASKS = 3  # a card answered by someone else is asked again this many times in all, then the step stops
@@ -99,7 +101,29 @@ def asker(env=None):
     return 'bare' if env.get('PANE_PANEL_ID') else 'outside'
 
 
+def remember(why):
+    """Keep why a card was not shown in $PANE_SCRATCH_DIR/notify.err (one line per failure), so the typed fallback ask and the
+    next reader can name the cause; the step's stderr only reaches its own tab. Returns the file, or None with no scratch folder."""
+    scratch = os.environ.get('PANE_SCRATCH_DIR')
+    if not scratch:
+        return None
+    path = Path(scratch) / NOTIFY_ERR
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a') as out:
+        out.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S")} {" ".join(str(why).split())}\n')
+    return path
+
+
 def ask(card_args, taste=False):
+    """One card, answered (ask_card), with why it was not shown kept for the typed fallback ask."""
+    try:
+        return ask_card(card_args, taste)
+    except (Unavailable, Refused) as why:
+        remember(why)
+        raise
+
+
+def ask_card(card_args, taste=False):
     """One card, answered. Waiting resumes; Pane giving up after a wait posts the card again; unavailable at once is Unavailable.
     Its question is checked first (pane/choices.py: 3 to 5 suggested answers, exactly one recommended); a card that breaks the
     rule is Refused and never shown. `taste` is a verdict of the person's taste (a UI reference: good, bad or neutral), which has

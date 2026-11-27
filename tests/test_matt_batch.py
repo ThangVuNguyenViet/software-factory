@@ -24,9 +24,9 @@ FAKE_RUNPANE = textwrap.dedent("""\
     state = json.load(open(state_path))
     args = [a for a in sys.argv[1:] if a != '--json']
     if args[:2] == ['profiles', 'runs']:
-        if state.get('complete') and not os.environ.get('FAKE_NESTED') and any(f'Member: {state["complete"][0]["ref"]}' in r['prompt'] for r in state['runs']):
+        if state.get('complete') and not os.environ.get('FAKE_NESTED') and any(f'Member: {state["complete"][0]["ref"]}' in r['prompt'] and r['state'] != 'failed' for r in state['runs']):
             job = state['complete'].pop(0)
-            run = next(r for r in state['runs'] if f'Member: {job["ref"]}' in r['prompt'])
+            run = next(r for r in reversed(state['runs']) if f'Member: {job["ref"]}' in r['prompt'])
             if not job.get('end_only'):
                 kind = job.get('kind', 'pr')
                 run['history'] = [{'step': 'build', 'took': 'PR ready', 'summary': f'Built {job["ref"]} test-first'}]
@@ -48,7 +48,7 @@ FAKE_RUNPANE = textwrap.dedent("""\
                     sys.stderr.write(done.stderr)
                     open(os.path.join(os.environ['FAKE_ROOT'], 'done-errors.log'), 'a').write(done.stderr)
             state = json.load(open(state_path))
-            run = next(r for r in state['runs'] if f'Member: {job["ref"]}' in r['prompt'])
+            run = next(r for r in reversed(state['runs']) if f'Member: {job["ref"]}' in r['prompt'])
             run['state'] = 'ended'
             json.dump(state, open(state_path, 'w'))
         print(json.dumps({'ok': True, 'runs': state['runs']}))
@@ -78,13 +78,20 @@ FAKE_RUNPANE = textwrap.dedent("""\
         result = answers.pop(0) if answers else {'unavailable': True, 'next': 'Pane is not running'}
         json.dump(state, open(state_path, 'w'))
         print(json.dumps(result))
+    elif args[:2] == ['profiles', 'launch'] and state.get('busy', 0) > 0:
+        state['busy'] -= 1
+        state['busy_seen'] = state.get('busy_seen', 0) + 1
+        json.dump(state, open(state_path, 'w'))
+        sys.exit('runpane: machine_busy: memory pressure is high')
     elif args[:2] == ['profiles', 'launch']:
         profile, prompt = args[2], args[args.index('--prompt') + 1]
         run = {'id': f'run-{len(state["runs"]) + 1}', 'profile': profile, 'prompt': prompt, 'state': 'running',
+               **({'state': 'failed', 'error': 'machine_busy: MacBook-Pro is busy: memory pressure high'} if state.get('fail_busy') else {}),
                'paneId': f'pane-{len(state["runs"]) + 1}', 'sessionId': args[args.index('--session') + 1] if '--session' in args else None,
                'history': [], 'updatedAt': '2026-11-20T00:00:00Z'}
         state['runs'].append(run)
         state['launched'].append({'profile': profile, 'prompt': prompt, 'args': args})
+        state['fail_busy'] = max(0, state.get('fail_busy', 0) - 1)
         state.setdefault('running_at_launch', []).append(sum(1 for r in state['runs'][:-1] if r['state'] == 'running' and r.get('profile') == 'sf-matt-ticket'))
         json.dump(state, open(state_path, 'w'))
         print(json.dumps({'ok': True, 'run': run}))
@@ -130,6 +137,8 @@ FAKE_GH = textwrap.dedent("""\
     DIFF = 'diff --git a/f{0}.ts b/f{0}.ts\\n--- a/f{0}.ts\\n+++ b/f{0}.ts\\n@@ -1 +1 @@\\n-old\\n+new {0}\\n'
     if args[:2] == ['pr', 'diff']:
         print(state.get('diffs', {}).get(args[2], DIFF.format(args[2])))
+    elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit() and 'state' in args:
+        print(json.dumps({'state': 'MERGED' if args[2] in state.get('merged', []) else 'OPEN'}))
     elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit() and 'headRefName' in args:
         print(json.dumps({'headRefName': state.get('branches', {}).get(args[2], 'pr-' + args[2])}))
     elif args[:2] == ['pr', 'view'] and len(args) > 2 and args[2].isdigit() and 'mergeable' in args:
@@ -148,7 +157,10 @@ FAKE_GH = textwrap.dedent("""\
         print(json.dumps(state['pr']))
     elif args[:2] == ['pr', 'merge']:
         state['merges'].append(args[2:])
+        failure = state['merge_fail'].pop(0) if state.get('merge_fail') else None
         json.dump(state, open(state_path, 'w'))
+        if failure:
+            sys.exit(failure)
         if args[2] in state.get('refuse', []):
             sys.exit('head moved')
     else:
@@ -197,7 +209,7 @@ class MattBatch(unittest.TestCase):
             self.approve_all(scratch, files['batch'])
         env = {**{k: v for k, v in os.environ.items() if k not in ('PANE_PANEL_ID', 'PANE_SESSION_DIR', 'PANE_ORCHESTRATION_SESSION_ID')}, 'FAKE_STATE': str(self.state_path), 'SF_PANE_PATH_PREFIX': str(self.bin),
                'SHIP_LEDGER_DIR': str(self.root / 'ledger'), 'MERGE_EVENT_COMMAND': 'true',
-               'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'MATT_BATCH_POLL': '0', 'FAKE_ROOT': str(self.root), 'FAKE_STEP': str(STEP), 'PANE_SESSION_ID': pane, 'PANE_SCRATCH_DIR': str(scratch),
+               'PANE_RUNPANE_BIN': str(self.bin / 'runpane'), 'MATT_BATCH_POLL': '0', 'MATT_BATCH_MERGE_DELAY': '0', 'FAKE_ROOT': str(self.root), 'FAKE_STEP': str(STEP), 'PANE_SESSION_ID': pane, 'PANE_SCRATCH_DIR': str(scratch),
                'PANE_SESSION_DIR': str(self.session), 'PANE_WORKSPACE_PATH': str(self.root), 'SF_CARDS_POLL': '0', 'ARCHIFY_BIN': 'none',
                'SF_PAGE_COMMENTS_SERVER': 'off', 'SF_APPROVALS_DIR': str(self.root / 'approvals')}  # fmt: skip
         if not session:  # a caller outside any Pane Session or tab posts notify cards (retro 3); the batch folder stays shared
@@ -764,6 +776,86 @@ class MattBatch(unittest.TestCase):
         self.assertRegex(
             text, r'opened:\n    run: .*matt-batch" opened\'\n    title: .*\n    outcomes: \{ open: decide, not opened: end \}'
         )
+
+    def test_a_github_5xx_on_merge_is_retried_and_the_pr_merges(self):
+        scratch = self.ticket_run()
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
+        state = self.state()
+        state['merge_fail'] = ['GraphQL: 502 Bad Gateway', 'HTTP 503 Service Unavailable']
+        self.save(state)
+        done = self.step('merge', 'solo', scratch=scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.state()['merges']), 3)
+        self.assertIn('retrying (1/3)', done.stderr)
+        self.assertFalse((scratch / 'merge-stopped.txt').exists())
+
+    def test_a_5xx_after_github_merged_it_is_not_a_failure(self):
+        scratch = self.ticket_run()
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
+        state = self.state()
+        state['merge_fail'] = ['GraphQL: 502 Bad Gateway']
+        state['merged'] = ['10']
+        self.save(state)
+        done = self.step('merge', 'solo', scratch=scratch)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.state()['merges']), 1)
+
+    def test_a_merge_that_keeps_failing_stops_with_its_reason_in_a_file_and_no_fix_is_queued(self):
+        scratch = self.ticket_run()
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
+        state = self.state()
+        state['merge_fail'] = ['GraphQL: 502 Bad Gateway'] * 5
+        self.save(state)
+        done = self.step('merge', 'solo', scratch=scratch)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(len(self.state()['merges']), 3, 'three tries, then stop')
+        reason = (scratch / 'merge-stopped.txt').read_text()
+        self.assertIn('#10 did not merge at aaaaaaaaaaaa: GraphQL: 502 Bad Gateway', reason)
+        self.assertIn('GitHub failed 3 times', reason)
+        self.assertEqual(self.state()['launched'], [], 'a transient merge failure starts no fix run')
+
+    def test_a_refusal_that_is_not_transient_is_not_retried(self):
+        scratch = self.ticket_run()
+        self.assertEqual(self.answered(scratch, 'Merge #10 at head aaaaaaa').returncode, 0)
+        state = self.state()
+        state['refuse'] = ['10']
+        self.save(state)
+        done = self.step('merge', 'solo', scratch=scratch)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(len(self.state()['merges']), 1)
+        self.assertIn('head moved', (scratch / 'merge-stopped.txt').read_text())
+
+    def test_a_moved_head_leaves_its_reason_in_the_same_file(self):
+        scratch = self.ticket_run()
+        done = self.moved(scratch, diff='diff --git a/f10.ts b/f10.ts\n--- a/f10.ts\n+++ b/f10.ts\n@@ -1 +1 @@\n-old\n+newer\n')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('moved since its page showed aaaaaaaaaaaa', (scratch / 'merge-stopped.txt').read_text())
+
+    def test_machine_busy_keeps_the_ticket_queued_and_the_launch_waits_then_starts_it(self):
+        self.add_run('entry', 'Build the map in #401')
+        self.completing(self.PRS[:1])
+        state = self.state()
+        state['busy'] = 2
+        self.save(state)
+        done = self.step('launch', 'entry', batch={'map': '#401', 'members': [{'ref': 'o/r#402', 'kind': 'build', 'note': ''}]})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        state = self.state()
+        self.assertEqual(state['busy_seen'], 2, 'two starts were held, the third went through')
+        self.assertEqual(len(state['launched']), 1)
+        self.assertEqual(self.batch()['members'][0]['status'], 'ready')
+        self.assertIn('machine_busy', done.stderr)
+
+    def test_a_start_that_pane_failed_on_machine_busy_goes_back_in_the_queue_and_is_started_again(self):
+        self.add_run('entry', 'Build the map in #401')
+        self.completing(self.PRS[:1])
+        state = self.state()
+        state['fail_busy'] = 1
+        self.save(state)
+        done = self.step('launch', 'entry', batch={'map': '#401', 'members': [{'ref': 'o/r#402', 'kind': 'build', 'note': ''}]})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.state()['launched']), 2, 'the held start, then the retry')
+        self.assertEqual(self.batch()['members'][0]['status'], 'ready')
+        self.assertIn('queued again', done.stderr)
 
     def test_the_batch_has_no_page_decide_or_merge_of_its_own(self):
         for gone in ('page', 'apply', 'next'):

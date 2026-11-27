@@ -6,14 +6,14 @@
 # The recommended answer starts sf-matt-pocock on the strongest candidate, or scan again with your note, or keep the report.
 format: pane-profile/1
 name: sf-improve-architecture
-version: 0.2.2
+version: 0.2.3
 title: Find where the architecture could be deeper and get one HTML report
 description: An architect scans the codebase for deepening opportunities and writes a visual HTML report that opens beside the run. Nothing is changed or filed.
 loop_limit: 2
 
 agents:
   architect:
-    runs: pi/claude-opus-5-5
+    runs: pi/anthropic/claude-opus-5-5
     effort: high
     skills: [improve-codebase-architecture, codebase-design, domain-modeling]
 

@@ -1,103 +1,31 @@
-# sf-research: unified pre-build & standalone research profile. Routes a request to UI/product research,
-# SOTA/architecture research, or both. UI research runs procedures/ui-research (crawl, walkthrough, references, verdict page);
-# SOTA research investigates primary sources, compares options against the repo's seams, and writes research pages with ADR drafts.
-# The research ends with its decision card (pane/review_card.py, retro 2): "Are these changes good?", with the recommended answer (hand off
-# to sf-matt-pocock), Research again with a note, or Done; in a Session the orchestrator posts it. The hand-off refuses a run whose card is missing.
+# sf-research: pre-build and standalone research. One researcher decides where to look (competitors, standards, existing skills and
+# components in this repo, prior art), goes wide, suggests options and says what it did not look at; ui-research is a skill it may use,
+# not the goal (audit 2026-11-25: the rigid router and the crawl.json / walkthrough.json pipeline stalled on sign-ins and reported done
+# without its artifacts). The research ends with its decision card (pane/review_card.py, retro 2): "Are these changes good?", with the
+# recommended answer (hand off to sf-matt-pocock), Research again with a note, or Done; in a Session the orchestrator posts it.
 format: pane-profile/1
 name: sf-research
-version: 0.2.1
-title: Pre-build research — UI competitors, SOTA architecture, or both
-description: Routes a request to UI/product research (crawl competitors, real trials, references), SOTA/architecture research (primary sources, specs, benchmarks, ADRs), or both. The owner reviews the findings and decides whether to proceed to sf-matt-pocock or stop.
+version: 0.3.0
+title: "Pre-build research: where to look, what was found, what to build on"
+description: One researcher goes wide on the request (competitors, standards, skills and components already in the repo, prior art) and suggests options. The owner reviews the findings and decides whether to proceed to sf-matt-pocock or stop.
 loop_limit: 3
 
 agents:
-  router:
-    # The route step is code (pane/steps/matt-route judge): it asks this agent's CLI (claude or codex; Pi cannot ask, so claude)
-    # one read-only question and always ends with a defined outcome, so no router tab can close unreported (owner, 2026-11-26).
-    runs: pi/claude-sonnet-5-5
-    effort: medium
-    skills: [ask-matt]
-  ui_researcher:
-    runs: pi/claude-opus-5-5
+  researcher:
+    runs: pi/anthropic/claude-opus-5-5
     effort: high
-    skills: [ui-research, demo-walkthrough, competitor-profiling, research-and-product-design]
-  sota_researcher:
-    runs: pi/claude-opus-5-5
-    effort: high
-    skills: [research-and-product-design, tech-deep-dive, deep-dive, deep-research, research, codebase-design, architecture-decision-records, mdxcn]
+    skills: [research-and-product-design, ui-research, demo-walkthrough, competitor-profiling, tech-deep-dive, deep-dive, deep-research, research, codebase-design, architecture-decision-records, mdxcn]
 
 flow:
-  start: route
-  # One read-only model ask classifies the request as ui, architecture or both, as code, so the step always reports.
-  route:
-    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-route" judge sf-research'
-    title: Ask the router what research this needs
-    outcomes: { decided: is-ui, failed: route-failed }
-  is-ui:
-    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-route" is ui'
-    title: Is it UI research
-    outcomes: { ui: ui-research, other: is-architecture }
-  is-architecture:
-    run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/matt-route" is architecture'
-    title: Is it architecture research
-    outcomes: { architecture: sota-research, both: sota-research-first }
-  route-failed:
-    ask: "The router could not classify this research request (the route tab says why). Pick the research"
-    choices: { "Research both": sota-research-first, UI only: ui-research, Architecture only: sota-research }
-  # --- UI research (procedures/ui-research) ---
-  # judgement: study competitor products and judge which screens are the best reference
-  ui-research:
-    agent: ui_researcher
-    goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. When a competitor trial needs a sign-in you cannot do, report needs sign-in When $PANE_SCRATCH_DIR/research-feedback.md exists, the owner asked for more research after reading the page: address its notes first."
-    outcomes: { done: research-page, needs sign-in: sign-in, needs architecture: sota-research-after-ui }
-  sign-in:
-    ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
-    choices: { "Continue, I signed in": ui-research, Go on without the trial: research-page, Stop here: end }
-  # --- SOTA / architecture research ---
-  # judgement: survey the state of the art and judge which approach fits
-  sota-research:
-    agent: sota_researcher
-    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report. When $PANE_SCRATCH_DIR/research-feedback.md exists, the owner asked for more research after reading the page: address its notes first."
-    outcomes: { done: research-page, needs you: answer-research, needs ui: ui-research-after-sota }
+  start: research
+  # judgement: decide where to look, survey it, and judge which options are worth suggesting
+  research:
+    agent: researcher
+    goal: "Find what is worth knowing for the request and suggest where to go from it. Decide yourself where to look, and go wide: competitors and similar products, standards and specs, official docs and source code, existing skills and components in this repo (CONTEXT.md and what it names), and prior art. Read primary sources, cite URLs and dates, and compare the options against the repo's seams. Use a skill only when it helps: ui-research (~/.pane/profiles/skills/ui-research/SKILL.md) when a competitor's screens are worth crawling or trying, architecture-decision-records when a decision is real. Nothing is required: no crawl.json, no walkthrough.json, no sign-in. A product that needs a sign-in you cannot do is skipped and noted. Suggest options, not a verdict, and say what you did not look at. Write research.md (or research.html, round-1/index.html, compare.html) in your scratch folder, with references.json for any UI references you found. When you need the owner's input, report needs you. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report. When $PANE_SCRATCH_DIR/research-feedback.md exists, the owner asked for more research after reading the page: address its notes first."
+    outcomes: { done: research-page, needs you: answer-research }
   answer-research:
     ask: The researcher needs an answer
-    next: sota-research
-  # --- both: SOTA first, then UI ---
-  # judgement: survey the state of the art first and judge which approach fits
-  sota-research-first:
-    agent: sota_researcher
-    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. This is the first half of a combined research: UI research follows. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report. When $PANE_SCRATCH_DIR/research-feedback.md exists, the owner asked for more research after reading the page: address its notes first."
-    outcomes: { done: ui-research-both, needs you: answer-sota-first }
-  answer-sota-first:
-    ask: The researcher needs an answer
-    next: sota-research-first
-  # judgement: study competitor products and judge which screens are the best reference
-  ui-research-both:
-    agent: ui_researcher
-    goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. SOTA research is already done. When a competitor trial needs a sign-in you cannot do, report needs sign-in When $PANE_SCRATCH_DIR/research-feedback.md exists, the owner asked for more research after reading the page: address its notes first."
-    outcomes: { done: research-page, needs sign-in: sign-in-both }
-  sign-in-both:
-    ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
-    choices: { "Continue, I signed in": ui-research-both, Go on without the trial: research-page, Stop here: end }
-  # --- both: UI first (from sota-research's needs ui), then back ---
-  # judgement: study competitor products and judge which screens are the best reference
-  ui-research-after-sota:
-    agent: ui_researcher
-    goal: "Run the ui-research skill (~/.pane/profiles/skills/ui-research/SKILL.md, user-invoked): crawl every competitor into crawl.json, do real product trials into walkthrough.json, write research.md citing pages read and flows walked, write references.json with the best walked screen per job, and publish the verdict page. When a competitor trial needs a sign-in you cannot do, report needs sign-in When $PANE_SCRATCH_DIR/research-feedback.md exists, the owner asked for more research after reading the page: address its notes first."
-    outcomes: { done: research-page, needs sign-in: sign-in-after-sota }
-  sign-in-after-sota:
-    ask: "Sign into the competitor trial the researcher needs (its tab names which product and URL), then come back"
-    choices: { "Continue, I signed in": ui-research-after-sota, Go on without the trial: research-page, Stop here: end }
-  # --- both: SOTA after UI (from ui-research's needs architecture) ---
-  # judgement: survey the state of the art and judge which approach fits
-  sota-research-after-ui:
-    agent: sota_researcher
-    goal: "Investigate primary sources (official docs, specs, source code, benchmarks) for the request, citing URLs and dates. Compare options against the repo's seams and CONTEXT.md. Write research.html / round-1/index.html / compare.html and an ADR draft (architecture-decision-records skill), using mdxcn ASCII figures where helpful. When you need the owner's input, report needs you. UI research is already done. When you report needs you, put the exact blocker and what you need decided in --summary, in one or two sentences the owner can answer from a card, for example \"Blocked: fast-checks fail on X; retry, or skip it?\". A bare \"needs you\" is not a report. When $PANE_SCRATCH_DIR/research-feedback.md exists, the owner asked for more research after reading the page: address its notes first."
-    outcomes: { done: research-page, needs you: answer-sota-after-ui }
-  answer-sota-after-ui:
-    ask: The researcher needs an answer
-    next: sota-research-after-ui
-  # --- review & decide ---
+    next: research
   research-page:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/spec-cards" research-page'
     title: Open the research HTML page
@@ -113,127 +41,58 @@ flow:
   is-again:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/spec-cards" research-again'
     title: Did you ask for more research
-    outcomes: { again: route, done: end }
+    outcomes: { again: research, done: end }
   # The research's decision card, typed, when the card step could not post it (pane/review_card.py keeps its 3-answer shape).
   decide:
-    ask: "Are these changes good? The research findings are ready: the research page, crawl, walkthrough and ADR are open beside this run"
-    choices: { "Hand the research to sf-matt-pocock to plan and build": handoff, "Research again with my note": route, "Done (research only)": end }
+    ask: "Are these changes good? The research findings are ready and open beside this run. Why Approvals cards were not shown: the last line of notify.err in this Pane's scratch folder."
+    choices: { "Hand the research to sf-matt-pocock to plan and build": handoff, "Research again with my note": research, "Done (research only)": end }
   handoff:
     run: '"${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/pane/steps/research-handoff"'
     title: Hand off to sf-matt-pocock
     outcomes: { launched: end, failed: handoff-failed }
   handoff-failed:
-    ask: "Handing off to sf-matt-pocock failed (its tab says why)"
+    ask: "Handing off to sf-matt-pocock failed; its tab says why, for example that a run or PR for this request already exists. Try again, open the research page again, or end here"
     choices: { "Try the handoff again": handoff, Open the research page again: research-page, End: end }
 
 samples:
-  ui-research:
+  research:
     done:
-      - "crawl.json, walkthrough.json, research.md and references.json written; verdict page published"
-      - "Four competitors crawled, three trialled, research.md and references.json ready"
-    needs sign-in:
-      - "Competitor X requires a Google sign-in to access the dashboard trial"
-      - "The free trial of Product Y needs an email verification I cannot complete"
-    needs architecture:
-      - "The UI research uncovered an architecture question about the data model"
-      - "Competitor analysis shows a pattern that needs SOTA research on event sourcing"
-  sota-research:
-    done:
-      - "research.html with three options compared, ADR draft recommends option B"
-      - "round-1/index.html and compare.html written; the ADR draft is in docs/decisions/"
-    needs you:
-      - "Blocked: the request does not say whether to compare self-hosted options; include them, or SaaS only?"
-      - "Blocked: the spec says 'low latency' with no number; what p99 should the options meet?"
-    needs ui:
-      - "The architecture research needs UI research to compare competitor implementations"
-      - "Need to see how competitors present this feature before deciding the data model"
-  sota-research-first:
-    done:
-      - "SOTA research done: research.html with three options, ADR draft written; UI research next"
-      - "Architecture compared, round-1/index.html ready; handing off to UI research"
-    needs you:
-      - "Blocked: the request does not say whether to compare self-hosted options; include them, or SaaS only?"
-      - "Blocked: the spec says 'low latency' with no number; what p99 should the options meet?"
-  ui-research-both:
-    done:
-      - "crawl.json, walkthrough.json, research.md and references.json written after SOTA research"
-      - "Four competitors crawled and trialled; combined findings ready"
-    needs sign-in:
-      - "Competitor X requires a Google sign-in to access the dashboard trial"
-      - "The free trial of Product Y needs an email verification I cannot complete"
-  ui-research-after-sota:
-    done:
-      - "crawl.json, walkthrough.json, research.md and references.json written; verdict page published"
-      - "Four competitors crawled, three trialled, research.md and references.json ready"
-    needs sign-in:
-      - "Competitor X requires a Google sign-in to access the dashboard trial"
-      - "The free trial of Product Y needs an email verification I cannot complete"
-  sota-research-after-ui:
-    done:
-      - "research.html with three options compared, ADR draft recommends option B, after UI research"
-      - "round-1/index.html and compare.html written after reviewing competitor UX"
+      - "Four competitors and two standards read, three existing components found in the repo; research.md lists options and gaps"
+      - "research.html compares three options against the repo's seams, an ADR draft recommends option B; not looked at: self-hosted"
     needs you:
       - "Blocked: the request does not say whether to compare self-hosted options; include them, or SaaS only?"
       - "Blocked: the spec says 'low latency' with no number; what p99 should the options meet?"
 
 runs:
-  ui-only:
-    - route: decided
-    - is-ui: ui
-    - ui-research: "done #1"
+  proceed:
+    - research: "done #1"
     - research-page: built
     - decide-research: decided
     - route-research: proceed
-  architecture-only:
-    - route: decided
-    - is-ui: other
-    - is-architecture: architecture
-    - sota-research: "done #1"
+  stop-at-research:
+    - research: "done #1"
     - research-page: built
     - decide-research: decided
     - route-research: other
     - is-again: done
-  both-with-sign-in:
-    - route: decided
-    - is-ui: other
-    - is-architecture: both
-    - sota-research-first: "done #1"
-    - ui-research-both: "needs sign-in #1"
-    - sign-in-both: "Continue, I signed in"
-    - ui-research-both: "done #1"
+  research-again:
+    - research: "done #1"
+    - research-page: built
+    - decide-research: decided
+    - route-research: other
+    - is-again: again
+    - research: "done #2"
     - research-page: built
     - decide-research: decided
     - route-research: proceed
-  architecture-with-question:
-    - route: decided
-    - is-ui: other
-    - is-architecture: architecture
-    - sota-research: "needs you #1"
+  with-question:
+    - research: "needs you #1"
     - answer-research: answered
-    - sota-research: "done #2"
+    - research: "done #2"
     - research-page: built
     - decide-research: unavailable
     - decide: "Done (research only)"
-  ui-then-architecture:
-    - route: decided
-    - is-ui: ui
-    - ui-research: "needs architecture #1"
-    - sota-research-after-ui: "done #1"
-    - research-page: built
-    - decide-research: decided
-    - route-research: proceed
-  router-cannot-decide:
-    - route: failed
-    - route-failed: UI only
-    - ui-research: "done #1"
-    - research-page: built
-    - decide-research: decided
-    - route-research: proceed
-  architecture-then-ui:
-    - route: decided
-    - is-ui: other
-    - is-architecture: architecture
-    - sota-research: "needs ui #1"
-    - ui-research-after-sota: "done #1"
+  no-page:
+    - research: "done #1"
     - research-page: failed
     - decide: "Done (research only)"
