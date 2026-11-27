@@ -15,9 +15,15 @@ and should not rely on github actions & things at all. Issues and PRs are meant 
         or failed its own gate. Merges the heads in PR order onto the default branch in a
         throwaway worktree (a PR that conflicts is left out and named), runs `ship gate --now` there once,
         and on a pass posts local/gate success, naming the train commit, on each head that has not moved, and records it as that head's
-        full result. On a failure no head is blamed: each goes back to waiting, and the output names the failed step and, when only one
+        full result. The suite runs once, on the stacked head; only a failure of two or more PRs bisects (sf#413): prefixes of the
+        stack (main + the first k PRs) are gated by binary search, the PRs before the first failing prefix pass on the last passing
+        one, the PR that breaks it gets local/gate failure, the ones after it wait again. When main itself fails (or one PR, or the
+        gate could not run) no head is blamed: each goes back to waiting, and the output names the failed step and, when only one
         PR touches that step's paths, that PR. --dry-run lists what it would take and stops. The report stays in
-        ${LOCAL_CI_DIR}/trains/<owner>__<name>/<time>/ (train.json, gate.json).
+        ${LOCAL_CI_DIR}/trains/<owner>__<name>/<time>/ (train.json, gate.json, bisect-<k>/gate.json).
+        Progress (sf#413): each stage (rebasing #N, testing train k/n <step>, testing #N k/n <step> (bisect: ...), passed #N at sha,
+        stopped #N: why) is one line in ${LOCAL_CI_DIR}/trains/<owner>__<name>/progress.txt and progress.json, and the Session's
+        progress note (libexec/train_progress.py; ship merge adds merged #N at sha).
   local-ci status --repo OWNER/NAME --sha SHA [--context local/gate]
         The recorded result as JSON. Exit 0 passed, 1 failed, 3 none recorded.
   local-ci no-actions [--root DIR]
@@ -52,6 +58,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import train_progress
+
 CONTEXTS = {'full': 'local/gate', 'static': 'local/static'}
 # The local/gate description of a head that waits for `ship train` (ship.json "gateMode": "train"); the train takes these heads.
 TRAIN_WAITING = 'Waiting for the train gate'
@@ -96,6 +105,10 @@ def describe(gate):
         return fit(f'{TRAIN_WAITING} ({gate["trainFailed"]})' if gate.get('trainFailed') else f'{TRAIN_WAITING} (ship train), on the Mac')
     if gate.get('train'):
         return train_description(gate['train'])
+    if gate.get('trainBisect'):
+        found = gate['trainBisect']
+        failed = next((step['step'] for step in gate.get('steps', []) if step.get('exitCode')), 'a step')
+        return fit(f'Train bisect: fails at {failed} merged onto {found["passedAt"][:9]}, which passed on the Mac')
     what = 'Static checks' if gate.get('staticOnly') else 'Ship gate'
     if gate.get('markdownOnly'):
         return f'{what}: only Markdown changed, nothing to run (run on the Mac)'
@@ -479,13 +492,15 @@ def run_train(repo, only=(), exclude=(), dry_run=False):
     work = Path(tempfile.mkdtemp(prefix=f'local-ci-train-{repo.split("/")[-1]}-'))
     where = work / 'tree'
     identity = ['-c', 'user.name=ship train', '-c', 'user.email=ship-train@localhost']
-    included = []
+    included, prefixes = [], []
+    progress = train_progress.Progress(repo)
     try:
         added = sh(['git', 'worktree', 'add', '-q', '--detach', str(where), f'origin/{default}'], cwd=checkout)
         if added.returncode:
             return {**result, 'result': 'error', 'why': f'could not check out {default}: {added.stderr.strip()[-200:]}'}
         main_sha = sh(['git', 'rev-parse', 'HEAD'], cwd=where).stdout.strip()
         for pull in take:
+            progress.rebasing(pull['pr'])
             merged = sh(
                 ['git', *identity, 'merge', '--no-ff', '--no-edit', '-m', f'Train: #{pull["pr"]} {pull["title"]}'[:200], pull['head']],
                 cwd=where,
@@ -494,8 +509,10 @@ def run_train(repo, only=(), exclude=(), dry_run=False):
                 files = sh(['git', 'diff', '--name-only', '--diff-filter=U'], cwd=where).stdout.split()
                 sh(['git', 'merge', '--abort'], cwd=where)
                 result['conflicts'].append({**pull, 'files': files})
+                progress.stopped(pull['pr'], f'conflicts at {", ".join(files[:5]) or "the merge"}')
             else:
                 included.append(pull)
+                prefixes.append(sh(['git', 'rev-parse', 'HEAD'], cwd=where).stdout.strip())
         result['prs'] = included
         if not included:
             return {**result, 'result': 'nothing', 'why': 'every PR it took conflicts with the default branch or the PRs before it'}
@@ -512,69 +529,40 @@ def run_train(repo, only=(), exclude=(), dry_run=False):
                 fit(f'{TRAIN_RUNNING} at {commit[:9]} with ' + ' '.join(f'#{n}' for n in numbers)),
             )
         env = {**os.environ, 'SOFTWARE_FACTORY': os.environ.get('SOFTWARE_FACTORY') or str(ROOT), 'SHIP_GATE_NOW': '1'}
-        prepare = (ship_config(where).get('localCi') or {}).get('prepare') or os.environ.get('LOCAL_CI_PREPARE')
-        gate = None
-        if prepare and subprocess.run(prepare, shell=True, cwd=where, env=env, check=False).returncode:
-            gate = {'ok': False, 'commit': commit, 'unrunnable': 'the install before the gate failed', 'steps': []}
-        else:
-            ship = [
-                sys.executable,
-                str(ROOT / 'bin' / 'ship'),
-                'gate',
-                '--now',
-                '--report',
-                str(report),
-                '--base',
-                f'origin/{default}',
-                '--pr',
-                'train',
-            ]
-            gate_process = subprocess.Popen(ship, cwd=where, env=env)
-            try:
-                gate_process.wait()
-            except SystemExit:
-                # A stopped train stops its gate the way `ship gate` expects (SIGTERM ends its step processes too).
-                gate_process.terminate()
-                try:
-                    gate_process.wait(timeout=60)
-                except subprocess.TimeoutExpired:
-                    gate_process.kill()
-                raise
-            try:
-                gate = json.loads((report / 'gate.json').read_text())
-            except (OSError, ValueError):
-                gate = {'ok': False, 'commit': commit, 'unrunnable': 'the gate did not finish (queue, disk or stop)', 'steps': []}
+        # The stacked head runs the suite once; only a failure tries prefixes of it (bisect).
+        gate = gate_at(where, report, default, env, progress, 'train', numbers)
         train_info = {'commit': commit, 'main': main_sha, 'base': default, 'prs': numbers, 'report': str(report)}
         if gate.get('ok'):
-            passed, moved = [], []
-            for pull in included:
-                now_head = pull_of(repo, pull['pr'])['head']
-                if now_head != pull['head']:
-                    moved.append({**pull, 'now': now_head})
-                    continue
-                record_gate = {**gate, 'commit': pull['head'], 'train': train_info}
-                posted = post_status(repo, pull['head'], 'success', CONTEXTS['full'], describe(record_gate))
-                write_record(repo, record_gate, posted)
-                passed.append(pull['pr'])
+            passed, moved = pass_heads(repo, included, gate, train_info, progress)
             result.update(result='success', passed=passed, moved=moved, description=train_description(train_info))
         else:
             steps = [s for s in gate.get('steps', []) if s.get('exitCode')]
             failed = gate.get('unrunnable') or (steps[0]['step'] if steps else 'a step')
             changes = {p['pr']: changed_paths(where, f'origin/{default}', p['head']) for p in included}
             blamed = suspects(failed, ship_config(where), changes)
-            why = f'train {commit[:9]} failed at {failed}' + (f'; it touches #{blamed[0]}' if len(blamed) == 1 else '')
-            for pull in included:
-                # No head is blamed for a train's failure: each goes back to waiting, the next train takes it again.
-                waiting = {'trainWaiting': True, 'trainFailed': why, 'ok': False, 'commit': pull['head'], 'steps': []}
-                posted = post_status(repo, pull['head'], 'pending', CONTEXTS['full'], describe(waiting))
-                write_record(repo, waiting, posted)
-            result.update(result='failure', failed=failed, suspects=blamed, steps=gate.get('steps', []))
+            found = None
+            if len(included) > 1 and not gate.get('unrunnable'):
+                found = bisect(where, report, default, env, progress, included, prefixes, main_sha)
+            if found:
+                passed, waiting = found_culprit(repo, included, found, train_info, gate, failed, progress)
+                result.update(result='failure', failed=failed, suspects=blamed, steps=gate.get('steps', []), passed=passed,
+                              bisect=found, waiting=waiting)  # fmt: skip
+            else:
+                why = f'train {commit[:9]} failed at {failed}' + (f'; it touches #{blamed[0]}' if len(blamed) == 1 else '')
+                for pull in included:
+                    # No head is blamed when the train cannot tell which PR broke it: each goes back to waiting.
+                    waiting = {'trainWaiting': True, 'trainFailed': why, 'ok': False, 'commit': pull['head'], 'steps': []}
+                    posted = post_status(repo, pull['head'], 'pending', CONTEXTS['full'], describe(waiting))
+                    write_record(repo, waiting, posted)
+                    progress.stopped(pull['pr'], f'waits for the next train ({why})')
+                result.update(result='failure', failed=failed, suspects=blamed, steps=gate.get('steps', []))
         (report / 'train.json').write_text(json.dumps(result, indent=1))
         return result
     except SystemExit:
         # Stopped mid-train: the heads it marked running wait again, so the next train takes them.
         for pull in included:
             post_status(repo, pull['head'], 'pending', CONTEXTS['full'], fit(f'{TRAIN_WAITING} (the last train was stopped)'))
+            progress.stopped(pull['pr'], 'the train was stopped; it waits for the next one')
         raise
     finally:
         sh(['git', 'worktree', 'remove', '--force', str(where)], cwd=checkout)
@@ -582,6 +570,121 @@ def run_train(repo, only=(), exclude=(), dry_run=False):
         for pull in take:
             sh(['git', 'update-ref', '-d', f'refs/train/{pull["pr"]}'], cwd=checkout)
         shutil.rmtree(work, ignore_errors=True)
+
+
+def step_names(where):
+    return [step.get('name') for step in ship_config(where).get('steps') or [] if step.get('name')]
+
+
+def gate_at(where, report, default, env, progress, label, prs, bisect=False):
+    """`ship gate --now` on the commit checked out in `where`, its output passed through and each step it starts written as a
+    progress line (`testing <label> k/n <step>`). Returns gate.json; a gate that wrote none is unrunnable."""
+    names = step_names(where)
+    (report / 'gate.json').unlink(missing_ok=True)
+    prepare = (ship_config(where).get('localCi') or {}).get('prepare') or os.environ.get('LOCAL_CI_PREPARE')
+    if prepare:
+        progress.testing(label, 0, len(names), 'install (localCi.prepare)', prs=prs, bisect=bisect)
+    if prepare and subprocess.run(prepare, shell=True, cwd=where, env=env, check=False).returncode:
+        return {'ok': False, 'commit': head_of(where), 'unrunnable': 'the install before the gate failed', 'steps': []}
+    ship = [sys.executable, str(ROOT / 'bin' / 'ship'), 'gate', '--now', '--report', str(report), '--base', f'origin/{default}',
+            '--pr', 'train']  # fmt: skip
+    gate_process = subprocess.Popen(ship, cwd=where, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    try:
+        for line in gate_process.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            said = line.rstrip('\n')
+            # `ship: <step>` is a step starting; a step it skips or carries prints more after the name and gets no line.
+            if said.startswith('ship: ') and said[len('ship: ') :] in names:
+                name = said[len('ship: ') :]
+                progress.testing(label, names.index(name) + 1, len(names), name, prs=prs, bisect=bisect)
+        gate_process.wait()
+    except SystemExit:
+        # A stopped train stops its gate the way `ship gate` expects (SIGTERM ends its step processes too).
+        gate_process.terminate()
+        try:
+            gate_process.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            gate_process.kill()
+        raise
+    try:
+        return json.loads((report / 'gate.json').read_text())
+    except (OSError, ValueError):
+        return {'ok': False, 'commit': head_of(where), 'unrunnable': 'the gate did not finish (queue, disk or stop)', 'steps': []}
+
+
+def head_of(where):
+    return sh(['git', 'rev-parse', 'HEAD'], cwd=where).stdout.strip()
+
+
+def bisect(where, report, default, env, progress, included, prefixes, main_sha):
+    """The first PR whose merge makes the train fail: prefixes of the stacked head (main + the first k PRs) gated by binary search,
+    main itself last and only when the first PR is the suspect. None when main fails too, so no head is blamed."""
+    good, bad, runs = 0, len(included), []
+    passed_at = main_sha
+
+    def gated(k):
+        commit = prefixes[k - 1] if k else main_sha
+        sh(['git', 'checkout', '-q', '-f', '--detach', commit], cwd=where)
+        sh(['git', 'clean', '-fdq'], cwd=where)
+        prs = [p['pr'] for p in included[:k]]
+        place = report / f'bisect-{k}'
+        place.mkdir(parents=True, exist_ok=True)
+        gate = gate_at(where, place, default, env, progress, prs[-1] if prs else 'main', prs, bisect=True)
+        runs.append({'prs': prs, 'commit': commit, 'ok': bool(gate.get('ok')), 'report': str(place)})
+        return gate
+
+    while bad - good > 1:
+        mid = (good + bad) // 2
+        if gated(mid).get('ok'):
+            good, passed_at = mid, prefixes[mid - 1]
+        else:
+            bad = mid
+    if good == 0 and not gated(0).get('ok'):
+        return None
+    culprit = included[bad - 1]
+    failed_at = prefixes[bad - 1]
+    return {'culprit': culprit['pr'], 'passedAt': passed_at, 'failedAt': failed_at, 'good': good, 'runs': runs}
+
+
+def pass_heads(repo, pulls, gate, train_info, progress):
+    """local/gate success on each head that has not moved, recorded as its full result. Returns (passed PR numbers, moved pulls)."""
+    passed, moved = [], []
+    for pull in pulls:
+        now_head = pull_of(repo, pull['pr'])['head']
+        if now_head != pull['head']:
+            moved.append({**pull, 'now': now_head})
+            progress.stopped(pull['pr'], f'moved to {now_head[:9]} during the train; the next train takes it')
+            continue
+        record_gate = {**gate, 'commit': pull['head'], 'train': train_info}
+        posted = post_status(repo, pull['head'], 'success', CONTEXTS['full'], describe(record_gate))
+        write_record(repo, record_gate, posted)
+        passed.append(pull['pr'])
+        progress.passed(pull['pr'], train_info['commit'])
+    return passed, moved
+
+
+def found_culprit(repo, included, found, train_info, gate, failed, progress):
+    """After a bisect: the PRs before the culprit pass on the last passing prefix, the culprit fails, the ones after it wait.
+    Returns (passed PR numbers, waiting PR numbers)."""
+    good = found['good']
+    passed = []
+    if good:
+        prefix = {**train_info, 'commit': found['passedAt'], 'prs': [p['pr'] for p in included[:good]]}
+        passed, _ = pass_heads(repo, included[:good], {'ok': True, 'steps': []}, prefix, progress)
+    culprit = included[good]
+    record = {'ok': False, 'commit': culprit['head'], 'steps': gate.get('steps', []), 'trainBisect': found}
+    posted = post_status(repo, culprit['head'], 'failure', CONTEXTS['full'], describe(record))
+    write_record(repo, record, posted)
+    progress.stopped(culprit['pr'], f'breaks the train at {failed} (bisect, on top of {found["passedAt"][:9]})')
+    waiting = []
+    for pull in included[good + 1 :]:
+        held = {'trainWaiting': True, 'trainFailed': f'#{culprit["pr"]} broke train {train_info["commit"][:9]}', 'ok': False,
+                'commit': pull['head'], 'steps': []}  # fmt: skip
+        write_record(repo, held, post_status(repo, pull['head'], 'pending', CONTEXTS['full'], describe(held)))
+        progress.stopped(pull['pr'], f'waits for the next train (#{culprit["pr"]} broke this one)')
+        waiting.append(pull['pr'])
+    return passed, waiting
 
 
 def train_text(result):
@@ -603,6 +706,13 @@ def train_text(result):
         lines.append(f'  local/gate success posted on #{" #".join(map(str, result["passed"]))}')
         for pull in result.get('moved', []):
             lines.append(f'  #{pull["pr"]} moved to {pull["now"][:9]} during the train: nothing posted; the next train takes it')
+    elif result['result'] == 'failure' and result.get('bisect'):
+        found = result['bisect']
+        lines.append(f'  FAILED at {result["failed"]}; bisect: #{found["culprit"]} breaks it on top of {found["passedAt"][:9]}.')
+        if result.get('passed'):
+            lines.append(f'  local/gate success posted on #{" #".join(map(str, result["passed"]))} (the prefix that passed)')
+        if result.get('waiting'):
+            lines.append(f'  #{" #".join(map(str, result["waiting"]))} wait for the next train')
     elif result['result'] == 'failure':
         blamed = result.get('suspects') or []
         who = f'#{blamed[0]} is the only PR touching its paths' if len(blamed) == 1 else 'the train cannot tell which PR broke it'

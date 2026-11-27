@@ -258,6 +258,23 @@ class Breach(unittest.TestCase):
         _, code = self.once(world, now=60 * 60)
         self.assertEqual((code, world.posted, world.started), (0, [], []))
 
+    def test_the_queue_shows_the_repos_merge_train_progress(self):
+        # sf#413: the keeper reads the train's progress.json, so a train running for 27 minutes is visible on its page and JSON.
+        import os
+        from unittest import mock
+
+        state = self.out / 'local-ci'
+        with mock.patch.dict(os.environ, {'LOCAL_CI_DIR': str(state), 'LOCAL_CI_SESSION': ''}):
+            sys.path.insert(0, str(ROOT / 'libexec'))
+            import train_progress
+
+            train_progress.Progress('o/baron').testing('train', 9, 21, 'tests', prs=[3, 8])
+            self.once(FakeWorld({'o/baron': [issue(1)]}), now=0)
+        data = json.loads((self.out / 'baron.json').read_text())
+        self.assertEqual((data['train']['stage'], data['train']['line']), ('testing', 'testing train 9/21 tests (#3 #8)'))
+        self.assertIn('testing train 9/21 tests (#3 #8)', (self.out / 'baron.html').read_text())
+        self.assertIsNone(json.loads((self.out / 'hackathon.json').read_text())['train'])
+
     def test_the_queue_is_written_as_json_and_html(self):
         world = FakeWorld({'o/baron': [issue(1), issue(2, ('ready-for-agent', 'needs-info'))]})
         self.once(world, now=0)

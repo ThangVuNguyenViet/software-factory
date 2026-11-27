@@ -51,6 +51,7 @@ import merge_event
 
 sys.path.insert(0, str(ROOT / 'libexec'))
 import same_change
+import train_progress
 
 sys.path.insert(0, str(ROOT / 'pane'))
 import open_prs  # merge_refusal, the one merge check (sf#412)
@@ -253,10 +254,20 @@ def checkout_of(repo, given=None):
     return after_merge.checkout_for(repo)
 
 
-def ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fire=merge_event.fire, ready=None, out=print,
-         update=None, checkout=None, sleep=time.sleep, patch_id=None, diff_of=None, checks_of=None, answers=None):  # fmt: skip
+def ship(repo, pr, *args, **kwargs):
     """Merges `repo#pr` at its head when the PR is open and the head is `commit` (when given); a PR that conflicts with its base is
-    brought up to date first (Update). Returns what happened; raises Refused."""
+    brought up to date first (Update). Returns what happened; raises Refused. Each stage is a merge-train progress line (sf#413,
+    libexec/train_progress.py): `rebasing #N`, `merged #N at <sha>`, `stopped #N: <why>`."""
+    progress = train_progress.Progress(repo, fresh=False)
+    try:
+        return _ship(repo, pr, *args, progress=progress, **kwargs)
+    except Refused as why:
+        progress.stopped(pr, str(why))
+        raise
+
+
+def _ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fire=merge_event.fire, ready=None, out=print,
+          update=None, checkout=None, sleep=time.sleep, patch_id=None, diff_of=None, checks_of=None, answers=None, progress=None):  # fmt: skip
     pull = read_pull(gh, repo, pr, sleep)
     head = pull['head']['sha']
     if pull.get('merged'):
@@ -299,6 +310,7 @@ def ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fir
                 f'{pull["base"]["ref"]} moved and the PR must be updated, but no checkout of {repo} is on this machine (--checkout DIR)'
             )
         out(f'{pull["base"]["ref"]} moved: merging it into {pull["head"]["ref"]} in a temporary worktree of {place}.')
+        progress.rebasing(pr)
         done = (update or Update(place))(repo, pr, pull['head']['ref'], pull['base']['ref'], reviewed)
         said = update_note(repo, reviewed, pull['base']['ref'], done)
         out(said)
@@ -323,6 +335,7 @@ def ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fir
         out(same)
         text += ' ' + same
     ledger.add_note(repo, pr, 'ship-merge', text, head=head, merged=True)
+    progress.merged(pr, head)
     loop = fire(repo, pr, wait=wait)
     out(f"Merged https://github.com/{repo}/pull/{pr} at {head}. The loop's merge event is running ({loop.get('log') or loop.get('exit')}).")
     return {'merged': head, 'reviewed': reviewed, 'updated': updated, 'merge_commit': merged.get('sha'), 'notes': notes, 'loop': loop}
