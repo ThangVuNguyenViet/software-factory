@@ -31,12 +31,14 @@ class ReviewAssets(unittest.TestCase):
             found = review_assets.load(tmp, animate=lambda graph: '<html>drawn</html>' if graph['source'].startswith('flowchart') else '')
         self.assertEqual([p['screen'] for p in found['pairs']], ['inbox'])
         self.assertTrue(found['pairs'][0]['after'].startswith('data:image/png;base64,'))
-        # T-5 (owner, 2026-11-27): with archify on the Mac a graph it refuses is left off the page, never a raw Mermaid box;
-        # without archify each graph keeps its Mermaid and says why.
+        # T-5 (owner, 2026-11-27): with archify on the Mac a graph it refuses keeps its place with archify's reason, never a raw
+        # Mermaid box; without archify each graph keeps its Mermaid and says why.
+        self.assertEqual([g['animated'] for g in found['graphs']], ['<html>drawn</html>', ''])
+        second = found['graphs'][1]
         if review_assets.archify_graph.find():
-            self.assertEqual([g['animated'] for g in found['graphs']], ['<html>drawn</html>'])
+            self.assertIn('archify could not draw this graph', second['not_drawn'])
         else:
-            self.assertEqual([g['animated'] for g in found['graphs']], ['<html>drawn</html>', ''])
+            self.assertIn('archify is not installed', second['fallback'])
 
     def test_nothing_recorded_is_empty_not_an_error(self):
         self.assertEqual(review_assets.load(None), {'graphs': [], 'pairs': [], 'reference': {}, 'reuse': {}})

@@ -408,7 +408,8 @@ def file_block(file, budget, opened=False):
 def graphs_html(pr):
     """The PR's graphs, of the archify types the diff called for (pane/review_graphs.py). A graph archify drew (`animated`) is its
     finalized page, embedded whole so its Flow/Live toggle, Route, Lens, Export and legend work, with its source under it. Only when
-    archify is not installed does a graph show its Mermaid in a pan-and-zoom box, with that reason (`fallback`) above it. Then the
+    archify is not installed does a graph show its Mermaid in a pan-and-zoom box, with that reason (`fallback`) above it; when archify
+    is installed but could not draw it, archify's own reason (`not_drawn`) stands in its place. Then the
     /statechart check of a state change (pr['statechart']): its chart drawn by archify and its report, the shortest path to each
     broken rule."""
     out = []
@@ -421,6 +422,9 @@ def graphs_html(pr):
                 f'srcdoc="{e(graph["animated"])}"></iframe><details><summary class="muted">Source</summary>'
                 f'<pre>{e(graph.get("source") or "")}</pre></details></div>'
             )
+            continue
+        if graph.get('not_drawn'):  # archify is installed but could not draw it: its reason in the graph's place, never Mermaid
+            out.append(f'<div class="graph" {anchor}>{title}<p class="verdict fix">{e(graph["not_drawn"])}</p></div>')
             continue
         reason = f'<p class="muted">{e(graph["fallback"])}</p>' if graph.get('fallback') else ''
         out.append(
@@ -447,6 +451,8 @@ def statechart_html(pr):
     chart = ''
     if check.get('animated'):
         chart = f'<iframe class="archify" {ARCHIFY_MARKER} title="State check" srcdoc="{e(check["animated"])}"></iframe>'
+    elif check.get('not_drawn'):
+        chart = f'<p class="verdict fix">{e(check["not_drawn"])}</p>'
     elif check.get('chart'):
         reason = f'<p class="muted">{e(check["fallback"])}</p>' if check.get('fallback') else ''
         chart = f'{reason}<div class="zoombox"><pre class="mermaid">{e(check["chart"])}</pre></div>'
@@ -752,8 +758,11 @@ def render(batch_id, map_ref, prs, unchanged=(), zoom_js='', title=None, lead=No
         if lead is not None
         else (f'Map {e(map_ref)}. ' if map_ref else '') + 'Each PR merges only at the head shown here. Decide each one on the card.'
     )
-    mermaid = any(not g.get('animated') for pr in prs for g in pr.get('graphs') or []) or any(
-        (pr.get('statechart') or {}).get('chart') and not (pr.get('statechart') or {}).get('animated') for pr in prs
+    mermaid = any(not g.get('animated') and not g.get('not_drawn') for pr in prs for g in pr.get('graphs') or []) or any(
+        (pr.get('statechart') or {}).get('chart')
+        and not (pr.get('statechart') or {}).get('animated')
+        and not (pr.get('statechart') or {}).get('not_drawn')
+        for pr in prs
     )
     body = ''.join(sections)
     live = live_script(zoom_js, mermaid=mermaid, slider='class="compare"' in body)
