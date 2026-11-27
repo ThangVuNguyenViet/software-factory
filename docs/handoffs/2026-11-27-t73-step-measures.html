@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Handoff · T-73 step cost and time on the workflow graph</title>
+<style data-review-shared>
+/* The one stylesheet for every review page: bin/review-page inlines it, and the explainer renderer puts it under explainer.css.
+   Inside Orchestrator, colours come from the theme variables it injects on :root (--background, --foreground, ...), which follow its
+   light/dark mode live. Opened anywhere else, those are missing and the --rp-light / --rp-dark fallbacks below follow the system.
+   This file and review-theme.js are the only places bin/review-page check lets a colour be written down.
+   Inlined as <style data-review-shared>, it is also the page marker: a page
+   carrying it is an owner-reading page, not product UI, and needs no ui-research references to write it. */
+:root{
+  color-scheme:light dark;
+  --rp-fb-bg:#ffffff;--rp-fb-fg:#1d2329;--rp-fb-muted:#eef1f4;--rp-fb-muted-fg:#56616c;--rp-fb-card:#f7f8fa;
+  --rp-fb-rule:#d9dee3;--rp-fb-rule-strong:#b9c1c9;--rp-fb-good:#16a34a;--rp-fb-bad:#c2410c;--rp-fb-warn:#b45309;
+  --rp-fb-link:#2563eb;--rp-fb-code:#1e40af;
+  --rp-fb-chart-1:#2563eb;--rp-fb-chart-2:#0d9488;--rp-fb-chart-3:#d97706;--rp-fb-chart-4:#9333ea;--rp-fb-chart-5:#e11d48;--rp-fb-chart-6:#65a30d;
+}
+@media (prefers-color-scheme:dark){:root{
+  --rp-fb-bg:#1a1c1e;--rp-fb-fg:#f3f4f5;--rp-fb-muted:#2a2d30;--rp-fb-muted-fg:#adb3b9;--rp-fb-card:#222528;
+  --rp-fb-rule:#34383c;--rp-fb-rule-strong:#4a4f55;--rp-fb-good:#4ade80;--rp-fb-bad:#f87171;--rp-fb-warn:#fbbf24;
+  --rp-fb-link:#79b0dc;--rp-fb-code:#79b0dc;
+  --rp-fb-chart-1:#79b0dc;--rp-fb-chart-2:#2dd4bf;--rp-fb-chart-3:#fbbf24;--rp-fb-chart-4:#c084fc;--rp-fb-chart-5:#fb7185;--rp-fb-chart-6:#a3e635;
+}}
+:root{
+  --rp-bg:var(--background,var(--rp-fb-bg));
+  --rp-fg:var(--foreground,var(--rp-fb-fg));
+  --rp-muted:var(--muted,var(--rp-fb-muted));
+  --rp-muted-fg:var(--muted-foreground,var(--rp-fb-muted-fg));
+  --rp-card:var(--card,var(--rp-fb-card));
+  --rp-card-fg:var(--card-foreground,var(--rp-fg));
+  --rp-rule:var(--border,var(--rp-fb-rule));
+  /* AO's --border is a 7% white wash in dark mode, too faint for table rules; mix in the muted text so a rule shows in both modes. */
+  --rp-rule-strong:color-mix(in oklab,var(--rp-muted-fg) 35%,var(--rp-bg));
+  --rp-good:var(--success,var(--rp-fb-good));
+  /* --destructive is a red in both of AO's themes; --warning is AO's orange-red, so it is used only for "wait" states. */
+  --rp-bad:var(--destructive,var(--rp-fb-bad));
+  --rp-warn:var(--chart-3,var(--rp-fb-warn));
+  --rp-link:var(--link,var(--rp-fb-link));
+  --rp-code:var(--code,var(--rp-fb-code));
+  --rp-chart-1:var(--chart-1,var(--rp-fb-chart-1));--rp-chart-2:var(--chart-2,var(--rp-fb-chart-2));--rp-chart-3:var(--chart-3,var(--rp-fb-chart-3));
+  --rp-chart-4:var(--chart-4,var(--rp-fb-chart-4));--rp-chart-5:var(--chart-5,var(--rp-fb-chart-5));--rp-chart-6:var(--chart-6,var(--rp-fb-chart-6));
+  --rp-good-wash:color-mix(in oklab,var(--rp-good) 16%,var(--rp-card));
+  --rp-bad-wash:color-mix(in oklab,var(--rp-bad) 16%,var(--rp-card));
+  --rp-warn-wash:color-mix(in oklab,var(--rp-warn) 16%,var(--rp-card));
+  --rp-radius:var(--radius,0.5rem);
+  --rp-sans:var(--font-sans,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif);
+  --rp-mono:var(--font-mono,ui-monospace,Menlo,Consolas,monospace);
+}
+*{box-sizing:border-box}
+html{background:var(--rp-bg);color:var(--rp-fg)}
+body{margin:0;background:var(--rp-bg);color:var(--rp-fg);font:15px/1.55 var(--rp-sans);-webkit-font-smoothing:antialiased}
+main{max-width:1100px;margin:0 auto;padding:4px 0 24px}
+h1,h2,h3,h4{color:var(--rp-fg);line-height:1.25;text-wrap:balance}
+h1{font-size:22px;margin:4px 0 6px}
+h2{font-size:17px;margin:28px 0 10px;padding-bottom:4px;border-bottom:1px solid var(--rp-rule-strong)}
+h3{font-size:14px;margin:0 0 6px}
+p{margin:6px 0}
+a{color:var(--rp-link)}
+ul,ol{margin:4px 0;padding-left:20px}
+li{margin:2px 0}
+img{max-width:100%;height:auto;display:block;border:1px solid var(--rp-rule-strong);border-radius:calc(var(--rp-radius) - 2px)}
+code,kbd,samp{font:0.88em var(--rp-mono);color:var(--rp-code);background:var(--rp-muted);padding:0 4px;border-radius:4px}
+pre{font:12.5px/1.45 var(--rp-mono);color:var(--rp-card-fg);background:var(--rp-muted);border:1px solid var(--rp-rule);
+  padding:10px;border-radius:calc(var(--rp-radius) - 2px);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+pre code{background:none;padding:0;color:inherit}
+table{border-collapse:collapse;width:100%;font-size:14px;color:var(--rp-fg)}
+th,td{text-align:left;vertical-align:top;padding:7px 9px;border:1px solid var(--rp-rule-strong);color:inherit;overflow-wrap:anywhere}
+@media (max-width:700px){table{display:block;overflow-x:auto;font-size:13px}th,td{padding:6px 7px;min-width:7em}}
+th{background:var(--rp-muted);color:var(--rp-fg);font-weight:600}
+.scroll{overflow-x:auto}
+.meta,.lede,.small,.note{color:var(--rp-muted-fg)}
+.meta,.small,.note{font-size:13px}
+.head,.sha{font-family:var(--rp-mono)}
+/* Two or three columns, one on a phone. .pair and .grid are the names the existing hand-written pages use. */
+.pair,.grid,.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media (max-width:700px){.pair,.grid,.grid2,.grid3{grid-template-columns:minmax(0,1fr)}}
+.pair>div,.card,.pane,.ship,.ask{background:var(--rp-card);color:var(--rp-card-fg);border:1px solid var(--rp-rule-strong);
+  border-radius:var(--rp-radius);padding:10px 12px;min-width:0}
+.ask{border-left:4px solid var(--rp-warn)}
+.card.rec{border:2px solid var(--rp-good)}
+.before h3,h3.before,.before>h3{color:var(--rp-bad)}
+.after h3,h3.after,.after>h3{color:var(--rp-good)}
+.ok,.pass,.good{color:var(--rp-good);font-weight:600}
+.bad,.fail{color:var(--rp-bad);font-weight:600}
+.warn,.wait{color:var(--rp-warn);font-weight:600}
+td.ok,td.bad,td.warn{font-weight:600}
+.tag{display:inline-block;font-size:12px;font-weight:600;padding:1px 8px;border-radius:10px;margin-bottom:6px;background:var(--rp-muted);color:var(--rp-fg)}
+.tag.good{background:var(--rp-good-wash);color:var(--rp-good)}
+.tag.bad{background:var(--rp-bad-wash);color:var(--rp-bad)}
+.tag.mid,.tag.warn{background:var(--rp-warn-wash);color:var(--rp-warn)}
+.num{font-size:26px;font-weight:700}
+.stat{color:var(--rp-muted-fg);font-size:13px}
+/* Diagrams: no panel of their own, the card or page shows through. review-theme.js swaps each <pre class="mermaid"> for a .rp-diagram. */
+.rp-diagram,pre.mermaid{background:transparent;border:0;padding:4px 0;margin:0;overflow-x:auto;min-height:60px;color:var(--rp-fg)}
+.rp-diagram svg{display:block;max-width:100%;height:auto;margin:0 auto;background:transparent!important;overflow:visible}
+.rp-diagram svg foreignObject{overflow:visible}
+.rp-diagram svg .label,.rp-diagram svg .nodeLabel,.rp-diagram svg .edgeLabel{font-family:var(--rp-sans);line-height:1.3}
+/* A drawn diagram's box: review-theme.js sizes it from the SVG's viewBox; the wheel zooms, a drag pans, a double-click fits. */
+.rp-diagram.rp-zoom{position:relative;overflow:hidden;padding:0;margin:8px 0;cursor:grab;touch-action:none;user-select:none;
+  border:1px solid var(--rp-rule);border-radius:calc(var(--rp-radius) - 2px)}
+.rp-diagram.rp-zoom.rp-dragging{cursor:grabbing}
+.rp-diagram.rp-zoom .rp-stage{position:absolute;left:0;top:0;transform-origin:0 0}
+.rp-diagram.rp-zoom svg{max-width:none;margin:0}
+/* Pictures open at full size on a tap. */
+img.rp-enlarge{cursor:zoom-in}
+.rp-lightbox{padding:0;border:0;background:transparent;max-width:96vw;max-height:96vh}
+.rp-lightbox::backdrop{background:color-mix(in oklab,var(--rp-bg) 88%,transparent);backdrop-filter:blur(2px)}
+.rp-lightbox img{max-width:96vw;max-height:96vh;width:auto;height:auto;cursor:zoom-out;border:0}
+.rp-diagram-source{font-size:12px}
+.rp-failed::before{content:"Diagram source:";display:block;font-size:12px;color:var(--rp-muted-fg);margin-bottom:4px}
+.gate{font:13px/1.45 var(--rp-mono)}
+.shots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media (max-width:700px){.shots{grid-template-columns:minmax(0,1fr)}}
+blockquote{margin:6px 0;padding:2px 12px;border-left:3px solid var(--rp-rule-strong);color:var(--rp-muted-fg)}
+hr{border:0;border-top:1px solid var(--rp-rule-strong);margin:16px 0}
+figure{margin:0}
+figcaption{font-size:13px;color:var(--rp-muted-fg);margin:4px 0}
+.shipcmd{background:var(--rp-card);color:var(--rp-card-fg);border:1px solid var(--rp-rule-strong);border-left:4px solid var(--rp-good);
+  border-radius:var(--rp-radius);padding:10px 12px;margin:10px 0}
+.shipcmd p{margin:4px 0 0}
+code.command{display:inline-block;max-width:100%;padding:3px 6px;font:13px/1.45 var(--rp-mono);overflow-wrap:anywhere;user-select:all}
+.shipcmd button{font:600 13px var(--rp-sans);color:var(--rp-fg);background:var(--rp-muted);border:1px solid var(--rp-rule-strong);
+  border-radius:calc(var(--rp-radius) - 2px);padding:3px 10px;cursor:pointer;vertical-align:middle}
+.shipcmd.end{margin-top:24px}
+
+</style>
+<style>
+body{font:15px/1.55 -apple-system,system-ui,sans-serif;max-width:860px;margin:32px auto;padding:0 20px;color:var(--rp-fg);background:var(--rp-bg)}
+h1{font-size:22px;margin-bottom:4px}h2{font-size:16px;margin-top:28px;border-bottom:1px solid var(--rp-rule);padding-bottom:4px}
+.meta{color:var(--rp-muted-fg);font-size:13px}code,pre{font:13px ui-monospace,Menlo,monospace;background:var(--rp-muted);border-radius:4px}
+code{padding:1px 4px}pre{padding:10px;overflow:auto}table{border-collapse:collapse;width:100%}td,th{border:1px solid var(--rp-rule);padding:6px 8px;text-align:left;vertical-align:top}
+a{color:var(--rp-link)}.ok{color:var(--rp-good);font-weight:600}
+</style></head><body>
+<h1>Handoff · T-73 step cost and time on the workflow graph, with alerts</h1>
+<p class="meta">Written 27 Nov 2026 · Session "T-73 · Cost and time measures on the workflow graph, with alerts" (archived) · file: docs/handoffs/2026-11-27-t73-step-measures.html · repo ThangVuNguyenViet/software-factory</p>
+
+<h2>Bottom line</h2>
+<p class="ok">Done, merged and accepted. Nothing is in flight, nothing is blocked, and no work lives only in a worktree.</p>
+
+<h2>Goal</h2>
+<p>Show measured cost and time on each step of the sf profile graphs (<code>sf-matt-ticket</code>, <code>sf-matt-pocock</code>): tokens, list-price dollars, working time, reruns and model, coloured within / over / far over a budget kept in the profile YAML. Repeat hand-offs (send-back, rerun, rebase) and the retro's improvement points are marked. A step over budget raises exactly one card per run and step. No model calls.</p>
+
+<h2>Done and merged</h2>
+<table>
+<tr><th>What</th><th>Where</th><th>State</th></tr>
+<tr><td>Step measures, budgets, graph classes, over-budget card, queue keeper hook</td><td><a href="https://github.com/ThangVuNguyenViet/software-factory/pull/433">PR #433</a>, merged to <code>main</code> at <code>d094b8d</code></td><td>Merged on the person's Merge (Q-1); T-73 accepted and done</td></tr>
+<tr><td>Sub-to-do T-75 (build)</td><td>Pane t73-step-measures (archived)</td><td>Done</td></tr>
+</table>
+<p>Files on main: <code>pane/step_measures.py</code> (CLI: <code>measure | budgets | graph | check | post</code>), <code>pane/archify_graph.py</code> (budget classes, sublabels, tags), <code>pane/next_work.py</code> (<code>once</code>), <code>loop/scripts/keeper.py</code> (<code>over_budget_cards</code> each pass), <code>budget:</code> on the agent steps of both profile YAMLs, and the tests <code>tests/test_step_measures.py</code> and <code>tests/test_queue_keeper.py</code>.</p>
+<p>Checks: 122 targeted tests passed on <code>d094b8d</code> (step_measures, queue_keeper, next_work, archify_graph, review_card, spend, worker_cap, merge_queue), plus sf_step_pr_watch and after_merge. The full suite was not run to completion: its tests that start a separate Pane hang on Pane 2.4.262 (no <code>profiles</code> command), and they hang the same way on main. <code>test_merge_guard</code> also fails on main.</p>
+
+<h2>Real numbers (last 10 runs each, list price)</h2>
+<ul>
+<li>sf-matt-ticket: $19.46. <code>build</code> 49% (15 reruns in 7 runs). <code>review</code> on Opus 51%, marked Opus→Sonnet. 6 send-backs from review to build.</li>
+<li>sf-matt-pocock: $16.81. <code>grill</code> 89% (12 reruns; one run cost $11.90 against a $4 budget).</li>
+<li>11 rebase tabs across 3 runs.</li>
+</ul>
+
+<h2>In flight</h2>
+<p>None. Every T-73 commit is on <code>main</code> (<code>d094b8d</code>); no worktree was kept on a wip branch. <code>wip/t73-step-measures</code> on origin points at that same commit and holds nothing extra.</p>
+
+<h2>Blocked</h2>
+<p>None for T-73. Elsewhere: T-70's card Q-1 (merge PR #430, model routing) is still waiting on the person. It is not T-73's.</p>
+
+<h2>Next 3 steps (optional follow-ups, not started)</h2>
+<ol>
+<li>Once PR #430 merges, check that <code>step_measures</code> reads the model from <code>~/.dsh/state/worker-models.jsonl</code> (it falls back to usage rows today).</li>
+<li>After a day of runs, read the keeper's <code>last.json</code> <code>over_budget</code> field and retune budgets with <code>python3 pane/step_measures.py budgets sf-matt-ticket</code>.</li>
+<li>Feed the per-step numbers into the sf#256 cost-per-PR status page.</li>
+</ol>
+
+<h2>Commands to resume</h2>
+<pre>cd ~/Workspace/software-factory &amp;&amp; git pull
+python3 pane/step_measures.py measure sf-matt-ticket      # per-step JSON
+python3 pane/step_measures.py graph sf-matt-pocock        # Mermaid source with measures
+python3 pane/step_measures.py check sf-matt-ticket        # over-budget cards (once per run and step)
+python3 -m unittest tests.test_step_measures tests.test_queue_keeper</pre>
+<p>Environment overrides: <code>SF_PANE_DB</code>, <code>SF_PRICES</code>, <code>SF_PI_SESSIONS</code>, <code>SF_WORKER_MODELS_LEDGER</code>. On another machine, point <code>SF_PANE_DB</code> at that machine's <code>~/.pane/sessions.db</code>.</p>
+
+<h2>Scripts</h2>
+<p>No handoff or resume scripts were written; the resume commands use <code>pane/step_measures.py</code>, which is on main.</p>
+
+<h2>Ports and processes</h2>
+<p>None started by this Session are running: no servers, the watch exited and the card call returned. The over-budget check runs inside the existing queue keeper LaunchAgent; stopping the keeper stops it. Its since-mark is the key <code>_since:over-budget</code> in the next_work ledger.</p>
+
+<h2>Files</h2>
+<ul>
+<li>Review page (before/after graphs): <a href="file:///Users/vietthangvunguyen/.pane/sessions/__orchestration_session_71352a82-7aec-483f-bde3-fcabe6a5816b__/reports/review.html">reports/review.html</a></li>
+<li>Measures: <a href="file:///Users/vietthangvunguyen/.pane/sessions/__orchestration_session_71352a82-7aec-483f-bde3-fcabe6a5816b__/reports/measures-sf-matt-ticket.json">reports/measures-sf-matt-ticket.json</a>, <a href="file:///Users/vietthangvunguyen/.pane/sessions/__orchestration_session_71352a82-7aec-483f-bde3-fcabe6a5816b__/reports/measures-sf-matt-pocock.json">reports/measures-sf-matt-pocock.json</a></li>
+<li>Worker brief: <a href="file:///Users/vietthangvunguyen/.pane/sessions/__orchestration_session_71352a82-7aec-483f-bde3-fcabe6a5816b__/briefs/t73-worker.md">briefs/t73-worker.md</a></li>
+<li>Spend retro: <a href="file:///Users/vietthangvunguyen/.pane/autopilot/runs/2026-11-26T05-26-36-717-93cd75/docs/retro-sf-spend-2026-11-26.html">retro-sf-spend-2026-11-26.html</a></li>
+</ul>
+</body></html>
