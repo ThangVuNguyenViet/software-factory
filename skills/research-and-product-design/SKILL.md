@@ -26,7 +26,7 @@ Reference: [references/example-cms-2/fit.json](references/example-cms-2/fit.json
 ## Step 2: design order and gate
 
 1. **Journey flow graph** (Archify, `node ~/.agents/skills/archify/bin/archify.mjs finalize ...`): each journey's start, steps and end, with a screen budget (every journey ends within 2 screens, except starting a campaign).
-2. **Prototype**: click-through, built from the journeys with the `impeccable` skill, run through `node $SOFTWARE_FACTORY/ui/product-ui.mjs [--click <tab>]... prototype.html` (also `ship.json` `ui.audit.checks: ["product-ui"]`; walk each journey with `references/example-cms-2/src/` as the model): no panel over about 3 lines of plain text, no coloured `border-left` stripes, one continuous stacked bar).
+2. **Prototype**: click-through, charts from the prototype's chart set (bars by group, trend line, and the heatmap, e.g. action × day: `node archify-additions/charts.mjs heatmap in.json out.html`), built from the journeys with the `impeccable` skill, run through `node $SOFTWARE_FACTORY/ui/product-ui.mjs [--click <tab>]... prototype.html` (also `ship.json` `ui.audit.checks: ["product-ui"]`; walk each journey with `references/example-cms-2/src/` as the model): no panel over about 3 lines of plain text, no coloured `border-left` stripes, one continuous stacked bar).
 3. **Side-by-side page**: `scripts/side_by_side.py rows.json out.html`, one row per screen against the competitor screen that does the same job: Same / Ours adds / Theirs has, and a verdict (better, on par, worse). The script refuses to build with a `worse` row.
 4. The owner approves only when no row is worse. The approved prototype is committed on a `prototype/<name>` branch in the client repo, and the spec links it.
 
