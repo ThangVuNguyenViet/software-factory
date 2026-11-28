@@ -1,0 +1,55 @@
+{
+ "case": "cms-2",
+ "headline": {
+  "stuck": "Nestlé's media team",
+  "on": "turning trial users into new buyers, because every trialist gets the same Trial → Survey → Coupon path",
+  "measure": {
+   "kind": "funnel",
+   "file": "measure.json"
+  }
+ },
+ "example": {
+  "name": "T33320",
+  "summary": "Trialist T33320 tried MILO on 15 Nov and said she was worried about price. Today she gets the fixed path; with the agent she gets a 20% coupon by SMS on day 5.",
+  "marks": [
+   "T33320"
+  ],
+  "invented": true
+ },
+ "actors": {
+  "before": "actors-before.json",
+  "after": "actors-after.json"
+ },
+ "dataflow": {
+  "candidate": "dataflow.json",
+  "examples": "dataflow-examples.json"
+ },
+ "context": "context.json",
+ "questions": [
+  {
+   "id": "q1",
+   "ask": "Walk me through the last trial campaign you set up. Who decided who got the coupon, and when?",
+   "why": "Decides whether the agent replaces a person's choice or a fixed rule.",
+   "data_needed": "The last campaign's path and its results"
+  },
+  {
+   "id": "q2",
+   "ask": "Tell me about the last time a trialist bought after a message. How did you know it was the message?",
+   "why": "Decides how purchases are linked back to a send (new buyer, 21-day window).",
+   "data_needed": "Purchase records with a trial id or phone"
+  },
+  {
+   "id": "q3",
+   "ask": "Which of your sending tools took the last file you handed over, and what format did it want?",
+   "why": "Decides the daily hand-off format.",
+   "data_needed": "A sample hand-off file and its sender"
+  }
+ ],
+ "terms": [
+  "trialist",
+  "holdout",
+  "new buyer",
+  "fixed path",
+  "touchpoint"
+ ]
+}

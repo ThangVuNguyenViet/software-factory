@@ -1,0 +1,44 @@
+<style id="dfxample-style">
+#dfx{position:fixed;right:16px;top:16px;bottom:16px;width:min(440px,42vw);z-index:9999;background:var(--dfx-bg,#fff);color:#14201a;border:1px solid #cfd8d2;border-radius:14px;box-shadow:0 12px 32px rgba(20,32,26,.18);display:flex;flex-direction:column;font:13px/1.5 -apple-system,"Segoe UI",sans-serif;transform:translateX(0);transition:transform .2s ease-out}
+#dfx.closed{transform:translateX(calc(100% + 24px))}
+#dfx header{padding:14px 16px 10px;border-bottom:1px solid #e6ebe7}
+#dfx header .k{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#0f7a62}
+#dfx header h2{font-size:16px;margin:2px 0 0}
+#dfx header .x{position:absolute;right:10px;top:10px;border:0;background:none;font-size:18px;cursor:pointer;color:#56655d}
+#dfx .scroll{overflow:auto;padding:12px 16px 16px}
+#dfx dl{display:grid;grid-template-columns:96px 1fr;gap:4px 10px;margin:0 0 12px}
+#dfx dt{color:#56655d}#dfx dd{margin:0}
+#dfx .pill{display:inline-block;font-size:11px;font-weight:600;border-radius:999px;padding:1px 8px;margin-right:4px}
+#dfx .today{background:#e1f1ea;color:#0a5a48}#dfx .new{background:#eeecfb;color:#5144b8}#dfx .stand-in{background:#fcf1dc;color:#8a5300}
+#dfx pre{margin:0;background:#f7f9f6;border:1px solid #e6ebe7;border-radius:8px;padding:10px;font:11.5px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-word}
+#dfx h3{font-size:12px;margin:12px 0 6px;color:#56655d;text-transform:uppercase;letter-spacing:.04em}
+#dfx .hint{color:#56655d}
+#dfx-open{position:fixed;right:16px;bottom:16px;z-index:9998;border:0;border-radius:999px;background:#11302a;color:#fff;font:600 13px -apple-system,sans-serif;padding:9px 14px;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.2)}
+#dfx .does{font-size:14px;font-weight:600;margin:0 0 2px}#dfx .who{color:#56655d;margin:0 0 8px}
+#dfx .tag{display:inline-block;font-size:11px;font-weight:700;border-radius:6px;padding:1px 8px;text-transform:none;letter-spacing:0}#dfx .tag.in{background:#edf0ee;color:#33413a}#dfx .tag.out{background:#e1f1ea;color:#0a5a48}
+#dfx .arrow{text-align:center;color:#0f7a62;font-size:18px;margin:8px 0 0}#dfx .bl{font-size:12px;font-weight:600;color:#56655d;margin:8px 0 4px}
+#dfx table{width:100%;border-collapse:collapse;font-size:12px;margin:0 0 4px}#dfx th{text-align:left;color:#56655d;font-weight:600;border-bottom:1px solid #dfe5df;padding:4px 6px}#dfx td{border-bottom:1px solid #eef1ed;padding:4px 6px;vertical-align:top}
+#dfx .msg{white-space:pre-wrap;background:#f7f9f6;border:1px solid #e6ebe7;border-radius:12px;padding:9px 11px;font-size:12.5px}#dfx .note{margin:0 0 4px}
+</style>
+<aside id="dfx" class="closed" aria-live="polite" aria-label="Example data"><header><div class="k">Example data</div><h2 id="dfx-t">Click a box or an arrow</h2><button class="x" id="dfx-x" aria-label="Close">×</button></header>
+<div class="scroll" id="dfx-b"><p class="hint">__HINT__</p></div></aside>
+<button id="dfx-open">Example data</button>
+<script id="dfxample-data" type="application/json">__EX__</script>
+<script>
+(()=>{const X=JSON.parse(document.getElementById('dfxample-data').textContent);
+const box=document.getElementById('dfx'),t=document.getElementById('dfx-t'),b=document.getElementById('dfx-b'),op=document.getElementById('dfx-open');
+const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'})[c]);
+const blk=k=>{const l=k.label?`<div class="bl">${esc(k.label)}</div>`:'';if(k.t==='table')return l+`<table><thead><tr>${k.cols.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${k.rows.map(r=>`<tr>${r.map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;if(k.t==='msg')return l+`<div class="msg">${esc(k.text)}</div>`;return l+`<p class="note">${esc(k.text)}</p>`;};
+const show=(title,html)=>{t.textContent=title;b.innerHTML=html;box.classList.remove('closed');op.hidden=true;b.scrollTop=0;};
+function node(id){const n=X.nodes[id];if(!n)return;const name=document.querySelector(`[data-node-id="${id}"]`)?.getAttribute('data-node-label')||id;
+ show(name,`<p class="does">${esc(n.does)}</p><p class="who">${esc(n.who)}</p><p><span class="pill ${n.badge==='real'?'today':'stand-in'}">${n.badge==='real'?'Real data':'Stand-in data'}</span></p><h3><span class="tag in">In</span></h3>${n.in.map(blk).join('')}<div class="arrow">↓</div><h3><span class="tag out">Out</span></h3>${n.out.map(blk).join('')}`);}
+const nm=id=>document.querySelector(`[data-node-id="${id}"]`)?.getAttribute('data-node-label')||id;
+function edge(id,from,to){const e=X.edges[id];if(!e)return;show(`${nm(from)} → ${nm(to)}`,`<p class="does">${esc(e.what)}</p>${blk(e.data)}`);}
+document.addEventListener('click',ev=>{const n=ev.target.closest('g[data-node-id]');if(n&&n.id&&n.id.startsWith('node-'))return node(n.getAttribute('data-node-id'));
+ const e=ev.target.closest('[data-edge-id]');if(e&&X.edges[e.getAttribute('data-edge-id')])return edge(e.getAttribute('data-edge-id'),e.getAttribute('data-edge-from'),e.getAttribute('data-edge-to'));},true);
+document.addEventListener('keydown',ev=>{if((ev.key==='Enter'||ev.key===' ')&&ev.target.matches?.('g[data-node-id]'))node(ev.target.getAttribute('data-node-id'));});
+const fromHash=()=>{const m=location.hash.match(/focus=([^&]+)/);if(m&&X.nodes[decodeURIComponent(m[1])])node(decodeURIComponent(m[1]));};
+addEventListener('hashchange',fromHash);setTimeout(fromHash,400);
+document.getElementById('dfx-x').onclick=()=>{box.classList.add('closed');op.hidden=false;};op.onclick=()=>{box.classList.remove('closed');op.hidden=true;};
+})();
+</script>

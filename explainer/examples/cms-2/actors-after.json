@@ -1,0 +1,118 @@
+{
+ "schema_version": 2,
+ "diagram_type": "workflow",
+ "meta": {
+  "title": "With the agent: each trialist gets the next best action, timing and touchpoint",
+  "locale": "en",
+  "quality_profile": "showcase",
+  "output": "actors-after.html",
+  "legend": {
+   "entries": {
+    "frontend": {
+     "label": "A person acts"
+    },
+    "backend": {
+     "label": "System or AI"
+    },
+    "external": {
+     "label": "Start"
+    }
+   }
+  }
+ },
+ "lanes": [
+  {
+   "id": "trial",
+   "label": "Nestlé trial team"
+  },
+  {
+   "id": "media",
+   "label": "Media planner"
+  },
+  {
+   "id": "trialist",
+   "label": "Trialist T33320"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "a0",
+   "lane": "trial",
+   "col": 0,
+   "type": "external",
+   "label": "Trial ends",
+   "sublabel": "T33320 tried the product on 15 Nov"
+  },
+  {
+   "id": "a1",
+   "lane": "trial",
+   "col": 1,
+   "type": "backend",
+   "label": "Trial list arrives",
+   "sublabel": "consent and city kept"
+  },
+  {
+   "id": "a2",
+   "lane": "media",
+   "col": 2,
+   "type": "frontend",
+   "label": "Approve each message once",
+   "sublabel": "drafted by the AI copilot"
+  },
+  {
+   "id": "a3",
+   "lane": "media",
+   "col": 3,
+   "type": "frontend",
+   "label": "Press Start",
+   "sublabel": "65% agent, 25% fixed path, 10% none"
+  },
+  {
+   "id": "a4",
+   "lane": "trialist",
+   "col": 4,
+   "type": "backend",
+   "label": "Agent picks each morning",
+   "sublabel": "20% coupon, SMS, day 5 for T33320"
+  },
+  {
+   "id": "a5",
+   "lane": "media",
+   "col": 5,
+   "type": "frontend",
+   "label": "Read the weekly result",
+   "sublabel": "agent against fixed path, with a plain reason"
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "from": "a0",
+   "to": "a1"
+  },
+  {
+   "id": "e1",
+   "from": "a1",
+   "to": "a2",
+   "label": "list"
+  },
+  {
+   "id": "e2",
+   "from": "a2",
+   "to": "a3",
+   "label": "approved"
+  },
+  {
+   "id": "e3",
+   "from": "a3",
+   "to": "a4",
+   "label": "start"
+  },
+  {
+   "id": "e4",
+   "from": "a4",
+   "to": "a5",
+   "label": "new buyers, cost per extra buyer"
+  }
+ ]
+}
