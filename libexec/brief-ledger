@@ -684,7 +684,9 @@ def fit_problems(ledger, design=False):
         if not entry.get('gone') and entry['status'] != 'parked' and entry['id'] not in served:
             found.append(f'{entry["id"]}: no screen or part serves this brief phrase ({entry["quote"][:50]})')
     if design and not (fit.get('seen') or {}).get('by'):
-        found.append('the owner has not seen the table: nothing is designed until they have (`brief-ledger fit --seen --by <owner> --link <url>`)')
+        found.append(
+            'the owner has not seen the table: nothing is designed until they have (`brief-ledger fit --seen --by <owner> --link <url>`)'
+        )
     return found
 
 
@@ -701,12 +703,17 @@ def fit_table(ledger):
             lines.append(f'  {entry["id"]}  "{entry["quote"][:60]}"  ->  {"; ".join(by_row.get(entry["id"], ["NOTHING"]))}')
     lines.append('Features by priority:')
     for f in sorted(map(fit_default, fit['features']), key=lambda f: f['priority']):
-        lines.append(f'  P{f["priority"]}  {f["name"]}  [{f.get("screen") or "-"}]' + (f'  on par with {f["competitor"]}' if f.get('competitor') else ''))
+        lines.append(
+            f'  P{f["priority"]}  {f["name"]}  [{f.get("screen") or "-"}]'
+            + (f'  on par with {f["competitor"]}' if f.get('competitor') else '')
+        )
     shown = [s for s in fit['screens'] if s.get('kind', 'screen') == 'screen']
     drawers = [s for s in fit['screens'] if s.get('kind') == 'drawer']
     before = fit.get('screens_before') or []
-    lines.append(f'Screens: {len(before)} before -> {len(shown)} plus {len(drawers)} drawer{"s" * (len(drawers) != 1)}'
-                 f' ({", ".join(s["name"] for s in shown)}; drawer: {", ".join(s["name"] for s in drawers) or "none"})')
+    lines.append(
+        f'Screens: {len(before)} before -> {len(shown)} plus {len(drawers)} drawer{"s" * (len(drawers) != 1)}'
+        f' ({", ".join(s["name"] for s in shown)}; drawer: {", ".join(s["name"] for s in drawers) or "none"})'
+    )
     seen = fit.get('seen') or {}
     lines.append(f'Owner saw it: {seen.get("by", "no")} {seen.get("date", "")} {seen.get("link", "")}'.rstrip())
     return '\n'.join(lines)
