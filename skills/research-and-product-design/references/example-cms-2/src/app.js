@@ -118,7 +118,7 @@ const statusPill = (c) => c.status === 'draft' ? '<span class="pill">Set-up</spa
 
 function preview(m, c) {
   const t = filled(m.text, c);
-  if (m.tp === 'sms') { const p = smsParts(t); return `<div class="phone"><div class="ph-h">SMS · ${t.length} chars · <b>${p} ${p === 1 ? 'part' : 'parts'}</b> · ${fmt(COST.sms * p)} VND</div><div class="bubble">${esc(t)}</div></div>`; }
+  if (m.tp === 'sms') { const p = smsParts(t); return `<div class="phone"><div class="ph-h">SMS · ${t.length} chars · <b>${p} ${p === 1 ? 'part' : 'parts'}</b> · ${fmt(COST.sms * p)} VND</div><div class="bubble" data-prose>${esc(t)}</div></div>`; }
   if (m.tp === 'email') return `<div class="mail"><div class="mh">Nestlé Việt Nam · ${fmt(COST.email)} VND</div><div class="mb">${esc(t)}</div></div>`;
   return `<div class="script"><div class="ph-h">Sales rep script · ${fmt(COST['sales-rep'])} VND a visit</div>${esc(t)}</div>`;
 }

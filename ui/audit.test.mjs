@@ -176,3 +176,17 @@ test('the real axe runner finds what a page breaks', { skip: !chrome && 'no Chro
   assert.deepEqual(run('good.html').pages[0].violations, []);
   rmSync(dir, { recursive: true });
 });
+
+test('the product-UI rules find a long text panel, a side stripe and a split stacked bar, and pass a clean page', { skip: !chrome && 'no Chrome or Chromium on this machine' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ui-product-'));
+  const long = 'This is a long paragraph of plain text that keeps going so that it wraps over many lines inside a narrow panel. '.repeat(4);
+  writeFileSync(join(dir, 'bad.html'), `<!doctype html><html lang="en"><title>x</title><body><div style="width:260px"><p>${long}</p></div>
+    <div style="border-left:4px solid green;padding:8px">card</div>
+    <div style="display:flex;gap:4px;height:12px"><i style="flex:6;background:#0a0;border-radius:6px"></i><i style="flex:4;background:#aa0;border-radius:6px"></i></div></body></html>`);
+  writeFileSync(join(dir, 'good.html'), `<!doctype html><html lang="en"><title>x</title><body><div style="width:260px"><p>Two short lines of text.</p><p data-prose>${long}</p></div>
+    <div style="display:flex;height:12px;border-radius:6px;overflow:hidden"><i style="flex:6;background:#0a0"></i><i style="flex:4;background:#aa0"></i></div></body></html>`);
+  const run = (file) => JSON.parse(execFileSync('node', [join(HERE, 'product-ui.mjs'), join(dir, file)], { encoding: 'utf8', env: { ...process.env, UI_AUDIT_CHROME: chrome } }));
+  assert.deepEqual(run('bad.html').pages[0].violations.map((v) => v.id).sort(), ['long-text-panel', 'side-stripe', 'split-bar']);
+  assert.deepEqual(run('good.html').pages[0].violations, []);
+  rmSync(dir, { recursive: true });
+});

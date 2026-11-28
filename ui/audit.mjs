@@ -11,9 +11,11 @@
 //     changed .html/.css/.scss/.jsx/.tsx/.vue/.svelte files and on each URL;
 //   - design-os: `ui gate <file.html> --json` (layout, a11y, taste, tell, content and design-system families) on each changed .html
 //     file and on each URL's rendered HTML; error-severity findings fail, warnings are listed;
+//   - product-ui (opt-in, ui/product-ui.mjs): the owner's product-UI rules, no panel over about 3 lines of plain text, no coloured border-left stripe,
+//     a stacked bar is one continuous bar;
 //   - axe: axe-core's WCAG 2 A/AA rules in headless Chrome (ui/axe.mjs) on each changed .html file and each URL; serious and critical
 //     violations fail, moderate and minor ones are listed.
-// ship.json "ui": {"audit": {"checks": ["impeccable", "design-os", "axe"], "ignore": ["<rule id>", ...]}} narrows the checks and
+// ship.json "ui": {"audit": {"checks": ["impeccable", "design-os", "axe", "product-ui"], "ignore": ["<rule id>", ...]}} narrows the checks and
 // accepts findings by rule id (impeccable antipattern, design-os check id, axe rule id). A check that cannot run fails the audit with
 // its reason, never passes silently. The commands are pinned and overridable for tests and offline use: UI_AUDIT_IMPECCABLE (default
 // `npx -y impeccable@4.9.1`), UI_AUDIT_DESIGN_OS (default `npx -y -p ease-design@0.7.1 ui`), UI_AUDIT_AXE (default
@@ -26,13 +28,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { uiConfig, uiGlob } from './references.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-export const CHECKS = ['impeccable', 'design-os', 'axe'];
+export const CHECKS = ['impeccable', 'design-os', 'axe', 'product-ui'];
+/** product-ui is for product UI (an app's screens), so a project turns it on in ship.json ui.audit.checks; marketing pages keep long text. */
+export const DEFAULT_CHECKS = ['impeccable', 'design-os', 'axe'];
 export const DEFAULT_COMMANDS = {
   impeccable: 'npx -y impeccable@4.9.1',
   'design-os': 'npx -y -p ease-design@0.7.1 ui',
   axe: `node ${JSON.stringify(join(HERE, 'axe.mjs'))}`,
+  'product-ui': `node ${JSON.stringify(join(HERE, 'product-ui.mjs'))}`,
 };
-const ENV = { impeccable: 'UI_AUDIT_IMPECCABLE', 'design-os': 'UI_AUDIT_DESIGN_OS', axe: 'UI_AUDIT_AXE' };
+const ENV = { impeccable: 'UI_AUDIT_IMPECCABLE', 'design-os': 'UI_AUDIT_DESIGN_OS', axe: 'UI_AUDIT_AXE', 'product-ui': 'UI_AUDIT_PRODUCT_UI' };
 const IMPECCABLE_FILES = new Set(['.html', '.htm', '.css', '.scss', '.jsx', '.tsx', '.vue', '.svelte']);
 const HTML = new Set(['.html', '.htm']);
 const AXE_FAILS = new Set(['serious', 'critical']);
@@ -98,22 +103,22 @@ export function designOs(command, files, cwd, label = (file) => file) {
 }
 
 /** axe through ui/axe.mjs: {pages: [{target, violations: [{id, impact, help, nodes}]}], errors: [{target, error}]}. */
-export function axe(command, targets, cwd) {
+export function axe(command, targets, cwd, check = 'axe') {
   const out = { findings: [], notes: [], cannot: [] };
   if (!targets.length) return out;
   const r = run(command, targets, cwd);
   const parsed = parse(r.stdout);
   if (!parsed) {
-    out.cannot.push(`axe returned no JSON (exit ${r.status}): ${firstLine(r.stderr || r.stdout)}`);
+    out.cannot.push(`${check} returned no JSON (exit ${r.status}): ${firstLine(r.stderr || r.stdout)}`);
     return out;
   }
   for (const page of parsed.pages ?? []) {
     for (const v of page.violations ?? []) {
-      const entry = { check: 'axe', rule: v.id, where: `${page.target} (${(v.nodes ?? []).slice(0, 3).join(', ')})`, message: `${v.impact}: ${v.help}` };
-      (AXE_FAILS.has(v.impact) ? out.findings : out.notes).push(entry);
+      const entry = { check, rule: v.id, where: `${page.target} (${(v.nodes ?? []).slice(0, 3).join(', ')})`, message: `${v.impact}: ${v.help}` };
+      (check === 'product-ui' || AXE_FAILS.has(v.impact) ? out.findings : out.notes).push(entry);
     }
   }
-  for (const e of parsed.errors ?? []) out.cannot.push(`axe could not audit ${e.target}: ${e.error}`);
+  for (const e of parsed.errors ?? []) out.cannot.push(`${check} could not audit ${e.target}: ${e.error}`);
   return out;
 }
 
@@ -150,7 +155,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const root = git('rev-parse', '--show-toplevel');
   const config = uiConfig(root);
   const audit = (() => { try { return JSON.parse(readFileSync(join(root, 'ship.json'), 'utf8')).ui?.audit ?? {}; } catch { return {}; } })();
-  const checks = Array.isArray(audit.checks) && audit.checks.length ? audit.checks : CHECKS;
+  const checks = Array.isArray(audit.checks) && audit.checks.length ? audit.checks : DEFAULT_CHECKS;
   const unknown = checks.filter((c) => !CHECKS.includes(c));
   if (unknown.length) throw Object.assign(new Error(`ship.json ui.audit.checks names unknown checks: ${unknown.join(', ')} (known: ${CHECKS.join(', ')})`), { usage: true });
   const ignore = new Set(Array.isArray(audit.ignore) ? audit.ignore : []);
@@ -192,6 +197,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       results.push(designOs(command('design-os'), Object.keys(byFile), root, (file) => byFile[file]));
     }
     if (checks.includes('axe')) results.push(axe(command('axe'), [...html.map((f) => resolve(root, f)), ...opts.urls], root));
+    if (checks.includes('product-ui')) results.push(axe(command('product-ui'), [...html.map((f) => resolve(root, f)), ...opts.urls], root, 'product-ui'));
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

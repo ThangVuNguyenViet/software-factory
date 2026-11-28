@@ -1,0 +1,148 @@
+{
+ "title": "CMS-2 screens next to competitors",
+ "lede": "Each of our 5 screens and the trialist drawer, beside the competitor screen that does the same job. Competitor images are from their public docs (linked).",
+ "rows": [
+  {
+   "name": "Campaigns",
+   "brief": "CMS · Media teams run several trials",
+   "ours": "o-campaigns.jpg",
+   "theirs": [
+    "k-aid-agents-overview-dashboard.jpg"
+   ],
+   "who": "Hightouch · Agents list",
+   "src": "https://docs.hightouch.com/ai-decisioning/agents",
+   "verdict": "on par",
+   "same": [
+    "One row per agent or campaign, with status and channels"
+   ],
+   "ours_adds": [
+    "Agent vs fixed path bars and a “needs you” count on every row"
+   ],
+   "theirs_has": [
+    "Weekly sends and eligible users per agent"
+   ]
+  },
+  {
+   "name": "Overview",
+   "brief": "Outcomes: more new buyers · lower cost per incremental buyer",
+   "ours": "o-overview.jpg",
+   "theirs": [
+    "k-aid-agents-agent-overview-tab.jpg"
+   ],
+   "who": "Hightouch · Agent overview",
+   "src": "https://docs.hightouch.com/ai-decisioning/agents",
+   "verdict": "better",
+   "same": [
+    "Lift against a holdout with a confidence range"
+   ],
+   "ours_adds": [
+    "Cost per extra buyer, a brief outcome Hightouch does not show; the fixed path as a second baseline; health lights and the alert in the same place"
+   ],
+   "theirs_has": [
+    "One lift row per goal (purchases, clicks, opens)"
+   ]
+  },
+  {
+   "name": "Overview · alert",
+   "brief": "Not in the brief · every competitor has guardrails",
+   "ours": "o-alert.jpg",
+   "theirs": [
+    "k-aid-insights-summary.jpg"
+   ],
+   "who": "Hightouch · Insights summary",
+   "src": "https://docs.hightouch.com/ai-decisioning/insights",
+   "verdict": "better",
+   "same": [
+    "A written finding about what changed"
+   ],
+   "ours_adds": [
+    "The spike as a chart, the message that caused it, and the fix in one panel"
+   ],
+   "theirs_has": [
+    "A longer weekly written summary covering every finding"
+   ]
+  },
+  {
+   "name": "Journey",
+   "brief": "An adaptive journey … instead of a fixed path · action × timing × touchpoint",
+   "ours": "o-journey.jpg",
+   "theirs": [
+    "k-aid-insights-personalization-matrix.jpg",
+    "k-aid-insights-timing.jpg"
+   ],
+   "who": "Hightouch · Personalization matrix and Timing",
+   "src": "https://docs.hightouch.com/ai-decisioning/insights",
+   "verdict": "better",
+   "same": [
+    "Heatmap of what works for whom and when"
+   ],
+   "ours_adds": [
+    "The adaptive journey drawn beside the fixed path, the brief’s own comparison; click a block to reach its trialists"
+   ],
+   "theirs_has": [
+    "Any dimension × any outcome in the matrix; hour-of-day timing (our Q25: later)"
+   ]
+  },
+  {
+   "name": "Messages",
+   "brief": "Generative AI drafts · action × touchpoint",
+   "ours": "o-messages.jpg",
+   "theirs": [
+    "k-aid-messages-performance.jpg",
+    "k-aid-messages-base-content.jpg"
+   ],
+   "who": "Hightouch · Message performance",
+   "src": "https://docs.hightouch.com/ai-decisioning/messages",
+   "verdict": "on par",
+   "same": [
+    "Every version with its own performance; approve before it goes out"
+   ],
+   "ours_adds": [
+    "Grid by action × touchpoint, so a gap shows at a glance; SMS part count and cost at approval"
+   ],
+   "theirs_has": [
+    "Tags and audience rules per variant; a live preview of the full template"
+   ]
+  },
+  {
+   "name": "Set-up",
+   "brief": "Action × timing × touchpoint · the fixed path to beat",
+   "ours": "o-setup.jpg",
+   "theirs": [
+    "k-aid-agents-configuration.jpg"
+   ],
+   "who": "Hightouch · Configuration",
+   "src": "https://docs.hightouch.com/ai-decisioning/configuration",
+   "verdict": "on par",
+   "same": [
+    "Audience split with a holdout, goals, channels"
+   ],
+   "ours_adds": [
+    "The fixed path as its own group; draft → approve → Start as three visible steps"
+   ],
+   "theirs_has": [
+    "Goals ranked best to worst; eligibility filters"
+   ]
+  },
+  {
+   "name": "Trialist drawer",
+   "brief": "Personalises the next action for each consumer",
+   "ours": "o-drawer.jpg",
+   "theirs": [
+    "k-aid-inspector-experience-timeline.jpg"
+   ],
+   "who": "Hightouch · Inspector timeline",
+   "src": "https://docs.hightouch.com/ai-decisioning/inspector",
+   "verdict": "better",
+   "same": [
+    "One person’s messages in time order"
+   ],
+   "ours_adds": [
+    "Why each pick, its chance to buy, and the survey reply that changed the next pick"
+   ],
+   "theirs_has": [
+    "Every user attribute next to the timeline"
+   ]
+  }
+ ]
+}

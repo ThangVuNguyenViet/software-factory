@@ -7,7 +7,34 @@ description: Take a feature, workstream or open question from ambiguity to an ap
 
 A person decides on a feature by looking at pages, not by answering a long interview. This skill builds those pages: a research packet with three grounded options, then design rounds until the person approves one.
 
+Order of priority, always: the client's brief first, then what competitors do, then our own additions. A design that drifts from the brief costs more than any missing feature (CMS-2, 29 Nov: MILO as the only product, a rule check as the core, a second role).
+
 Start each packet page from [references/template.html](references/template.html) and each comparison grid from [references/compare.html](references/compare.html).
+
+## Step 1: the brief-fit table (before anything is designed)
+
+Read the brief in full, in the client's words. Then write the table through `libexec/brief-ledger` (`bin/sdlc brief-ledger`), so it lives in `requirements/<case>.json` beside the brief's lines:
+
+1. Every brief phrase (a ledger row) maps to the screen or part that serves it.
+2. Every other feature is graded **priority 1** (fits the brief), **2** (on par with competitors, naming them) or **3** (our own addition). A feature with no brief phrase is priority 3 by default.
+3. List the screens before and after: the table shows how many screens the brief needs, and which are cut.
+4. Save it: `brief-ledger fit <CASE> --file fit.json`, check it: `brief-ledger fit-check <CASE>`.
+5. Show the table to the owner. When they have seen it, `brief-ledger fit <CASE> --seen --by <owner> --link <their message>`. `brief-ledger fit-check <CASE> --design` fails until then. Nothing is designed before.
+
+Reference: [references/example-cms-2/fit.json](references/example-cms-2/fit.json) cut 8 screens to 5 plus 1 drawer.
+
+## Step 2: design order and gate
+
+1. **Journey flow graph** (Archify, `node ~/.agents/skills/archify/bin/archify.mjs finalize ...`): each journey's start, steps and end, with a screen budget (every journey ends within 2 screens, except starting a campaign).
+2. **Prototype**: click-through, built from the journeys with the `impeccable` skill, run through `node $SOFTWARE_FACTORY/ui/product-ui.mjs [--click <tab>]... prototype.html` (also `ship.json` `ui.audit.checks: ["product-ui"]`; walk each journey with `references/example-cms-2/src/` as the model): no panel over about 3 lines of plain text, no coloured `border-left` stripes, one continuous stacked bar).
+3. **Side-by-side page**: `scripts/side_by_side.py rows.json out.html`, one row per screen against the competitor screen that does the same job: Same / Ours adds / Theirs has, and a verdict (better, on par, worse). The script refuses to build with a `worse` row.
+4. The owner approves only when no row is worse. The approved prototype is committed on a `prototype/<name>` branch in the client repo, and the spec links it.
+
+Reference example: [prototype](references/example-cms-2/cms-2-prototype.html), [side-by-side](references/example-cms-2/cms-2-vs-competitors.html), [journey flow graph](references/example-cms-2/cms-2-ui-flow.html), sources in `references/example-cms-2/src/` and `side-by-side/rows.json`.
+
+## Step 3: research, packet and rounds
+
+The sections below are the research packet and the comparison rounds; they come after the table and serve it.
 
 ## Rules
 
@@ -46,8 +73,8 @@ Build `round-1/index.html` from the template, keeping its sections in order:
 
 ## Design rounds
 
-- **UI options.** Draw them with the `ui-mockup` skill, which sets the medium, the fidelity to the real product, and approval. Every state each option covers gets a render: the main path plus empty, first use, error, no permission, feature turned off, and mobile where people use it on a phone.
-- **System-design options.** Draw each option on today's diagram with the `architecture-diagram` skill, keeping unchanged parts as they are and marking what is new. The grid has three rows: the data flow, what happens when an outside system fails or is slow, and what each part trusts.
+- **UI options.** Draw them with the `impeccable` skill, drawn on the real product. Every state each option covers gets a render: the main path plus empty, first use, error, no permission, feature turned off, and mobile where people use it on a phone.
+- **System-design options.** Draw each option on today's diagram with the `archify` skill, keeping unchanged parts as they are and marking what is new. The grid has three rows: the data flow, what happens when an outside system fails or is slow, and what each part trusts.
 - A feature with both screens and system work gets both kinds of options in one grid.
 - Each round has its own folder, `round-N/`, with its renders in `round-N/shots/` named `option{N}-{row}.png` and its reasoning in `round-N/index.html`. Round 1's `index.html` is the packet page above.
 - End every round with `round-N/compare.html`, built from the compare template: one row per screen, state or diagram, one column per option, and one column per earlier round showing the option picked there for the same row. Each cell links its image at full size and has a one-line caption that starts with the option number. The sticky header names each option, its build effort, and your recommendation.
@@ -88,7 +115,7 @@ For a single feature, do the work yourself, and skip the shared brief and the ro
 
 In order:
 
-1. **Tables.** List every new table and column the approved design needs, each with why existing data can't produce it. The person understands each one, or it is cut. Do this before writing the user journeys (step-by-step walks through the feature) or the brief.
+1. **Tables.** List every new table and column the approved design needs, each with why existing data can't produce it. The person understands each one, or it is cut. Do this before the spec (`to-spec`).
 2. **Brief.** It settles what and why, and links the approved design.
 3. **Plan.** It settles how. The person approves it.
 4. **Build.**
