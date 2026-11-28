@@ -192,6 +192,36 @@ class BriefLedger(unittest.TestCase):
         self.assertEqual(self.run_ledger('check').returncode, 0)
 
 
+FIT = ROOT / 'skills' / 'research-and-product-design' / 'references' / 'example-cms-2' / 'fit.json'
+
+
+class BriefFit(BriefLedger):
+    """The brief-fit table: every brief phrase to a screen, every other feature graded, and nothing designed until the owner has seen it."""
+
+    def test_the_cms_2_table_cuts_8_screens_to_5_and_a_drawer_and_design_waits_for_the_owner(self):
+        self.init('CMS-2')
+        self.assertEqual(self.run_ledger('fit-check', 'CMS-2').returncode, 1)
+        shown = self.run_ledger('fit', 'CMS-2', '--file', str(FIT))
+        self.assertIn('Screens: 8 before -> 5 plus 1 drawer', shown.stdout)
+        self.assertEqual(self.run_ledger('fit-check', 'CMS-2').returncode, 0)
+        refused = self.run_ledger('fit-check', 'CMS-2', '--design')
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('nothing is designed until they have', refused.stdout)
+        self.run_ledger('fit', 'CMS-2', '--seen', '--by', 'owner', '--link', 'https://example.test/card')
+        self.assertEqual(self.run_ledger('fit-check', 'CMS-2', '--design').returncode, 0)
+
+    def test_a_feature_with_no_brief_phrase_is_priority_3_and_an_unserved_phrase_fails(self):
+        self.init('CMS-2')
+        fit = json.loads(FIT.read_text())
+        fit['features'] = [f for f in fit['features'] if 'CMS-2.L08' not in (f.get('phrases') or [])]
+        fit['features'].append({'name': 'A nice extra'})
+        path = Path(self.tmp.name) / 'fit.json'
+        path.write_text(json.dumps(fit))
+        self.assertIn('P3  A nice extra', self.run_ledger('fit', 'CMS-2', '--file', str(path)).stdout)
+        failed = self.run_ledger('fit-check', 'CMS-2')
+        self.assertIn('CMS-2.L08: no screen or part serves this brief phrase', failed.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()
 

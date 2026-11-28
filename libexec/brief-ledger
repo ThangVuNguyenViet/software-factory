@@ -24,6 +24,14 @@
   brief-ledger coverage [--covers ID,...] [--base REF] [--html]
         the Brief coverage block for a review page: each ledger line this change covers (--covers, and every row whose status moved
         since REF) with its status, the case's whole count, and every STUB in red. review/review-page.mjs build puts it at the top.
+  brief-ledger fit <ID> --file FIT.json | --show | --seen --by WHO --link URL [--dir requirements]
+        the brief-fit table, kept in the ledger's `fit` key. --file writes it from {screens_before, screens: [{name, kind: screen|drawer}],
+        features: [{name, screen, phrases: [row ids], priority, competitor}]}: every brief phrase -> the screen that serves it, every other
+        feature graded 1 (fits the brief), 2 (on par with competitors, names them) or 3 (our own addition; a feature with no brief phrase is
+        3 by default). --show prints the table and the screen count. --seen records that the owner saw it, which design waits for.
+  brief-ledger fit-check <ID> [--design] [--dir requirements]
+        exit 1 on a priority-1 feature with no brief phrase, a priority-2 with no competitor, a brief row no screen serves (unless parked),
+        a feature on a screen that is not listed; --design also needs the owner to have seen the table (nothing is designed before).
   brief-ledger handoff <transcript ...> [--dir requirements] [--out FILE] [--since ISO]
         when work moves between harnesses, pulls every message a person wrote from the transcripts (Claude Code and Pi .jsonl, AO's
         Pi sessions, or a plain {"role","text","ts"} .jsonl), not only one kind, into one checklist. Every message that names a case,
@@ -362,7 +370,10 @@ def check(args):
     cases = args.case or all_cases(args.dir)
     found = []
     for case in cases:
-        found += [f'{case}: {p}' for p in problems_of(load(args.dir, case), args.dir)]
+        ledger = load(args.dir, case)
+        found += [f'{case}: {p}' for p in problems_of(ledger, args.dir)]
+        if ledger.get('fit'):
+            found += [f'{case}: {p}' for p in fit_problems(ledger)]
     found += handoff_problems(args.dir)
     if found:
         print('brief-ledger check failed:\n' + '\n'.join(f'- {p}' for p in found))
@@ -634,6 +645,101 @@ def handoff(args):
     return 0
 
 
+PRIORITIES = (1, 2, 3)
+
+
+def fit_default(feature):
+    """A feature with no brief phrase is priority 3 (our own addition) unless it says otherwise."""
+    out = dict(feature)
+    out['priority'] = out.get('priority') or (1 if out.get('phrases') else 3)
+    return out
+
+
+def fit_problems(ledger, design=False):
+    case = ledger.get('case')
+    fit = ledger.get('fit')
+    if not fit:
+        return [f'{case}: no brief-fit table: run `brief-ledger fit {case} --file fit.json` first']
+    found = []
+    screens = {s['name'] for s in fit.get('screens') or []}
+    ids = {e['id'] for e in ledger['lines'] if not e.get('gone')}
+    served = set()
+    for f in fit.get('features') or []:
+        name = f.get('name', '?')
+        phrases = f.get('phrases') or []
+        if f.get('priority') not in PRIORITIES:
+            found.append(f'{name}: priority {f.get("priority")!r} is not 1, 2 or 3')
+        if f.get('priority') == 1 and not phrases:
+            found.append(f'{name}: priority 1 needs a brief phrase; with none it is priority 3 (our own addition)')
+        if f.get('priority') == 2 and not f.get('competitor'):
+            found.append(f'{name}: priority 2 names the competitors it is on par with')
+        for phrase in phrases:
+            if phrase not in ids:
+                found.append(f'{name}: {phrase} is not a row of the ledger')
+        if f.get('screen'):
+            if f['screen'] not in screens:
+                found.append(f'{name}: the screen {f["screen"]!r} is not in the screens list')
+            served.update(phrases)
+    for entry in ledger['lines']:
+        if not entry.get('gone') and entry['status'] != 'parked' and entry['id'] not in served:
+            found.append(f'{entry["id"]}: no screen or part serves this brief phrase ({entry["quote"][:50]})')
+    if design and not (fit.get('seen') or {}).get('by'):
+        found.append('the owner has not seen the table: nothing is designed until they have (`brief-ledger fit --seen --by <owner> --link <url>`)')
+    return found
+
+
+def fit_table(ledger):
+    fit = ledger['fit']
+    lines = [f'Brief fit for {ledger["case"]}']
+    lines.append('Brief phrase -> screen or part:')
+    by_row = {}
+    for f in fit['features']:
+        for phrase in f.get('phrases') or []:
+            by_row.setdefault(phrase, []).append(f'{f["name"]} ({f.get("screen") or "no screen"})')
+    for entry in ledger['lines']:
+        if not entry.get('gone'):
+            lines.append(f'  {entry["id"]}  "{entry["quote"][:60]}"  ->  {"; ".join(by_row.get(entry["id"], ["NOTHING"]))}')
+    lines.append('Features by priority:')
+    for f in sorted(map(fit_default, fit['features']), key=lambda f: f['priority']):
+        lines.append(f'  P{f["priority"]}  {f["name"]}  [{f.get("screen") or "-"}]' + (f'  on par with {f["competitor"]}' if f.get('competitor') else ''))
+    shown = [s for s in fit['screens'] if s.get('kind', 'screen') == 'screen']
+    drawers = [s for s in fit['screens'] if s.get('kind') == 'drawer']
+    before = fit.get('screens_before') or []
+    lines.append(f'Screens: {len(before)} before -> {len(shown)} plus {len(drawers)} drawer{"s" * (len(drawers) != 1)}'
+                 f' ({", ".join(s["name"] for s in shown)}; drawer: {", ".join(s["name"] for s in drawers) or "none"})')
+    seen = fit.get('seen') or {}
+    lines.append(f'Owner saw it: {seen.get("by", "no")} {seen.get("date", "")} {seen.get("link", "")}'.rstrip())
+    return '\n'.join(lines)
+
+
+def fit_cmd(args):
+    ledger = load(args.dir, args.case)
+    if args.file:
+        fit = json.loads(Path(args.file).read_text())
+        fit['features'] = [fit_default(f) for f in fit.get('features') or []]
+        fit.setdefault('screens_before', [])
+        ledger['fit'] = fit
+        save(args.dir, ledger)
+    elif args.seen:
+        if not (args.by and args.link and ledger.get('fit')):
+            raise SystemExit('brief-ledger: --seen needs a saved table, --by and --link')
+        ledger['fit']['seen'] = {'by': args.by, 'date': dt.date.today().isoformat(), 'link': args.link}
+        save(args.dir, ledger)
+    if not ledger.get('fit'):
+        raise SystemExit(f'brief-ledger: no brief-fit table for {args.case}')
+    print(fit_table(ledger))
+    return 0
+
+
+def fit_check(args):
+    found = fit_problems(load(args.dir, args.case), design=args.design)
+    if found:
+        print('brief-ledger fit-check failed:\n' + '\n'.join(f'- {p}' for p in found))
+        return 1
+    print(f'brief-ledger: the {args.case} brief-fit table passes')
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='command', required=True)
@@ -669,6 +775,16 @@ def main(argv=None):
     p.add_argument('--covers', default='', help='the row ids this change covers, comma-separated')
     p.add_argument('--base', help='the commit to compare statuses with (marks the rows that moved)')
     p.add_argument('--html', action='store_true')
+    p = sub.add_parser('fit')
+    p.add_argument('case')
+    p.add_argument('--file')
+    p.add_argument('--show', action='store_true')
+    p.add_argument('--seen', action='store_true')
+    p.add_argument('--by')
+    p.add_argument('--link')
+    p = sub.add_parser('fit-check')
+    p.add_argument('case')
+    p.add_argument('--design', action='store_true')
     p = sub.add_parser('handoff')
     p.add_argument('transcripts', nargs='+')
     p.add_argument('--out')
@@ -683,6 +799,8 @@ def main(argv=None):
         'report': report,
         'set': set_row,
         'handoff': handoff,
+        'fit': fit_cmd,
+        'fit-check': fit_check,
         'stubs': stubs,
         'coverage': coverage,
     }
