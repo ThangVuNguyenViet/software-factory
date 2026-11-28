@@ -5,9 +5,15 @@
 
 software-factory is exempt from the rule every other repository keeps (a review page and the person's Merge answer for each PR).
 Here a change needs a green test pass (`python3 -m unittest discover -s tests`, naming any failure that also fails on main).
-Its review artifact is optional. A card is still raised in Pane for the head (`runpane report --state ready --pr <n> --head <sha>`),
+Its review artifact is optional. A card is still raised in the Orca chat for the head (PR number and head commit),
 so the person sees each change. How this repository merges is in its own rules below. `sdlc/WORKFLOW.md` stays as reference.
 <!-- sdlc:end -->
+
+## Pane is not used; work runs in Orca (owner, 2026-11-29)
+
+"WE ARE IN ORCA NOW. REMOVE ANYTHING HAS TO DO WITH PANE" (owner, 2026-11-29). Never call `runpane`, post Pane cards or to-dos, or start Pane workers or profiles.
+Start workers with `orca orchestration task-create` and `worker-start`; ask the person through the Orca chat that runs the work (`orca orchestration ask` from a worker).
+The rule rows below that name Pane (`pane/`, `runpane`, Approvals, Autopilot) describe code being moved to Orca; until each is moved, its Pane step is skipped, not run.
 
 ## software-factory merges locally, no PR (owner, 2026-11-26)
 

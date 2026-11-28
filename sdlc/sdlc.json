@@ -13,13 +13,13 @@
     "required": [
       "## Every PR is reviewed, and merges only on the person's Merge (owner, 2026-11-26)",
       "",
-      "\"Every PR on every repo (software-factory exempt) has a review artifact and a card, and merges only after the person's Merge answer\" (owner, 2026-11-26).",
+      "\"Every PR on every repo (software-factory exempt) has a review artifact and a card, and merges only after the person's Merge answer\" (owner, 2026-11-26). Pane is not used (owner, 2026-11-29): work runs in Orca.",
       "This replaces the opt-out of 2026-11-20, under which an agent merged its own PR once the tests passed. For every PR here:",
       "",
       "1. Build its review page for the head commit: a before/after slider for each changed screen, an archify lifecycle graph of what changed,",
       "   Built on top of (the base files it extends), Reuse (lines kept against lines new, measured), the diff collapsed, and one decision with",
       "   three answers, exactly one recommended.",
-      "2. Raise a Merge / Send back / Hold card in Pane for that head (`runpane report --state ready --pr <n> --head <sha>`).",
+      "2. Ask the person for Merge / Send back / Hold on that head in the Orca chat that runs the work (a worker sends it to its coordinator with `orca orchestration ask`), with the page's path and the PR head.",
       "3. Merge only after the person's Merge answer, at the reviewed head: a new commit needs a new page and a new answer.",
       "4. Never run `gh pr merge` (or any other merge) on your own.",
       "",
@@ -30,7 +30,7 @@
       "",
       "software-factory is exempt from the rule every other repository keeps (a review page and the person's Merge answer for each PR).",
       "Here a change needs a green test pass (`python3 -m unittest discover -s tests`, naming any failure that also fails on main).",
-      "Its review artifact is optional. A card is still raised in Pane for the head (`runpane report --state ready --pr <n> --head <sha>`),",
+      "Its review artifact is optional. A card is still raised in the Orca chat for the head (PR number and head commit),",
       "so the person sees each change. How this repository merges is in its own rules below. `sdlc/WORKFLOW.md` stays as reference."
     ]
   },
@@ -42,7 +42,7 @@
   "stages": [
     {
       "id": "research", "title": "Research checked and saved", "who": "agent", "applies": "pr",
-      "artifact": "Saved research on the ticket or its map: competitors, similar products, UI references, and a UI preview when the ticket builds BIG UI (a new UI file, 4 or more UI files or 150 or more UI lines, ship.json ui.big; a small UI edit needs neither the references nor a `Research:` line). The agent produces it with the research procedure, the sf-research profile's ui-research step (`runpane profiles launch sf-research`), which follows `$SOFTWARE_FACTORY/procedures/ui-research/SKILL.md` (topic, screen, minimum): it crawls every page of each product's site (sitemap, nav, footer, body, docs) into crawl.json, every visited url and every url not read with its reason, screenshots each layout, signs up for a real trial of each product and, as its main step, does the same four to six jobs in every product to their end screen with their empty, filled, error and settings screens (the owner does every sign-in; every distinct screen in flow order into shots/<product>/ and walkthrough.json, with a job-by-product matrix), and writes research.md citing the pages read and the flows used beside references.json. The ticket's `Research:` line is the one the procedure prints, naming research.md, its crawl.json and walkthrough.json; or a link to other saved research (`research/…`, `docs/research/…`, a research page); or `Research: none needed, <why>`.",
+      "artifact": "Saved research on the ticket or its map: competitors, similar products, UI references, and a UI preview when the ticket builds BIG UI (a new UI file, 4 or more UI files or 150 or more UI lines, ship.json ui.big; a small UI edit needs neither the references nor a `Research:` line). The agent produces it with the research procedure, an Orca worker running the ui-research step, which follows `$SOFTWARE_FACTORY/procedures/ui-research/SKILL.md` (topic, screen, minimum): it crawls every page of each product's site (sitemap, nav, footer, body, docs) into crawl.json, every visited url and every url not read with its reason, screenshots each layout, signs up for a real trial of each product and, as its main step, does the same four to six jobs in every product to their end screen with their empty, filled, error and settings screens (the owner does every sign-in; every distinct screen in flow order into shots/<product>/ and walkthrough.json, with a job-by-product matrix), and writes research.md citing the pages read and the flows used beside references.json. The ticket's `Research:` line is the one the procedure prints, naming research.md, its crawl.json and walkthrough.json; or a link to other saved research (`research/…`, `docs/research/…`, a research page); or `Research: none needed, <why>`.",
       "check": "text",
       "pattern": "(?i)\\bresearch(?:/|:| note| page|\\b.*saved)|docs/research|find-prior-research",
       "needs": {
