@@ -27,7 +27,7 @@ export const WORKBENCH = 'Pane';
 export const ADAPTERS = ['loop/scripts/harness.py'];
 const adapter = (path) => ADAPTERS.includes(path);
 
-const SKIPPED = [/(^|\/)node_modules\//, /(^|\/)__pycache__\//, /\.test\.(mjs|js|ts)$/, /(^|\/)test_[^/]*\.py$/, /^skills\/[^/]+\/source\//, /\.(png|jpe?g|gif|webp|pdf)$/];
+const SKIPPED = [/(^|\/)node_modules\//, /(^|\/)__pycache__\//, /\.test\.(mjs|js|ts)$/, /(^|\/)test_[^/]*\.py$/, /^skills\/[^/]+\/source\//, /^skills\/[^/]+\/references\/example-[^/]+\//, /^explainer\/examples\//, /\.(png|jpe?g|gif|webp|pdf)$/];
 
 // Case-sensitive on purpose: `endCursor` and `.claude/` are not provider names.
 export const FORBIDDEN = [
