@@ -1,143 +1,41 @@
 ---
 name: domain-explainer
-description: Explain a domain, a use case or a new feature to the owner as one page (actors, today's workflow, before and after, one worked example, a clickable screen per actor, success measures with validators, system design, data flow, claims against evidence, questions for the expert, the pitch). The agent writes the content as JSON; scripts check it and draw the page.
-metadata:
-  aip-version: "0.6a1"
+description: Explain a domain, a use case or a new feature to the owner as one page of six blocks or fewer - who is stuck on what, who does what before and after, a data flow whose boxes open to In and Out example data, one context diagram, an optional lifecycle, and questions for the client's expert. One worked example runs through every block. Archify draws every graph; scripts check and assemble the page.
 ---
 
-# AIP runtime — format 0.6a1
+# Domain explainer
 
-You are executing an Agent Instruction Protocol (AIP) procedure: the fenced YAML block in this skill's `SKILL.md`. AIP is a protocol for cheaply, quickly, and accurately executing multi-step tasks as a graph of typed steps. You drive the run and execute every step yourself, following the semantics below.
+One page the owner can learn a domain from, question the client's expert with, and decide on. The agent writes content as JSON (Archify candidates plus example rows); scripts check it, draw it and add the click panel. Reference output: `explainer/examples/cms-2/` (the page the owner liked best, 29 Nov 2026).
 
-Critical terminology:
+## The six blocks, in order
 
-- **Client**: you, the agent running this procedure; the `client_task` step kind is named for it. You supply each step's input, run its script, answer its questions by your own judgment, perform its task, follow its router, and make the final call at every step.
-- **State**: the one JSON object a run carries. Each step declares the keys it reads as `inputs`; `execution` and `client_task` steps declare the keys they add as `outputs`, and a `decision` adds one key per question.
-- **Step kinds**: `execution` runs a script, `decision` asks typed questions about the state, `client_task` hands work to you, `router` branches on a value in the state, `end` declares the procedure's result.
+1. **Headline**: one sentence, who is stuck, on what (the brief's own words). The worked example sits under it. Optional: the one measure as a funnel or a driver tree (`archify-additions/`).
+2. **Actors before and after**: two Archify `workflow` diagrams, one lane per actor, 4 to 7 lanes. Red for waste, green for what we add.
+3. **Data flow**: an Archify `dataflow` diagram. Click a box: what it does, who owns it, a **real** or **stand-in** badge, an **In** table and an **Out** table of example rows. Click an arrow: one example crossing it. No record shapes or schemas; example values only.
+4. **One context diagram**: an Archify `architecture` diagram of people, the client's systems, third parties, our services and the model. No container, component or deployment diagrams.
+5. **Lifecycle** (optional): an Archify `lifecycle` diagram, only when a thing moves through states the owner must see.
+6. **Questions** for the client's expert: about past, specific behaviour ("Walk me through the last…"), never "Would you use…". Each says why the answer changes the build and which data we need.
 
-## Execution
+Not in the explainer: roles, steps, journey, preview, value, pitch, optional tables, Mermaid swimlanes, statecharts, a glossary section, success measures. Glossary terms go to `GLOSSARY.md`; success measures go to `to-spec`; a rule worth proving goes to `/statechart` at the grill or spec step.
 
-The state starts as the start step's `inputs` and flows along `inputs_to`; each step adds its outputs to it. Every key is produced by exactly one step, so keys accumulate and nothing is overwritten. A step runs only if the state holds every key it declares in `inputs`, with the declared types; check that before each step. A step sees only those keys: give it its declared `inputs` and nothing else from the state. You have the final say at every step.
+## How
 
-- **`execution`**: before the first one, check that this machine has everything `requires` names (the interpreter at its minimum version, the packages, the tools); if anything is missing, stop and name all of it. Run `script` from its folder, launched with the step's `command` when it has one and `python <script>` otherwise, with one JSON object on stdin, `{"state": <the step's inputs>, "assets": {<file stem>: <content>}, "expects": <the next step's inputs>}`. The script writes one JSON object to stdout holding exactly the step's `outputs`; add them to the state. A non-zero exit, or output missing a declared key, fails the step: stop there and report it rather than doing the step by hand.
-- **`decision`**: answer each question from the step's inputs, and from the run so far only when the step sets `history: true`. Each answer collapses to one value under its question name and is added to the state: a noul to `true`/`false`, a choice to its label, a score to its level number. `thresholds` name the questions where an uncertain answer matters most; when your answer to one is a close call, reconsider it before continuing.
-- **`client_task`**: render `template` with `{key}` from the step's inputs, `{assets[stem]}` for its assets, and `{meta.name}` for the skill name. Perform the task, loading `references` if their descriptions apply, and produce the step's `outputs`; add them to the state.
-- **`router`**: read the state's `branch_on` key and continue at `branches[value]`. A value with no branch is an error.
-- **`end`**: the state must hold `end`'s `inputs`. Those keys are the procedure's result.
+1. **Words first.** Read `GLOSSARY.md` (domain-modeling). Use its terms. List the terms you use in `terms`; the check reports any not in the glossary, and you write each one back through the `domain-modeling` skill.
+2. Read the primary source in full. Copy its exact words for the problem and the users; never rename a domain term. Look for an earlier explainer of this case and extend it.
+3. Pick **one worked example** (a named trialist, shop, SKU, quantity, date). Put the words that name it in `example.marks`, mark it invented unless the source gives it. It must appear in the headline, the actors-after diagram and the data flow examples.
+4. Trace the code before you write what is real. A box whose data comes from the client or a live system is `real`; data we wrote is `stand-in`. A step the code does not do gets a ticket (`bin/sdlc file-tickets`).
+5. Write the files in `explainers/<case>/` (shapes: `explainer/explainer.schema.json`, example: `explainer/examples/cms-2/`):
+   - `explainer.json`: `case`, `headline {stuck, on, measure?}`, `example {name, summary, marks, invented}`, `actors {before, after}`, `dataflow {candidate, examples}`, `context`, `lifecycle?`, `questions`, `terms`.
+   - the Archify candidates (`actors-before.json`, `actors-after.json`, `dataflow.json`, `context.json`) and `dataflow-examples.json`: for each box id `{does, who, badge, in: [blocks], out: [blocks]}`, for each flow id `{what, data: block}`; a block is `{t: "table", label, cols, rows}`, `{t: "msg", text}` or `{t: "note", text}`.
+6. Check: `node explainer/check-explainer.mjs explainers/<case> --glossary GLOSSARY.md`. Fix every line it prints.
+7. Draw: `node explainer/render-explainer.mjs explainers/<case>`. It runs `archify finalize` on each diagram, adds the In/Out panel (script step, no model), and writes `index.html`.
+8. Prove the panel: `node explainer/check-panel.mjs explainers/<case>/blocks/dataflow.html` opens every box and arrow in headless Chrome and must show In and Out on all of them.
+9. Show the page: `orca tab create --url file://<path>/index.html --split right --focus`, then ask the owner through the Orca chat for Ship or Changes. After Changes, edit the JSON and run steps 6 to 8 again.
 
-```yaml
-purpose: >
-  Explain a client's domain or use case, or a new feature, to the owner as one page they can learn from, question the client's experts
-  with and pitch from. The agent spends tokens only on the content, written as JSON; scripts check it against the checks before
-  posting and draw the page, its swimlane graph and its clickable screens, the same way every time.
+## Rules
 
-trigger_when:
-  - The owner needs to understand a client domain or use case (a BeyondPilot case, KFC, CareHub).
-  - A brainstorm or ticket has a new idea or feature that people will use, before its tickets are written.
-  - The owner asked for changes to an explainer page.
-
-do_not_use_when:
-  - A quick answer in a thread will do; draw one inline card instead.
-  - The work is a bug fix, a data change or a chore.
-
-requires:
-  interpreter:
-    name: python
-    version: "3.10"
-  tools:
-    - node
-
-steps:
-  - name: prepare
-    kind: execution
-    description: Choose the folder the explainer lives in.
-    inputs:
-      - name: case
-        type: string
-        description: The explainer's short name, such as sc-4.
-      - name: brief
-        type: string
-        description: What to explain, with links to the primary source.
-    script: scripts/prepare.py
-    outputs:
-      - name: folder
-        type: string
-        description: The folder that holds explainer.json and the page.
-    inputs_to: write
-
-  - name: write
-    kind: client_task
-    description: Read the source and write the explainer as JSON.
-    inputs:
-      - name: case
-        type: string
-      - name: brief
-        type: string
-      - name: folder
-        type: string
-    template: assets/write.md
-    outputs:
-      - name: explainer
-        type: string
-        description: The explainer.json written.
-    inputs_to: check
-
-  - name: check
-    kind: execution
-    description: Check the JSON's shape and the checks before posting. On a problem, fix the JSON and resume the run.
-    inputs:
-      - name: explainer
-        type: string
-    script: scripts/check.py
-    outputs:
-      - name: checked
-        type: string
-        description: The JSON that passed.
-    inputs_to: render
-
-  - name: render
-    kind: execution
-    description: Draw the page, its graph and its screens from the JSON.
-    inputs:
-      - name: checked
-        type: string
-    script: scripts/render.py
-    outputs:
-      - name: page
-        type: string
-        description: The page's file.
-    inputs_to: publish
-
-  - name: publish
-    kind: client_task
-    description: Publish the page and wait for the owner's verdict.
-    inputs:
-      - name: page
-        type: string
-    template: assets/publish.md
-    outputs:
-      - name: verdict
-        type: string
-        description: ship or changes.
-      - name: notes
-        type: string
-        description: The owner's notes, or empty.
-    inputs_to: end
-
-  - name: end
-    kind: end
-    description: The folder holds explainer.json and the page built from it.
-    inputs:
-      - name: page
-        type: string
-      - name: verdict
-        type: string
-
-anti_patterns:
-  - Writing or editing the page's HTML or SVG; change the JSON and run the procedure again.
-  - Typing ❓ by hand, or an assumption with no question that would settle it.
-  - Labelling a plain-code step AI.
-  - A new worked example in each block instead of one threaded through all of them.
-  - Writing a .md, .mmd or .png copy of the page.
-  - A claim or success measure written from a doc or a comment instead of the code that backs it, or a `not built` with no ticket.
-```
+- Never write HTML, SVG or layout. Change the JSON and draw again.
+- Never type a badge by hand on a box: it comes from `badge` in the examples.
+- Plain words on boxes: no jargon tags; name a model plainly and say what it does. Only an AI step may say AI.
+- Use headless Chrome through the scripts; never take focus from the owner's browser.
+- Keep `explainer.json`, the candidates and `index.html` with `blocks/` in the folder; write no `.md`, `.mmd` or `.png` copy.

@@ -4,4 +4,4 @@ focus: trace
 weight: 1
 ---
 
-One concrete worked example (named people, products or numbers from the case) appears in the user journey and again in the data flow or the metrics.
+One concrete worked example (a named trialist, shop, SKU, quantity or date from the case) runs through the headline, the actors before and after, and the data flow examples, never a new example in each block.

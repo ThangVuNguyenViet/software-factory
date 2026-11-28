@@ -87,12 +87,6 @@ test('restyle rebuilds a hand-written page so it passes, keeping its words and d
   assert.doesNotMatch(page, /startOnLoad: true|mermaid@11\/dist/)
 })
 
-test('the explainer renderer writes a page that passes the check', async () => {
-  const { renderPage } = await import('../explainer/render-explainer.mjs')
-  const page = renderPage(JSON.parse(readFileSync(join(HERE, '..', 'explainer', 'examples', 'sc-4.json'), 'utf8')))
-  assert.deepEqual(check('explainer.html', page), [])
-})
-
 test('build writes the page and fails when the body brings its own colour', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-page-'))
   try {
