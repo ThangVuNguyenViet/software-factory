@@ -59,7 +59,10 @@ export function render(file, outDir) {
     }
     const frame = (b) => `<section id="${b.id}"><h2>${esc(b.title)}</h2><iframe src="${b.src}" title="${esc(b.title)}" class="${b.id}"></iframe></section>`;
     const css = readFileSync(join(HERE, 'explainer.css'), 'utf8');
-    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="explainer" content="${esc(x.case)}"><title>${esc(x.case)} explained</title><style>${css}</style></head><body><main>
+    const shared = readFileSync(join(HERE, '..', 'review', 'review-page.css'), 'utf8').trim();
+    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="explainer" content="${esc(x.case)}"><title>${esc(x.case)} explained</title><style data-review-shared>
+${shared}
+</style><style>${css}</style></head><body><main>
 <header><h1>${esc(x.headline.stuck)} is stuck on ${esc(x.headline.on)}</h1><p class="example"><b>One example, all the way through:</b> ${esc(x.example.summary)}${x.example.invented ? ' <span class="pill">invented</span>' : ''}</p>${measure ? `<div class="measure">${measure}</div>` : ''}</header>
 <section id="actors"><h2>Who does what, before and after</h2><div class="pair">${frame(blocks[0])}${frame(blocks[1])}</div></section>
 ${frame(blocks[2])}${frame(blocks[3])}${blocks[4] ? frame(blocks[4]) : ''}
