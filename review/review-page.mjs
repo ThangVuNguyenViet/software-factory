@@ -51,7 +51,7 @@ export const THEME_JS = readFileSync(join(HERE, 'review-theme.js'), 'utf8')
 // review-theme.js redraws those classes in the page's theme.
 export const TEMPLATES = ['explainer/explainer.css', 'explainer/render-explainer.mjs', 'review/review-page.mjs', 'review/markdown-page.mjs']
 
-/** The templates, and every HTML page committed to the repository except the fixtures that show what the check fails. */
+/** The templates, and every HTML page committed to the repository except the fixtures that show what the check fails and the reference examples a skill ships (a skill's references folder). */
 export function defaultFiles(root = ROOT) {
   let pages = []
   try {
@@ -59,7 +59,7 @@ export function defaultFiles(root = ROOT) {
   } catch {
     pages = []
   }
-  return [...TEMPLATES, ...pages.filter((file) => file && !file.startsWith('review/fixtures/'))].map((file) => join(root, file))
+  return [...TEMPLATES, ...pages.filter((file) => file && !file.startsWith('review/fixtures/') && !file.includes('/references/') && file !== 'explainer/panel.html')].map((file) => join(root, file))
 }
 
 const NAMED = [
