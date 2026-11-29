@@ -6,8 +6,8 @@
   python3 loop/scripts/run_loop.py --close 412 software-factory#40
 
 An event starts nothing: it writes the ranked proposal to dispatch.json and prints the final state as JSON.
-`--start` is the owner's `start <n>` answer: it writes a `start` task to dispatch.json for just those tickets and starts each through the
-harness in use (launch.py, harness.py), skipping a ticket that already runs. A harness that cannot be reached starts nothing and says so.
+`--start` is the owner's `start <n>` answer: it writes a `start` task to dispatch.json for just those tickets and leaves them for the
+coordinator, who hands each to an Orca worker; the loop starts nothing.
 `--close` is the owner's `close <n>` answer: it closes those issues, only among the ones the last event proposed to close, with its reason.
 """
 import argparse
