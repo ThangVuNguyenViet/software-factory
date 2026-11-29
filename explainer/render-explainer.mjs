@@ -46,7 +46,7 @@ export function render(file, outDir) {
     const hint = `Click a box to see what goes in and what comes out, with example data following ${esc(x.example.name)} through one morning. Click an arrow to see what travels along it.`;
     blocks.push({ id: 'actors-before', title: 'Today', src: put('actors-before', finalize('workflow', json(join(base, x.actors.before)), 'actors-before', scratch)) });
     blocks.push({ id: 'actors-after', title: 'With our system', src: put('actors-after', finalize('workflow', json(join(base, x.actors.after)), 'actors-after', scratch)) });
-    blocks.push({ id: 'dataflow', title: 'Data flow: click a box or an arrow', src: put('dataflow', injectPanel(finalize('dataflow', badgeTags(flow, examples), 'dataflow', scratch), examples, hint)) });
+    blocks.push({ id: 'dataflow', title: 'Data flow: hover a box or an arrow', src: put('dataflow', injectPanel(finalize('dataflow', badgeTags(flow, examples), 'dataflow', scratch), examples, hint)) });
     blocks.push({ id: 'context', title: 'The system in context', src: put('context', finalize('architecture', json(join(base, x.context)), 'context', scratch)) });
     if (x.lifecycle) blocks.push({ id: 'lifecycle', title: 'Life cycle', src: put('lifecycle', finalize('lifecycle', json(join(base, x.lifecycle)), 'lifecycle', scratch)) });
     let measure = '';
@@ -57,7 +57,7 @@ export function render(file, outDir) {
       else if (spec.kind === 'driver-tree') measure = `<iframe src="${put('driver-tree', finalize('tree', driverTree(spec), 'driver-tree', scratch))}" title="Driver tree" loading="lazy"></iframe>`;
       else throw new Error(`headline.measure.kind ${spec.kind} is not funnel or driver-tree`);
     }
-    const frame = (b) => `<section id="${b.id}"><h2>${esc(b.title)}</h2><iframe src="${b.src}" title="${esc(b.title)}" class="${b.id}"></iframe></section>`;
+    const frame = (b) => `<section id="${b.id}"><h2>${esc(b.title)}</h2><iframe src="${b.src}" title="${esc(b.title)}" class="${b.id}" allow="fullscreen *" allowfullscreen></iframe></section>`;
     const css = readFileSync(join(HERE, 'explainer.css'), 'utf8');
     const shared = readFileSync(join(HERE, '..', 'review', 'review-page.css'), 'utf8').trim();
     const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="explainer" content="${esc(x.case)}"><title>${esc(x.case)} explained</title><style data-review-shared>

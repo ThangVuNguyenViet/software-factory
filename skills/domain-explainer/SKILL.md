@@ -29,12 +29,12 @@ Not in the explainer: roles, steps, journey, preview, value, pitch, optional tab
    - the Archify candidates (`actors-before.json`, `actors-after.json`, `dataflow.json`, `context.json`) and `dataflow-examples.json`: for each box id `{does, who, badge, in: [blocks], out: [blocks]}`, for each flow id `{what, data: block}`; a block is `{t: "table", label, cols, rows}`, `{t: "msg", text}` or `{t: "note", text}`.
 6. Check: `node explainer/check-explainer.mjs explainers/<case> --glossary GLOSSARY.md`. Fix every line it prints.
 7. Draw: `node explainer/render-explainer.mjs explainers/<case>`. It runs `archify finalize` on each diagram, adds the In/Out panel (script step, no model), and writes `index.html`.
-8. Prove the panel: `node explainer/check-panel.mjs explainers/<case>/blocks/dataflow.html` opens every box and arrow in headless Chrome and must show In and Out on all of them.
+8. Prove the panel: `node explainer/check-panel.mjs explainers/<case>/blocks/dataflow.html` hovers every box and arrow in headless Chrome and must show In and Out on all of them. It also fails when the panel covers the graph or Archify's toolbar, or when the presentation stage does not go full screen. The owner reads the graph and the example side by side (owner, 2026-11-29: "the example data panel should open on hover, and shouldn't take invading space to the graph", and "I can't full screen it"), so the panel is a column the graph makes room for, hover opens it and a click keeps it.
 9. Show the page: `orca tab create --url file://<path>/index.html --split right --focus`, then ask the owner through the Orca chat for Ship or Changes. After Changes, edit the JSON and run steps 6 to 8 again.
 
 ## Rules
 
-- Never write HTML, SVG or layout. Change the JSON and draw again.
+- Never write HTML, SVG or layout. Change the JSON and draw again. A page that puts a drawn graph in a frame gives the frame `allow="fullscreen *" allowfullscreen`, or the graph's full-screen button stops at the frame's edge.
 - Never type a badge by hand on a box: it comes from `badge` in the examples.
 - Plain words on boxes: no jargon tags; name a model plainly and say what it does. Only an AI step may say AI.
 - Use headless Chrome through the scripts; never take focus from the owner's browser.
