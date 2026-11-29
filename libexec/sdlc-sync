@@ -1,26 +1,19 @@
 #!/usr/bin/env python3
-"""Keeps every repository on software-factory's one SDLC, with no copy to drift (sf#162).
+"""Keeps every repository's AGENTS.md on software-factory's merge rules, with no copy to drift (sf#162).
 
-  sdlc-sync workflow [--check]     write sdlc/WORKFLOW.md (the worker-facing cycle and its statechart) from sdlc/sdlc.json;
-                                   --check fails when the committed page differs from what sdlc.json gives
   sdlc-sync check [REPO_DIR]       fail when REPO_DIR's AGENTS.md lacks the managed block, the block was edited or is not the one its
-                                   `review` mode in sdlc.json gives (a `required` repository naming itself optional or "merge it
-                                   yourself" is named as such), or the PR template
-                                   differs from sdlc.json (default: .)
+                                   `review` mode in sdlc/merge-checks.json gives, or the PR template differs from it (default: .)
   sdlc-sync write REPO_DIR         put the managed block in REPO_DIR's AGENTS.md (after its first heading), replacing an old one,
-                                   and the PR template whose lines are the artifacts bin/sdlc check reads (.github/pull_request_template.md)
+                                   and the PR template (.github/pull_request_template.md)
   sdlc-sync template OWNER/NAME    print the PR template for that repository
-  sdlc-sync pull                   after a software-factory merge: fast-forward the main checkout every repository's block points
-                                   at, then check each repository listed in sdlc.json that is checked out on this machine
+  sdlc-sync pull                   after a software-factory merge: fast-forward the main checkout, then check each repository listed
+                                   in sdlc/merge-checks.json that is checked out on this machine
 
-The block's words come from sdlc.json (`review_blocks`), by each repository's `review` mode: `required` (every PR has a review page and
-a Merge / Send back / Hold card, and merges only on the person's Merge at the reviewed head; owner, 2026-11-26) or `optional`
-(software-factory only). It points at sdlc/WORKFLOW.md on software-factory's main checkout, which `pull` brings up to date
-on the merge event (loop/scripts/after_merge.py), so a change to the cycle reaches every repository and every harness (Claude Code,
-Pi, Codex, anything that reads AGENTS.md) with no PR in any of them. `check` is a static ship.json step of every repository.
+The block's words come from sdlc/merge-checks.json (`review_blocks`), by each repository's `review` mode: `required` (every PR has a
+review page and merges only on the person's Merge, an Orca decision gate, at the reviewed head) or `optional` (software-factory only).
+`check` is a static ship.json step of every repository.
 """
 
-import json
 import os
 import re
 import subprocess
@@ -28,7 +21,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BEGIN = '<!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/sdlc.json there, never here) -->'
+sys.path.insert(0, str(ROOT / 'libexec'))
+import merge_checks
+BEGIN = '<!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/merge-checks.json there, never here) -->'
 END = '<!-- sdlc:end -->'
 MODES = ('required', 'optional')
 # Words only the old opt-out blocks carried (owner, 2026-11-20); a `required` repository never keeps one (owner, 2026-11-26).
@@ -39,7 +34,7 @@ def review_mode(entry):
     """`required` unless sdlc.json marks the repository `optional`; a repository it does not list is `required`."""
     mode = (entry or {}).get('review', 'required')
     if mode not in MODES:
-        raise SystemExit(f'sdlc/sdlc.json: review must be one of {", ".join(MODES)}, not {mode!r}')
+        raise SystemExit(f'sdlc/merge-checks.json: review must be one of {", ".join(MODES)}, not {mode!r}')
     return mode
 
 
@@ -52,101 +47,7 @@ BLOCK_RE = re.compile(re.escape('<!-- sdlc:begin') + r'.*?' + re.escape(END), re
 
 
 def spec():
-    return json.loads((ROOT / 'sdlc' / 'sdlc.json').read_text())
-
-
-def owner_gates(cycle):
-    """The stages that stop for the owner (`"gate": "owner"`), in order: the only stops in the cycle."""
-    return [s for s in cycle['stages'] if s.get('gate') == 'owner']
-
-
-def mermaid(cycle):
-    titles = {s['id']: s['title'].replace('`', '') for s in cycle['stages']}
-    titles['idea'] = 'Idea or owner request'
-    gates = owner_gates(cycle)
-    for number, stage in enumerate(gates, 1):
-        titles[stage['id']] = f'Owner gate {number}, {titles[stage["id"]]}'
-    lines = ['stateDiagram-v2', '  direction LR', '  [*] --> idea']
-    for key, title in titles.items():
-        lines.append(f'  {key}: {title}')
-    for edge in cycle['transitions']:
-        source, target = edge[0], edge[1]
-        label = f': {edge[2]}' if len(edge) > 2 else ''
-        lines.append(f'  {source} --> {target}{label}')
-    lines.append('  startable --> [*]')
-    lines.append('  classDef owner stroke-width:4px,font-weight:bold')
-    lines.append('  class ' + ','.join(s['id'] for s in gates) + ' owner')
-    return '\n'.join(lines)
-
-
-def workflow(cycle):
-    out = [
-        '# The SDLC',
-        '',
-        f'Generated by `bin/sdlc sync workflow` from `sdlc/sdlc.json`; edit that file, never this page. {cycle["about"]}',
-        '',
-        '```mermaid',
-        mermaid(cycle),
-        '```',
-        '',
-        '| # | Stage | Who | When | The artifact that proves it |',
-        '| --- | --- | --- | --- | --- |',
-    ]
-    when = {
-        'pr': 'every PR',
-        'idea': 'a new idea (labels: ' + ', '.join(f'`{x}`' for x in cycle['idea_labels']) + ', or its map)',
-        'merged': 'after the merge',
-        'ui': 'a ticket that builds BIG UI (label: '
-        + ', '.join(f'`{x}`' for x in cycle.get('ui_labels', []))
-        + ', or a PR with a new UI file, 4 UI files or 150 UI lines, ship.json `ui.big`; a small UI edit is exempt)',
-        'use_case': 'a client use case with a brief ledger (`' + cycle.get('ledger_dir', 'requirements') + '/<case>.json`)',
-    }
-    for i, stage in enumerate(cycle['stages'], 1):
-        out.append(f'| {i} | {stage["title"]} (`{stage["id"]}`) | {stage["who"]} | {when[stage["applies"]]} | {stage["artifact"]} |')
-    titles = {s['id']: s['title'] for s in cycle['stages']}
-    out += ['', '## Paths', '']
-    for path in cycle['paths'].values():
-        out.append(f'- {path["title"]}: ' + ' → '.join(f'`{s}`' for s in path['stages']) + '.')
-    gates = owner_gates(cycle)
-    out += [
-        '',
-        "## The owner's two gates",
-        '',
-        f'The cycle stops for the owner at {len(gates)} stages and nowhere else (bold in the chart); agents and scripts run the rest.',
-        '',
-    ]
-    for number, stage in enumerate(gates, 1):
-        out.append(f'{number}. {stage["title"]} (`{stage["id"]}`): {stage["artifact"]}')
-    out += [
-        '',
-        '## Checks',
-        '',
-        '- Start (owner gate 1), checked on the ticket (its body, comments and its map), never on the PR: `start <n>` goes ahead only when '
-        + ', '.join(titles[s] for s in cycle['gate_start'])
-        + ' have their artifacts (`bin/sdlc check --gate start --repo <owner/name> --ticket <n>`, which names each missing item; the explainer '
-        'and grill only for an idea, the judged UI references only for a ticket that builds UI, the brief lines only for a client use case).',
-        '- Ready for review (no PR is ever a draft): a PR is up for review only when '
-        + ', '.join(titles[s] for s in cycle['gate_ready'])
-        + ' have their artifacts '
-        '(`bin/sdlc check --gate ready`).',
-        '- Ship (owner gate 2): the terminal ship command, run from the Merge card, merges only when '
-        + ', '.join(titles[s] for s in cycle['gate_merge'])
-        + ' have theirs (`bin/sdlc check --gate merge`). The start items show in the PR table but never block ready or merge.',
-        f'- A PR whose head branch matches `{cycle["not_in_cycle"]["head_ref"]}` is not in the cycle: {cycle["not_in_cycle"]["why"]}.',
-        '',
-        '## Rules every stage keeps',
-        '',
-    ]
-    out += [f'- {rule}' for rule in cycle['rules']]
-    out += [
-        '',
-        '## Where the cycle is checked',
-        '',
-        '- `bin/sdlc check`: the per-repository, per-PR table (`--json`, `--md`) and the gates.',
-        "- `bin/sdlc sync check`: every repository's AGENTS.md carries the managed block that points here (a static ship.json step).",
-        '- `bin/sdlc sync pull`: a software-factory merge brings this page up to date for every repository.',
-    ]
-    return '\n'.join(out) + '\n'
+    return merge_checks.config()
 
 
 def agents_md(repo_dir):
@@ -161,7 +62,7 @@ def with_block(text, wanted):
     return ''.join(lines[:at]) + ('\n' if at else '') + wanted + '\n\n' + ''.join(lines[at:]).lstrip('\n')
 
 
-TEMPLATE_HEAD = '<!-- managed by software-factory bin/sdlc-sync from sdlc/sdlc.json; edit it there, never here -->'
+TEMPLATE_HEAD = '<!-- managed by software-factory bin/sdlc-sync from sdlc/merge-checks.json; edit it there, never here -->'
 
 
 def repo_entry(repo_dir):
@@ -181,13 +82,11 @@ def pr_template(entry):
             TEMPLATE_HEAD,
             'Closes #',
             '',
-            'Map: <#n, the wayfinder map this ticket sits on>',
-            'Research: <link to saved research, or "none needed: why">',
-            'Explainer: <link; only for a ticket or map labelled use-case, needs-explainer or idea>',
             '',
             '## What changes',
             '',
             '## Tests',
+            '',
             '',
             'Review page: <link to the published review page for the head commit, named by its sha>',
             f'Ship: `{ship} <this PR number>`',
@@ -206,7 +105,7 @@ def check(repo_dir):
         return problem
     path = template_path(repo_dir)
     if not path.exists() or path.read_text() != pr_template(repo_entry(repo_dir)):
-        return f'{path} is missing or differs from sdlc/sdlc.json: run `$SOFTWARE_FACTORY/bin/sdlc sync write .`'
+        return f'{path} is missing or differs from sdlc/merge-checks.json: run `$SOFTWARE_FACTORY/bin/sdlc sync write .`'
     return None
 
 
@@ -220,11 +119,11 @@ def check_block(repo_dir):
     mode = review_mode(repo_entry(repo_dir))
     if mode == 'required' and OPT_OUT.search(found.group(0)):
         return (
-            f"{path}: the SDLC block lets PRs merge without the person's Merge answer, but sdlc/sdlc.json says review: required "
+            f"{path}: the SDLC block lets PRs merge without the person's Merge answer, but sdlc/merge-checks.json says review: required "
             '(owner, 2026-11-26): run `$SOFTWARE_FACTORY/bin/sdlc sync write .`'
         )
     if found.group(0) != block(mode):
-        return f'{path}: the SDLC block was edited or is old: run `$SOFTWARE_FACTORY/bin/sdlc sync write .` (edit sdlc/sdlc.json instead)'
+        return f'{path}: the SDLC block was edited or is old: run `$SOFTWARE_FACTORY/bin/sdlc sync write .` (edit sdlc/merge-checks.json instead)'
     return None
 
 
@@ -233,16 +132,6 @@ def main(argv):
         print(__doc__)
         return 0 if argv else 2
     command, rest = argv[0], argv[1:]
-    if command == 'workflow':
-        page = ROOT / 'sdlc' / 'WORKFLOW.md'
-        text = workflow(spec())
-        if '--check' in rest:
-            if not page.exists() or page.read_text() != text:
-                print('sdlc/WORKFLOW.md differs from sdlc/sdlc.json: run bin/sdlc sync workflow', file=sys.stderr)
-                return 1
-            return 0
-        page.write_text(text)
-        return 0
     if command == 'template':
         entry = next((r for r in spec()['repos'] if rest and r['slug'].lower() == rest[0].lower()), None)
         print(pr_template(entry), end='')

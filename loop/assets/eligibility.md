@@ -1,6 +1,6 @@
 # Answer the eligibility questions the decision model could not
 
-The ticket loop's one read-only model question (`runpane ask`) was unsure about these tickets or could not run, so it paused them for you: {pending}
+The ticket loop's one read-only model question (the model call) was unsure about these tickets or could not run, so it paused them for you: {pending}
 
 For each one, read the ticket (`gh issue view <url> --comments` for an issue, the file for a legacy ticket) and decide one verdict:
 

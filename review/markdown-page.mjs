@@ -4,7 +4,7 @@
 //   node review/markdown-page.mjs --in note.md --out page.html [--title T] [--ship] [--pr N [--commit SHA] [--repo OWNER/NAME]]
 //       --ship makes it a ship review page, held to review-page.mjs's prose budget: few words, mostly visual.
 //       --pr puts the terminal merge command for PR N at the top and foot, as `bin/ship review-page build` does.
-//       --archify draws each Mermaid diagram with archify (pane/archify_graph.py) in a frame; pane/readable.py passes it when
+//       --archify draws each Mermaid diagram with archify (libexec/archify_graph.py) in a frame; pane/readable.py passes it when
 //       archify is installed, so a page opened for the person shows no Mermaid box then.
 //
 // The page is review/review-page.mjs's: the shared stylesheet (review-page.css, the reader's light or dark theme) and
@@ -173,7 +173,7 @@ const DRAWER = join(dirname(fileURLToPath(import.meta.url)), '..', 'pane', 'arch
 const unescapeHtml = (text) => text.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
 
 /**
- * The body with each Mermaid diagram drawn by archify (pane/archify_graph.py: a sequenceDiagram an archify sequence, a flowchart or
+ * The body with each Mermaid diagram drawn by archify (libexec/archify_graph.py: a sequenceDiagram an archify sequence, a flowchart or
  * stateDiagram a lifecycle), each in a frame titled by the heading above it. A diagram archify cannot draw stays as it is.
  */
 export function drawWithArchify(body, drawer = DRAWER) {

@@ -1,5 +1,0 @@
-{
-  "gate": "npm run check",
-  "ui": { "globs": [] },
-  "agents": { "planner": { "harness": "codex" } }
-}

@@ -2,7 +2,7 @@
 // The design diff of a change, drawn from the code with no model: each layer a repository declares in ship.json (`design.layers`)
 // is read at the base and at the head commit, the two graphs are diffed, and the difference is drawn as Mermaid in design.md, a
 // "Design diff" section that bin/ship puts in the approval page and the PR description, and as archify architectures in
-// design-graphs.json, which the review page draws with archify (pane/review_graphs.py).
+// design-graphs.json, which the review page draws with archify (libexec/review_graphs.py).
 //
 //   node design/design-diff.mjs --repo <checkout> --base <ref> [--head <ref>] [--config <ship.json>] --report <dir>
 //                                                       writes <dir>/design.md and <dir>/design.json
@@ -130,7 +130,7 @@ export async function designDiff({ repo, base, head = 'HEAD', report, config = j
   mkdirSync(report, { recursive: true })
   writeFileSync(join(report, 'design.md'), text)
   writeFileSync(join(report, 'design.json'), JSON.stringify({ base: baseCommit, head: headCommit, layers: records }, null, 2) + '\n')
-  // The same layers as archify architectures (pane/review_graphs.py draws them on the review page; design.md keeps Mermaid for GitHub).
+  // The same layers as archify architectures (libexec/review_graphs.py draws them on the review page; design.md keeps Mermaid for GitHub).
   writeFileSync(join(report, 'design-graphs.json'), JSON.stringify({ graphs }, null, 2) + '\n')
   return { drawn: texts.length, records }
 }

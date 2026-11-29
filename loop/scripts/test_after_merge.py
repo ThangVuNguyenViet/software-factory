@@ -151,51 +151,12 @@ class Settle(unittest.TestCase):
         self.assertFalse(self.ledger_dir.exists())
 
 
-class CloseOut(unittest.TestCase):
-    """The merged PR's worker is closed out through the harness in use (harness.py close_out), never by a direct AO call here."""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.calls = Path(self.tmp.name, 'runpane.log')
-        self.fake = Path(self.tmp.name, 'runpane')
-        self.runs = Path(self.tmp.name, 'runs.json')
-        self.runs.write_text(json.dumps({'runs': []}))
-        self.fake.write_text(f'#!/bin/sh\necho "$@" >> {self.calls}\nif [ "$1 $2" = "profiles runs" ]; then cat {self.runs}; fi\nexit 0\n')
-        self.fake.chmod(0o755)
-        env = mock.patch.dict(os.environ, {'SF_RUNPANE': str(self.fake), 'SHIP_LEDGER_DIR': str(Path(self.tmp.name, 'ledger'))})
-        env.start()
-        self.addCleanup(env.stop)
-
-    def test_the_agent_working_the_merged_branch_is_told(self):
-        self.runs.write_text(json.dumps({'runs': [{'state': 'running', 'prompt': 'work on feat', 'paneId': 'pane-1'}]}))
-        with mock.patch.object(after_merge, 'rest_get', return_value=None):
-            done = after_merge.settle_seen('o/r', 7, {'headRefName': 'feat', 'headRefOid': 'a' * 40})
-        self.assertEqual(done['sessions'], [{'id': 'pane-1', 'how': 'tell', 'ok': True}])
-        self.assertIn('agents send --pane pane-1', self.calls.read_text())
-
-    def test_with_no_agent_to_tell_the_message_is_recorded_and_the_notes_say_so(self):
-        with mock.patch.object(after_merge, 'rest_get', return_value=None):
-            done = after_merge.settle_seen('o/r', 7, {'headRefName': 'feat', 'headRefOid': 'a' * 40})
-        self.assertNotIn('agents send', self.calls.read_text() if self.calls.exists() else '')
-        self.assertEqual(done['sessions'], [])
-        recorded = done['recorded'][0]
-        self.assertEqual((recorded['ok'], Path(recorded['recorded']).name), (False, 'held.jsonl'))
-        line = json.loads(Path(recorded['recorded']).read_text())
-        self.assertEqual((line['to']['pr'], line['to']['branch']), (7, 'feat'))
-
-    def test_the_notes_say_what_happened_to_the_ticket_and_the_session(self):
-        done = {
-            'verdict': 'seen',
-            'reviewed': 'a' * 40,
-            'merged_head': 'a' * 40,
-            'closed': [9],
-            'sessions': [{'id': 'software-factory-3', 'how': 'kill', 'ok': True}],
-        }
+class Notes(unittest.TestCase):
+    def test_the_notes_say_what_happened_to_the_ticket(self):
+        done = {'verdict': 'seen', 'reviewed': 'a' * 40, 'merged_head': 'a' * 40, 'closed': [9]}
         body = notes({'settled': done})
         self.assertIn('the commit you reviewed (`aaaaaaaaa`)', body)
         self.assertIn('Closed #9.', body)
-        self.assertIn('Session `software-factory-3` ended.', body)
 
 
 class SharedRules(unittest.TestCase):
@@ -209,21 +170,15 @@ class SharedRules(unittest.TestCase):
             if command[:2] == ('git', '-C'):
                 return self.saved(*command, cwd=cwd)
             self.ran.append(command)
-            if command[1].endswith('profile_sync.py'):
-                return subprocess.CompletedProcess(command, 0, json.dumps({'installed': ['sf-ticket'], 'kept': [], 'drift': []}) + '\n', '')
             return subprocess.CompletedProcess(command, 0, '## hackathon\n= config: the shared rules match\n', '')
 
         after_merge.run = fake_run
         self.addCleanup(setattr, after_merge, 'run', self.saved)
         self.slug = after_merge.repo_slug(after_merge.ROOT)
 
-    def test_a_software_factory_merge_syncs_the_sdlc_page_then_installs_the_profiles(self):
+    def test_a_software_factory_merge_syncs_the_sdlc_page(self):
         outcome = after_merge.settle_claimed(self.slug, 7, 'b' * 40, 'a' * 40, 'm' * 40, pull={'headRefOid': 'b' * 40})
-        self.assertEqual(
-            [c[1:] for c in self.ran],
-            [(str(after_merge.ROOT / 'bin' / 'sdlc'), 'sync', 'pull'), (str(after_merge.ROOT / 'pane' / 'profile_sync.py'), 'sync')],
-        )
-        self.assertEqual(outcome['profiles_synced'], {'ok': True, 'installed': ['sf-ticket'], 'kept': [], 'drift': []})
+        self.assertEqual([c[1:] for c in self.ran], [(str(after_merge.ROOT / 'bin' / 'sdlc'), 'sync', 'pull')])
         self.assertTrue(outcome['rules_synced']['ok'])
         self.assertTrue(any(line.startswith('SDLC: ') for line in outcome['rules_synced']['lines']))
 

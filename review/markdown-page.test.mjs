@@ -193,7 +193,7 @@ test('two pictures with one file name get distinct copies', () => {
 })
 
 test('with --archify each Mermaid diagram is drawn by archify in a frame titled by its heading, and no Mermaid box is left', () => {
-  // pane/archify_graph.py is the drawer; a fake one shows the swap without archify on the machine.
+  // libexec/archify_graph.py is the drawer; a fake one shows the swap without archify on the machine.
   const drawer = join(dir, 'drawer.py')
   writeFileSync(drawer, 'import json, sys\ng = json.load(sys.stdin)\nif g["source"].startswith("sequenceDiagram"):\n    sys.exit(1)\nprint("<!doctype html><title>" + g["title"] + "</title>", end="")\n')
   const body = renderMarkdown(`# Note\n\n## The flow\n\n\`\`\`mermaid\n${FLOW}\n\`\`\`\n\n## Calls\n\n\`\`\`mermaid\nsequenceDiagram\n  A->>B: hi\n\`\`\`\n`).body

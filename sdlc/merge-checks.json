@@ -1,0 +1,101 @@
+{
+  "about": "The merge checks and the repository list (owner, 2026-11-29: keep a check only if nothing else catches its risk). bin/sdlc check --gate merge runs the four checks below; bin/ship merge runs it before merging. bin/sdlc sync writes the review block into each repository's AGENTS.md. The order of the work lives in the skills and WORKFLOW.md, not here.",
+  "version": 2,
+  "repos": [
+    {
+      "slug": "ThangVuNguyenViet/hackathon",
+      "path": "~/Workspace/hackathon",
+      "default": "main",
+      "ship": "node scripts/ship/merge.mjs",
+      "review": "required"
+    },
+    {
+      "slug": "Braise-Lab/paino",
+      "aliases": [
+        "ThangVuNguyenViet/paino"
+      ],
+      "path": "~/Workspace/paino",
+      "default": "main",
+      "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>",
+      "review": "required"
+    },
+    {
+      "slug": "ThangVuNguyenViet/braise",
+      "path": "~/Workspace/braise",
+      "default": "main",
+      "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>",
+      "review": "required"
+    },
+    {
+      "slug": "Braise-Lab/nestle-vn",
+      "path": "~/Workspace/nestle-vn",
+      "default": "master",
+      "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>",
+      "review": "required"
+    },
+    {
+      "slug": "ThangVuNguyenViet/software-factory",
+      "path": "~/Workspace/software-factory",
+      "default": "main",
+      "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>",
+      "review": "optional"
+    }
+  ],
+  "checks": [
+    {
+      "id": "page",
+      "title": "Review page names the head",
+      "needs": "the PR description links the review page and names the head commit (7+ characters)",
+      "pattern": "(?i)https://claude\\.ai/(?:code/)?artifact/\\S+|https?://\\S*review\\S*\\.html|file://\\S*review\\S*\\.html"
+    },
+    {
+      "id": "answer",
+      "title": "Owner's Merge answer for the head",
+      "needs": "a resolved Orca decision gate whose question names the repository, the PR and the head commit, answered Merge (or the same answer in the ship ledger)"
+    },
+    {
+      "id": "gate",
+      "title": "local/gate passed on the head",
+      "needs": "commit status local/gate success on the head",
+      "contexts": [
+        "local/gate"
+      ]
+    },
+    {
+      "id": "gaps",
+      "title": "Every stated gap and STUB has an open ticket",
+      "needs": "each bullet under Not done, Still missing or Not done here, and each STUB(<row>) the PR adds, links an open ticket other than the one the PR closes"
+    }
+  ],
+  "not_in_cycle": {
+    "head_ref": "^wip/",
+    "why": "preserved local work from 2026-11-11, not a change in the cycle; close it or give it a ticket"
+  },
+  "merged_window_days": 7,
+  "review_blocks": {
+    "required": [
+      "## Every PR is reviewed, and merges only on the person's Merge (owner, 2026-11-26)",
+      "",
+      "\"Every PR on every repo (software-factory exempt) has a review artifact and merges only after the person's Merge answer\" (owner, 2026-11-26). Work runs in Orca (owner, 2026-11-29); the flow is the skills in `~/.agents/skills` plus `WORKFLOW.md` in software-factory.",
+      "This replaces the opt-out of 2026-11-20, under which an agent merged its own PR once the tests passed. For every PR here:",
+      "",
+      "1. Build its review page for the head commit (the review-artifact skill): a before/after slider for each changed screen, an archify lifecycle graph of what changed,",
+      "   Built on top of (the base files it extends), Reuse (lines kept against lines new, measured), the diff collapsed, and one decision with",
+      "   three answers, exactly one recommended. The PR description links the page and names the head commit.",
+      "2. The review-artifact skill raises the Merge decision as an Orca decision gate on the task that runs the work:",
+      "   `orca orchestration gate-create --task <id> --question \"<owner/repo>#<pr> at <head sha>: Merge, Send back or Hold? <page path>\" --options '[\"Merge\",\"Send back\",\"Hold\"]'`.",
+      "   The question names the repository, the PR number and the full head commit. The coordinator resolves the gate with the person's answer (`gate-resolve`).",
+      "3. Merge only after a resolved gate says Merge for that head (`bin/sdlc check --gate merge` reads it from Orca and records it in the ship ledger): a new commit needs a new page and a new gate.",
+      "4. Merge through `bin/ship merge`, which also needs `local/gate` green on the head and every `Not done` bullet and `STUB(...)` linked to an open ticket. Never run `gh pr merge` on your own.",
+      "",
+      "A draft PR is exempt until it is marked ready."
+    ],
+    "optional": [
+      "## software-factory: a green test pass, review artifact optional (owner, 2026-11-26)",
+      "",
+      "software-factory is exempt from the rule every other repository keeps (a review page and the person's Merge answer for each PR).",
+      "Here a change needs a green test pass (`python3 -m unittest discover -s tests`, naming any failure that also fails on main) and every `Not done` bullet and `STUB(...)` linked to an open ticket.",
+      "Its review artifact is optional. How this repository merges is in its own rules below; the flow is `WORKFLOW.md`."
+    ]
+  }
+}

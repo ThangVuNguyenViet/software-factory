@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""The terminal ship command: merges a PR at the head its review page shows, through the SDLC merge gate, then fires the ticket loop.
+"""The terminal ship command: merges a PR at the head its review page shows, through the merge checks, then fires the ticket loop.
 
   bin/ship merge <pr> [--repo OWNER/NAME] [--commit SHA] [--checkout DIR] [--wait]
 
-Every merge goes through this command (the profiles' merge steps run it after an answer in Approvals), never a bare `gh pr merge` or `PUT pulls/N/merge`
+Every merge goes through this command (after the person's Merge on an Orca decision gate), never a bare `gh pr merge` or `PUT pulls/N/merge`
 (sf#165; bin/harness merge-guard refuses those for agents). Running it is the owner's approval (owner, 2026-11-14: "I use command merge means
 I merge"), so it refuses only what would merge something the owner did not see:
   - a PR that is closed (a merged one only gets its loop event, so a merge made another way still reaches the loop);
@@ -53,8 +53,7 @@ sys.path.insert(0, str(ROOT / 'libexec'))
 import same_change
 import train_progress
 
-sys.path.insert(0, str(ROOT / 'pane'))
-import open_prs  # merge_refusal, the one merge check (sf#412)
+import merge_checks  # check 2, the owner's Merge answer for the head (an Orca decision gate)
 
 GH = os.environ.get('SHIP_MERGE_GH') or 'gh'
 SDLC_CHECK = os.environ.get('SDLC_CHECK') or str(ROOT / 'libexec' / 'sdlc-check')
@@ -91,14 +90,14 @@ def repo_here():
 
 
 def sdlc_notes(repo, pr, check=None):
-    """The stages of sdlc/sdlc.json the PR lacks, one line each; [] when the merge gate passes. A gate that cannot run is a note too."""
+    """The merge checks (sdlc/merge-checks.json) the PR fails, one line each; [] when the merge gate passes. A gate that cannot run is a note too."""
     done = run(check or SDLC_CHECK, '--gate', 'merge', '--repo', repo, '--pr', str(pr))
     if done.returncode == 0:
         return []
     said = [line.strip() for line in (done.stdout + done.stderr).splitlines() if line.strip()]
     if done.returncode == 1 and said:
         return said
-    return [f'the SDLC merge gate could not run ({(said or ["no output"])[-1]})']
+    return [f'the merge checks could not run ({(said or ["no output"])[-1]})']
 
 
 class Update:
@@ -285,12 +284,12 @@ def _ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fi
             raise Refused(f'{same}; look at the new page first')
     # fix 8: a send-back's fix (new commits or a new PR) merges only after its own page and card. A same-content rebase (token
     # retro 1) merges on the Merge kept for the head the person approved, since its change is that one. sf#412: only the
-    # person's Merge counts, never Autopilot's (open_prs.merge_refusal, the check every merge path runs).
-    problem = open_prs.merge_refusal(repo, pr, head, patch='', answers=answers)
+    # person's Merge counts (merge_checks.merge_refusal, the check every merge path runs: a resolved Orca decision gate).
+    problem = merge_checks.merge_refusal(repo, pr, head, patch=patch_id, gates=answers)
     if problem and same:
         known = ledger.reviewed(repo, pr) or ''
         approved = commit if len(commit) == 40 else known if known.startswith(commit) else ''
-        problem = open_prs.merge_refusal(repo, pr, approved, patch='', answers=answers) if approved else problem
+        problem = merge_checks.merge_refusal(repo, pr, approved, patch=patch_id, gates=answers) if approved else problem
     if problem:
         raise Refused(problem)
     notes = notes_of(repo, pr)
@@ -327,10 +326,10 @@ def _ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fi
     if merged is None or isinstance(merged, str):
         raise Refused(f"GitHub's merge was refused: {merged or 'not mergeable'}. Nothing merged.")
     head = updated['head'] if updated else head
-    # No PR comment (owner, 2026-11-17): the merge and what the SDLC gate said are printed (the notes above) and kept as the PR's note.
+    # No PR comment (owner, 2026-11-17): the merge and what the merge checks said are printed (the notes above) and kept as the PR's note.
     text = f"Merged at `{head}` with the terminal ship command, on the owner's run of it."
     if notes:
-        text += ' The SDLC merge gate said: ' + '; '.join(notes) + '.'
+        text += ' The merge checks said: ' + '; '.join(notes) + '.'
     if same:
         out(same)
         text += ' ' + same

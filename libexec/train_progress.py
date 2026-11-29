@@ -1,4 +1,4 @@
-"""The merge train's progress, one line per stage (sf#413), for the person, the orchestrator and the queue keeper.
+"""The merge train's progress, one line per stage (sf#413).
 
 Each stage of a train (libexec/local-ci `train`) or a merge (libexec/ship-merge) is one line:
   rebasing #N                      a PR's head merged onto the default branch (the train), or the base merged into it (ship merge)
@@ -10,15 +10,11 @@ Each stage of a train (libexec/local-ci `train`) or a merge (libexec/ship-merge)
 
 The lines go to ${LOCAL_CI_DIR:-~/.dsh/state/local-ci}/trains/<owner>__<name>/progress.txt (appended, time-stamped) and
 progress.json beside it ({repo, at, stage, pr, line, why?, sha?, lines: [the train's lines so far]}), written whole so a reader never
-sees half a file. The same line is the Session's progress note: `runpane sessions update` sets its nextAction to
-"Merge train <repo>: <line>", which neither clears what the orchestrator waits on (no `runpane report`) nor raises a card (no
-`runpane notify`). The Session is LOCAL_CI_SESSION, else the caller's (PANE_ORCHESTRATION_SESSION_ID or a PANE_SESSION_DIR named
-__orchestration_session_*); with none, or no runpane, only the files are written. Parses on Python 3.9 (macOS's /usr/bin/python3).
+sees half a file. Parses on Python 3.9 (macOS's /usr/bin/python3).
 """
 
 import json
 import os
-import subprocess
 import time
 from pathlib import Path
 
@@ -38,33 +34,6 @@ def current(repo, env=None):
         return json.loads((folder(repo, env) / 'progress.json').read_text())
     except (OSError, ValueError):
         return None
-
-
-def session(env=None):
-    env = os.environ if env is None else env
-    if 'LOCAL_CI_SESSION' in env:
-        return env['LOCAL_CI_SESSION'].strip() or None
-    found = env.get('PANE_ORCHESTRATION_SESSION_ID') or ''
-    if not found and env.get('PANE_SESSION_DIR'):
-        name = Path(env['PANE_SESSION_DIR']).name
-        found = name if name.startswith('__orchestration_session_') else ''
-    return found.strip() or None
-
-
-def note(repo, line, env=None):
-    """The line as the Session's progress note. True when Pane took it; never raises."""
-    env = os.environ if env is None else env
-    target = session(env)
-    if not target:
-        return False
-    runpane = env.get('PANE_RUNPANE_BIN') or 'runpane'
-    payload = json.dumps({'nextAction': f'Merge train {repo}: {line}'})
-    try:
-        done = subprocess.run([runpane, 'sessions', 'update', '--session', target, '--from-json', '-', '--json'], input=payload,
-                              capture_output=True, text=True, timeout=20, check=False)  # fmt: skip
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0
 
 
 class Progress:
@@ -89,7 +58,6 @@ class Progress:
             os.replace(tmp, place / 'progress.json')
         except OSError:
             pass  # progress is for people: a full disk must not stop a train
-        note(self.repo, line, self.env)
         return line
 
     def rebasing(self, pr):

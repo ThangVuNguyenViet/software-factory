@@ -3,20 +3,16 @@
 For the merged PR's branch it finds the worktree in that repository's checkout on this Mac, records the merge beside the branch's ship
 review (merged.json: the commit that merged, the commit the review showed), keeps a copy of that review folder in the main checkout, and
 removes the worktree and its branch when nothing would be lost: no uncommitted change, nothing unpushed, no open PR from the branch, no
-.env inside, and no process working in it. Otherwise it keeps the worktree and says why. A worktree a harness made (harness.managed_by)
-is the harness's: its session's end removes it, so it is never removed here. LOOP_DRY=1 records nothing and removes nothing.
+.env inside, and no process working in it. Otherwise it keeps the worktree and says why. LOOP_DRY=1 records nothing and removes nothing.
 
 Then it settles the merge (owner, 2026-11-12: the Merge click is the verdict). It finds the commit the review page showed: the ship
 report's request.json, else the newest PR commit GitHub marks `ship/reviewed` success. Then:
-  seen     the merged head is that commit: close the issues the PR closes, and close out the PR's worker through the harness in use
-           (harness.py close_out: a session that is idle and owns no other PR ends, any other is told the PR merged; a harness that
-           runs no session here records the message).
+  seen     the merged head is that commit: close the issues the PR closes.
   unseen   another commit than the page's merged: one plain note naming both commits. Nothing is reverted or proposed for revert
            (owner, 2026-11-12, every project).
   unknown  no review page is on record: one plain note. Nothing is reverted.
 A merge whose code review had not finished gets one more plain line, and nothing else. No path in this file reverts anything.
-A software-factory merge also runs `bin/sdlc sync pull`, which brings the main checkout's sdlc/WORKFLOW.md up to the merge, and then
-`pane/profile_sync.py sync`, which installs the merged Pane profiles (a profile a run holds waits for the run to end).
+A software-factory merge also runs `bin/sdlc sync pull`, which brings the main checkout's sdlc/WORKFLOW.md up to the merge.
 Each merge is handled once (loop/scripts/ledger.py, keyed repo, PR and merged head), whether the owner's local merge button
 or GitHub's merge event sees it first; the other path only acknowledges it.
 """
@@ -31,7 +27,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import gh_rest
-import harness
 import ledger
 
 from loop import CLOSES, ROOT
@@ -106,7 +101,7 @@ def report_folder(path, branch):
 
 
 def reasons_to_keep(dirty, unpushed, open_prs, has_env, in_use, managed=None):
-    """Why a merged branch's worktree must stay; empty means removing it loses nothing. `managed` is why a harness owns it."""
+    """Why a merged branch's worktree must stay; empty means removing it loses nothing. `managed` is an extra reason to keep it."""
     reasons = [managed] if managed else []
     if dirty:
         reasons.append('it has uncommitted changes')
@@ -186,8 +181,8 @@ def verdict(merged_head, reviewed):
 
 
 def settle_seen(repo, pr, pull):
-    """Closes the issues the PR closes (GitHub skips a PR into another base) and closes out the PR's worker through the harness."""
-    done = {'closed': [], 'sessions': []}
+    """Closes the issues the PR closes (GitHub skips a PR into another base)."""
+    done = {'closed': []}
     for issue in pull.get('closingIssuesReferences') or []:
         number = issue.get('number')
         shown = rest_get(repo, f'repos/{repo}/issues/{number}')
@@ -206,11 +201,6 @@ def settle_seen(repo, pr, pull):
             )
             if closed.returncode == 0:
                 done['closed'].append(number)
-    message = (
-        f'PR #{pr} merged at the commit your review page showed ({pull["headRefOid"][:9]}). Its issue is closed. '
-        'Report done and stop; do not push to this branch again.'
-    )
-    done.update(harness.current().close_out(repo, pr, pull['headRefName'], message))
     return done
 
 
@@ -249,22 +239,6 @@ def sync_shared_rules(repo, root=ROOT):
     return {'ok': sdlc.returncode == 0, 'lines': lines[-40:]}
 
 
-def sync_profiles(root=ROOT):
-    """After a software-factory merge (its main checkout already fast-forwarded): install the merged Pane profiles and skills into this
-    machine's Pane (pane/profile_sync.py sync: never --replace; a profile a run holds installs on the next idle event or heartbeat)."""
-    done = run(sys.executable, str(root / 'pane' / 'profile_sync.py'), 'sync', cwd=root)
-    try:
-        shown = json.loads((done.stdout or '').strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        return {'ok': False, 'lines': (done.stdout + done.stderr).strip().splitlines()[-10:]}
-    return {
-        'ok': not shown.get('drift'),
-        'installed': shown.get('installed') or [],
-        'kept': shown.get('kept') or [],
-        'drift': [item.get('line') for item in shown.get('drift') or []],
-    }
-
-
 def settle_claimed(repo, pr, head, reviewed, merge_commit, review=None, rebased=None, pull=None):
     """The merge reaction, run only by the path that claimed the merge. A head the merge button rebased onto current main counts as
     the reviewed commit: the click named `rebased['from']`, the gate passed on `rebased['to']`."""
@@ -288,7 +262,6 @@ def settle_claimed(repo, pr, head, reviewed, merge_commit, review=None, rebased=
     rules = sync_shared_rules(repo)
     if rules is not None:
         outcome['rules_synced'] = rules
-        outcome['profiles_synced'] = sync_profiles()
     return outcome
 
 
@@ -337,7 +310,6 @@ def cleanup(repo, pr, dry):
         open_prs=[p['number'] for p in opened] if isinstance(opened, list) else ['(could not ask GitHub)'],
         has_env=any(Path(path).glob('.env*')),
         in_use=in_use(path),
-        managed=harness.managed_by(path),
     )
     if keep:
         outcome['kept'] = keep
@@ -366,13 +338,6 @@ def merge_lines(outcome):
         lines.append(f'It merged the commit you reviewed (`{settled["reviewed"][:9]}`).')
         if settled.get('closed'):
             lines.append('Closed ' + ', '.join(f'#{n}' for n in settled['closed']) + '.')
-        for session in settled.get('sessions', []):
-            done = {'kill': 'ended', 'tell': 'told to report done and stop'}[session['how']]
-            lines.append(f'Session `{session["id"]}` {done}' + ('.' if session['ok'] else ' (the harness did not answer; do it by hand).'))
-        for told in settled.get('recorded', []):
-            lines.append(f'The worker is told through the harness: {told["how"]} ({told["recorded"]}).')
-        if settled.get('sessions_error'):
-            lines.append(f'The worker was not told: {settled["sessions_error"]}.')
     elif settled.get('note'):
         lines.append(f'**{settled["note"]}**')
     elif seen.get('reviewed'):

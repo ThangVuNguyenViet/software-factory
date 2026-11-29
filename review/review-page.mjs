@@ -156,7 +156,7 @@ export function proseProblems(name, html, { proseWords = DEFAULTS.proseWords, le
   const { words, lead, visualAt, blocks } = proseOf(html)
   const problems = []
   if (visualAt === -1) {
-    problems.push(`${name}:1: a ship review page shows, it does not tell, and this one has no diagram or picture: lead with an archify graph of what changed (pane/review_graphs.py, in a <figure>), and show the result in screenshots or before/after images (<img>, <figure>, <svg>)`)
+    problems.push(`${name}:1: a ship review page shows, it does not tell, and this one has no diagram or picture: lead with an archify graph of what changed (libexec/review_graphs.py, in a <figure>), and show the result in screenshots or before/after images (<img>, <figure>, <svg>)`)
   } else if (lead > leadWords) {
     problems.push(`${name}:${lineOf(html, visualAt)}: ${lead} words of prose come before the first diagram or picture, more than ${leadWords} (ship.json review.leadWords): put the diagram of what changed first and move the summary under it`)
   }

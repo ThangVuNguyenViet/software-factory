@@ -1,4 +1,4 @@
-"""bin/sdlc sync: one generated SDLC page, and a managed AGENTS.md block in every repository that points at it and cannot drift."""
+"""bin/sdlc sync: the managed AGENTS.md block (sdlc/merge-checks.json) in every repository, which cannot drift."""
 
 import json
 import subprocess
@@ -15,67 +15,6 @@ def sync(*args, cwd=None):
 
 
 class SdlcSync(unittest.TestCase):
-    def test_the_committed_workflow_page_matches_sdlc_json(self):
-        done = sync('workflow', '--check')
-        self.assertEqual(done.returncode, 0, done.stderr)
-
-    def test_every_stage_is_on_the_page_and_in_the_chart(self):
-        text = (ROOT / 'sdlc' / 'WORKFLOW.md').read_text()
-        for stage in (
-            'research',
-            'explainer',
-            'grill',
-            'ticket',
-            'wayfinder',
-            'trace',
-            'start',
-            'build',
-            'gate',
-            'review',
-            'ship_command',
-            'reviewed',
-            'ship',
-            'startable',
-        ):
-            self.assertIn(f'`{stage}`', text)
-            self.assertIn(f'  {stage}: ', text)
-
-    def test_the_owner_stops_the_cycle_at_start_and_ship_only(self):
-        # Owner, 2026-11-15: two gates, `start <n>` after the research and the ship command after the visual review page.
-        cycle = json.loads((ROOT / 'sdlc' / 'sdlc.json').read_text())
-        stages = {s['id']: s for s in cycle['stages']}
-        self.assertEqual([s['id'] for s in cycle['stages'] if s.get('gate') == 'owner'], ['start', 'ship'])
-        self.assertEqual([i for i, s in stages.items() if 'owner' in s['who']], ['start', 'ship'])
-        for edge in cycle['transitions']:
-            if len(edge) > 2 and 'owner' in edge[2]:
-                self.assertIn(edge[0], ('start', 'ship'), edge)
-        order = list(stages)
-        self.assertLess(order.index('research'), order.index('start'))
-        self.assertLess(order.index('review'), order.index('ship'))
-        self.assertEqual(
-            cycle['paths']['idea']['stages'][:8],
-            ['research', 'references', 'explainer', 'grill', 'ticket', 'wayfinder', 'trace', 'start'],
-        )
-        # The owner's verdicts on a UI ticket's references are given at owner gate 1, not at a third gate (sf#221).
-        self.assertEqual((stages['references']['applies'], stages['references']['who']), ('ui', 'agent'))
-        self.assertEqual(cycle['paths']['bug']['stages'][0], 'ticket')
-        self.assertEqual(set(cycle['gate_start']), {'research', 'references', 'explainer', 'grill', 'wayfinder', 'trace'})
-        for gate in ('gate_ready', 'gate_merge'):
-            self.assertFalse(set(cycle[gate]) & set(cycle['gate_start']), f'{gate} never asks for a start item')
-        text = (ROOT / 'sdlc' / 'WORKFLOW.md').read_text()
-        self.assertIn('class start,ship owner', text)
-        self.assertIn('start: Owner gate 1, ', text)
-        self.assertIn('ship: Owner gate 2, ', text)
-
-    def test_the_review_page_shows_both_diffs_and_the_ship_command(self):
-        review = next(s for s in json.loads((ROOT / 'sdlc' / 'sdlc.json').read_text())['stages'] if s['id'] == 'review')
-        for words in ('system diff', 'workflow diff', 'statechart', 'terminal ship command'):
-            self.assertIn(words, review['artifact'])
-
-    def test_the_rules_say_every_ticket_or_pr_is_a_link(self):
-        text = (ROOT / 'sdlc' / 'WORKFLOW.md').read_text()
-        self.assertIn('Every ticket or PR an agent mentions is its GitHub link', text)
-
     def test_write_then_check_and_an_edited_block_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             agents = Path(tmp) / 'AGENTS.md'
@@ -87,7 +26,7 @@ class SdlcSync(unittest.TestCase):
             self.assertIn('Read CONTEXT.md first.', text)
             self.assertEqual(sync('check', tmp).returncode, 0)
             template = Path(tmp) / '.github' / 'pull_request_template.md'
-            self.assertIn('Research:', template.read_text())
+            self.assertIn('Review page:', template.read_text())
             template.write_text('Anything goes\n')
             self.assertIn('pull_request_template', sync('check', tmp).stderr)
             sync('write', tmp)
@@ -119,10 +58,10 @@ def block_of(text):
 
 class ReviewMode(unittest.TestCase):
     """Owner, 2026-11-26: every PR on every repo (software-factory exempt) has a review artifact and a card, and merges only after the
-    person's Merge answer. Each repository's block comes from its `review` field in sdlc/sdlc.json."""
+    person's Merge answer. Each repository's block comes from its `review` field in sdlc/merge-checks.json."""
 
     def test_sdlc_json_gives_every_repo_a_review_mode_and_only_software_factory_is_optional(self):
-        repos = {r['slug']: r.get('review') for r in json.loads((ROOT / 'sdlc' / 'sdlc.json').read_text())['repos']}
+        repos = {r['slug']: r.get('review') for r in json.loads((ROOT / 'sdlc' / 'merge-checks.json').read_text())['repos']}
         self.assertIn('Braise-Lab/nestle-vn', repos)
         self.assertEqual({s for s, mode in repos.items() if mode == 'optional'}, {'ThangVuNguyenViet/software-factory'})
         self.assertTrue(all(mode in ('required', 'optional') for mode in repos.values()), repos)
@@ -139,9 +78,11 @@ class ReviewMode(unittest.TestCase):
                 'Built on top of',
                 'Reuse',
                 'three answers',
-                'Merge / Send back / Hold',
-                "person's Merge answer",
-                'reviewed head',
+                'orca orchestration gate-create',
+                '["Merge","Send back","Hold"]',
+                "person's Merge",
+                'for that head',
+                'local/gate',
                 'Never run `gh pr merge`',
                 'draft',
             ):
@@ -154,21 +95,21 @@ class ReviewMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             agents = repo(tmp, 'ThangVuNguyenViet/baron')
             sync('write', tmp)
-            self.assertIn("person's Merge answer", block_of(agents.read_text()))
+            self.assertIn("person's Merge", block_of(agents.read_text()))
 
     def test_software_factory_gets_the_optional_block(self):
         with tempfile.TemporaryDirectory() as tmp:
             agents = repo(tmp, 'ThangVuNguyenViet/software-factory')
             sync('write', tmp)
             block = block_of(agents.read_text())
-            for words in ('green test pass', 'review artifact is optional', 'card is still raised'):
+            for words in ('green test pass', 'review artifact is optional', 'STUB'):
                 self.assertIn(words, block)
             self.assertNotIn('merge it yourself', block)
             self.assertEqual(sync('check', tmp).returncode, 0)
 
     def test_check_names_a_stale_merge_yourself_block_in_a_required_repo(self):
         old = (
-            '<!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/sdlc.json there, never here) -->\n'
+            '<!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/merge-checks.json there, never here) -->\n'
             '## The SDLC is optional (owner, 2026-11-20)\n\n'
             'Work on a branch and open a PR, then merge it yourself (`gh pr merge <n> --merge --delete-branch`) once its tests pass.\n'
             '<!-- sdlc:end -->'

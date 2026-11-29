@@ -11,7 +11,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-import harness
 import loop
 
 
@@ -52,7 +51,7 @@ stub = None
 def setUpModule():
     global stub
     os.environ['LOOP_DRY'] = '1'  # an event in a test never closes an issue or removes a worktree
-    os.environ['SF_RUNPANE'] = '/nonexistent/runpane'  # an event in a test never asks the decision model
+    os.environ['SF_ASK'] = '/nonexistent/ask'  # an event in a test never asks the decision model
     os.environ['LOOP_AO'] = '/nonexistent/ao'  # an event in a test never reads or starts an AO session
     os.environ['SDLC_CHECK'] = 'true'  # every ticket here passes `bin/sdlc check --gate start`
     stub = tempfile.TemporaryDirectory()
@@ -295,27 +294,6 @@ class Autostart(unittest.TestCase):
         self.assertNotIn('worker', spec, 'workers are AO sessions, not a headless command')
 
 
-class AtMostFour(unittest.TestCase):
-    """Owner, 2026-11-12: autostart, never more than 4 of the loop's sessions at once, whatever the config or environment says."""
-
-    def test_the_cap_holds_against_config_and_environment(self):
-        self.assertEqual(loop.max_running({'max_running': 4}), 4)
-        self.assertEqual(loop.max_running({'max_running': 2}), 2)
-        self.assertEqual(loop.max_running({'max_running': 12}), 4)
-        with mock.patch.dict(os.environ, {'LOOP_MAX_ACTIVE': '9'}):
-            self.assertEqual(loop.max_running({'max_running': 2}), 4)
-        with mock.patch.dict(os.environ, {'LOOP_MAX_ACTIVE': '1'}):
-            self.assertEqual(loop.max_running({'max_running': 4}), 1)
-
-    def test_launch_starts_only_what_room_under_four_leaves(self):
-        import launch
-
-        tasks = [{'step': 'start', 'ticket': {'repo': 'hackathon', 'number': n}} for n in range(10)]
-        picked = launch.todo({'tasks': tasks}, ['hackathon#90', 'hackathon#91', 'hackathon#92'], {'max_running': 12}, owner=False)
-        self.assertEqual(len(picked), 1)
-        self.assertEqual(launch.todo({'tasks': tasks}, [f'hackathon#{n}' for n in range(90, 94)], {'max_running': 4}, owner=False), [])
-
-
 class Housekeep(unittest.TestCase):
     def test_housekeep_never_removes_a_worktree_or_counts_a_fresh_branch_as_merged(self):
         # hackathon's copy removed loop/hackathon/621, a clean worktree of live AO session hackathon-121 cut from origin/main with no
@@ -466,208 +444,6 @@ class Housekeep(unittest.TestCase):
         self.assertEqual(housekeep.files_to_settle(every, here), [])
         there = [{**here[0], 'repo': 'hackathon'}]
         self.assertEqual([(t['repo'], t['number']) for t in housekeep.files_to_settle(every, there)], [('hackathon', 312)])
-
-
-class Launch(unittest.TestCase):
-    SOURCES = {
-        'hackathon': {'project': 'hackathon', 'remote': 'https://github.com/o/hackathon', 'trackers': []},
-        'software-factory': {'project': 'software-factory', 'trackers': []},
-    }
-
-    def dispatch(self, tasks):
-        import launch
-
-        launch.LOOP.mkdir(parents=True, exist_ok=True)
-        path = launch.LOOP / 'dispatch.json'
-        saved = path.read_text() if path.exists() else None
-        path.write_text(json.dumps({'tasks': tasks}))
-        self.addCleanup(lambda: path.write_text(saved) if saved is not None else path.unlink())
-
-    def ticket(self, number, repo='hackathon', source='github'):
-        return {
-            'step': 'start',
-            'template': 'assets/start.md',
-            'ticket': {'source': source, 'repo': repo, 'number': number, 'title': f'T{number}', 'path': f'u/{number}'},
-        }
-
-    def pane(self, runs=(), answers=None):
-        """A Pane adapter whose runpane is a fake: it lists `runs`, answers each launch from `answers` (a callable of the arguments)."""
-        calls = []
-
-        class Fake(harness.Pane):
-            def call(inner, *args, timeout=120):
-                calls.append(args)
-                if args[:2] == ('profiles', 'runs'):
-                    return SimpleNamespace(returncode=0, stdout=json.dumps({'runs': list(runs)}), stderr='')
-                return (answers or (lambda a: SimpleNamespace(returncode=0, stdout='{"run":{"id":"r"}}', stderr='')))(args)
-
-        adapter = Fake()
-        adapter.calls = calls
-        return adapter
-
-    def launches(self, adapter):
-        return [c for c in adapter.calls if c[:2] == ('profiles', 'launch')]
-
-    def test_the_owners_start_launches_a_profile_run_for_each_ticket(self):
-        import launch
-
-        self.dispatch([self.ticket(433), self.ticket(9, 'software-factory')])
-        adapter = self.pane()
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=adapter)
-        self.assertEqual(done['launched'], ['hackathon#433', 'software-factory#9'])
-        first = self.launches(adapter)[0]
-        self.assertEqual(first[:3], ('profiles', 'launch', 'sf-ticket'))
-        self.assertTrue(first[first.index('--prompt') + 1].startswith('Ticket: hackathon#433\n'))
-        self.assertIn('"number": 433', first[first.index('--prompt') + 1])
-
-    def test_a_machine_busy_answer_is_a_wait_not_a_failure(self):
-        import launch
-
-        self.dispatch([self.ticket(433), self.ticket(9, 'software-factory')])
-        busy = SimpleNamespace(returncode=1, stdout='', stderr='machine_busy: swap is 95% used')
-        ok = SimpleNamespace(returncode=0, stdout='{}', stderr='')
-        adapter = self.pane(answers=lambda a: busy if 'Ticket: hackathon#433' in a[a.index('--prompt') + 1] else ok)
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=adapter)
-        self.assertEqual(done['launched'], ['software-factory#9'])
-        self.assertIn('waiting', done['failed']['hackathon#433'])
-        self.assertIn('machine_busy', done['failed']['hackathon#433'])
-        self.assertEqual(len(self.launches(adapter)), 2, 'a busy Mac does not stop the next start')
-
-    def test_a_ticket_with_a_live_run_is_skipped(self):
-        import launch
-
-        self.dispatch([self.ticket(433), self.ticket(434)])
-        adapter = self.pane(runs=[{'state': 'running', 'prompt': 'Ticket: hackathon#433\nx'}])
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=adapter)
-        self.assertEqual((done['launched'], done['already_running']), (['hackathon#434'], ['hackathon#433']))
-        self.assertEqual(len(self.launches(adapter)), 1)
-
-    def test_the_loop_starts_nothing_by_itself_while_launch_is_off(self):
-        import launch
-
-        self.dispatch([self.ticket(433)])
-        off = {**loop.load_spec(), 'autostart': {**loop.load_spec()['autostart'], 'launch': False}}
-        adapter = self.pane()
-        with mock.patch.object(launch, 'load_spec', return_value=off):
-            done = launch.launch(sources=self.SOURCES, harness=adapter)
-        self.assertEqual((done['launched'], done['off'], done['would_launch']), ([], True, ['hackathon#433']))
-        self.assertEqual(self.launches(adapter), [])
-
-    def test_the_loop_starts_only_within_the_room_when_launch_is_on(self):
-        import launch
-
-        tasks = [self.ticket(n) for n in (1, 2, 3)] + [{'step': 'eligibility', 'template': 'assets/eligibility.md', 'pending': {}}]
-        picked = launch.todo({'tasks': tasks}, ['hackathon#9'], {'max_running': 2}, owner=False)
-        self.assertEqual([launch.key(t) for t in picked], ['hackathon#1', 'eligibility'])
-        self.assertEqual(len(launch.todo({'tasks': tasks}, [], {}, owner=True)), 4)
-
-    def test_a_lane_starts_with_its_name_and_is_read_back_by_it(self):
-        import launch
-
-        lane = {'step': 'propose', 'template': 'assets/propose.md', 'lane': 'kfc', 'project': 'hackathon'}
-        lane['approval'] = launch.owner_approval(lane)  # the owner's start: no lane starts without an approval
-        adapter = self.pane()
-        started, _ = adapter.start(lane, launch.session_name(lane), 'body', self.SOURCES, owner=True)
-        self.assertTrue(started)
-        launched = self.launches(adapter)[0]
-        self.assertTrue(launched[launched.index('--prompt') + 1].startswith('Lane: kfc\n'))
-        back = self.pane(runs=[{'state': 'running', 'prompt': 'Lane: kfc\nbody'}])
-        self.assertEqual(back.running(self.SOURCES), ['propose:kfc'])
-
-    def test_a_failed_launch_is_reported_and_the_rest_still_start(self):
-        import launch
-
-        self.dispatch([self.ticket(1), self.ticket(2)])
-        answers = iter(
-            [SimpleNamespace(returncode=1, stdout='', stderr='no such profile'), SimpleNamespace(returncode=0, stdout='{}', stderr='')]
-        )
-        done = launch.launch(owner=True, sources=self.SOURCES, harness=self.pane(answers=lambda a: next(answers)))
-        self.assertEqual((done['launched'], list(done['failed'])), (['hackathon#2'], ['hackathon#1']))
-
-    def test_a_merge_posts_nothing_on_github_and_runs_the_loop(self):
-        # Owner, 2026-11-14: what can start is proposed in dispatch.json, never as a comment on the merged PR.
-        import on_github
-
-        calls = []
-
-        def run(cmd, **kw):
-            calls.append(cmd)
-            return SimpleNamespace(returncode=0, stdout='{}', stderr='')
-
-        with (
-            mock.patch.object(on_github, 'git', lambda *a: None),
-            mock.patch.object(on_github, 'after_merge', lambda *a: {'settled': {}}),
-            mock.patch.object(on_github.ledger, 'loop_ran', lambda *a: None),
-            mock.patch.object(on_github.ledger, 'record_loop_ran', lambda *a, **k: calls.append(['ledger', *a])),
-            mock.patch.object(on_github.subprocess, 'run', run),
-            mock.patch.object(on_github, 'LOOP', Path(tempfile.mkdtemp()) / 'loop'),
-        ):
-            done = on_github.handle('merge', 'o/r', 38)
-        self.assertFalse([c for c in calls if c[0] == 'gh'], 'no gh call at all')
-        self.assertFalse(hasattr(on_github, 'merge_comment'))
-        self.assertIn(['ledger', 'o/r', 38], calls, 'the merge is still recorded once')
-        self.assertTrue(any(str(c[1]).endswith('run_loop.py') for c in calls if c[0] != 'ledger'), 'the loop still runs')
-        self.assertNotIn('commented', done)
-
-    def test_an_issue_and_a_ticket_file_with_one_number_read_apart(self):
-        both = [
-            {'source': 'github', 'repo': 'hackathon', 'number': 1, 'title': 'Issue'},
-            {'source': 'file', 'repo': 'hackathon', 'number': 1, 'title': 'File'},
-        ]
-        self.assertEqual([loop.label(t) for t in both], ['hackathon#1', 'hackathon ticket file 1'])
-
-    def test_a_merge_ci_ticket_or_ended_worker_runs_the_loop(self):
-        import on_github
-
-        self.assertEqual(on_github.EVENTS, {'merge': 'merge', 'ci': 'ci', 'ticket': 'merge', 'done': 'thread-done'})
-        spec = loop.load_spec()
-        self.assertTrue(set(on_github.EVENTS.values()) <= set(spec['events']))
-
-    def test_a_worker_prompt_carries_the_routine_steps(self):
-        import launch
-
-        text = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 1}})
-        self.assertIn('Routine steps you take yourself', text)
-
-    def test_a_ui_ticket_starts_with_the_ui_research_procedure(self):
-        import launch
-
-        ui = launch.prompt(
-            {
-                'step': 'start',
-                'template': 'assets/start.md',
-                'ticket': {'repo': 'h', 'number': 2, 'title': 'CareHub landing page', 'body': ''},
-            }
-        )
-        self.assertTrue(ui.startswith('This ticket builds UI. Start with the ui-research skill'))
-        self.assertIn('procedures/ui-research', ui)
-        api = launch.prompt(
-            {
-                'step': 'start',
-                'template': 'assets/start.md',
-                'ticket': {'repo': 'h', 'number': 3, 'title': 'Retry the webhook', 'body': 'queue'},
-            }
-        )
-        self.assertNotIn('ui-research', api)
-
-    def test_a_worker_prompt_names_its_ticket_never_waits_and_never_merges(self):
-        import launch
-
-        text = launch.prompt({'step': 'start', 'template': 'assets/start.md', 'ticket': {'repo': 'h', 'number': 433}})
-        self.assertIn('"number": 433', text)
-        self.assertIn('unattended', text)
-        self.assertIn('starts the one code review of the head', text)
-        self.assertIn('Never merge', text)
-        self.assertNotIn('{queue}', text)
-        text = launch.prompt({'step': 'propose', 'template': 'assets/propose.md', 'lane': 'kfc', 'project': 'hackathon'})
-        self.assertIn('Lane: kfc', text)
-        self.assertIn('without waiting', text)
-
-    def test_no_template_assumes_a_claude_project(self):
-        for path in sorted(loop.SKILL.glob('assets/*.md')) + [loop.SKILL / 'loop.yaml', loop.SKILL / 'runner.md']:
-            text = path.read_text()
-            for gone in ('/mnt/project-files', 'claude.ai/artifact', 'Project thread', '.claude/skills/ticket-loop', 'claude -p'):
-                self.assertNotIn(gone, text, f'{path.name} still names {gone}')
 
 
 class Start(unittest.TestCase):

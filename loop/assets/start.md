@@ -2,9 +2,9 @@
 
 The ticket loop started this worker session for this ticket, by itself (autostart) or on the owner's `start <n>`: {queue}
 
-Work only in this session's worktree and branch, which the harness made for it. When `stack_on` is set, the ticket's blocker is built on that branch but not merged: base your branch on it (`git fetch origin <stack_on>` and merge it in) and open the PR against it, so the work stacks.
+Work only in this session's worktree and branch, which Orca made for it. When `stack_on` is set, the ticket's blocker is built on that branch but not merged: base your branch on it (`git fetch origin <stack_on>` and merge it in) and open the PR against it, so the work stacks.
 
-When an open PR already carries this ticket, the start opens a tab in that PR's Pane, on its branch: push your commits there and keep that PR; open no new branch or PR. Pane keeps one Pane per branch (`ERR_RUNPANE_BRANCH_HAS_PANE`), and `bin/sdlc-check --gate start` refuses a start while another Pane keeps the PR's branch.
+When an open PR already carries this ticket, work on its branch: push your commits there and keep that PR; open no new branch or PR.
 
 - An issue (`source: github`): read it with `gh issue view <path> --comments`, then claim it with `gh issue edit <path> --add-assignee @me`. Put `Closes <path>` in the PR's body, so work blocked by this ticket can stack on its branch.
 - A legacy file (`source: file`): never edit it. File an issue titled `<title> (ticket <number>)` in its repository, which carries it from then on, and claim that issue. Name the issue in `Ticket:`.

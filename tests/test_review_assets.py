@@ -1,11 +1,11 @@
-"""pane/review_assets.py (sf#377): graphs and screens for the review page come from the repository's own scripts, called by command line."""
+"""libexec/review_assets.py (sf#377): graphs and screens for the review page come from the repository's own scripts, called by command line."""
 
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'pane'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
 import review_assets
 
 SYSTEM = '# Inbox\n\n## Export flow\n\n```mermaid\nflowchart TD\n  A --> B\n```\n\n## States\n\n```mermaid\nstateDiagram-v2\n  [*] --> Open\n```\n'

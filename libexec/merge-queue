@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One deterministic command that merges the open PRs of a repo in order, with no model (pane/merge_queue.py, T-72).
+"""One deterministic command that merges the open PRs of a repo in order, with no model (libexec/merge_queue.py, T-72).
 
   merge-queue [--repo OWNER/NAME] [--checkout DIR] [--pr N ...] [--dry-run] [--json]
 
@@ -7,7 +7,7 @@ Reads the open, non-draft PRs (gh), orders them (a PR whose base is another open
 and for each: merges main into its head in a throwaway worktree, runs the suite once on that head (`bin/ship gate --now`), lands it,
 moves on. A real git conflict or a failing suite stops that one PR and names it; the PRs not stacked on it carry on. No agent starts.
 Landing: in software-factory, its own rule (AGENTS.md: `git push origin HEAD:main`, never forced); elsewhere `bin/ship merge`, which
-needs the person's Merge on the PR's card (pane/open_prs.py merge_refusal) and so stops there without it. MERGE_QUEUE_GH replaces gh.
+needs the person's Merge on its Orca decision gate (libexec/merge_checks.py merge_refusal) and so stops there without it. MERGE_QUEUE_GH replaces gh.
 Exit 0 when every PR merged, 1 when any stopped or was skipped.
 """
 
@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'pane'))
+sys.path.insert(0, str(ROOT / 'libexec'))
 import merge_queue
 
 GH = os.environ.get('MERGE_QUEUE_GH') or 'gh'

@@ -1,4 +1,4 @@
-"""pane/review_graphs.py (T-5, owner 2026-11-27: "the agent should look at the diff and choose the suitable chart, and anything Mermaid
+"""libexec/review_graphs.py (T-5, owner 2026-11-27: "the agent should look at the diff and choose the suitable chart, and anything Mermaid
 must be drawn with archify"): the diff decides which archify chart types a review page needs (a new API call a sequence, a migration
 an ERD, a new module an architecture, a state change a lifecycle and a /statechart check); the reviewer's answer is checked against
 that list and archify's own schema; every graph is finalized by archify, and the statechart report goes on the page."""
@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'pane'))
+sys.path.insert(0, str(ROOT / 'libexec'))
 import batch_page
 import review_assets
 import review_graphs
@@ -259,7 +259,7 @@ class Cli(unittest.TestCase):
     def test_required_prints_the_types_of_a_diff(self):
         import subprocess
 
-        done = subprocess.run([sys.executable, str(ROOT / 'pane' / 'review_graphs.py'), 'required', '--diff', str(FIXTURES / 'migration.diff')],
+        done = subprocess.run([sys.executable, str(ROOT / 'libexec' / 'review_graphs.py'), 'required', '--diff', str(FIXTURES / 'migration.diff')],
                               capture_output=True, text=True, check=False)  # fmt: skip
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([n['type'] for n in json.loads(done.stdout)], ['erd'])
@@ -269,7 +269,7 @@ class Cli(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / 'graphs.json').write_text('{"graphs": []}')
-            done = subprocess.run([sys.executable, str(ROOT / 'pane' / 'review_graphs.py'), 'check', '--diff', str(FIXTURES / 'migration.diff'),
+            done = subprocess.run([sys.executable, str(ROOT / 'libexec' / 'review_graphs.py'), 'check', '--diff', str(FIXTURES / 'migration.diff'),
                                    '--graphs', str(Path(tmp) / 'graphs.json')], capture_output=True, text=True, check=False)  # fmt: skip
         self.assertEqual(done.returncode, 1)
         self.assertIn('erd', done.stdout)

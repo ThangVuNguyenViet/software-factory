@@ -82,11 +82,6 @@ def handle(event, repo=None, pr=None):
             proposal=len(dispatched.get('proposal', [])),
             to_close=len(dispatched.get('to_close', [])),
         )
-    out = subprocess.run([sys.executable, str(HERE / 'launch.py')], text=True, capture_output=True, cwd=ROOT)
-    result['launched'] = json.loads(out.stdout) if out.returncode == 0 else {'error': (out.stderr or out.stdout)[-600:]}
-    note = result['launched'].pop('note', None)
-    if note:
-        print(note, file=sys.stderr)  # merge_event.py sends stderr to the merge-events log: this one line, and the outcome without it
     return result
 
 

@@ -116,45 +116,10 @@ def fire(repo, pr, wait=False, popen=subprocess.Popen, run=subprocess.run):
     return {'fired': 'merge', 'repo': repo, 'pr': int(pr), 'log': str(log)}
 
 
-def follow_command(runpane=None):
-    """Pane's stream of pr.merged events for every watched PR: a named cursor (a restart resumes where it stopped), each event at
-    once (no batching, no settling) and no expiry."""
-    runpane = runpane or os.environ.get('PANE_RUNPANE_BIN') or 'runpane'
-    return [runpane, 'watch', '--follow', '--json', '--kinds', 'pr.merged', '--as', CURSOR, '--min-interval', '0', '--expire-after', '0']
-
-
-def follow_lines(lines, watched, fire=fire):
-    """Fires the merge event for each pr.merged line whose PR is in a watched repository (named as `watched` names it). Other lines
-    (the stream's reset and status lines, other kinds) are skipped. Returns how many it fired."""
-    by_lower = {repo.lower(): repo for repo in watched}
-    fired = 0
-    for line in lines:
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(entry, dict) or entry.get('kind') != 'pr.merged':
-            continue
-        found = PR_URL.match((entry.get('pr') or {}).get('url') or '')
-        repo = by_lower.get(found.group(1).lower()) if found else None
-        if repo:
-            fire(repo, int(found.group(2)))
-            fired += 1
-    return fired
-
-
-def follow():
-    """Runs Pane's pr.merged stream until it ends; launchd restarts it. Exit status: the stream's."""
-    stream = subprocess.Popen(follow_command(), stdout=subprocess.PIPE, text=True)
-    follow_lines(stream.stdout, repos())
-    return stream.wait()
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('repos')
-    sub.add_parser('follow')
     fired = sub.add_parser('fire')
     fired.add_argument('--repo', required=True)
     fired.add_argument('--pr', required=True, type=int)
@@ -163,8 +128,6 @@ def main(argv=None):
     if args.command == 'repos':
         print('\n'.join(repos()))
         return 0
-    if args.command == 'follow':
-        return follow()
     print(json.dumps(fire(args.repo, args.pr, wait=args.wait)))
     return 0
 

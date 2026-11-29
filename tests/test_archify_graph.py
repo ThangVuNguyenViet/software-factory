@@ -1,4 +1,4 @@
-"""pane/archify_graph.py (fix 13, owner 2026-11-26): a review page's graph is archify's animated lifecycle, authored by code from the
+"""libexec/archify_graph.py (fix 13, owner 2026-11-26): a review page's graph is archify's animated lifecycle, authored by code from the
 same Mermaid the static box is drawn from, styled as the person's model (signal-flow, trace, showcase) and passed through
 `archify finalize`; without archify the page keeps Mermaid. The pages themselves: pane/batch_page.py embeds the finalized page,
 and every screen with a before and an after gets the Now/After slider, or the page is not built."""
@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'pane'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
 import archify_graph
 import batch_page
 import review_assets

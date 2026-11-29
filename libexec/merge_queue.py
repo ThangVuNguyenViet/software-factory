@@ -15,8 +15,8 @@ fixed order by code, with no model. The retro's 12-branch case cost a worker ses
 it). `gate(worktree, pr)` is `bin/ship gate --now --report DIR --pr N`, the same command libexec/ship-merge's Update uses (libexec/
 local-ci's train gates every waiting PR in one run, which is the opposite of one suite per head, so it is not used here).
 `land(worktree, pr, head)` is, for software-factory itself, its own rule (AGENTS.md: merge locally, `git push origin HEAD:main`, never
-force); for another repo it is `bin/ship merge <pr> --commit <head>`, which refuses without the person's Merge answer on the PR's card
-(pane/open_prs.py merge_refusal), so the queue never merges there on its own. Parses on Python 3.9.
+force); for another repo it is `bin/ship merge <pr> --commit <head>`, which refuses without the person's Merge answer on its Orca decision gate
+(libexec/merge_checks.py merge_refusal), so the queue never merges there on its own. Parses on Python 3.9.
 """
 
 import shutil
@@ -159,7 +159,7 @@ def land_local(run=default_run, remote='origin', base='main'):
 
 
 def land_ship(ship, repo, run=default_run):
-    """Any other repo: bin/ship merge, which needs the person's Merge answer on the PR's card and refuses without it."""
+    """Any other repo: bin/ship merge, which needs the person's Merge answer on its Orca decision gate and refuses without it."""
 
     def land(tree, number, head):
         args = [ship, 'merge', str(number), '--commit', head] + (['--repo', repo] if repo else [])

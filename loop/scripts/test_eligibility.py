@@ -170,26 +170,26 @@ class Model(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 e.answer(key, 'maybe', cache_path, pending_path)
 
-    def test_a_runpane_answer_is_read_as_a_verdict_or_a_pause(self):
-        self.assertEqual(e.read_answer(0, json.dumps({'answer': 'Done.'})), ('done', None))
-        self.assertEqual(e.read_answer(0, json.dumps({'answer': '`obsolete`'})), ('obsolete', None))
-        self.assertEqual(e.read_answer(0, json.dumps({'answer': 'It looks done to me, but see #4'})), (None, {'proposed': 'done'}))
-        self.assertEqual(e.read_answer(0, json.dumps({'answer': 'done or ready?'})), (None, {'proposed': None}))
+    def test_a_model_answer_is_read_as_a_verdict_or_a_pause(self):
+        self.assertEqual(e.read_answer(0, 'Done.'), ('done', None))
+        self.assertEqual(e.read_answer(0, '`obsolete`'), ('obsolete', None))
+        self.assertEqual(e.read_answer(0, 'It looks done to me, but see #4'), (None, {'proposed': 'done'}))
+        self.assertEqual(e.read_answer(0, 'done or ready?'), (None, {'proposed': None}))
         self.assertEqual(e.read_answer(1, ''), (None, None))
-        self.assertEqual(e.read_answer(0, 'garbage'), (None, None))
+        self.assertEqual(e.read_answer(0, ''), (None, None))
 
-    def test_ask_model_makes_one_read_only_runpane_ask(self):
+    def test_ask_model_makes_one_read_only_model_call(self):
         seen = []
 
         def fake(command, **kw):
             seen.append(command)
-            return SimpleNamespace(returncode=0, stdout=json.dumps({'answer': 'ready'}), stderr='')
+            return SimpleNamespace(returncode=0, stdout='ready', stderr='')
 
         with mock.patch.object(e.subprocess, 'run', fake):
             self.assertEqual(e.ask_model(issue(50), 'Add a thing'), ('ready', None))
-        self.assertEqual(seen[0][1:3], ['ask', '--agent'])
-        self.assertIn('Add a thing', seen[0][seen[0].index('--prompt') + 1])
-        with mock.patch.object(e.subprocess, 'run', side_effect=OSError('no runpane')):
+        self.assertEqual(seen[0][:2], ['claude', '-p'])
+        self.assertIn('Add a thing', seen[0][-1])
+        with mock.patch.object(e.subprocess, 'run', side_effect=OSError('no model')):
             self.assertEqual(e.ask_model(issue(50), 'x'), (None, None))
 
 

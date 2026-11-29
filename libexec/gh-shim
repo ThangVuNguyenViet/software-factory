@@ -2,7 +2,7 @@
 """`gh` for agents, first on PATH (sf#412): a merge runs the one merge check first, everything else is gh itself.
 
 `gh pr merge [<number>|<url>|<branch>] [--repo OWNER/NAME] ...` and a write to the merge API through `gh api` (`-X PUT
-repos/O/N/pulls/K/merge`) are refused, exit 1 with the reason on stderr, unless pane/open_prs.py `merge_refusal` passes: the
+repos/O/N/pulls/K/merge`) are refused, exit 1 with the reason on stderr, unless libexec/merge_checks.py `merge_refusal` passes: the
 person's own Merge on the PR's card for its head or patch-id (an Autopilot answer, or none, never merges; software-factory is
 exempt). Orchestrators and workers in any harness (Pi, Claude Code, Codex) run gh through PATH, so this holds where the Claude
 Code hook (libexec/merge-guard) does not reach. Every other command runs the real gh unchanged.
@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve()
-sys.path.insert(0, str(HERE.parent.parent / 'pane'))
+sys.path.insert(0, str(HERE.parent))
 
 MERGE_PATH = re.compile(r'(?:^|/)repos/([^/\s]+/[^/\s]+)/pulls/(\d+)/merge\b')
 PR_URL = re.compile(r'github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)')
@@ -87,7 +87,7 @@ def merge_target(args):
 
 def refusal(gh, repo, chosen):
     """Why this merge must not run, or None; it reads the PR's head and diff with the real gh, then runs the one check."""
-    import open_prs
+    import merge_checks
 
     url = PR_URL.search(chosen or '')
     if url:
@@ -99,8 +99,7 @@ def refusal(gh, repo, chosen):
     if not repo:
         return f'could not tell which repository PR {chosen or "(current branch)"} is in'
     number, head = view['number'], view['headRefOid']
-    diff = subprocess.run([gh, 'pr', 'diff', str(number), '--repo', repo], capture_output=True, text=True, check=False).stdout
-    return open_prs.merge_refusal(repo, number, head, diff)
+    return merge_checks.merge_refusal(repo, number, head)
 
 
 def main(args):

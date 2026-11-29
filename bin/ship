@@ -13,14 +13,14 @@ An agent's:
                                                     main, gated once, local/gate posted on each head on a pass (local-ci train)
 
 Steps the scripts run (`ship <step> --help` for each):
-  path | diff | gate [--static] [--now]             report folder, diff files, the project's checks (ship.json), one gate at a time on the Mac (runpane lock)
+  path | diff | gate [--static] [--now]             report folder, diff files, the project's checks (ship.json), one gate per worktree
   pr-ready  report-review  review-gate  review-page  local-ci
   gate-postgres  ratchet  ui-references  ui-audit  check-explainer  preflight
 Old names (bin/ratchet, and `ship gate-run -- cmd`, which now runs cmd directly) still work for one release.
 Old GitHub path, deprecated: request-approval, record, merge --report DIR --pr N.
 
 Gate: ship.json "gateMode": "train" makes the full gate wait for `ship train` (gate.json trainWaiting; --now runs it alone; posting it starts the train, and request-approval accepts it); a step with "paths" runs only when the change touches them; ship.json "gateEnv" is set for the steps; a passed gate is
-reused for the same HEAD and merge-base trees (SHIP_GATE_CACHE, "off" to turn off; SHIP_GATE_TIMEOUT_SECONDS ends a stuck one); a main merge that leaves the PR's diff alone runs static steps and carries the rest (sf#320). In a Pane the heavy steps hold `runpane lock` ship-gate (SHIP_GATE_LOCK_NAME), so one gate runs at a time on the Mac.
+reused for the same HEAD and merge-base trees (SHIP_GATE_CACHE, "off" to turn off; SHIP_GATE_TIMEOUT_SECONDS ends a stuck one); a main merge that leaves the PR's diff alone runs static steps and carries the rest (sf#320). One gate runs per worktree (libexec/shipgate.py).
 Environment: SHIP_GH, SHIP_PR_READY, SHIP_REPO replace gh, pr-ready and the repo. The old merge path is a REST merge pinned to the approved head.
 """
 
@@ -96,12 +96,6 @@ POLL_SECONDS = 5
 # What timeout(1) exits with when it ends a command.
 EXIT_TIMED_OUT = 124
 GATE_TIMEOUT_SECONDS = 3600
-# The gate's one-at-a-time lock in Pane (runpane lock): the name, how long it may be held, how long a gate waits for it.
-GATE_LOCK_NAME = os.environ.get('SHIP_GATE_LOCK_NAME') or 'ship-gate'
-GATE_LOCK_WAIT_MS = 45 * 60 * 1000
-# The lock outlives the gate's own timeout by this much, so a gate that runs its full time never loses the lock to a second one.
-GATE_LOCK_MARGIN_MINUTES = 5
-
 
 def gate_timeout(config):
     """Seconds a whole gate may run: SHIP_GATE_TIMEOUT_SECONDS, else ship.json's timeoutMinutes, else an hour."""
@@ -110,11 +104,6 @@ def gate_timeout(config):
         return float(raw)
     minutes = (config or {}).get('timeoutMinutes')
     return float(minutes) * 60 if isinstance(minutes, (int, float)) and minutes > 0 else float(GATE_TIMEOUT_SECONDS)
-
-
-def gate_lock_ttl(config):
-    """How long the gate's lock may be held, for `runpane lock --ttl`: the gate's timeout plus a margin, in whole minutes."""
-    return f'{math.ceil(gate_timeout(config) / 60) + GATE_LOCK_MARGIN_MINUTES}m'
 
 
 class Deadline:
@@ -391,7 +380,7 @@ def gate(args):
         sys.exit(f'ship: {error}')
     stack = contextlib.ExitStack()
     stack.push(guard)
-    with stack, gate_lock(gate_lock_ttl(config)):
+    with stack:
         # A step that runs a project's own gate script, or ship itself, runs in place instead of detaching again.
         os.environ['SHIP_GATE_HELD'] = str(os.getpid())
         # The ref this change is measured against, for steps that diff (ticket trailers, new clones): the PR's own base on a stack.
@@ -449,37 +438,6 @@ def gate(args):
     failed = next((step['step'] for step in steps if step.get('exitCode')), None)
     print(f'gate {"passed" if code == 0 else f"FAILED at {failed}"}; report {report}')
     sys.exit(code)
-
-
-@contextlib.contextmanager
-def gate_lock(ttl):
-    """One gate at a time on this Mac: `runpane lock` named ship-gate, held while the steps run and released after them. Outside a Pane
-    (no PANE_SESSION_ID, or no runpane) there is nothing to take and the gate runs at once."""
-    binary = (os.environ.get('PANE_RUNPANE_BIN') or shutil.which('runpane')) if os.environ.get('PANE_SESSION_ID') else None
-    if not binary:
-        yield
-        return
-    taken = sh(
-        [
-            binary,
-            'lock',
-            'acquire',
-            '--name',
-            GATE_LOCK_NAME,
-            '--ttl',
-            ttl,
-            '--wait',
-            str(GATE_LOCK_WAIT_MS),
-            '--note',
-            'ship gate',
-        ]
-    )
-    if taken.returncode:
-        sys.exit(f'ship: could not take the {GATE_LOCK_NAME} lock: {(taken.stderr or taken.stdout).strip()[-300:]}')
-    try:
-        yield
-    finally:
-        sh([binary, 'lock', 'release', '--name', GATE_LOCK_NAME])
 
 
 def carried_steps(change, planned):
@@ -630,7 +588,7 @@ def has_evidence(report, documents):
 
 
 def has_archify_graphs(path):
-    """Whether the reviewer's graphs.json (pane/review_graphs.py: archify's JSON per chart type the diff needs) holds a graph."""
+    """Whether the reviewer's graphs.json (libexec/review_graphs.py: archify's JSON per chart type the diff needs) holds a graph."""
     try:
         found = json.loads(path.read_text())
     except (OSError, ValueError):

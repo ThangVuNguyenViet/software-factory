@@ -1,4 +1,0 @@
-#!/bin/sh
-# A fake runpane for tests/test_pane_setup.py: prints SF_FAKE_RUNPANE_OUT and exits SF_FAKE_RUNPANE_EXIT (default 0).
-printf '%s\n' "$SF_FAKE_RUNPANE_OUT"
-exit "${SF_FAKE_RUNPANE_EXIT:-0}"

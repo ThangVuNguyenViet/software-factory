@@ -1,6 +1,0 @@
-{
-  "tested": "2.4.253",
-  "on": "2026-11-24",
-  "by": "tests/test_pane_sf_ticket_run.py in an isolated headless Pane (pane/testing/isolated_pane.py); the spike, sf#286, ran 2.4.243",
-  "why": "pane/setup check notes a Pane that differs from this version; rerun that test on the new version and update this file"
-}

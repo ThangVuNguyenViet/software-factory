@@ -1,3 +1,0 @@
-#!/bin/sh
-# A fake Pane executable for tests/test_pane_setup.py: `--version` prints SF_FAKE_PANE_VERSION.
-[ "$1" = "--version" ] && printf '%s\n' "$SF_FAKE_PANE_VERSION"

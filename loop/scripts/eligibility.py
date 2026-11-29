@@ -1,7 +1,7 @@
 """Before the loop lists a ticket as startable, this sorts each candidate into Ready to start or Propose to close, with a reason.
 The loop never closes a ticket: closing is the owner's reply (`close <n>`, run_loop.py --close) or the merge of a PR that marks it.
 
-Deterministic checks come first, each in its own function. What they leave undecided goes to one read-only `runpane ask` (the only
+Deterministic checks come first, each in its own function. What they leave undecided goes to one read-only headless model call, `ask_model` (the only
 node that needs judgement). When the answer is not one verdict word, the ticket goes to eligibility-pending.json, dispatch.json carries one `eligibility` task for the
 agent (assets/eligibility.md), and the agent answers with `eligibility.py --answer <key> <verdict>`, which caches the
 answer. Until then the ticket is "not checked" and stays in Ready to start. Answers are cached by ticket and last update, and each event
@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -24,7 +25,7 @@ from loop import ROOT, label
 LOOP = ROOT / 'plans/reports/loop'
 CACHE = LOOP / 'eligibility-cache.json'
 PENDING = LOOP / 'eligibility-pending.json'
-RUNPANE = os.environ.get('SF_RUNPANE') or 'runpane'
+ASK = os.environ.get('SF_ASK') or 'claude -p --model haiku'  # the headless model call; a test points it at nothing
 DEFAULTS = {'close_after_days': 60, 'model_calls': 30, 'model_timeout': 90, 'model_retry_minutes': 60}
 VERDICTS = {
     'ready': None,
@@ -46,7 +47,7 @@ ENDS_LIKE_A_PATH = re.compile(r'/$|\.\w+$')
 TRAILER = re.compile(r'(?im)^\s*Ticket:\s*#?(\d+)\b|\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b')
 
 
-# The queue keeper's rule (keeper.py, owner 2026-11-26): an open issue labelled `ready-for-agent` with none of these, every blocker
+# The ticket rule (owner 2026-11-26): an open issue labelled `ready-for-agent` with none of these, every blocker
 # closed, no open PR and no worker running for it is workable, and a workable ticket is always queued or running.
 WORKABLE_LABEL = 'ready-for-agent'
 HOLD_LABELS = ('needs-info', 'needs-triage', 'needs-human', 'ready-for-human', 'parked',
@@ -233,15 +234,15 @@ def save_json(data, path):
 
 
 def ask_model(ticket, text, timeout=DEFAULTS['model_timeout']):
-    """One read-only `runpane ask` for the ticket's verdict. Returns (verdict, None) when the model answered with one of VERDICTS, or
+    """One read-only headless model call (SF_ASK) for the ticket's verdict. Returns (verdict, None) when the model answered with one of VERDICTS, or
     (None, pause) when it answered anything else (the agent decides; `proposed` is its word if it was a verdict). (None, None) when
-    runpane is missing, failed or took too long. Nothing of the answer is printed."""
+    the command is missing, failed or took too long. Nothing of the answer is printed."""
     question = (
         'You sort tickets for a ticket loop. Answer with exactly one word: ready (the work is not built yet and nothing says it was '
         'replaced or dropped), done (the work is already built, merged or shipped) or obsolete (replaced, superseded, dropped or no '
         'longer wanted).\n\nTicket: ' + label(ticket) + '\n\n' + (text or '')[:4000]
     )
-    command = [RUNPANE, 'ask', '--agent', 'claude', '--model', 'haiku', '--prompt', question, '--timeout', f'{int(timeout)}s', '--json']
+    command = [*shlex.split(ASK), question]
     try:
         run = subprocess.run(command, text=True, capture_output=True, timeout=timeout + 30)
     except (subprocess.TimeoutExpired, OSError):
@@ -250,13 +251,10 @@ def ask_model(ticket, text, timeout=DEFAULTS['model_timeout']):
 
 
 def read_answer(code, out):
-    """What one `runpane ask --json` said: (verdict, None) for a one-word verdict, (None, {'proposed'}) for any other answer, else (None, None)."""
-    if code:
+    """What the model said: (verdict, None) for a one-word verdict, (None, {'proposed'}) for any other answer, else (None, None)."""
+    if code or not (out or '').strip():
         return None, None
-    try:
-        said = str(json.loads(out)['answer']).strip().lower().strip('.`*\'" \n')
-    except (ValueError, KeyError, TypeError):
-        return None, None
+    said = out.strip().lower().strip('.`*\'" \n')
     if said in VERDICTS:
         return said, None
     found = [word for word in VERDICTS if re.search(rf'\b{word}\b', said)]
