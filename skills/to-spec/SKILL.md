@@ -1,6 +1,6 @@
 ---
 name: to-spec
-description: "Turn the current conversation into a spec in $PANE_SCRATCH_DIR/spec.md and publish it to the project issue tracker, with an Interfaces & Seams section; stop before filing tickets."
+description: "Turn the current conversation into a spec in plans/spec/spec.md and publish it to the project issue tracker, with an Interfaces & Seams section; stop before filing tickets."
 disable-model-invocation: true
 ---
 
@@ -12,7 +12,7 @@ The issue tracker and triage label vocabulary should have been provided to you. 
 
 1. Explore the repo to understand the current state of the codebase, if you haven't already. Use the project's domain glossary vocabulary throughout the spec, and respect any ADRs in the area you're touching.
 
-2. If `$PANE_SCRATCH_DIR/spec-feedback.md` exists, read it first and address every revision note in it when updating the spec.
+2. If `plans/spec/spec-feedback.md` exists, read it first and address every revision note in it when updating the spec.
 
 3. Sketch out the seams at which you're going to test the feature. Existing seams should be preferred to new ones. Use the highest seam possible. If new seams are needed, propose them at the highest point you can. The fewer seams across the codebase, the better — the ideal number is one.
 
@@ -22,7 +22,7 @@ The issue tracker and triage label vocabulary should have been provided to you. 
    - Data flow / sequence diagram (using `mdxcn` framed ASCII in an untagged or `text` fenced block where helpful)
    - Prototype snippets when `prototype` was run to validate a state or UI question
 
-5. Write the full spec to **`$PANE_SCRATCH_DIR/spec.md`** (and publish or update the spec issue on the project's issue tracker when appropriate, applying `ready-for-agent`). Include the spec issue URL in `spec.md` when published.
+5. Write the full spec to **`plans/spec/spec.md`** (and publish or update the spec issue on the project's issue tracker when appropriate, applying `ready-for-agent`). Include the spec issue URL in `spec.md` when published.
 
 <spec-template>
 
@@ -85,4 +85,4 @@ Any further notes about the feature.
 
 ## Hand off
 
-**Do NOT run `to-tickets` inside `to-spec`.** Stop after writing `$PANE_SCRATCH_DIR/spec.md` (and publishing/updating the spec issue) so the owner can review `spec.html` and approve `## Interfaces & Seams` first. Ticket filing (`to-tickets` / `wayfinder`) happens only after approval, so clicking `Revise spec` never leaves stale tickets on the tracker.
+**Do NOT run `to-tickets` inside `to-spec`.** Stop after writing `plans/spec/spec.md` (and publishing/updating the spec issue) so the owner can review `spec.html` and approve `## Interfaces & Seams` first. Ticket filing (`to-tickets` / `wayfinder`) happens only after approval, so clicking `Revise spec` never leaves stale tickets on the tracker.

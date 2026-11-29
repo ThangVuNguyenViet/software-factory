@@ -160,7 +160,9 @@ class Gaps(unittest.TestCase):
     def test_a_still_missing_bullet_with_no_ticket_link_fails(self):
         done = self.check('\n## Still missing\n\n- Replies are not yet written by the model.\n')
         self.assertEqual(done.returncode, 1)
-        self.assertIn('Every stated gap and STUB has an open ticket: "Replies are not yet written by the model." (under Not done', done.stdout)
+        self.assertIn(
+            'Every stated gap and STUB has an open ticket: "Replies are not yet written by the model." (under Not done', done.stdout
+        )
 
     def test_with_a_link_to_an_open_ticket_it_passes(self):
         done = self.check('\n## Still missing\n\n- Replies are not yet written by the model (#104).\n', issues={104: 'open'})

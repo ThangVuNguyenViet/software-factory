@@ -41,7 +41,6 @@ class OneShip(unittest.TestCase):
             'SHIP_PAGE_KEY': str(self.state / 'key'),
             'SHIP_LEDGER_DIR': str(self.state / 'ledger'),
             'SHIP_GATE_LOCK': str(self.state / 'gate.lock'),
-            'PANE_SESSION_ID': 'pane-4',
             'SHIP_SYSCTL': 'true',
             'MERGE_BUTTON_PORT': '1',
             'GIT_AUTHOR_NAME': 't',
@@ -80,8 +79,6 @@ class OneShip(unittest.TestCase):
         self.assertEqual(self.receipt()['gate']['state'], 'passed')
         self.assertFalse(self.gh_log.exists(), 'the default path called gh')
         self.assertNotIn('deprecated', done.stderr)
-        reports = [line for line in self.ao_log.read_text().splitlines() if line.startswith('panels open')]
-        self.assertEqual(len(reports), 2, reports)
 
     def test_ship_local_is_the_old_name_and_does_the_same(self):
         done = self.ship(SHIP_LOCAL, '--pr', '7', '--page', str(self.page), '--base', 'main')

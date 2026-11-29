@@ -231,7 +231,7 @@ def lifecycle(source, title, labels=True, quality='showcase', chars=LABEL_CHARS,
             'animation': 'trace',
             'visual_preset': 'signal-flow',
             'quality_profile': quality,
-        },  # fmt: skip
+        },
         'mainPath': [ids[n] for n in path],
         'states': states,
         'transitions': transitions,
@@ -277,7 +277,10 @@ def no_sandbox_needed():
         return False
     if os.geteuid() == 0:
         return True
-    for flag, blocked in (('/proc/sys/kernel/apparmor_restrict_unprivileged_userns', '1'), ('/proc/sys/kernel/unprivileged_userns_clone', '0')):
+    for flag, blocked in (
+        ('/proc/sys/kernel/apparmor_restrict_unprivileged_userns', '1'),
+        ('/proc/sys/kernel/unprivileged_userns_clone', '0'),
+    ):
         try:
             if Path(flag).read_text().strip() == blocked:
                 return True
@@ -394,7 +397,7 @@ def sequence(source, title):
             'quality_profile': 'showcase',
             'column_fit': 'spread',
             'viewBox': [max(int(height * 1.8), 180 * len(names)), height],
-        },  # fmt: skip
+        },
         'participants': [{'id': ids[n], 'type': 'backend', 'label': short(label, LABEL_CHARS)} for n, label in names.items()],
         'messages': [
             {
@@ -404,7 +407,7 @@ def sequence(source, title):
                 'y': 170 + MESSAGE_STEP * k,
                 'label': short(label, 40),
                 **({'variant': 'return'} if back else {}),
-            }  # fmt: skip
+            }
             for k, (a, b, label, back) in enumerate(messages)
         ],
     }

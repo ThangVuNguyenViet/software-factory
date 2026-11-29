@@ -11,7 +11,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SHIP = ROOT / 'bin' / 'ship'
-CAPTURE = ROOT / 'procedures' / 'ticket' / 'scripts' / 'capture.py'
 UI_REVIEW = ROOT / 'review' / 'ui-review.mjs'
 sys.path.insert(0, str(ROOT / 'libexec'))
 
@@ -156,112 +155,6 @@ class GateCarry(Repo):
         self.main_moves('b.py')
         self.assertNotIn('carriedFrom', self.gate())
         self.assertEqual(self.runs(), ['lint', 'tests', 'web'])
-
-
-class UiCarry(Repo):
-    """The ticket run's capture step carries the pairs and the shipped UI review when the change and its screens are unchanged."""
-
-    REVIEW = 'commit: {commit}\nreviewer: independent\ndisposition: ship\n\n**Blocking**\n\n- None.\n\n**Notes**\n\n- None.\n\n**Pairs**\n\n- home: ship\n'
-
-    def setUp(self):
-        super().setUp()
-        # ship.json's ui block lands on main first, so a later main change to ship.json merges cleanly.
-        self.git('switch', '-q', 'main')
-        self.capture_log = self.root / 'captured'
-        self.write_config(
-            {
-                'ui': {
-                    'globs': ['web/**', 'web/*'],
-                    'capture': f'echo cap >> {self.capture_log} && mkdir -p "$SHIP_REPORT/pairs" && printf x > "$SHIP_REPORT/pairs/home-before.png" && printf y > "$SHIP_REPORT/pairs/home-after.png"',
-                }
-            }
-        )
-        self.git('commit', '-qam', 'ui config')
-        self.git('switch', '-q', 'work')
-        self.git('merge', '-q', '--ff-only', 'main')
-        (self.repo / 'web' / 'app.ts').write_text('pr\n')
-        self.git('add', '.')
-        self.git('commit', '-qm', 'the PR changes a screen')
-
-    def capture(self, report):
-        report.mkdir(parents=True, exist_ok=True)
-        done = subprocess.run(
-            [sys.executable, str(CAPTURE)], input=json.dumps({'state': {'report': str(report)}}), cwd=CAPTURE.parent,
-            env={**self.env, 'AIP_WORKDIR': str(self.repo)}, text=True, capture_output=True, check=False,
-        )  # fmt: skip
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout)
-
-    def ship_review(self, report):
-        """What ui_check.py does on a shipped review: keep the pairs and the review under the change id."""
-        import carry
-
-        head = self.git('rev-parse', 'HEAD')
-        (report / 'ui-review.md').write_text(self.REVIEW.format(commit=head))
-        cwd = os.getcwd()
-        os.chdir(self.repo)
-        try:
-            os.environ['SHIP_GATE_CACHE'] = self.env['SHIP_GATE_CACHE']
-            carry.keep_ui(carry.change_of('main'), report, head)
-        finally:
-            os.chdir(cwd)
-            os.environ.pop('SHIP_GATE_CACHE', None)
-
-    def check(self, report, change=None):
-        args = ['node', str(UI_REVIEW), '--report', str(report), '--commit', self.git('rev-parse', 'HEAD'), '--json']
-        return subprocess.run(args + (['--change', change] if change else []), capture_output=True, text=True, check=False)
-
-    def captures(self):
-        return len(self.capture_log.read_text().split()) if self.capture_log.exists() else 0
-
-    def test_a_main_merge_away_from_the_screens_carries_the_pairs_and_the_review(self):
-        first = self.root / 'r1'
-        self.assertEqual(self.capture(first)['screens'], 'captured')
-        self.ship_review(first)
-        before = self.git('rev-parse', 'HEAD')
-        self.main_moves('b.py')
-        second = self.root / 'r2'
-        got = self.capture(second)
-        self.assertEqual((got['screens'], got['pairs'], self.captures()), ('carried', ['home'], 1))
-        review = (second / 'ui-review.md').read_text()
-        self.assertIn(f'carried-from: {before}', review)
-        change = review.split('change: ')[1].split()[0]
-        self.assertEqual(self.check(second, change).returncode, 0, self.check(second, change).stderr)
-        self.assertNotEqual(self.check(second, 'another').returncode, 0)
-
-    def test_a_main_merge_into_the_ui_globs_captures_again(self):
-        first = self.root / 'r1'
-        self.capture(first)
-        self.ship_review(first)
-        self.main_moves('web/theme.ts', text='dark\n')
-        self.assertEqual(self.capture(self.root / 'r2')['screens'], 'captured')
-        self.assertEqual(self.captures(), 2)
-
-    def test_an_unshipped_review_is_never_carried(self):
-        self.capture(self.root / 'r1')
-        self.main_moves('b.py')
-        self.assertEqual(self.capture(self.root / 'r2')['screens'], 'captured')
-
-    def test_a_main_merge_into_ship_json_captures_again(self):
-        first = self.root / 'r1'
-        self.capture(first)
-        self.ship_review(first)
-        config = json.loads((self.repo / 'ship.json').read_text())
-        self.git('switch', '-q', 'main')
-        self.commit('ship.json', json.dumps({**config, 'timeoutMinutes': 30}))
-        self.git('switch', '-q', 'work')
-        self.git('merge', '-q', '--no-edit', 'main')
-        self.assertEqual(self.capture(self.root / 'r2')['screens'], 'captured')
-
-    def test_a_brace_glob_or_a_non_ascii_path_on_main_is_a_ui_file(self):
-        config = json.loads((self.repo / 'ship.json').read_text())
-        config['ui']['globs'] = ['web/**/*.{ts,css}', 'web/*.{ts,css}']
-        self.commit('ship.json', json.dumps(config))  # on the PR: a new change id, captured fresh
-        first = self.root / 'r1'
-        self.assertEqual(self.capture(first)['screens'], 'captured')
-        self.ship_review(first)
-        self.main_moves('web/thème.css', text='dark\n')
-        self.assertEqual(self.capture(self.root / 'r2')['screens'], 'captured')
 
 
 class UiPath(unittest.TestCase):

@@ -23,6 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'libexec'))
 import merge_checks
+
 BEGIN = '<!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/merge-checks.json there, never here) -->'
 END = '<!-- sdlc:end -->'
 MODES = ('required', 'optional')

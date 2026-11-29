@@ -34,7 +34,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import archify_graph  # noqa: E402
+import archify_graph
 
 TYPES = ('architecture', 'workflow', 'sequence', 'dataflow', 'lifecycle', 'erd', 'class', 'tree', 'timeline', 'waterfall')
 NO_ARCHIFY = 'archify is not installed on this Mac, so this graph is drawn from its Mermaid source.'
@@ -81,7 +81,7 @@ def files_of(diff):
             continue
         elif line.startswith('new file mode'):
             current['new'] = True
-        elif line.startswith('+++ ') or line.startswith('--- '):
+        elif line.startswith(('+++ ', '--- ')):
             continue
         elif line.startswith('+'):
             current['added'].append(line[1:])

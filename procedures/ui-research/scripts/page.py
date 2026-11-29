@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Draws the owner's UI references review page: each reference's desktop and phone screenshots, its site name and link and what we
 take from it, labelled product screen or docs page, product screens first, then best fit to the product's style. Few words, mostly
-screenshots. A read-only page: it holds no script and no capability, and the owner's verdicts are given on Pane Approvals cards
-(ask_verdicts.py), never on the page. A reference that already has a verdict shows it. It is written beside references.json, which the
+screenshots. A read-only page: it holds no script and no capability, and the owner's verdicts are given at owner gate 2, never on
+the page. A reference that already has a verdict shows it. It is written beside references.json, which the
 ship check exempts, so drawing it needs no research first.
 
 stdin:  {"state": {"folder": str, "topic": str, "references_file": str, "direction": str}}
 stdout: {"page": str, "files": {published path: source path}}
 
-The step that asks opens the page beside the run in Pane (runpane panels open) and attaches it to the ticket's to-do.
+The step that asks opens the page beside the run in Orca's browser.
 Screenshots are linked relative to the page, so it still shows them once committed with its shots/ folder.
 """
 

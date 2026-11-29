@@ -50,10 +50,9 @@ import ledger
 import merge_event
 
 sys.path.insert(0, str(ROOT / 'libexec'))
+import merge_checks  # check 2, the owner's Merge answer for the head (an Orca decision gate)
 import same_change
 import train_progress
-
-import merge_checks  # check 2, the owner's Merge answer for the head (an Orca decision gate)
 
 GH = os.environ.get('SHIP_MERGE_GH') or 'gh'
 SDLC_CHECK = os.environ.get('SDLC_CHECK') or str(ROOT / 'libexec' / 'sdlc-check')

@@ -71,23 +71,6 @@ class Progress(unittest.TestCase):
         self.assertTrue(status['at'].endswith('Z'))
         self.assertEqual(train_progress.current('o/r', env=self.env)['line'], 'stopped #8: fails at tests')
 
-    def test_the_line_is_the_sessions_progress_note_never_a_notify_or_a_report(self):
-        with mock.patch.dict(os.environ, self.env):
-            train_progress.Progress('o/r').rebasing(3)
-        calls = self.calls()
-        self.assertEqual(len(calls), 1, calls)
-        self.assertEqual(calls[0]['argv'][:4], ['sessions', 'update', '--session', SESSION])
-        self.assertEqual(json.loads(calls[0]['stdin']), {'nextAction': 'Merge train o/r: rebasing #3'})
-        self.assertFalse([c for c in calls if c['argv'][0] in ('notify', 'report')])
-
-    def test_the_session_is_the_callers_when_none_is_named(self):
-        env = {k: v for k, v in self.env.items() if k != 'LOCAL_CI_SESSION'}
-        with mock.patch.dict(os.environ, {**env, 'PANE_SESSION_DIR': f'/x/sessions/{SESSION}'}):
-            os.environ.pop('LOCAL_CI_SESSION', None)
-            os.environ.pop('PANE_ORCHESTRATION_SESSION_ID', None)
-            train_progress.Progress('o/r').rebasing(3)
-        self.assertEqual(self.calls()[0]['argv'][3], SESSION)
-
     def test_no_session_or_no_runpane_still_writes_the_files_and_says_nothing(self):
         for env in ({**self.env, 'LOCAL_CI_SESSION': ''}, {**self.env, 'PANE_RUNPANE_BIN': str(self.root / 'missing-runpane')}):
             with self.subTest(env=env), mock.patch.dict(os.environ, env):

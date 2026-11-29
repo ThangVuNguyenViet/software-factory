@@ -5,14 +5,13 @@
 //   node lint/check-ship-provider-neutral.mjs [root]
 //
 // loop/scripts/harness.py is the one place a provider may be named (the publishers it used to share were retired with sf#351: review pages
-// open in Pane): one adapter per harness for what runs and what starts, with propose-only when none can be reached. Tests are not scanned, and neither are
+// open in Orca): one adapter per harness for what runs and what starts, with propose-only when none can be reached. Tests are not scanned, and neither are
 // skills/*/source/, the verbatim copies a skill was compiled from, kept as they were for provenance. Only files git tracks or would
 // track are read (lint/listed-files.mjs): an ignored .pyc a test run left behind is not source.
 //
-// Pane is not a harness here (owner, 2026-11-19, sf#248 option B+): it is the factory floor every run needs, the way every run needs git
-// and GitHub, and its Profiles run Pi, Claude Code or any other agent CLI in its steps. So the ship procedure may depend on Pane and name
-// it; it still names no single agent harness or provider. Which files may call Pane itself (runpane) is the sf-pane binding's boundary,
-// a check of its own (sf#288).
+// Orca is not a harness here (owner, 2026-11-29): it is the factory floor every run needs, the way every run needs git and GitHub, and its
+// workers run Pi, Claude Code or any other agent CLI. So the ship procedure may depend on Orca and name it; it still names no single
+// agent harness or provider.
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +20,7 @@ import { listedFiles } from './listed-files.mjs';
 export const SCANNED = ['ship', 'loop', 'skills'];
 
 /** The workbench every run needs (sf#287): never a finding, in the core or anywhere scanned. */
-export const WORKBENCH = 'Pane';
+export const WORKBENCH = 'Orca';
 
 /** The ticket loop's harness adapters, the loop's one place for harness and provider names. */
 export const ADAPTERS = ['loop/scripts/harness.py'];

@@ -1,12 +1,10 @@
 {
  "findings": {
-  "libexec/ratchet": {
-   "I001": 1,
+  "bin/ship": {
+   "PLW1509": 1,
    "PLW1510": 1
   },
-  "bin/ship": {
-   "PLW1508": 1,
-   "PLW1509": 1,
+  "libexec/ratchet": {
    "PLW1510": 1
   },
   "tests/test_ratchet.py": {
@@ -14,9 +12,6 @@
   },
   "tests/test_ship.py": {
    "PLW1510": 1
-  },
-  "tests/test_skill_run.py": {
-   "PLW1510": 3
   }
  },
  "linter": "ruff"

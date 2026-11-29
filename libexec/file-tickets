@@ -19,7 +19,7 @@ tickets.yaml:
       blocked_by: [404, owner/repo#12]     # keys of tickets in this file, issue numbers in `repo`, or owner/repo#n
 
 A `task` ticket's body must have a `Base:` line naming the existing code or published artifact it builds on (a path in the
-repository, a path on this Mac, a URL), or `Base: none (new: <why>)` for work with nothing to build on; pane/steps/matt-ticket reads
+repository, a path on this Mac, a URL), or `Base: none (new: <why>)` for work with nothing to build on; the ticket loop reads
 it before any build. A task ticket without one is refused before anything is filed.
 
 It is idempotent on the title: a ticket whose exact title is already an issue in `repo`, open or closed, is not created again, and a
@@ -49,7 +49,7 @@ except ImportError:
 
 GH = os.environ.get('FACTORY_GH', 'gh')
 TYPES = ('research', 'prototype', 'grilling', 'task')
-BASE_LINE = re.compile(r'^[ \t>*_-]*\**base\**[ \t]*:\**[ \t]*\S', re.IGNORECASE | re.MULTILINE)  # the line pane/ticket_base.py reads
+BASE_LINE = re.compile(r'^[ \t>*_-]*\**base\**[ \t]*:\**[ \t]*\S', re.IGNORECASE | re.MULTILINE)  # the line the build brief reads
 
 
 def gh(*arguments, body=None):

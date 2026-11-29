@@ -17,7 +17,7 @@ ready PR until a review page marks its head, so refusing the page for it would n
 commit status other than ship/reviewed, still refuses. PR_READY_REVIEW_CHECKS (comma-separated)
 names the review gate's check runs; the default covers hackathon's and software-factory's.
 
-It only reads: every call is one plain `gh api` GET on REST (loop/scripts/gh_rest.py), asked once (sf#343: Pane's PR watch carries the polling load, so
+It only reads: every call is one plain `gh api` GET on REST (loop/scripts/gh_rest.py), asked once (sf#343: nothing polls, so
 there is no cache or quota floor here). PR_READY_GH replaces the gh binary.
 
 A page shows its commit as one of: <meta name="ship-review" content="commit=SHA">, <meta name="pr-head" content="SHA">,
@@ -40,8 +40,8 @@ gh_rest.GH = os.environ.get('PR_READY_GH') or gh_rest.GH
 
 READY = ('CLEAN', 'HAS_HOOKS')
 WHY = {
-    'DIRTY': "it conflicts with its base; babysit-pr in the PR's Pane rebases it",
-    'BEHIND': "its branch is behind its base; babysit-pr in the PR's Pane rebases it",
+    'DIRTY': "it conflicts with its base; the PR's worker rebases it",
+    'BEHIND': "its branch is behind its base; the PR's worker rebases it",
     'BLOCKED': 'a required check or review blocks it',
     'UNSTABLE': 'a check failed',
     'DRAFT': 'it is a draft',

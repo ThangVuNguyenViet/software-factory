@@ -50,7 +50,7 @@ class ShipMerge(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name) / 'local-ci'
-        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': tmp.name, 'PANE_SESSIONS_DB': os.path.join(tmp.name, 'no-pane.db'),
+        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': tmp.name, 'SHIP_ORCA_DB': os.path.join(tmp.name, 'no-orca.db'),
                                            'LOCAL_CI_DIR': str(self.state), 'LOCAL_CI_SESSION': ''})  # fmt: skip
         env.start()
         self.addCleanup(env.stop)
@@ -94,7 +94,7 @@ class ShipMerge(unittest.TestCase):
         gh = FakeGitHub()
         self.ship(gh, notes=['missing: research (Research checked and saved)'])
         self.assertNoComment(gh)
-        self.assertIn('The SDLC merge gate said: missing: research', self.notes()['ship-merge']['text'])
+        self.assertIn('The merge checks said: missing: research', self.notes()['ship-merge']['text'])
         self.assertIn('Note: missing: research (Research checked and saved)', self.said)
         self.assertEqual(len(self.fired), 1)
 
@@ -225,7 +225,7 @@ class ShipMerge(unittest.TestCase):
         import ledger
 
         gh = FakeGitHub(number=8)
-        with self.assertRaisesRegex(ship_merge.Refused, 'o/r#8 has no decision for head aaaaaaaaaaaa'):
+        with self.assertRaisesRegex(ship_merge.Refused, 'o/r#8 has no Merge answer for head aaaaaaaaaaaa'):
             ship_merge.ship('o/r', 8, HEAD, gh=gh, notes_of=lambda repo, pr: [], fire=lambda *a, **k: {}, out=print, sleep=lambda s: None)
         self.assertFalse([c for c in gh.calls if str(c[2]).endswith('/merge')], 'nothing merged')
         ledger.record_decision('o/r', 8, HEAD, 'Merge', via='card', by='you')
@@ -239,7 +239,7 @@ class ShipMerge(unittest.TestCase):
 
         moved = 'b' * 40  # the send-back's fix pushed to the same PR
         gh = FakeGitHub(head={'sha': moved, 'ref': 'feature'})
-        with self.assertRaisesRegex(ship_merge.Refused, 'no decision for head bbbbbbbbbbbb'):
+        with self.assertRaisesRegex(ship_merge.Refused, 'no Merge answer for head bbbbbbbbbbbb'):
             self.ship(gh, commit=moved)
         ledger.record_decision('o/r', 7, moved, 'Send back', via='card')
         with self.assertRaisesRegex(ship_merge.Refused, 'was decided Send back, not Merge'):
@@ -257,7 +257,7 @@ class ShipMerge(unittest.TestCase):
             ship_merge.run = fake(1, 'o/r#7 may not merge:\n  missing: ticket\n')
             self.assertEqual(ship_merge.sdlc_notes('o/r', 7), ['o/r#7 may not merge:', 'missing: ticket'])
             ship_merge.run = fake(2, 'GitHub could not be read')
-            self.assertEqual(ship_merge.sdlc_notes('o/r', 7), ['the SDLC merge gate could not run (GitHub could not be read)'])
+            self.assertEqual(ship_merge.sdlc_notes('o/r', 7), ['the merge checks could not run (GitHub could not be read)'])
         finally:
             ship_merge.run = original
 

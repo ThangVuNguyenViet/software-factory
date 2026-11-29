@@ -3,10 +3,7 @@
 
 The loop's merge reaction is `loop/scripts/on_github.py --event merge --repo OWNER/NAME --pr N`: it records the merge (after_merge.py),
 runs the loop, which proposes what can start in plans/reports/loop/needs-review.md (nothing is posted on GitHub). The terminal ship
-command (bin/ship merge, which sf-step's merge runs) and the Merge button (bin/ship merge-button) fire it right after their merge; for a
-merge made elsewhere, the `pr.merged` event of the PR's Pane watch (`runpane pr watch`, sf#343) is the signal: `merge_event.py follow`
-(launchd/dev.dartdesk.merge-follow.plist) streams Pane's pr.merged events (`runpane watch --follow`, a named cursor, so a restart misses
-none) and fires the event for each PR of a watched repository. No poller of ours reads GitHub. on_github.py runs the loop once per
+command (bin/ship merge, which sf-step's merge runs) and the Merge button (bin/ship merge-button) fire it right after their merge. A merge made elsewhere is fired by hand with `merge_event.py fire`. No poller of ours reads GitHub. on_github.py runs the loop once per
 merge whichever comes first (ledger.loop_ran).
 
 The repositories are the ones the loop reads (loop/ticket-sources.json, each `remote`) and software-factory itself.
@@ -16,7 +13,6 @@ SF_REPOS (OWNER/NAME,...) overrides; REACTOR_REPOS, its old name, still works.
   merge_event.py fire --repo OWNER/NAME --pr N [--wait]
                                                run the merge event for that PR, detached unless --wait (its output goes to the
                                                ledger folder's merge-events.log)
-  merge_event.py follow                        stream Pane's pr.merged events and fire the merge event for each watched PR
 """
 
 import argparse

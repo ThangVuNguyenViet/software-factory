@@ -74,7 +74,7 @@ def stamp(repo):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('--repo', default=os.environ.get('PANE_WORKSPACE_PATH') or os.getcwd())
+    parser.add_argument('--repo', default=os.getcwd())
     parser.add_argument('--if-needed', action='store_true', help="pass at once when this commit's tree already passed")
     args = parser.parse_args(argv)
     repo = Path(args.repo).resolve()

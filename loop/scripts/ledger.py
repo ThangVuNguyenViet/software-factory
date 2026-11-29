@@ -11,7 +11,7 @@ Layout under SHIP_LEDGER_DIR (default ~/.dsh/state/ship-ledger):
   reviewed/<owner>__<name>#<pr>.json      {"sha": the commit the page showed, "page": ..., "at": ..., "history": [...]}
   decisions/<owner>__<name>#<pr>@<sha>.json  the answer on that head's own card: {"pick": Merge|Send back|Hold, "page", "via",
                                           "note", "by", "at", "approval"?, "patchId"?}; every merge path refuses a head with no Merge
-                                          by the person here or in Pane's approvals (fix 8, sf#412: pane/open_prs.py merge_refusal)
+                                          by the person here or in a resolved Orca decision gate (libexec/merge_checks.py)
   merges/<owner>__<name>#<pr>@<sha>.json  the claim: {"source", "at", ...}, then the outcome once handled
   merges/<owner>__<name>#<pr>@<sha>.acks.jsonl   one line per later path that found the claim
   locks/<owner>__<name>#<pr>.lock         held while the merge button works on a PR, so two clicks never merge twice
@@ -21,7 +21,7 @@ Layout under SHIP_LEDGER_DIR (default ~/.dsh/state/ship-ledger):
 
 No script posts a PR or issue comment (owner, 2026-11-17: "I'm the solo dev, only me here").
 What a comment used to say is printed by the run and appended to notes.jsonl ({at, repo, pr, kind, head, text}; text null clears the
-kind's note for that PR). Nothing lists them any more: the owner's list is Pane's to-dos (sf#344), and a note is read from this file.
+kind's note for that PR). Nothing lists them any more: a note is read from this file.
 
 The local review receipt (schema ship-local-receipt/1, agreed with software-factory-35 on 2026-11-12) is what the Merge button merges on,
 instead of GitHub CI: {schema, repo, pr, head, base, page, pageSha256, merge, gate: {state, position, commit, steps}, session, reported,
@@ -92,8 +92,8 @@ def decision_path(repo, pr, sha):
 def record_decision(repo, pr, sha, pick, page=None, via=None, note='', by=None, approval=None, patch_id=None):
     """The answer on the PR's own card (Merge, Send back or Hold) for the exact head its page showed (fix 8, owner 2026-11-26: baron
     #96-#98 merged with no page or card). A later head has no decision until its own page gets its own card. `by` is who answered
-    ('you' for the person, 'autopilot', ...; None when the step could not tell), `approval` the Pane card's id and `patch_id` the
-    change's patch-id: pane/open_prs.py `merge_refusal` merges only on the person's Merge (sf#412)."""
+    ('you' for the person, 'autopilot', ...; None when the step could not tell), `approval` the Orca gate's id and `patch_id` the
+    change's patch-id: libexec/merge_checks.py `merge_refusal` merges only on a Merge answer."""
     if not re.fullmatch(r'[0-9a-f]{40}', sha or ''):
         raise ValueError(f'a decision is for a full head sha, not {sha!r}')
     record = {'pick': pick, 'page': page, 'via': via, 'note': note, 'by': by, 'at': now()}
@@ -156,7 +156,7 @@ def loop_ran(repo, pr):
 
 
 def record_loop_ran(repo, pr, **facts):
-    """Notes that the loop ran for this merge, so a second merge event (a Pane's pr.merged reaction after the ship command fired it) only
+    """Notes that the loop ran for this merge, so a second merge event (a hand-fired event after the ship command fired it) only
     acknowledges it instead of running the loop twice."""
     _write_atomic(loop_ran_path(repo, pr), {'at': now(), **facts})
 

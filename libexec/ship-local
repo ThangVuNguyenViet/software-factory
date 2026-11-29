@@ -6,14 +6,13 @@ no GitHub REST or GraphQL call. `libexec/ship-local` is the old name: run direct
 
 Run in the PR's worktree, with the review page FILE built (bin/ship review-page build) and everything committed. It:
   1. writes the local Merge link for HEAD (bin/ship merge-button's link: the ledger records that the page shows HEAD), and
-     a signed receipt (ship-local-receipt/1, below) with the gate not yet started (state queued: waiting for the ship-gate lock);
+     a signed receipt (ship-local-receipt/1, below) with the gate not yet started (state queued: waiting for the gate);
   2. stamps FILE (ship/stamp.mjs) with the head sha, the PR link, the Merge link and the gate's state, and posts it to the worker's
-     thread through the worker's harness (loop/scripts/harness.py post_page; a harness without a thread says where the page is), so
+     thread where the worker reports it (the page's path), so
      the owner has the page while the gate waits;
-  3. runs `bin/ship gate` (one gate at a time on the Mac, through runpane lock ship-gate), and when it ends restamps the page, rewrites the receipt with the
+  3. runs `bin/ship gate` (one gate per worktree), and when it ends restamps the page, rewrites the receipt with the
      gate's result and posts the page once more with that result;
---no-gate skips step 3 (a page for a gate that already passed on HEAD is written as passed). The code review is the ticket profile's
-review step (pane/profiles), not a step here.
+--no-gate skips step 3 (a page for a gate that already passed on HEAD is written as passed). The code review is the code-review skill, not a step here.
 
 The receipt (agreed with software-factory-71, whose Merge button reads it):
   <report>/review-receipt.json, <page>.receipt.json, and ${SHIP_LEDGER_DIR:-~/.dsh/state/ship-ledger}/receipts/<owner>__<name>#<pr>@<head>.json,
@@ -43,7 +42,6 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / 'loop' / 'scripts'))
 
-import harness
 import ledger
 
 SCHEMA = 'ship-local-receipt/1'
@@ -153,9 +151,8 @@ def stamp(report, page, gate_state, position):
 
 
 def post(page, receipt, note):
-    """Posts the page to the worker's thread with the Merge link, through the worker's harness; returns when, or None when it has no
-    thread (the page stays where it is, and the PR description links it)."""
-    return harness.here().post_page(page, f'{note} Merge this commit: {receipt["merge"]}')
+    """Says where the page is with the Merge link (the worker reports it to its coordinator); returns None: nothing is posted anywhere."""
+    print(f'{note} Review page: {page}. Merge this commit: {receipt["merge"]}')
 
 
 def gate_from(report, head):
@@ -203,7 +200,7 @@ def main(argv=None, prog=None):
         'base': git('merge-base', 'HEAD', base_branch) or None,
         'page': str(page),
         'merge': merge,
-        'session': harness.here().session,
+        'session': None,
         'reported': None,
     }
 

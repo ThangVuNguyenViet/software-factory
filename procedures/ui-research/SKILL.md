@@ -1,6 +1,6 @@
 ---
 name: ui-research
-description: "Stage 1 of the SDLC, for BIG UI work only (a new UI file, 4 or more UI files, or 150 or more UI lines, ship.json ui.big; a small UI edit skips it), before building such a screen or page: study real products. Crawl every page of each product's site into crawl.json with every visited and unread url and why, screenshot each layout, list the four to six jobs on the screen, try each product for real (the owner signs in) and do every job in every product, with its empty, filled, error and settings screens, into walkthrough.json with a job-by-product comparison, write research.md citing every page read, write the best walked screen per job into references.json in the ui.research folder, and open a references page in Pane, the owner marking each good, bad or neutral on Approvals cards (bin/sdlc reference-verdicts copies them onto the ticket; bin/sdlc-check --gate start refuses a UI ticket until each is judged). bin/ship ui-references refuses UI work until references.json exists."
+description: "The UI research step (used by research-and-product-design), for BIG UI work only (a new UI file, 4 or more UI files, or 150 or more UI lines, ship.json ui.big; a small UI edit skips it), before building such a screen or page: study real products. Crawl every page of each product's site into crawl.json with every visited and unread url and why, screenshot each layout, list the four to six jobs on the screen, try each product for real (the owner signs in) and do every job in every product, with its empty, filled, error and settings screens, into walkthrough.json with a job-by-product comparison, write research.md citing every page read, write the best walked screen per job into references.json in the ui.research folder, and open a references page, the owner marking each good, bad or neutral at owner gate 2 (bin/sdlc reference-verdicts copies them onto the ticket). bin/ship ui-references refuses UI work until references.json exists."
 metadata:
   aip-version: "0.6a1"
 ---
@@ -302,7 +302,7 @@ steps:
 
   - name: page
     kind: execution
-    description: Draw the owner's references page beside references.json, read-only (the verdicts are given on Pane Approvals cards).
+    description: Draw the owner's references page beside references.json, read-only (the verdicts are given by the owner at owner gate 2).
     inputs:
       - name: folder
         type: string
@@ -325,7 +325,7 @@ steps:
 
   - name: owner
     kind: client_task
-    description: Open the page beside the run in Pane, ask the owner for each verdict on Approvals cards, put the verdicts on the ticket and carry the references into the PR.
+    description: Open the page beside the run in Orca's browser, get the owner's verdict on each reference (raised at owner gate 2 by research-and-product-design), put the verdicts on the ticket and carry the references into the PR.
     inputs:
       - name: page
         type: string
@@ -339,26 +339,7 @@ steps:
     outputs:
       - name: shown
         type: boolean
-        description: True once the page is open in Pane and the verdicts are on the ticket.
-    inputs_to: card
-
-  - name: card
-    kind: execution
-    description: >
-      End the research with its decision card (pane/review_card.py), "Are these changes good?" with 3 answers, the recommended
-      one, tagged recommended, "Build the screen from the references marked good"; through the orchestrator in a Pane
-      Session, else notify.
-    inputs:
-      - name: page
-        type: string
-      - name: shown
-        type: boolean
-    script: scripts/card.py
-    timeout: 86400
-    outputs:
-      - name: decided
-        type: string
-        description: build, again or stop, the owner's answer on the card.
+        description: True once the page is open and the verdicts are on the ticket.
     inputs_to: end
 
   - name: end
@@ -373,8 +354,6 @@ steps:
         type: string
       - name: shown
         type: boolean
-      - name: decided
-        type: string
 
 anti_patterns:
   - Researching a product from its home page alone, or from memory; the crawl reads every page and the write-up cites them.
@@ -390,6 +369,5 @@ anti_patterns:
   - Using a template gallery, a Dribbble shot or our own earlier page as a reference.
   - A takeaway that cannot be checked, such as "clean and modern".
   - Writing references.json by hand instead of through the write step.
-  - Ending the research without its decision card; the card step asks it, and end needs its answer.
-  - Asking for the owner's verdicts anywhere but Pane Approvals cards (never a claude.ai artifact or browser storage), or building from a reference the owner marked bad or neutral.
+  - Taking the owner's verdicts from anywhere but the owner's own answer (never browser storage), or building from a reference the owner marked bad or neutral.
 ```

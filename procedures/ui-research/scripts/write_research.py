@@ -10,7 +10,7 @@ stdout: {"research_file": str, "research_line": str}
 Every point cites a source. A source on a product's own site must be a page the crawl visited, so no claim rests on a page nobody read;
 a page on another site (a review, a changelog elsewhere) is allowed and marked as off the site. A finding for a product the crawl did not
 read, or a point with no source, fails the step with each problem named. research_line is the line to paste on the ticket: it names the
-write-up, crawl.json and walkthrough.json, which bin/sdlc-check looks for.
+write-up, crawl.json and walkthrough.json.
 """
 
 import datetime

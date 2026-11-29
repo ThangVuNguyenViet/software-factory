@@ -1,6 +1,6 @@
 # The loop's runner on the Mac
 
-**Retired 2026-11-13: no GitHub Actions, so no runner.** Merges reach `loop/scripts/on_github.py`, which runs the loop, from the ship merge paths, and a merge made elsewhere reaches the PR's Pane as the `pr.merged` event of its watch (`runpane pr watch`, sf#343), which `loop/scripts/merge_event.py follow` (launchd `dev.dartdesk.merge-follow`) turns into the merge event. Our own GitHub pollers are retired. The runner setup below is kept for history only; unregister the runner. The loop starts the next unblocked tickets by itself within loop.yaml's `autostart` room, and the owner's `start <n>` starts one at once, each as an AO worker session (`ao spawn --project <p> --issue <n>`). AO owns the session and its worktree; the owner merges from the review page's local Merge link.
+**Retired 2026-11-13: no GitHub Actions, so no runner.** Merges reach `loop/scripts/on_github.py`, which runs the loop, from the ship merge paths, and a merge made elsewhere is fired by hand with `loop/scripts/merge_event.py fire`. Our own GitHub pollers are retired. The runner setup below is kept for history only; unregister the runner. The loop starts the next unblocked tickets by itself within loop.yaml's `autostart` room, and the owner's `start <n>` starts one at once, each as an AO worker session (`ao spawn --project <p> --issue <n>`). AO owns the session and its worktree; the owner merges from the review page's local Merge link.
 
 ```mermaid
 flowchart LR

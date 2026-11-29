@@ -20,9 +20,8 @@ Earlier retros found real waste and nothing changed. Their recommendations were 
 
 For any retro about cost, time, waiting or tokens, read these before any transcript.
 
-- **Cost, across every session.** Run `"$PANE_RUNPANE_BIN" panes cost --json` (tokens and estimated cost per Pane, last 30 days; `--repo` narrows it) and `"$PANE_RUNPANE_BIN" profiles runs --json` (each run's profile, state and step). `$SF/bin/ship runs` lists the detached ship runs.
+- **Cost, across every session.** Read Pi's session files with `$SF/bin/loop pi-cost <resumeId>` (tokens by model) and `orca orchestration task-list` / `run-list` (each run's task and state). `$SF/bin/ship runs` lists the detached ship runs.
 - **The procedure that started each run.** These are the places that call `bin/ship gate`. For each gate run you counted, find the line that fired it and ask why it fires, not only how to make it cheaper.
-  - `$SF/procedures/ticket/SKILL.md` and its `scripts/`
   - `$SF/bin/ship`: `gate()`, the tree cache and the change-id carry
   - `$SF/libexec/ship-merge`
   - the project's own `scripts/ship/`, if it has one

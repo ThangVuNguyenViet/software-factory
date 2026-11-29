@@ -1,8 +1,8 @@
 """What the ticket loop's scripts share: the tickets, the proposal and the owner's review list. No model; GitHub is read through REST
 only (loop/scripts/gh_rest.py: one plain `gh api` read per list; GraphQL's quota ran out on 2026-11-12 and stopped every run),
-the work in progress through the harness in use (harness.py: Pane).
+the work in progress (none: Orca workers are the coordinator's).
 The loop never edits a ticket. With loop.yaml `autostart.launch: true` it starts the next unblocked tickets itself, within `autostart`'s room;
-with `launch: false` nothing starts without the owner's `start <n>`. A started ticket is whatever the harness starts (launch.py).
+with `launch: false` nothing starts without the owner's `start <n>`. A started ticket is a task the coordinator hands to an Orca worker.
 A ticket's status comes from its GitHub issue. A legacy ticket file counts only while no issue carries it."""
 import json
 import os
@@ -419,7 +419,7 @@ def proposal(startable, pulls, days=days_since_commit):
 
 def start_tasks(wanted, every, agent, pulls=None):
     """The `start` tasks for what the owner named: `469`, or `software-factory#469` where the number repeats. Anything that cannot start now is refused.
-    A ticket an open PR already carries is not continued here: its start opens in the Pane that holds that PR's branch (sf#342)."""
+    A ticket an open PR already carries is not continued here: its worker continues on that PR's branch."""
     startable = sweep(every, 0)['startable']
     picked = []
     for name in wanted:

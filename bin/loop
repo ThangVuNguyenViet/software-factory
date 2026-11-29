@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""loop: the factory's setup and a Pi step's cost (sf#185). The loop itself is loop/scripts/; Pane watches PRs (`runpane pr watch`, sf#343).
+"""loop: the factory's setup and a Pi step's cost (sf#185). The loop itself is loop/scripts/.
 
   loop pi-cost RESUMEID|FILE [--sessions-dir D]   a Pi step's tokens by model from its session file (JSON)
   loop start-context [--runs N] [--json F]        the tokens a new Claude Code session loads, per setup (sf#249; --transcript F: one already run)

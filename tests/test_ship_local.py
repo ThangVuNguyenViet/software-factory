@@ -56,7 +56,6 @@ class ShipLocal(unittest.TestCase):
             'SHIP_PAGE_KEY': str(self.state / 'key'),
             'SHIP_LEDGER_DIR': str(self.state / 'ledger'),
             'SHIP_GATE_LOCK': str(self.state / 'gate.lock'),
-            'PANE_SESSION_ID': 'pane-4',
             'SHIP_SYSCTL': 'true',
             'MERGE_BUTTON_PORT': '1',
             'GIT_AUTHOR_NAME': 't',
@@ -107,8 +106,7 @@ class ShipLocal(unittest.TestCase):
         self.assertEqual(receipt['pageSha256'], hashlib.sha256(self.page.read_bytes()).hexdigest())
         self.assertIn(f'sha={self.head}', receipt['merge'])
         self.assertNotIn('checkout=', receipt['merge'], 'the link must not name a worktree that is removed before the owner clicks')
-        self.assertEqual(receipt['session'], 'pane-4')
-        self.assertTrue(receipt['reported'])
+        self.assertEqual((receipt['session'], receipt['reported']), (None, None))
         key = (self.state / 'key').read_text().strip().encode()
         body = json.dumps({k: v for k, v in receipt.items() if k != 'sig'}, sort_keys=True, separators=(',', ':')).encode()
         self.assertEqual(receipt['sig'], hmac.new(key, body, hashlib.sha256).hexdigest())
@@ -116,53 +114,6 @@ class ShipLocal(unittest.TestCase):
         self.assertEqual(Path(f'{self.page}.receipt.json').read_bytes(), same)
         report = Path(self.git('rev-parse', '--absolute-git-dir')) / 'ship-report-files'
         self.assertEqual((report / 'review-receipt.json').read_bytes(), same)
-
-    def test_with_no_pane_session_nothing_is_opened_and_the_receipt_says_so(self):
-        self.env['PANE_SESSION_ID'] = ''
-        done = self.run_local(sandbox=False)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertFalse(self.ao_log.exists(), 'ship-local called runpane with no Pane session')
-        receipt = self.receipt()
-        self.assertEqual(
-            (receipt['session'], receipt['reported'], receipt['gate']['state'], receipt['review']), (None, None, 'passed', None)
-        )
-        self.assertIn('the page goes to no thread', done.stderr)
-
-    def test_the_page_is_opened_while_the_gate_is_queued_and_again_when_it_ends(self):
-        self.assertEqual(self.run_local(sandbox=False).returncode, 0)
-        opened = [line for line in self.ao_log.read_text().splitlines() if line.startswith('panels open')]
-        self.assertEqual(len(opened), 2, opened)
-        for line in opened:
-            self.assertIn(f'--file {self.page.resolve()}', line)
-        self.assertIn('data-gate="passed"', self.page.read_text())
-
-    def test_the_queued_page_is_opened_before_the_gates_first_step_starts(self):
-        # A gate that is still queued must never leave the owner without a page (hackathon #703: 7th in the queue at merge time).
-        started = Path(self.tmp.name) / 'first-step-started'
-        (self.repo / 'ship.json').write_text(
-            json.dumps(
-                {
-                    'steps': [
-                        {
-                            'name': 'first',
-                            'run': f'{sys.executable} -c "import time; open({str(started)!r}, \'w\').write(repr(time.time()))"',
-                        }
-                    ]
-                }
-            )
-        )
-        self.git('commit', '-qam', 'a gate step that records when it starts')
-        self.head = self.git('rev-parse', 'HEAD')
-        ao = Path(self.env['SF_RUNPANE'])
-        ao.write_text(
-            f'#!{sys.executable}\nimport sys, time\nopen({str(self.ao_log)!r}, "a").write(repr(time.time()) + " " + " ".join(sys.argv[1:]) + "\\n")\n'
-        )
-        self.assertEqual(self.run_local(sandbox=False).returncode, 0)
-        reports = [line.split(' ', 1) for line in self.ao_log.read_text().splitlines() if line.split(' ', 2)[1] == 'panels']
-        queued = [float(at) for at, text in reports][:1]
-        self.assertEqual(len(queued), 1, reports)
-        self.assertTrue(started.exists(), 'the gate step never ran')
-        self.assertLess(queued[0], float(started.read_text()), 'the queued page was posted after the gate had started')
 
     def test_the_js_checks_accept_the_receipt_and_refuse_an_edited_page(self):
         self.assertEqual(self.run_local(sandbox=False).returncode, 0)

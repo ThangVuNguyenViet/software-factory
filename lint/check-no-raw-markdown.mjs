@@ -15,9 +15,9 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listedFiles } from './listed-files.mjs';
 
-export const SCANNED = ['pane/profiles', 'pane/steps', 'procedures', '.agents/skills', 'skills', 'docs/agents', 'plans'];
-// the prompts and briefs an orchestrator hands a worker: git ignores .pane/, so these are read whatever git says
-export const BRIEFS = ['.pane/prompts', '.pane/briefs'];
+export const SCANNED = ['procedures', '.agents/skills', 'skills', 'docs/agents', 'plans'];
+// the prompts and briefs an orchestrator hands a worker: git ignores .orca/, so these are read whatever git says
+export const BRIEFS = ['.orca/prompts', '.orca/briefs'];
 
 function walk(root, path) {
   const full = join(root, path);
@@ -31,11 +31,12 @@ const SKIPPED = [/(^|\/)node_modules\//, /(^|\/)fixtures\//, /\.test\.(mjs|js|cj
 const TEXT = /\.(md|markdown|ya?ml|txt|json|py|mjs|sh)$|(^|\/)[^./]+$/;
 
 const RAW_FILE = /[\w$}\]-]\.(md|markdown|txt)\b/i;
-// within one sentence: a dot ends it only when a space follows, so `notes.md` and `.pane/scratch` stay inside
+// within one sentence: a dot ends it only when a space follows, so `notes.md` and `.orca/scratch` stay inside
 const GAP = String.raw`(?:[^.;?!]|[.?!](?=\S))`;
 const near = (before, n, after) => new RegExp(`${before}${GAP}{0,${n}}${after}`, 'i');
 const SHOWN = [
   /\bpanels\s+open\b/i,
+  /\borca\s+tab\s+create\b/i,
   /--links\b/,
   near(String.raw`\bopen(s|ed|ing)?\b`, 60, String.raw`\b(beside|in (a|the|Pane'?s?) (panel|browser|tab)|for (the )?(person|owner|reader|user))\b`),
   near(String.raw`\b(attach|attaches|attached)\b`, 60, String.raw`\b(card|to-?do|approvals)\b`),
@@ -82,7 +83,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error(found.join('\n'));
     console.error(
       `\n${found.length} line(s) show the person a raw Markdown or text file. Anything the person reads is HTML: render it first ` +
-        '(node review/markdown-page.mjs --in NOTE.md --out PAGE.html, or pane/readable.py page()) and link or open the .html.',
+        '(node review/markdown-page.mjs --in NOTE.md --out PAGE.html) and link or open the .html.',
     );
     process.exitCode = 1;
   } else console.log('no raw Markdown shown to the person');

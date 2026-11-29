@@ -105,7 +105,9 @@ def merge_answer(repo, pr, head, patch=None, gates=None):
         pick = pick_of(gate['resolution'])
         if pick:
             if len(head) == 40:
-                ledger.record_decision(repo, pr, head, pick, via='orca-gate', by=f'orca gate {gate["id"]}', approval=gate['id'], patch_id=patch)
+                ledger.record_decision(
+                    repo, pr, head, pick, via='orca-gate', by=f'orca gate {gate["id"]}', approval=gate['id'], patch_id=patch
+                )
             return pick, f'Orca gate {gate["id"]}'
     if mine:
         return None, f'the Orca gate {mine[-1]["id"]} was resolved {mine[-1]["resolution"]!r}, not Merge, Send back or Hold'
@@ -124,5 +126,5 @@ def merge_refusal(repo, pr, head, patch=None, gates=None):
     return (
         f'{repo}#{pr} has no Merge answer for head {head[:12]}: {where}. Its review page needs an Orca decision gate '
         '(`orca orchestration gate-create --task <id> --question "<owner/repo>#<pr> at <head sha>: Merge, Send back or Hold?" '
-        "--options '[\"Merge\",\"Send back\",\"Hold\"]'`) the person answers Merge"
+        '--options \'["Merge","Send back","Hold"]\'`) the person answers Merge'
     )

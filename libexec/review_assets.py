@@ -23,8 +23,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import archify_graph  # noqa: E402
-import review_graphs  # noqa: E402
+import archify_graph
+import review_graphs
 
 CAPTURE = Path('scripts/ship/capture-pairs.mjs')
 ZOOM = Path('scripts/ship/diagram-zoom.js')

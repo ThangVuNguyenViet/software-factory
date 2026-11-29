@@ -22,7 +22,6 @@ force); for another repo it is `bin/ship merge <pr> --commit <head>`, which refu
 import shutil
 import subprocess
 import tempfile
-from pathlib import Path
 
 IDENTITY = ['-c', 'user.name=merge queue', '-c', 'user.email=merge-queue@localhost']
 

@@ -4,7 +4,7 @@
   loop pi-cost <resumeId | session.jsonl> [--sessions-dir DIR]
 
 A resumeId names `<sessions>/<cwd>/<timestamp>_<resumeId>.jsonl`; sessions is --sessions-dir, else `$PI_CODING_AGENT_DIR/sessions`,
-else `~/.pi/agent/sessions`. Prints one JSON object with the field names Pane's cost report uses (`totalTokens`, `messageCount`,
+else `~/.pi/agent/sessions`. Prints one JSON object with the field names (`totalTokens`, `messageCount`,
 `byModel`), so the status page reads Claude and Pi steps alike.
 
 Every billed call counts, once (by entry id), on every branch of the session tree, since an abandoned branch was paid for too:
@@ -71,8 +71,7 @@ def billed(parsed):
 
 
 def billed_at(parsed):
-    """(timestamp, model, provider, source, usage) for each billed call, once per entry id: the one reader of a Pi session's calls
-    (the spend ledger, pane/spend.py, takes its per-day and per-Session numbers from it). `timestamp` is the entry's own ISO time."""
+    """(timestamp, model, provider, source, usage) for each billed call, once per entry id: the one reader of a Pi session's calls. `timestamp` is the entry's own ISO time."""
     seen, model, provider = set(), None, None
     for entry in parsed:
         kind = entry.get('type')

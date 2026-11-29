@@ -124,8 +124,6 @@ def gap_problems(gh, repo, pull):
     return problems
 
 
-
-
 MARK = {'ok': '✓', 'missing': '✗', 'n/a': '·'}
 
 

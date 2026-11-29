@@ -3,14 +3,13 @@
 
   reference-verdicts --references FILE --verdicts FILE --page URL [--repo OWNER/NAME --ticket N]
 
-The owner gives the verdicts on Pane Approvals cards (procedures/ui-research/scripts/ask_verdicts.py), which writes one <id>.json per
+The owner gives the verdicts at owner gate 2; the worker writes one <id>.json per
 reference into a `verdicts` folder, keyed by the reference's id (`slug(name)`), body {"verdict": "good"|"bad"|"neutral", "note": str}.
 --verdicts is that folder. Verdicts saved from an older claude.ai references page (a folder from ArtifactData `list` with `out_dir`, or one
 JSON file holding a list of {"id", "data"} or an {id: body} object) are still read, so nothing already judged is judged again. This
-script writes each verdict and note into references.json, the record committed with the change, and prints the ticket block that
-bin/sdlc-check reads at `start <n>`. With --repo and --ticket it also writes that block into the ticket's description, between its marks,
+script writes each verdict and note into references.json, the record committed with the change, and prints the ticket block. With --repo and --ticket it also writes that block into the ticket's description, between its marks,
 replacing the block it wrote before; it posts no comment (owner, 2026-11-17: no PR or issue comments from scripts). A reference with no
-verdict is listed `pending`, and the start gate refuses the ticket until none is.
+verdict is listed `pending`.
 Exit 0 when every reference is judged, 1 when some are pending, 2 on bad input or when GitHub refuses the edit.
 """
 
@@ -97,9 +96,7 @@ def main(argv=None):
     if bool(args.repo) != bool(args.ticket):
         parser.error('--repo and --ticket go together')
     if not args.page.startswith(('https://', 'file://')):
-        parser.error(
-            '--page must be the references page link (a file:// link to the page opened in Pane, or an https link to an older artifact)'
-        )
+        parser.error('--page must be the references page link (a file:// link to the page, or an https link to an older artifact)')
     path = Path(args.references)
     data = json.loads(path.read_text())
     references = data['references'] if isinstance(data, dict) else data

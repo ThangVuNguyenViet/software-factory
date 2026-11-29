@@ -1,7 +1,6 @@
 """What every `ship gate` still keeps from the machine's old gate queue: a refusal to start on a full disk, and at most one gate per worktree.
 
-The queue itself (tickets, memory-sized slots, backfill) went to Pane (owner, 2026-11-21, sf#344): `bin/ship gate` takes `runpane lock`
-named ship-gate for the heavy steps, and Pane's load gate holds agent starts.
+The queue itself (tickets, memory-sized slots, backfill) is gone (owner, 2026-11-21, sf#344).
 
 Settings: SHIP_GATE_MIN_FREE_GIB (6).
 """
@@ -36,7 +35,7 @@ def require_free_disk(paths=None):
         if free < floor:
             raise DiskTooFull(
                 f'only {free:.1f} GiB is free on the disk holding {where}; a gate needs {floor:.0f} GiB, so it did not start. '
-                'Free space (`runpane machine health` shows what fills the disk), then run it again.'
+                'Free space, then run it again.'
             )
 
 
