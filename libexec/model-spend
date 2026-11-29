@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""T-70 one-day measurement from Pi session files (retro method): spend by role and model in a time window.
+
+  libexec/model-spend <start-iso> <end-iso>   (sf#424, T-70 one-day report)
+
+Role from the session cwd: orchestrator = ~/.pane/sessions/__orchestration_session_* (Pane) or ~/.orca/bots/* (Orca); everything else = work.
+Model "default" on the claude-code provider resolves to the last named model_change in the file, else to Pi's default at
+that time. Cost is Pi's own per-message USD (message.usage.cost.total).
+"""
+
+import json
+import sys
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+
+SWITCH = '2026-11-27T03:55:00Z'
+
+
+def ts(s):
+    return datetime.fromisoformat(s.replace('Z', '+00:00'))  # noqa: FURB162 (Python 3.9 reads no Z)
+
+
+def family(model):
+    for f in ('opus', 'sonnet', 'haiku', 'fable', 'gemini', 'gpt'):
+        if f in (model or ''):
+            return f
+    return model or 'unknown'
+
+
+def main(start, end):
+    lo, hi = ts(start), ts(end)
+    spend = defaultdict(float)
+    by_model = defaultdict(float)
+    roles_models = defaultdict(float)
+    for path in Path.home().joinpath('.pi/agent/sessions').rglob('*.jsonl'):
+        try:
+            if datetime.fromtimestamp(path.stat().st_mtime).astimezone() < lo:
+                continue
+            lines = path.read_text(errors='replace').splitlines()
+        except OSError:
+            continue
+        cwd, named = '', None
+        for line in lines:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            t = d.get('type')
+            if t == 'session':
+                cwd = d.get('cwd', '')
+            elif t == 'model_change' and d.get('modelId') not in (None, 'default'):
+                named = d['modelId']
+            elif t == 'message':
+                m = d.get('message') or {}
+                u = m.get('usage') or {}
+                cost = (u.get('cost') or {}).get('total') or 0
+                when = d.get('timestamp')
+                if not cost or not when or not (lo <= ts(when) < hi):
+                    continue
+                model = m.get('model')
+                if model in (None, 'default'):
+                    model = named or ('claude-sonnet-5-5' if when >= SWITCH else 'claude-opus-5-5')
+                role = 'orchestrator' if ('__orchestration_session_' in cwd or '/.orca/bots/' in cwd + '/') else 'work'
+                spend[role] += cost
+                pool = 'claude' if (m.get('provider') or '').startswith(('claude', 'anthropic')) else 'other'
+                if pool == 'claude':
+                    by_model[family(model)] += cost
+                roles_models[(role, family(model))] += cost
+    claude = sum(by_model.values()) or 1
+    out = {
+        'window': [start, end],
+        'orchestrator_usd': round(spend['orchestrator'], 2),
+        'work_usd': round(spend['work'], 2),
+        'ratio': round(spend['orchestrator'] / spend['work'], 2) if spend['work'] else None,
+        'claude_by_model_usd': {k: round(v, 2) for k, v in sorted(by_model.items(), key=lambda x: -x[1])},
+        'opus_share_of_claude': round(by_model.get('opus', 0) / claude, 3),
+        'role_model_usd': {f'{r}/{f}': round(v, 2) for (r, f), v in sorted(roles_models.items(), key=lambda x: -x[1])},
+    }
+    print(json.dumps(out, indent=1))
+
+
+if __name__ == '__main__':
+    main(*sys.argv[1:3])

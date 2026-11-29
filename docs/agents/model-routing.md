@@ -33,6 +33,9 @@ orchestrator. Opus failing twice stops the same way. No silent loop.
 
 ## Measuring
 
-`libexec/model-report [--since DATE]` prints, per model, workers, merged PRs, merge rate and cost per merged PR, and the
-coordination / work ratio (orchestrator Pi spend over worker spend; baseline 0.49, target 0.25). Record a finished worker with
-`worker-start done --todo T-n --model M --pr N --resume <pi resumeId>` and an orchestrator with `worker-start orchestrator`.
+`libexec/model-spend <start> <end>` reads Pi's session files and prints orchestrator and work spend, the coordination / work ratio
+(baseline 0.49, target 0.25), Claude spend by model and the Opus share. Orchestrator means a Pane Session folder or an Orca bot
+(`~/.orca/bots/*`); everything else is work.
+
+`pane/setup`, `libexec/worker-start` and `libexec/model-report` were removed with Pane (027d64f). Until Orca has its own launcher,
+the rubric above is applied by hand: name the model when starting a worker and say why in its brief.
