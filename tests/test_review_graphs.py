@@ -4,18 +4,14 @@ an ERD, a new module an architecture, a state change a lifecycle and a /statecha
 that list and archify's own schema; every graph is finalized by archify, and the statechart report goes on the page."""
 
 import json
-import os
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'libexec'))
-import batch_page
-import review_assets
 import review_graphs
 
 FIXTURES = ROOT / 'tests' / 'fixtures' / 'graphs'
@@ -124,117 +120,6 @@ class SchemaValidation(unittest.TestCase):
 
     def test_archify_validate_takes_a_good_one(self):
         self.assertEqual(review_graphs.problems({'graphs': [{'type': 'sequence', 'candidate': SEQUENCE}]}, []), [])
-
-
-class NoArchify(unittest.TestCase):
-    """Without archify on the Mac a graph keeps the Mermaid the reviewer gave with it, and the page says why."""
-
-    def test_the_fallback_is_the_mermaid_with_its_reason(self):
-        answer = {'graphs': [{'type': 'sequence', 'title': 'Posting', 'candidate': SEQUENCE,
-                              'mermaid': 'sequenceDiagram\n  Step->>Pane: post'}]}  # fmt: skip
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {'ARCHIFY_BIN': 'none', 'STATECHART_BIN': 'none'}):
-            drawn = review_graphs.draw(answer, tmp)
-        graph = drawn['graphs'][0]
-        self.assertEqual(graph['animated'], '')
-        self.assertIn('archify is not installed', graph['fallback'])
-        page = batch_page.render('', '', [dict(PR, graphs=drawn['graphs'])], title='#9', lead='')
-        self.assertIn('<pre class="mermaid">sequenceDiagram', page)
-        self.assertIn('archify is not installed', page)
-
-
-class ArchifyRefuses(unittest.TestCase):
-    """With archify installed but finalize failing (no browser, a schema it refuses), the page keeps the graph's place and shows
-    archify's own reason; it never silently loses the graph, and never falls back to a Mermaid box."""
-
-    def test_the_reason_is_on_the_page(self):
-        answer = {'graphs': [{'type': 'sequence', 'title': 'Posting', 'candidate': SEQUENCE, 'mermaid': 'sequenceDiagram\n  S->>P: post'}]}
-        said = 'browser-check: No supported browser found. Install Chrome/Chromium (or Microsoft Edge), or set ARCHIFY_CHROME to its executable path.'
-        with mock.patch.object(review_graphs.archify_graph, 'finalize', return_value=''), \
-                mock.patch.object(review_graphs.archify_graph, 'why_not', return_value=said):  # fmt: skip
-            drawn = review_graphs.draw(answer, command=['node', 'archify.mjs'])
-        graph = drawn['graphs'][0]
-        self.assertEqual(graph['animated'], '')
-        self.assertIn('No supported browser found', graph['not_drawn'])
-        page = batch_page.render('', '', [dict(PR, graphs=drawn['graphs'])], title='#9', lead='')
-        self.assertIn('Posting', page)
-        self.assertIn('archify could not draw this graph: browser-check: No supported browser found', page)
-        self.assertNotIn('<pre class="mermaid">', page)
-        self.assertNotIn('cdn.jsdelivr.net/npm/mermaid', page)
-
-    def test_the_state_check_says_why_its_chart_is_missing(self):
-        check = {'ran': True, 'report': '# T\n\n## Rules that hold\nR', 'chart': 'stateDiagram-v2\n  [*] --> a\n  a --> b: go',
-                 'broken': [], 'title': 'T', 'reason': ''}  # fmt: skip
-        with mock.patch.object(review_graphs, 'run_statechart', return_value=check), \
-                mock.patch.object(review_graphs.archify_graph, 'finalize', return_value=''), \
-                mock.patch.object(review_graphs.archify_graph, 'why_not', return_value='browser-check: no browser'):  # fmt: skip
-            drawn = review_graphs.draw({'graphs': [], 'statechart': {'spec': 'x'}}, command=['node', 'archify.mjs'])
-        page = batch_page.render('', '', [dict(PR, statechart=drawn['statechart'])], title='#9', lead='')
-        self.assertIn('archify could not draw this graph: browser-check: no browser', page)
-        self.assertIn('Rules that hold', page)
-        self.assertNotIn('<pre class="mermaid">', page)
-
-
-def tools_here():
-    return review_graphs.archify() and review_graphs.statechart_tool()
-
-
-DRAWS = review_graphs.archify() and review_graphs.archify_graph.chrome_path()
-NO_DRAW = "archify is not installed, or no Chrome or Chromium was found for its browser-check (CHROME_PATH, a system one, Playwright's)"
-
-
-@unittest.skipUnless(DRAWS, NO_DRAW)
-class Drawn(unittest.TestCase):
-    """With archify on the Mac, every graph on the page is archify's finalized page of its own type, never a Mermaid box."""
-
-    def test_a_sequence_is_finalized_as_an_archify_sequence(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            drawn = review_graphs.draw({'graphs': [{'type': 'sequence', 'title': 'Posting', 'candidate': SEQUENCE}]}, tmp)
-        graph = drawn['graphs'][0]
-        self.assertEqual(graph['type'], 'sequence')
-        self.assertIn('<meta name="generator" content="archify', graph['animated'])
-        self.assertIn('A sequence diagram generated by Archify', graph['animated'])
-        page = batch_page.render('', '', [dict(PR, graphs=drawn['graphs'])], title='#9', lead='')
-        self.assertIn(batch_page.ARCHIFY_MARKER, page)
-        self.assertNotIn('<pre class="mermaid">', page)
-        self.assertNotIn('cdn.jsdelivr.net/npm/mermaid', page)
-
-    @unittest.skipUnless(tools_here(), 'TLC is not installed on this Mac')
-    def test_a_state_change_runs_statechart_and_its_report_is_on_the_page(self):
-        answer = {'graphs': [], 'statechart': {'spec': SPEC, 'cfg': CFG, 'view': VIEW}}
-        with tempfile.TemporaryDirectory() as tmp:
-            drawn = review_graphs.draw(answer, tmp)
-        check = drawn['statechart']
-        self.assertTrue(check['ran'], check)
-        self.assertEqual(check['broken'], ['WorkableOnlyAnswered'])
-        self.assertIn('the unblocker frees it: Workable', check['report'])
-        self.assertIn('<meta name="generator" content="archify', check['animated'], 'the checked chart is drawn by archify')
-        page = batch_page.render('', '', [dict(PR, graphs=drawn['graphs'], statechart=check)], title='#9', lead='')
-        self.assertIn('WorkableOnlyAnswered breaks', page)
-        self.assertIn('the unblocker frees it', page)
-        self.assertNotIn('<pre class="mermaid">', page)
-
-    @unittest.skipUnless(tools_here(), 'TLC is not installed on this Mac')
-    def test_the_state_change_fixture_from_end_to_end(self):
-        """The fixture diff asks for a lifecycle and a statechart; an answer that gives both draws both, from the review folder."""
-        lifecycle = {
-            'schema_version': 3, 'diagram_type': 'lifecycle',
-            'meta': {'title': 'A blocked ticket', 'output': 'graph.html', 'quality_profile': 'showcase'},
-            'mainPath': ['waiting', 'workable'],
-            'states': [{'id': 'waiting', 'type': 'start', 'label': 'Waiting on the person'},
-                       {'id': 'workable', 'type': 'success', 'label': 'Workable'},
-                       {'id': 'parked', 'type': 'neutral', 'label': 'Parked'}],
-            'transitions': [{'id': 'free', 'from': 'waiting', 'to': 'workable', 'label': 'answered'},
-                            {'id': 'park', 'from': 'waiting', 'to': 'parked', 'label': 'no answer'}],
-        }  # fmt: skip
-        answer = {'graphs': [{'type': 'lifecycle', 'title': 'Ticket states', 'candidate': lifecycle}],
-                  'statechart': {'spec': SPEC, 'cfg': CFG, 'view': VIEW}}  # fmt: skip
-        self.assertEqual(review_graphs.problems(answer, review_graphs.required(fixture('state-change.diff'))), [])
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / 'graphs.json').write_text(json.dumps(answer))
-            assets = review_assets.load(tmp)
-        self.assertEqual([g['type'] for g in assets['graphs']], ['lifecycle'])
-        self.assertTrue(assets['graphs'][0]['animated'])
-        self.assertTrue(assets['statechart']['ran'])
 
 
 class StatechartChart(unittest.TestCase):

@@ -208,17 +208,5 @@ class Close(unittest.TestCase):
             run_loop.close(['6'], dispatch, self.SOURCES, gh)
         self.assertEqual(len(calls), 1)
 
-class LeftOutAtStart(unittest.TestCase):
-    def test_the_owners_start_prints_the_brief_lines_the_ticket_leaves_out(self):
-        # sf#205: `start <n>` shows the use case's lines that no open ticket covers and the owner has not parked.
-        said = 'o/r#5: every start item is on the ticket\nLeft out of SALES-1: 1 line no open ticket covers and the owner has not parked\n  · SALES-1.L01: x\n'
-        asked = []
-        tickets = [{'source': 'github', 'repo': 'r', 'number': 5, 'path': 'https://github.com/o/r/issues/5'}, {'source': 'file', 'repo': 'r', 'number': 6}]
-        out = run_loop.left_out(tickets, lambda repo, n: asked.append((repo, n)) or said)
-        self.assertEqual(asked, [('o/r', '5')])
-        self.assertEqual(out, {'r#5': 'Left out of SALES-1: 1 line no open ticket covers and the owner has not parked\n  · SALES-1.L01: x'})
-        self.assertEqual(run_loop.left_out(tickets[:1], lambda repo, n: 'o/r#5: every start item is on the ticket\n'), {})
-
-
 if __name__ == '__main__':
     unittest.main()

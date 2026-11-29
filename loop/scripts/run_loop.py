@@ -3,7 +3,6 @@
 
   python3 loop/scripts/run_loop.py --event merge
   python3 loop/scripts/run_loop.py --start 469 hackathon#471
-  python3 loop/scripts/run_loop.py --start 469 --dry-run
   python3 loop/scripts/run_loop.py --close 412 software-factory#40
 
 An event starts nothing: it writes the ranked proposal to dispatch.json and prints the final state as JSON.
@@ -17,7 +16,7 @@ import os
 import subprocess
 import sys
 
-from loop import ISSUE_URL, ROOT, SKILL, SOURCES, every_ticket, load_spec, on_github, pull_requests, start_tasks
+from loop import ROOT, SKILL, SOURCES, every_ticket, load_spec, on_github, pull_requests, start_tasks
 
 
 def run_event(event, spec=None, start=None):
