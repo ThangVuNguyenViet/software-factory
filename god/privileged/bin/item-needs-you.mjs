@@ -9,13 +9,15 @@
 // for the PR's live head and base, it is the approval of the PR's last counted review round, no round is in flight, a UI
 // PR's visual verdict passed at three widths, and the first .md/.html --file is the artifact assemble.mjs built from it.
 // The round cap is never approval: a PR whose rounds are spent without an approval gets no Merge card.
-// --no-pr is refused for an Item that has a reviewed PR in the round counter (use the PR card).
+// --no-pr is refused for an Item that has a reviewed PR in the round counter or any PR linked in Orca (use the PR card),
+// and when the Item's links cannot be read.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, stateDir } from '../lib/io.mjs';
 import { checkArtifact } from '../lib/approval.mjs';
 import { emptyRounds } from '../lib/rounds.mjs';
+import { linkedPrs } from '../lib/items.mjs';
 
 const ORCA = process.env.ORCA_CLI_COMMAND || 'orca';
 const argv = process.argv.slice(2);
@@ -42,6 +44,13 @@ const STATE = stateDir();
 if (noPr) {
   const prs = Object.values(readJson(join(STATE, 'rounds.json'), emptyRounds()).prs).filter((r) => String(r.item) === String(item)).map((r) => r.pr);
   if (prs.length) refuse(`item ${item} has reviewed PR ${prs.join(', ')}; a card for it needs --approval, not --no-pr.`);
+  // A PR that never went through the queue (review of #439, S4): the Item's own PR links decide. Fail closed.
+  let shown;
+  try { shown = JSON.parse(execFileSync(ORCA, ['bot', 'item', 'show', String(item), '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })); }
+  catch (e) { refuse(`could not read item ${item}'s links to confirm it has no PR (${(e.stderr || e.message || '').toString().trim().slice(0, 160)}); --no-pr needs that check.`); }
+  if (shown?.ok === false) refuse(`could not read item ${item}'s links to confirm it has no PR (${shown.error?.message ?? 'error'}); --no-pr needs that check.`);
+  const linked = linkedPrs(shown);
+  if (linked.length) refuse(`item ${item} links PR ${linked.join(', ')}; a PR card needs an independent review and --approval, not --no-pr.`);
 } else {
   if (!approval) refuse('a PR Decision card needs --approval <approvals/*.json> from review-gate.mjs verify (or --no-pr for a non-PR card).');
   const artifact = files.find((f) => /\.(html|md)$/i.test(f));

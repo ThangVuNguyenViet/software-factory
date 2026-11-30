@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  ASSEMBLE, BLOCKED, CHECK, HEAD, HEAD2, HEAD3, HEAD4, IMPL, NEEDS_YOU, PR, approvedPath, buildSpec, launchReviewer, reviewerArgs, sandbox, verify, writeManifest,
+  ASSEMBLE, BLOCKED, CHECK, HEAD, HEAD2, HEAD3, HEAD4, IMPL, NEEDS_YOU, PR, approvedPath, buildSpec, launchReviewer, reviewerArgs, sandbox, showJson, verify, writeManifest,
 } from './helpers.mjs';
 import { planNext } from '../skill/god-review-gates/scripts/lib/rounds.mjs';
 
@@ -37,9 +37,10 @@ test('a round in flight blocks another reviewer for the PR', () => {
   assert.match(r.r.stderr, /round 1 for head aaaaaaaa is still launched/);
 });
 
-test('abandon marks a round incomplete; it is not counted', () => {
+test('abandon marks a round incomplete when its reviewer failed; it is not counted', () => {
   const s = sandbox();
   launchReviewer(s);
+  s.setShow(showJson({ outcome: 'failed', status: 'failed' }));
   const a = s.gate('abandon', '--pr', PR, '--round', '1', '--reason', 'reviewer crashed');
   assert.equal(a.status, 0, a.stderr);
   const l = launchReviewer(s);

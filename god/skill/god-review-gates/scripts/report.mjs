@@ -60,7 +60,7 @@ try {
     try { const a = JSON.parse(readFileSync(join(apDir, f), 'utf8')); if (a.pr && a.head) approvals.push(a); }
     catch { errors.push(`approval ${f}: unreadable`); }
   }
-} catch (e) { errors.push(`approvals: ${String(e.message).split('\n')[0]}`); }
+} catch (e) { if (e.code !== 'ENOENT') errors.push(`approvals: ${String(e.message).split('\n')[0]}`); } // a fresh state has no approvals yet
 
 // ---- PR refs per item ----
 const prRefs = new Map(); // ref -> {itemNumbers:Set, orcaState}

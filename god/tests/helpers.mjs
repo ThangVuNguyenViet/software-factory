@@ -64,6 +64,7 @@ case "$*" in
   *worker-show*) cat '${dir}/show.json';;
   *worker-start*) n=$(($(cat '${dir}/n') + 1)); echo $n > '${dir}/n'; printf 'Started worker dispatch ctx_%012x\\n' $n;;
   *"bot item comment"*) [ -f '${dir}/comment-fails' ] && { echo 'no such item' >&2; exit 1; }; echo ok;;
+  *"bot item show"*"--json"*) n=$(echo "$*" | awk '{print $4}'); if [ -f '${dir}/item-'$n'.json' ]; then cat '${dir}/item-'$n'.json'; elif [ -f '${dir}/item-show-fails' ]; then echo 'not a bot chat' >&2; exit 1; else echo '{"ok":true,"result":{"item":{"number":'$n',"links":[]}}}'; fi;;
   *) echo ok;;
 esac
 `);
@@ -95,6 +96,7 @@ esac
     readState: (f, d = null) => { try { return JSON.parse(readFileSync(join(state, f), 'utf8')); } catch { return d; } },
     writeState: (f, v) => writeFileSync(join(state, f), JSON.stringify(v)),
     setShow: (v) => writeFileSync(join(dir, 'show.json'), JSON.stringify(v)),
+    setItem: (n, links) => writeFileSync(join(dir, `item-${n}.json`), JSON.stringify({ ok: true, result: { item: { number: n, links } } })),
     setPaths: (p) => writeFileSync(join(dir, 'paths.txt'), p.join('\n') + '\n'),
   };
 }

@@ -3,10 +3,10 @@
 // directory; state in GOD_STATE_DIR / GOD_GATES_CONFIG (lib/io.mjs stateDir).
 //
 //   queue.mjs enqueue --item <n> --spec-file <durable path> [--repo <id>] [--worktree <wt>] [--agent pi] [--model <id>] [--effort <lvl>]
-//                     [--target local|<ssh host>] [--new-thread "<why>"]
+//                     [--target local|<ssh host>] [--new-thread "<why>"] [--not-fixes "<why>"]
 //   queue.mjs enqueue --role reviewer --item <n> --spec-file <spec.mjs output> --repo <id> --pr <o/r#n> --head <sha>
 //                     --implementor-dispatch <ctx> [--implementor-terminal <handle>]
-//   queue.mjs resume  --dispatch <ctx> --spec-file <durable path> [--item <n>] [--subject <text>]
+//   queue.mjs resume  --dispatch <ctx> --spec-file <durable path> [--item <n>] [--subject <text>] [--not-fixes "<why>"]
 //   queue.mjs drain | status | clear
 //
 // Enqueue refuses (exit 1, nothing queued):
@@ -14,6 +14,8 @@
 //   - a new worker that is not Pi, an Opus effort other than medium, a second worker on an item (resume it instead);
 //   - a new worker whose brief is review findings, or that names a PR with a recorded implementor: fixes go to that implementor;
 //   - a resume carrying findings to any dispatch other than the PR's recorded original implementor;
+//   - on an Item whose PR has a recorded implementor: a resume to another dispatch, or a new worker, unless --not-fixes "<why>"
+//     (the binding holds even when the findings marker was removed); a resume to any reviewer dispatch;
 //   - a reviewer that is not fresh Pi claude-code/claude-opus-5-5 medium in a new worktree, whose spec marker does not match,
 //     or that the round counter does not allow (round in flight, head already reviewed, cap reached and no open Must-Fix).
 // A queued reviewer is recorded as round <n> (status queued) under the lock; a launch makes it `launched`.
@@ -105,6 +107,22 @@ function implementorProblems(job, rounds) {
     if (job.dispatch !== want) p.push(`findings for ${f.pr} go to the original implementor ${want}, not ${job.dispatch}`);
     if (f.implementor !== want) p.push(`findings name implementor ${f.implementor} but ${f.pr} was implemented by ${want}`);
   }
+  // The binding, not only the marker (review of #439, S5): a brief with the marker stripped or rewritten is still fixes.
+  // A resume reaches a reviewer never; on an Item with a recorded implementor, a resume to another dispatch or a new
+  // worker needs --not-fixes "<why this is not fixes for the PR>".
+  if (job.kind === 'resume' && Object.values(rounds.prs).some((r) => (r.rounds || []).some((x) => x.reviewerDispatch && x.reviewerDispatch === job.dispatch))) {
+    p.push(`${job.dispatch} is a reviewer; reviewers are never resumed`);
+  }
+  const bound = job.item ? Object.values(rounds.prs).filter((r) => String(r.item) === String(job.item) && r.implementor?.dispatch) : [];
+  if (bound.length && !job.notFixes && !p.length) {
+    const who = bound.map((r) => `${r.pr} -> ${r.implementor.dispatch}`).join(', ');
+    if (job.kind === 'resume' && !bound.some((r) => r.implementor.dispatch === job.dispatch)) {
+      p.push(`item ${job.item} has implementor binding ${who}; fixes go only there, not to ${job.dispatch}. Pass --not-fixes "<why>" only for work that is not fixes for that PR`);
+    }
+    if (job.kind === 'enqueue' && job.role === 'worker') {
+      p.push(`item ${job.item} has implementor binding ${who}; resume that implementor. Pass --not-fixes "<why>" only for work that is not fixes for that PR`);
+    }
+  }
   return p;
 }
 
@@ -182,6 +200,7 @@ if (cmd === 'enqueue' || cmd === 'resume') {
     effort: a.effort === undefined || a.effort === true ? null : String(a.effort),
     specFile: a['spec-file'] ? resolve(a['spec-file']) : null,
     target: a.target || 'local', enqueuedAt: new Date().toISOString(),
+    notFixes: typeof a['not-fixes'] === 'string' && a['not-fixes'].trim() ? a['not-fixes'] : null,
   };
   if (reviewer) {
     Object.assign(job, { head: a.head || null, implementorDispatch: a['implementor-dispatch'] || null, implementorTerminal: a['implementor-terminal'] || null });
