@@ -10,6 +10,7 @@
     { "name": "design diff", "run": "cd design && pnpm install --frozen-lockfile --silent && node --test", "static": true },
     { "name": "tests", "run": "python3 -m unittest discover -s tests -p 'test_*.py'" },
     { "name": "ticket loop", "run": "cd loop/scripts && uv run -q --no-project --with pyyaml python -m unittest test_loop test_loop_text test_after_merge test_eligibility" },
+    { "name": "GOD gate pack", "run": "cd god && pnpm install --frozen-lockfile --silent && pnpm exec tsc -p jsconfig.json && node --test tests/*.test.mjs" },
     { "name": "explainer", "run": "node --test explainer/*.test.mjs archify-additions/*.test.mjs" },
     { "name": "review pages follow the theme", "run": "cd review && pnpm install --frozen-lockfile --silent && cd .. && bin/ship review-page check && node --test review/*.test.mjs", "static": true },
     { "name": "Mermaid diagrams parse", "run": "cd review && pnpm install --frozen-lockfile --silent && cd .. && bin/ship review-page mermaid", "static": true },
