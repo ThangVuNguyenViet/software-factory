@@ -20,7 +20,7 @@ implement -> review round 1 -> fixes by the **same** implementor -> review round
 
 - The round cap is never approval. A PR becomes merge-ready only with an approval of its live head from its last counted review round.
 - Every reviewer is a fresh Pi `claude-code/claude-opus-5-5` worker at effort medium in a new worktree. Every new worker is Pi.
-- Fixes always go to the PR's recorded original implementor (`queue.mjs resume`). A new implementor is refused.
+- Fixes always go to the PR's recorded original implementor (`queue.mjs resume`). A new implementor is refused. On an Item whose PR has a recorded implementor, a resume to any other dispatch, or a new worker, is refused even when the brief carries no findings marker; `--not-fixes "<why>"` is only for work that is not fixes for that PR. Reviewers are never resumed.
 
 ## Steps
 
@@ -34,11 +34,13 @@ implement -> review round 1 -> fixes by the **same** implementor -> review round
 4. **When the reviewer finishes**: `review-gate.mjs verify --manifest <its review-manifest.json>`.
    - exit 0: approval at `<state>/approvals/<key>.json`.
    - exit 3: Must-Fix. Send `<state>/findings/<key>.md` to the original implementor: `queue.mjs resume --dispatch <implementor> --item <n> --spec-file <that file>`. When the head changes, go to step 2 with a **new** reviewer.
-   - exit 1: refused (stale head or base, wrong reviewer, missing evidence, missing visual verdict or uiCheck). The round stays in flight; `review-gate.mjs abandon --pr --round --reason` frees it, uncounted, then queue a fresh reviewer.
+   - exit 1: refused (stale head or base, wrong reviewer, missing evidence, missing visual verdict or uiCheck). The round stays in flight; `review-gate.mjs abandon --pr --round --reason --manifest <the refused manifest>` frees it, uncounted, then queue a fresh reviewer.
+   - A reviewer that died or never finished: `abandon --pr --round --reason`. A reviewer Orca shows as finished cannot be abandoned while its manifest verifies (verify it; a Must-Fix counts); with no manifest at all, add `--no-manifest`.
 5. **Artifact**: draft with `{{review:block}}`, `{{evidence:<scenario>.before|after}}`, `{{evidence:flow}}` (HTML also `{{evidence-text:<label>}}`), then
    `node scripts/assemble.mjs --approval <approval.json> --draft <draft> --out <artifact>`. The block shows the round, the visual verdict and the Should-Fix list with priorities.
 6. **Card**: `item-needs-you.mjs --item <n> --ask "Merge <o/r#n>?" --option Merge --option "Send back" --option Hold --file <artifact> --approval <approval.json>`.
    `node scripts/check.mjs --approval <a> --artifact <f>` runs the same check without posting.
+   `--no-pr` (plan or explainer cards) is refused when the Item links any PR in Orca or the round counter, or when its links cannot be read.
 7. **After Merge**: file every Should-Fix on the approval as an issue with its priority.
 
 ## UI reviews

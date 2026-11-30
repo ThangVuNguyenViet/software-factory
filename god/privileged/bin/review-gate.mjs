@@ -8,8 +8,9 @@
 //             (exit 3). Any doubt -> refused (exit 1), round unchanged.
 //   bind      --pr o/r#n --head <sha> --reviewer-dispatch <ctx>
 //             Records the reviewer dispatch when queue.mjs could not parse it from worker-start output.
-//   abandon   --pr o/r#n --round <n> --reason <text>
-//             Marks an in-flight round incomplete (reviewer died, stale head). Not counted toward the cap.
+//   abandon   --pr o/r#n --round <n> --reason <text> [--manifest <refused manifest> | --no-manifest]
+//             Marks an in-flight round incomplete (reviewer died, stale head). Not counted toward the cap. Refused for a
+//             reviewer Orca shows as finished unless its manifest is one verify refuses, or it wrote none.
 //   implementor --pr o/r#n --dispatch <ctx> [--terminal <handle>] [--item <n>]
 //             Records the original implementor before the first review. Refuses to change it once set.
 //   rounds    [--pr o/r#n]   Prints the round counter.
@@ -248,12 +249,28 @@ function cmdBind(a) {
   console.log(`Bound ${a.pr} @ ${a.head.slice(0, 8)} round ${r.n} -> ${r.reviewerDispatch}`);
 }
 
+// A round that is still in flight because its reviewer died or its head moved. A reviewer that Orca says finished is
+// not abandoned (review of #439, S9): verify its manifest. Only when that manifest is refused (or there is none) may the
+// round be abandoned, with --manifest <the refused file> or --no-manifest.
 function cmdAbandon(a) {
-  if (!a.pr || !a.round || !a.reason || a.reason === true) die('abandon needs --pr --round --reason', 2);
+  if (!a.pr || !a.round || !a.reason || a.reason === true) die('abandon needs --pr --round --reason [--manifest <refused manifest> | --no-manifest]', 2);
   lock.acquire({ wait: true });
   const rounds = loadRounds();
   const r = (rounds.prs[a.pr]?.rounds || []).find((x) => x.n === Number(a.round) && ['queued', 'launched'].includes(x.status));
   if (!r) die(`No in-flight round ${a.round} for ${a.pr}`);
+  const show = r.reviewerDispatch ? workerShow(r.reviewerDispatch) : null;
+  const finished = !!show && (['succeeded', 'completed'].includes(show.projection?.outcome) || show.dispatch?.status === 'completed');
+  if (r.reviewerDispatch && !show) die(`could not read reviewer ${r.reviewerDispatch} from Orca; abandon only a reviewer Orca shows as failed, stopped or gone`);
+  if (finished) {
+    if (a.manifest && a.manifest !== true) {
+      const v = verifyManifest(a.manifest, rounds);
+      if (!v.problems.length) die(`reviewer ${r.reviewerDispatch} finished with a manifest that verifies; run review-gate.mjs verify --manifest ${a.manifest} instead (a Must-Fix counts as a round)`);
+      if (v.manifest?.reviewer?.dispatch && v.manifest.reviewer.dispatch !== r.reviewerDispatch) die(`--manifest is not from reviewer ${r.reviewerDispatch}`);
+      r.refusedManifest = { path: resolve(a.manifest), sha256: existsSync(a.manifest) ? sha256(a.manifest) : null, problems: v.problems };
+    } else if (a['no-manifest'] !== true) {
+      die(`reviewer ${r.reviewerDispatch} finished; verify its manifest. Abandon a finished reviewer only with --manifest <a manifest verify refuses> or --no-manifest`);
+    } else r.noManifest = true;
+  }
   r.status = 'incomplete';
   r.reason = a.reason;
   r.settledAt = new Date().toISOString();
