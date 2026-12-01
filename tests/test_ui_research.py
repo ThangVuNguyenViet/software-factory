@@ -168,20 +168,19 @@ class UiResearch(unittest.TestCase):
         studied = [{**screens[0], 'takeaway': 't', 'avoid': 'a'}]
         state = {'folder': prepared['folder'], 'topic': 'Landing', 'walkthrough_file': walkthrough, 'studied': studied, 'minimum': 3}
         error = self.step('write_references.py', state, ok=False)
-        self.assertIn('ui-references would refuse', error)
+        self.assertIn('incomplete', error)
         self.assertIn('0 complete reference(s); at least 3', error)
 
     def test_without_a_harness_chrome_captures_into_the_project(self):
-        """With no UI_RESEARCH_HOME the folder is the project's ship.json ui.research, and Chrome captures."""
+        """With no UI_RESEARCH_HOME the folder is the project's docs/research/ui, and Chrome captures."""
         project = self.base / 'project'
         project.mkdir()
         subprocess.run(['git', 'init', '-q', str(project)], check=True)
-        (project / 'ship.json').write_text(json.dumps({'ui': {'research': 'design/refs'}}))
         self.env = {k: v for k, v in self.env.items() if k != 'UI_RESEARCH_HOME'}
         self.env.update(AIP_WORKDIR=str(project / 'sub'))
         (project / 'sub').mkdir()
         prepared = self.step('prepare.py', {'topic': 'Order panel', 'screen': 'Staff see an order.', 'minimum': 3})
-        self.assertEqual(Path(prepared['folder']).resolve(), (project / 'design/refs/order-panel').resolve())
+        self.assertEqual(Path(prepared['folder']).resolve(), (project / 'docs/research/ui/order-panel').resolve())
         candidates = [{'name': f'Product {i}', 'url': f'https://p{i}.example/', 'fit': 2 - i // 2} for i in range(3)]
         candidates.append({'name': 'Broken', 'url': 'https://fails.example/'})
         captured = self.step('capture.py', {'folder': prepared['folder'], 'candidates': candidates})['captured']
@@ -204,60 +203,11 @@ class UiResearch(unittest.TestCase):
         self.assertIn('src="shots/product-0-phone.png"', text)
         self.assertLess(text.index('data-id="product-2-setup"'), text.index('data-id="product-0-setup"'), 'the closest fit comes first')
         self.assertEqual(drawn['files']['shots/product-1-phone.png'], str(Path(prepared['folder']) / 'shots/product-1-phone.png'))
-        # sf#346: the page is read-only: no claude.ai code, no capabilities, no script; the verdicts are given on Pane cards.
+        # sf#346: the page is read-only: no claude.ai code, no capabilities, no script; the owner's marks are given in the chat.
         self.assertNotIn('capabilities', drawn)
         self.assertNotIn('window.claude', text)
         self.assertNotIn('<script', text)
         self.assertNotIn('localStorage', text, 'verdicts are never kept in browser storage')
-        self.verdicts_reach_the_ticket(Path(written['written']))
-
-    def verdicts_reach_the_ticket(self, references):
-        """bin/sdlc reference-verdicts writes the page's verdicts into references.json and the ticket's description, never a comment."""
-        log = self.base / 'gh-log'
-        gh = self.base / 'gh'
-        gh.write_text(
-            f'#!{sys.executable}\nimport json, sys\nopen({str(log)!r}, "a").write(json.dumps(sys.argv[1:]) + "\\n")\n'
-            "print(json.dumps({'body': 'Build the order panel.'}) if 'GET' in sys.argv else '{}')\n"
-        )
-        gh.chmod(0o755)
-        saved = self.base / 'verdicts.json'
-        tool = [str(ROOT / 'libexec' / 'reference-verdicts'), '--references', str(references), '--verdicts', str(saved)]
-        tool += ['--page', 'https://claude.ai/artifact/refs1', '--repo', 'o/r', '--ticket', '7']
-        env = {**self.env, 'SDLC_GH': str(gh)}
-        saved.mkdir()  # the folder ArtifactData `list` writes with `out_dir`: verdicts/<id>.json
-        (saved / 'verdicts').mkdir()
-        (saved / 'verdicts' / 'product-0-setup.json').write_text(json.dumps({'verdict': 'good', 'note': 'the totals'}))
-        run = subprocess.run(tool, capture_output=True, text=True, env=env, check=False)
-        self.assertEqual(run.returncode, 1, 'two references are still pending')
-        self.assertIn('| pending | [Product 1](https://product-1.example/app) |', run.stdout)
-        saved = self.base / 'verdicts-list.json'
-        tool[tool.index('--verdicts') + 1] = str(saved)
-        saved.write_text(
-            json.dumps(
-                {
-                    'product-0-setup': {'verdict': 'good'},
-                    'product-1-setup': {'verdict': 'bad', 'note': 'a modal'},
-                    'product-2-setup': {'verdict': 'neutral'},
-                }
-            )
-        )
-        run = subprocess.run(tool, capture_output=True, text=True, env=env, check=False)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn('<!-- ui-reference-verdicts -->\nReferences page: https://claude.ai/artifact/refs1', run.stdout)
-        data = json.loads(references.read_text())
-        self.assertEqual(
-            [(r.get('verdict'), r.get('note')) for r in data['references']], [('good', None), ('bad', 'a modal'), ('neutral', None)]
-        )
-        calls = [json.loads(line) for line in log.read_text().splitlines()]
-        self.assertFalse([c for c in calls if 'POST' in c or any('/comments' in w for w in c)], 'no comment is read or posted')
-        edits = [c for c in calls if 'PATCH' in c]
-        self.assertEqual([c[3] for c in edits], ['repos/o/r/issues/7', 'repos/o/r/issues/7'])
-        body = edits[-1][-1].removeprefix('body=')
-        self.assertTrue(body.startswith('Build the order panel.\n\n<!-- ui-reference-verdicts -->\nReferences page:'), body)
-        self.assertTrue(body.endswith('<!-- /ui-reference-verdicts -->\n'), body)
-        verdicts = load_tool('reference-verdicts')
-        again = verdicts.with_block(body, '<!-- ui-reference-verdicts -->\nnew\n')
-        self.assertEqual(again, 'Build the order panel.\n\n<!-- ui-reference-verdicts -->\nnew\n<!-- /ui-reference-verdicts -->\n')
 
     def test_the_procedure_is_valid_aip_and_needs_no_harness(self):
         text = (PROCEDURE / 'SKILL.md').read_text()
