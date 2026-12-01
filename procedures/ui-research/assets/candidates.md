@@ -14,7 +14,7 @@ itself renders (a shared board, a status page). Never a docs, help, support or m
 it, and their screenshot is no reference. When the screen is only behind a sign-in, give the app's URL anyway; the use step asks the
 owner to sign in. Pick one or two more than {minimum}, since a page can fail to capture.
 
-Weigh each by its fit to our product's style, as the ticket or the project names it (for Baron Bier, a Belgian beer house: European
+Weigh each by its fit to our product's style, as the task or the project names it (for Baron Bier, a Belgian beer house: European
 first, then US): `fit` 1 is the closest, 2 near, 3 far. Most candidates should be fit 1 or 2; a far one only when nothing close does
 the job.
 

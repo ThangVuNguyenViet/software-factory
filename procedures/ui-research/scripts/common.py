@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -9,9 +10,6 @@ import unicodedata
 from pathlib import Path
 from urllib.parse import urlparse
 
-# procedures/ui-research/scripts/ -> the software-factory repository.
-REPO = Path(__file__).resolve().parents[3]
-CHECK = REPO / 'ui' / 'references-check.mjs'
 MAC_CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 
@@ -31,16 +29,10 @@ def project():
 
 
 def research_root():
-    """Where the topic folders go. UI_RESEARCH_HOME when set; else the project's ship.json ui.research (default docs/research/ui),
-    the folder bin/ship ui-references reads, so the research is committed with the change."""
+    """Where the topic folders go: UI_RESEARCH_HOME when set, else docs/research/ui in the project, so the research is committed with it."""
     if os.environ.get('UI_RESEARCH_HOME'):
         return Path(os.environ['UI_RESEARCH_HOME'])
-    root = project()
-    try:
-        research = json.loads((root / 'ship.json').read_text()).get('ui', {}).get('research')
-    except (OSError, ValueError, AttributeError):
-        research = None
-    return root / (research if isinstance(research, str) and research else 'docs/research/ui')
+    return project() / 'docs' / 'research' / 'ui'
 
 
 def slug(text):
@@ -49,7 +41,7 @@ def slug(text):
 
 
 def reference_id(ref):
-    """One reference's key on the references page and in its `verdicts` collection (page.py, bin/sdlc reference-verdicts): its product,
+    """One reference's key on the references page and on the references page: its product,
     and its job when it has one, since a product gives one reference per job it did best."""
     # The page's database takes ASCII letters, digits and `_ - . ~ : @ +` in a path: "Delirium Café" is `delirium-cafe`.
     key = ' '.join(filter(None, (ref.get('name') or ref.get('url') or '', ref.get('job') or '')))
@@ -86,9 +78,35 @@ def is_image(url):
 
 
 def check(path, minimum):
-    """The ship check's own read of references.json, so the procedure and bin/ship ui-references cannot disagree."""
-    run = subprocess.run(['node', str(CHECK), str(path), str(minimum)], capture_output=True, text=True, check=False)
-    return json.loads(run.stdout) if run.stdout.strip() else {'problems': [run.stderr.strip() or 'the check failed']}
+    """Reads references.json: at least `minimum` references, each with an http(s) url, an existing screenshot and a one-line takeaway and avoid."""
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        return {'complete': 0, 'problems': [f'{path} is not valid JSON ({error})']}
+    items = data if isinstance(data, list) else data.get('references')
+    if not isinstance(items, list):
+        return {'complete': 0, 'problems': [f'{path} has no "references" list']}
+    problems, complete = [], 0
+    for index, ref in enumerate(items, 1):
+        missing = []
+        if not re.fullmatch(r'https?://\S+', str(ref.get('url') or '')):
+            missing.append('a source url (http or https)')
+        shot = path.parent / ref['screenshot'] if ref.get('screenshot') else None
+        if not shot or not shot.exists() or shot.stat().st_size == 0:
+            missing.append(f'a screenshot file that exists ({shot} is missing)')
+        for key in ('takeaway', 'avoid'):
+            value = ref.get(key)
+            if not isinstance(value, str) or not value.strip() or '\n' in value:
+                missing.append(f'a one-line "{key}"')
+        if missing:
+            problems.append(f'{path} reference {index} needs ' + ', '.join(missing))
+        else:
+            complete += 1
+    if complete < minimum:
+        problems.insert(0, f'{path} has {complete} complete reference(s); at least {minimum} are needed')
+        return {'complete': complete, 'problems': problems}
+    return {'complete': complete, 'problems': []}
 
 
 def chrome_binary():

@@ -1,6 +1,6 @@
 ---
 name: ui-research
-description: "The UI research step (used by research-and-product-design), for BIG UI work only (a new UI file, 4 or more UI files, or 150 or more UI lines, ship.json ui.big; a small UI edit skips it), before building such a screen or page: study real products. Crawl every page of each product's site into crawl.json with every visited and unread url and why, screenshot each layout, list the four to six jobs on the screen, try each product for real (the owner signs in) and do every job in every product, with its empty, filled, error and settings screens, into walkthrough.json with a job-by-product comparison, write research.md citing every page read, write the best walked screen per job into references.json in the ui.research folder, and open a references page, the owner marking each good, bad or neutral at owner gate 2 (bin/sdlc reference-verdicts copies them onto the ticket). bin/ship ui-references refuses UI work until references.json exists."
+description: "Research a screen from what real products ship, for BIG UI work only (a new UI file, 4 or more UI files, or 150 or more UI lines; a small UI edit skips it). Crawl every page of each product's site, screenshot each layout, list the four to six jobs on the screen, try each product for real (the owner signs in) and do every job in each, write research.md citing every page read and references.json from the best walked screen per job, then open a references page in Orca's browser where the owner marks each reference good, bad or neutral. For a cheap look at peers, use peer-survey instead."
 metadata:
   aip-version: "0.6a1"
 ---
@@ -27,25 +27,22 @@ The state starts as the start step's `inputs` and flows along `inputs_to`; each 
 
 ```yaml
 purpose: >
-  Research a ticket from what real products ship, reading all of each product rather than its home page, and design a screen from it
+  Research a screen from what real products ship, reading all of each product rather than its home page, and design it from that
   before any of its files are written. Scripts open the research folder, capture each candidate page with headless Chrome, crawl every
   page of each product's site into crawl.json (every visited url, every url not read with its reason) with one screenshot per layout,
-  check the main step, the agent's real trial of each product on the same four to six jobs (signed up by the owner, every job done
-  start to finish with its end, empty, filled, error and settings screens in flow order into shots/<product>/, what blocked it and why)
-  into walkthrough.json with its job-by-product matrix, write research.md checking that each claim cites a page the crawl read, write references.json from the best walked screen per job, through the gate's own check and draw
-  the owner's page; the agent picks the products, lists the jobs, tries each product on every job, reads the pages, studies each screenshot and chooses the direction. The folder is the
-  project's ship.json ui.research (the workdir is the project), and bin/ship ui-references refuses the PR until it commits that file and
-  its description cites the references.
+  check the agent's real trial of each product on the same four to six jobs (signed up by the owner, every job done start to finish with
+  its end, empty, filled, error and settings screens in flow order into shots/<product>/) into walkthrough.json with its job-by-product
+  matrix, write research.md checking that each claim cites a page the crawl read, write references.json from the best walked screen per
+  job and draw the owner's page. The agent picks the products, lists the jobs, tries each product on every job, reads the pages, studies
+  each screenshot and chooses the direction. The folder is `docs/research/ui/<topic>/` in the project.
 
 trigger_when:
-  - "A ticket needs its stage 1 research (sdlc/sdlc.json, Research checked and saved): competitors, similar products, how they work."
-  - The owner asks to research a product, a competitor or a market of products.
-  - A task builds or redesigns a screen, page, landing page, email or any other UI a person sees.
-  - "`bin/ship ui-references` refused a UI change for lack of references."
+  - "A task builds or redesigns a screen, page, landing page, email or any other UI a person sees, and the work is big: a new UI file, 4 or more UI files, or 150 or more UI lines (judge it; a small edit skips this)."
+  - The owner asks for the full version of researching a product, a competitor or a market of products.
 
 do_not_use_when:
-  - "The ticket's research is already saved with its crawl.json and walkthrough.json, or the ticket says `Research: none needed, <why>`."
-  - The session already has a references.json, crawl.json and walkthrough.json for this topic that the gate accepts.
+  - "The UI change is small, or the owner only wants a quick look at peers; use `peer-survey`."
+  - The topic already has a references.json, crawl.json and walkthrough.json in `docs/research/ui/`.
 
 requires:
   interpreter:
@@ -68,13 +65,13 @@ steps:
         description: What the screen is for, who uses it and what they must be able to do.
       - name: minimum
         type: integer
-        description: How many studied references the project's ship.json ui.minReferences asks for (3 when unset).
+        description: How many studied references to collect (3 unless the owner says otherwise).
     script: scripts/prepare.py
     timeout: 30
     outputs:
       - name: folder
         type: string
-        description: <ui.research>/<topic>/ in the project.
+        description: docs/research/ui/<topic>/ in the project.
       - name: references_file
         type: string
         description: Where references.json will be written.
@@ -257,12 +254,12 @@ steps:
         description: research.md beside crawl.json and references.json.
       - name: research_line
         type: string
-        description: The ticket's Research line, naming research.md, its visited-url list crawl.json and walkthrough.json.
+        description: One line naming research.md, its visited-url list crawl.json and walkthrough.json.
     inputs_to: write
 
   - name: write
     kind: execution
-    description: Write references.json from the best walked screen per job and check it with the gate's own check.
+    description: Write references.json from the best walked screen per job and check it.
     inputs:
       - name: folder
         type: string
@@ -279,7 +276,7 @@ steps:
     outputs:
       - name: written
         type: string
-        description: The references.json the gate accepts.
+        description: The references.json, checked.
       - name: complete
         type: integer
         description: How many references it holds.
@@ -302,7 +299,7 @@ steps:
 
   - name: page
     kind: execution
-    description: Draw the owner's references page beside references.json, read-only (the verdicts are given by the owner at owner gate 2).
+    description: Draw the owner's references page beside references.json, read-only (the owner gives the marks in the chat).
     inputs:
       - name: folder
         type: string
@@ -325,7 +322,7 @@ steps:
 
   - name: owner
     kind: client_task
-    description: Open the page beside the run in Orca's browser, get the owner's verdict on each reference (raised at owner gate 2 by research-and-product-design), put the verdicts on the ticket and carry the references into the PR.
+    description: Open the page in Orca's browser, get the owner's good, bad or neutral mark on each reference in the chat and record it in references.json.
     inputs:
       - name: page
         type: string
@@ -339,12 +336,12 @@ steps:
     outputs:
       - name: shown
         type: boolean
-        description: True once the page is open and the verdicts are on the ticket.
+        description: True once the page is open and every reference has the owner's mark.
     inputs_to: end
 
   - name: end
     kind: end
-    description: The research is saved and the screen may be built; research.md, crawl.json, walkthrough.json and references.json are the record.
+    description: The research is saved in the project and the screen may be built; research.md, crawl.json, walkthrough.json and references.json are the record.
     inputs:
       - name: research_file
         type: string
@@ -365,9 +362,9 @@ anti_patterns:
   - A reference that is a docs, help or support page; it is read as a source, and the reference is the product's own screen (write_references.py labels each `kind`, product or docs).
   - Skipping a flow that needs an account, or typing a password; sign-ins are the owner's, asked for all products in one message.
   - Connecting a real shop or channel, paying, or publishing an agent during a trial.
-  - Writing the screen's files before the write step has passed; bin/ship ui-references refuses the change anyway.
+  - Writing the screen's files before the write step has passed.
   - Using a template gallery, a Dribbble shot or our own earlier page as a reference.
   - A takeaway that cannot be checked, such as "clean and modern".
   - Writing references.json by hand instead of through the write step.
-  - Taking the owner's verdicts from anywhere but the owner's own answer (never browser storage), or building from a reference the owner marked bad or neutral.
+  - Taking the owner's marks from anywhere but the owner's own answer in the chat (never browser storage), or building from a reference the owner marked bad or neutral.
 ```
