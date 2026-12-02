@@ -186,7 +186,7 @@ class ShipMerge(unittest.TestCase):
 
     def test_each_stage_of_the_merge_is_a_progress_line(self):
         gh, new = FakeGitHub(mergeable=False, mergeable_state='dirty'), 'b' * 40
-        update = lambda *a: {'head': new, 'files': [], 'log': '/l', 'rounds': 0, 'clean': True}
+        update = lambda *a: {'head': new}
         self.ship(gh, commit=HEAD[:9], update=update)
         self.assertEqual(self.progress(), ['rebasing #7', f'merged #7 at {new[:9]}'])
 
@@ -196,7 +196,7 @@ class ShipMerge(unittest.TestCase):
 
         def update(repo, pr, branch, base, old):
             asked.append((repo, pr, branch, base, old))
-            return {'head': new, 'files': ['a.py'], 'log': '/l/o__r#7.log', 'rounds': 1, 'clean': False}
+            return {'head': new}
 
         done = self.ship(gh, commit=HEAD[:9], update=update)
         self.assertEqual(asked, [('o/r', 7, 'feature', 'main', HEAD)])
@@ -206,14 +206,14 @@ class ShipMerge(unittest.TestCase):
         said = self.notes()['ship-merge update']
         self.assertEqual(said['head'], new)
         self.assertIn(f'https://github.com/o/r/compare/{HEAD}...{new}', said['text'])
-        self.assertIn('`a.py` resolved by the agent', said['text'])
+        self.assertIn('cleanly', said['text'])
         self.assertIn(said['text'], self.said)
         self.assertEqual(len(self.fired), 1)
 
     def test_a_merge_github_refuses_as_not_mergeable_is_updated_and_merged(self):
         gh, new = FakeGitHub(), 'c' * 40
         gh.merge_answers = [(False, 'HTTP 405: Pull Request is not mergeable')] * 3
-        done = self.ship(gh, update=lambda *a: {'head': new, 'files': [], 'log': None, 'rounds': 0, 'clean': True})
+        done = self.ship(gh, update=lambda *a: {'head': new})
         self.assertEqual(done['merged'], new)
         self.assertEqual([c[2]['sha'] for c in gh.calls if c[1].endswith('/merge')], [HEAD, HEAD, HEAD, new])
         self.assertNoComment(gh)
@@ -270,13 +270,16 @@ def git(*args, cwd):
 
 
 class UpdateInAWorktree(unittest.TestCase):
-    """Update against real git: a bare origin, main moved after the review, a fake resolver and a fake gate."""
+    """Update against real git: a bare origin, main moved after the review, and a fake gate."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
-        self.origin, self.checkout, self.logs = root / 'origin.git', root / 'checkout', root / 'logs'
+        env = mock.patch.dict(os.environ, {'SHIP_LEDGER_DIR': str(root / 'ledger')})
+        env.start()
+        self.addCleanup(env.stop)
+        self.origin, self.checkout = root / 'origin.git', root / 'checkout'
         git('init', '-q', '--bare', '-b', 'main', str(self.origin), cwd=root)
         git('clone', '-q', str(self.origin), str(self.checkout), cwd=root)
         for key, value in (('user.name', 't'), ('user.email', 't@t'), ('commit.gpgsign', 'false')):
@@ -301,9 +304,13 @@ class UpdateInAWorktree(unittest.TestCase):
         git('push', '-q', 'origin', 'main', cwd=self.checkout)
         git('switch', '-q', 'feature', cwd=self.checkout)
 
-    def update(self, resolver='true', gate='true'):
-        env = {'SHIP_MERGE_RESOLVER': resolver, 'SHIP_MERGE_GATE': gate}
-        return ship_merge.Update(self.checkout, env=env, log_dir=self.logs)
+    def update(self, gate='true'):
+        return ship_merge.Update(self.checkout, env={'SHIP_MERGE_GATE': gate})
+
+    def notes(self):
+        import ledger
+
+        return ledger.notes()
 
     def remote_head(self):
         return git('rev-parse', 'refs/heads/feature', cwd=self.origin)
@@ -314,48 +321,33 @@ class UpdateInAWorktree(unittest.TestCase):
     def test_a_clean_main_merge_is_pushed_pinned_without_an_agent(self):
         old = self.branch_change('a.txt', 'two\n')
         self.main_change('b.txt', 'base moved\n')
-        done = self.update(resolver='false')('o/r', 7, 'feature', 'main', old)
-        self.assertTrue(done['clean'])
-        self.assertEqual((done['rounds'], done['log']), (0, None))
+        done = self.update()('o/r', 7, 'feature', 'main', old)
         self.assertEqual(self.remote_head(), done['head'])
         self.assertEqual(git('show', f'{done["head"]}:b.txt', cwd=self.checkout), 'base moved')
         self.assertEqual(self.worktrees(), 1, 'the temporary worktree is gone')
 
-    def test_a_real_conflict_is_resolved_by_the_agent_then_gated_and_pushed(self):
+    def test_a_real_conflict_stops_clean_with_a_note_naming_the_files_and_starts_no_agent(self):
         old = self.branch_change('a.txt', 'feature\n')
         self.main_change('a.txt', 'main\n')
-        resolver = 'sh -c \'printf "main\\nfeature\\n" > a.txt; echo resolved a.txt\' resolver'
-        done = self.update(resolver=resolver)('o/r', 7, 'feature', 'main', old)
-        self.assertEqual(done['files'], ['a.txt'])
-        self.assertFalse(done['clean'])
-        self.assertEqual(git('show', f'{done["head"]}:a.txt', cwd=self.checkout), 'main\nfeature')
-        self.assertEqual(self.remote_head(), done['head'])
-        self.assertIn('resolved a.txt', Path(done['log']).read_text())
-        self.assertEqual(self.worktrees(), 1)
-
-    def test_a_conflict_the_agent_leaves_is_refused_and_nothing_is_pushed(self):
-        old = self.branch_change('a.txt', 'feature\n')
-        self.main_change('a.txt', 'main\n')
-        with self.assertRaisesRegex(ship_merge.Refused, 'left conflicts in a.txt'):
-            self.update(resolver='true')('o/r', 7, 'feature', 'main', old)
+        spawn = mock.patch.object(ship_merge.subprocess, 'run', wraps=ship_merge.subprocess.run)
+        refused = self.assertRaisesRegex(ship_merge.Refused, 'conflicts with feature in a.txt.*no agent started')
+        with spawn as spawned, refused:
+            self.update()('o/r', 7, 'feature', 'main', old)
+        self.assertFalse([c for c in spawned.call_args_list if 'claude' in ' '.join(map(str, c.args[0]))])
         self.assertEqual(self.remote_head(), old)
         self.assertEqual(self.worktrees(), 1)
+        note = next(n for n in self.notes() if n['kind'] == 'ship-merge conflict')
+        self.assertIn('a.txt', note['text'])
+        self.assertEqual((note['repo'], note['pr'], note['head']), ('o/r', 7, old))
+        self.assertEqual(git('status', '--porcelain', cwd=self.checkout), '')
 
-    def test_a_gate_that_fails_gets_one_agent_round_then_refuses(self):
+    def test_a_failing_gate_refuses_with_its_output_and_pushes_nothing(self):
         old = self.branch_change('a.txt', 'two\n')
         self.main_change('b.txt', 'base moved\n')
-        with self.assertRaisesRegex(ship_merge.Refused, 'still fails after merging main and one fix round'):
-            self.update(resolver='true', gate='false')('o/r', 7, 'feature', 'main', old)
+        with self.assertRaisesRegex(ship_merge.Refused, 'local gate fails after merging main'):
+            self.update(gate='false')('o/r', 7, 'feature', 'main', old)
         self.assertEqual(self.remote_head(), old)
-
-    def test_the_agent_fixes_a_failing_gate_and_its_fix_is_committed(self):
-        old = self.branch_change('a.txt', 'two\n')
-        self.main_change('b.txt', 'base moved\n')
-        fix = "sh -c 'echo ok > fixed.txt' fixer"
-        done = self.update(resolver=fix, gate='test -f fixed.txt')('o/r', 7, 'feature', 'main', old)
-        self.assertEqual(done['rounds'], 1)
-        self.assertEqual(git('show', f'{done["head"]}:fixed.txt', cwd=self.checkout), 'ok')
-        self.assertEqual(self.remote_head(), done['head'])
+        self.assertEqual(self.worktrees(), 1)
 
 
 if __name__ == '__main__':

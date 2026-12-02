@@ -1,67 +1,19 @@
 #!/usr/bin/env python3
-"""start-context: measure the tokens a new Claude Code session loads before it does anything (sf#249).
+"""start-context: read the tokens a Claude Code session loaded before it did anything (sf#249, sf#265).
 
-Runs `claude -p` with haiku and a one-word reply in each setup below and sums the prompt's input, cache-write and cache-read
-tokens: that is everything the session sent before the reply. The last four setups share one empty folder and remove MCP servers,
-then the skill list, then user settings; `project-only` also drops the user's CLAUDE.md and rules, so it can come out above
-`no-skills` once those are small. `--bare` cannot be used: it skips OAuth and returns no usage.
+It reads sessions already run and starts no model, so it costs no tokens (owner, 2026-12-02: no hidden model call in the workflow).
+For each transcript (~/.claude/projects/<folder>/<session id>.jsonl) it sums the input, cache-write and cache-read tokens of the
+first model reply: everything the session sent before that reply.
 
-  start-context [--runs N] [--json FILE] [--label TEXT] [--setup NAME ...]
-  start-context --transcript FILE ...   the first turn's prompt tokens of sessions already run, read from their transcripts
-                                        (~/.claude/projects/<folder>/<session id>.jsonl): how the desktop app is measured (sf#265)
+  start-context --transcript FILE [--transcript FILE ...]
 
-Setups (cwd and extra flags):
-  hackathon        ~/Workspace/hackathon, everything loaded
-  software-factory this checkout's main folder, everything loaded
-  empty            an empty folder: no project AGENTS.md, skills or hooks
-  no-mcp           empty, plus --strict-mcp-config with no servers
-  no-skills        no-mcp, plus --disable-slash-commands
-  project-only     no-skills, plus --setting-sources project (no user hooks, plugins or settings)
-
-The UserPromptSubmit hooks also inject into this first prompt, so a hook's cut shows in every row that loads user settings, and
-the same amount comes back on every later user message.
+The UserPromptSubmit hooks also inject into the first prompt, so a hook's cut shows in the number, and the same amount comes back on
+every later user message.
 """
 
 import argparse
 import json
-import os
-import statistics
-import subprocess
 import sys
-import tempfile
-from pathlib import Path
-
-PROMPT = 'Reply with one word: ok'
-NO_MCP = ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']
-HOME = Path.home()
-FACTORY = Path(os.environ.get('SOFTWARE_FACTORY', HOME / 'Workspace' / 'software-factory'))
-HACKATHON = Path(os.environ.get('HACKATHON', HOME / 'Workspace' / 'hackathon'))
-
-
-def setups(empty):
-    return {
-        'hackathon': (HACKATHON, []),
-        'software-factory': (FACTORY, []),
-        'empty': (empty, []),
-        'no-mcp': (empty, NO_MCP),
-        'no-skills': (empty, NO_MCP + ['--disable-slash-commands']),
-        'project-only': (empty, NO_MCP + ['--disable-slash-commands', '--setting-sources', 'project']),
-    }
-
-
-def start_tokens(cwd, extra):
-    """The prompt tokens of one headless start in cwd, or an error string."""
-    argv = ['claude', '-p', PROMPT, '--model', 'haiku', '--output-format', 'json', *extra]
-    try:
-        done = subprocess.run(argv, check=False, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return f'claude did not run: {error}'
-    try:
-        usage = json.loads(done.stdout)['usage']
-    except (ValueError, KeyError, TypeError):
-        return f'no usage in the reply (exit {done.returncode}): {(done.stderr or done.stdout).strip()[:200]}'
-    total = sum(int(usage.get(key) or 0) for key in ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'))
-    return total if total else 'usage was zero'
 
 
 def first_turn(path):
@@ -84,43 +36,12 @@ def first_turn(path):
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--runs', type=int, default=1, help='runs per setup; the median is reported')
-    parser.add_argument('--json', help='also append the result to this JSON-lines file')
-    parser.add_argument('--label', default='', help='what this measurement is, e.g. "before" or the cut just applied')
-    parser.add_argument('--setup', action='append', help='only these setups (default: all)')
-    parser.add_argument('--transcript', action='append', help='read the first turn of this session transcript instead of running claude')
+    parser.add_argument('--transcript', action='append', required=True, help='a session transcript to read (repeat for several)')
     args = parser.parse_args(argv)
-    if args.transcript:
-        results = {path: first_turn(path) for path in args.transcript}
-        for path, value in results.items():
-            print(f'{value:>7,}  {path}' if isinstance(value, int) else f'error: {value}  {path}')
-        return 0 if all(isinstance(value, int) for value in results.values()) else 1
-    with tempfile.TemporaryDirectory(prefix='start-context-') as empty:
-        table = setups(empty)
-        names = args.setup or list(table)
-        unknown = [name for name in names if name not in table]
-        if unknown:
-            parser.error(f'unknown setup: {", ".join(unknown)}')
-        result = {'label': args.label, 'tokens': {}, 'errors': {}}
-        for name in names:
-            cwd, extra = table[name]
-            if not Path(cwd).is_dir():
-                result['errors'][name] = f'{cwd} is not a folder'
-                continue
-            runs = [start_tokens(str(cwd), extra) for _ in range(max(1, args.runs))]
-            numbers = [run for run in runs if isinstance(run, int)]
-            if numbers:
-                result['tokens'][name] = int(statistics.median(numbers))
-            else:
-                result['errors'][name] = runs[0]
-    width = max(len(name) for name in names)
-    for name in names:
-        value = result['tokens'].get(name)
-        print(f'{name:<{width}}  {value:>7,}' if value is not None else f'{name:<{width}}  error: {result["errors"][name]}')
-    if args.json:
-        with open(args.json, 'a') as out:
-            out.write(json.dumps(result) + '\n')
-    return 1 if result['errors'] else 0
+    results = {path: first_turn(path) for path in args.transcript}
+    for path, value in results.items():
+        print(f'{value:>7,}  {path}' if isinstance(value, int) else f'error: {value}  {path}')
+    return 0 if all(isinstance(value, int) for value in results.values()) else 1
 
 
 if __name__ == '__main__':

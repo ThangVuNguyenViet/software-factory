@@ -1,11 +1,11 @@
 """Before the loop lists a ticket as startable, this sorts each candidate into Ready to start or Propose to close, with a reason.
 The loop never closes a ticket: closing is the owner's reply (`close <n>`, run_loop.py --close) or the merge of a PR that marks it.
 
-Deterministic checks come first, each in its own function. What they leave undecided goes to one read-only headless model call, `ask_model` (the only
-node that needs judgement). When the answer is not one verdict word, the ticket goes to eligibility-pending.json, dispatch.json carries one `eligibility` task for the
-agent (assets/eligibility.md), and the agent answers with `eligibility.py --answer <key> <verdict>`, which caches the
+Deterministic checks come first, each in its own function. What they leave undecided is the one judgement. The loop starts no hidden model call (owner, 2026-12-02: model work runs as a
+visible Orca worker): `ask_model` pauses the ticket into eligibility-pending.json, dispatch.json carries one `eligibility` task for the
+Orca worker (assets/eligibility.md), and the worker answers with `eligibility.py --answer <key> <verdict>`, which caches the
 answer. Until then the ticket is "not checked" and stays in Ready to start. Answers are cached by ticket and last update, and each event
-asks the model at most `model_calls` times.
+pauses at most `model_calls` tickets. Only an explicit SF_ASK command (a test, or a model the owner chose) is ever run in place of the pause.
 
   python3 eligibility.py --pending                  what waits on the agent, as JSON
   python3 eligibility.py --answer <key> <verdict>   the agent's verdict: ready, done or obsolete
@@ -25,7 +25,7 @@ from loop import ROOT, label
 LOOP = ROOT / 'plans/reports/loop'
 CACHE = LOOP / 'eligibility-cache.json'
 PENDING = LOOP / 'eligibility-pending.json'
-ASK = os.environ.get('SF_ASK') or 'claude -p --model haiku'  # the headless model call; a test points it at nothing
+ASK = os.environ.get('SF_ASK')  # no default: unset, every undecided ticket pauses for an Orca eligibility worker
 DEFAULTS = {'close_after_days': 60, 'model_calls': 30, 'model_timeout': 90, 'model_retry_minutes': 60}
 VERDICTS = {
     'ready': None,
@@ -234,9 +234,12 @@ def save_json(data, path):
 
 
 def ask_model(ticket, text, timeout=DEFAULTS['model_timeout']):
-    """One read-only headless model call (SF_ASK) for the ticket's verdict. Returns (verdict, None) when the model answered with one of VERDICTS, or
-    (None, pause) when it answered anything else (the agent decides; `proposed` is its word if it was a verdict). (None, None) when
-    the command is missing, failed or took too long. Nothing of the answer is printed."""
+    """With SF_ASK unset (the default) no model runs: returns (None, {'proposed': None}), a pause for the Orca eligibility worker.
+    With SF_ASK set, one call of that command for the ticket's verdict: (verdict, None) when it answered one of VERDICTS, or
+    (None, pause) when it answered anything else (`proposed` is its word if it was a verdict). (None, None) when the command is
+    missing, failed or took too long. Nothing of the answer is printed."""
+    if not ASK:
+        return None, {'proposed': None}
     question = (
         'You sort tickets for a ticket loop. Answer with exactly one word: ready (the work is not built yet and nothing says it was '
         'replaced or dropped), done (the work is already built, merged or shipped) or obsolete (replaced, superseded, dropped or no '

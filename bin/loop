@@ -2,7 +2,7 @@
 """loop: the factory's setup and a Pi step's cost (sf#185). The loop itself is loop/scripts/.
 
   loop pi-cost RESUMEID|FILE [--sessions-dir D]   a Pi step's tokens by model from its session file (JSON)
-  loop start-context [--runs N] [--json F]        the tokens a new Claude Code session loads, per setup (sf#249; --transcript F: one already run)
+  loop start-context --transcript F [--transcript F]  the tokens a Claude Code session loaded before its first reply, read from sessions already run (sf#249; no model call)
 
 `loop <step> --help` explains each step. Old names (bin/pi-cost, ...) still run for one release and say
 the new form on stderr.

@@ -51,7 +51,7 @@ stub = None
 def setUpModule():
     global stub
     os.environ['LOOP_DRY'] = '1'  # an event in a test never closes an issue or removes a worktree
-    os.environ['SF_ASK'] = '/nonexistent/ask'  # an event in a test never asks the decision model
+    os.environ.pop('SF_ASK', None)  # no model call exists by default: an undecided ticket pauses for the eligibility worker
     os.environ['LOOP_AO'] = '/nonexistent/ao'  # an event in a test never reads or starts an AO session
     os.environ['SDLC_CHECK'] = 'true'  # every ticket here passes `bin/sdlc check --gate start`
     stub = tempfile.TemporaryDirectory()
