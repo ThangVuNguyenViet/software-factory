@@ -57,6 +57,6 @@ agent:
 # The check before a ticket is listed (scripts/eligibility.py): rules first, then the decision model, then the agent. It proposes; it never closes.
 eligibility:
   close_after_days: 60      # an issue or file untouched longer than this is proposed to close, for its age alone
-  model_calls: 30           # decision-model questions per event (about 1.5 s each); the rest wait for the next event, answers are cached
-  model_timeout: 120        # seconds one model call (eligibility.py `ask_model`) may take
-  model_retry_minutes: 60   # after the model fails, events skip it this long
+  model_calls: 30           # tickets paused for the eligibility worker per event; the rest wait for the next event, answers are cached
+  model_timeout: 120        # seconds an SF_ASK command (eligibility.py `ask_model`) may take; unused when SF_ASK is unset
+  model_retry_minutes: 60   # after an SF_ASK command fails, events skip it this long

@@ -178,18 +178,27 @@ class Model(unittest.TestCase):
         self.assertEqual(e.read_answer(1, ''), (None, None))
         self.assertEqual(e.read_answer(0, ''), (None, None))
 
-    def test_ask_model_makes_one_read_only_model_call(self):
+    def test_with_no_ask_command_nothing_is_run_and_the_ticket_pauses_for_the_worker(self):
+        self.assertIsNone(e.ASK, 'no default model command')
+        with mock.patch.object(e.subprocess, 'run', side_effect=AssertionError('no model call')):
+            self.assertEqual(e.ask_model(issue(50), 'Add a thing'), (None, {'proposed': None}))
+        pending = {}
+        fresh, _, close, unchecked = run([issue(50)], ask=e.ask_model, pending=pending)
+        self.assertEqual((len(fresh), close, unchecked), (1, [], ['hackathon#50']))
+        self.assertEqual(len(pending), 1)
+
+    def test_an_explicit_ask_command_is_the_only_one_ever_run(self):
         seen = []
 
         def fake(command, **kw):
             seen.append(command)
             return SimpleNamespace(returncode=0, stdout='ready', stderr='')
 
-        with mock.patch.object(e.subprocess, 'run', fake):
+        with mock.patch.object(e, 'ASK', 'my-ask --flag'), mock.patch.object(e.subprocess, 'run', fake):
             self.assertEqual(e.ask_model(issue(50), 'Add a thing'), ('ready', None))
-        self.assertEqual(seen[0][:2], ['claude', '-p'])
+        self.assertEqual(seen[0][:2], ['my-ask', '--flag'])
         self.assertIn('Add a thing', seen[0][-1])
-        with mock.patch.object(e.subprocess, 'run', side_effect=OSError('no model')):
+        with mock.patch.object(e, 'ASK', 'my-ask'), mock.patch.object(e.subprocess, 'run', side_effect=OSError('no model')):
             self.assertEqual(e.ask_model(issue(50), 'x'), (None, None))
 
 

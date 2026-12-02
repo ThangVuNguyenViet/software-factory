@@ -1,6 +1,6 @@
 # Answer the eligibility questions the decision model could not
 
-The ticket loop's one read-only model question (the model call) was unsure about these tickets or could not run, so it paused them for you: {pending}
+The ticket loop starts no model call of its own, so it paused these tickets for you: {pending}
 
 For each one, read the ticket (`gh issue view <url> --comments` for an issue, the file for a legacy ticket) and decide one verdict:
 
@@ -8,7 +8,7 @@ For each one, read the ticket (`gh issue view <url> --comments` for an issue, th
 - `done`: the work is already built, merged or shipped. Look for a merged PR or commit that does it.
 - `obsolete`: it was replaced, superseded, dropped or is no longer wanted.
 
-`proposed` is the model's unsure guess, if it had one; check it, do not copy it. Answer each with:
+`proposed` is a guess when one was given; check it, do not copy it. Answer each with:
 
     python3 {checkout}/loop/scripts/eligibility.py --answer '<key>' <verdict>
 

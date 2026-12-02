@@ -15,19 +15,17 @@ a missing `ship/reviewed` or a failed `local/gate` are (owner, 2026-11-14). A dr
 pinned to the head (sha=<head>, so a push after the read fails it), as a merge commit. Then the loop's merge event runs
 (loop/scripts/merge_event.py, detached unless --wait): the loop writes what can start to dispatch.json, once per merge.
 
-It always merges (owner, 2026-11-14, sf#172: "whenever I use the merge command, it ALWAYS WORKS"). When the PR conflicts with its base
-(or GitHub refuses the merge as not mergeable), it brings the base in, in a temporary worktree of the repository's main checkout
-(--checkout, else the sibling of software-factory named after the repository):
+When the PR conflicts with its base (or GitHub refuses the merge as not mergeable), it brings the base in, in a temporary worktree of the
+repository's main checkout (--checkout, else the sibling of software-factory named after the repository):
   1. `git merge origin/<base>` by script. Clean: go on.
-  2. A real conflict: ONE bounded headless resolver agent in that worktree (SHIP_MERGE_RESOLVER, default `claude -p` with edit and
-     read-only git tools; SHIP_MERGE_MINUTES, default 20), its log kept in the ledger folder. The script then checks that no file is
-     left conflicted or carries a conflict marker, and commits the merge.
-  3. The local gate (`bin/ship gate`, SHIP_MERGE_GATE overrides) on the new head; when it fails, one more resolver round with the
-     gate's output, then the gate again.
+  2. A real conflict: it stops (owner, 2026-12-02: no hidden model call in the workflow). It aborts the merge, removes the worktree so
+     nothing is left behind, keeps a ledger note naming the conflicting files, prints the message and exits 1. No agent is started and
+     nothing is pushed or merged: the worker that owns the PR resolves the conflict on its branch and runs the merge command again.
+  3. The local gate (`bin/ship gate`, SHIP_MERGE_GATE overrides) on the new head; when it fails the run stops the same way, with the
+     gate's output in the message.
   4. A push pinned to the reviewed head (--force-with-lease=<branch>:<reviewed>), and the merge of the new head by its sha.
-The run prints, and keeps as the PR's note in the ship ledger the reviewed commit, the merged
-commit, the compare link, the files the agent resolved and where its log is: the owner reviews the fix after (the bounded exception to the no-unattended-agent rule, sf#172). It refuses, saying which
-file or step, only when the agent left a conflict or the gate still fails. The worktree is removed whatever happens.
+The run prints, and keeps as the PR's note in the ship ledger the reviewed commit, the merged commit and the compare link, so the owner
+reviews the update after. The worktree is removed whatever happens.
 GitHub is read and written over REST as the owner's gh login, except `gh pr ready` (REST cannot leave draft). Never reverts.
 Exit: 0 merged (or already merged), 1 refused or not merged (says why).
 """
@@ -58,7 +56,6 @@ GH = os.environ.get('SHIP_MERGE_GH') or 'gh'
 SDLC_CHECK = os.environ.get('SDLC_CHECK') or str(ROOT / 'libexec' / 'sdlc-check')
 SHIP = str(ROOT / 'bin' / 'ship')
 NOT_MERGEABLE = ('not mergeable', 'merge conflict')
-RESOLVER_TOOLS = 'Read,Edit,Write,Grep,Glob,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)'
 
 
 class Refused(Exception):
@@ -102,20 +99,12 @@ def sdlc_notes(repo, pr, check=None):
 class Update:
     """Brings the base into a PR's head in a temporary worktree and gates it (sf#172). Every outside program is a field, for tests."""
 
-    def __init__(self, checkout, env=os.environ, log_dir=None):
+    def __init__(self, checkout, env=os.environ):
         self.checkout = str(checkout)
         self.env = env
-        self.log_dir = Path(log_dir) if log_dir else ledger.root() / 'ship-merge'
-        self.minutes = int(env.get('SHIP_MERGE_MINUTES') or 20)
 
     def git(self, *args, cwd=None, timeout=300):
         return run('git', '-C', cwd or self.checkout, *args, timeout=timeout)
-
-    def resolver(self, prompt):
-        custom = self.env.get('SHIP_MERGE_RESOLVER')
-        if custom:
-            return [*shlex.split(custom), prompt]
-        return ['claude', '-p', prompt, '--permission-mode', 'acceptEdits', '--allowedTools', RESOLVER_TOOLS]
 
     def gate_command(self, report, pr):
         custom = self.env.get('SHIP_MERGE_GATE')
@@ -124,27 +113,9 @@ class Update:
         # --now: in a train-mode project the gate would only record the new head as waiting, which reads as a pass here.
         return [SHIP, 'gate', '--now', '--report', report, '--pr', str(pr)]
 
-    def ask_agent(self, worktree, log, prompt):
-        """One resolver round in `worktree`, appended to `log`. Returns its exit code."""
-        with open(log, 'a') as out:
-            out.write(f'\n=== resolver round at {ledger.now()} ===\n{prompt}\n\n')
-            out.flush()
-            try:
-                done = subprocess.run(self.resolver(prompt), cwd=worktree, stdout=out, stderr=subprocess.STDOUT, text=True,
-                                      timeout=self.minutes * 60, check=False)  # fmt: skip
-            except (OSError, subprocess.TimeoutExpired) as failed:
-                out.write(f'\nresolver stopped: {failed}\n')
-                return 1
-        return done.returncode
-
     def conflicted(self, worktree):
         """The files git stopped on (unmerged in the index)."""
         return sorted(set(self.git('diff', '--name-only', '--diff-filter=U', cwd=worktree).stdout.split()))
-
-    def unresolved(self, worktree):
-        """The files that still carry a conflict marker. The resolver edits files and does not `git add` them, so the index still
-        lists them unmerged; the markers are what says a conflict is left."""
-        return sorted(set(self.git('grep', '-l', '-E', '^(<<<<<<<|>>>>>>>) ', cwd=worktree).stdout.split()))
 
     def gate(self, worktree, pr):
         report = str(Path(worktree) / 'plans' / 'reports' / f'ship-merge-{pr}')
@@ -152,92 +123,60 @@ class Update:
         return done.returncode == 0, (done.stdout + done.stderr).strip()[-3000:]
 
     def __call__(self, repo, pr, branch, base, old):
-        """Merges origin/<base> into `old` and gates it; returns {'head': new, 'files': [...], 'log': path, 'rounds': n, 'clean': bool}.
-        Pushes the new head pinned to `old`. Raises Refused when the agent left a conflict or the gate still fails."""
+        """Merges origin/<base> into `old` and gates it; returns {'head': new}. Pushes the new head pinned to `old`.
+        Raises Refused, starting no agent, on a real conflict (after a ledger note naming the files) or a failing gate."""
         fetched = self.git('fetch', '-q', 'origin', base, branch, timeout=600)
         if fetched.returncode:
             raise Refused(f'git fetch in {self.checkout} failed: {fetched.stderr.strip()[-200:]}')
         worktree = tempfile.mkdtemp(prefix=f'ship-merge-{pr}-')
-        self.log_dir.mkdir(parents=True, exist_ok=True)
-        log = self.log_dir / f'{ledger.slug(repo, pr)}@{old[:12]}.log'
         try:
             added = self.git('worktree', 'add', '-q', '--detach', worktree, old)
             if added.returncode:
                 raise Refused(f'no worktree of {old[:9]}: {added.stderr.strip()[-200:]}')
-            return self._update(repo, pr, branch, base, old, worktree, log)
+            return self._update(repo, pr, branch, base, old, worktree)
         finally:
             self.git('worktree', 'remove', '--force', worktree)
             shutil.rmtree(worktree, ignore_errors=True)
             self.git('worktree', 'prune')
 
-    def _update(self, repo, pr, branch, base, old, worktree, log):
+    def _update(self, repo, pr, branch, base, old, worktree):
         merged = self.git(
             'merge', '--no-ff', '--no-edit', '-m', f'Merge {base} into {branch} (bin/ship merge)', f'origin/{base}', cwd=worktree
         )
-        files, rounds = [], 0
         if merged.returncode:
             files = self.conflicted(worktree)
+            self.git('merge', '--abort', cwd=worktree)
             if not files:
                 raise Refused(f'git could not merge {base} into {branch}: {(merged.stderr or merged.stdout).strip()[-300:]}')
-            rounds += 1
-            self.ask_agent(worktree, log, resolve_prompt(repo, pr, base, branch, files))
-            left = self.unresolved(worktree)
-            if left:
-                raise Refused(f'the resolver left conflicts in {", ".join(left)} (log: {log})')
-            self.git('add', '-A', cwd=worktree)
-            committed = self.git('commit', '--no-edit', cwd=worktree)
-            if committed.returncode:
-                raise Refused(f'the resolved merge could not be committed: {committed.stderr.strip()[-200:]}')
+            names = ', '.join(files)
+            ledger.add_note(
+                repo, pr, 'ship-merge conflict',
+                f'{base} conflicts with {branch} in {names}. Nothing was merged or pushed and no agent was started; the worker that owns '
+                f'the PR resolves it on {branch} and runs the merge command again.',
+                head=old,
+            )  # fmt: skip
+            raise Refused(
+                f'{base} conflicts with {branch} in {names}. Nothing merged, nothing pushed, no agent started: the worker that owns '
+                f'PR #{pr} resolves the conflict on its branch, then runs the merge command again.'
+            )
         ok, said = self.gate(worktree, pr)
         if not ok:
-            rounds += 1
-            self.ask_agent(worktree, log, gate_prompt(repo, pr, base, said))
-            if self.unresolved(worktree):
-                raise Refused(f'the resolver left conflict markers while fixing the gate (log: {log})')
-            self.git('add', '-A', cwd=worktree)
-            self.git('commit', '-q', '-m', f'fix: the gate after merging {base} (bin/ship merge resolver)', cwd=worktree)
-            ok, said = self.gate(worktree, pr)
-            if not ok:
-                raise Refused(f'the local gate still fails after merging {base} and one fix round: {said[-300:]} (log: {log})')
+            raise Refused(f'the local gate fails after merging {base} into {branch}: {said[-300:]}. Nothing merged; the PR owner fixes it.')
         new = self.git('rev-parse', 'HEAD', cwd=worktree).stdout.strip()
         pushed = self.git(
             'push', '-q', f'--force-with-lease={branch}:{old}', 'origin', f'{new}:refs/heads/{branch}', cwd=worktree, timeout=600
         )
         if pushed.returncode:
             raise Refused(f'the push of {new[:9]} was refused (someone pushed to {branch}?): {pushed.stderr.strip()[-200:]}')
-        return {'head': new, 'files': files, 'log': str(log) if rounds else None, 'rounds': rounds, 'clean': not files}
-
-
-def resolve_prompt(repo, pr, base, branch, files):
-    return (
-        f'You are resolving a merge conflict for {repo} PR #{pr}: {base} was merged into {branch} in this folder and git stopped on '
-        f"conflicts in: {', '.join(files)}. Resolve every conflict keeping the intent of both sides: the PR's change, applied on top of "
-        f"what {base} changed since. Edit the files only: remove every conflict marker, keep both sides' behaviour, and regenerate a "
-        'lockfile or generated file from its source rather than hand-merging it when you can tell how. Do not commit, push, merge, '
-        'switch branches or open PRs: the merge command commits, runs the gate and merges after you. Finish with one line per file '
-        'saying how you resolved it.'
-    )
-
-
-def gate_prompt(repo, pr, base, said):
-    return (
-        f'{base} was merged into {repo} PR #{pr} in this folder and the local gate now fails. Its output ends with:\n\n{said[-2500:]}\n\n'
-        f"Fix the code so the gate passes, keeping both the PR's change and {base}'s. Never skip, disable or loosen a test or a check. "
-        'Do not commit, push or merge: the merge command commits, runs the gate again and merges after you. Finish with one line per '
-        'file you changed.'
-    )
+        return {'head': new}
 
 
 def update_note(repo, old, base, updated):
     new = updated['head']
-    how = 'cleanly' if updated['clean'] else 'with conflicts in ' + ', '.join(f'`{f}`' for f in updated['files']) + ' resolved by the agent'
-    text = (
-        f'{base} moved after the review, so the terminal ship command merged {base} into the branch {how}; the local gate passed on '
-        f'`{new}`. The review page showed `{old}`; review the fix after: https://github.com/{repo}/compare/{old}...{new}'
+    return (
+        f'{base} moved after the review, so the terminal ship command merged {base} into the branch cleanly; the local gate passed on '
+        f'`{new}`. The review page showed `{old}`; review the update after: https://github.com/{repo}/compare/{old}...{new}'
     )
-    if updated['rounds'] and updated['log']:
-        text += f' The resolver log is on the Mac: {updated["log"]}'
-    return text
 
 
 def conflicted(pull):
@@ -313,7 +252,7 @@ def _ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fi
         said = update_note(repo, reviewed, pull['base']['ref'], done)
         out(said)
         ledger.add_note(repo, pr, 'ship-merge update', said, head=done['head'])
-        out(f'Updated to {done["head"][:9]} ({"clean" if done["clean"] else "resolved: " + ", ".join(done["files"])}); the gate passed.')
+        out(f'Updated to {done["head"][:9]}; the gate passed.')
         return done
 
     if conflicted(pull):
