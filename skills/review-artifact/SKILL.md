@@ -26,6 +26,7 @@ Every PR is reviewed first by a fresh independent reviewer at a frozen head. The
 - The reviewer owns: the verdict (Must-Fix first, or Approve), its model and effort, the reviewed base and head SHAs, the checks it ran, and the sha256 of every evidence file.
 - For UI changes the reviewer captures and inspects before (base) and after (head) screenshots per scenario and named viewport, reviews the affected screen-flow graph (entry, navigation, states, exits), and reports golden coverage.
 - For UI changes the reviewer takes the repo's saved baselines (`docs/ui/baseline`, or the repo's equivalent) as its "before", and notes whether its own capture of the unchanged screens differs from the promoted images. The review is one fresh Opus session at medium effort, one round (`sdlc/WORKFLOW.md`, step 7).
+- For a change to services, APIs, data models, queues, workflows or dataflow the reviewer also draws the before and after system, workflow or dataflow diagrams (`design.diagrams` in its manifest) and reports design Must-Fix items; you reuse those diagrams and that verdict and draw none of your own.
 - You **reuse** those files. Never take screenshots, redraw the screen flow from your own capture, or re-run the reviewer's checks to fill a gap. Existing screenshots in the PR are claims, not evidence.
 - Missing, stale (head moved) or unverified evidence means the review is incomplete: send it back to review and stop. There is no owner handoff without a verified approval for the PR's current head.
 

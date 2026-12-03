@@ -39,8 +39,20 @@ Should-Fix notes from earlier rounds are not re-reviewed.
 5. Confirm the UI classification: write `uiCheck: { "derived": "{{UI}}", "reviewer": "yes" | "no", "why": "..." }`.
    Say `yes` when anything a person sees changes (layout, copy, colour, state, a rendered chart), whatever the paths say.
    When you say `yes`, the `ui` block below is required even if the derived answer was `no`.
+6. Design check (advice, one reviewer for everything): write `designCheck: { "reviewer": "yes" | "no", "why": "..." }`. Say `yes` when
+   the diff changes services, APIs, data models, queues, workflows or dataflow (who owns what data, what calls what, what runs when), whatever
+   the paths say; `no` for a change that touches none of them. When `yes`, the `design` block below is part of your review.
+<!-- design:start -->
+   - Check the change against the spec and the repo's architecture docs (`docs/`, `AGENTS.md`, ADRs, `GLOSSARY.md`, a saved screen or service map).
+   - Draw the **before** (base) and **after** (head) system, workflow or dataflow as Archify diagrams (every graph is Archify; read
+     ~/.agents/skills/archify/SKILL.md and run its finalize; use the repo's zero-token generator where it has one, for example baron's
+     `pnpm ui:graph` for screens). Save the rendered `.svg` files and list them in the manifest's `design.diagrams` with their sha256. Check each
+     diagram by its finalize receipt, file size and contents, never by looking at it. The review page reuses these diagrams and your verdict; it draws none of its own.
+   - Report design Must-Fix items with the same `file:line` rule: boundary leaks, wrong ownership, a broken or missing step in the flow,
+     a second source of truth, an unhandled failure path. Each is a `mustFix` item with `"design": "<what>"`.
+<!-- design:end -->
 <!-- ui:start -->
-6. UI evidence is yours to capture. Earlier screenshots may guide you, but they do not replace your own:
+7. UI evidence is yours to capture. Earlier screenshots may guide you, but they do not replace your own:
    - For each affected scenario, capture a **before** screenshot at the base `<base sha>` and an **after** screenshot at `{{HEAD}}`,
      at a named viewport (width × height). Open and inspect every screenshot yourself.
    - Capture at **three named widths** (for example phone 390, tablet 834, desktop 1440) and write the visual verdict
