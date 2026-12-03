@@ -1,0 +1,166 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "compare",
+  "type": "architecture",
+  "comparatorVersion": 1,
+  "canonicalVersion": 1,
+  "completeness": "complete",
+  "proofLevel": "authored",
+  "base": {
+    "title": "baron PR 152, online menu price list (before)",
+    "rawSha256": "72f0b5e9e4bf13997b19b8c776412d5fce56abf12bc25514ea2a670bd70acbe4",
+    "semanticSha256": "8088fdb2ec25ee8d75e9dc641afaf08edb8e51d403316fe63fff6ad14e92099f",
+    "bytes": 2515
+  },
+  "head": {
+    "title": "baron PR 152, online menu price list (after)",
+    "rawSha256": "8918b10e021fe59e65934b52fa109252e42fc16bb316b917aef11987e76dd408",
+    "semanticSha256": "fc1b76cb79b7f9b5e1c88af3513e4918d26968b92d4be479a116697754070bc1",
+    "bytes": 2612
+  },
+  "summary": {
+    "components": {
+      "added": 0,
+      "changed": 4,
+      "evidenceChanged": 0,
+      "removed": 0,
+      "moved": 0
+    },
+    "connections": {
+      "added": 0,
+      "changed": 2,
+      "removed": 0,
+      "rerouted": 0
+    },
+    "boundaries": {
+      "added": 0,
+      "changed": 0,
+      "removed": 0,
+      "geometryChanged": 0
+    },
+    "presentationChanged": true,
+    "provenanceChanged": false
+  },
+  "changes": {
+    "components": [
+      {
+        "id": "catalogue",
+        "baseLabel": "onlineCatalogue",
+        "headLabel": "onlineCatalogue",
+        "status": "changed",
+        "classifications": [
+          "semantic"
+        ],
+        "changedFields": [
+          "/sublabel",
+          "/tag"
+        ]
+      },
+      {
+        "id": "menudata",
+        "baseLabel": "forPriceList",
+        "headLabel": "forPriceList",
+        "status": "changed",
+        "classifications": [
+          "semantic"
+        ],
+        "changedFields": [
+          "/sublabel",
+          "/tag"
+        ]
+      },
+      {
+        "id": "menujs",
+        "baseLabel": "menu.js",
+        "headLabel": "menu.js",
+        "status": "changed",
+        "classifications": [
+          "semantic"
+        ],
+        "changedFields": [
+          "/sublabel",
+          "/tag"
+        ]
+      },
+      {
+        "id": "pricelist",
+        "baseLabel": "buildPriceList",
+        "headLabel": "buildPriceList",
+        "status": "changed",
+        "classifications": [
+          "semantic"
+        ],
+        "changedFields": [
+          "/sublabel",
+          "/tag"
+        ]
+      }
+    ],
+    "connections": [
+      {
+        "id": "menudata-menujs",
+        "base": {
+          "from": "menudata",
+          "to": "menujs",
+          "label": "88 products"
+        },
+        "head": {
+          "from": "menudata",
+          "to": "menujs",
+          "label": "90 products"
+        },
+        "status": "changed",
+        "classifications": [
+          "semantic"
+        ],
+        "changedFields": [
+          "/label"
+        ]
+      },
+      {
+        "id": "pricelist-load",
+        "base": {
+          "from": "pricelist",
+          "to": "load",
+          "label": "88 rows"
+        },
+        "head": {
+          "from": "pricelist",
+          "to": "load",
+          "label": "90 rows"
+        },
+        "status": "changed",
+        "classifications": [
+          "semantic"
+        ],
+        "changedFields": [
+          "/label"
+        ]
+      }
+    ],
+    "boundaries": []
+  },
+  "identity": {
+    "components": "components[].id",
+    "connections": "connections[].id (required)",
+    "boundaries": "boundaries[].kind + boundaries[].label (derived)"
+  },
+  "view": {
+    "visualPreset": "signal-flow"
+  },
+  "limitations": [
+    "Authored Architecture IR only; no runtime impact, causality, risk, or mergeability is inferred.",
+    "Boundary identity is conservatively derived from kind + label."
+  ],
+  "artifact": {
+    "sha256": "047801fc351f5b7b92a97efb8a2bdab71dfba6c016fb98c0f7062a04d2b037f1",
+    "bytes": 2328648
+  },
+  "validation": {
+    "checksPassed": 28,
+    "checkCount": 28,
+    "baseComposition": "pass",
+    "headComposition": "pass"
+  }
+}
