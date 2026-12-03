@@ -398,10 +398,10 @@ class PromoteBaseline(unittest.TestCase):
 import fs from 'node:fs'; import path from 'node:path';
 const a = process.argv.slice(2), dir = a[0], pr = a[a.indexOf('--pr') + 1], commit = a[a.indexOf('--commit') + 1];
 const manifest = fs.existsSync('docs/ui/baseline/manifest.json') ? JSON.parse(fs.readFileSync('docs/ui/baseline/manifest.json')) : {images: {}};
-for (const f of fs.readdirSync(dir)) {
-  const m = f.match(/^(.*)-(\\w+)-(\\d+)-after\\.png$/);
-  const name = `${m[1]}/${m[2]}-${m[3]}.png`;
-  fs.mkdirSync(path.join('docs/ui/baseline', m[1]), {recursive: true});
+for (const f of fs.readdirSync(dir, {recursive: true}).filter((f) => f.endsWith('-actual.png'))) {
+  const [testDir, screen, file] = f.split('/');
+  const name = `${screen}/${file.replace('-actual.png', '')}-${testDir.split('-').pop()}.png`;
+  fs.mkdirSync(path.join('docs/ui/baseline', screen), {recursive: true});
   fs.copyFileSync(path.join(dir, f), path.join('docs/ui/baseline', name));
   manifest.images[name] = {pr, commit};
 }
@@ -436,10 +436,14 @@ fs.writeFileSync('docs/ui/baseline/manifest.json', JSON.stringify(manifest, null
         self.head = git('rev-parse', 'HEAD', cwd=self.checkout)
         git('switch', '-q', 'main', cwd=self.checkout)
         git('worktree', 'add', '-q', str(self.author), 'feature', cwd=self.checkout)
-        pairs = self.author / 'test-results/ui-pairs'
-        pairs.mkdir(parents=True)
-        (pairs / 'pairing-default-1440-after.png').write_text('new pairing')
-        (pairs / 'home-default-1440-after.png').write_text('new home')
+        results = self.author / 'test-results'
+        for test_dir, screen, text in (
+            ('pairing-default-1440', 'pairing', 'new pairing'),
+            ('screens--home-default-1440', 'home', 'new home'),
+        ):
+            (results / test_dir / screen).mkdir(parents=True)
+            (results / test_dir / screen / 'default-actual.png').write_text(text)
+            (results / test_dir / screen / 'default-expected.png').write_text('the baseline')
 
     def promote(self, affected):
         with mock.patch.dict(os.environ, {'AFFECTED': affected}):
@@ -471,9 +475,9 @@ fs.writeFileSync('docs/ui/baseline/manifest.json', JSON.stringify(manifest, null
         done = self.promote('')
         self.assertIsNone(done['head'])
         self.assertIn('touches no screen', done['note'])
-        for image in (self.author / 'test-results/ui-pairs').iterdir():
+        for image in (self.author / 'test-results').rglob('*-actual.png'):
             image.unlink()
-        self.assertIn('no after images', self.promote('pairing')['note'])
+        self.assertIn('no actual images', self.promote('pairing')['note'])
 
     def test_a_failing_script_is_a_note_not_an_exception(self):
         done = ship_merge.ui_baseline.promote('o/r', 7, 'feature', 'main', self.head, None)

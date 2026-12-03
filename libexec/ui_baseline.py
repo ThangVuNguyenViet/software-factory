@@ -3,9 +3,9 @@ after images of the screens the diff touched become the baseline, in one commit 
 
 Never refuses: every problem comes back as a note and the merge goes on without the baseline.
 
-Where the images are: the project's spec saves an after image for each screen state that differs from its baseline in
-`test-results/ui-pairs/<screen>-<state>-<viewport>-after.png` in the worktree of the PR's branch (baron: tests/ui/screen.ts). A project with
-no docs/ui/journeys.json has no baseline, and nothing happens.
+Where the images are: Playwright's own output. A screen state that differs from its baseline leaves
+`test-results/<test-dir>/<screen>/<state>-actual.png` in the worktree of the PR's branch, the test dir's name ending in the viewport project
+(baron: playwright.config.ts, tests/ui/screen.ts). A project with no docs/ui/journeys.json has no baseline, and nothing happens.
 
 Which images: only those of the screens the diff touches (`node scripts/ui/affected-screens.mjs --json`, in the project), so an image whose
 screen the diff never touched keeps its bytes. They are copied by the project's own `scripts/ui/promote-baseline.mjs --pr N --commit SHA`
@@ -21,7 +21,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-PAIRS = 'test-results/ui-pairs'
+PAIRS = 'test-results'
 NOTHING = {'head': None, 'note': None}
 
 
@@ -32,14 +32,18 @@ def run(*command, cwd=None, timeout=300):
         return subprocess.CompletedProcess(command, 1, '', str(failed))
 
 
-def screen_of(file, screens):
-    """The screen id a `<screen>-<state>-<viewport>-after.png` belongs to: the longest id the name starts with."""
-    found = [s for s in screens if file.startswith(f'{s}-')]
-    return max(found, key=len) if found else None
+def actual_images(source):
+    """Every `<test-dir>/<screen>/<state>-actual.png` under `source`, as paths relative to it, sorted."""
+    return sorted(i.relative_to(source) for i in source.rglob('*-actual.png') if len(i.relative_to(source).parts) == 3)
+
+
+def screen_of(relative):
+    """The screen id of such an image: its folder."""
+    return relative.parts[1]
 
 
 def source_dir(checkout, branch, given=None):
-    """The folder with the after images: `given`, else test-results/ui-pairs in the worktree of `branch` (the PR author's)."""
+    """The folder with the after images: `given`, else test-results in the worktree of `branch` (the PR author's)."""
     if given:
         return Path(given)
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'loop' / 'scripts'))
@@ -47,6 +51,11 @@ def source_dir(checkout, branch, given=None):
 
     where = after_merge.find_worktree(run('git', '-C', str(checkout), 'worktree', 'list', '--porcelain').stdout, branch)
     return Path(where) / PAIRS if where else None
+
+
+def names_of(images):
+    """`screen/state (test-dir)` for each image: enough to tell the viewports apart."""
+    return [f'{i.parts[1]}/{i.name.removesuffix("-actual.png")} ({i.parts[0]})' for i in images]
 
 
 def promote(repo, pr, branch, base, head, checkout, pairs=None):
@@ -79,9 +88,9 @@ def _in_worktree(pr, branch, base, head, worktree, source, git):
     wt = Path(worktree)
     if not (wt / 'docs/ui/journeys.json').exists():
         return {'head': None, 'note': 'no baseline (docs/ui/journeys.json is not in this repository)'}
-    images = sorted(source.glob('*-after.png')) if source and source.is_dir() else []
+    images = actual_images(source) if source and source.is_dir() else []
     if not images:
-        return {'head': None, 'note': f'no UI baseline change: no after images in {source or PAIRS}'}
+        return {'head': None, 'note': f'no UI baseline change: no actual images in {source or PAIRS}'}
     screens = [s['id'] for s in json.loads((wt / 'docs/ui/journeys.json').read_text()).get('screens', [])]
     touched = run('node', 'scripts/ui/affected-screens.mjs', '--json', '--base', f'origin/{base}', cwd=worktree)
     try:
@@ -91,17 +100,18 @@ def _in_worktree(pr, branch, base, head, worktree, source, git):
             'head': None,
             'note': f'the baseline was not promoted: scripts/ui/affected-screens.mjs gave no answer ({touched.stderr.strip()[-150:]})',
         }
-    keep = [i for i in images if screen_of(i.name, screens) in affected]
-    left = [i.name for i in images if i not in keep]
+    keep = [i for i in images if screen_of(i) in affected]
+    left = [names_of([i])[0] for i in images if i not in keep]
     if not keep:
         return {
             'head': None,
-            'note': f'no UI baseline change: the diff touches no screen with an after image (left alone: {", ".join(left)})',
+            'note': f'no UI baseline change: the diff touches no screen with an actual image (left alone: {", ".join(left)})',
         }
     staged = Path(tempfile.mkdtemp(prefix='ship-pairs-'))
     try:
         for image in keep:
-            shutil.copy2(image, staged / image.name)
+            (staged / image).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / image, staged / image)
         done = run('node', 'scripts/ui/promote-baseline.mjs', str(staged), '--pr', str(pr), '--commit', head, cwd=worktree)
         if done.returncode:
             return {'head': None, 'note': f'the baseline was not promoted: {done.stderr.strip()[-200:]}'}
@@ -109,8 +119,8 @@ def _in_worktree(pr, branch, base, head, worktree, source, git):
         shutil.rmtree(staged, ignore_errors=True)
     git('add', 'docs/ui/baseline', cwd=worktree)
     if not git('status', '--porcelain', 'docs/ui/baseline', cwd=worktree).stdout.strip():
-        return {'head': None, 'note': 'no UI baseline change: the after images are already the baseline'}
-    names = ', '.join(i.name.removesuffix('-after.png') for i in keep)
+        return {'head': None, 'note': 'no UI baseline change: the actual images are already the baseline'}
+    names = ', '.join(names_of(keep))
     committed = git('commit', '-q', '-m', f'Promote the reviewed UI baseline of PR #{pr}\n\n{names}', cwd=worktree)
     if committed.returncode:
         return {'head': None, 'note': f'the baseline was not promoted: git commit failed ({committed.stderr.strip()[-150:]})'}
