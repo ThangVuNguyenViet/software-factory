@@ -102,6 +102,23 @@ class ShipGateSteps(unittest.TestCase):
         self.assertEqual([s['step'] for s in self.gate_json()['steps']], ['lint', 'tests'])
         self.assertTrue(self.gate_json()['ok'])
 
+    def test_a_step_that_narrows_its_run_is_recorded_as_scoped_and_never_cached(self):
+        scope = '{"summary": "ran 3 of 36 test files, 1 of 8 screens", "full": false}'
+        self.config(
+            {'steps': [{'name': 'tests', 'run': f'mkdir -p "$SHIP_SCOPE_DIR" && printf \'%s\' \'{scope}\' > "$SHIP_SCOPE_DIR/t.json"'}]}
+        )
+        self.env['SHIP_GATE_CACHE'] = 'on'
+        done = self.gate()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = self.gate_json()
+        self.assertTrue(result['scoped'])
+        self.assertEqual(result['steps'][0]['scope'], [{'summary': 'ran 3 of 36 test files, 1 of 8 screens', 'full': False}])
+        self.assertIn('ran scoped', done.stdout)
+        # a scoped pass is not cached: the same files gated again run the step again
+        self.config({'steps': [{'name': 'tests', 'run': 'exit 9'}]})
+        self.assertEqual(self.gate().returncode, 9)
+        self.assertNotIn('scoped', self.gate_json())
+
     def test_a_plain_gate_string_is_one_step(self):
         self.config({'gate': 'true'})
         self.assertEqual(self.gate().returncode, 0)

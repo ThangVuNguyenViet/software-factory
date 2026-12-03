@@ -124,6 +124,15 @@ test('the gate line reads the train gate: a waiting head and a train pass (sf#23
   assert.equal(gateLine({ ok: true, commit, train, steps: [] }, commit), 'passed in train `d0fe6e4be` (#220 #240 merged onto main)');
 });
 
+test('the gate line says when a step ran only the changed files and screens, so a scoped pass never reads as a full one', () => {
+  const step = (scope) => ({ step: 'tests', exitCode: 0, scope: [scope] });
+  const scoped = { ok: true, commit, scoped: true, steps: [step({ summary: 'ran 3 of 36 test files, 1 of 8 screens, 6 s vs 10 s full', full: false })] };
+  assert.equal(gateLine(scoped, commit), `passed on \`${commit.slice(0, 9)}\` (scoped: ran 3 of 36 test files, 1 of 8 screens, 6 s vs 10 s full; the merge-time gate runs everything)`);
+  const full = { ok: true, commit, steps: [step({ summary: 'ran all 36 test files (full run: package.json changed)', full: true })] };
+  assert.equal(gateLine(full, commit), `passed on \`${commit.slice(0, 9)}\` (ran all 36 test files (full run: package.json changed))`);
+  assert.equal(gateLine({ ok: true, commit, steps: [{ step: 'lint', exitCode: 0 }] }, commit), `passed on \`${commit.slice(0, 9)}\``);
+});
+
 test('with no gate.json for the commit, the gate comes from the Mac record, where a train pass lands (sf#239)', () => {
   const folder = mkdtempSync(join(tmpdir(), 'gate-for-'));
   try {

@@ -72,6 +72,12 @@ On the owner's Merge, a script (plain code, in `ship merge` after the merge chec
 
 One screen, `/pairing`, at 1440 and 390: map, diff script and spec, proved on a scratch branch (a column narrowed by 60 px: the script named the screen, the 1440 spec failed on 6% of pixels, 390 passed). It led to the five changes above: the `runtime` list, same-command baselines with fonts blocked and the toolbar removed, copy-not-update promotion, macOS-only with a later CI path, and per-screen `states` and a `sample` route. Still open: specs for the other screens and the Merge promotion script.
 
+## Scoped runs (diff-only tests and screens, 2026-12-03)
+
+The per-PR check runs only what the diff can have changed; the full suites stay for CI, the merge-time gate and the owner's full run. In baron: `scripts/test-changed.mjs` (`pnpm test:changed`) runs `vitest related <changed files>` and the Playwright specs of the affected screens only; no affected screen means no browser run. It runs everything, with the reason printed, when a config or lockfile changed, when `content/` data the tests read at run time changed, when a source file was deleted, or when a changed `src/` file maps to no screen.
+
+How the evidence reads when only some tests ran: a step that narrows its run writes `{summary, full, reason}` into `$SHIP_SCOPE_DIR`; `ship gate` keeps it in `gate.json` (`steps[].scope`, `scoped: true`) and the PR's gate line becomes `passed on <sha> (scoped: ran 2 of 36 test files in 0.8 s vs 2.1 s full; ...; the merge-time gate runs everything)`. A scoped pass is never cached, never carried past a main merge and never reused for the same head, so a full gate still runs when the owner merges. The reviewer lists the scoped command and its counts from that line, and the `Coverage:` line comes from the same `affected-screens.mjs`. Measured in baron: the whole unit suite is 2.1 s and the one spec 7.6 s (dev-server start included), so the saving there is about a second; it grows with the suite.
+
 ## Lens trial
 
 One run, `npx uigraph@latest lens ThangVuNguyenViet/baron#152 --agent claude --model sonnet` (baron PR 152, +45 -25, 8 files, merged 2026-12-03). Nothing else was installed.
