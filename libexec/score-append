@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""score-append: appends one scorer line to ~/.local/state/software-factory/scores.jsonl (SF_SCORES overrides). Plain code, no model call.
+
+  echo '{"role":"S2 main","task":"task_x","pr":"owner/repo#1","scores":{"correctness":{"score":4,"why":"..."}},"failure":null,"note":"..."}' | libexec/score-append
+
+Fields: role, task, pr, scores (rubric name -> {score 0 to 5 or "n/a", why}), failure (a tag or null), note (the 5-line note, as one string). A line missing a field,
+or a score outside 0 to 5, is still written and the problems are printed (advice, never a gate); only text that is not one JSON object is refused.
+Adds `at` (UTC time). Prints the file path and the line count.
+"""
+
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+REQUIRED = ('role', 'task', 'scores')
+RUBRICS = ('correctness', 'tests', 'scope', 'workflow', 'owner-corrections', 'tokens')
+
+
+def path():
+    return Path(os.environ.get('SF_SCORES') or Path.home() / '.local' / 'state' / 'software-factory' / 'scores.jsonl')
+
+
+def problems(line):
+    found = [f'missing {key}' for key in REQUIRED if key not in line]
+    scores = line.get('scores') if isinstance(line.get('scores'), dict) else {}
+    for name in RUBRICS:
+        if name not in scores:
+            found.append(f'no score for {name}')
+    for name, entry in scores.items():
+        value = entry.get('score') if isinstance(entry, dict) else None
+        if value != 'n/a' and not (isinstance(value, int) and 0 <= value <= 5):
+            found.append(f'{name}: score {value!r} is not 0 to 5 or "n/a"')
+        if not (isinstance(entry, dict) and str(entry.get('why', '')).strip()):
+            found.append(f'{name}: no one-line reason')
+    return found
+
+
+def main(stdin=sys.stdin, out=print):
+    try:
+        line = json.loads(stdin.read())
+        if not isinstance(line, dict):
+            print('score-append: input is not one JSON object; nothing written', file=sys.stderr)
+            return 1
+    except ValueError as error:
+        print(f'score-append: input is not one JSON object ({error}); nothing written', file=sys.stderr)
+        return 1
+    line['at'] = datetime.now(timezone.utc).isoformat(timespec='seconds')  # noqa: UP017 (3.9 has no datetime.UTC)
+    target = path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open('a') as handle:
+        handle.write(json.dumps(line, ensure_ascii=False) + '\n')
+    for problem in problems(line):
+        print(f'score-append: note: {problem}', file=sys.stderr)
+    out(f'{target} ({sum(1 for _ in target.open())} lines)')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -54,6 +54,7 @@ import merge_event
 sys.path.insert(0, str(ROOT / 'libexec'))
 import merge_checks  # check 2, the owner's Merge answer for the head (an Orca decision gate)
 import same_change
+import score_sample  # which merged PRs get a scoring worker (an instruction line only)
 import train_progress
 import ui_baseline  # merge promotion of a project's saved UI baseline
 
@@ -299,6 +300,9 @@ def _ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fi
         text += ' ' + same
     ledger.add_note(repo, pr, 'ship-merge', text, head=head, merged=True)
     progress.merged(pr, head)
+    pick = score_sample.instruction(repo, pr, head, ledger.root())
+    if pick:
+        out(pick)
     loop = fire(repo, pr, wait=wait)
     out(f"Merged https://github.com/{repo}/pull/{pr} at {head}. The loop's merge event is running ({loop.get('log') or loop.get('exit')}).")
     return {'merged': head, 'reviewed': reviewed, 'updated': updated, 'merge_commit': merged.get('sha'), 'notes': notes, 'loop': loop}

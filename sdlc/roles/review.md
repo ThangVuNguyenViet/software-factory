@@ -11,6 +11,7 @@ The main session spawns it when GOD or the spec says the diff is large, touches 
 ```sh
 node god/skill/god-review-gates/scripts/spec.mjs --pr <owner/repo#n> --head <sha> --implementor-dispatch <ctx> \
   --ticket <url> [--spec-ref <ref>] --out ~/.orca/bots/god/specs/review-<n>-<sha7>.md   # reviewer-spec.md, filled
+# the brief also starts with the line `Role: S3 review`, so bin/cost-ledger files the spend under S3
 cat sdlc/roles/review.md >> ~/.orca/bots/god/specs/review-<n>-<sha7>.md                # this role text, appended
 orca orchestration worker-start --from <your session id> --spec-file ~/.orca/bots/god/specs/review-<n>-<sha7>.md \
   --worktree new-child --agent pi --model anthropic/claude-opus-5-5 --effort medium \
