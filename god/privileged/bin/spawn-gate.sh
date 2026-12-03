@@ -1,17 +1,33 @@
 #!/bin/sh
-# Resource-only CPU & Memory gate before spawning a worker (no fixed worker-count cap).
+# Resource-only gate before spawning a worker: RAM and CPU holds, plus a disk check (a full disk kills workers).
+# No worker-count or launch-rate cap (owner 2026-12-03).
 # Usage: ./bin/spawn-gate.sh [local|<ssh-host>]
-# Exit 0 (ALLOW) when >= 10% RAM free and >= 10% CPU idle; exit 1 (HOLD) otherwise.
+# Local: ALLOW while memory used <= MAX_MEM_USED_GB (default 17 of 18 GB, owner 2026-12-03, item 177) and CPU idle >= 10%.
+#   Memory used is what Activity Monitor shows: app memory + wired + compressed (vm_stat), in GB of 1024^3 bytes.
+# Remote: ALLOW while >= MIN_MEM_FREE_PCT RAM available and CPU idle >= 10%.
+# Exit 0 (ALLOW) or 1 (HOLD).
 set -eu
 
 TARGET="${1:-local}"
+MAX_MEM_USED_GB="${MAX_MEM_USED_GB:-17}"
 MIN_MEM_FREE_PCT="${MIN_MEM_FREE_PCT:-10}"
 MIN_CPU_IDLE_PCT="${MIN_CPU_IDLE_PCT:-10}"
 MIN_DISK_FREE_GB="${MIN_DISK_FREE_GB:-12}"
 
 if [ "$TARGET" = "local" ]; then
-  mem_free=$(memory_pressure 2>/dev/null | awk -F': ' '/System-wide memory free percentage/{gsub(/%/,"",$2); print int($2); exit}')
-  mem_free=${mem_free:-0}
+  # VM_STAT_OUTPUT lets the tests feed a fixed vm_stat.
+  vmstat_out="${VM_STAT_OUTPUT:-$(vm_stat 2>/dev/null || true)}"
+  mem_used=$(printf '%s\n' "$vmstat_out" | awk '
+    /page size of/ { for (i = 1; i <= NF; i++) if ($i == "of") ps = $(i + 1) }
+    { v = $NF; gsub(/\./, "", v) }
+    /^Anonymous pages:/ { anon = v }
+    /^Pages purgeable:/ { purg = v }
+    /^Pages wired down:/ { wired = v }
+    /^Pages occupied by compressor:/ { comp = v }
+    END { if (ps == "" || anon == "") { print "unknown"; exit } printf "%.1f\n", (anon - purg + wired + comp) * ps / 1073741824 }')
+  mem_note="mem_used=${mem_used}GB (max ${MAX_MEM_USED_GB}GB)"
+  if [ "$mem_used" = "unknown" ]; then mem_ok=0
+  else mem_ok=$(awk -v u="$mem_used" -v max="$MAX_MEM_USED_GB" 'BEGIN{print (u <= max) ? 1 : 0}'); fi
   cpu_idle=$(top -l 2 -n 0 2>/dev/null | awk -F'[:,%]' '/CPU usage/{for(i=1;i<=NF;i++) if($i ~ /idle/){gsub(/[^0-9.]/,"",$(i-1)); val=int($(i-1))}} END{print val+0}')
   cpu_idle=${cpu_idle:-0}
 else
@@ -22,9 +38,10 @@ else
   }
   mem_free=$(printf '%s\n' "$stats" | sed -n '1p')
   cpu_idle=$(printf '%s\n' "$stats" | sed -n '2p')
+  mem_note="mem_free=${mem_free}% (min ${MIN_MEM_FREE_PCT}%)"
+  mem_ok=$(awk -v f="$mem_free" -v min="$MIN_MEM_FREE_PCT" 'BEGIN{print (f >= min) ? 1 : 0}')
 fi
 
-mem_ok=$(awk -v f="$mem_free" -v min="$MIN_MEM_FREE_PCT" 'BEGIN{print (f >= min) ? 1 : 0}')
 cpu_ok=$(awk -v c="$cpu_idle" -v min="$MIN_CPU_IDLE_PCT" 'BEGIN{print (c >= min) ? 1 : 0}')
 
 disk_free_gb=999
@@ -39,9 +56,9 @@ if [ "$disk_ok" != "1" ]; then
 fi
 
 if [ "$mem_ok" = "1" ] && [ "$cpu_ok" = "1" ]; then
-  echo "ALLOW target=${TARGET} mem_free=${mem_free}% (min ${MIN_MEM_FREE_PCT}%) cpu_idle=${cpu_idle}% (min ${MIN_CPU_IDLE_PCT}%)"
+  echo "ALLOW target=${TARGET} ${mem_note} cpu_idle=${cpu_idle}% (min ${MIN_CPU_IDLE_PCT}%)"
   exit 0
 else
-  echo "HOLD target=${TARGET} mem_free=${mem_free}% (min ${MIN_MEM_FREE_PCT}%) cpu_idle=${cpu_idle}% (min ${MIN_CPU_IDLE_PCT}%)"
+  echo "HOLD target=${TARGET} ${mem_note} cpu_idle=${cpu_idle}% (min ${MIN_CPU_IDLE_PCT}%)"
   exit 1
 fi
