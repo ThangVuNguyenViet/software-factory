@@ -22,7 +22,12 @@ Scripts and pages never refuse on any of this. It saves tokens: the prompt cache
 
 - **Research** (steps 1-2: `/be-ambitious`, `research`, `peer-survey`) runs in its own session on a cheaper model (Sonnet; Haiku for pure page reads) and leaves a file. It does not fill the Opus window.
 - **One main session runs the chain on its own:** the grill, prototype decisions, `/to-spec` (and `/to-tickets` for large work) stay in one Opus session at medium effort, and it goes from one to the next without the owner typing `/to-spec` or `/implement`. It stops only at owner gate 2 (spec, and the prototype for screen work) and owner gate 3 (review page, Merge).
-- **Small and medium builds** continue in that same session: spec and decisions are already in context, the cache is warm, there is no handoff. The same agent runs `/code-review`.
+- **One main session runs from the grill through the review artifact.** Skills load as they are needed and then stay in context, so each one costs cached tokens on every later turn: load a skill when the step needs it, not ahead of time.
+- **Small and medium builds** continue in that same session: spec and decisions are already in context, the cache is warm, there is no handoff.
+- **Keep three things out of the main session, each in its own context:**
+  - **Research** (see the first bullet): a cheaper model that leaves a file.
+  - **Independent code review:** a subagent or a fresh session, not the author. The author's session may still run `/code-review` as a first pass.
+  - **App-UI judgement:** a short session or subagent with the UI skills loaded, because screenshots are heavy and would stay in the main context for every later turn.
 - **The owner can steer at any time.** A new thought or a change in the middle of the session is folded into the work in progress. An unrelated task is fine in the same session: note it on its own item or branch, and when it is a different repository, in that repository's own checkout.
 - **Large builds:** a fresh session per ticket, starting from the ticket, one PR each, stacked on an open-PR blocker.
 - Reuse a cache-warm worker for each step when one exists on the repo (`orca worktree ps`); start a new one only when none does.
