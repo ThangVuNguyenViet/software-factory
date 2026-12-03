@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""worktree-tidy: removes the generated files a worker leaves untracked in its worktree, so Orca's cleanup can remove the worktree once the
+branch is merged (a worktree with any uncommitted file is kept: 17 of 77 worktrees were, on 2026-12-03, see sdlc/WORKFLOW.md).
+
+  worktree-tidy [-n]        in the CURRENT worktree (the one you are in), delete only the known generated paths below and print each one
+  -n, --dry-run             print what would be removed and change nothing
+
+Known generated paths, and only when git shows them untracked (a tracked or modified file is never touched, nor is anything ignored):
+  .DS_Store                          anywhere
+  .archify/                          Archify diagram output
+  test-results/, playwright-report/  test runner output
+  pnpm-lock.yaml                     at the worktree root, when the repo does not track one there (`pnpm install` writes it; `pnpm install` makes it again)
+Not removed, on purpose: review-manifest.json and .review-evidence/ (GOD's verify reads them from the reviewer's worktree), review pages and screenshots
+under docs/ or plans/, and every source, doc, data and media file. Those are work: commit them or leave them. The rest is counted and named so the worker
+can decide.
+
+Advice, never a block: it always exits 0 and prints what it did. Run it before the worker is released.
+"""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+
+DIRS = ('.archify', 'test-results', 'playwright-report')
+FILES_ANYWHERE = ('.DS_Store',)
+ROOT_FILES = ('pnpm-lock.yaml',)
+
+
+def untracked(cwd):
+    """The `??` entries of `git status`, one path each (a directory as `dir/`), with the repo-relative root."""
+    done = subprocess.run(
+        ['git', 'status', '--porcelain=v1', '-z', '--untracked-files=normal'], cwd=cwd, capture_output=True, text=True, check=False
+    )
+    if done.returncode:
+        return None, []
+    return True, [entry[3:] for entry in done.stdout.split('\0') if entry.startswith('?? ')]
+
+
+def generated(path):
+    """Whether an untracked path (relative to the worktree root; a folder ends with /) is a known generated one."""
+    parts = path.rstrip('/').split('/')
+    if path.endswith('/'):
+        return parts[-1] in DIRS
+    return parts[-1] in FILES_ANYWHERE or (len(parts) == 1 and parts[0] in ROOT_FILES)
+
+
+def hidden_in_folders(root, entries):
+    """`git status` folds an untracked folder into one `dir/` entry, hiding generated paths inside it: find them."""
+    found = []
+    for entry in entries:
+        if not entry.endswith('/') or generated(entry):
+            continue
+        for folder, subdirs, files in os.walk(os.path.join(root, entry)):
+            for name in [d for d in subdirs if d in DIRS]:
+                found.append(os.path.relpath(os.path.join(folder, name), root) + '/')
+            subdirs[:] = [d for d in subdirs if d not in DIRS]
+            found.extend(os.path.relpath(os.path.join(folder, f), root) for f in files if f in FILES_ANYWHERE)
+    return found
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='worktree-tidy', description=__doc__.split('\n')[0])
+    parser.add_argument('-n', '--dry-run', action='store_true')
+    args = parser.parse_args(argv)
+    top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True, check=False)
+    if top.returncode:
+        print('worktree-tidy: not in a git worktree; nothing changed', file=sys.stderr)
+        return 0
+    root = top.stdout.strip()
+    ok, entries = untracked(root)
+    if not ok:
+        print('worktree-tidy: git status failed; nothing changed', file=sys.stderr)
+        return 0
+    targets = [e for e in entries if generated(e)] + hidden_in_folders(root, entries)
+    for path in targets:
+        full = os.path.join(root, path)
+        verb = 'would remove' if args.dry_run else 'removed'
+        try:
+            if not args.dry_run:
+                shutil.rmtree(full) if os.path.isdir(full) and not os.path.islink(full) else os.remove(full)
+            print(f'worktree-tidy: {verb} {path}')
+        except OSError as error:
+            print(f'worktree-tidy: could not remove {path}: {error}', file=sys.stderr)
+    if args.dry_run:
+        print('worktree-tidy: dry run, nothing changed')
+        return 0
+    left = [e for e in untracked(root)[1] if not generated(e)]
+    changed = subprocess.run(
+        ['git', 'status', '--porcelain=v1', '--untracked-files=no'], cwd=root, capture_output=True, text=True, check=False
+    ).stdout.splitlines()
+    if left or changed:
+        print(
+            f'worktree-tidy: {len(changed)} modified and {len(left)} untracked files are left: they look like work. Commit them or leave them; Orca keeps a worktree that has any.'
+        )
+        for line in (changed + ['?? ' + e for e in left])[:8]:
+            print(f'worktree-tidy:   {line}')
+    else:
+        print('worktree-tidy: nothing uncommitted is left')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

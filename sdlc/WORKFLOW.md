@@ -26,6 +26,7 @@ Scripts and pages never refuse on any of this. It saves tokens: the prompt cache
 - **The owner can steer at any time.** A new thought or a change in the middle of the session is folded into the work in progress. An unrelated task is fine in the same session: note it on its own item or branch, and when it is a different repository, in that repository's own checkout.
 - **Large builds:** a fresh session per ticket, starting from the ticket, one PR each, stacked on an open-PR blocker.
 - Reuse a cache-warm worker for each step when one exists on the repo (`orca worktree ps`); start a new one only when none does.
+- **Before a worker is released,** it runs `bin/worktree-tidy` in its own worktree (`~/Workspace/software-factory/bin/worktree-tidy`). Orca keeps a merged branch's worktree while any file is uncommitted, and 17 of 77 were kept that way on 2026-12-03; the helper deletes only untracked generated files (`.DS_Store`, `.archify/`, `test-results/`, `playwright-report/`, a root `pnpm-lock.yaml` the repo does not track), prints each, and leaves real work, review manifests and review pages alone. Commit or discard what it names. It never blocks.
 
 ## The merge checks, advisory helpers (`sdlc/merge-checks.json`, `bin/sdlc check --gate merge`)
 
