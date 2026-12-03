@@ -1,5 +1,5 @@
 # The ticket loop, event-driven and deterministic. Run it with: python3 loop/scripts/run_loop.py --event <event> (from software-factory).
-# The loop reads tickets and proposes; it starts nothing. Work runs in Orca workers the coordinator starts (`start <n>` writes the task).
+# The loop reads tickets, proposes, and writes start tasks; it launches no worker itself. Work runs in Orca workers the coordinator starts from those tasks.
 # Each event writes a ranked proposal and `start` tasks for clearly unblocked, in-scope tickets to plans/reports/loop/, with no model.
 # scripts/on_github.py runs the loop for one GitHub event (merge, ci, ticket); no timer polls GitHub.
 # The loop starts the next unblocked tickets by itself within `autostart.max_running` (autostart.launch: true); the owner's `start <n>`
@@ -27,7 +27,7 @@ autostart:
     carehub: {match: '(?i)carehub|chatbot', project: hackathon}
     nestle: {match: '(?i)nestl', project: nestle-vn}
     factory: {match: '(?i)^software-factory\b', project: software-factory}
-  launch: false             # owner, 2026-11-15: two owner gates; the loop proposes newly unlocked tickets and the owner's `start <n>` starts one (was true from 2026-11-12). The owner's start always launches.
+  launch: true              # owner, 2026-12-03: turned on (was false from 2026-11-15, true from 2026-11-12). The loop now starts the next unblocked tickets itself within max_running; the owner's `start <n>` still starts one at once.
 
 # Deterministic steps: a script reads {"state": {...}} on stdin and prints the keys it adds as JSON.
 run:
