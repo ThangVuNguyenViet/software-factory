@@ -104,12 +104,15 @@ def closing_branches(repo):
 
 
 def blockers(repo, issue, branches):
-    """The open issues blocking `issue`, each with the branch of the open PR that closes it, if any. Asked only when GitHub's summary
-    says the issue is blocked."""
-    if not (issue.get('issue_dependencies_summary') or {}).get('blocked_by'):
+    """The issues still blocking `issue`, each with the branch of the open PR that closes it, if any. Open blockers count, and so does
+    one closed as not planned (owner, 2026-12-03): only a blocker whose work landed clears a ticket. Asked only when GitHub's summary
+    says the issue has blockers."""
+    summary = issue.get('issue_dependencies_summary') or {}
+    if not (summary.get('blocked_by') or summary.get('total_blocked_by')):
         return []
     found = rest(repo, f"repos/{repo}/issues/{issue['number']}/dependencies/blocked_by?per_page=100")
-    return [{'number': b['number'], 'branch': branches.get(b['number'])} for b in found if b['state'] == 'open']
+    return [{'number': b['number'], 'branch': branches.get(b['number']) if b['state'] == 'open' else None}
+            for b in found if b['state'] == 'open' or b.get('state_reason') == 'not_planned']
 
 
 def parent_title(repo, issue, titles):
@@ -296,8 +299,10 @@ def sweep(every, active=None):
         if ticket.get('source') == 'github':
             if ticket['assigned']:
                 continue
-            blocked_by = [found['number'] for found in ticket['open_blockers'] if not found['branch']]
-            built = [found for found in ticket['open_blockers'] if found['branch']]
+            # Stack on one built blocker's open PR, as a file ticket does; a second built blocker still blocks (one base branch only).
+            # GOD starts a stacked ticket only while that PR is open or merged, never once it closed unmerged (bin/queue.mjs).
+            built = [found for found in ticket['open_blockers'] if found['branch']][:1]
+            blocked_by = [found['number'] for found in ticket['open_blockers'] if found not in built]
             stack_on = built[0]['branch'] if built else None
             why = f"{built[0]['number']} is built on {stack_on}" if built else 'Nothing open blocks it'
             (waiting if blocked_by else startable).append({**ticket, 'stack_on': stack_on, 'blocked_by': blocked_by, 'why': why})

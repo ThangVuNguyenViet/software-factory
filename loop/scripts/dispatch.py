@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Writes the proposal and the tasks the loop starts by itself to the file launch.py reads. No model.
+"""Writes the proposal and the tasks the loop starts by itself to plans/reports/loop/dispatch.json, which GOD's router reads
+(list_warm_workers -> ticket_starts) and starts through its queue. No model.
 The tasks fill the room loop.yaml's `autostart` leaves: ready tickets one lane at a time, then a `propose` task for a lane with nothing to do.
 Eligibility questions the decision model paused for the agent become one `eligibility` task, which needs no worktree and takes no room.
 
