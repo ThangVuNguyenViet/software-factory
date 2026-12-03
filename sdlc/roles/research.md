@@ -16,7 +16,7 @@ orca orchestration worker-start --from <your session id> --spec-file <brief.md> 
   --task-title "Research: <question>" --json
 ```
 
-Orca picks the model (it has been gemini-4-hydrogen); pass no `--model` or `--effort`. The brief is the `research` skill's contract: primary sources, a URL for every claim, what was read in full versus skimmed, facts kept apart from inference, a could-not-verify section, one Markdown file `docs/research/<topic>.md` committed on the worker's branch (no push), under 3 pages, a verdict at the end. Add this line to the brief, word for word:
+Orca picks the model (it has been gemini-4-hydrogen); pass no `--model` or `--effort`. The brief is the `research` skill's contract: primary sources, a URL for every claim, what was read in full versus skimmed, facts kept apart from inference, a could-not-verify section, one Markdown file `docs/research/<topic>.md` committed on the worker's branch (no push), under 3 pages, a verdict at the end. Start the brief with the line `Role: S1 research` (so `bin/cost-ledger` files its spend under S1). Add this line to the brief, word for word:
 
 > If the service answers with an account, quota or Terms-of-Service block, stop at once, do not retry, send worker_done saying blocked with the exact message.
 
