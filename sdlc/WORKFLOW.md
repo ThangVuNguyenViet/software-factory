@@ -1,6 +1,6 @@
 # software-factory: the flow
 
-Matt Pocock's skills flow (`/ask-matt` is the full map) plus the owner's additions. Each skill hands off to the next; the order of steps lives in the skills, not in a config. Work runs in Orca workers. The owner types only **`/batch-grill-me`**, **`/to-spec`**, **`/implement-spec`** and **`/retro`**.
+Matt Pocock's skills flow (`/ask-matt` is the full map) plus the owner's additions. Each skill hands off to the next; the order of steps lives in the skills, not in a config. Work runs in Orca workers. The owner types only **`/batch-grill-me`**, **`/to-spec`** and **`/implement-spec`**. A retro (`/retro`) runs only when the owner asks for it.
 
 ## The flow
 
@@ -15,7 +15,6 @@ Matt Pocock's skills flow (`/ask-matt` is the full map) plus the owner's additio
    - **Large work:** `/to-tickets`, then one worker per ticket running `/implement`, each ticket its own PR. A ticket blocked by an open-PR ticket stacks on that branch (the ticket loop reads this). `/implement-spec` stays available when the owner wants one integration branch with parallel subagents.
 8. **Review page** (`/review-artifact`): before/after sliders, archify graphs, Built on top of, Reuse, the diff. It raises **owner gate 3**: `orca orchestration gate-create --task <id> --question "<owner/repo>#<pr> at <head sha>: Merge, Send back or Hold?" --options '["Merge","Send back","Hold"]'`.
 9. **Merge** through `bin/ship merge <pr> --commit <head>`, after the four merge checks.
-10. **`/retro`** looks back and turns each recommendation into a ticket or `won't do: <why>` (`bin/sdlc retro-check`).
 
 ## The merge checks, advisory helpers (`sdlc/merge-checks.json`, `bin/sdlc check --gate merge`)
 
