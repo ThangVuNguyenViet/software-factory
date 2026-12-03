@@ -16,6 +16,16 @@ Matt Pocock's skills flow (`/ask-matt` is the full map) plus the owner's additio
 8. **Review page** (`/review-artifact`): before/after sliders, archify graphs, Built on top of, Reuse, the diff. It raises **owner gate 3**: `orca orchestration gate-create --task <id> --question "<owner/repo>#<pr> at <head sha>: Merge, Send back or Hold?" --options '["Merge","Send back","Hold"]'`.
 9. **Merge** through `bin/ship merge <pr> --commit <head>`, after the four merge checks.
 
+## Sessions (advice, not rules)
+
+Scripts and pages never refuse on any of this. It saves tokens: the prompt cache goes cold after about 5 minutes idle, and compacting or restarting just for size throws it away, so do neither for size alone.
+
+- **Research** (steps 1-2: `/be-ambitious`, `research`, `peer-survey`) runs in its own session on a cheaper model (Sonnet; Haiku for pure page reads) and leaves a file. It does not fill the Opus window.
+- **Grill, prototype decisions, `/to-spec`** (and `/to-tickets` for large work) stay in one Opus session at medium effort, resumed at each step, so the decisions stay in its window.
+- **Small and medium builds** continue in that same session: spec and decisions are already in context, the cache is warm, there is no handoff. One-shot Opus, and the same agent runs `/code-review`.
+- **Large builds:** a fresh session per ticket, starting from the ticket, one PR each, stacked on an open-PR blocker.
+- Reuse a cache-warm worker for each step when one exists on the repo (`orca worktree ps`); start a new one only when none does.
+
 ## The merge checks, advisory helpers (`sdlc/merge-checks.json`, `bin/sdlc check --gate merge`)
 
 Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): the checks print what a PR lacks and `bin/ship merge` merges on the owner's command either way.
