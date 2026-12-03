@@ -1,6 +1,6 @@
 """The git guards (sf#336): hooks/claude/git-guardrail blocks git reset --hard, git branch -D and a push to main (owner,
 2026-12-03) and only notices the rest, read at command positions; hooks/pre-push blocks a push to main from inside an agent session
-and runs the fast checks once per tree."""
+(told apart from the owner's typed commands by PI_SESSION_ID in Pi) and runs the fast checks once per tree."""
 
 import json
 import os
@@ -60,12 +60,14 @@ class PrePush(unittest.TestCase):
         hook.write_text(f'#!/bin/sh\nexec "{PRE_PUSH}" "$@"\n')
         hook.chmod(0o755)
 
-    def git(self, cwd, *args, agent=False):
-        env = {k: v for k, v in os.environ.items() if k not in ('PI_CODING_AGENT', 'ORCA_AGENT_SESSION_ID', 'CLAUDECODE')}
-        if agent:
-            env['PI_CODING_AGENT'] = 'true'
+    AGENT_VARS = ('PI_SESSION_ID', 'PI_CODING_AGENT', 'ORCA_AGENT_SESSION_ID', 'CLAUDECODE')
+
+    def git(self, cwd, *args, agent=False, env=None):
+        """agent=True: the model's bash tool in Pi (PI_SESSION_ID, as Pi sets it there); env adds exactly those variables instead."""
+        base = {k: v for k, v in os.environ.items() if k not in self.AGENT_VARS}
+        extra = {'PI_CODING_AGENT': 'true', 'PI_SESSION_ID': 's1'} if agent else env or {}
         return subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True, check=False,
-                              env={**env, 'SOFTWARE_FACTORY': str(ROOT)})  # fmt: skip
+                              env={**base, **extra, 'SOFTWARE_FACTORY': str(ROOT)})  # fmt: skip
 
     def runs(self):
         path = self.repo / '.git' / 'runs'
@@ -81,6 +83,19 @@ class PrePush(unittest.TestCase):
         self.assertIn('Blocked: a push to main', done.stderr)
         self.assertIn('outside the agent', done.stderr)
         self.assertEqual(self.git(self.repo, 'ls-remote', 'origin', 'main').stdout.strip(), '')
+
+    def test_the_owners_typed_commands_are_never_blocked_even_inside_pi(self):
+        # Pi sets PI_CODING_AGENT in every Pi process, and Orca's variables in a native chat; the owner's typed `!git push` carries no PI_SESSION_ID.
+        for env in ({'PI_CODING_AGENT': 'true'}, {'PI_CODING_AGENT': 'true', 'ORCA_AGENT_SESSION_ID': 'x', 'ORCA_STRUCTURED_SESSION': '1'}):
+            done = self.git(self.repo, 'push', 'origin', 'main', env=env)
+            self.assertEqual(done.returncode, 0, f'{env}: {done.stderr}')
+            self.git(self.repo, 'push', '-q', '--delete', 'origin', 'main')
+
+    def test_other_agent_harnesses_are_blocked(self):
+        for env in ({'CLAUDECODE': '1'}, {'ORCA_AGENT_SESSION_ID': 'x'}, {'PI_SESSION_ID': 's', 'ORCA_AGENT_SESSION_ID': 'x'}):
+            done = self.git(self.repo, 'push', 'origin', 'main', env=env)
+            self.assertNotEqual(done.returncode, 0, env)
+            self.assertIn('Blocked: a push to main', done.stderr)
 
     def test_an_agent_can_push_its_branch(self):
         self.git(self.repo, 'switch', '-q', '-c', 'feat/a')

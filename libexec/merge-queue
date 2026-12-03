@@ -7,7 +7,7 @@ Reads the open, non-draft PRs (gh), orders them (a PR whose base is another open
 and for each: merges main into its head in a throwaway worktree, runs the suite once on that head (`bin/ship gate --now`), lands it,
 moves on. A real git conflict stops that one PR and names it; the PRs not stacked on it carry on. A failing suite is a warning line and the PR still lands (advisory since
 2026-12-03). No agent starts.
-Landing: in software-factory, `land_local`, a plain push to main, never forced (AGENTS.md says agents merge with `gh pr merge --match-head-commit` instead; an agent session's push to main is blocked, so the owner runs this queue); elsewhere `bin/ship merge`, which
+Landing: in software-factory, `land_local`: the queue's head is pushed to the PR's own branch and landed with `gh pr merge <n> --merge --match-head-commit <head>`, never a push to main; elsewhere `bin/ship merge`, which
 notes a missing Merge on its Orca decision gate (libexec/merge_checks.py merge_refusal) and merges. MERGE_QUEUE_GH replaces gh.
 Exit 0 when every PR merged, 1 when any stopped or was skipped.
 """
@@ -65,7 +65,7 @@ def main(argv=None):
     )
     prs = open_prs(repo, set(args.pr))
     own = repo.endswith('/' + OWN)
-    queue = merge_queue.Queue(args.checkout, gate, merge_queue.land_local() if own else merge_queue.land_ship(SHIP, repo))
+    queue = merge_queue.Queue(args.checkout, gate, merge_queue.land_local(gh=GH, repo=repo) if own else merge_queue.land_ship(SHIP, repo))
     if args.dry_run:
         queue.git('fetch', '-q', 'origin')
         files = {p['number']: queue.changed(f'origin/{p["head"]}') for p in prs}
