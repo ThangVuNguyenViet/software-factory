@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Claude Code PreToolUse hook on Bash (sf#336), after Matt Pocock's git-guardrails, narrowed. Advisory since 2026-12-03 (owner:
-"let's, for now, remove any kind of checks & restriction"): it prints a warning on stderr and exits 0, so the call runs. It names what an agent
-should not do: throw work away or touch main; an agent may commit, push its branch and force-push it with --force-with-lease after a rebase.
+"""PreToolUse hook on Bash (sf#336), after Matt Pocock's git-guardrails, narrowed. Reads Claude Code's PreToolUse JSON on stdin.
 
-Noticed: git reset --hard, git clean -f, git branch -D, git checkout . / git restore ., git push --force or -f, and any push to
-main. Only git commands are read, at command positions (start, or after ; && || | and newlines), so a commit message or a
-heredoc that mentions one is never noticed. Exit 0 lets the call run (every outcome now); the warning is on stderr.
-Only Claude reads this hook.
+Blocked (exit 2, owner 2026-12-03): git reset --hard, git branch -D, and a push to main. Everything else it knows is only noticed
+(a warning on stderr, exit 0, the call runs; every other check in this repository is advisory since 2026-12-03): git clean -f,
+git checkout . / git restore ., git push --force or -f. An agent may commit, push its branch and force-push it with
+--force-with-lease after a rebase. Only git commands are read, at command positions (start, or after ; && || | and newlines), so a
+commit message or a heredoc that mentions one is never caught.
 """
 
 import json
@@ -56,23 +55,23 @@ def targets_main(refspec):
 
 
 def refusal(args):
+    """(reason, blocks): what a git command should not do, and whether it is one of the three that block."""
     if not args:
         return None
     verb, rest = args[0], args[1:]
     shorts = ''.join(word[1:] for word in rest if word.startswith('-') and not word.startswith('--'))
     if verb == 'reset' and '--hard' in rest:
-        return 'git reset --hard throws away uncommitted work'
-    if verb == 'clean' and ('f' in shorts or '--force' in rest):
-        return 'git clean -f deletes untracked files'
+        return 'git reset --hard throws away uncommitted work', True
     if verb == 'branch' and ('D' in shorts or ('--delete' in rest and '--force' in rest)):
-        return 'git branch -D deletes a branch with unmerged commits'
+        return 'git branch -D deletes a branch with unmerged commits', True
+    if verb == 'push' and any(targets_main(word) for word in rest if not word.startswith('-')):
+        return 'a push to main', True
+    if verb == 'clean' and ('f' in shorts or '--force' in rest):
+        return 'git clean -f deletes untracked files', False
     if verb in ('checkout', 'restore') and '.' in rest:
-        return f'git {verb} . throws away every uncommitted change'
-    if verb == 'push':
-        if '--force' in rest or 'f' in shorts or any(word.startswith('+') for word in rest):
-            return 'git push --force can overwrite others\' commits; use --force-with-lease on your own branch'
-        if any(targets_main(word) for word in rest if not word.startswith('-')):
-            return 'a push to main; push a branch and open a PR'
+        return f'git {verb} . throws away every uncommitted change', False
+    if verb == 'push' and ('--force' in rest or 'f' in shorts or any(word.startswith('+') for word in rest)):
+        return "git push --force can overwrite others' commits; use --force-with-lease on your own branch", False
     return None
 
 
@@ -81,10 +80,19 @@ def main():
         command = json.load(sys.stdin).get('tool_input', {}).get('command') or ''
     except ValueError:
         return 0
+    blocked = None
     for words in commands(command):
-        reason = refusal(git_args(words))
-        if reason:
+        found = refusal(git_args(words))
+        if not found:
+            continue
+        reason, blocks = found
+        if blocks:
+            blocked = blocked or reason
+        else:
             print(f'Git guardrail (advisory, the command runs): {reason}.', file=sys.stderr)
+    if blocked:
+        print(f'Blocked: {blocked}. If the owner wants it, ask them to run it themselves outside the agent.', file=sys.stderr)
+        return 2
     return 0
 
 

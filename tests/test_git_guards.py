@@ -1,5 +1,6 @@
-"""The git guards (sf#336): hooks/claude/git-guardrail refuses only commands that throw work away or touch main, read at
-command positions; hooks/pre-push refuses a push to main and runs the fast checks once per tree."""
+"""The git guards (sf#336): hooks/claude/git-guardrail blocks git reset --hard, git branch -D and a push to main (owner,
+2026-12-03) and only notices the rest, read at command positions; hooks/pre-push blocks a push to main from inside an agent session
+and runs the fast checks once per tree."""
 
 import json
 import os
@@ -19,11 +20,21 @@ def guard(command):
 
 
 class GitGuardrail(unittest.TestCase):
-    def test_work_losing_commands_and_pushes_to_main_are_noticed_and_allowed(self):
-        for command in ('git reset --hard', 'cd a && git -C /tmp/r reset --hard HEAD', 'git clean -xdf', 'git branch -D x',
-                        'git checkout -- .', 'FOO=1 git restore .', 'git push --force origin x', 'git push -f',
-                        'git push origin +x', 'git push origin HEAD:main', 'git status; git reset --hard'):  # fmt: skip
-            self.assertEqual(guard(command), 0, command)  # advisory (owner, 2026-12-03): the call runs
+    def test_reset_hard_branch_D_and_a_push_to_main_are_blocked(self):
+        for command in ('git reset --hard', 'cd a && git -C /tmp/r reset --hard HEAD', 'git branch -D x', 'git branch --delete --force x',
+                        'git push origin HEAD:main', 'git push origin main', 'git status; git reset --hard'):  # fmt: skip
+            self.assertEqual(guard(command), 2, command)
+
+    def test_the_block_says_how_to_proceed(self):
+        payload = json.dumps({'tool_input': {'command': 'git reset --hard'}})
+        done = subprocess.run([str(GUARDRAIL)], input=payload, capture_output=True, text=True, check=False)
+        self.assertIn('Blocked: git reset --hard', done.stderr)
+        self.assertIn('outside the agent', done.stderr)
+
+    def test_the_other_checks_stay_advisory(self):
+        for command in ('git clean -xdf', 'git checkout -- .', 'FOO=1 git restore .', 'git push --force origin x', 'git push -f',
+                        'git push origin +x'):  # fmt: skip
+            self.assertEqual(guard(command), 0, command)
 
     def test_everyday_git_and_mentions_pass(self):
         for command in ('git push -u origin HEAD', 'git push --force-with-lease origin feat/x', 'git clean -n', 'git branch -d x',
@@ -49,16 +60,31 @@ class PrePush(unittest.TestCase):
         hook.write_text(f'#!/bin/sh\nexec "{PRE_PUSH}" "$@"\n')
         hook.chmod(0o755)
 
-    def git(self, cwd, *args):
+    def git(self, cwd, *args, agent=False):
+        env = {k: v for k, v in os.environ.items() if k not in ('PI_CODING_AGENT', 'ORCA_AGENT_SESSION_ID', 'CLAUDECODE')}
+        if agent:
+            env['PI_CODING_AGENT'] = 'true'
         return subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True, check=False,
-                              env={**os.environ, 'SOFTWARE_FACTORY': str(ROOT)})  # fmt: skip
+                              env={**env, 'SOFTWARE_FACTORY': str(ROOT)})  # fmt: skip
 
     def runs(self):
         path = self.repo / '.git' / 'runs'
         return len(path.read_text().splitlines()) if path.exists() else 0
 
-    def test_a_push_to_main_is_allowed(self):
+    def test_a_push_to_main_from_the_owners_terminal_is_allowed(self):
         done = self.git(self.repo, 'push', 'origin', 'main')
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_push_to_main_from_an_agent_session_is_blocked(self):
+        done = self.git(self.repo, 'push', 'origin', 'main', agent=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('Blocked: a push to main', done.stderr)
+        self.assertIn('outside the agent', done.stderr)
+        self.assertEqual(self.git(self.repo, 'ls-remote', 'origin', 'main').stdout.strip(), '')
+
+    def test_an_agent_can_push_its_branch(self):
+        self.git(self.repo, 'switch', '-q', '-c', 'feat/a')
+        done = self.git(self.repo, 'push', 'origin', 'feat/a', agent=True)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_a_branch_push_runs_the_fast_checks_once_per_tree(self):
