@@ -56,6 +56,9 @@ class ShipMerge(unittest.TestCase):
         self.addCleanup(env.stop)
         import ledger
 
+        quiet = mock.patch.object(ship_merge.ui_baseline, 'promote', lambda *args, **kwargs: {'head': None, 'note': None})  # promotion has its own tests
+        quiet.start()
+        self.addCleanup(quiet.stop)
         # the person's Merge for this head (fix 8, sf#412)
         ledger.record_decision('o/r', 7, HEAD, 'Merge', page='/p/review.html', via='card', by='you')
 
@@ -67,7 +70,7 @@ class ShipMerge(unittest.TestCase):
     def assertNoComment(self, gh):
         self.assertFalse([c for c in gh.calls if c[1].endswith('/comments')], 'no script posts a PR comment (owner, 2026-11-17)')
 
-    def ship(self, gh, notes=(), commit=None, ready=None, update=None):
+    def ship(self, gh, notes=(), commit=None, ready=None, update=None, promote=None):
         self.fired, self.said = [], []
 
         def fire(repo, pr, wait=False):
@@ -75,7 +78,7 @@ class ShipMerge(unittest.TestCase):
             return {'fired': 'merge', 'log': 'merge-events.log'}
 
         return ship_merge.ship('o/r', 7, commit, gh=gh, notes_of=lambda repo, pr: list(notes), fire=fire, ready=ready, out=self.said.append,
-                               update=update, checkout='/checkout', sleep=lambda seconds: None)  # fmt: skip
+                               update=update, checkout='/checkout', sleep=lambda seconds: None, promote=promote)  # fmt: skip
 
     def test_merges_the_head_pinned_and_fires_the_loop(self):
         gh = FakeGitHub()
@@ -89,6 +92,27 @@ class ShipMerge(unittest.TestCase):
             self.notes()['ship-merge']['text'], f"Merged at `{HEAD}` with the terminal ship command, on the owner's run of it."
         )
         self.assertTrue(self.notes()['ship-merge']['merged'])
+
+    def test_a_promoted_baseline_is_merged_as_the_new_head_and_noted(self):
+        gh, asked = FakeGitHub(), []
+        new = 'c' * 40
+
+        def promote(repo, pr, branch, base, head, checkout):
+            asked.append((repo, pr, branch, base, head, checkout))
+            gh.pull['head']['sha'] = new  # GitHub sees the pushed commit
+            return {'head': new, 'note': 'promoted the reviewed UI baseline (pairing-default-1440) in ccccccccc on feature'}
+
+        done = self.ship(gh, promote=promote)
+        self.assertEqual(asked, [('o/r', 7, 'feature', 'main', HEAD, '/checkout')])
+        self.assertEqual([c[2] for c in gh.calls if c[1].endswith('/merge')], [{'sha': new, 'merge_method': 'merge'}])
+        self.assertEqual(done['merged'], new)
+        self.assertIn('Promoted the reviewed UI baseline', self.notes()['ship-merge']['text'])
+
+    def test_a_note_from_promotion_is_printed_and_the_merge_goes_on_at_the_same_head(self):
+        gh = FakeGitHub()
+        done = self.ship(gh, promote=lambda *args: {'head': None, 'note': 'no baseline (docs/ui/journeys.json is not in this repository)'})
+        self.assertEqual(done['merged'], HEAD)
+        self.assertIn('Note: no baseline (docs/ui/journeys.json is not in this repository)', self.said)
 
     def test_a_missing_stage_is_a_printed_note_not_a_refusal_or_a_comment(self):
         gh = FakeGitHub()
@@ -361,3 +385,97 @@ class UpdateInAWorktree(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PromoteBaseline(unittest.TestCase):
+    """libexec/ui_baseline.promote against real git: a bare origin, a PR branch, the author's worktree with its after images, and stand-ins
+    for the project's two node scripts (baron has the real ones)."""
+
+    AFFECTED = "console.log(JSON.stringify({affected: process.env.AFFECTED.split(',')}))"
+    PROMOTE = """
+import fs from 'node:fs'; import path from 'node:path';
+const a = process.argv.slice(2), dir = a[0], pr = a[a.indexOf('--pr') + 1], commit = a[a.indexOf('--commit') + 1];
+const manifest = fs.existsSync('docs/ui/baseline/manifest.json') ? JSON.parse(fs.readFileSync('docs/ui/baseline/manifest.json')) : {images: {}};
+for (const f of fs.readdirSync(dir)) {
+  const m = f.match(/^(.*)-(\\w+)-(\\d+)-after\\.png$/);
+  const name = `${m[1]}/${m[2]}-${m[3]}.png`;
+  fs.mkdirSync(path.join('docs/ui/baseline', m[1]), {recursive: true});
+  fs.copyFileSync(path.join(dir, f), path.join('docs/ui/baseline', name));
+  manifest.images[name] = {pr, commit};
+}
+fs.writeFileSync('docs/ui/baseline/manifest.json', JSON.stringify(manifest, null, 2));
+"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.origin, self.checkout, self.author = root / 'origin.git', root / 'checkout', root / 'author'
+        git('init', '-q', '--bare', '-b', 'main', str(self.origin), cwd=root)
+        git('clone', '-q', str(self.origin), str(self.checkout), cwd=root)
+        for key, value in (('user.name', 't'), ('user.email', 't@t'), ('commit.gpgsign', 'false')):
+            git('config', key, value, cwd=self.checkout)
+        (self.checkout / 'docs/ui/baseline/pairing').mkdir(parents=True)
+        (self.checkout / 'docs/ui/baseline/home').mkdir(parents=True)
+        (self.checkout / 'scripts/ui').mkdir(parents=True)
+        (self.checkout / 'docs/ui/journeys.json').write_text(json.dumps({'screens': [{'id': 'pairing'}, {'id': 'home'}]}))
+        (self.checkout / 'docs/ui/baseline/pairing/default-1440.png').write_text('old pairing')
+        (self.checkout / 'docs/ui/baseline/home/default-1440.png').write_text('old home')
+        (self.checkout / 'scripts/ui/affected-screens.mjs').write_text(self.AFFECTED)
+        (self.checkout / 'scripts/ui/promote-baseline.mjs').write_text(self.PROMOTE)
+        git('add', '.', cwd=self.checkout)
+        git('commit', '-qm', 'start', cwd=self.checkout)
+        git('push', '-q', 'origin', 'main', cwd=self.checkout)
+        git('switch', '-qc', 'feature', cwd=self.checkout)
+        (self.checkout / 'change.txt').write_text('a screen change\n')
+        git('add', '.', cwd=self.checkout)
+        git('commit', '-qm', 'feature', cwd=self.checkout)
+        git('push', '-q', 'origin', 'feature', cwd=self.checkout)
+        self.head = git('rev-parse', 'HEAD', cwd=self.checkout)
+        git('switch', '-q', 'main', cwd=self.checkout)
+        git('worktree', 'add', '-q', str(self.author), 'feature', cwd=self.checkout)
+        pairs = self.author / 'test-results/ui-pairs'
+        pairs.mkdir(parents=True)
+        (pairs / 'pairing-default-1440-after.png').write_text('new pairing')
+        (pairs / 'home-default-1440-after.png').write_text('new home')
+
+    def promote(self, affected):
+        with mock.patch.dict(os.environ, {'AFFECTED': affected}):
+            return ship_merge.ui_baseline.promote('o/r', 7, 'feature', 'main', self.head, self.checkout)
+
+    def on_remote(self, path):
+        return git('show', f'refs/heads/feature:{path}', cwd=self.origin)
+
+    def test_only_the_images_of_touched_screens_are_promoted_and_pushed_to_the_pr_branch(self):
+        done = self.promote('pairing')
+        self.assertEqual(done['head'], git('rev-parse', 'refs/heads/feature', cwd=self.origin))
+        self.assertEqual(self.on_remote('docs/ui/baseline/pairing/default-1440.png'), 'new pairing')
+        self.assertEqual(self.on_remote('docs/ui/baseline/home/default-1440.png'), 'old home', 'an untouched screen keeps its bytes')
+        manifest = json.loads(self.on_remote('docs/ui/baseline/manifest.json'))
+        self.assertEqual(manifest['images'], {'pairing/default-1440.png': {'pr': '7', 'commit': self.head}})
+        self.assertIn('left alone', done['note'])
+        self.assertEqual(git('worktree', 'list', cwd=self.checkout).count('\n'), 1, 'only the author worktree remains besides the checkout')
+
+    def test_a_repository_without_a_journey_map_prints_no_baseline(self):
+        # the PR branch has no map
+        (self.author / 'docs/ui/journeys.json').unlink()
+        git('commit', '-qam', 'no map', cwd=self.author)
+        git('push', '-q', 'origin', 'feature', cwd=self.author)
+        head = git('rev-parse', 'HEAD', cwd=self.author)
+        done = ship_merge.ui_baseline.promote('o/r', 7, 'feature', 'main', head, self.checkout)
+        self.assertEqual(done, {'head': None, 'note': 'no baseline (docs/ui/journeys.json is not in this repository)'})
+
+    def test_no_after_images_or_no_touched_screen_changes_nothing(self):
+        done = self.promote('')
+        self.assertIsNone(done['head'])
+        self.assertIn('touches no screen', done['note'])
+        for image in (self.author / 'test-results/ui-pairs').iterdir():
+            image.unlink()
+        self.assertIn('no after images', self.promote('pairing')['note'])
+
+    def test_a_failing_script_is_a_note_not_an_exception(self):
+        done = ship_merge.ui_baseline.promote('o/r', 7, 'feature', 'main', self.head, None)
+        self.assertEqual(done, {'head': None, 'note': 'no baseline: no checkout of the repository on this machine'})
+        done = ship_merge.ui_baseline.promote('o/r', 7, 'feature', 'main', 'f' * 40, self.checkout)
+        self.assertIsNone(done['head'])
+        self.assertIn('not promoted', done['note'])
