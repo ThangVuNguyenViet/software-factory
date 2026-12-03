@@ -10,6 +10,8 @@ what you find.
   A pair ending in `-phone` is 390 by 844; any other pair is 1440 by 900.
 - The change's one-line summary.
 - Every `docs/research/ui/<topic>/references.json` the change adds or changes: each reference's url, its screenshot, what to take and what to avoid.
+- The screen-flow graph of the change: where the repo has a screen map and generator (baron: `pnpm ui:graph`, from `docs/ui/journeys.json`), run it on
+  the diff and use its `screen-flow.json`; add by hand only a screen or transition the diff adds. Where it has none, draw the affected flow yourself.
 - The repo's saved baselines (`docs/ui/baseline/<screen>/<state>-<viewport>.png`, or the repo's equivalent), when it has them: they are the
   "before" of a screen in the map. Say in a Note when your own capture of an unchanged screen differs from its promoted image.
 - The project's rules for the owner's screens, when it has them (hackathon: `docs/agents/owner-rules.md`).
