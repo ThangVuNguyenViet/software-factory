@@ -22,12 +22,13 @@ test('Opus with explicit medium is accepted', () => {
 });
 
 for (const bad of ['high', 'low', 'xhigh', 'max', 'minimal', 'off']) {
-  test(`Opus with --effort ${bad} is refused at enqueue and nothing launches`, () => {
+  test(`Opus with --effort ${bad} is advised against at enqueue and launches as asked (advisory since 2026-12-03)`, () => {
     const s = sandbox();
     const r = s.queue('enqueue', '--item', '5', '--spec-file', s.brief(), '--model', 'claude-code/claude-opus-5-5', '--effort', bad);
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /REFUSED.*effort medium/s);
-    assert.deepEqual(s.calls(), []);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /ADVISORY \(not blocked\)[\s\S]*effort medium/);
+    assert.equal(s.calls().length, 1);
+    assert.match(s.calls()[0], new RegExp(`--effort ${bad}`));
   });
 }
 
@@ -41,30 +42,34 @@ test('Sonnet keeps its explicit effort; no-model worker gets no --model/--effort
   assert.match(b, /--repo id:r/);
 });
 
-test('effort without model is refused', () => {
+test('effort without model is advised against; the worker launches without the effort', () => {
   const s = sandbox();
   const r = s.queue('enqueue', '--item', '6', '--spec-file', s.brief(), '--effort', 'high');
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /--effort needs --model/);
+  assert.equal(s.calls().length, 1);
 });
 
-test('new workers are Pi: --agent codex or claude is refused', () => {
+test('new workers are Pi: --agent codex or claude is advised against and launches as asked', () => {
   for (const agent of ['codex', 'claude']) {
     const s = sandbox();
     const r = s.queue('enqueue', '--item', '6', '--spec-file', s.brief(), '--agent', agent);
-    assert.equal(r.status, 1);
+    assert.equal(r.status, 0, r.stderr);
     assert.match(r.stderr, /new workers are pi/);
-    assert.deepEqual(s.calls(), []);
+    assert.match(s.calls()[0], new RegExp(`--agent ${agent}`));
   }
 });
 
-test('a second worker on one item is refused; --new-thread allows it', () => {
+test('a second worker on one item is advised against and queued; --new-thread is quiet', () => {
   const s = sandbox({ gate: 'hold' });
   assert.equal(s.queue('enqueue', '--item', '6', '--spec-file', s.brief()).status, 0);
   const r = s.queue('enqueue', '--item', '6', '--spec-file', s.brief('b.md'));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /already has a queued job/);
-  assert.equal(s.queue('enqueue', '--item', '6', '--spec-file', s.brief('c.md'), '--new-thread', 'unrelated').status, 0);
+  const c = s.queue('enqueue', '--item', '6', '--spec-file', s.brief('c.md'), '--new-thread', 'unrelated');
+  assert.equal(c.status, 0);
+  assert.doesNotMatch(c.stderr, /already has/);
+  assert.equal(s.readState('worker-queue.json').length, 3);
 });
 
 test('resume of a normal worker sends mail', () => {
@@ -100,18 +105,20 @@ test('drain: legacy Opus job with no effort field launches at medium', () => {
   assert.deepEqual(s.readState('worker-queue.json'), []);
 });
 
-test('drain: legacy Opus job with effort high is refused, removed and logged', () => {
+test('drain: legacy Opus job with effort high is advised against and launches as queued', () => {
   const s = sandbox();
   s.writeState('worker-queue.json', [
     { kind: 'enqueue', item: '3', worktree: 'new-child', agent: 'pi', model: 'claude-code/claude-opus-5-5', effort: 'high', specFile: s.brief() },
     { kind: 'enqueue', item: '4', worktree: 'new-child', agent: 'pi', model: null, specFile: s.brief('b.md') },
   ]);
   const r = s.queue('drain');
-  assert.equal(r.status, 1);
-  assert.equal(s.calls().length, 1);
-  assert.match(s.calls()[0], /--item 4/);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /item 3 launches anyway[\s\S]*effort medium/);
+  assert.equal(s.calls().length, 2);
+  assert.match(s.calls()[0], /--item 3 .*--effort high/);
+  assert.match(s.calls()[1], /--item 4/);
   assert.deepEqual(s.readState('worker-queue.json'), []);
-  assert.equal(s.readState('worker-queue.rejected.json')[0].item, '3');
+  assert.equal(s.readState('worker-queue.advisories.json')[0].item, '3');
 });
 
 test('drain: the live queue shape (legacy pi resume, model null) still resumes', () => {
@@ -133,18 +140,18 @@ test('drain: a launch claim left by a dead process is never launched again', () 
 
 // ---------- durable briefs (item 68) ----------
 
-test('a brief under a temp directory is refused at enqueue, not at drain', () => {
+test('a brief under a temp directory is advised against at enqueue and still queued', () => {
   const s = sandbox({ gate: 'hold' });
   const f = join(s.fakeTmp, 'god-specs', 'x.md');
   mkdirSync(join(s.fakeTmp, 'god-specs'), { recursive: true });
   writeFileSync(f, 'brief');
   const r = s.queue('enqueue', '--item', '5', '--spec-file', f);
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /temporary directory/);
-  assert.equal(s.readState('worker-queue.json'), null);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /ADVISORY[\s\S]*temporary directory/);
+  assert.equal(s.readState('worker-queue.json').length, 1);
 });
 
-test('real /tmp and /private/tmp paths are refused by the default temp list', async () => {
+test('real /tmp and /private/tmp paths are flagged by the default temp list', async () => {
   const { briefProblem } = await import('../skill/god-review-gates/scripts/lib/io.mjs');
   const saved = process.env.GOD_EPHEMERAL_DIRS;
   delete process.env.GOD_EPHEMERAL_DIRS;
@@ -153,15 +160,16 @@ test('real /tmp and /private/tmp paths are refused by the default temp list', as
   } finally { if (saved !== undefined) process.env.GOD_EPHEMERAL_DIRS = saved; }
 });
 
-test('a resume with a /tmp brief is refused at enqueue too', () => {
+test('a resume with a /tmp brief is advised against at enqueue too, and sent', () => {
   const s = sandbox();
   writeFileSync(join(s.fakeTmp, 'fix.md'), 'fix');
   const r = s.queue('resume', '--dispatch', 'ctx_222222222222', '--spec-file', join(s.fakeTmp, 'fix.md'));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /temporary directory/);
+  assert.match(s.calls()[0], /send --to dispatch:ctx_222222222222/);
 });
 
-test('a missing or empty brief is refused at enqueue', () => {
+test('a missing or empty brief still stops enqueue (nothing to launch)', () => {
   const s = sandbox();
   assert.match(s.queue('enqueue', '--item', '5', '--spec-file', join(s.briefs, 'nope.md')).stderr, /does not exist/);
   assert.match(s.queue('enqueue', '--item', '5', '--spec-file', s.brief('empty.md', '  \n')).stderr, /is empty/);
@@ -188,15 +196,16 @@ test('a brief that vanishes after enqueue fails once at drain: removed, named bl
   assert.equal(rep['42'][0].kind, 'blocker');
 });
 
-test('a legacy queued job with a /tmp brief is blocked at drain and the report names it', () => {
+test('a legacy queued job with a /tmp brief is advised against at drain (it stays queued on HOLD) and the report still names it', () => {
   const s = sandbox({ gate: 'hold' });
   writeFileSync(join(s.fakeTmp, 'old.md'), 'x');
   s.writeState('worker-queue.json', [{ kind: 'enqueue', item: '30', worktree: 'new-child', agent: 'pi', specFile: join(s.fakeTmp, 'old.md') }]);
   const before = JSON.parse(s.run(BLOCKED, '--json').stdout);
   assert.equal(before['30'][0].kind, 'brief-missing');
-  s.queue('drain');
-  assert.deepEqual(s.readState('worker-queue.json'), []);
-  assert.match(s.readState('blockers.json')[0].reason, /temporary directory/);
+  const r = s.queue('drain');
+  assert.match(r.stderr, /ADVISORY[\s\S]*temporary directory/);
+  assert.equal(s.readState('worker-queue.json').length, 1);
+  assert.equal(s.readState('blockers.json'), null);
 });
 
 test('blocker is still recorded when the Item comment fails', () => {
@@ -236,62 +245,65 @@ const negatives = [
   ['same worker id as implementor', ['--dispatch', IMPL], /equals the implementor worker id/],
 ];
 for (const [name, extra, re] of negatives) {
-  test(`reviewer refused: ${name}`, () => {
+  test(`reviewer advised against (and queued): ${name}`, () => {
     const s = sandbox();
     const r = s.queue(...reviewerArgs(buildSpec(s).out, { extra }));
-    assert.equal(r.status, 1);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /ADVISORY \(not blocked\)/);
     assert.match(r.stderr, re);
-    assert.deepEqual(s.calls(), []);
-    assert.equal(s.readState('rounds.json'), null);
+    assert.equal(s.calls().filter((c) => /worker-start/.test(c)).length, 1);
+    assert.equal(s.readState('rounds.json').prs[PR].rounds.length, 1);
   });
 }
 
-test('reviewer refused: resume', () => {
+test('reviewer advised against: resume', () => {
   const s = sandbox();
   const r = s.queue('resume', '--role', 'reviewer', '--dispatch', 'ctx_333333333333', '--spec-file', buildSpec(s).out, '--item', '34');
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /cannot be resumed/);
 });
 
-test('reviewer refused: hand-written spec without the v2 marker', () => {
+test('reviewer advised against: hand-written spec without the v2 marker (launched, no round recorded)', () => {
   const s = sandbox();
   const r = s.queue(...reviewerArgs(s.brief()));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /v2 marker missing/);
+  assert.match(r.stderr, /no review round recorded/);
+  assert.equal(s.calls().filter((c) => /worker-start/.test(c)).length, 1);
+  assert.equal(s.readState('rounds.json'), null);
 });
 
-test('reviewer refused: spec built for another head', () => {
+test('reviewer advised against: spec built for another head', () => {
   const s = sandbox();
   const r = s.queue(...reviewerArgs(buildSpec(s, { head: HEAD2 }).out));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /marker does not match/);
 });
 
-test('stale head: reviewer refused at drain when the PR head moved after enqueue; its round is marked rejected and not counted', () => {
+test('stale head: a reviewer is advised against at drain when the PR head moved after enqueue, and launches anyway', () => {
   const s = sandbox({ gate: 'hold' });
   assert.equal(s.queue(...reviewerArgs(buildSpec(s).out)).status, 0);
   s.setGh(HEAD2);
   const env = s.env; env.GOD_SPAWN_GATE = join(s.dir, 'allow.sh');
   writeFileSync(env.GOD_SPAWN_GATE, '#!/bin/sh\necho ALLOW\n', { mode: 0o755 });
   const r = s.queue('drain');
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /PR head moved/);
-  assert.deepEqual(s.calls(), []);
-  assert.equal(s.readState('worker-queue.rejected.json')[0].role, 'reviewer');
+  assert.equal(s.calls().filter((c) => /worker-start/.test(c)).length, 1);
+  assert.equal(s.readState('worker-queue.rejected.json'), null);
   const rec = s.readState('rounds.json').prs[PR];
-  assert.equal(rec.rounds[0].status, 'rejected');
-  // The next reviewer for the new head is still round 1.
-  const { out } = buildSpec(s, { head: HEAD2 });
-  assert.match(s.queue(...reviewerArgs(out, { head: HEAD2 })).stdout, /round 1 full/);
+  assert.equal(rec.rounds[0].status, 'launched');
 });
 
-test('reviewer refused at drain when hand-edited in the queue file as Sonnet', () => {
+test('a reviewer hand-edited in the queue file as Sonnet is advised against at drain and launches', () => {
   const s = sandbox();
   const spec = buildSpec(s).out;
   s.writeState('worker-queue.json', [{ kind: 'enqueue', role: 'reviewer', item: '34', worktree: 'new-child', agent: 'pi', model: 'claude-code/claude-sonnet-5-5', effort: 'medium',
     repo: 'name:nestle-vn', specFile: spec, pr: PR, head: HEAD, implementorDispatch: IMPL }]);
-  assert.equal(s.queue('drain').status, 1);
-  assert.deepEqual(s.calls(), []);
+  const r = s.queue('drain');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /must be Opus/);
+  assert.equal(s.calls().filter((c) => /worker-start/.test(c)).length, 1);
 });
 
 // ---------- original implementor routing (item 68) ----------
@@ -310,46 +322,48 @@ test('findings resume to the recorded original implementor is accepted and sent'
   assert.match(s.calls().at(-1), new RegExp(`send --to dispatch:${IMPL}`));
 });
 
-test('findings resume to another dispatch is refused', () => {
+test('findings resume to another dispatch is advised against, and sent', () => {
   const s = sandbox();
   const brief = mustFixRound1(s);
   const r = s.queue('resume', '--dispatch', OTHER_IMPL, '--item', '34', '--spec-file', brief);
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, new RegExp(`go to the original implementor ${IMPL}, not ${OTHER_IMPL}`));
 });
 
-test('findings brief copied elsewhere is still routed only to the original implementor', () => {
+test('findings brief copied elsewhere and sent to another dispatch is advised against (marker still read)', () => {
   const s = sandbox();
   const brief = mustFixRound1(s);
   const copy = s.brief('copy.md', readFileSync(brief, 'utf8'));
-  assert.equal(s.queue('resume', '--dispatch', OTHER_IMPL, '--spec-file', copy).status, 1);
+  const r = s.queue('resume', '--dispatch', OTHER_IMPL, '--spec-file', copy);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /original implementor/);
 });
 
-test('a new implementor worker for the findings is refused', () => {
+test('a new implementor worker for the findings is advised against, and launched', () => {
   const s = sandbox();
   const brief = mustFixRound1(s);
   const r = s.queue('enqueue', '--item', '34', '--spec-file', brief, '--new-thread', 'fixes');
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /review findings .* send it to the original implementor/);
 });
 
-test('a new worker naming a PR that already has an implementor is refused', () => {
+test('a new worker naming a PR that already has an implementor is advised against, and launched', () => {
   const s = sandbox();
   launchReviewer(s);
   const r = s.queue('enqueue', '--item', '34', '--spec-file', s.brief(), '--pr', PR, '--new-thread', 'redo');
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /already has implementor ctx_111111111111; a new implementor is refused/);
 });
 
-test('a reviewer naming a different implementor for a PR is refused by spec.mjs and by the queue', async () => {
+test('a reviewer naming a different implementor for a PR is advised against by spec.mjs and by the queue', async () => {
   const s = sandbox();
   mustFixRound1(s);
   s.setGh(HEAD2);
-  const res = buildSpec(s, { head: HEAD2, impl: OTHER_IMPL, expect: 1 });
+  const res = buildSpec(s, { head: HEAD2, impl: OTHER_IMPL });
   assert.match(res.r.stderr, /implemented by ctx_111111111111/);
   const { specMarker } = await import('../skill/god-review-gates/scripts/lib/policy.mjs');
   const forged = s.brief('forged.md', `${specMarker({ pr: PR, head: HEAD2, implementor: OTHER_IMPL, round: 2, kind: 'full', ui: false, uiSource: 'diff' })}\nreview\n`);
   const r = s.queue(...reviewerArgs(forged, { head: HEAD2, impl: OTHER_IMPL }));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /reviews and fixes stay with that implementor/);
 });

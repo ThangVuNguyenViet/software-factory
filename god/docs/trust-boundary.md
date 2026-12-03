@@ -1,5 +1,7 @@
 # Trust boundary of the GOD gate pack
 
+> **Advisory since 2026-12-03.** The "Rules the code enforces" below are checked and reported as `ADVISORY (not blocked)`; none of them refuses a command any more (see `god/README.md` for what still stops one). The list describes what the gates did before, and what a switch back on restores.
+
 ## Two halves
 
 | Half | Where it is installed | What it does | Who may run it |

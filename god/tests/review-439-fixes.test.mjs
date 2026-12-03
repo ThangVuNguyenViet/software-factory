@@ -20,13 +20,13 @@ const stripped = (s) => s.brief('fixes-rewritten.md', readFileSync(FINDINGS(s), 
 
 // ---------- P1, S5: the binding, not only the marker ----------
 
-test('S5: a findings brief without its marker cannot be resumed to another dispatch on the Item', () => {
+test('S5: a findings brief without its marker resumed to another dispatch on the Item is advised against (and sent)', () => {
   const s = sandbox();
   mustFixRound1(s);
   const r = s.queue('resume', '--dispatch', OTHER_IMPL, '--item', '34', '--spec-file', stripped(s));
-  assert.equal(r.status, 1, r.stdout);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, new RegExp(`item 34 has implementor binding ${PR.replace('#', '#')} -> ${IMPL}; fixes go only there, not to ${OTHER_IMPL}`));
-  assert.doesNotMatch(s.callText(), new RegExp(`send --to dispatch:${OTHER_IMPL}`));
+  assert.match(s.callText(), new RegExp(`send --to dispatch:${OTHER_IMPL}`));
 });
 
 test('S5: the same stripped brief to the original implementor is sent', () => {
@@ -37,31 +37,32 @@ test('S5: the same stripped brief to the original implementor is sent', () => {
   assert.match(s.calls().at(-1), new RegExp(`send --to dispatch:${IMPL}`));
 });
 
-test('S5: a new worker on the Item is refused even with --new-thread and no --pr', () => {
+test('S5: a new worker on the Item is advised against even with --new-thread and no --pr (and launched)', () => {
   const s = sandbox();
   mustFixRound1(s);
   const r = s.queue('enqueue', '--item', '34', '--spec-file', stripped(s), '--new-thread', 'fixes in a fresh worker');
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /item 34 has implementor binding .*; resume that implementor/);
 });
 
-test('S5: --not-fixes lets unrelated work on the Item through, but never a marked findings brief', () => {
+test('S5: --not-fixes lets unrelated work on the Item through quietly; a marked findings brief is still advised against', () => {
   const s = sandbox();
   mustFixRound1(s);
   const research = s.queue('resume', '--dispatch', OTHER_IMPL, '--item', '34', '--spec-file', s.brief('research.md', 'Collect peer screens.\n'), '--not-fixes', 'research for the next ticket');
   assert.equal(research.status, 0, research.stderr);
+  assert.doesNotMatch(research.stderr, /ADVISORY/);
   const marked = s.queue('resume', '--dispatch', OTHER_IMPL, '--item', '34', '--spec-file', FINDINGS(s), '--not-fixes', 'trying');
-  assert.equal(marked.status, 1);
+  assert.equal(marked.status, 0, marked.stderr);
   assert.match(marked.stderr, /go to the original implementor/);
   const newWorker = s.queue('enqueue', '--item', '34', '--spec-file', s.brief('r2.md', 'Draft the explainer.\n'), '--new-thread', 'explainer', '--not-fixes', 'explainer page');
   assert.equal(newWorker.status, 0, newWorker.stderr);
 });
 
-test('S5: a reviewer dispatch is never resumed, with or without --not-fixes', () => {
+test('S5: resuming a reviewer dispatch is advised against, with or without --not-fixes', () => {
   const s = sandbox();
   const l = mustFixRound1(s);
   const r = s.queue('resume', '--dispatch', l.ctx, '--item', '34', '--spec-file', s.brief('again.md', 'Look again.\n'), '--not-fixes', 'x');
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /is a reviewer; reviewers are never resumed/);
 });
 
@@ -73,35 +74,38 @@ test('S5: Items with no recorded implementor keep the old resume behaviour', () 
 
 // ---------- P2, S9: no abandon of a reviewer that finished ----------
 
-test('S9: abandon is refused for a finished reviewer whose Must-Fix manifest verifies; the round still counts', () => {
+test('S9: abandoning a finished reviewer is advised against and goes ahead (no manifest, or one that verifies)', () => {
   const s = sandbox();
   const l = launchReviewer(s);
-  const m = writeManifest(s, l, { verdict: 'must-fix' });
   const plain = s.gate('abandon', '--pr', PR, '--round', '1', '--reason', 'skip it');
-  assert.equal(plain.status, 1);
-  assert.match(plain.stderr, /finished; verify its manifest/);
-  const withManifest = s.gate('abandon', '--pr', PR, '--round', '1', '--reason', 'skip it', '--manifest', m);
-  assert.equal(withManifest.status, 1);
-  assert.match(withManifest.stderr, /a manifest that verifies; run review-gate.mjs verify/);
-  assert.equal(verify(s, m).status, 3);
-  s.setGh(HEAD2);
-  const next = buildSpec(s, { head: HEAD2 });
-  assert.match(readFileSync(next.out, 'utf8'), /round=2 kind=full/);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.match(plain.stderr, /finished; its manifest was not verified/);
+  assert.equal(s.readState('rounds.json').prs[PR].rounds[0].status, 'incomplete');
+  const s2 = sandbox();
+  const l2 = launchReviewer(s2);
+  const m = writeManifest(s2, l2, { verdict: 'must-fix' });
+  const withManifest = s2.gate('abandon', '--pr', PR, '--round', '1', '--reason', 'skip it', '--manifest', m);
+  assert.equal(withManifest.status, 0, withManifest.stderr);
+  assert.match(withManifest.stderr, /a manifest that verifies/);
+  // The round is uncounted, so the next head is still round 1.
+  s2.setGh(HEAD2);
+  assert.match(readFileSync(buildSpec(s2, { head: HEAD2 }).out, 'utf8'), /round=1 kind=full/);
+  assert.ok(l && l2);
 });
 
-test('S9: a finished reviewer whose manifest verify refuses can be abandoned, uncounted, with the refused manifest recorded', () => {
+test('S9: a finished reviewer whose manifest verify cannot record can be abandoned, uncounted, with the manifest recorded', () => {
   const s = sandbox();
   const l = launchReviewer(s);
-  const m = writeManifest(s, l, { mutate: (x) => { x.checks = []; } });
+  const m = writeManifest(s, l, { mutate: (x) => { x.verdict = 'maybe'; } });
   assert.equal(verify(s, m).status, 1);
   const r = s.gate('abandon', '--pr', PR, '--round', '1', '--reason', 'manifest incomplete', '--manifest', m);
   assert.equal(r.status, 0, r.stderr);
   const round = s.readState('rounds.json').prs[PR].rounds[0];
   assert.equal(round.status, 'incomplete');
-  assert.match(round.refusedManifest.problems.join(), /checks/);
+  assert.match(round.refusedManifest.problems.join(), /verdict/);
 });
 
-test('S9: a finished reviewer with no manifest needs --no-manifest; a failed reviewer abandons as before', () => {
+test('S9: a finished reviewer with --no-manifest abandons quietly; a failed reviewer abandons as before', () => {
   const s = sandbox();
   launchReviewer(s);
   assert.equal(s.gate('abandon', '--pr', PR, '--round', '1', '--reason', 'wrote nothing', '--no-manifest').status, 0);
@@ -115,26 +119,26 @@ test('S9: a finished reviewer with no manifest needs --no-manifest; a failed rev
 
 const page = (s) => { const f = join(s.dir, 'plan.md'); writeFileSync(f, '# plan'); return f; };
 
-test('S4: --no-pr is refused when the Item links a PR that never went through the queue', () => {
+test('S4: --no-pr on an Item that links a PR that never went through the queue is advised against, and the card is set', () => {
   const s = sandbox();
   s.setItem(90, [{ kind: 'pr', ref: 'Braise-Lab/nestle-vn#350' }]);
   const r = s.run(NEEDS_YOU, '--item', '90', '--ask', 'Merge?', '--no-pr', '--file', page(s));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /item 90 links PR Braise-Lab\/nestle-vn#350/);
-  assert.doesNotMatch(s.callText(), /needs-you/);
+  assert.match(s.callText(), /needs-you/);
 });
 
-test('S4: --no-pr is refused when the Item links a GitHub pull URL', () => {
+test('S4: --no-pr on an Item that links a GitHub pull URL is advised against', () => {
   const s = sandbox();
   s.setItem(91, [{ kind: 'url', ref: 'https://github.com/Braise-Lab/nestle-vn/pull/351' }]);
   assert.match(s.run(NEEDS_YOU, '--item', '91', '--ask', 'Go?', '--no-pr', '--file', page(s)).stderr, /links PR Braise-Lab\/nestle-vn#351/);
 });
 
-test('S4: --no-pr fails closed when the Item cannot be read', () => {
+test('S4: --no-pr when the Item cannot be read is advised against, and the card is set', () => {
   const s = sandbox();
   writeFileSync(join(s.dir, 'item-show-fails'), '');
   const r = s.run(NEEDS_YOU, '--item', '92', '--ask', 'Go?', '--no-pr', '--file', page(s));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /could not read item 92's links/);
 });
 

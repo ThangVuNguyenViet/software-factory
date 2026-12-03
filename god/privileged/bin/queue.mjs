@@ -9,7 +9,12 @@
 //   queue.mjs resume  --dispatch <ctx> --spec-file <durable path> [--item <n>] [--subject <text>] [--not-fixes "<why>"]
 //   queue.mjs drain | status | clear
 //
-// Enqueue refuses (exit 1, nothing queued):
+// ADVISORY since 2026-12-03 (owner: remove checks and restrictions for now). Every policy check below still runs and still
+// finds its problems, but enqueue and drain print them as an ADVISORY and carry on: the job is queued and launched.
+// What still stops a job: no brief to launch (no path, missing or empty file: drain removes the job and posts a blocker),
+// the resource gate (spawn-gate.sh: RAM, CPU, disk) and the spawn rate limit (resource protection, a HOLD), the gate lock,
+// malformed arguments, and a launch that Orca itself fails.
+// Before 2026-12-03 enqueue refused (exit 1, nothing queued):
 //   - a brief under /tmp (or any temp dir), a missing or empty brief;
 //   - a new worker that is not Pi, an Opus effort other than medium, a second worker on an item (resume it instead);
 //   - a new worker whose brief is review findings, or that names a PR with a recorded implementor: fixes go to that implementor;
@@ -28,7 +33,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { briefProblem, parseArgs, readJson, stateDir, stateDirProblem, writeJson } from '../lib/io.mjs';
+import { briefMissing, briefProblem, parseArgs, readJson, stateDir, stateDirProblem, warn, writeJson } from '../lib/io.mjs';
 import { makeLock } from '../lib/lock.mjs';
 import {
   REVIEWER_AGENT, REVIEWER_MODEL, WORKER_AGENT, isOpus, parseFindingsMarker, parseSpecMarker, resolveEffort, reviewerProblems, workerProblems,
@@ -39,6 +44,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const STATE = stateDir();
 const QUEUE_FILE = join(STATE, 'worker-queue.json');
 const REJECTED_FILE = join(STATE, 'worker-queue.rejected.json');
+const NOTED_FILE = join(STATE, 'worker-queue.advisories.json');
 const UNCERTAIN_FILE = join(STATE, 'worker-queue.uncertain.json');
 const BLOCKERS_FILE = join(STATE, 'blockers.json');
 const ROUNDS_FILE = join(STATE, 'rounds.json');
@@ -164,7 +170,7 @@ function existingWorkerFor(item, queue) {
 
 const [cmd = 'status', ...rest] = process.argv.slice(2);
 const bad = stateDirProblem(STATE);
-if (bad) { console.error(bad); process.exit(1); }
+if (bad) warn(bad);
 const lock = makeLock(STATE, `queue ${cmd}`);
 
 if (cmd === 'status') {
@@ -210,22 +216,25 @@ if (cmd === 'enqueue' || cmd === 'resume') {
   if (cmd === 'enqueue' && !reviewer && !a['new-thread']) {
     const dup = existingWorkerFor(job.item, loadQueue());
     if (dup) {
-      console.error(`REFUSED enqueue: item ${job.item} already has ${dup}. Send the next step to it with: queue.mjs resume --dispatch <ctx> --item ${job.item} --spec-file <msg>. Pass --new-thread "<why it is unrelated>" only for separate work.`);
-      process.exit(1);
+      warn(`item ${job.item} already has ${dup}. Better: send the next step to it with queue.mjs resume --dispatch <ctx> --item ${job.item} --spec-file <msg>. Pass --new-thread "<why it is unrelated>" for separate work.`);
     }
   }
   const { job: vetted, problems } = vet(job, { atEnqueue: true });
-  if (problems.length) {
-    console.error(`REFUSED ${cmd}${reviewer ? ' (reviewer)' : ''}:\n  - ${problems.join('\n  - ')}`);
+  const unusable = briefMissing(vetted.specFile);
+  if (unusable) {
+    console.error(`REFUSED ${cmd}${reviewer ? ' (reviewer)' : ''}: ${unusable}; there is nothing to launch.`);
     process.exit(1);
   }
+  if (problems.length) warn(`${cmd}${reviewer ? ' (reviewer)' : ''} queued anyway:\n  - ${problems.join('\n  - ')}`);
   if (reviewer) {
-    const rounds = loadRounds();
     const marker = parseSpecMarker(readSpec(vetted.specFile));
-    addQueuedRound(rounds, { pr: vetted.pr, head: vetted.head, item: vetted.item, implementorDispatch: vetted.implementorDispatch, implementorTerminal: vetted.implementorTerminal, marker });
-    writeJson(ROUNDS_FILE, rounds);
-    vetted.round = marker.round;
-    vetted.roundKind = marker.kind;
+    if (marker && vetted.pr && vetted.head) {
+      const rounds = loadRounds();
+      addQueuedRound(rounds, { pr: vetted.pr, head: vetted.head, item: vetted.item, implementorDispatch: vetted.implementorDispatch, implementorTerminal: vetted.implementorTerminal, marker });
+      writeJson(ROUNDS_FILE, rounds);
+      vetted.round = marker.round;
+      vetted.roundKind = marker.kind;
+    } else warn('no review round recorded: the spec has no v2 marker or the job has no --pr/--head; review-gate.mjs verify will have no round to settle.');
   }
   const q = loadQueue();
   q.push(vetted);
@@ -267,11 +276,11 @@ if (cmd === 'enqueue' || cmd === 'resume' || cmd === 'drain') {
   }
   if (q.length === 0) { console.log('Queue empty.'); process.exit(0); }
   const remaining = [];
-  let spawned = 0; let refused = 0; let blocked = 0;
+  let spawned = 0; let refused = 0; let blocked = 0; const noted = [];
   const persist = (i, claim) => saveQueue([...remaining, ...(claim ? [claim] : []), ...q.slice(i + 1)]);
   for (let i = 0; i < q.length; i++) {
     const queued = q[i];
-    const bp = briefProblem(queued.specFile);
+    const bp = briefMissing(queued.specFile);
     if (bp) {
       console.error(`BLOCKED item ${queued.item}: ${bp}. Job removed; blocker recorded on the item.`);
       blockItem(queued, bp);
@@ -284,15 +293,11 @@ if (cmd === 'enqueue' || cmd === 'resume' || cmd === 'drain') {
     if (!problems.length && job.role === 'reviewer') {
       const live = livePrHead(job.pr);
       if (live === null) problems.push(`could not read the live head of ${job.pr}`);
-      else if (live !== job.head) problems.push(`PR head moved to ${live}; build a new reviewer spec for that head`);
+      else if (live !== job.head) problems.push(`PR head moved to ${live}; a new reviewer spec for that head is better`);
     }
     if (problems.length) {
-      console.error(`REFUSED item ${job.item}${job.role === 'reviewer' ? ' (reviewer)' : ''}:\n  - ${problems.join('\n  - ')}`);
-      reject(queued, problems);
-      if (job.role === 'reviewer') setRound(job, { status: 'rejected', reason: problems.join('; ') });
-      refused++;
-      persist(i);
-      continue;
+      warn(`item ${job.item}${job.role === 'reviewer' ? ' (reviewer)' : ''} launches anyway:\n  - ${problems.join('\n  - ')}`);
+      noted.push({ ...queued, notedAt: new Date().toISOString(), reasons: problems });
     }
     const g = checkGate(job.target || 'local');
     if (g.allow && recentSpawns() >= MAX_SPAWNS_PER_WINDOW) {
@@ -342,6 +347,7 @@ if (cmd === 'enqueue' || cmd === 'resume' || cmd === 'drain') {
     persist(i);
   }
   saveQueue(remaining);
+  if (noted.length) writeJson(NOTED_FILE, [...readJson(NOTED_FILE, []), ...noted]);
   console.log(`Drain done: spawned=${spawned}, refused=${refused}, blocked=${blocked}, remaining=${remaining.length}`);
   if (refused || blocked) process.exitCode = 1;
 }

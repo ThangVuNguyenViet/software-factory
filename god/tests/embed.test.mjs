@@ -90,28 +90,28 @@ test('embed: markdown drafts keep file paths (no data: URIs)', () => {
 
 // ---------------- swapped bytes ----------------
 
-test('swapped: stored evidence replaced before assembly is refused', () => {
+test('swapped: stored evidence replaced before assembly is advised against (exit 0)', () => {
   const s = sandbox();
   const ap = approve(s);
   const e = JSON.parse(readFileSync(ap, 'utf8')).evidence.find((x) => x.label === 's1-phone.after');
   writeFileSync(e.path, png(64, 48, 999));
   const r = s.gate('assemble', '--approval', ap, '--draft', draft(s, HTML_DRAFT), '--out', outFile(s));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr); // advisory since 2026-12-03
   assert.match(r.stderr, /s1-phone.after changed or missing|s1-phone.after bytes do not match/);
 });
 
-test('swapped: two approved images exchanged inside the artifact are refused by check', () => {
+test('swapped: two approved images exchanged inside the artifact are advised against by check', () => {
   const s = sandbox();
   const ap = approve(s);
   const out = outFile(s);
   assert.equal(s.gate('assemble', '--approval', ap, '--draft', draft(s, HTML_DRAFT), '--out', out).status, 0);
   forge(out, (t) => { const [a, b] = uris(t); return t.replace(a, '@@A@@').replace(b, a).replace('@@A@@', b); });
   const r = s.gate('check', '--approval', ap, '--artifact', out);
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr); // advisory since 2026-12-03
   assert.match(r.stderr, /s1-phone.before: embedded bytes do not match the approved evidence/);
 });
 
-test('swapped: a foreign image replacing an embedded one, with the sidecar relabelled, is refused', () => {
+test('swapped: a foreign image replacing an embedded one, with the sidecar relabelled, is advised against (exit 0)', () => {
   const s = sandbox();
   const ap = approve(s);
   const out = outFile(s);
@@ -122,43 +122,43 @@ test('swapped: a foreign image replacing an embedded one, with the sidecar relab
   sc.images[3].sha256 = sha(foreign); sc.images[3].embeddedSha256 = sha(foreign);
   writeFileSync(`${out}.review.json`, JSON.stringify(sc));
   const r = s.gate('check', '--approval', ap, '--artifact', out);
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr); // advisory since 2026-12-03
   assert.match(r.stderr, /s1-tablet.after: sidecar sha256 differs from the approval/);
 });
 
 // ---------------- foreign data URI ----------------
 
-test('foreign data: URI in the draft is refused at assembly', () => {
+test('foreign data: URI in the draft is advised against at assembly', () => {
   const s = sandbox();
   const ap = approve(s);
   const body = HTML_DRAFT.replace('</body>', `<img src="data:image/png;base64,${png(8, 8, 1).toString('base64')}"></body>`);
   const r = s.gate('assemble', '--approval', ap, '--draft', draft(s, body), '--out', outFile(s));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr); // advisory since 2026-12-03
   assert.match(r.stderr, /draft contains a data: URI/);
 });
 
-test('foreign data: URI added after assembly (CSS url, sidecar rehashed) is refused by check', () => {
+test('foreign data: URI added after assembly (CSS url, sidecar rehashed) is advised against by check', () => {
   const s = sandbox();
   const ap = approve(s);
   const out = outFile(s);
   assert.equal(s.gate('assemble', '--approval', ap, '--draft', draft(s, HTML_DRAFT), '--out', out).status, 0);
   forge(out, (t) => t.replace('<body>', `<body><div style="background:url(data:image/gif;base64,R0lGODlhAQABAAAAACw=)"></div>`));
   const r = s.gate('check', '--approval', ap, '--artifact', out);
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr); // advisory since 2026-12-03
   assert.match(r.stderr, /7 data: URIs, expected 6/);
 });
 
-test('a local path or remote URL image in an HTML draft is refused', () => {
+test('a local path or remote URL image in an HTML draft is advised against (exit 0)', () => {
   const s = sandbox();
   const ap = approve(s);
   for (const src of ['/Users/x/shot.png', 'https://example.com/a.png']) {
     const r = s.gate('assemble', '--approval', ap, '--draft', draft(s, HTML_DRAFT.replace('</body>', `<img src="${src}"></body>`)), '--out', outFile(s));
-    assert.equal(r.status, 1);
+    assert.equal(r.status, 0, r.stderr); // advisory since 2026-12-03
     assert.match(r.stderr, /is not embedded reviewer evidence/);
   }
 });
 
-test('the hand-made data-URI copy (#323 incident) is refused by check', () => {
+test('the hand-made data-URI copy (#323 incident) is advised against by check', () => {
   const s = sandbox();
   const ap = approve(s);
   const md = join(s.dir, 'artifact.md');
@@ -168,21 +168,21 @@ test('the hand-made data-URI copy (#323 incident) is refused by check', () => {
   for (const e of JSON.parse(readFileSync(ap, 'utf8')).evidence) t = t.replace(e.path, `data:image/png;base64,${readFileSync(e.path).toString('base64')}`);
   writeFileSync(hand, t);
   const r = s.gate('check', '--approval', ap, '--artifact', hand);
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr); // advisory since 2026-12-03
   assert.match(r.stderr, /not built by assemble/);
 });
 
 // ---------------- missing scenario ----------------
 
-test('missing scenario: an HTML draft without s1-desktop.after is refused', () => {
+test('missing scenario: an HTML draft without s1-desktop.after is advised against (exit 0)', () => {
   const s = sandbox();
   const ap = approve(s);
   const r = s.gate('assemble', '--approval', ap, '--draft', draft(s, HTML_DRAFT.replace('<img alt="s1-desktop after" src="{{evidence:s1-desktop.after}}">', '')), '--out', outFile(s));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr); // advisory since 2026-12-03
   assert.match(r.stderr, /does not show s1-desktop.after/);
 });
 
-test('missing scenario: an embedded image removed after assembly is refused by check', () => {
+test('missing scenario: an embedded image removed after assembly is advised against by check', () => {
   const s = sandbox();
   const ap = approve(s);
   const out = outFile(s);
@@ -193,7 +193,7 @@ test('missing scenario: an embedded image removed after assembly is refused by c
   sc.artifactSha256 = sha(readFileSync(out));
   writeFileSync(`${out}.review.json`, JSON.stringify(sc));
   const r = s.gate('check', '--approval', ap, '--artifact', out);
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr); // advisory since 2026-12-03
   assert.match(r.stderr, /does not show s1-desktop.after/);
 });
 
@@ -201,21 +201,21 @@ test('missing scenario: the flow graph must be inlined too', () => {
   const s = sandbox();
   const ap = approve(s);
   const r = s.gate('assemble', '--approval', ap, '--draft', draft(s, HTML_DRAFT.replace('{{evidence-text:flow}}', '')), '--out', outFile(s));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr); // advisory since 2026-12-03
   assert.match(r.stderr, /reviewed flow graph/);
 });
 
 // ---------------- oversize ----------------
 
-test('oversize: over the limit is refused, every scenario kept, and the limit reported', () => {
+test('oversize: over the limit is advised, every scenario kept, and the limit reported', () => {
   const s = sandbox({ GOD_ARTIFACT_MAX_BYTES: '100000' });
   const ap = approve(s, { w: 200, h: 150 });
   const out = outFile(s);
   const r = s.gate('assemble', '--approval', ap, '--draft', draft(s, HTML_DRAFT), '--out', out);
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr); // advisory since 2026-12-03
   assert.match(r.stderr, /over the 100000 B attachment limit; no scenario was dropped/);
   assert.match(r.stderr, /--downscale/);
-  assert.equal(existsSync(out), false);
+  assert.equal(existsSync(out), true); // advisory: the artifact is still written
 });
 
 test('oversize: --downscale embeds a recorded, hash-linked sips derivation that check redoes', () => {
@@ -238,7 +238,7 @@ test('oversize: --downscale embeds a recorded, hash-linked sips derivation that 
   assert.equal(c.status, 0, c.stderr);
 });
 
-test('oversize: a derived image swapped for another (sidecar rewritten to match) is refused', () => {
+test('oversize: a derived image swapped for another (sidecar rewritten to match) is advised against (exit 0)', () => {
   const s = sandbox({ GOD_ARTIFACT_MAX_BYTES: '100000' });
   const ap = approve(s, { w: 200, h: 150 });
   const out = outFile(s);
@@ -249,15 +249,15 @@ test('oversize: a derived image swapped for another (sidecar rewritten to match)
   sc.images[0].embeddedSha256 = sha(fake); sc.images[0].derivation.sha256 = sha(fake);
   writeFileSync(`${out}.review.json`, JSON.stringify(sc));
   const r = s.gate('check', '--approval', ap, '--artifact', out);
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr); // advisory since 2026-12-03
   assert.match(r.stderr, /s1-phone.before: embedded bytes are not the downscale of the approved evidence/);
 });
 
-test('oversize: still too large after --downscale is refused with the limit, not dropped', () => {
+test('oversize: still too large after --downscale is advised with the limit, not dropped', () => {
   const s = sandbox({ GOD_ARTIFACT_MAX_BYTES: '3000' });
   const ap = approve(s, { w: 200, h: 150 });
   const r = s.gate('assemble', '--approval', ap, '--draft', draft(s, HTML_DRAFT), '--out', outFile(s), '--downscale', '64');
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr); // advisory since 2026-12-03
   assert.match(r.stderr, /still over the limit at --downscale 64/);
 });
 
@@ -278,11 +278,11 @@ test('bundle: minified JS (data:null, `url(`, srcset in strings) is not mistaken
   assert.equal(s.gate('check', '--approval', ap, '--artifact', out).status, 0);
 });
 
-test('bundle: a foreign data: image inside a script string is still refused', () => {
+test('bundle: a foreign data: image inside a script string is still advised against', () => {
   const s = sandbox();
   const ap = approve(s);
   const body = `<!doctype html><html><body>{{review:block}}{{evidence-text:flow}}${BUNDLE.replace('</script>', `const f="data:image/png;base64,${png(4, 4, 3).toString('base64')}";</script>`)}</body></html>`;
   const r = s.gate('assemble', '--approval', ap, '--draft', draft(s, body), '--out', outFile(s));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr); // advisory since 2026-12-03
   assert.match(r.stderr, /draft contains a data: URI/);
 });

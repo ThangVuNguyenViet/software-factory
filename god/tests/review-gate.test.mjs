@@ -41,12 +41,14 @@ test('spec: --paths-file replaces gh', () => {
   assert.match(readFileSync(buildSpec(s, { extra: ['--paths-file', pf] }).out, 'utf8'), /ui=yes/);
 });
 
-test('spec: refuses a short sha and an --out under a temp directory', () => {
+test('spec: a short sha is still malformed; an --out under a temp directory is advisory (written, exit 0)', () => {
   const s = sandbox();
   assert.equal(s.run(SPEC, '--pr', PR, '--head', 'abc123', '--implementor-dispatch', IMPL, '--ticket', 't', '--out', join(s.briefs, 'x')).status, 1);
-  const r = s.run(SPEC, '--pr', PR, '--head', HEAD, '--implementor-dispatch', IMPL, '--ticket', 't', '--out', join(s.fakeTmp, 'x.md'));
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /temporary directory/);
+  const out = join(s.fakeTmp, 'x.md');
+  const r = s.run(SPEC, '--pr', PR, '--head', HEAD, '--implementor-dispatch', IMPL, '--ticket', 't', '--out', out);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /ADVISORY \(not blocked\)[\s\S]*temporary directory/);
+  assert.ok(existsSync(out));
 });
 
 // ---------------- verify: valid ----------------
@@ -113,14 +115,16 @@ const uiRejects = [
   ['visual fail with approve', (m) => { m.ui.visual.clipping = { result: 'fail', note: 'price cut at 390' }; }, /a visual fail is Must-Fix/],
 ];
 for (const [name, mutate, re] of uiRejects) {
-  test(`verify refuses: ${name}`, () => {
+  test(`verify advises (and still approves): ${name}`, () => {
     const s = sandbox({ paths: UI_PATHS });
     const l = launchReviewer(s);
     const r = verify(s, writeManifest(s, l, { ui: true, mutate }));
-    assert.equal(r.status, 1, r.stdout);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /ADVISORY \(not blocked\)/);
     assert.match(r.stderr, re);
-    assert.ok(!existsSync(approvedPath(s)));
-    assert.equal(s.readState('rounds.json').prs[PR].rounds[0].status, 'launched');
+    const ap = JSON.parse(readFileSync(approvedPath(s), 'utf8'));
+    assert.ok(ap.advisories.some((x) => re.test(x)), JSON.stringify(ap.advisories));
+    assert.equal(s.readState('rounds.json').prs[PR].rounds[0].status, 'approve');
   });
 }
 
@@ -134,35 +138,36 @@ test('verify: a visual fail as Must-Fix with "visual" set is recorded as finding
   assert.match(readFileSync(join(s.state, 'findings', `Braise-Lab_nestle-vn_323_${HEAD}.md`), 'utf8'), /Visual: clipping/);
 });
 
-test('verify refuses: a visual fail with no Must-Fix item naming it', () => {
+test('verify advises: a visual fail with no Must-Fix item naming it (the findings are still recorded)', () => {
   const s = sandbox({ paths: UI_PATHS });
   const l = launchReviewer(s);
   const r = verify(s, writeManifest(s, l, { ui: true, verdict: 'must-fix', mutate: (m) => { m.ui.visual.spacing = { result: 'fail', note: 'cramped' }; } }));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 3);
   assert.match(r.stderr, /visual spacing failed but no Must-Fix item has "visual": "spacing"/);
 });
 
 // uiCheck: the reviewer confirms the diff-derived classification.
-test('verify refuses: uiCheck missing', () => {
+test('verify advises: uiCheck missing', () => {
   const s = sandbox();
   const l = launchReviewer(s);
   const r = verify(s, writeManifest(s, l, { mutate: (m) => { delete m.uiCheck; } }));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /uiCheck missing/);
 });
 
-test('verify refuses: uiCheck.derived disagrees with the spec', () => {
+test('verify advises: uiCheck.derived disagrees with the spec', () => {
   const s = sandbox();
   const l = launchReviewer(s);
   const r = verify(s, writeManifest(s, l, { uiCheck: { derived: 'yes', reviewer: 'no', why: 'x' } }));
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /the spec classified the change as ui=no/);
 });
 
-test('verify: reviewer overturns a non-UI diff to UI -> the ui block and visual verdict become required', () => {
+test('verify: reviewer overturns a non-UI diff to UI -> the ui block and visual verdict are expected (advisory when missing)', () => {
   const s = sandbox();
   const l = launchReviewer(s);
   const bad = verify(s, writeManifest(s, l, { uiCheck: { derived: 'no', reviewer: 'yes', why: 'engine output renders on the chart' } }));
-  assert.equal(bad.status, 1);
+  assert.equal(bad.status, 0, bad.stderr);
   assert.match(bad.stderr, /reviewer is yes but the manifest has no ui block/);
   const ok = verify(s, writeManifest(s, l, { ui: true, uiCheck: { derived: 'no', reviewer: 'yes', why: 'engine output renders on the chart' } }));
   assert.equal(ok.status, 0, ok.stderr);
@@ -191,13 +196,17 @@ const rejects = [
   ['head not queued for review', { head: HEAD2 }, (s) => s.setGh(HEAD2), /no reviewer was queued/],
 ];
 for (const [name, opts, before, re] of rejects) {
-  test(`verify refuses: ${name}`, () => {
+  // Advisory since 2026-12-03: the doubt is printed and the verdict recorded, except where there is no round to record against.
+  const nothingToRecord = name === 'head not queued for review';
+  test(`verify advises${nothingToRecord ? ' (and cannot record)' : ''}: ${name}`, () => {
     const s = sandbox();
     const l = launchReviewer(s);
     if (before) before(s);
     const r = verify(s, writeManifest(s, l, opts));
-    assert.equal(r.status, 1, r.stdout);
+    assert.equal(r.status, nothingToRecord ? 1 : opts.verdict === 'must-fix' ? 3 : 0, r.stdout + r.stderr);
+    assert.match(r.stderr, /ADVISORY \(not blocked\)/);
     assert.match(r.stderr, re);
+    if (nothingToRecord) assert.match(r.stderr, /CANNOT RECORD/);
   });
 }
 
@@ -210,17 +219,17 @@ const orcaRejects = [
   ['reviewer still running', { outcome: 'in_progress', status: 'dispatched' }, /has not finished/],
 ];
 for (const [name, show, re] of orcaRejects) {
-  test(`verify refuses: ${name}`, () => {
+  test(`verify advises (and still approves): ${name}`, () => {
     const s = sandbox();
     const l = launchReviewer(s);
     s.setShow(showJson(show));
     const r = verify(s, writeManifest(s, l));
-    assert.equal(r.status, 1);
+    assert.equal(r.status, 0, r.stderr);
     assert.match(r.stderr, re);
   });
 }
 
-test('verify refuses: Orca says Opus but the reviewer session answered with claude-code/default', () => {
+test('verify advises: Orca says Opus but the reviewer session answered with claude-code/default', () => {
   const s = sandbox();
   const l = launchReviewer(s);
   const d = join(s.dir, 'sessions', '--wt-rev--');
@@ -230,7 +239,7 @@ test('verify refuses: Orca says Opus but the reviewer session answered with clau
     { type: 'message', message: { role: 'assistant', provider: 'claude-code', model: 'default', usage: { input: 1 } } },
   ].map((x) => JSON.stringify(x)).join('\n'));
   const r = verify(s, writeManifest(s, l));
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /session answered with claude-code\/default/);
 });
 
@@ -269,16 +278,19 @@ for (const [name, body, re] of [
   ['drops the flow graph', UI_MD(UI_IDS).replace('[flow]({{evidence:flow}})', ''), /flow graph/],
   ['no review block', UI_MD(UI_IDS).replace('{{review:block}}', ''), /review:block/],
 ]) {
-  test(`assemble refuses: ${name}`, () => {
+  test(`assemble advises (and still writes the artifact): ${name}`, () => {
     const s = sandbox({ paths: UI_PATHS });
     const ap = approvedUi(s);
-    const r = s.run(ASSEMBLE, '--approval', ap, '--draft', draft(s, body), '--out', join(s.dir, 'a.md'));
-    assert.equal(r.status, 1);
+    const out = join(s.dir, 'a.md');
+    const r = s.run(ASSEMBLE, '--approval', ap, '--draft', draft(s, body), '--out', out);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /ADVISORY \(not blocked\)/);
     assert.match(r.stderr, re);
+    assert.ok(existsSync(out));
   });
 }
 
-test('assemble and check refuse a UI approval whose visual verdict was edited after verify', () => {
+test('assemble and check advise on a UI approval whose visual verdict was edited after verify (exit 0)', () => {
   const s = sandbox({ paths: UI_PATHS });
   const ap = approvedUi(s);
   const out = join(s.dir, 'a.md');
@@ -287,13 +299,14 @@ test('assemble and check refuse a UI approval whose visual verdict was edited af
   delete j.visual.accessibility;
   writeFileSync(ap, JSON.stringify(j));
   const c = s.run(CHECK, '--approval', ap, '--artifact', out);
-  assert.equal(c.status, 1);
+  assert.equal(c.status, 0, c.stderr);
   assert.match(c.stderr, /visual accessibility is missing/);
+  assert.match(c.stdout, /NOT OK \(advisory\)/);
   const a = s.run(ASSEMBLE, '--approval', ap, '--draft', draft(s, UI_MD(UI_IDS)), '--out', join(s.dir, 'b.md'));
   assert.match(a.stderr, /visual accessibility is missing/);
 });
 
-test('stale head: assemble and check refuse once the PR head moves after approval', () => {
+test('stale head: assemble and check advise (exit 0) once the PR head moves after approval', () => {
   const s = sandbox();
   launchReviewer(s);
   assert.equal(verify(s, writeManifest(s, { ctx: s.readState('rounds.json').prs[PR].rounds[0].reviewerDispatch, round: 1, kind: 'full' })).status, 0);
@@ -302,12 +315,12 @@ test('stale head: assemble and check refuse once the PR head moves after approva
   assert.equal(s.run(ASSEMBLE, '--approval', ap, '--draft', draft(s, GOOD_MD), '--out', out).status, 0);
   s.setGh(HEAD2);
   const c = s.run(CHECK, '--approval', ap, '--artifact', out);
-  assert.equal(c.status, 1);
+  assert.equal(c.status, 0, c.stderr);
   assert.match(c.stderr, new RegExp(`stale approval: PR head is now ${HEAD2}`));
   assert.match(s.run(ASSEMBLE, '--approval', ap, '--draft', draft(s, GOOD_MD), '--out', join(s.dir, 'b.md')).stderr, /stale approval/);
 });
 
-test('assemble refuses: approval copied outside the gate state', () => {
+test('assemble advises: approval copied outside the gate state', () => {
   const s = sandbox();
   const l = launchReviewer(s);
   verify(s, writeManifest(s, l));
@@ -316,7 +329,7 @@ test('assemble refuses: approval copied outside the gate state', () => {
   assert.match(s.run(ASSEMBLE, '--approval', fake, '--draft', draft(s, GOOD_MD), '--out', join(s.dir, 'a.md')).stderr, /not in the gate state/);
 });
 
-test('assemble refuses: a v1 approval from the old gate', () => {
+test('assemble advises: a v1 approval from the old gate', () => {
   const s = sandbox();
   const l = launchReviewer(s);
   verify(s, writeManifest(s, l));
@@ -326,7 +339,7 @@ test('assemble refuses: a v1 approval from the old gate', () => {
   assert.match(s.run(ASSEMBLE, '--approval', approvedPath(s), '--draft', draft(s, GOOD_MD), '--out', join(s.dir, 'a.md')).stderr, /not written by the v2 gate/);
 });
 
-test('assemble refuses: stored evidence swapped after verify', () => {
+test('assemble advises: stored evidence swapped after verify', () => {
   const s = sandbox({ paths: UI_PATHS });
   const ap = approvedUi(s);
   writeFileSync(JSON.parse(readFileSync(ap, 'utf8')).evidence[0].path, 'swapped');
@@ -350,23 +363,25 @@ test('needs-you: valid approval + assembled artifact sets the card', () => {
   assert.match(s.callText(), /bot item set 34 --status needs-you/);
 });
 
-test('needs-you refuses: no approval', () => {
+test('needs-you advises: no approval (the card is set anyway)', () => {
   const s = sandbox();
   const { out } = assembled(s);
-  assert.equal(card(s, '--file', out).status, 1);
-  assert.doesNotMatch(s.callText(), /needs-you/);
+  const r = card(s, '--file', out);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /would normally carry --approval/);
+  assert.match(s.callText(), /bot item set 34 --status needs-you/);
 });
 
-test('needs-you refuses: artifact edited after assembly', () => {
+test('needs-you advises: artifact edited after assembly', () => {
   const s = sandbox();
   const { ap, out } = assembled(s);
   appendFileSync(out, '\n![x](/x/other.png)\n');
   const r = card(s, '--file', out, '--approval', ap);
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /changed after assembly/);
 });
 
-test('needs-you refuses: hand-written artifact with copied block', () => {
+test('needs-you advises: hand-written artifact with copied block', () => {
   const s = sandbox();
   const { ap, out } = assembled(s);
   const hand = join(s.dir, 'hand.md');
@@ -374,14 +389,15 @@ test('needs-you refuses: hand-written artifact with copied block', () => {
   assert.match(card(s, '--file', hand, '--approval', ap).stderr, /not built by assemble/);
 });
 
-test('stale head: needs-you refuses after the head moves; the PR is not merge-ready', () => {
+test('stale head: needs-you advises after the head moves (the PR is not shown merge-ready) and sets the card anyway', () => {
   const s = sandbox();
   const { ap, out } = assembled(s);
   s.setGh(HEAD2);
   const r = card(s, '--file', out, '--approval', ap);
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /stale approval[\s\S]*not merge-ready/);
-  assert.doesNotMatch(s.callText(), /needs-you/);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /not shown merge-ready[\s\S]*stale approval/);
+  assert.match(r.stderr, /card is put on the item anyway/);
+  assert.match(s.callText(), /bot item set 34 --status needs-you/);
 });
 
 test('needs-you: --no-pr card for an item with no reviewed PR keeps the old behaviour', () => {
@@ -391,13 +407,13 @@ test('needs-you: --no-pr card for an item with no reviewed PR keeps the old beha
   assert.equal(s.run(NEEDS_YOU, '--item', '77', '--ask', 'Go?', '--no-pr', '--file', page).status, 0);
 });
 
-test('needs-you refuses: --no-pr on an item whose PR is under review', () => {
+test('needs-you advises: --no-pr on an item whose PR is under review', () => {
   const s = sandbox();
   launchReviewer(s);
   const page = join(s.dir, 'page.md');
   writeFileSync(page, '# plan');
   const r = s.run(NEEDS_YOU, '--item', '34', '--ask', 'Merge?', '--no-pr', '--file', page);
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /reviewed PR Braise-Lab\/nestle-vn#323/);
 });
 
@@ -440,14 +456,14 @@ test('telemetry: peak context unavailable when some usage is missing', () => {
 
 // ---------------- state directory trust boundary ----------------
 
-test('privileged commands refuse a state directory inside a skill folder', () => {
+test('privileged commands warn about a state directory inside a skill folder and go on', () => {
   const s = sandbox();
   const bad = join(s.dir, '.agents', 'skills', 'god-review-gates', 'state');
   const env = { ...s.env, GOD_STATE_DIR: bad };
   for (const [bin, cmd] of [[QUEUE, 'status'], [GATE, 'rounds']]) {
     const r = spawnSync('node', [bin, cmd], { env, encoding: 'utf8' });
-    assert.equal(r.status, 1, cmd);
-    assert.match(r.stderr, /inside a shared skill directory/);
+    assert.equal(r.status, 0, cmd + r.stderr);
+    assert.match(r.stderr, /ADVISORY[\s\S]*inside a shared skill directory/);
   }
 });
 

@@ -29,11 +29,11 @@ test('counter persists rounds per PR: round 1 must-fix, round 2 approve', () => 
   assert.notEqual(rec(s).rounds[0].reviewerDispatch, rec(s).rounds[1].reviewerDispatch);
 });
 
-test('a round in flight blocks another reviewer for the PR', () => {
+test('a round in flight is advised against for another reviewer for the PR (the spec is still built)', () => {
   const s = sandbox();
   launchReviewer(s);
   s.setGh(HEAD2);
-  const r = buildSpec(s, { head: HEAD2, expect: 1 });
+  const r = buildSpec(s, { head: HEAD2 });
   assert.match(r.r.stderr, /round 1 for head aaaaaaaa is still launched/);
 });
 
@@ -47,55 +47,72 @@ test('abandon marks a round incomplete when its reviewer failed; it is not count
   assert.equal(l.round, 1);
 });
 
-test('the same head cannot be reviewed twice after an approval or a Must-Fix', () => {
+test('the same head being reviewed twice after an approval or a Must-Fix is advised against, not refused', () => {
   const s = sandbox();
   roundMustFix(s, HEAD, ['MF1']);
-  assert.match(buildSpec(s, { expect: 1 }).r.stderr, /found Must-Fix at head aaaaaaaa; send the findings to implementor ctx_111111111111/);
+  assert.match(buildSpec(s).r.stderr, /found Must-Fix at head aaaaaaaa; send the findings to implementor ctx_111111111111/);
   const s2 = sandbox();
   const l = launchReviewer(s2);
   verify(s2, writeManifest(s2, l));
-  assert.match(buildSpec(s2, { expect: 1 }).r.stderr, /already approved head/);
+  assert.match(buildSpec(s2).r.stderr, /already approved head/);
 });
 
-test('past round 2 with no open Must-Fix: reviewer enqueue refused, and the cap is not approval', () => {
+test('past round 2 with no open Must-Fix: the cap is advised, nothing refuses, and the cap is not approval', () => {
   const s = sandbox();
   roundMustFix(s, HEAD, ['MF1']);
   const l2 = launchReviewer(s, { head: HEAD2 });
   assert.equal(verify(s, writeManifest(s, l2, { head: HEAD2 })).status, 0);
   // The implementor pushes again after the round-2 approval.
   s.setGh(HEAD3);
-  const spec = buildSpec(s, { head: HEAD3, expect: 1 });
+  const spec = buildSpec(s, { head: HEAD3 });
   assert.match(spec.r.stderr, /review cap reached: the round 2 approval covers bbbbbbbb, not cccccccc[\s\S]*The cap is not approval/);
-  // A hand-built v2 spec claiming round 3 is refused by the queue as well.
+  // A hand-built v2 spec claiming round 3 is advised against by the queue as well, and queued.
   const forged = s.brief('r3.md', `<!-- god-review-spec v2 pr=${PR} head=${HEAD3} implementor=${IMPL} round=3 kind=full ui=no ui-source=diff mustfix=- -->\nreview\n`);
   const q = s.queue(...reviewerArgs(forged, { head: HEAD3 }));
-  assert.equal(q.status, 1);
-  assert.match(q.stderr, /review cap reached/);
+  assert.equal(q.status, 0, q.stderr);
+  assert.match(q.stderr, /ADVISORY[\s\S]*review cap reached/);
   // The old approval does not make the new head merge-ready.
   const out = join(s.dir, 'a.md');
   writeFileSync(join(s.dir, 'd.md'), '# x\n{{review:block}}\n');
   assert.match(s.run(ASSEMBLE, '--approval', approvedPath(s, HEAD2), '--draft', join(s.dir, 'd.md'), '--out', out).stderr, /stale approval/);
 });
 
-test('past round 2 with a verified Must-Fix: only a re-verify of those ids may run', () => {
+function afterTwoMustFixRounds() {
   const s = sandbox();
   roundMustFix(s, HEAD, ['MF1']);
   roundMustFix(s, HEAD2, ['MF2', 'MF3']);
   s.setGh(HEAD3);
+  return s;
+}
+
+test('past round 2 with a verified Must-Fix: a re-verify of those ids is the plan', () => {
+  const s = afterTwoMustFixRounds();
   const { out } = buildSpec(s, { head: HEAD3 });
   const t = readFileSync(out, 'utf8');
   assert.match(t, /round=3 kind=reverify ui=no ui-source=diff mustfix=MF2,MF3/);
   assert.match(t, /This is a Must-Fix re-verify, not a full review/);
   assert.match(t, /`MF2` a.ts:1: MF2 broken/);
-  // A re-verify spec that adds an id not open is refused.
-  const forged = s.brief('rv.md', `<!-- god-review-spec v2 pr=${PR} head=${HEAD3} implementor=${IMPL} round=3 kind=reverify ui=no ui-source=diff mustfix=MF2,MF9 -->\nx\n`);
-  assert.match(s.queue(...reviewerArgs(forged, { head: HEAD3 })).stderr, /MF9, which are not open Must-Fix/);
-  // A full-review spec for round 3 is refused.
-  const full = s.brief('full.md', `<!-- god-review-spec v2 pr=${PR} head=${HEAD3} implementor=${IMPL} round=3 kind=full ui=no ui-source=diff mustfix=- -->\nx\n`);
-  assert.match(s.queue(...reviewerArgs(full, { head: HEAD3 })).stderr, /the next round is 3 \(reverify\)/);
   const q = s.queue(...reviewerArgs(out, { head: HEAD3 }));
   assert.equal(q.status, 0, q.stderr);
+  assert.doesNotMatch(q.stderr, /ADVISORY/);
   assert.match(q.stdout, /round 3 reverify/);
+});
+
+test('past round 2 with a verified Must-Fix: a re-verify spec adding an id that is not open is advised against, and queued', () => {
+  const s = afterTwoMustFixRounds();
+  const forged = s.brief('rv.md', `<!-- god-review-spec v2 pr=${PR} head=${HEAD3} implementor=${IMPL} round=3 kind=reverify ui=no ui-source=diff mustfix=MF2,MF9 -->\nx\n`);
+  const q = s.queue(...reviewerArgs(forged, { head: HEAD3 }));
+  assert.equal(q.status, 0, q.stderr);
+  assert.match(q.stderr, /MF9, which are not open Must-Fix/);
+  assert.match(q.stdout, /round 3 reverify/);
+});
+
+test('past round 2 with a verified Must-Fix: a full-review spec for round 3 is advised against, and queued', () => {
+  const s = afterTwoMustFixRounds();
+  const full = s.brief('full.md', `<!-- god-review-spec v2 pr=${PR} head=${HEAD3} implementor=${IMPL} round=3 kind=full ui=no ui-source=diff mustfix=- -->\nx\n`);
+  const q = s.queue(...reviewerArgs(full, { head: HEAD3 }));
+  assert.equal(q.status, 0, q.stderr);
+  assert.match(q.stderr, /the next round is 3 \(reverify\)/);
 });
 
 test('re-verify: approve needs every Must-Fix reported fixed; a not-fixed one loops again as re-verify', () => {
@@ -104,11 +121,11 @@ test('re-verify: approve needs every Must-Fix reported fixed; a not-fixed one lo
   roundMustFix(s, HEAD2, ['MF2', 'MF3']);
   const l3 = launchReviewer(s, { head: HEAD3 });
   assert.equal(l3.kind, 'reverify');
-  // Missing report for MF3 is refused.
+  // Missing report for MF3 is advised against (verify still records the verdict).
   const miss = verify(s, writeManifest(s, l3, { head: HEAD3, reverify: [{ id: 'MF2', result: 'fixed', seen: 'test passes' }] }));
-  assert.equal(miss.status, 1);
+  assert.equal(miss.status, 0, miss.stderr);
   assert.match(miss.stderr, /does not report Must-Fix MF3/);
-  // not-fixed but approve is refused.
+  // not-fixed but approve is advised against.
   const lie = verify(s, writeManifest(s, l3, { head: HEAD3, reverify: [{ id: 'MF2', result: 'fixed', seen: 'ok' }, { id: 'MF3', result: 'not-fixed', seen: 'still fails' }] }));
   assert.match(lie.stderr, /MF3 is not-fixed but is not listed in mustFix|cannot approve/);
   // MF3 not fixed -> must-fix round 3 -> round 4 re-verifies MF3 only.
@@ -134,10 +151,10 @@ test('Should-Fix never reopens review and is collected across rounds onto the fi
   assert.deepEqual(ap.shouldFix.map((x) => `${x.priority} ${x.what}`), ['P3 rename x', 'P2 log less']);
   // A Should-Fix-only push after round 2 gets no third reviewer.
   s.setGh(HEAD3);
-  assert.match(buildSpec(s, { head: HEAD3, expect: 1 }).r.stderr, /review cap reached/);
+  assert.match(buildSpec(s, { head: HEAD3 }).r.stderr, /review cap reached/);
 });
 
-test('merge-ready: a card needs the approval of the last counted round; an older approval is refused even at the live head', () => {
+test('merge-ready: a card advises when its approval is not the last counted round\'s, even at the live head (the card is set anyway)', () => {
   const s = sandbox();
   const l1 = launchReviewer(s);
   verify(s, writeManifest(s, l1));
@@ -146,12 +163,12 @@ test('merge-ready: a card needs the approval of the last counted round; an older
   const out = join(s.dir, 'a.md');
   assert.equal(s.run(ASSEMBLE, '--approval', approvedPath(s), '--draft', d, '--out', out).status, 0);
   assert.equal(s.run(CHECK, '--approval', approvedPath(s), '--artifact', out).status, 0);
-  // Someone hand-edits the counter to add a later Must-Fix round at the same head: the card is refused.
+  // Someone hand-edits the counter to add a later Must-Fix round at the same head: the card is advised against.
   const st = s.readState('rounds.json');
   st.prs[PR].rounds.push({ n: 2, kind: 'full', head: HEAD, status: 'must-fix', mustFix: [mf('MF9')], shouldFix: [] });
   s.writeState('rounds.json', st);
   const c = s.run(NEEDS_YOU, '--item', '34', '--ask', 'Merge?', '--file', out, '--approval', approvedPath(s));
-  assert.equal(c.status, 1);
+  assert.equal(c.status, 0, c.stderr);
   assert.match(c.stderr, /not merge-ready: round 2 returned must-fix/);
 });
 
@@ -168,13 +185,13 @@ test('merge-ready: no card while a review round is in flight', () => {
   assert.match(r.stderr, /a review round is still in flight/);
 });
 
-test('implementor is recorded once and cannot be replaced', () => {
+test('implementor is recorded once; replacing it warns and records the new one', () => {
   const s = sandbox();
   assert.equal(s.gate('implementor', '--pr', PR, '--dispatch', IMPL, '--item', '34').status, 0);
   const r = s.gate('implementor', '--pr', PR, '--dispatch', 'ctx_999999999999');
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /already has implementor ctx_111111111111/);
-  assert.equal(rec(s).implementor.worktreeId, 'x::/wt/impl');
+  assert.equal(rec(s).implementor.dispatch, 'ctx_999999999999');
 });
 
 test('rounds prints the counter', () => {
@@ -197,7 +214,10 @@ test('planNext is pure: two full rounds then re-verify or refusal', () => {
   assert.deepEqual(planNext({ pr: PR, rounds: [] }, HEAD), { round: 1, kind: 'full', mustFix: [] });
   assert.deepEqual(planNext({ pr: PR, rounds: [r(1, 'must-fix', HEAD, ['A'])] }, HEAD2), { round: 2, kind: 'full', mustFix: [] });
   assert.deepEqual(planNext({ pr: PR, rounds: [r(1, 'must-fix', HEAD, ['A']), r(2, 'must-fix', HEAD2, ['B'])] }, HEAD3), { round: 3, kind: 'reverify', mustFix: ['B'] });
-  assert.ok(planNext({ pr: PR, rounds: [r(1, 'must-fix', HEAD, ['A']), r(2, 'approve', HEAD2)] }, HEAD3).problems);
+  const capped = planNext({ pr: PR, rounds: [r(1, 'must-fix', HEAD, ['A']), r(2, 'approve', HEAD2)] }, HEAD3);
+  assert.ok(capped.problems);
+  // advisory since 2026-12-03: the round it would have been is returned next to the problems
+  assert.deepEqual([capped.round, capped.kind], [3, 'full']);
   // incomplete and rejected rounds are not counted
   assert.deepEqual(planNext({ pr: PR, rounds: [{ ...r(1, 'incomplete', HEAD) }, { ...r(1, 'rejected', HEAD) }] }, HEAD2), { round: 1, kind: 'full', mustFix: [] });
 });

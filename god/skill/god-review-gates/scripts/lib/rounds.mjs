@@ -25,7 +25,17 @@ export function openMustFix(rec) {
   return last && last.status === 'must-fix' ? last.mustFix.map((m) => m.id) : [];
 }
 
-// What the next reviewer for this PR at `head` may be. { round, kind, mustFix } or { problems }.
+// The next round whatever the checks say: { round, kind, mustFix }. A past-the-cap round with no open Must-Fix is 'full'.
+export function nextRound(rec) {
+  const n = (rec?.rounds || []).filter((r) => COUNTED.has(r.status)).length + 1;
+  if (fullCount(rec) < FULL_ROUND_CAP) return { round: n, kind: 'full', mustFix: [] };
+  const open = openMustFix(rec);
+  return open.length ? { round: n, kind: 'reverify', mustFix: open } : { round: n, kind: 'full', mustFix: [] };
+}
+
+// What the next reviewer for this PR at `head` may be. { round, kind, mustFix } and, when a check finds a problem, `problems`
+// (advisory since 2026-12-03: the round it would have been is still returned).
+/** @returns {{ round: number, kind: string, mustFix: string[], problems?: string[] }} */
 export function planNext(rec, head) {
   const p = [];
   const fly = inFlight(rec);
@@ -33,7 +43,7 @@ export function planNext(rec, head) {
   const last = lastCounted(rec);
   if (last && last.head === head && last.status === 'approve') p.push(`round ${last.n} already approved head ${head.slice(0, 8)}`);
   if (last && last.head === head && last.status === 'must-fix') p.push(`round ${last.n} found Must-Fix at head ${head.slice(0, 8)}; send the findings to implementor ${rec.implementor?.dispatch} and wait for a new head`);
-  if (p.length) return { problems: p };
+  if (p.length) return { problems: p, ...nextRound(rec) };
   const n = (rec?.rounds || []).filter((r) => COUNTED.has(r.status)).length + 1;
   if (fullCount(rec) < FULL_ROUND_CAP) return { round: n, kind: 'full', mustFix: [] };
   const open = openMustFix(rec);
@@ -41,7 +51,7 @@ export function planNext(rec, head) {
   const why = last && last.status === 'approve'
     ? `the round ${last.n} approval covers ${last.head.slice(0, 8)}, not ${head.slice(0, 8)}, and the ${FULL_ROUND_CAP} full rounds are spent`
     : `the ${FULL_ROUND_CAP} full rounds are spent and no verified Must-Fix is open`;
-  return { problems: [`review cap reached: ${why}. Only a Must-Fix re-verify may run past round ${FULL_ROUND_CAP}. The cap is not approval: ask the owner.`] };
+  return { problems: [`review cap reached: ${why}. Only a Must-Fix re-verify may run past round ${FULL_ROUND_CAP}. The cap is not approval: ask the owner.`], ...nextRound(rec) };
 }
 
 // Enqueue-time checks for a reviewer. marker: the parsed spec marker.
