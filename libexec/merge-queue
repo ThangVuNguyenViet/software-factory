@@ -7,7 +7,7 @@ Reads the open, non-draft PRs (gh), orders them (a PR whose base is another open
 and for each: merges main into its head in a throwaway worktree, runs the suite once on that head (`bin/ship gate --now`), lands it,
 moves on. A real git conflict stops that one PR and names it; the PRs not stacked on it carry on. A failing suite is a warning line and the PR still lands (advisory since
 2026-12-03). No agent starts.
-Landing: in software-factory, its own rule (AGENTS.md: `git push origin HEAD:main`, never forced); elsewhere `bin/ship merge`, which
+Landing: in software-factory, `land_local`, a plain push to main, never forced (AGENTS.md says agents merge with `gh pr merge --match-head-commit` instead; an agent session's push to main is blocked, so the owner runs this queue); elsewhere `bin/ship merge`, which
 notes a missing Merge on its Orca decision gate (libexec/merge_checks.py merge_refusal) and merges. MERGE_QUEUE_GH replaces gh.
 Exit 0 when every PR merged, 1 when any stopped or was skipped.
 """

@@ -14,8 +14,8 @@ fixed order by code, with no model. The retro's 12-branch case cost a worker ses
 `run(args, cwd)` is the one place a program is started; the queue starts only git and the gate command, never an agent (a test asserts
 it). `gate(worktree, pr)` is `bin/ship gate --now --report DIR --pr N`, the same command libexec/ship-merge's Update uses (libexec/
 local-ci's train gates every waiting PR in one run, which is the opposite of one suite per head, so it is not used here).
-`land(worktree, pr, head)` is, for software-factory itself, its own rule (AGENTS.md: merge locally, `git push origin HEAD:main`, never
-force); for another repo it is `bin/ship merge <pr> --commit <head>`, which since 2026-12-03 checks nothing (the person's Merge answer is a note,
+`land(worktree, pr, head)` is, for software-factory itself, `land_local`: a plain push to main, never forced (AGENTS.md has agents merge with
+`gh pr merge --match-head-commit` instead; an agent session's push to main is blocked, so only the owner's terminal runs it); for another repo it is `bin/ship merge <pr> --commit <head>`, which since 2026-12-03 checks nothing (the person's Merge answer is a note,
 libexec/merge_checks.py merge_refusal). A failing suite is a warning, not a stop (owner, 2026-12-03). Parses on Python 3.9.
 """
 
