@@ -10,7 +10,7 @@
 // or not the approval of the PR's last counted round. Writes <out>.review.json with hashes; never writes the gate state.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
-import { die, parseArgs, sha256, shaBuf, stateDir, writeJson } from './lib/io.mjs';
+import { die, parseArgs, sha256, shaBuf, stateDir, warn, writeJson } from './lib/io.mjs';
 import {
   DATA_URI_RE, MAX_ARTIFACT_BYTES, MIME, approvalProblems, coverageProblems, derive, escHtml, evidenceBytes, htmlImageProblems,
   isHtml, reviewBlock, reviewBlockHtml,
@@ -19,7 +19,8 @@ import {
 const a = parseArgs(process.argv.slice(2));
 if (!a.approval || !a.draft || !a.out) die('assemble needs --approval --draft --out [--downscale <max px>]', 2);
 const { problems, approval: ap } = approvalProblems(stateDir(), a.approval);
-if (problems.length) die(problems);
+if (!ap) die(problems); // nothing to build from: the approval file is missing or not JSON
+if (problems.length) warn(problems);
 const html = isHtml(a.out);
 if (isHtml(a.draft) !== html) die('draft and --out must both be .html or both be .md');
 const px = a.downscale === undefined ? null : Number(a.downscale);
@@ -66,11 +67,12 @@ else {
   for (const r of refs) if (!allowed.has(r)) p.push(`image ${r} is not reviewer evidence from the approval`);
 }
 p.push(...coverageProblems(ap, used.map((e) => e.label)));
-if (p.length) die(p);
+if (p.length) warn(p);
 const size = Buffer.byteLength(text);
 if (size > MAX_ARTIFACT_BYTES()) {
+  // advisory (the limit is Orca's attachment limit): the artifact is still written
   const big = [...images].sort((x, y) => y.bytes - x.bytes).slice(0, 5).map((i) => `${i.label} ${i.bytes} B`).join(', ');
-  die([`artifact is ${size} B, over the ${MAX_ARTIFACT_BYTES()} B attachment limit; no scenario was dropped`,
+  warn([`artifact is ${size} B, over the ${MAX_ARTIFACT_BYTES()} B attachment limit; no scenario was dropped`,
     px === null ? 'rerun with --downscale <max px> for a recorded, hash-linked sips derivation' : `still over the limit at --downscale ${px}; lower it or split the artifact`,
     `largest images: ${big}`]);
 }

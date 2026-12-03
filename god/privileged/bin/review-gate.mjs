@@ -5,14 +5,17 @@
 //   verify    --manifest <review-manifest.json>
 //             Checks the reviewer's v2 manifest against GitHub, Orca and the round counter. Approve -> approvals/<key>.json
 //             (exit 0). Must-Fix -> findings/<key>.json and findings/<key>.md, the brief for the ORIGINAL implementor
-//             (exit 3). Any doubt -> refused (exit 1), round unchanged.
+//             (exit 3). ADVISORY since 2026-12-03 (owner: remove checks and restrictions for now): every doubt is printed as
+//             an ADVISORY, written into the approval as `advisories`, and the verdict is recorded anyway. Only a manifest that
+//             cannot be recorded (not JSON, no valid verdict, pr, head or base) or a PR with no queued round to settle stops it
+//             (exit 1). Before 2026-12-03 any doubt was refused (exit 1) and the round left unchanged.
 //   bind      --pr o/r#n --head <sha> --reviewer-dispatch <ctx>
 //             Records the reviewer dispatch when queue.mjs could not parse it from worker-start output.
 //   abandon   --pr o/r#n --round <n> --reason <text> [--manifest <refused manifest> | --no-manifest]
-//             Marks an in-flight round incomplete (reviewer died, stale head). Not counted toward the cap. Refused for a
-//             reviewer Orca shows as finished unless its manifest is one verify refuses, or it wrote none.
+//             Marks an in-flight round incomplete (reviewer died, stale head). Not counted toward the cap. Advisory: a reviewer
+//             Orca shows as finished is abandoned with a warning (was: refused unless its manifest is one verify refuses).
 //   implementor --pr o/r#n --dispatch <ctx> [--terminal <handle>] [--item <n>]
-//             Records the original implementor before the first review. Refuses to change it once set.
+//             Records the original implementor before the first review. Advisory: changing it once set warns and records the new one.
 //   rounds    [--pr o/r#n]   Prints the round counter.
 //   telemetry --dispatch <ctx> [--record]
 //
@@ -22,7 +25,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, read
 import { homedir } from 'node:os';
 import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { die, keyOf, parseArgs, readJson, sha256, stateDir, stateDirProblem, writeJson } from '../lib/io.mjs';
+import { die, keyOf, parseArgs, readJson, sha256, stateDir, stateDirProblem, warn, writeJson } from '../lib/io.mjs';
 import { makeLock } from '../lib/lock.mjs';
 import { CTX_RE, FULL_ROUND_CAP, OPUS_EFFORT, PRIORITIES, PR_RE, REVIEWER_AGENT, REVIEWER_MODEL, SHA_RE } from '../lib/policy.mjs';
 import { emptyRounds, ensurePr, findRound, inFlight } from '../lib/rounds.mjs';
@@ -48,15 +51,17 @@ const loadRounds = () => readJson(ROUNDS, emptyRounds());
 // ---------------------------------------------------------------- verify
 export function verifyManifest(manifestPath, rounds) {
   const p = [];
+  let fatal = false; // a problem that leaves nothing to record against
   const m = readJson(manifestPath, null);
-  if (!m) return { problems: ['manifest is missing or not JSON'] };
+  if (!m) return { problems: ['manifest is missing or not JSON'], fatal: true };
   const mdir = dirname(resolve(manifestPath));
+  const need = (bad, msg) => { if (bad) { p.push(msg); fatal = true; } };
   if (m.version !== 2) p.push('manifest.version must be 2 (round, kind, uiCheck, visual verdict)');
-  if (!PR_RE.test(m.pr || '')) p.push('manifest.pr must be owner/repo#n');
+  need(!PR_RE.test(m.pr || ''), 'manifest.pr must be owner/repo#n');
   if (m.repo !== (m.pr || '').split('#')[0]) p.push('manifest.repo must match manifest.pr');
-  if (!SHA_RE.test(m.head || '')) p.push('manifest.head must be a 40-char sha');
-  if (!SHA_RE.test(m.base || '')) p.push('manifest.base must be a 40-char sha');
-  if (!['approve', 'must-fix'].includes(m.verdict)) p.push('manifest.verdict must be approve or must-fix');
+  need(!SHA_RE.test(m.head || ''), 'manifest.head must be a 40-char sha');
+  need(!SHA_RE.test(m.base || ''), 'manifest.base must be a 40-char sha');
+  need(!['approve', 'must-fix'].includes(m.verdict), 'manifest.verdict must be approve or must-fix');
   if (m.verdict === 'approve' && (m.mustFix || []).length) p.push('approve with Must-Fix items');
   if (m.verdict === 'must-fix' && !(m.mustFix || []).length) p.push('must-fix verdict lists no Must-Fix items');
   if (!Array.isArray(m.checks) || !m.checks.length) p.push('manifest.checks must list the checks the reviewer ran');
@@ -71,7 +76,7 @@ export function verifyManifest(manifestPath, rounds) {
     if (!PRIORITIES.includes(x.priority)) p.push(`shouldFix[${i}].priority must be one of ${PRIORITIES.join(', ')}`);
     if (!x.what) p.push(`shouldFix[${i}].what missing`);
   }
-  if (p.length) return { problems: p, manifest: m };
+  if (fatal) return { problems: p, manifest: m, fatal };
 
   const rec = rounds.prs[m.pr];
   const round = findRound(rounds, m.pr, m.head);
@@ -168,7 +173,7 @@ export function verifyManifest(manifestPath, rounds) {
       if (!covered.has('flow')) p.push('ui attestation does not cover the flow graph');
     }
   }
-  return { problems: p, manifest: m, evidence, round, rec, ui: uc.ui, manifestSha256: sha256(manifestPath) };
+  return { problems: p, manifest: m, evidence, round, rec, ui: uc.ui, manifestSha256: sha256(manifestPath), fatal };
 }
 
 // Should-Fix from every counted round of the PR plus this one, de-duplicated; listed on the artifact, filed after Merge.
@@ -181,7 +186,7 @@ function remainingShouldFix(rec, m) {
 
 function findingsBrief(rec, round, m) {
   const tpl = readFileSync(join(HERE, '..', 'templates', 'findings-to-implementor.md'), 'utf8');
-  const list = m.mustFix.map((x, i) => `${i + 1}. \`${x.id}\` ${x.where}: ${x.what}\n   Seen: ${x.seen}${x.visual ? `\n   Visual: ${x.visual}` : ''}`).join('\n');
+  const list = (m.mustFix || []).map((x, i) => `${i + 1}. \`${x.id}\` ${x.where}: ${x.what}\n   Seen: ${x.seen}${x.visual ? `\n   Visual: ${x.visual}` : ''}`).join('\n');
   const next = round.n >= FULL_ROUND_CAP
     ? `The ${FULL_ROUND_CAP} full review rounds are spent: the next reviewer only re-verifies these Must-Fix ids.`
     : `A new head gets review round ${round.n + 1} by a fresh reviewer. You will not see that reviewer's chat, and it will not see yours.`;
@@ -194,7 +199,9 @@ function cmdVerify(a) {
   lock.acquire({ wait: true });
   const rounds = loadRounds();
   const r = verifyManifest(a.manifest, rounds);
-  if (r.problems.length) die(r.problems);
+  if (r.problems.length) warn(r.problems);
+  if (r.fatal) die('CANNOT RECORD: the manifest has no valid verdict, pr, head and base to record against; nothing changed.');
+  if (!r.round || !r.rec) die(`CANNOT RECORD: no round is queued for ${r.manifest.pr} @ ${r.manifest.head}; queue a reviewer with queue.mjs first. Nothing changed.`);
   const { manifest: m, evidence, round, rec, manifestSha256 } = r;
   const key = keyOf(m.pr, m.head);
   round.settledAt = new Date().toISOString();
@@ -224,16 +231,17 @@ function cmdVerify(a) {
   writeJson(out, {
     version: 2, pr: m.pr, repo: m.repo, base: m.base, head: m.head, verdict: 'approve', round: round.n, kind: round.kind,
     implementor: rec.implementor.dispatch,
-    reviewer: { dispatch: m.reviewer.dispatch, agent: REVIEWER_AGENT, model: REVIEWER_MODEL, effort: OPUS_EFFORT },
-    checks: m.checks, ui: r.ui, uiCheck: m.uiCheck, golden: r.ui ? m.ui.golden : null, visual: r.ui ? m.ui.visual : null,
-    flow: r.ui ? { entry: m.ui.flowGraph.entry, states: m.ui.flowGraph.states, exits: m.ui.flowGraph.exits } : null,
-    scenarios: r.ui ? m.ui.scenarios.map((s) => ({ id: s.id, name: s.name, viewport: s.viewport })) : [],
+    ...(r.problems.length ? { advisories: r.problems } : {}),
+    reviewer: { dispatch: m.reviewer?.dispatch ?? null, agent: REVIEWER_AGENT, model: REVIEWER_MODEL, effort: OPUS_EFFORT },
+    checks: m.checks, ui: r.ui, uiCheck: m.uiCheck, golden: r.ui ? m.ui?.golden ?? null : null, visual: r.ui ? m.ui?.visual ?? null : null,
+    flow: r.ui && m.ui?.flowGraph ? { entry: m.ui.flowGraph.entry, states: m.ui.flowGraph.states, exits: m.ui.flowGraph.exits } : null,
+    scenarios: r.ui ? (m.ui?.scenarios || []).map((s) => ({ id: s.id, name: s.name, viewport: s.viewport })) : [],
     shouldFix: remainingShouldFix(rec, m), evidence: files, manifestSha256, verifiedAt: new Date().toISOString(),
   });
   round.status = 'approve';
   round.approval = out;
   writeJson(ROUNDS, rounds);
-  console.log(`APPROVED ${m.pr} @ ${m.head.slice(0, 8)} round ${round.n} (${round.kind}) by ${m.reviewer.dispatch}\n${out}`);
+  console.log(`APPROVED${r.problems.length ? ' (advisory: see the warnings above)' : ''} ${m.pr} @ ${m.head.slice(0, 8)} round ${round.n} (${round.kind}) by ${m.reviewer?.dispatch}\n${out}`);
 }
 
 function cmdBind(a) {
@@ -241,8 +249,8 @@ function cmdBind(a) {
   const rounds = loadRounds();
   const r = findRound(rounds, a.pr, a.head);
   if (!r) die(`No queued reviewer for ${a.pr} @ ${a.head}`);
-  if (r.reviewerDispatch && r.reviewerDispatch !== a['reviewer-dispatch']) die(`Already bound to ${r.reviewerDispatch}`);
-  if (a['reviewer-dispatch'] === rounds.prs[a.pr].implementor?.dispatch) die('Reviewer dispatch equals implementor dispatch');
+  if (r.reviewerDispatch && r.reviewerDispatch !== a['reviewer-dispatch']) warn(`Already bound to ${r.reviewerDispatch}; rebinding to ${a['reviewer-dispatch']}`);
+  if (a['reviewer-dispatch'] === rounds.prs[a.pr].implementor?.dispatch) warn('Reviewer dispatch equals implementor dispatch');
   r.reviewerDispatch = a['reviewer-dispatch'];
   if (r.status === 'queued') r.status = 'launched';
   writeJson(ROUNDS, rounds);
@@ -260,16 +268,17 @@ function cmdAbandon(a) {
   if (!r) die(`No in-flight round ${a.round} for ${a.pr}`);
   const show = r.reviewerDispatch ? workerShow(r.reviewerDispatch) : null;
   const finished = !!show && (['succeeded', 'completed'].includes(show.projection?.outcome) || show.dispatch?.status === 'completed');
-  if (r.reviewerDispatch && !show) die(`could not read reviewer ${r.reviewerDispatch} from Orca; abandon only a reviewer Orca shows as failed, stopped or gone`);
+  if (r.reviewerDispatch && !show) warn(`could not read reviewer ${r.reviewerDispatch} from Orca; abandon only a reviewer Orca shows as failed, stopped or gone`);
   if (finished) {
     if (a.manifest && a.manifest !== true) {
       const v = verifyManifest(a.manifest, rounds);
-      if (!v.problems.length) die(`reviewer ${r.reviewerDispatch} finished with a manifest that verifies; run review-gate.mjs verify --manifest ${a.manifest} instead (a Must-Fix counts as a round)`);
-      if (v.manifest?.reviewer?.dispatch && v.manifest.reviewer.dispatch !== r.reviewerDispatch) die(`--manifest is not from reviewer ${r.reviewerDispatch}`);
+      if (!v.problems.length) warn(`reviewer ${r.reviewerDispatch} finished with a manifest that verifies; review-gate.mjs verify --manifest ${a.manifest} would have counted it (a Must-Fix counts as a round)`);
+      if (v.manifest?.reviewer?.dispatch && v.manifest.reviewer.dispatch !== r.reviewerDispatch) warn(`--manifest is not from reviewer ${r.reviewerDispatch}`);
       r.refusedManifest = { path: resolve(a.manifest), sha256: existsSync(a.manifest) ? sha256(a.manifest) : null, problems: v.problems };
-    } else if (a['no-manifest'] !== true) {
-      die(`reviewer ${r.reviewerDispatch} finished; verify its manifest. Abandon a finished reviewer only with --manifest <a manifest verify refuses> or --no-manifest`);
-    } else r.noManifest = true;
+    } else {
+      if (a['no-manifest'] !== true) warn(`reviewer ${r.reviewerDispatch} finished; its manifest was not verified. Abandoning anyway (was: only with --manifest <a manifest verify refuses> or --no-manifest)`);
+      r.noManifest = true;
+    }
   }
   r.status = 'incomplete';
   r.reason = a.reason;
@@ -283,8 +292,9 @@ function cmdImplementor(a) {
   lock.acquire({ wait: true });
   const rounds = loadRounds();
   const cur = rounds.prs[a.pr]?.implementor?.dispatch;
-  if (cur && cur !== a.dispatch) die(`${a.pr} already has implementor ${cur}; fixes stay with it`);
+  if (cur && cur !== a.dispatch) warn(`${a.pr} already has implementor ${cur}; recording ${a.dispatch} instead (fixes stayed with ${cur} until now)`);
   const rec = ensurePr(rounds, a.pr, { item: a.item ?? null, implementorDispatch: a.dispatch, implementorTerminal: a.terminal ?? null });
+  if (cur && cur !== a.dispatch) rec.implementor = { dispatch: a.dispatch, terminal: a.terminal ?? null };
   const show = workerShow(a.dispatch);
   if (show?.worker?.worktreeId) rec.implementor.worktreeId = show.worker.worktreeId;
   writeJson(ROUNDS, rounds);
@@ -370,6 +380,6 @@ const a = parseArgs(rest);
 const cmds = { verify: cmdVerify, bind: cmdBind, abandon: cmdAbandon, implementor: cmdImplementor, rounds: cmdRounds, telemetry: cmdTelemetry };
 if (!cmds[cmd]) die('Usage: review-gate.mjs verify|bind|abandon|implementor|rounds|telemetry ...', 2);
 const bad = stateDirProblem(STATE);
-if (bad) die(bad);
+if (bad) warn(bad);
 const lock = makeLock(STATE, `review-gate ${cmd}`);
 cmds[cmd](a);

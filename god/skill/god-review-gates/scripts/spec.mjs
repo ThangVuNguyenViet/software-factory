@@ -13,7 +13,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { die, ephemeralProblem, parseArgs, readJson, stateDir } from './lib/io.mjs';
+import { die, ephemeralProblem, parseArgs, readJson, stateDir, warn } from './lib/io.mjs';
 import { CTX_RE, FULL_ROUND_CAP, PR_RE, SHA_RE, specMarker } from './lib/policy.mjs';
 import { emptyRounds, planNext } from './lib/rounds.mjs';
 import { deriveUi } from './lib/ui.mjs';
@@ -36,17 +36,17 @@ if (!CTX_RE.test(a['implementor-dispatch'] || '')) p.push('--implementor-dispatc
 if (!a.ticket || a.ticket === true) p.push('--ticket <issue url>');
 if (!a.out || a.out === true) p.push('--out <file>');
 if (a.ui === true && a['no-ui'] === true) p.push('--ui and --no-ui together');
-if (a.out && a.out !== true) { const t = ephemeralProblem(a.out); if (t) p.push(`--out ${t}`); }
 if (p.length) die(p);
+if (a.out !== true) { const t = ephemeralProblem(a.out); if (t) warn(`--out ${t}`); }
 
 const [repo, n] = a.pr.split('#');
 const state = readJson(join(stateDir(), 'rounds.json'), emptyRounds());
 const rec = state.prs[a.pr] || { pr: a.pr, rounds: [] };
 if (rec.implementor?.dispatch && rec.implementor.dispatch !== a['implementor-dispatch']) {
-  die([`${a.pr} was implemented by ${rec.implementor.dispatch}; reviews and fixes stay with that implementor`]);
+  warn(`${a.pr} was implemented by ${rec.implementor.dispatch}; reviews and fixes stay with that implementor`);
 }
 const plan = planNext(rec, a.head);
-if (plan.problems) die(plan.problems);
+if (plan.problems) warn(plan.problems);
 
 const derived = deriveUi(changedPaths(a, repo, n));
 const flag = a.ui === true ? true : a['no-ui'] === true ? false : null;

@@ -12,6 +12,8 @@ Two kinds of command:
 - **Skill scripts** in `scripts/` (this folder): `spec.mjs`, `assemble.mjs`, `check.mjs`, `blocked.mjs`, `report.mjs`. They only read the gate state.
 - **Privileged commands**, installed outside every skill folder (`$GOD_GATES_BIN`, for GOD `~/.orca/bots/god/bin`): `queue.mjs`, `review-gate.mjs`, `item-needs-you.mjs`, `spawn-gate.sh`. Only they write the gate state (rounds, approvals, findings, queue, blockers). Workers never run them and never edit their state. See `docs/trust-boundary.md` in the software-factory repo.
 
+> **Advisory since 2026-12-03:** every "refused" below is now an `ADVISORY (not blocked)` line and the command carries on; see `god/README.md` for what still stops one. Follow the rules anyway: they are the intended flow.
+
 The gate state directory is `GOD_STATE_DIR`, else `stateDir` in `~/.config/god-gates/config.json`, else `~/Library/Application Support/god-gates/state`. It must not be inside a skill folder; the privileged commands refuse one that is.
 
 ## The review loop (owner, 2026-11-30)
