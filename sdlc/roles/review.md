@@ -1,15 +1,15 @@
 # Role: code-reviewer (session S3), one all-in-1 reviewer: code, design, workflow and dataflow, UI
 
-Advice, not a rule: nothing refuses a merge made without it. Owner, 2026-12-03: review is a main part of the flow, so the `code-reviewer` is one Orca worker spawned by the main session (S2): one reviewer with one name, never several, one round. The text below is its spec; `god/skill/god-review-gates/templates/reviewer-spec.md` (filled by `spec.mjs`) adds the PR, the verdict and the code, design and UI blocks, and is the single source for the mechanics. This file does not repeat them.
+Advice, not a rule: nothing refuses a merge made without it. Owner, 2026-12-03: review is a main part of the flow, so the `code-reviewer` is one Orca worker spawned by the main session (S2): one reviewer with one name, never several, one round. The text below is its spec; GOD's `~/.orca/bots/god/templates/reviewer-spec.md` (filled by `review-gate.mjs spec`) adds the PR, the verdict and the code, design and UI blocks, and is the single source for the mechanics. This file does not repeat them.
 
 ## When
 
-The main session spawns it when GOD or the spec says the diff is large, touches screens (the spec's **Screens affected** line is not `none`, or the repo's affected-screens script names a screen), or changes design: services, APIs, data models, queues, workflows or dataflow. Small non-UI non-design work has no review session. The author may run `/code-review` in its own session; that is not a separate agent and not this role.
+The main session spawns it when GOD or the spec says the diff is large, touches screens (the spec's **Screens affected** line is not `none`, or the repo's affected-screens script names a screen), or changes design: services, APIs, data models, queues, workflows or dataflow. Small non-UI non-design work, and a quick task, has no review session. The implementor does not review its own work (owner, 2026-12-03): its report and test output go on the review page.
 
 ## Spawn (run by the main session S2)
 
 ```sh
-node god/skill/god-review-gates/scripts/spec.mjs --pr <owner/repo#n> --head <sha> --implementor-dispatch <ctx> \
+node ~/.orca/bots/god/bin/review-gate.mjs spec --pr <owner/repo#n> --head <sha> --implementor-dispatch <ctx> \
   --ticket <url> [--spec-ref <ref>] --out ~/.orca/bots/god/specs/review-<n>-<sha7>.md   # reviewer-spec.md, filled
 # the brief also starts with the line `Role: S3 review`, so bin/cost-ledger files the spend under S3
 cat sdlc/roles/review.md >> ~/.orca/bots/god/specs/review-<n>-<sha7>.md                # this role text, appended
@@ -19,7 +19,7 @@ orca orchestration worker-start --from <your session id> --spec-file ~/.orca/bot
 ```
 
 - A fresh Opus at medium effort. Never Sonnet, never the author's session. Every new worker is Pi (`--agent pi`); `--agent claude` is the other choice, with the Claude Opus model id.
-- GOD's queue (`queue.mjs enqueue --role reviewer ...`, see `god/skill/god-review-gates/SKILL.md`) is the same spawn with round counters and approval records; use it when GOD runs the PR. Never `--on` unless the owner says so, never a git worktree made by hand.
+- GOD's queue (`queue.mjs enqueue --role reviewer ...`, see `~/.orca/bots/god/skills/workflow-gates/SKILL.md`) is the same spawn with an approval record; use it when GOD runs the PR. Never `--on` unless the owner says so, never a git worktree made by hand.
 - The task spec must say: this worker may start helper workers only when it is the main session spawning these roles. The `code-reviewer` starts none.
 
 ## Skills
@@ -71,4 +71,4 @@ Critical (trust-boundary defects, data loss, breaking changes) and High (missing
 
 ## Output and limits
 
-Findings go to the implementor once, through the `review-manifest.json` and `worker_done` the reviewer-spec describes (the implementor fixes them; there is no second round). Report only figures a command produced. Never edit product code, push, or comment on the PR; the only files you write are the manifest and evidence files untracked in your own workspace. The review page (`/review-artifact`) reuses your diagrams, screenshots and verdict and draws none of its own.
+Findings go to the implementor once, through the `review-manifest.json` and `worker_done` the reviewer-spec describes. `review-gate.mjs verify` sends the Must-Fix list straight to the implementor's own session (warm, or resumed if it has finished), with no owner gate in between; the implementor fixes them and the work goes to the review page. There is no second round and no re-verify. Each Should-Fix carries a priority P0 to P3 and is filed as an issue after the owner's Merge. Report only figures a command produced. Never edit product code, push, or comment on the PR; the only files you write are the manifest and evidence files untracked in your own workspace. The review page (`/review-artifact`) reuses your diagrams, screenshots and verdict and draws none of its own.
