@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / 'libexec' / 'sync-main'
 
@@ -22,6 +23,12 @@ def git(cwd, *args):
 class SyncMain(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        # Every run here, including ship-merge's sync_mirror, logs under a temp HOME, never the real ~/.local/state/software-factory.
+        env = mock.patch.dict(os.environ, {'HOME': str(self.tmp)})
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ('SF_SYNC_LOG', 'XDG_STATE_HOME'):
+            os.environ.pop(name, None)
         self.up = self.tmp / 'up'
         self.up.mkdir()
         git(self.up, 'init', '-q', '-b', 'main')
@@ -84,6 +91,7 @@ class SyncMain(unittest.TestCase):
     def test_missing_clone_is_a_warning_not_a_failure(self):
         done = subprocess.run(['sh', str(SCRIPT), str(self.tmp / 'nope')], capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0)
+        self.assertIn('skipped', (self.tmp / '.local' / 'state' / 'software-factory' / 'nope.sync.log').read_text())
 
     def test_ship_merge_runs_it_after_a_merge_and_a_failure_is_only_a_note(self):
         loader = importlib.machinery.SourceFileLoader('ship_merge_sync', str(SCRIPT.parent / 'ship-merge'))
