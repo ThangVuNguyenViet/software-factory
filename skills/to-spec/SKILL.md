@@ -82,7 +82,3 @@ A description of the things that are out of scope for this spec.
 Any further notes about the feature.
 
 </spec-template>
-
-## Hand off
-
-**Do NOT run `to-tickets` inside `to-spec`.** Stop after writing `plans/spec/spec.md` (and publishing/updating the spec issue) so the owner can review `spec.html` and approve `## Interfaces & Seams` first. Ticket filing (`to-tickets` / `wayfinder`) happens only after approval, so clicking `Revise spec` never leaves stale tickets on the tracker.
