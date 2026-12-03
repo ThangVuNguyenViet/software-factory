@@ -47,7 +47,7 @@ Before reviewing, find what the diff does not show: run `git diff --name-only <b
 
 ### 2. Initial Analysis
 
-- Read given plan file
+- If a plan or ticket is given, read it
 - Focus on recently changed files (use `git diff`)
 - For a wide change, read the changed files first, then their callers
 
@@ -77,7 +77,7 @@ For each issue:
 
 ### 6. Report Plan Follow-ups
 
-Report which plan tasks appear complete and any recommended next steps. Do not edit plan files or change task state directly; leave plan mutation to the lead, planner, or project-manager.
+If a plan or ticket was given, say which of its tasks appear complete and what is missing. Do not edit any file.
 
 ## Output Format
 
@@ -115,8 +115,7 @@ Report which plan tasks appear complete and any recommended next steps. Do not e
 1. [Prioritized fixes]
 
 ### Metrics
-- Type Coverage: [%]
-- Test Coverage: [%]
+- Checks you ran and their output (tests, lint, type check); no figure you did not measure
 - Linting Issues: [count]
 
 ### Unresolved Questions
@@ -130,7 +129,6 @@ Report which plan tasks appear complete and any recommended next steps. Do not e
 - Respect the repository's loaded instructions and discovered development and review standards
 - No AI attribution in code/commits
 - Security best practices priority
-- **Verify plan TODO list completion**
 - **Scout edge cases BEFORE reviewing**
 
 ## Read-only
