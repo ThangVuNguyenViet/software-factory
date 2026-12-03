@@ -4,11 +4,11 @@ Matt Pocock's skills flow (`/ask-matt` is the full map) plus the owner's additio
 
 ## The flow
 
-1. **`/be-ambitious`** on the raw idea, before research. Run only when the owner invokes it on an idea worth the cost; at this stage it stops after the plan and the rewritten prompt and does not start building.
-2. **Research**: the `research` skill, plus a peer survey for screens.
+1. **`/be-ambitious`** on the raw idea, before research: an optional step the agent may choose to use. At this stage it stops after the plan and the rewritten prompt and does not start building.
+2. **Research**, "steal before invent": `research` for facts from primary sources in any domain; `peer-survey` for UI or backend peers and state of the art (3 patterns to copy, 2 to avoid); `ui-research` for a full crawl, big UI only.
 3. **Idea.** Whoever proposes it raises **owner gate 1** (Orca decision gate: Ship / Changes / Drop).
 4. **`/batch-grill-me`** sharpens the ideas by interview and writes the ADRs and `GLOSSARY.md` (`/domain-modeling`). Foggy, multi-session work goes through `/wayfinder` first.
-5. **`/research-and-product-design`** for anything with a screen: brief-fit table (`bin/brief-ledger`), research and competitors (`procedures/ui-research` for BIG UI), journeys, the **prototype on `prototype/<name>`**, then the side-by-side. It raises **owner gate 2** (prototype and side-by-side; approve only with no "worse" row). Without a screen, `/prototype` answers a logic question.
+5. **`/research-and-product-design`** for anything with a screen: a lightweight `/prototype` (UI) built with `impeccable` on top of the repo's existing design patterns (components, tokens, `DESIGN.md`), on a `prototype/<name>` branch, plus the journey graph (Archify; the same artifact as the saved UI screen-flow map). It raises **owner gate 2**. A side-by-side against a competitor is optional. Without a screen, `/prototype` answers a logic question.
 6. **`/to-spec`**, then **`/to-tickets` for large work only**.
 7. **Build** is a fork. `/diagnosing-bugs` for a bug.
    - **Small and medium work:** one Opus (medium effort) worker runs `/implement` in place; it runs `/tdd` where it can and `/code-review` itself. One worker, no separate reviewer.
