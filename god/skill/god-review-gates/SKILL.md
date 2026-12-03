@@ -21,7 +21,7 @@ The gate state directory is `GOD_STATE_DIR`, else `stateDir` in `~/.config/god-g
 implement -> review round 1 -> fixes by the **same** implementor -> review round 2 -> only a verified Must-Fix loops past round 2 (the implementor fixes, a fresh reviewer re-verifies those Must-Fix ids only) -> otherwise the artifact lists the remaining Should-Fix items -> the owner answers Merge -> each remaining Should-Fix is filed as an issue with its priority (P0-P3).
 
 - The round cap is never approval. A PR becomes merge-ready only with an approval of its live head from its last counted review round.
-- Every reviewer is a fresh Pi `claude-code/claude-opus-5-5` worker at effort medium in a new worktree. Every new worker is Pi.
+- Every reviewer is a fresh Pi `claude-code/claude-opus-5-5` worker at effort medium in a new Orca workspace (`orchestration worker-start --worktree new-child`), never a git worktree it makes itself. Every new worker is Pi.
 - Fixes always go to the PR's recorded original implementor (`queue.mjs resume`). A new implementor is refused. On an Item whose PR has a recorded implementor, a resume to any other dispatch, or a new worker, is refused even when the brief carries no findings marker; `--not-fixes "<why>"` is only for work that is not fixes for that PR. Reviewers are never resumed.
 
 ## Steps

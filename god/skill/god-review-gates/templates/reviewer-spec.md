@@ -25,12 +25,13 @@ Should-Fix notes from earlier rounds are not re-reviewed.
 
 ## What to do
 
-1. Check out `{{HEAD}}` in your own fresh worktree (`git fetch origin {{HEAD}} && git checkout --detach {{HEAD}}`).
+1. Check out `{{HEAD}}` in the Orca workspace you were started in (`git fetch origin {{HEAD}} && git checkout --detach {{HEAD}}`).
    If the PR head is no longer `{{HEAD}}`, stop and report `stale-head`. Do not review a different head.
-   A second checkout (the base commit, for the before screenshots or the base branch's own test run) is a **sibling** of your worktree,
-   never a folder inside it: `git worktree add --detach "$(dirname "$PWD")/$(basename "$PWD")-base" <base sha>`. A worktree inside a worktree
-   (for example `.worktrees/review-base`) makes Orca refuse to clean up either one. Remove it before you report:
-   `git worktree remove --force "$(dirname "$PWD")/$(basename "$PWD")-base"`, then `git worktree prune`.
+   Never create a git worktree (`git worktree add`, `claude --worktree`, a `.worktrees/` folder): Orca creates and cleans every worktree,
+   and one it did not create is never cleaned. For the base commit (the before screenshots or the base branch's own test run), use this
+   same workspace: finish the work at `{{HEAD}}`, then `git checkout --detach <base sha>`, do the base run, and `git checkout --detach {{HEAD}}`
+   again. Keep scratch files untracked so the switch carries them. When you need both trees at once, export the base as a plain folder
+   instead: `mkdir -p ~/tmp/review-base-<pr> && git archive <base sha> | tar -x -C ~/tmp/review-base-<pr>`, and delete that folder before you report.
 2. Read the ticket and spec, then the diff. List every claim the PR makes (behaviour, tests, numbers).
 3. Verify each claim yourself: run the tests, type checks and lint the repo uses, and any scenario the ticket names.
    Record the exact commands and outcomes. Name failures that also happen on the base branch.
