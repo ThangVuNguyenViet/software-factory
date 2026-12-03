@@ -126,10 +126,24 @@ class Order(unittest.TestCase):
 
 class TwelveBranches(Repo):
     def run_queue(self, prs, gate_ok=lambda n: True):
-        started, gated = [], []
+        started, gated, merged_with_gh, pushes = [], [], [], []
 
         def run(args, cwd):
             started.append(args[0])
+            if args[0] == 'gh':
+                # The fake GitHub: `gh pr merge <n> --merge --match-head-commit <sha>` fast-forwards the bare origin's main to that sha,
+                # but only when the PR branch on origin is already at it (what --match-head-commit checks).
+                merged_with_gh.append(args)
+                number, sha = args[3], args[args.index('--match-head-commit') + 1]
+                branch = git(self.origin, 'rev-parse', f'b{number}')
+                if branch != sha:
+                    return 1, f'head branch is at {branch}, not {sha}'
+                done = subprocess.run(
+                    ['git', 'update-ref', 'refs/heads/main', sha], cwd=self.origin, capture_output=True, text=True, check=False
+                )
+                return done.returncode, done.stdout + done.stderr
+            if args[:2] == ['git', 'push']:
+                pushes.append(args[-1])
             done = subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=False)
             return done.returncode, done.stdout + done.stderr
 
@@ -139,6 +153,7 @@ class TwelveBranches(Repo):
             return main_has and gate_ok(number), ''
 
         queue = merge_queue.Queue(self.work, gate, merge_queue.land_local(run), run=run)
+        self.merged_with_gh, self.pushes = merged_with_gh, pushes
         return queue, queue.go(prs), started, gated
 
     def test_twelve_branches_merge_in_order_one_gate_per_head_no_model_one_real_conflict(self):
@@ -155,7 +170,19 @@ class TwelveBranches(Repo):
         self.assertEqual(report['gates'], 10, 'the suite ran once per head that merged cleanly; the conflicting PR never reached it')
         self.assertEqual(len(gated), 10)
         self.assertEqual(len({head for _, head in gated}), 10, 'each gate ran on its own distinct head')
-        self.assertEqual(set(started), {'git'}, 'nothing but git was started: no model')
+        self.assertEqual(set(started), {'git', 'gh'}, 'nothing but git and gh was started: no model')
+        self.assertEqual(len(self.merged_with_gh), 10)
+        for args in self.merged_with_gh:
+            self.assertEqual(args[:3] + args[4:5], ['gh', 'pr', 'merge', '--merge'])
+            self.assertEqual(
+                args[args.index('--match-head-commit') + 1], git(self.origin, 'rev-parse', f'b{args[3]}'), 'the sha is the PR branch head'
+            )
+        self.assertNotIn('HEAD:refs/heads/main', self.pushes, 'nothing is pushed to main')
+        self.assertEqual(
+            sorted(self.pushes),
+            sorted(f'HEAD:refs/heads/b{n}' for n in (1, 2, 3, 4, 5, 6, 7, 8, 10, 11)),
+            'each head goes to its own PR branch',
+        )
         for n in (1, 2, 3, 4, 5, 6, 7, 8, 10, 11):
             ancestor = subprocess.run(['git', 'merge-base', '--is-ancestor', f'b{n}', 'main'], cwd=self.origin, check=False)
             self.assertEqual(ancestor.returncode, 0, f'b{n} is in main')
@@ -195,6 +222,25 @@ class TwelveBranches(Repo):
         got = json.loads(out.getvalue())['order']
         self.assertEqual(sorted(got), list(range(1, 13)))
         self.assertLess(got.index(4), got.index(5))
+
+    def test_landing_is_gh_pr_merge_with_the_head_never_a_push_to_main(self):
+        calls = []
+        land = merge_queue.land_local(run=lambda args, cwd: (calls.append(args), (0, ''))[1], repo='o/software-factory')
+        self.assertEqual(land('/t', 7, 'abc', 'feat/x'), (True, ''))
+        self.assertEqual(
+            calls,
+            [
+                ['git', 'push', '-q', 'origin', 'HEAD:refs/heads/feat/x'],
+                ['gh', 'pr', 'merge', '7', '--merge', '--match-head-commit', 'abc', '--repo', 'o/software-factory'],
+            ],
+        )
+        self.assertFalse([c for c in calls if 'main' in ' '.join(c)])
+
+    def test_a_refused_gh_merge_stops_that_pr(self):
+        def run(args, cwd):
+            return (1, 'head branch was modified') if args[0] == 'gh' else (0, '')
+
+        self.assertEqual(merge_queue.land_local(run=run)('/t', 7, 'abc', 'b'), (False, 'head branch was modified'))
 
     def test_a_repo_other_than_software_factory_lands_through_ship_merge(self):
         calls = []

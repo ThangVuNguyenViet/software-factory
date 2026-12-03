@@ -14,8 +14,8 @@ fixed order by code, with no model. The retro's 12-branch case cost a worker ses
 `run(args, cwd)` is the one place a program is started; the queue starts only git and the gate command, never an agent (a test asserts
 it). `gate(worktree, pr)` is `bin/ship gate --now --report DIR --pr N`, the same command libexec/ship-merge's Update uses (libexec/
 local-ci's train gates every waiting PR in one run, which is the opposite of one suite per head, so it is not used here).
-`land(worktree, pr, head)` is, for software-factory itself, `land_local`: a plain push to main, never forced (AGENTS.md has agents merge with
-`gh pr merge --match-head-commit` instead; an agent session's push to main is blocked, so only the owner's terminal runs it); for another repo it is `bin/ship merge <pr> --commit <head>`, which since 2026-12-03 checks nothing (the person's Merge answer is a note,
+`land(worktree, pr, head)` is, for software-factory itself, `land_local`: push the queue's head to the PR's own branch, then
+`gh pr merge <n> --merge --match-head-commit <head>` (AGENTS.md, owner 2026-12-03); nothing pushes to main; for another repo it is `bin/ship merge <pr> --commit <head>`, which since 2026-12-03 checks nothing (the person's Merge answer is a note,
 libexec/merge_checks.py merge_refusal). A failing suite is a warning, not a stop (owner, 2026-12-03). Parses on Python 3.9.
 """
 
@@ -130,7 +130,7 @@ class Queue:
                 # Advisory (owner, 2026-12-03): a failing suite is a warning line; the PR still lands.
                 report.setdefault('warnings', []).append({'pr': number, 'why': f'the suite failed at {head[:9]}: {said.strip()[-200:]}'})
                 report['lines'].append(f'#{number}: warning (advisory, landing anyway): the suite failed at {head[:9]}')
-            ok, said = self.land(tree, number, head)
+            ok, said = self.land(tree, number, head, pr['head'])
             if not ok:
                 return self.stop(report, number, f'landing {head[:9]} was refused: {said.strip()[-200:]}')
             report['merged'].append(number)
@@ -149,11 +149,17 @@ class Queue:
         report['lines'].append(f'#{number}: stopped, {why}')
 
 
-def land_local(run=default_run, remote='origin', base='main'):
-    """software-factory's own rule (AGENTS.md): the merged head goes to main with a plain push, never forced."""
+def land_local(run=default_run, remote='origin', gh='gh', repo=None):
+    """software-factory's own rule (AGENTS.md, owner 2026-12-03): a PR lands with `gh pr merge <n> --merge --match-head-commit <sha>`, never a
+    push to main. The queue's head is main merged into the PR's head, so it is first pushed to the PR's own branch (not main), and GitHub
+    merges exactly that commit."""
 
-    def land(tree, number, head):
-        code, out = run(['git', 'push', '-q', remote, f'HEAD:refs/heads/{base}'], tree)
+    def land(tree, number, head, branch):
+        code, out = run(['git', 'push', '-q', remote, f'HEAD:refs/heads/{branch}'], tree)
+        if code:
+            return False, out
+        args = [gh, 'pr', 'merge', str(number), '--merge', '--match-head-commit', head] + (['--repo', repo] if repo else [])
+        code, out = run(args, tree)
         return code == 0, out
 
     return land
@@ -162,7 +168,7 @@ def land_local(run=default_run, remote='origin', base='main'):
 def land_ship(ship, repo, run=default_run):
     """Any other repo: bin/ship merge, which merges on the owner's command and notes a missing Merge answer."""
 
-    def land(tree, number, head):
+    def land(tree, number, head, branch=None):
         args = [ship, 'merge', str(number), '--commit', head] + (['--repo', repo] if repo else [])
         code, out = run(args, tree)
         return code == 0, out
