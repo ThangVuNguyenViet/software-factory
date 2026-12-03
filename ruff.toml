@@ -4,7 +4,7 @@
 # The excluded files are shell scripts and data; a new shell script or data file in bin/ or libexec/ goes in extend-exclude.
 extend-exclude = [
   "libexec/agent-skills", "libexec/check-explainer", "libexec/gh-agent", "libexec/review-page",
-  "libexec/ship-publish", "libexec/ui-audit", "libexec/ui-references",
+  "libexec/ship-publish", "libexec/sync-main", "libexec/ui-audit", "libexec/ui-references",
 ]
 include = [
   "bin/*",

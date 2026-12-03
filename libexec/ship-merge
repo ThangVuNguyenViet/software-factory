@@ -26,6 +26,7 @@ repository's main checkout (--checkout, else the sibling of software-factory nam
   4. A push pinned to the reviewed head (--force-with-lease=<branch>:<reviewed>), and the merge of the new head by its sha.
 The run prints, and keeps as the PR's note in the ship ledger the reviewed commit, the merged commit and the compare link, so the owner
 reviews the update after. The worktree is removed whatever happens.
+After a merge it runs libexec/sync-main on the software-factory mirror (~/Workspace/software-factory-main, SF_MIRROR): a helper, one printed note on failure, never blocking.
 GitHub is read and written over REST as the owner's gh login, except `gh pr ready` (REST cannot leave draft). Never reverts.
 A project with a saved UI baseline (docs/ui/journeys.json) gets Merge promotion before the merge (libexec/ui_baseline.py): the reviewed
 after images of the screens the diff touches become the baseline in one commit pushed to the PR branch, and that commit is what merges. A
@@ -354,6 +355,20 @@ def merge_pinned(gh, repo, pr, head, sleep, tries=3):
     return None
 
 
+def sync_mirror():
+    """After a successful merge, brings the software-factory mirror up to origin/main (libexec/sync-main). A helper that warns and never
+    blocks: a failure is one printed note and the merge stands. SHIP_MERGE_NO_SYNC=1 skips it; no mirror folder means nothing to do."""
+    mirror = Path(os.environ.get('SF_MIRROR') or Path.home() / 'Workspace' / 'software-factory-main')
+    if os.environ.get('SHIP_MERGE_NO_SYNC') or not (mirror / '.git').is_dir():
+        return
+    try:
+        done = subprocess.run([str(ROOT / 'libexec' / 'sync-main'), str(mirror)], capture_output=True, text=True, timeout=120, check=False)
+        if done.returncode or done.stderr.strip():
+            print(f'Note: the software-factory mirror was not synced: {(done.stderr or done.stdout).strip()}', file=sys.stderr)
+    except (OSError, subprocess.SubprocessError) as why:  # a helper never stops the merge
+        print(f'Note: the software-factory mirror was not synced: {why}', file=sys.stderr)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('pr', type=int)
@@ -374,6 +389,7 @@ def main(argv=None):
     except Refused as why:
         print(f'Not merged: {why}. https://github.com/{repo}/pull/{args.pr}', file=sys.stderr)
         return 1
+    sync_mirror()
     return 0
 
 
