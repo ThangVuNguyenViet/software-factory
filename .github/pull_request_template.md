@@ -7,5 +7,5 @@ Closes #
 ## Tests
 
 
-Review page: <link to the published review page for the head commit, named by its sha>
+Review page: ~/review-staging/software-factory-pr-<this PR number>/ for `<head sha>` (built by the implementor; never committed or linked here)
 Ship: `$SOFTWARE_FACTORY/bin/ship merge --repo ThangVuNguyenViet/software-factory --commit <head> <this PR number>`

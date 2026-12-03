@@ -3,9 +3,9 @@
 <!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/merge-checks.json there, never here) -->
 ## software-factory: a review page before an owner PR, a green test pass to merge (owner, 2026-11-26, 2026-12-03)
 
-Every PR the person decides on has a review page for its head commit (the review-artifact skill), linked in the PR description: the page is how he decides.
+Every PR the person decides on has a review page for its head commit (the review-artifact skill): the PR's implementor builds it as the last step of its job, in `~/review-staging/<repo>-pr-<n>/` (never in the repo or on GitHub), and names its path in `worker_done`. The page is how he decides; it never holds up a merge here.
 software-factory has no Merge gate and merges with `gh pr merge <n> --merge --match-head-commit <sha>`. A change needs a green test pass (`python3 -m unittest discover -s tests`, naming any failure that also fails on main) and every `Not done` bullet and `STUB(...)` linked to an open ticket.
-How this repository merges is in its own rules below; the flow is `WORKFLOW.md`.
+How this repository merges is in its own rules below; the flow is `sdlc/WORKFLOW.md`.
 <!-- sdlc:end -->
 
 ## Work runs in Orca (owner, 2026-11-29)
@@ -14,7 +14,7 @@ How this repository merges is in its own rules below; the flow is `WORKFLOW.md`.
 
 ## software-factory merges with `gh pr merge`, never a push to main (owner, 2026-12-03; was local merge, 2026-11-26)
 
-This repository's own work lands as a PR: commit with `Closes #<n>`, `git fetch origin && git merge origin/main`, run the tests, push the branch, open the PR, and merge it with `gh pr merge <n> --merge --match-head-commit <sha>` (the sha is the head you tested; never force, never `--no-verify`). Nothing pushes to main: `hooks/claude/git-guardrail` and `hooks/pre-push` block a push to main in an agent session, along with `git reset --hard` and `git branch -D` (the only blocks; everything else is advisory since 2026-12-03). Do not wait on a review page or the person's Merge gate for the merge. This overrides the merge-through-ship rule in the table below for this repo only; other projects keep the block's rule: a review page and the person's Merge.
+This repository's own work lands as a PR: commit with `Closes #<n>`, `git fetch origin && git merge origin/main`, run the tests, push the branch, open the PR, and merge it with `gh pr merge <n> --merge --match-head-commit <sha>` (the sha is the head you tested; never force, never `--no-verify`). Nothing pushes to main: `hooks/claude/git-guardrail` and `hooks/pre-push` block a push to main in an agent session, along with `git reset --hard` and `git branch -D` (the only blocks; everything else is advisory since 2026-12-03). The implementor still builds the review page for the head as the last step of its job (`sdlc/WORKFLOW.md`, step 8; in `~/review-staging/<repo>-pr-<n>/`), but the merge never waits on the page or on the person's Merge gate. This overrides the merge-through-ship rule in the table below for this repo only; other projects keep the block's rule: a review page and the person's Merge.
 
 This repository's own rules, with what enforces each (`bin/sdlc rule-table --check AGENTS.md`, a static ship.json step):
 
