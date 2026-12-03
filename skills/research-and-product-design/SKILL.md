@@ -21,6 +21,8 @@ Before anything is drawn, look at what exists. Pick what fits; the owner's mantr
 
 Draw each journey's start, steps and end with Archify (`node ~/.agents/skills/archify/bin/archify.mjs finalize ...`), with a screen budget (every journey ends within 2 screens, except starting a campaign).
 
+Visual judgement here applies to the prototype's app UI only, never to this graph or any page we generate: check its `finalize` receipt, size and contents, not its picture (owner, 2026-12-03).
+
 This graph is the same artifact as the UI screen-flow map saved in the repo (`journeys.json` plus approved baseline screenshots, item 122). Draw it so it can be saved as that map; this skill does not build the saved map.
 
 ## 3. Prototype (UI branch)
