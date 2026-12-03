@@ -32,14 +32,20 @@ class SyncMain(unittest.TestCase):
         git(self.tmp, 'clone', '-q', str(self.up), 'mirror')
 
     def run_sync(self):
-        done = subprocess.run(['sh', str(SCRIPT), str(self.mirror)], capture_output=True, text=True, check=False)
-        log = (self.tmp / 'mirror.sync.log').read_text().splitlines()[-1]
+        env = {k: v for k, v in os.environ.items() if k not in ('SF_SYNC_LOG', 'XDG_STATE_HOME')}
+        env['HOME'] = str(self.tmp)
+        done = subprocess.run(['sh', str(SCRIPT), str(self.mirror)], capture_output=True, text=True, check=False, env=env)
+        log = (self.tmp / '.local' / 'state' / 'software-factory' / 'mirror.sync.log').read_text().splitlines()[-1]
         return done, log
 
     def push_upstream(self, name):
         (self.up / name).write_text(name)
         git(self.up, 'add', '.')
         git(self.up, 'commit', '-qm', name)
+
+    def test_log_goes_to_the_state_folder_not_next_to_the_clone(self):
+        self.run_sync()
+        self.assertFalse((self.tmp / 'mirror.sync.log').exists())
 
     def test_fast_forwards_and_logs_old_and_new_sha(self):
         old = git(self.mirror, 'rev-parse', '--short', 'HEAD')

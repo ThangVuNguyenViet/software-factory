@@ -7,11 +7,13 @@
 import { spawn } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const MIRROR = process.env.SF_MIRROR || join(homedir(), "Workspace", "software-factory-main");
-const LOG = process.env.SF_SYNC_LOG || `${MIRROR}.sync.log`;
+// Same default as libexec/sync-main: the state folder, never a file next to the mirror in ~/Workspace.
+const STATE = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+const LOG = process.env.SF_SYNC_LOG || join(STATE, "software-factory", `${basename(MIRROR)}.sync.log`);
 const SCRIPT = join(homedir(), ".local", "bin", "sf-sync-main");
 
 export default function (pi: ExtensionAPI) {
