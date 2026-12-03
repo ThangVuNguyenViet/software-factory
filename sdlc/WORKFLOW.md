@@ -6,7 +6,7 @@ Matt Pocock's skills flow (`/ask-matt` is the full map) plus the owner's additio
 
 1. **`/be-ambitious`** on the raw idea, before research: an optional step the agent may choose to use. At this stage it stops after the plan and the rewritten prompt and does not start building.
 2. **Research**, "steal before invent": `research` for facts from primary sources in any domain; `peer-survey` for UI or backend peers and state of the art (3 patterns to copy, 2 to avoid); `ui-research` for a full crawl, big UI only.
-3. **Idea.** Whoever proposes it raises **owner gate 1** (Orca decision gate: Ship / Changes / Drop).
+3. **Idea.** An idea the owner types himself needs no gate: he is the proposer. An idea the loop or another agent proposes raises **owner gate 1** (Orca decision gate: Ship / Changes / Drop).
 4. **`/batch-grill-me`** sharpens the ideas by interview and writes the ADRs and `GLOSSARY.md` (`/domain-modeling`). Foggy, multi-session work goes through `/wayfinder` first.
 5. **`/research-and-product-design`** for anything with a screen: a lightweight `/prototype` (UI) built with `impeccable` on top of the repo's existing design patterns (components, tokens, `DESIGN.md`), on a `prototype/<name>` branch, plus the journey graph (Archify; the same artifact as the saved UI screen-flow map). It raises **owner gate 2**. A side-by-side against a competitor is optional. Without a screen, `/prototype` answers a logic question.
 6. **`/to-spec`**, then **`/to-tickets` for large work only**.
