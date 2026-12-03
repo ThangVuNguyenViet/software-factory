@@ -133,7 +133,7 @@ module ticket_loop {
   }
 
   // The thread ends before a page with no question: it gave up, hit a limit or crashed. A Project thread fires no event when it ends
-  // (launch.py's `--event done` comes only from workers it launched, and autostart.launch is off).
+  // (launch.py's `--event done` comes only from workers it launched, and no worker is launched by the loop itself).
   action TheThreadStopsShort = all {
     ticket == "building",
     ticket' = "stopped",
