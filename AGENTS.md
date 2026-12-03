@@ -14,7 +14,7 @@ Its review artifact is optional. How this repository merges is in its own rules 
 
 ## software-factory merges locally, no PR (owner, 2026-11-26)
 
-This repository's own work merges locally to main: commit with `Closes #<n>`, `git fetch origin && git merge origin/main`, run the tests, `git push origin HEAD:main` (never force, never `--no-verify`). Do not open a PR or wait on a gate for the merge. This overrides the merge-through-ship rule in the table below for this repo only; other projects keep the block's rule: a review page and the person's Merge.
+This repository's own work merges locally to main: commit with `Closes #<n>`, `git fetch origin && git merge origin/main`, run the tests, `git push origin HEAD:main` (never force, never `--no-verify`). Since 2026-12-03 (owner) an agent session cannot push to main: `hooks/claude/git-guardrail` and `hooks/pre-push` block it, along with `git reset --hard` and `git branch -D` (the only blocks left; everything else is advisory), so an agent pushes its branch and reports, and the owner runs the push to main from his own terminal. Do not open a PR or wait on a gate for the merge. This overrides the merge-through-ship rule in the table below for this repo only; other projects keep the block's rule: a review page and the person's Merge.
 
 This repository's own rules, with what enforces each (`bin/sdlc rule-table --check AGENTS.md`, a static ship.json step):
 
