@@ -1,4 +1,5 @@
 """libexec/sync-main keeps a clone at origin/main by fast-forward only, and is never a blocker (real git in temp folders)."""
+
 import subprocess
 import tempfile
 import unittest
@@ -8,7 +9,9 @@ SCRIPT = Path(__file__).resolve().parent.parent / 'libexec' / 'sync-main'
 
 
 def git(cwd, *args):
-    return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(
+        ['git', '-c', 'user.name=t', '-c', 'user.email=t@t', *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout.strip()
 
 
 class SyncMain(unittest.TestCase):
@@ -73,6 +76,7 @@ class SyncMain(unittest.TestCase):
 
     def test_ship_merge_runs_it_after_a_merge_and_a_failure_is_only_a_note(self):
         import importlib.machinery, importlib.util, os, contextlib, io
+
         loader = importlib.machinery.SourceFileLoader('ship_merge_sync', str(SCRIPT.parent / 'ship-merge'))
         mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('ship_merge_sync', loader))
         loader.exec_module(mod)
