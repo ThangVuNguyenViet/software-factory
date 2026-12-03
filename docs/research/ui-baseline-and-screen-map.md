@@ -29,8 +29,8 @@ docs/ui/baseline/manifest.json         per image: sha256, base commit it was app
 
 ```json
 { "viewports": {"1440": [1440, 900], "390": [390, 844]},
-  "screens": [{ "id": "orders", "route": "/order", "files": ["src/pages/order/**", "src/lib/order/**"], "states": ["default", "empty"],
-                "shot": "tests/ui/orders.spec.ts" }],
+  "screens": [{ "id": "orders", "route": "/order", "entry": "src/pages/order.astro", "files": ["content/online/**"], "runtime": ["src/lib/online-order/**"],
+                "states": ["default", "empty"], "sample": null, "shot": "tests/ui/orders.spec.ts" }],
   "journeys": [{ "id": "place-order", "steps": ["menu", "orders", "checkout"] }],
   "edges": [{ "from": "menu", "to": "orders", "action": "Order online" }],
   "shared": ["src/components/**", "src/styles/**"] }
@@ -38,25 +38,28 @@ docs/ui/baseline/manifest.json         per image: sha256, base commit it was app
 
 The journey flow graph from `/research-and-product-design` (step 2) is this file drawn. That step now **writes** `journeys.json` instead of a one-off Archify spec, and Archify renders `journeys.html` from it. A new design round edits the same file.
 
+Each screen says how a diff reaches it, in three ways: `entry` (the page file; its import closure is followed), `files` (data the page reads that no import shows, such as `content/**`), and `runtime` (code the page only calls at run time, such as a server module behind an API route). `states` lists every state that gets a baseline image; a state the spec cannot reach does not appear. A screen with a dynamic route (`/beers/[slug]`) names a `sample` route that is shot (`/beers/<slug>`); with none, it has no spec.
+
 For Flutter, `route` is the go_router/zenrouter path or the widget name, `files` are `lib/features/<screen>/**`, and `shot` is the golden test file.
 
 ## Diff to affected screens (plain code, no model)
 
 1. `git diff --name-only <merge-base>..HEAD`.
-2. A file that matches a screen's `files` glob marks that screen. A file under `shared` marks every screen that imports it, found with the import graph `design/imports-ts.mjs` already builds. If the graph cannot tell, mark all screens and say so in the report.
+2. A file in the import closure of a screen's `entry`, or matching its `files` or `runtime` globs, marks that screen. (Built in baron: `scripts/ui/affected-screens.mjs`. In the first trial a server module the Order screen calls only through its API was reported as reaching no screen, which is why `runtime` exists.) A config or lockfile change (`everything`) marks every screen. A file under `shared` marks every screen that imports it, found with the import graph (baron's script follows `from`/`import` lines; `design/imports-ts.mjs` is the alternative). A changed `src` file that no screen reaches is listed as unmapped in the report and marks nothing.
 3. Marked screens, plus the neighbours one edge away when the diff changes `edges`, are the **affected set**. A diff that touches no UI glob (`ship.json` `ui.globs`) has an empty set and skips UI capture.
 4. The affected set is printed in the report as `Coverage: screens X, Y of N, widths 1440 and 390`.
 
 ## Compare a PR with the baseline
 
-- **Web:** one Playwright spec per screen (`shot`), run as `playwright test --grep @<screen>` for each affected screen only. `await expect(page).toHaveScreenshot('<state>-<viewport>.png')`, with `snapshotPathTemplate` pointed at `docs/ui/baseline/{arg}`. Fixed fonts, `animations: 'disabled'`, a fixed clock and seeded data.
+- **Web:** one Playwright spec per screen (`shot`), run as `playwright test --grep @<screen>` for each affected screen only. `await expect(page).toHaveScreenshot('<state>-<viewport>.png')`, with `snapshotPathTemplate` pointed at `docs/ui/baseline/{arg}`. Fixed fonts, `animations: 'disabled'`, a fixed clock and seeded data. **The baseline is made by the same command as the check**: the same spec, config, server and flags, with web fonts blocked (the page renders in the fallback fonts) and the dev server's overlay or toolbar removed. In baron's first run the Astro dev toolbar was in the first baseline and would have hidden real drift. A baseline made another way (a different browser, a screenshot script) is not accepted.
+- **Platform.** Baselines are made on macOS only, with the Chromium that Playwright installs. Rendering differs on Linux, so a Linux or CI run is a later step: a second set under `docs/ui/baseline/linux/` or a pinned container image, decided when the first CI run exists. Until then the check runs on the Mac only.
 - **Flutter:** golden tests per screen, `flutter test <shot> ` for the affected screens only, goldens in `docs/ui/baseline/`.
 - Result per image: same, changed, new, or **no baseline (inconclusive, not a pass)**. The changed images go to `pairs/<screen>-<state>-<viewport>-before.png` (copied from baseline, not recaptured) and `-after.png` (the PR's capture), the existing `pairs/` layout.
 - The independent UI reviewer reads only the changed pairs and the map edges around them, as today.
 
 ## Update the baseline on Merge
 
-On the owner's Merge, a script (plain code, in `ship merge` after the merge checks pass) copies the reviewed `-after` images into `docs/ui/baseline/`, rewrites `manifest.json` with the merged commit and PR number, and commits that to main as a follow-up. A reviewed image whose bytes no longer match what the owner saw does not promote. A PR that changes a screen but not its baseline stays failing, so a drifted baseline cannot hide. Rebase never triggers a recapture (owner's rule of 2026-11-25): the diff is mapped again, and only an affected screen whose base commit moved is re-shot.
+On the owner's Merge, a script (plain code, in `ship merge` after the merge checks pass) copies the reviewed `-after` images into `docs/ui/baseline/`, never by running Playwright's `--update-snapshots` (its default rewrites only images that differ beyond the tolerance, so small real changes would be skipped, and it would promote whatever the page renders at that moment rather than what the owner saw). It rewrites `manifest.json` with the merged commit and PR number, and commits that to main as a follow-up. A reviewed image whose bytes no longer match what the owner saw does not promote. A PR that changes a screen but not its baseline stays failing, so a drifted baseline cannot hide. Rebase never triggers a recapture (owner's rule of 2026-11-25): the diff is mapped again, and only an affected screen whose base commit moved is re-shot.
 
 ## What the review-artifact skill must change
 
@@ -64,6 +67,10 @@ On the owner's Merge, a script (plain code, in `ship merge` after the merge chec
 - The screen flow figure is `docs/ui/journeys.html`, with this PR's affected screens highlighted, instead of a redrawn flow.
 - The reviewer's report ends with the `Coverage:` line and the verdict for each changed pair. Unchanged screens are not shown.
 - No baseline for an affected screen means the PR says so and the first Merge creates it; it is not a pass.
+
+## What the first build showed (baron PR 154, 2026-12-03)
+
+One screen, `/pairing`, at 1440 and 390: map, diff script and spec, proved on a scratch branch (a column narrowed by 60 px: the script named the screen, the 1440 spec failed on 6% of pixels, 390 passed). It led to the five changes above: the `runtime` list, same-command baselines with fonts blocked and the toolbar removed, copy-not-update promotion, macOS-only with a later CI path, and per-screen `states` and a `sample` route. Still open: specs for the other screens and the Merge promotion script.
 
 ## Lens trial
 
