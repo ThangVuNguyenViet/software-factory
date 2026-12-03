@@ -3,8 +3,7 @@
     "project": "software-factory",
     "trackers": [
       "docs/wayfinder"
-    ],
-    "review_artifact": "optional"
+    ]
   },
   "hackathon": {
     "project": "hackathon",

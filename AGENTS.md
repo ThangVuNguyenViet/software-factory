@@ -1,11 +1,11 @@
 # AGENTS.md
 
 <!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/merge-checks.json there, never here) -->
-## software-factory: a green test pass, review artifact optional (owner, 2026-11-26)
+## software-factory: a review page before an owner PR, a green test pass to merge (owner, 2026-11-26, 2026-12-03)
 
-software-factory is exempt from the rule every other repository keeps (a review page and the person's Merge answer for each PR).
-Here a change needs a green test pass (`python3 -m unittest discover -s tests`, naming any failure that also fails on main) and every `Not done` bullet and `STUB(...)` linked to an open ticket.
-Its review artifact is optional. How this repository merges is in its own rules below; the flow is `WORKFLOW.md`.
+Every PR the person decides on has a review page for its head commit (the review-artifact skill), linked in the PR description: the page is how he decides.
+software-factory has no Merge gate and merges with `gh pr merge <n> --merge --match-head-commit <sha>`. A change needs a green test pass (`python3 -m unittest discover -s tests`, naming any failure that also fails on main) and every `Not done` bullet and `STUB(...)` linked to an open ticket.
+How this repository merges is in its own rules below; the flow is `WORKFLOW.md`.
 <!-- sdlc:end -->
 
 ## Work runs in Orca (owner, 2026-11-29)
