@@ -1,11 +1,20 @@
 # AGENTS.md
 
 <!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/merge-checks.json there, never here) -->
-## software-factory: a review page before an owner PR, a green test pass to merge (owner, 2026-11-26, 2026-12-03)
+## software-factory: how work runs here, and a green test pass to merge (owner, 2026-11-26, 2026-12-04)
 
-Every PR the person decides on has a review page for its head commit (the review-artifact skill): the PR's implementor builds it as the last step of its job, in `~/review-staging/<repo>-pr-<n>/` (never in the repo or on GitHub), and names its path in `worker_done`. The page is how he decides; it never holds up a merge here.
-software-factory has no Merge gate and merges with `gh pr merge <n> --merge --match-head-commit <sha>`. A change needs a green test pass (`python3 -m unittest discover -s tests`, naming any failure that also fails on main) and every `Not done` bullet and `STUB(...)` linked to an open ticket.
-How this repository merges is in its own rules below; the flow is `sdlc/WORKFLOW.md`.
+The flow, in order (owner, 2026-11-29; it is here because no agent reads `sdlc/WORKFLOW.md` in software-factory (`~/Workspace/software-factory/sdlc/WORKFLOW.md`) on its own; open that file only for detail):
+
+1. Research before inventing: reuse a fresh file in `docs/research/`, else a research worker (`research`, `peer-survey`, `ui-research` for big UI only).
+2. `/batch-grill-me`, then for anything with a screen `/research-and-product-design` (a `/prototype` on the repo's own design patterns).
+3. `/to-spec` (`/to-tickets` for large work). Owner gate 2: the owner reviews the spec and, for screen work, the prototype.
+4. Build with `/implement` (`/diagnosing-bugs` for a bug), `/tdd` where it can. Screen work loads `impeccable` and the repo's `DESIGN.md`. The implementor does not review its own work.
+5. Independent review when the coordinator asks for one: one fresh `code-reviewer` worker, one round. Its Must-Fix goes back to the same implementor session, which fixes and pushes.
+6. The implementor's last step: the review page for the PR's head with `/review-artifact`, in `~/review-staging/<repo>-pr-<n>/`, never in the repo or on GitHub
+   ("Review: none" when no reviewer ran). Name the page's path in `worker_done` and in the PR description's Review page line, with the head commit.
+7. software-factory has no Merge gate: merge with `gh pr merge <n> --merge --match-head-commit <sha>` after a green test pass (`python3 -m unittest discover -s tests`, naming any failure that also fails on main), never a push to main. The merge never waits on the page.
+
+The merge checks only print what a PR lacks (a ticket for each `Not done` bullet and `STUB(...)`, and the test pass); nothing blocks a merge (owner, 2026-12-03). How this repository merges is in its own rules below.
 <!-- sdlc:end -->
 
 ## Work runs in Orca (owner, 2026-11-29)

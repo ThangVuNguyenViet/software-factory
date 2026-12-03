@@ -74,11 +74,14 @@ class ReviewMode(unittest.TestCase):
             block = block_of(agents.read_text())
             for words in (
                 'review page',
-                'before/after slider',
-                'archify lifecycle graph',
-                'Built on top of',
-                'Reuse',
-                'three answers',
+                '/batch-grill-me',
+                '/to-spec',
+                '/implement',
+                '/review-artifact',
+                '~/review-staging/<repo>-pr-<n>/',
+                'worker_done',
+                'Review: none',
+                'nothing blocks a merge',
                 'orca orchestration gate-create',
                 '["Merge","Send back","Hold"]',
                 "person's Merge",
@@ -89,6 +92,11 @@ class ReviewMode(unittest.TestCase):
             ):
                 self.assertIn(words, block)
             self.assertNotRegex(block.lower(), r'optional|merge (it )?yourself|the owner merges')
+            self.assertNotRegex(
+                block,
+                r'refuse|sdlc-check|bin/sdlc check',
+                'no claimed refusal and no script a repository does not carry (owner, 2026-12-04)',
+            )
             self.assertTrue((Path(tmp) / '.github' / 'pull_request_template.md').exists())
             self.assertEqual(sync('check', tmp).returncode, 0)
 
@@ -103,7 +111,15 @@ class ReviewMode(unittest.TestCase):
             agents = repo(tmp, 'ThangVuNguyenViet/software-factory')
             sync('write', tmp)
             block = block_of(agents.read_text())
-            for words in ('green test pass', 'review page', 'owner PR', 'STUB'):
+            for words in (
+                'green test pass',
+                'review page',
+                '/review-artifact',
+                '~/review-staging/<repo>-pr-<n>/',
+                'worker_done',
+                'STUB',
+                'nothing blocks a merge',
+            ):
                 self.assertIn(words, block)
             self.assertNotIn('merge it yourself', block)
             self.assertNotRegex(block.lower(), r'optional|exempt')
