@@ -8,15 +8,31 @@ Step 2 of `sdlc/WORKFLOW.md`, before the grill, for every idea unless a reusable
 
 ## Spawn (run by the main session S2)
 
+Default (owner, 2026-12-03, item 146): Antigravity.
+
 ```sh
 orca orchestration worker-start --from <your session id> --spec-file <brief.md> \
-  --worktree new-child --agent pi --model anthropic/claude-sonnet-5-5 --effort medium \
+  --worktree new-child --repo <repo> --agent antigravity \
   --task-title "Research: <question>" --json
 ```
 
-- Model: Sonnet. Haiku (`anthropic/claude-haiku-5-5`, `--effort low`) only for pure page reads. Never Opus: research does not fill the Opus window.
+Orca picks the model (it has been gemini-4-hydrogen); pass no `--model` or `--effort`. The brief is the `research` skill's contract: primary sources, a URL for every claim, what was read in full versus skimmed, facts kept apart from inference, a could-not-verify section, one Markdown file `docs/research/<topic>.md` committed on the worker's branch (no push), under 3 pages, a verdict at the end. Add this line to the brief, word for word:
+
+> If the service answers with an account, quota or Terms-of-Service block, stop at once, do not retry, send worker_done saying blocked with the exact message.
+
+**Fallback, once.** If the worker reports blocked, the main session spawns the same brief with Sonnet and does not try Antigravity again in that run (no retries after a block):
+
+```sh
+orca orchestration worker-start --from <your session id> --spec-file <brief.md> \
+  --worktree new-child --repo <repo> --agent pi --model anthropic/claude-sonnet-5-5 --effort medium \
+  --task-title "Research: <question>" --json
+```
+
+- Sonnet; Haiku (`anthropic/claude-haiku-5-5`, `--effort low`) only for pure page reads. Never Opus: research does not fill the Opus window.
+- Why Antigravity is the default: it saves the owner's Claude tokens. Antigravity shows no token counters, so that saving is unmeasured.
 - Never `--on` (a remote environment) unless the owner says so.
 - Wait for its `worker_done`; do not poll.
+- Getting the file: the report names the worker's workspace path. The main session copies the file into its own branch, or asks the worker to push its branch.
 
 ## Skills it loads
 
@@ -35,7 +51,7 @@ The brief only: the question, the idea in the owner's words, and the repository.
 
 ## Output
 
-A Markdown file under `docs/research/` named like the existing ones (`research-<yymmdd>-<slug>.md`), committed on its own branch, and a one-line report through `worker_done` with the path. The main session reads the file, not the worker's chat.
+A Markdown file under `docs/research/` (`<topic>.md`, or like the existing names, `research-<yymmdd>-<slug>.md`), committed on its own branch, and a one-line report through `worker_done` with the path. The main session reads the file, not the worker's chat.
 
 ## Helpers
 
