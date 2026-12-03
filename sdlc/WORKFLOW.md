@@ -16,6 +16,8 @@ Matt Pocock's skills flow (`/ask-matt` is the full map) plus the owner's additio
 8. **Review page** (`/review-artifact`): before/after sliders, archify graphs, Built on top of, Reuse, the diff. It raises **owner gate 3**: `orca orchestration gate-create --task <id> --question "<owner/repo>#<pr> at <head sha>: Merge, Send back or Hold?" --options '["Merge","Send back","Hold"]'`.
 9. **Merge** through `bin/ship merge <pr> --commit <head>`, after the four merge checks.
 
+Writing copy for the owner (landing pages, UI strings, PR text): `/owner-voice` first. It reads `~/.agents/voice/owner.md` (his personal voice file, not in the repo) next to `humanizer` (as its voice sample) and `copywriting` (as its style input), and records the before/after pair whenever he edits generated copy.
+
 Visual review applies to the owner's app UI only, never to our own diagrams or pages (owner, 2026-12-03): do not screenshot, view, judge or fix the picture of a graph, flowchart, diagram, review page, explainer or chart we generate; check its build or finalize receipt, file size and contents instead.
 
 ## Sessions (advice, not rules)
