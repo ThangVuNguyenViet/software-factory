@@ -87,11 +87,17 @@ def _in_worktree(pr, branch, base, head, worktree, source, git):
     try:
         affected = set(json.loads(touched.stdout)['affected'])
     except (ValueError, KeyError):
-        return {'head': None, 'note': f'the baseline was not promoted: scripts/ui/affected-screens.mjs gave no answer ({touched.stderr.strip()[-150:]})'}
+        return {
+            'head': None,
+            'note': f'the baseline was not promoted: scripts/ui/affected-screens.mjs gave no answer ({touched.stderr.strip()[-150:]})',
+        }
     keep = [i for i in images if screen_of(i.name, screens) in affected]
     left = [i.name for i in images if i not in keep]
     if not keep:
-        return {'head': None, 'note': f'no UI baseline change: the diff touches no screen with an after image (left alone: {", ".join(left)})'}
+        return {
+            'head': None,
+            'note': f'no UI baseline change: the diff touches no screen with an after image (left alone: {", ".join(left)})',
+        }
     staged = Path(tempfile.mkdtemp(prefix='ship-pairs-'))
     try:
         for image in keep:

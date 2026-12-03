@@ -56,7 +56,9 @@ class ShipMerge(unittest.TestCase):
         self.addCleanup(env.stop)
         import ledger
 
-        quiet = mock.patch.object(ship_merge.ui_baseline, 'promote', lambda *args, **kwargs: {'head': None, 'note': None})  # promotion has its own tests
+        quiet = mock.patch.object(
+            ship_merge.ui_baseline, 'promote', lambda *args, **kwargs: {'head': None, 'note': None}
+        )  # promotion has its own tests
         quiet.start()
         self.addCleanup(quiet.stop)
         # the person's Merge for this head (fix 8, sf#412)
