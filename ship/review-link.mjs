@@ -25,7 +25,16 @@ export function gateLine(gate, commit) {
   if (gate.unrunnable) return `could not run here (${gate.unrunnable})`;
   if (gate.commit && commit && gate.commit !== commit) return `ran on \`${String(gate.commit).slice(0, 9)}\`, not on this commit`;
   if (gate.markdownOnly) return 'only Markdown changed, so no test ran';
-  return `${gate.ok ? 'passed' : 'FAILED'} on \`${String(gate.commit ?? commit).slice(0, 9)}\``;
+  return `${gate.ok ? 'passed' : 'FAILED'} on \`${String(gate.commit ?? commit).slice(0, 9)}\`${scopeNote(gate)}`;
+}
+
+/** What a step that narrowed its run to the change said (gate.json steps[].scope), so a page never reads a scoped pass as a full one. */
+export function scopeNote(gate) {
+  const scopes = (gate.steps ?? []).flatMap((step) => step.scope ?? []).filter((scope) => scope.summary);
+  if (!scopes.length) return '';
+  const full = scopes.some((scope) => scope.full);
+  const said = scopes.map((scope) => scope.summary).join('; ');
+  return gate.scoped ? ` (scoped: ${said}; the merge-time gate runs everything)` : full ? ` (${said})` : '';
 }
 
 /** The block for `link` showing `commit`. */

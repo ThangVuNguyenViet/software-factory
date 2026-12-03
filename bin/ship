@@ -321,6 +321,7 @@ def gate(args):
         previous.get('ok')
         and not previous.get('unrunnable')
         and not previous.get('staticOnly')
+        and not previous.get('scoped')
         and not args.unrunnable
         and not args.static
         and previous.get('commit') == head()
@@ -401,6 +402,11 @@ def gate(args):
         # The project's own environment for its checks (ship.json gateEnv, sf#150); a variable already set by the caller wins.
         for name, value in gate_env(config).items():
             os.environ.setdefault(name, value)
+        # A step that narrows its run to the change (vitest related, only the affected screens) says so by writing JSON into SHIP_SCOPE_DIR:
+        # {"summary": "ran 3 of 36 test files, 1 of 8 screens, 4 s vs 25 s", "full": false, "reason": "<why it ran everything>"}. It is kept in
+        # gate.json and read by the review page's gate line (ship/review-link.mjs).
+        scope_dir = report / 'scope'
+        os.environ['SHIP_SCOPE_DIR'] = str(scope_dir)
         changed = changed_files(base)
         whole = 'ship.json' in changed
         deadline = Deadline(gate_timeout(config))
@@ -421,8 +427,10 @@ def gate(args):
                 steps.append({'step': step['name'], 'static': step['static'], 'carried': carried['commit']})
                 continue
             print(f'ship: {step["name"]}', flush=True)
+            shutil.rmtree(scope_dir, ignore_errors=True)
             started = time.time()
             code = run_gate(step['run'], deadline)
+            scope = read_scope(scope_dir)
             steps.append(
                 {
                     'step': step['name'],
@@ -430,21 +438,33 @@ def gate(args):
                     'exitCode': code,
                     'seconds': round(time.time() - started),
                     **({'timedOut': True} if code == EXIT_TIMED_OUT else {}),
+                    **({'scope': scope} if scope else {}),
                 }
             )
+    scoped = any(not item.get('full') for step in steps for item in step.get('scope', []))
     result = {
         'ok': code == 0,
         'commit': head(),
         'base': base,
         'steps': steps,
+        **({'scoped': True} if scoped else {}),
         **({'staticOnly': True} if args.static else {}),
         **({'carriedFrom': carried['commit']} if any(step.get('carried') for step in steps) else {}),
         **({'timedOut': True} if code == EXIT_TIMED_OUT else {}),
     }
     (report / 'gate.json').write_text(json.dumps(result, indent=1))
-    if result['ok'] and not args.static:
+    if result['ok'] and not args.static and not scoped:
+        # A scoped pass says only that the changed files and affected screens pass: it never stands in for a full run (a later gate on
+        # the same files, a carry past a main merge), so it is neither cached nor carried.
         gate_cache_write(base, result)
         carry.keep_gate(change, result)
+    if scoped:
+        print(
+            'ship: this gate ran scoped ('
+            + '; '.join(item['summary'] for step in steps for item in step.get('scope', []) if item.get('summary'))
+            + '); it is not cached, and the merge-time gate runs everything.',
+            flush=True,
+        )
     failed = next((step['step'] for step in steps if step.get('exitCode')), None)
     print(f'gate {"passed" if code == 0 else f"FAILED at {failed}"}; report {report}')
     sys.exit(code)
@@ -566,6 +586,19 @@ def gate_cache_read(base):
     path = gate_cache_key(base)
     found = read_json(path) if path else None
     return found if isinstance(found, dict) and found.get('ok') and found.get('commit') else None
+
+
+def read_scope(directory):
+    """What a step wrote into SHIP_SCOPE_DIR about how it narrowed its run: a list of the JSON objects, [] when it wrote none. Never raises."""
+    found = []
+    for file in sorted(Path(directory).glob('*.json')) if Path(directory).is_dir() else []:
+        try:
+            item = json.loads(file.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(item, dict):
+            found.append({key: item[key] for key in ('summary', 'full', 'reason', 'command') if key in item})
+    return found
 
 
 def gate_cache_write(base, result):
