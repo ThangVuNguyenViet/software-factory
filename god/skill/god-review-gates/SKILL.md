@@ -45,6 +45,10 @@ implement -> review round 1 -> fixes by the **same** implementor -> review round
    `--no-pr` (plan or explainer cards) is refused when the Item links any PR in Orca or the round counter, or when its links cannot be read.
 7. **After Merge**: file every Should-Fix on the approval as an issue with its priority.
 
+## Design reviews (advice)
+
+The same one reviewer also checks design. It writes `designCheck: { reviewer, why }` and, when `yes` (the diff changes services, APIs, data models, queues, workflows or dataflow), `design.diagrams` (before and after Archify diagrams) and design Must-Fix items. `verify` does not check these; the review page reuses the diagrams and verdict. See `templates/reviewer-spec.md` step 6.
+
 ## UI reviews
 
 The reviewer writes `uiCheck: { derived, reviewer, why }`. When `reviewer` is `yes`, the manifest's `ui` block needs before/after per scenario, the Archify flow graph, goldens, the attestation, and `ui.visual`: three named widths (`{ name, width }`, each captured) and `hierarchy`, `spacing`, `clipping`, `consistency`, `accessibility`, each `{ result: pass|fail, note }`. A fail is a Must-Fix with `"visual": "<criterion>"`. A missing field is refused. Schema: `templates/review-manifest.schema.md`.

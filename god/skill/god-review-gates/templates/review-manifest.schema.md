@@ -20,6 +20,8 @@ Relative `path`s resolve from the manifest's directory.
   "claims": [{ "claim": "...", "verified": true, "how": "..." }],
   "checks": [{ "command": "pnpm test", "outcome": "pass 120/120", "alsoOnBase": false }],
   "uiCheck": { "derived": "yes | no (copy from the spec)", "reviewer": "yes | no", "why": "what in the diff a person sees, or why nothing" },
+  "designCheck": { "reviewer": "yes | no", "why": "which service, API, data model, queue, workflow or dataflow the diff changes, or why none (advice: not checked by verify)" },
+  "design": { "diagrams": [{ "kind": "system | workflow | dataflow", "which": "before | after", "path": "evidence/flow-after.svg", "sha256": "<hex>", "commit": "<base or head sha>" }] },
   "ui": {
     "scenarios": [{
       "id": "desk-phone", "name": "Review desk, phone",
@@ -46,6 +48,7 @@ Relative `path`s resolve from the manifest's directory.
 ```
 
 - `round` and `kind` are the spec's. A `reverify` round reports every Must-Fix id the spec lists in `reverify`; a `not-fixed` one is listed again in `mustFix` with the same id.
+- `designCheck` and `design` are advice: `verify` does not check them. A design Must-Fix is a `mustFix` item with `"design": "<what>"` and the same `path:line` rule. The review page reuses `design.diagrams`.
 - `uiCheck` is required on every review. Omit `ui` only when `uiCheck.reviewer` is `no`.
 - Every `visual.widths[].width` must be the viewport width of at least one scenario. A `fail` needs verdict `must-fix` and a Must-Fix item with `"visual": "<criterion>"`.
 - `shouldFix` never reopens review. Its items appear on the artifact and are filed with their priority after the owner's Merge.
