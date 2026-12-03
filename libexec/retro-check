@@ -4,13 +4,14 @@ recommendations were looked at first.
 
   sdlc retro-check REPORT.md [--json]
 
-A retro report is Markdown named retro-<yymmdd>-....md. It fails when:
+A retro report is Markdown named retro-<yymmdd>-....md. Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks &
+restriction"): it prints each problem as a warning and exits 0. It reports when:
   - it has no `## Recommendations` section (a heading starting `## Recommend`), or one of its top-level items (`- ` or `1. `) has
     neither an issue or PR link (https://github.com/<owner>/<repo>/issues/<n> or /pull/<n>, or <owner>/<repo>#<n>) nor `won't do:`
     with a reason;
   - it has no `## Earlier recommendations` section, or that section does not name each earlier retro-*.md in the same folder by file
     name.
-Exits 0 when it holds, 1 naming every problem.
+Always exits 0 (2 only for a missing file).
 """
 
 import argparse
@@ -92,12 +93,12 @@ def main(argv=None):
     if args.json:
         print(json.dumps({'report': str(report), 'ok': not said, 'problems': said}, indent=1))
     elif said:
-        print(f'{report}: the retro is not done:', file=sys.stderr)
+        print(f'{report}: warning (advisory): the retro is not done:', file=sys.stderr)
         for line in said:
             print(f'  - {line}', file=sys.stderr)
     else:
         print(f'{report}: every recommendation has a ticket or a reason, and the earlier retros were checked')
-    return 1 if said else 0
+    return 0
 
 
 if __name__ == '__main__':

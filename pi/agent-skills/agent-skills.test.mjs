@@ -24,7 +24,9 @@ test('links every Claude skill and a top-level skills/ folder into .agents/skill
   skill(join(dir, '.claude/skills'), 'ship-review');
   skill(join(dir, 'skills'), 'domain-explainer');
   mkdirSync(join(dir, '.claude/skills/not-a-skill'));
-  assert.equal(run(dir, '--check').status, 1);
+  const checked = run(dir, '--check');
+  assert.equal(checked.status, 0); // advisory since 2026-12-03 (owner): it names what drifted and exits 0
+  assert.match(checked.stderr, /out of date/);
   assert.equal(run(dir).status, 0);
   assert.equal(readlinkSync(join(dir, '.agents/skills/ship-review')), '../../.claude/skills/ship-review');
   assert.equal(readlinkSync(join(dir, '.agents/skills/domain-explainer')), '../../skills/domain-explainer');

@@ -1,5 +1,5 @@
 {
-  "about": "The merge checks and the repository list (owner, 2026-11-29: keep a check only if nothing else catches its risk). bin/sdlc check --gate merge runs the four checks below; bin/ship merge runs it before merging. bin/sdlc sync writes the review block into each repository's AGENTS.md. The order of the work lives in the skills and WORKFLOW.md, not here.",
+  "about": "ADVISORY since 2026-12-03 (owner: \"let's, for now, remove any kind of checks & restriction\"): the four checks below are reported by bin/sdlc check --gate merge and never stop a merge; bin/ship merge prints them as notes. The merge checks and the repository list (owner, 2026-11-29: keep a check only if nothing else catches its risk). bin/sdlc check --gate merge runs the four checks below; bin/ship merge runs it before merging. bin/sdlc sync writes the review block into each repository's AGENTS.md. The order of the work lives in the skills and WORKFLOW.md, not here.",
   "version": 2,
   "repos": [
     {

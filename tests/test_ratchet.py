@@ -134,10 +134,11 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(json.loads(self.baseline.read_text())['findings'], {'src/app.js': {'eqeqeq': 1, 'no-var': 1}})
         self.assertEqual(self.run_ratchet(out).returncode, 0)
 
-    def test_a_new_finding_fails_and_is_printed_with_the_linter_message(self):
+    def test_a_new_finding_warns_and_is_printed_with_the_linter_message(self):
         self.write_baseline({'src/app.js': {'no-var': 1}})
         done = self.run_ratchet(self.output(('no-var', 2), ('eqeqeq', 3)))
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory (owner, 2026-12-03): warns, never fails
+        self.assertIn('warning (advisory)', done.stdout)
         self.assertIn('src/app.js:3 eqeqeq: eqeqeq at 3', done.stdout)
         self.assertNotIn('no-var at 2', done.stdout)
 
@@ -145,10 +146,10 @@ class Ratchet(unittest.TestCase):
         self.write_baseline({'src/app.js': {'no-var': 1}})
         self.assertEqual(self.run_ratchet(self.output(('no-var', 40))).returncode, 0)
 
-    def test_one_more_of_a_known_rule_in_the_same_file_fails(self):
+    def test_one_more_of_a_known_rule_in_the_same_file_warns(self):
         self.write_baseline({'src/app.js': {'no-var': 1}})
         done = self.run_ratchet(self.output(('no-var', 2), ('no-var', 9)))
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)
         self.assertIn('2 now, 1 in the baseline', done.stdout)
 
     def test_a_removed_finding_passes_and_asks_to_shrink_the_baseline(self):
@@ -158,13 +159,14 @@ class Ratchet(unittest.TestCase):
         self.assertIn('--update', done.stdout)
         self.assertIn('1 fewer', done.stdout)
 
-    def test_update_may_only_shrink_the_baseline_unless_a_reason_is_given(self):
+    def test_update_warns_when_the_baseline_grows_without_a_reason_and_writes_it_anyway(self):
         self.write_baseline({'src/app.js': {'no-var': 1}})
         out = self.output(('no-var', 2), ('eqeqeq', 3))
-        refused = self.run_ratchet(out, '--update')
-        self.assertEqual(refused.returncode, 1)
-        self.assertIn('--allow-grow', refused.stderr)
-        self.assertEqual(json.loads(self.baseline.read_text())['findings'], {'src/app.js': {'no-var': 1}})
+        warned = self.run_ratchet(out, '--update')
+        self.assertEqual(warned.returncode, 0)  # advisory (owner, 2026-12-03)
+        self.assertIn('--allow-grow', warned.stdout)
+        self.assertEqual(json.loads(self.baseline.read_text())['findings'], {'src/app.js': {'eqeqeq': 1, 'no-var': 1}})
+        self.write_baseline({'src/app.js': {'no-var': 1}})
         self.assertEqual(self.run_ratchet(out, '--update', '--allow-grow', 'eqeqeq is new in eslint 9').returncode, 0)
         grown = json.loads(self.baseline.read_text())
         self.assertEqual(grown['findings'], {'src/app.js': {'eqeqeq': 1, 'no-var': 1}})
@@ -177,23 +179,23 @@ class Ratchet(unittest.TestCase):
         self.write_baseline({})
         self.assertEqual(self.run_ratchet(self.output(('eqeqeq', 3))).returncode, 0)
 
-    def test_an_expired_suppression_fails(self):
+    def test_an_expired_suppression_warns(self):
         (self.root / 'src/app.js').write_text(
             'const unused = 1;\n// ratchet-ignore eqeqeq until 2026-11-01: legacy API compares loosely\nif (a == 3) x();\n'
         )
         self.write_baseline({})
         done = self.run_ratchet(self.output(('eqeqeq', 3)))
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)
         self.assertIn('expired on 2026-11-01', done.stdout)
 
-    def test_a_suppression_without_a_reason_or_date_fails(self):
+    def test_a_suppression_without_a_reason_or_date_warns(self):
         (self.root / 'src/app.js').write_text('const unused = 1;\nif (a == 3) x(); // ratchet-ignore eqeqeq\n')
         self.write_baseline({})
         done = self.run_ratchet(self.output(('eqeqeq', 2)))
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)
         self.assertIn('needs a date and a reason', done.stdout)
 
-    def test_a_linter_that_crashes_without_findings_fails(self):
+    def test_a_linter_that_crashes_without_findings_warns(self):
         self.write_baseline({})
         done = subprocess.run(
             [
@@ -214,8 +216,9 @@ class Ratchet(unittest.TestCase):
             capture_output=True,
             env=self.env,
         )
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)
         self.assertIn('config not found', done.stderr)
+        self.assertIn('warning (advisory)', done.stdout)
 
 
 if __name__ == '__main__':

@@ -2,7 +2,7 @@
 """The merge checks of every factory repository (sdlc/merge-checks.json): four, read from GitHub and Orca, nothing written.
 
   sdlc-check [--repo OWNER/NAME ...] [--json FILE] [--md FILE] [--open]   the per-repo, per-PR table of the four checks
-  sdlc-check --gate merge --repo OWNER/NAME --pr N                       exit 1, naming each check the PR fails
+  sdlc-check --gate merge --repo OWNER/NAME --pr N                       advisory: says what the PR lacks, always exits 0
 
 The checks (owner, 2026-11-29: keep a check only if nothing else catches its risk):
   page    the PR description links a review page and names the head commit
@@ -11,7 +11,8 @@ The checks (owner, 2026-11-29: keep a check only if nothing else catches its ris
   gaps    each bullet under Not done / Still missing and each STUB(...) the PR adds links an open ticket
 
 A repository whose `review` is `optional` (software-factory) is not held to page and answer. Everything is read from GitHub over REST
-(`gh api -X GET`), never GraphQL. Exit 2 means GitHub could not be read. SDLC_GH replaces the gh binary (the tests use a fake),
+(`gh api -X GET`), never GraphQL. Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): the table
+and `--gate merge` report and exit 0, also when GitHub could not be read (that is said on stderr). SDLC_GH replaces the gh binary (the tests use a fake),
 SDLC_SPEC replaces sdlc/merge-checks.json, SHIP_ORCA_DB replaces Orca's database.
 """
 
@@ -246,11 +247,11 @@ def main(argv=None):
         try:
             problems = gate(gh, cycle, args.repo[0], args.pr)
         except Unreadable as error:
-            print(f'sdlc-check: GitHub could not be read: {error}', file=sys.stderr)
-            return 2
+            print(f'sdlc-check: GitHub could not be read, so nothing was checked (advisory): {error}', file=sys.stderr)
+            return 0
         if problems:
-            print(f'PR {args.pr} may not be merged: ' + '; '.join(problems))
-            return 1
+            print(f'advisory: PR {args.pr} lacks: ' + '; '.join(problems))
+            return 0
         print(f'PR {args.pr}: all {len(cycle["checks"])} merge checks pass')
         return 0
     wanted = [r for r in cycle['repos'] if not args.repo or r['slug'].lower() in {x.lower() for x in args.repo}]

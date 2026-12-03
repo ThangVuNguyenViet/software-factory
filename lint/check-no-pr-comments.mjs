@@ -51,9 +51,9 @@ export function findings(root) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const found = findings(process.argv[2] ?? process.cwd());
   if (found.length) {
-    console.error('No PR or issue comments from scripts (owner, 2026-11-17): print the text and keep it with ledger add_note '
-      + `so it is read from the ledger. Remove:\n${found.join('\n')}`);
-    process.exit(1);
+    console.error('warning (advisory since 2026-12-03): no PR or issue comments from scripts (owner, 2026-11-17): print the text and keep it with ledger add_note '
+      + `so it is read from the ledger. Found:\n${found.join('\n')}`);
+    process.exit(0);
   }
   console.log('No script posts a PR or issue comment.');
 }

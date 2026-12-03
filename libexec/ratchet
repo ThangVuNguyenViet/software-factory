@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Fails a linter only on findings a change adds, so a new linter can run on a codebase that already has hundreds of them.
+"""Reports a linter's findings only when a change adds them, so a new linter can run on a codebase that already has hundreds of them.
+Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): new findings, broken suppressions, a growing
+baseline and a linter that did not run are printed as warnings and the exit code is 0.
 
   ratchet --name <linter> --baseline <file.json> [--format eslint|ruff|dart|clippy] [--root DIR] [--update [--allow-grow REASON]] -- <command>
 
 Runs <command>, parses its machine output and counts findings per file and rule (not per line, so an edit above a finding does
-not make it new). It fails when a file has more of a rule than the baseline allows, and prints each finding of that file and rule
+not make it new). It warns when a file has more of a rule than the baseline allows, and prints each finding of that file and rule
 with the linter's message. Fewer than the baseline passes and asks for `--update`, which may only shrink the baseline unless
-`--allow-grow "<reason>"` says why; the reason is kept in the baseline. With no baseline yet, `--update` writes the first one.
+`--allow-grow "<reason>"` says why (without it a growing `--update` warns and still writes); the reason is kept in the baseline. With no baseline yet, `--update` writes the first one.
 
 The command must print, on stdout:
   eslint   eslint --format json
@@ -17,7 +19,7 @@ The command must print, on stdout:
 
 A finding can be suppressed by a comment on its line or the line above, which needs a date and a reason:
   // ratchet-ignore <rule> until 2026-12-31: <reason>
-A suppression past its date, or without a date and a reason, fails. RATCHET_TODAY replaces today's date, for tests.
+A suppression past its date, or without a date and a reason, warns. RATCHET_TODAY replaces today's date, for tests.
 """
 
 import argparse
@@ -173,11 +175,13 @@ def main():
         findings = parse(fmt, done.stdout, root)
     except Unparseable as error:
         sys.stderr.write(done.stderr[-2000:])
-        sys.exit(f'{label}: {error}; the command exited {done.returncode}.')
+        print(f'{label}: warning (advisory): {error}; the command exited {done.returncode}.')
+        return
     # A linter exits non-zero because it found something; non-zero with nothing found means it did not run.
     if not findings and done.returncode:
         sys.stderr.write(done.stderr[-2000:])
-        sys.exit(f'{label}: the command exited {done.returncode} and reported no findings, so it did not run.')
+        print(f'{label}: warning (advisory): the command exited {done.returncode} and reported no findings, so it did not run.')
+        return
 
     today = os.environ.get('RATCHET_TODAY') or datetime.date.today().isoformat()
     cache, kept, broken = {}, [], []
@@ -202,11 +206,11 @@ def main():
     if args.update:
         if broken:
             print('\n'.join(broken))
-            sys.exit(f'{label}: fix the suppressions above before updating the baseline.')
+            print(f'{label}: warning (advisory): the suppressions above no longer hold; the baseline is updated anyway.')
         if grown and previous is not None and not args.allow_grow:
             for file, rule, number, before in grown:
                 print(f'  {file} {rule}: {number} now, {before} in the baseline')
-            sys.exit(f'{label}: the baseline may only shrink; pass --allow-grow "<reason>" to record why it grows.')
+            print(f'{label}: warning (advisory): the baseline grows; pass --allow-grow "<reason>" to record why. Written anyway.')
         write_baseline(args.baseline, args.name, kept, previous, args.allow_grow if grown else None)
         print(f'{label}: baseline {args.baseline} now holds {len(kept)} findings.')
         return
@@ -223,7 +227,8 @@ def main():
         if broken:
             print(f'{label}: suppressions that no longer hold:')
             print('\n'.join(f'  {reason}' for reason in broken))
-        sys.exit(1)
+        print(f'{label}: warning (advisory), nothing is stopped.')
+        return
     shrink = f'; {fewer} fewer than the baseline, so shrink it: rerun with --update' if fewer else ''
     print(f'{label}: passed, {len(kept)} known findings and none new{shrink}.')
 

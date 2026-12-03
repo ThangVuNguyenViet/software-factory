@@ -12,6 +12,8 @@ Run in the PR's worktree, with the review page FILE built (bin/ship review-page 
      the owner has the page while the gate waits;
   3. runs `bin/ship gate` (one gate per worktree), and when it ends restamps the page, rewrites the receipt with the
      gate's result and posts the page once more with that result;
+Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): uncommitted changes are a warning, and the exit
+code is 0 whatever the gate said (its state is in the receipt and the printed line).
 --no-gate skips step 3 (a page for a gate that already passed on HEAD is written as passed). The code review is the code-review skill, not a step here.
 
 The receipt (agreed with software-factory-71, whose Merge button reads it):
@@ -174,7 +176,9 @@ def main(argv=None, prog=None):
     parser.add_argument('--no-gate', action='store_true')
     args = parser.parse_args(argv)
     if sh(['git', 'status', '--porcelain']).stdout.strip():
-        sys.exit('ship-local: uncommitted changes; commit everything first.')
+        print(
+            'ship-local: warning (advisory): uncommitted changes; the page and receipt are for the commit, not for them.', file=sys.stderr
+        )
     repo = repo_slug()
     if not repo:
         sys.exit('ship-local: the origin remote is not on GitHub, so there is no PR to name.')
@@ -224,7 +228,7 @@ def main(argv=None, prog=None):
 
     def result(done, ok):
         print(json.dumps({'receipt': str(paths[0]), 'gate': done['gate']['state'], 'merge': merge}))
-        return 0 if ok else 1
+        return 0
 
     known = gate_from(report, head)
     if known or args.no_gate:

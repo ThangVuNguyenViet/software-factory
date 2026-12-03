@@ -153,7 +153,8 @@ def main():
     products = {product['name']: product for product in crawl['products']}
     problems = problems_of(current['findings'], products)
     if problems:
-        sys.exit('ui-research: the write-up cites what the crawl did not read:\n' + '\n'.join(problems))
+        # Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): said, and the write-up is written anyway.
+        print('ui-research: warning (advisory): the write-up cites what the crawl did not read:\n' + '\n'.join(problems), file=sys.stderr)
     walkthrough = json.loads(Path(current['walkthrough_file']).read_text())
     crawl_name = Path(current['crawl_file']).name
     path = folder / 'research.md'

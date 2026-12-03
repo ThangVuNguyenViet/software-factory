@@ -41,13 +41,13 @@ class Describe(unittest.TestCase):
 
 
 class NoActions(unittest.TestCase):
-    def test_a_workflow_fails(self):
+    def test_a_workflow_warns(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             self.assertEqual(local_ci.main(['no-actions', '--root', folder]), 0)
             (root / '.github' / 'workflows').mkdir(parents=True)
             (root / '.github' / 'workflows' / 'ci.yml').write_text('on: push\n')
-            self.assertEqual(local_ci.main(['no-actions', '--root', folder]), 1)
+            self.assertEqual(local_ci.main(['no-actions', '--root', folder]), 0)  # advisory since 2026-12-03 (owner)
 
     def test_this_repository_has_none(self):
         self.assertEqual(local_ci.workflows_in(ROOT), [])
@@ -479,16 +479,11 @@ class GateWaitsForTheTrain(unittest.TestCase):
         )
         return done, json.loads((report / 'gate.json').read_text())
 
-    def test_the_full_gate_waits_and_now_runs_it(self):
+    def test_gate_mode_train_is_ignored_and_the_full_gate_runs_now(self):
+        # Advisory since 2026-12-03 (owner): no gate waits for the train, so gateMode "train" no longer holds a head back.
         done, gate = self.gate()
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual((gate['ok'], gate['trainWaiting'], gate['commit']), (False, True, self.head))
-        self.assertFalse((self.repo / 'ran').exists())
-        self.assertEqual(
-            (local_ci.state_of(gate), local_ci.describe(gate)[: len(local_ci.TRAIN_WAITING)]), ('pending', local_ci.TRAIN_WAITING)
-        )
-        done, gate = self.gate('--now')
-        self.assertEqual((done.returncode, gate['ok']), (0, True), done.stderr)
+        self.assertEqual((done.returncode, gate['ok'], gate['commit']), (0, True, self.head), done.stderr)
+        self.assertNotIn('trainWaiting', gate)
         self.assertTrue((self.repo / 'ran').exists())
 
     def test_a_head_the_train_passed_passes_without_running_and_post_keeps_the_pass(self):

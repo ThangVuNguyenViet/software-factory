@@ -13,7 +13,9 @@
 // The signature is an HMAC over the whole page with a key kept only on this machine (SHIP_PAGE_KEY, default ~/.dsh/state/ship-page.key,
 // made on first use with mode 0600, outside every repository, never committed; a key file inside a git checkout is refused). With no
 // key, every page fails the check with a message saying so: nothing passes unverified), in <meta name="ship-review" content="commit=SHA sig=HEX">. So a hand-written page, or a page edited after it was
-// stamped, fails pageProblem. It refuses to stamp when the gate did not pass on that sha or there is no Merge link.
+// stamped, fails pageProblem. Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): when the gate did
+// not pass on that sha it stamps the page with the gate's real state (failed) and warns, and a pageProblem on the stamped page is a
+// warning too; only a missing Merge link still stops it (the stamp cannot name the PR without one).
 // --gate-state queued|running|failed (libexec/ship-local, before and after the gate) stamps the page with that state and, when queued, its
 // place in the machine queue, so the owner has the page while the gate waits; such a page never passes pageProblem until the gate
 // passes and the page is stamped again. The Merge link comes from merge-link.txt (libexec/ship-local) or approval.md (request-approval). Only this
@@ -96,7 +98,7 @@ export function factsBlock({ commit, prUrl, merge, gate, gateState = 'passed', g
   const steps = (gate?.steps ?? []).filter((step) => !step.skipped && !step.notAffected).map((step) => step.step);
   const gateText = {
     passed: gate?.markdownOnly ? 'passed: only Markdown changed, so no test ran' : `passed${steps.length ? ` (${steps.join(', ')})` : ''}`,
-    failed: `failed${steps.length ? ` (${steps.join(', ')})` : ''}; this commit must not merge`,
+    failed: `failed${steps.length ? ` (${steps.join(', ')})` : ''}; not passed on this commit`,
     queued: `queued${gatePosition ? `, position ${gatePosition} in this Mac's gate queue` : ''}; this page is posted again when it ends`,
     running: 'running; this page is posted again when it ends',
   }[gateState];
@@ -125,7 +127,8 @@ export function factsFrom(report, gateState = 'passed') {
   if (!request?.commit || !request.pr) throw new Error(`${report}/request.json names no commit and PR; run bin/ship request-approval --pr N first.`);
   const gate = JSON.parse(read('gate.json') || 'null');
   if (gateState === 'passed' && (!gate?.ok || gate.staticOnly || gate.unrunnable || gate.commit !== request.commit)) {
-    throw new Error(`the gate has not passed on ${request.commit.slice(0, 9)} (${report}/gate.json); run bin/ship gate on the PR head first.`);
+    console.error(`stamp: warning (advisory): the gate has not passed on ${request.commit.slice(0, 9)} (${report}/gate.json); the page says so.`);
+    gateState = 'failed';
   }
   const merge = read('merge-link.txt').trim() || (read('approval.md').match(/\]\((https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/merge\?[^)\s]+)\)/) ?? [])[1];
   const link = merge && mergeLinks(merge)[0];
@@ -153,7 +156,7 @@ async function main(argv) {
   const link = mergeLinks(facts.merge)[0];
   const problem = pageProblem(page, facts.commit, link);
   // A page for a gate that has not passed yet is stamped and posted, but never counts as reviewed (pageProblem names the gate).
-  if (problem && !(gateState !== 'passed' && /shows the gate/.test(problem))) throw new Error(problem);
+  if (problem && !(facts.gateState !== 'passed' && /shows the gate/.test(problem))) console.error(`stamp: warning (advisory): ${problem}`);
   console.log(JSON.stringify({ page, commit: facts.commit, pr: facts.prUrl, merge: facts.merge}));
 }
 

@@ -49,7 +49,7 @@ test('the CLI fails on a prompt and a worker brief that link a .md, and names th
   });
   try {
     const done = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
-    assert.equal(done.status, 1);
+    assert.equal(done.status, 0); // advisory since 2026-12-03 (owner): findings are printed, the exit code is 0
     assert.match(done.stderr, /\.orca\/prompts\/p\.md:1:/);
     assert.match(done.stderr, /docs\/agents\/brief\.md:1:/);
     assert.doesNotMatch(done.stderr, /ok\.profile\.yaml/);

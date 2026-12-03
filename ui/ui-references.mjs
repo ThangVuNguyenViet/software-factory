@@ -5,14 +5,14 @@
 //   ui-references [--base REF] [--body FILE]
 //
 // Run from a project checkout. The UI files are ship.json → "ui": {"globs": [...]} (repository paths; "exempt" adds files that are
-// not UI; "big" tunes ui.big, see references.mjs). A small UI change passes. When a big change from the merge base with REF (default origin/main) to HEAD touches UI files, it fails unless:
+// not UI; "big" tunes ui.big, see references.mjs). A small UI change passes. When a big change from the merge base with REF (default origin/main) to HEAD touches UI files, it warns unless:
 //   - the change adds or updates a references.json under ui.research (default docs/research/ui), one per topic folder, with at least
 //     ui.minReferences (default 3) complete references: an http(s) "url", a "screenshot" file committed beside it, and one-line
 //     "takeaway" and "avoid";
 //   - the PR description cites the url of each of those references. The description is the pull_request event's body in CI
 //     (GITHUB_EVENT_PATH), the file --body names, or `gh pr view --json body` for the branch. Before a PR exists the description
 //     check is skipped and said so.
-// procedures/ui-research writes the file. Exit 0 passes, 1 fails, 2 bad usage.
+// procedures/ui-research writes the file. Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): a missing or incomplete set of references prints a warning and the exit code is 0; 2 is still bad usage.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
@@ -72,10 +72,10 @@ function main() {
   const research = config.research.replace(/\/$/u, '');
   const files = changed.filter((file) => file.startsWith(`${research}/`) && file.endsWith('/references.json') || file === `${research}/references.json`);
   const fail = (why) => {
-    console.error(`ui-references: this is a big UI change (${big}): ${shown}${ui.length > 5 ? ` and ${ui.length - 5} more` : ''}.`);
+    console.error(`ui-references: warning (advisory, nothing stops): this is a big UI change (${big}): ${shown}${ui.length > 5 ? ` and ${ui.length - 5} more` : ''}.`);
     console.error(why);
     console.error(`Run software-factory ${RESEARCH_PROCEDURE}, commit its references.json and screenshots under ${research}/<topic>/, and cite each reference's url in the PR description.`);
-    return 1;
+    return 0;
   };
   if (!files.length) return fail(`No references.json under ${research}/ is added or updated by this change.`);
   const read = files.map((file) => ({ file, ...readReferences(join(root, file), config.minReferences) }));

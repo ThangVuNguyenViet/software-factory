@@ -7,6 +7,9 @@ The owner's Merge is an Orca decision gate (owner, 2026-11-29): the review-artif
 head, and records the answer in the ship ledger (loop/scripts/ledger.py decisions/) so it outlives the database. Orca does not record
 who resolved a gate; the gate is the person's answer relayed by the coordinator.
 
+Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): `merge_refusal` still says why a merge would
+have been refused, and its callers (libexec/ship-merge, libexec/gh-shim) print that as a note and merge anyway.
+
 Runs on macOS's /usr/bin/python3 (3.9).
 """
 

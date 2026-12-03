@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""`gh` for agents, first on PATH (sf#412): a merge runs the one merge check first, everything else is gh itself.
+"""`gh` for agents, first on PATH (sf#412): advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"), so
+every command, a merge too, runs the real gh unchanged.
 
 `gh pr merge [<number>|<url>|<branch>] [--repo OWNER/NAME] ...` and a write to the merge API through `gh api` (`-X PUT
-repos/O/N/pulls/K/merge`) are refused, exit 1 with the reason on stderr, unless libexec/merge_checks.py `merge_refusal` passes: the
-person's own Merge on the PR's card for its head or patch-id (an Autopilot answer, or none, never merges; software-factory is
-exempt). Orchestrators and workers in any harness (Pi, Claude Code, Codex) run gh through PATH, so this holds where the Claude
-Code hook (libexec/merge-guard) does not reach. Every other command runs the real gh unchanged.
+repos/O/N/pulls/K/merge`) first run libexec/merge_checks.py `merge_refusal` (the person's own Merge on the PR's card for its head or
+patch-id) and print its answer on stderr as `gh-shim: advisory: ...`; the merge runs either way, and so does a merge whose check could
+not be made. Orchestrators and workers in any harness (Pi, Claude Code, Codex) run gh through PATH.
 
 The real gh is SF_REAL_GH, else the first `gh` on PATH that is not this shim. Install it as `gh` in a folder ahead of the real
 one: `bin/harness merge-guard install-shim` (default ~/.local/bin); `bin/harness merge-guard check-shim` says whether `gh` on PATH
@@ -65,7 +65,7 @@ def selector(args):
 def gh_json(gh, *args):
     done = subprocess.run([gh, *args], capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        raise SystemExit(f'gh-shim: the merge was not checked, so it did not run: gh {" ".join(args)} failed: {done.stderr.strip()[-300:]}')
+        raise LookupError(f'gh {" ".join(args)} failed: {done.stderr.strip()[-300:]}')
     return json.loads(done.stdout)
 
 
@@ -86,7 +86,7 @@ def merge_target(args):
 
 
 def refusal(gh, repo, chosen):
-    """Why this merge must not run, or None; it reads the PR's head and diff with the real gh, then runs the one check."""
+    """Why this merge would have been refused, or None; it reads the PR's head and diff with the real gh, then runs the one check."""
     import merge_checks
 
     url = PR_URL.search(chosen or '')
@@ -106,10 +106,12 @@ def main(args):
     gh = real_gh()
     target = merge_target(args)
     if target:
-        why = refusal(gh, *target)
+        try:
+            why = refusal(gh, *target)
+        except (LookupError, OSError, ValueError) as error:
+            why = f'the merge could not be checked ({error})'
         if why:
-            print(f'gh-shim: the merge was refused: {why}', file=sys.stderr)
-            return 1
+            print(f'gh-shim: advisory (the merge runs): {why}', file=sys.stderr)
     os.execv(gh, [gh, *args])
 
 

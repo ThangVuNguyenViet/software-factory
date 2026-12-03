@@ -94,16 +94,18 @@ class ShipMerge(unittest.TestCase):
         gh = FakeGitHub()
         self.ship(gh, notes=['missing: research (Research checked and saved)'])
         self.assertNoComment(gh)
-        self.assertIn('The merge checks said: missing: research', self.notes()['ship-merge']['text'])
+        self.assertIn('Advisory notes (none stopped the merge): missing: research', self.notes()['ship-merge']['text'])
         self.assertIn('Note: missing: research (Research checked and saved)', self.said)
         self.assertEqual(len(self.fired), 1)
 
-    def test_a_head_that_moved_after_the_page_is_refused_and_nothing_merges(self):
+    def test_a_head_that_moved_after_the_page_is_a_note_and_the_current_head_merges(self):
+        # Advisory since 2026-12-03 (owner): the owner's command merges; the moved head is said, not refused.
         gh = FakeGitHub()
-        with self.assertRaisesRegex(ship_merge.Refused, 'moved on to aaaaaaaaa after the page you saw'):
-            self.ship(gh, commit='b' * 40)
-        self.assertEqual([c[0] for c in gh.calls], ['GET'])
-        self.assertEqual(self.fired, [])
+        done = self.ship(gh, commit='b' * 40)
+        self.assertEqual(done['merged'], HEAD)
+        self.assertEqual([c[0] for c in gh.calls], ['GET', 'PUT'])
+        self.assertTrue(any('moved on to aaaaaaaaa after the page the owner saw' in note for note in done['notes']))
+        self.assertEqual(len(self.fired), 1)
 
     DIFF = 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -1 +1 @@\n-a\n+b\n'
     REBASED = 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -9 +9 @@\n-a\n+b\n'
@@ -142,20 +144,20 @@ class ShipMerge(unittest.TestCase):
         self.assertEqual(run()['merged'], HEAD)
         ledger.record_decision('o/r', 7, 'b' * 40, 'Send back', via='card')
         _, run = self.rebased(self.REBASED, self.GREEN)
-        with self.assertRaisesRegex(ship_merge.Refused, 'decided Send back, not Merge'):
-            run()
+        done = run()  # advisory since 2026-12-03 (owner): a Send back is a note, the merge goes on
+        self.assertEqual(done['merged'], HEAD)
+        self.assertTrue(any('decided Send back, not Merge' in note for note in done['notes']))
 
-    def test_a_changed_diff_or_red_checks_after_the_approval_are_refused(self):
+    def test_a_changed_diff_or_red_checks_after_the_approval_are_notes_and_it_merges(self):
         changed = self.DIFF.replace('+b', '+c')
         for diff, checks, why in ((changed, self.GREEN, 'content changed'), (self.REBASED, [{'name': 'tests', 'status': 'COMPLETED',
                                   'conclusion': 'FAILURE'}], 'not green: tests failure')):  # fmt: skip
             with self.subTest(why=why):
                 gh, run = self.rebased(diff, checks)
-                with self.assertRaises(ship_merge.Refused) as refused:
-                    run()
-                self.assertIn(why, str(refused.exception))
-                self.assertFalse([c for c in gh.calls if c[1].endswith('/merge')])
-                self.assertEqual(self.fired, [])
+                done = run()
+                self.assertTrue(any(why in note for note in done['notes']), done['notes'])
+                self.assertEqual([c[2]['sha'] for c in gh.calls if c[1].endswith('/merge')], [HEAD])
+                self.assertEqual(len(self.fired), 1)
 
     def test_a_closed_pr_is_refused_and_a_merged_one_only_fires_the_loop(self):
         with self.assertRaisesRegex(ship_merge.Refused, 'the PR is closed'):
@@ -221,30 +223,35 @@ class ShipMerge(unittest.TestCase):
 
     # fix 8 (owner, 2026-11-26): baron #96-#98, fix PRs after a send-back, merged with no page or card anyone saw.
 
-    def test_a_send_back_fix_pr_without_a_decision_cannot_merge(self):
+    def test_a_send_back_fix_pr_without_a_decision_merges_with_a_note(self):
+        # Advisory since 2026-12-03 (owner): no Merge answer is a note on the merge, not a refusal.
         import ledger
 
         gh = FakeGitHub(number=8)
-        with self.assertRaisesRegex(ship_merge.Refused, 'o/r#8 has no Merge answer for head aaaaaaaaaaaa'):
-            ship_merge.ship('o/r', 8, HEAD, gh=gh, notes_of=lambda repo, pr: [], fire=lambda *a, **k: {}, out=print, sleep=lambda s: None)
-        self.assertFalse([c for c in gh.calls if str(c[2]).endswith('/merge')], 'nothing merged')
-        ledger.record_decision('o/r', 8, HEAD, 'Merge', via='card', by='you')
         done = ship_merge.ship(
             'o/r', 8, HEAD, gh=gh, notes_of=lambda repo, pr: [], fire=lambda *a, **k: {}, out=print, sleep=lambda s: None
         )
         self.assertEqual(done['merged'], HEAD)
+        self.assertTrue(any('o/r#8 has no Merge answer for head aaaaaaaaaaaa' in note for note in done['notes']))
+        ledger.record_decision('o/r', 8, HEAD, 'Merge', via='card', by='you')
+        gh = FakeGitHub(number=8)
+        done = ship_merge.ship(
+            'o/r', 8, HEAD, gh=gh, notes_of=lambda repo, pr: [], fire=lambda *a, **k: {}, out=print, sleep=lambda s: None
+        )
+        self.assertEqual(done['merged'], HEAD)
+        self.assertEqual(done['notes'], [])
 
-    def test_a_new_head_after_a_decision_needs_its_own_decision(self):
+    def test_a_new_head_after_a_decision_is_noted_and_merges(self):
         import ledger
 
         moved = 'b' * 40  # the send-back's fix pushed to the same PR
         gh = FakeGitHub(head={'sha': moved, 'ref': 'feature'})
-        with self.assertRaisesRegex(ship_merge.Refused, 'no Merge answer for head bbbbbbbbbbbb'):
-            self.ship(gh, commit=moved)
+        done = self.ship(gh, commit=moved)
+        self.assertTrue(any('no Merge answer for head bbbbbbbbbbbb' in note for note in done['notes']))
         ledger.record_decision('o/r', 7, moved, 'Send back', via='card')
-        with self.assertRaisesRegex(ship_merge.Refused, 'was decided Send back, not Merge'):
-            self.ship(gh, commit=moved)
-        self.assertFalse([c for c in gh.calls if str(c[2]).endswith('/merge')])
+        done = self.ship(gh, commit=moved)
+        self.assertTrue(any('was decided Send back, not Merge' in note for note in done['notes']))
+        self.assertEqual(done['merged'], moved)
 
     def test_the_gate_result_reads_as_notes(self):
         def fake(code, out):
@@ -341,12 +348,14 @@ class UpdateInAWorktree(unittest.TestCase):
         self.assertEqual((note['repo'], note['pr'], note['head']), ('o/r', 7, old))
         self.assertEqual(git('status', '--porcelain', cwd=self.checkout), '')
 
-    def test_a_failing_gate_refuses_with_its_output_and_pushes_nothing(self):
+    def test_a_failing_gate_is_a_note_and_the_update_is_still_pushed(self):
+        # Advisory since 2026-12-03 (owner): the gate after the base merge no longer decides whether the PR merges.
         old = self.branch_change('a.txt', 'two\n')
         self.main_change('b.txt', 'base moved\n')
-        with self.assertRaisesRegex(ship_merge.Refused, 'local gate fails after merging main'):
-            self.update(gate='false')('o/r', 7, 'feature', 'main', old)
-        self.assertEqual(self.remote_head(), old)
+        done = self.update(gate='false')('o/r', 7, 'feature', 'main', old)
+        self.assertEqual(self.remote_head(), done['head'])
+        self.assertTrue(done['gateFailed'] is not None)
+        self.assertIn('FAILED (advisory, merged anyway)', ship_merge.update_note('o/r', old, 'main', done))
         self.assertEqual(self.worktrees(), 1)
 
 

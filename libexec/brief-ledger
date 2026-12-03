@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """The brief ledger: every line of a client's use-case brief is one row, so a line nobody ticketed cannot disappear (sf#204).
+Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): `check`, `fit-check` and `set` print what
+used to be a refusal as a warning and go on (exit 0; `set` saves the row anyway). Only unreadable input (no such ledger or row, a quote
+missing from the brief at `init`) still stops, as there is nothing to act on.
 
   brief-ledger init <brief> --case ID [--quotes FILE] [--dir requirements] [--title T]
         writes <dir>/<ID>.json: one row per brief line. Without --quotes each sentence and bullet of the brief is a line; with --quotes
@@ -10,14 +13,14 @@
         removed lines, then each ledger row the change touches. --apply writes them: a changed or removed row goes back to `not`
         (its tickets move to `was_tickets`) until a ticket covers it again, and an added line becomes a new `not` row.
   brief-ledger check [ID ...] [--dir requirements]
-        exit 1 naming each problem: an unknown status, a duplicate id, a quote no longer in its source, a `parked` row whose
+        warns, naming each problem (exit 0): an unknown status, a duplicate id, a quote no longer in its source, a `parked` row whose
         `decision` does not name the owner, the date and a link to the owner's message or decision card, and a handoff ask
         (<dir>/handoffs/*.md) with no `->` answer.
   brief-ledger report [ID ...] [--dir requirements] [--json]
         the coverage count per case, for example `SALES-1: 7 of 62 built (30 part, 25 not, 0 parked)`.
   brief-ledger set <ROW-ID> [--status S] [--ticket N ...] [--decision-by WHO --decision-date D --decision-link URL] [--dir requirements]
         changes one row, so no agent edits the JSON by hand. `--status built` needs `--pr N --repo OWNER/NAME`: a merged PR whose
-        description or ticket covers the row (`Covers:`), and no STUB in the checkout may name it.
+        description or ticket covers the row (`Covers:`), and no STUB in the checkout should name it (a warning, the row is set anyway).
   brief-ledger stubs [--json]
         every `STUB(<ROW-ID>)` declared in the checkout's code: a line the build fakes (for example replies composed in code), which
         the review page shows in red and which keeps that row from `built`.
@@ -30,12 +33,12 @@
         feature graded 1 (fits the brief), 2 (on par with competitors, names them) or 3 (our own addition; a feature with no brief phrase is
         3 by default). --show prints the table and the screen count. --seen records that the owner saw it, which design waits for.
   brief-ledger fit-check <ID> [--design] [--dir requirements]
-        exit 1 on a priority-1 feature with no brief phrase, a priority-2 with no competitor, a brief row no screen serves (unless parked),
+        warns (exit 0) on a priority-1 feature with no brief phrase, a priority-2 with no competitor, a brief row no screen serves (unless parked),
         a feature on a screen that is not listed; --design also needs the owner to have seen the table (nothing is designed before).
   brief-ledger handoff <transcript ...> [--dir requirements] [--out FILE] [--since ISO]
         when work moves between harnesses, pulls every message a person wrote from the transcripts (Claude Code and Pi .jsonl, AO's
         Pi sessions, or a plain {"role","text","ts"} .jsonl), not only one kind, into one checklist. Every message that names a case,
-        a row, the brief or the UI is an ask and needs `-> <ROW-ID>`, `-> <ticket link or #n>` or `-> none: <why>`; check fails until
+        a row, the brief or the UI is an ask and needs `-> <ROW-ID>`, `-> <ticket link or #n>` or `-> none: <why>`; check warns until
         each has one.
 
 A brief is a Markdown file of `### <ID> — <title>` sections with `**Problem.**`, `**Outcomes.**`, `**Users.**`, `**Data.**` and
@@ -376,8 +379,8 @@ def check(args):
             found += [f'{case}: {p}' for p in fit_problems(ledger)]
     found += handoff_problems(args.dir)
     if found:
-        print('brief-ledger check failed:\n' + '\n'.join(f'- {p}' for p in found))
-        return 1
+        print('brief-ledger check: warning (advisory), problems found:\n' + '\n'.join(f'- {p}' for p in found))
+        return 0
     print(f'brief-ledger: {len(cases)} ledger{"s" * (len(cases) != 1)} pass')
     return 0
 
@@ -411,8 +414,7 @@ def set_row(args):
     if args.status == 'built':
         why = built_problem(args.row, args.pr, args.repo, args.dir)
         if why:
-            print(why)
-            return 1
+            print(f'warning (advisory, set anyway): {why}')
     if args.status:
         entry['status'] = args.status
     if args.ticket:
@@ -421,8 +423,7 @@ def set_row(args):
         entry['decision'] = {'by': args.decision_by, 'date': args.decision_date, 'link': args.decision_link}
     problems = problems_of({**ledger, 'lines': [entry]}, args.dir)
     if problems:
-        print('\n'.join(problems))
-        return 1
+        print('\n'.join(f'warning (advisory, saved anyway): {p}' for p in problems))
     save(args.dir, ledger)
     print(f'{args.row}: {entry["status"]}' + (f', tickets {", ".join(map(str, entry["tickets"]))}' if entry['tickets'] else ''))
     return 0
@@ -741,8 +742,8 @@ def fit_cmd(args):
 def fit_check(args):
     found = fit_problems(load(args.dir, args.case), design=args.design)
     if found:
-        print('brief-ledger fit-check failed:\n' + '\n'.join(f'- {p}' for p in found))
-        return 1
+        print('brief-ledger fit-check: warning (advisory), problems found:\n' + '\n'.join(f'- {p}' for p in found))
+        return 0
     print(f'brief-ledger: the {args.case} brief-fit table passes')
     return 0
 

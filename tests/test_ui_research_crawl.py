@@ -118,7 +118,8 @@ class Crawl(unittest.TestCase):
         if ok:
             self.assertEqual(run.returncode, 0, run.stderr)
             return json.loads(run.stdout)
-        self.assertNotEqual(run.returncode, 0)
+        # ok=False: what used to stop the step is a warning on stderr now (advisory since 2026-12-03, owner), and it exits 0.
+        self.assertEqual(run.returncode, 0, run.stderr)
         return run.stderr
 
     def crawl(self, **env):
@@ -224,7 +225,7 @@ class Crawl(unittest.TestCase):
         self.assertIn("Acme: no flow for the job 'Refund an order' (refund)", error)
         locked = {'flow': 'Take an order', 'job': 'order', 'status': 'needs-account', 'account': 'a free Acme workspace', 'steps': []}
         error = self.refused(out['crawl_file'], [flows[0], flows[1], locked, flows[3], flows[4]])
-        self.assertIn('stop and ask the owner for these accounts', error)
+        self.assertIn('these accounts are still needed from the owner', error)
         self.assertIn('Acme, Take an order: needs a free Acme workspace', error)
         error = self.refused(out['crawl_file'], [{'flow': 'Acme', 'status': 'declined', 'steps': []}])
         self.assertIn("declined without the owner's answer", error)

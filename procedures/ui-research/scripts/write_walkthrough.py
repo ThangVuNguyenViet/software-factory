@@ -157,16 +157,24 @@ def main():
     crawl = json.loads(Path(current['crawl_file']).read_text())
     products = [product['name'] for product in crawl['products']]
     problems, asks = problems_of(current['jobs'], current['walks'], products, folder)
+    # Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): both are said, and the walkthrough is written anyway.
     if problems:
-        sys.exit('ui-research: the walkthrough is not complete:\n' + '\n'.join(problems))
+        print('ui-research: warning (advisory): the walkthrough is not complete:\n' + '\n'.join(problems), file=sys.stderr)
     if asks:
-        sys.exit(
-            'ui-research: stop and ask the owner for these accounts (never skip a flow, never type a password; the owner signs in, '
-            "then finish the flow and run this step again, or record the owner's no as declined):\n" + '\n'.join(asks)
+        print(
+            'ui-research: warning (advisory): these accounts are still needed from the owner (never type a password; the owner signs in, '
+            "then finish the flow and run this step again, or record the owner's no as declined):\n" + '\n'.join(asks),
+            file=sys.stderr,
         )
-    record = {'jobs': current['jobs'], 'products': current['walks'], 'matrix': matrix_of(current['jobs'], current['walks'])}
     path = folder / 'walkthrough.json'
-    path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + '\n')
+    try:
+        record = {'jobs': current['jobs'], 'products': current['walks'], 'matrix': matrix_of(current['jobs'], current['walks'])}
+        path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + '\n')
+    except (AttributeError, KeyError, TypeError) as error:
+        # An incomplete walk can leave nothing to build the matrix from; the warnings above say what is missing.
+        print(f'ui-research: warning (advisory): walkthrough.json was not written ({type(error).__name__}: {error}).', file=sys.stderr)
+        finish(walkthrough_file=None, flows=0)
+        return
     finish(walkthrough_file=str(path), flows=sum(len(walk['flows']) for walk in current['walks']))
 
 

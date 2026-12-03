@@ -19,11 +19,11 @@ def guard(command):
 
 
 class GitGuardrail(unittest.TestCase):
-    def test_work_losing_commands_and_pushes_to_main_are_refused(self):
+    def test_work_losing_commands_and_pushes_to_main_are_noticed_and_allowed(self):
         for command in ('git reset --hard', 'cd a && git -C /tmp/r reset --hard HEAD', 'git clean -xdf', 'git branch -D x',
                         'git checkout -- .', 'FOO=1 git restore .', 'git push --force origin x', 'git push -f',
                         'git push origin +x', 'git push origin HEAD:main', 'git status; git reset --hard'):  # fmt: skip
-            self.assertEqual(guard(command), 2, command)
+            self.assertEqual(guard(command), 0, command)  # advisory (owner, 2026-12-03): the call runs
 
     def test_everyday_git_and_mentions_pass(self):
         for command in ('git push -u origin HEAD', 'git push --force-with-lease origin feat/x', 'git clean -n', 'git branch -d x',
@@ -70,13 +70,13 @@ class PrePush(unittest.TestCase):
         self.assertIn('already passed', done.stderr)
         self.assertEqual(self.runs(), 1)
 
-    def test_a_failing_check_stops_the_push(self):
+    def test_a_failing_check_warns_and_the_push_goes_ahead(self):
         (self.repo / 'ship.json').write_text(json.dumps({'steps': [{'name': 'lint', 'run': 'exit 4', 'static': True}]}))
         self.git(self.repo, 'switch', '-q', '-c', 'feat/z')
         self.git(self.repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qam', 'break')
         done = self.git(self.repo, 'push', 'origin', 'feat/z')
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('FAILED "lint"', done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('WARNING "lint" failed', done.stderr)
 
 
 if __name__ == '__main__':

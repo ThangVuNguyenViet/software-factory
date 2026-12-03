@@ -166,8 +166,8 @@ export async function main(args) {
     problems.push(...(await checkText(named, text)).map((line) => (named === name ? line : line.replace(named, name))))
   }
   if (problems.length) {
-    console.error(`${problems.join('\n')}\n\n${problems.length} Mermaid diagram${problems.length === 1 ? '' : 's'} would not draw as written.`)
-    return 1
+    console.error(`${problems.join('\n')}\n\nwarning (advisory since 2026-12-03): ${problems.length} Mermaid diagram${problems.length === 1 ? '' : 's'} would not draw as written.`)
+    return 0
   }
   console.log(`mermaid: ${diagrams} diagram${diagrams === 1 ? '' : 's'} in ${inputs.length} file${inputs.length === 1 ? '' : 's'} parse`)
   return 0

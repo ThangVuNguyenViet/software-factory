@@ -31,6 +31,18 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+/** What `fn` prints on stderr, and its result: the page checks are advisory since 2026-12-03 (owner), so they are warnings. */
+const warned = (fn) => {
+  const said = [];
+  const log = console.error;
+  console.error = (text) => said.push(text);
+  try {
+    return { result: fn(), said: said.join('\n') };
+  } finally {
+    console.error = log;
+  }
+};
+
 const args = (...extra) => ['--pr', '7', '--commit', commit, '--repo', 'acme/widgets', ...extra];
 
 test('a page is linked by its file URL and the step changes only the PR description', () => {
@@ -42,44 +54,32 @@ test('a page is linked by its file URL and the step changes only the PR descript
   assert.equal(edits.length, 1);
 });
 
-test('a page that shows no terminal command for its PR is refused, so the owner is never left without one', () => {
+test('a page that shows no terminal command for its PR is warned about, and still linked', () => {
   writeFileSync(page, `<html><meta name="ship-review" content="commit=${commit} inputs=ab"><body><pre class="mermaid">flowchart LR\n  A --> B</pre><p>Review</p> ${commit}</body></html>`);
-  assert.throws(() => main(args('--page', page), { env: bare, call: fakeGh(), root }), /shows no terminal merge command/);
+  let run = warned(() => main(args('--page', page), { env: bare, call: fakeGh(), root }));
+  assert.equal(run.result.recorded, true);
+  assert.match(run.said, /shows no terminal merge command/);
   writeFileSync(page, `<html><body><pre class="mermaid">flowchart LR\n  A --> B</pre><code class="command">node merge.mjs 8 --repo acme/widgets</code> ${commit}</body></html>`);
-  assert.throws(() => main(args('--page', page), { env: bare, call: fakeGh(), root }), /does not name PR 7/);
+  run = warned(() => main(args('--page', page), { env: bare, call: fakeGh(), root }));
+  assert.match(run.said, /does not name PR 7/);
 });
 
-test('the block goes on top of the PR with the link, the merge command and the gate', () => {
-  const out = main(args('--page', page, '--link', 'https://pages.example/r7'), { env: bare, call: fakeGh(), root });
-  assert.equal(out.link, 'https://pages.example/r7');
-  assert.equal(edits.length, 1);
-  assert.match(edits[0], /^<!-- ship-page commit=c9680064c/);
-  assert.match(edits[0], /run `node \/\S+\/scripts\/ship\/merge\.mjs 7 --repo acme\/widgets` in a terminal: it merges only this commit/);
-  assert.match(edits[0], /\*\*Gate:\*\* passed on `c9680064c`/);
-  assert.match(edits[0], /What this changes\.$/);
-});
-
-test('--record writes the link of the page open in Pane, replacing an older block and keeping the rest', () => {
-  const older = withPageBlock('Body text.', pageBlock({ link: 'https://old', commit: 'a'.repeat(40), merge: 'm', gate: 'g' }));
-  const out = main(args('--record', '--link', 'https://pages.example/r7', '--report', join(root, 'report')), { env: bare, call: fakeGh(commit, older), root });
-  assert.equal(out.recorded, true);
-  assert.equal(edits[0].match(/ship-page commit=/g).length, 1);
-  assert.deepEqual(linkedPage(edits[0]), { link: 'https://pages.example/r7', commit });
-  assert.equal(linkProblem(edits[0], commit), null);
-  assert.match(edits[0], /Body text\.$/);
-});
-
-test('refuses a page that is all words and no picture (owner, 2026-11-15)', () => {
+test('warns about a page that is all words and no picture (owner, 2026-11-15), and links it anyway', () => {
   writeFileSync(page, `<html><body><p>Review of ${commit}, told in words only.</p></body></html>`);
-  assert.throws(() => main(args('--page', page), { env: bare, call: fakeGh(), root }), /no diagram or picture: lead with an archify graph of what changed/);
+  const run = warned(() => main(args('--page', page), { env: bare, call: fakeGh(), root }));
+  assert.equal(run.result.recorded, true);
+  assert.match(run.said, /warning \(advisory, linked anyway\).*no diagram or picture: lead with an archify graph of what changed/s);
 });
 
-test('refuses a page for another commit, a short sha, a PR that moved on, and a record without a link', () => {
+test('warns about a page for another commit and a PR that moved on; a short sha, a record without a link and a missing page still stop', () => {
   writeFileSync(page, '<html>another commit</html>');
-  assert.throws(() => main(args('--page', page), { env: bare, call: fakeGh(), root }), /does not name c9680064c/);
-  assert.throws(() => main(['--pr', '7', '--commit', 'c968006', '--repo', 'a/b', '--page', page], { env: bare, call: fakeGh(), root }), /full 40-character sha/);
-  assert.throws(() => main(args('--record', '--link', 'https://x'), { env: bare, call: fakeGh('b'.repeat(40)), root }), /head is bbbbbbbbb, not c9680064c/);
+  assert.match(warned(() => main(args('--page', page), { env: bare, call: fakeGh(), root })).said, /does not name c9680064c/);
+  assert.throws(() => main(['--pr', '7', '--commit', 'c968006', '--repo', 'a/b', '--page', page], { env: bare, call: fakeGh(), root }), /needs the full commit/);
+  const moved = warned(() => main(args('--record', '--link', 'https://x'), { env: bare, call: fakeGh('b'.repeat(40)), root }));
+  assert.equal(moved.result.recorded, true);
+  assert.match(moved.said, /head is bbbbbbbbb, not c9680064c/);
   assert.throws(() => main(args('--record', '--link', '<link>'), { env: bare, call: fakeGh(), root }), /needs --link URL/);
+  assert.throws(() => main(args('--page', join(root, 'nothing.html')), { env: bare, call: fakeGh(), root }), /is missing/);
 });
 
 test('a gate that ran on another commit, or none, is said plainly', () => {

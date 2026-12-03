@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Builds the side-by-side page: one row per screen, our screenshot next to the competitor's, what is the Same, what Ours adds, what Theirs has,
-and a verdict (better, on par or worse). It refuses to build while any row is `worse`: the owner approves only when none is.
+and a verdict (better, on par or worse). Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): a `worse` row, an
+empty part or an unknown verdict is printed as a warning and the page is built anyway.
 
   side_by_side.py rows.json out.html
 
@@ -27,7 +28,7 @@ def check(data):
                 found.append(f'{r["name"]}: {part} is empty (one line each: Same / Ours adds / Theirs has)')
     worse = [r['name'] for r in data['rows'] if r.get('verdict') == 'worse']
     if worse:
-        found.append('worse than a competitor, so the owner cannot approve yet: ' + ', '.join(worse))
+        found.append('worse than a competitor, so the owner may not approve yet: ' + ', '.join(worse))
     return found
 
 
@@ -40,12 +41,12 @@ def img(base, name, alt):
 def build(data, base):
     def row(r):
         theirs = ''.join(img(base, t, r['who']) for t in r['theirs'])
-        cls = {'better': 'better', 'on par': 'par', 'worse': 'worse'}[r['verdict']]
-        why = ''.join(f'<li><b>{k}</b>{html.escape("; ".join(r[p]))}</li>' for k, p in (('Same', 'same'), ('Ours adds', 'ours_adds'), ('Theirs has', 'theirs_has')))
-        return (f'<section class="pair"><header><h2>{html.escape(r["name"])}</h2><span class="v {cls}">{VERDICTS[r["verdict"]]}</span>'
+        cls = {'better': 'better', 'on par': 'par', 'worse': 'worse'}.get(r.get('verdict'), 'par')
+        why = ''.join(f'<li><b>{k}</b>{html.escape("; ".join(r.get(p) or []))}</li>' for k, p in (('Same', 'same'), ('Ours adds', 'ours_adds'), ('Theirs has', 'theirs_has')))
+        return (f'<section class="pair"><header><h2>{html.escape(r["name"])}</h2><span class="v {cls}">{VERDICTS.get(r.get("verdict"), html.escape(str(r.get("verdict"))))}</span>'
                 f'<span class="brief">{html.escape(r["brief"])}</span></header><div class="cols"><figure><figcaption>Ours</figcaption>{img(base, r["ours"], "Our " + r["name"])}</figure>'
                 f'<figure><figcaption><a href="{r["src"]}">{html.escape(r["who"])}</a></figcaption>{theirs}</figure></div><ul class="why">{why}</ul></section>')
-    count = {k: sum(r['verdict'] == k for r in data['rows']) for k in VERDICTS}
+    count = {k: sum(r.get('verdict') == k for r in data['rows']) for k in VERDICTS}
     score = ''.join(f'<span><b>{count[k]}</b>{k}</span>' for k in VERDICTS)
     others = ''.join(f'<figure><figcaption><a href="{o["src"]}">{html.escape(o["who"])}</a></figcaption>{img(base, o["img"], o["who"])}</figure>' for o in data.get('others') or [])
     extra = f'<section class="pair"><header><h2>Same job, other vendors</h2></header><div class="others">{others}</div></section>' if others else ''
@@ -59,10 +60,9 @@ def main(argv):
     data = json.loads(path.read_text())
     found = check(data)
     if found:
-        print('side_by_side: not built:\n' + '\n'.join(f'- {p}' for p in found))
-        return 1
+        print('side_by_side: warning (advisory), built anyway:\n' + '\n'.join(f'- {p}' for p in found))
     Path(argv[2]).write_text(build(data, path.parent))
-    count = {k: sum(r['verdict'] == k for r in data['rows']) for k in VERDICTS}
+    count = {k: sum(r.get('verdict') == k for r in data['rows']) for k in VERDICTS}
     print(f'side_by_side: {len(data["rows"])} rows, {count["better"]} better, {count["on par"]} on par, {count["worse"]} worse -> {argv[2]}')
     return 0
 

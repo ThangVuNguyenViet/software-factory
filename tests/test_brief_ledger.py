@@ -97,7 +97,7 @@ class BriefLedger(unittest.TestCase):
         rows = json.loads((self.dir / 'MILO-1.json').read_text())['lines']
         self.assertEqual((rows[-1]['id'], rows[-1]['quote'], rows[-1]['status']), ('MILO-1.L11', 'Retail media buyers', 'not'))
 
-    def test_check_fails_on_a_parked_row_with_no_owner_decision(self):
+    def test_check_warns_on_a_parked_row_with_no_owner_decision(self):
         self.init('CMS-2')
         path = self.dir / 'CMS-2.json'
         ledger = json.loads(path.read_text())
@@ -105,7 +105,8 @@ class BriefLedger(unittest.TestCase):
         ledger['lines'][0]['decision'] = 'pilot work'
         path.write_text(json.dumps(ledger))
         done = self.run_ledger('check')
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory (owner, 2026-12-03): a warning, never a failure
+        self.assertIn('warning (advisory)', done.stdout)
         self.assertIn('CMS-2.L01: parked with no owner decision', done.stdout)
         done = self.run_ledger(
             'set', 'CMS-2.L01', '--decision-by', 'owner', '--decision-date', '2026-11-12', '--decision-link', 'https://claude.ai/x/decision'
@@ -113,14 +114,14 @@ class BriefLedger(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertEqual(self.run_ledger('check').returncode, 0)
 
-    def test_check_fails_on_a_quote_its_saved_brief_no_longer_has(self):
+    def test_check_warns_on_a_quote_its_saved_brief_no_longer_has(self):
         self.init('FOOD-1')
         path = self.dir / 'FOOD-1.json'
         ledger = json.loads(path.read_text())
         ledger['lines'][0]['quote'] = 'a line the brief never had'
         path.write_text(json.dumps(ledger))
         done = self.run_ledger('check', 'FOOD-1')
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)
         self.assertIn('FOOD-1.L01: the quote is no longer in', done.stdout)
 
     def test_a_handoff_pulls_every_person_message_and_each_ask_needs_an_answer(self):
@@ -182,7 +183,7 @@ class BriefLedger(unittest.TestCase):
         self.assertIn('said 2026-11-12T10:22:00Z (pi, pi.jsonl): thanks', text)
         self.assertNotIn('tool output', text)
         done = self.run_ledger('check')
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)
         self.assertEqual(done.stdout.count('an owner ask with no answer'), 2)
         out.write_text(
             text.replace('new usecases', 'new usecases -> https://github.com/Braise-Lab/nestle-vn/issues/66').replace(
@@ -200,12 +201,14 @@ class BriefFit(BriefLedger):
 
     def test_the_cms_2_table_cuts_8_screens_to_5_and_a_drawer_and_design_waits_for_the_owner(self):
         self.init('CMS-2')
-        self.assertEqual(self.run_ledger('fit-check', 'CMS-2').returncode, 1)
+        first = self.run_ledger('fit-check', 'CMS-2')
+        self.assertEqual(first.returncode, 0)
+        self.assertIn('no brief-fit table', first.stdout)
         shown = self.run_ledger('fit', 'CMS-2', '--file', str(FIT))
         self.assertIn('Screens: 8 before -> 5 plus 1 drawer', shown.stdout)
         self.assertEqual(self.run_ledger('fit-check', 'CMS-2').returncode, 0)
         refused = self.run_ledger('fit-check', 'CMS-2', '--design')
-        self.assertEqual(refused.returncode, 1)
+        self.assertEqual(refused.returncode, 0)
         self.assertIn('nothing is designed until they have', refused.stdout)
         self.run_ledger('fit', 'CMS-2', '--seen', '--by', 'owner', '--link', 'https://example.test/card')
         self.assertEqual(self.run_ledger('fit-check', 'CMS-2', '--design').returncode, 0)

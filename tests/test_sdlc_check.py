@@ -94,23 +94,26 @@ class MergeChecks(unittest.TestCase):
         _, report = self.run_check(self.answers(pull(5, GOOD_BODY)), '--repo', REPO, '--json', 'report.json', gate=self.GATE)
         self.assertEqual(report['rows'][0]['checks'], {'page': 'ok', 'answer': 'ok', 'gate': 'ok', 'gaps': 'ok'})
 
-    def test_no_review_page_naming_the_head_fails_check_1(self):
+    def test_no_review_page_naming_the_head_warns_check_1(self):
         for body in ('Closes #10\n', 'Closes #10\nReview page: https://claude.ai/artifact/abc123\n'):
             with self.subTest(body=body):
                 done = self.merge(self.answers(pull(5, body)), gate=self.GATE)
-                self.assertEqual(done.returncode, 1)
+                self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): says what is missing, exits 0
+                self.assertIn('advisory', done.stdout)
                 self.assertIn('Review page names the head', done.stdout)
 
-    def test_no_resolved_gate_for_the_head_fails_check_2(self):
+    def test_no_resolved_gate_for_the_head_warns_check_2(self):
         done = self.merge(self.answers(pull(5, GOOD_BODY)))
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): says what is missing, exits 0
+        self.assertIn('advisory', done.stdout)
         self.assertIn("Owner's Merge answer", done.stdout)
         other = f'{REPO}#5 at {"b" * 40}: Merge, Send back or Hold?'
-        self.assertEqual(self.merge(self.answers(pull(5, GOOD_BODY)), gate=other).returncode, 1, 'a gate for another head does not count')
+        self.assertIn('advisory', self.merge(self.answers(pull(5, GOOD_BODY)), gate=other).stdout, 'a gate for another head does not count')
 
     def test_a_gate_resolved_send_back_is_not_a_merge(self):
         done = self.merge(self.answers(pull(5, GOOD_BODY)), gate=self.GATE, resolution='Send back')
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): says what is missing, exits 0
+        self.assertIn('advisory', done.stdout)
         self.assertIn('Send back', done.stdout)
 
     def test_a_resolved_merge_gate_is_recorded_in_the_ship_ledger(self):
@@ -127,9 +130,10 @@ class MergeChecks(unittest.TestCase):
             self.assertEqual(first, "('Merge', 'Orca gate g1')")
             self.assertEqual(second, "('Merge', 'ship ledger')")
 
-    def test_a_failed_local_gate_fails_check_3(self):
+    def test_a_warnsed_local_gate_fails_check_3(self):
         done = self.merge(self.answers(pull(5, GOOD_BODY), statuses=[{'context': 'local/gate', 'state': 'failure'}]), gate=self.GATE)
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): says what is missing, exits 0
+        self.assertIn('advisory', done.stdout)
         self.assertIn('local/gate passed on the head', done.stdout)
 
     def test_software_factory_needs_only_the_gate_and_the_gaps(self):
@@ -157,9 +161,10 @@ class Gaps(unittest.TestCase):
             answers[f'repos/{REPO}/issues/{n}'] = {'number': n, 'state': state, 'body': '', 'labels': []}
         return case.merge(answers, gate=MergeChecks.GATE)
 
-    def test_a_still_missing_bullet_with_no_ticket_link_fails(self):
+    def test_a_still_missing_bullet_with_no_ticket_link_warns(self):
         done = self.check('\n## Still missing\n\n- Replies are not yet written by the model.\n')
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): says what is missing, exits 0
+        self.assertIn('advisory', done.stdout)
         self.assertIn(
             'Every stated gap and STUB has an open ticket: "Replies are not yet written by the model." (under Not done', done.stdout
         )
@@ -167,11 +172,12 @@ class Gaps(unittest.TestCase):
     def test_with_a_link_to_an_open_ticket_it_passes(self):
         done = self.check('\n## Still missing\n\n- Replies are not yet written by the model (#104).\n', issues={104: 'open'})
         self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertNotIn('advisory', done.stdout)
 
     def test_a_closed_ticket_or_the_one_this_pr_closes_does_not_count(self):
         for body in ('\n**Not done here**\n- model replies, #104\n', '\nNot done:\n- model replies, see #10\n'):
             with self.subTest(body=body):
-                self.assertEqual(self.check(body, issues={104: 'closed'}).returncode, 1)
+                self.assertIn('advisory', self.check(body, issues={104: 'closed'}).stdout)
 
     def test_bullets_after_the_gap_section_are_not_gaps(self):
         done = self.check('\n## Not done\n\n- model replies (#104)\n\n## Tests\n\n- 12 pass\n', issues={104: 'open'})
@@ -180,7 +186,8 @@ class Gaps(unittest.TestCase):
     def test_a_stub_the_pr_adds_needs_an_open_ticket_on_its_line(self):
         stub = {'filename': 'agent.ts', 'patch': '@@ -1 +1,2 @@\n+// STUB(SALES-1.L09): replies composed in code\n context'}
         done = self.check('', files=[stub])
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): says what is missing, exits 0
+        self.assertIn('advisory', done.stdout)
         self.assertIn('declares a stub with no open ticket', done.stdout)
         stub['patch'] = stub['patch'].replace('in code', 'in code, #104')
         self.assertEqual(self.check('', files=[stub], issues={104: 'open'}).returncode, 0)

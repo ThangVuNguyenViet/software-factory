@@ -109,11 +109,23 @@ test('each missing element is named: the head, the PR link, a Merge link for ano
   }
 });
 
-test('stamping is refused without a passed gate on the head or without the Merge link request-approval writes', () => {
+test('a gate that has not passed is stamped as failed with a warning (advisory since 2026-12-03); a missing Merge link still stops it', () => {
   for (const [options, said] of [
     [{ gate: { ok: false, commit: head } }, /the gate has not passed on c9680064c/],
     [{ gate: { ok: true, commit: old } }, /the gate has not passed on c9680064c/],
     [{ gate: { ok: true, commit: head, staticOnly: true } }, /the gate has not passed/],
+  ]) {
+    const w = workspace(options);
+    try {
+      const run = w.stamp();
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(run.stderr, said);
+      assert.match(readFileSync(w.page, 'utf8'), /data-gate="failed"/);
+    } finally {
+      w.done();
+    }
+  }
+  for (const [options, said] of [
     [{ link: null }, /approval\.md has no Merge link for c9680064c; libexec\/ship-local/],
     [{ link: merge(old) }, /approval\.md has no Merge link for c9680064c/],
   ]) {

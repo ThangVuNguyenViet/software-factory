@@ -23,9 +23,9 @@ test('the light-only fixture fails, naming every kind of colour it writes down',
   assert.match(problems, /loads Mermaid itself/)
 })
 
-test('check exits 1 on the fixture and 0 on the templates in this repository', () => {
+test('check warns on the fixture and exits 0, also on the templates in this repository (advisory since 2026-12-03)', () => {
   const bad = cli('check', join(HERE, 'fixtures', 'light-only.html'))
-  assert.equal(bad.status, 1)
+  assert.equal(bad.status, 0)
   assert.match(bad.stderr, /problems: a review page takes its colours from review\/review-page\.css/)
   const repo = cli('check')
   assert.equal(repo.status, 0, repo.stderr)
@@ -87,13 +87,14 @@ test('restyle rebuilds a hand-written page so it passes, keeping its words and d
   assert.doesNotMatch(page, /startOnLoad: true|mermaid@11\/dist/)
 })
 
-test('build writes the page and fails when the body brings its own colour', () => {
+test('build warns, and still writes the page, when the body brings its own colour', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-page-'))
   try {
     writeFileSync(join(dir, 'body.html'), '<p style="color:#b3261e">Before</p>')
     const run = cli('build', '--title', 'T', '--body', join(dir, 'body.html'), '--no-ship-command', '--out', join(dir, 'page.html'))
-    assert.equal(run.status, 1)
+    assert.equal(run.status, 0)
     assert.match(run.stderr, /a style attribute writes a colour down \(#b3261e\)/)
+    assert.equal(existsSync(join(dir, 'page.html')), true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -133,14 +134,14 @@ test('diagrams are found in Markdown fences, .mmd files and pages, not in the sh
   assert.match(found[0].source, /A --> B/)
 })
 
-test('build writes no page whose diagram does not parse', () => {
+test('build warns, and still writes the page, when a diagram does not parse', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-page-'))
   try {
     writeFileSync(join(dir, 'body.html'), '<pre class="mermaid">\nstateDiagram-v2\n  A --> B: done; next\n</pre>')
     const run = cli('build', '--title', 'T', '--body', join(dir, 'body.html'), '--no-ship-command', '--out', join(dir, 'page.html'))
-    assert.equal(run.status, 1)
+    assert.equal(run.status, 0)
     assert.match(run.stderr, /stray states/)
-    assert.equal(existsSync(join(dir, 'page.html')), false)
+    assert.equal(existsSync(join(dir, 'page.html')), true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -153,14 +154,14 @@ test('every diagram in this repository parses', () => {
 
 const SHA = 'c9680064cd8f84f56f6db1860331d127ce10891a'
 
-test('a page built the old way, with no terminal command, fails check --pr --commit; a page built with --pr passes', () => {
+test('a page built the old way, with no terminal command, warns on check --pr --commit; a page built with --pr passes', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-page-ship-'))
   try {
     execFileSync('git', ['init', '-q'], { cwd: dir })
     writeFileSync(join(dir, 'body.html'), `<p>Shows ${SHA}</p>`)
     writeFileSync(join(dir, 'old.html'), build({ title: 'T', body: `<p>Shows ${SHA}</p>` }))
     const old = cli('check', '--pr', '7', '--commit', SHA, join(dir, 'old.html'))
-    assert.equal(old.status, 1)
+    assert.equal(old.status, 0)
     assert.match(old.stderr, /shows no terminal merge command/)
 
     const built = spawnSync(process.execPath, [join(HERE, 'review-page.mjs'), 'build', '--title', 'T', '--body', join(dir, 'body.html'), '--pr', '7', '--commit', SHA, '--repo', 'acme/widgets', '--out', join(dir, 'new.html')], { cwd: dir, encoding: 'utf8' })
@@ -255,21 +256,21 @@ test('pages that are not ship reviews (notes, explainers, status pages) are not 
   assert.equal(isShipPage('<section data-ship-facts><p>x</p></section>'), true)
 })
 
-test('build --ship writes no prose-only page; markdown --ship does the same', () => {
+test('build --ship warns about a prose-only page and writes it; markdown --ship does the same', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-page-'))
   try {
     writeFileSync(join(dir, 'body.html'), '<p>Only words, no picture.</p>')
     const run = cli('build', '--ship', '--no-ship-command', '--title', 'T', '--body', join(dir, 'body.html'), '--out', join(dir, 'page.html'))
-    assert.equal(run.status, 1)
+    assert.equal(run.status, 0)
     assert.match(run.stderr, /no diagram or picture/)
-    assert.equal(existsSync(join(dir, 'page.html')), false)
+    assert.equal(existsSync(join(dir, 'page.html')), true)
     const plain = cli('build', '--no-ship-command', '--title', 'T', '--body', join(dir, 'body.html'), '--out', join(dir, 'page.html'))
     assert.equal(plain.status, 0, plain.stderr)
     writeFileSync(join(dir, 'note.md'), '# T\n\nOnly words, no picture.\n')
     const md = spawnSync(process.execPath, [join(HERE, 'review-page.mjs'), 'markdown', '--ship', '--in', join(dir, 'note.md'), '--out', join(dir, 'md.html')], { encoding: 'utf8' })
-    assert.equal(md.status, 1)
+    assert.equal(md.status, 0)
     assert.match(md.stderr, /no diagram or picture/)
-    assert.equal(existsSync(join(dir, 'md.html')), false)
+    assert.equal(existsSync(join(dir, 'md.html')), true)
     writeFileSync(join(dir, 'note.md'), '# T\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\nOne caption.\n')
     const good = spawnSync(process.execPath, [join(HERE, 'review-page.mjs'), 'markdown', '--ship', '--in', join(dir, 'note.md'), '--out', join(dir, 'md.html')], { encoding: 'utf8' })
     assert.equal(good.status, 0, good.stderr)

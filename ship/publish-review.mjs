@@ -6,11 +6,13 @@
 //   bin/ship publish --pr N --commit SHA --page FILE [--link URL] [--report DIR] [--repo OWNER/NAME] [--dry-run]
 //   bin/ship publish --record --pr N --commit SHA --link URL [--report DIR] [--repo OWNER/NAME] [--dry-run]
 //
-// With --page: refuses a page that does not name SHA, or a PR whose head is not SHA; the link is --link, else the page's file:// URL.
+// With --page: warns about a page that does not name SHA, is too wordy or lacks a diagram, or a PR whose head is not SHA (advisory since
+// 2026-12-03, owner: "let's, for now, remove any kind of checks & restriction": it links the page anyway); the link is --link, else the
+// page's file:// URL. A missing page file still stops it: there is nothing to link.
 // With --record: no page check, --link is required.
 // It writes the review-link block (ship/review-link.mjs) at the top of the PR description: the link, the commit, the terminal
 // command that merges only that commit (ship.json review.merge), and the local gate on it (DIR/gate.json, default the page's folder).
-// ship/check-local-review.mjs fails a ready PR whose description has no such block for its head.
+// ship/check-local-review.mjs lists a ready PR whose description has no such block for its head.
 //
 // Prints one JSON object: {"pr","commit","link","merge_command","gate","recorded"}. Every GitHub call is REST. SHIP_GH replaces gh.
 import { execFileSync } from 'node:child_process';
@@ -86,9 +88,9 @@ function gitTop() {
 }
 
 /** Writes the block for `link` into PR `pr` of `repo`. Returns {recorded, body}. */
-export function record({ repo, pr, commit, link, merge, gate, dry = false, call = gh }) {
+export function record({ repo, pr, commit, link, merge, gate, dry = false, call = gh, warn = (text) => console.error(`ship-publish: warning (advisory): ${text}`) }) {
   const pull = JSON.parse(call(['api', '-X', 'GET', `repos/${repo}/pulls/${pr}`]));
-  if (pull.head?.sha !== commit) throw new Error(`PR ${pr}'s head is ${String(pull.head?.sha).slice(0, 9)}, not ${commit.slice(0, 9)}: review the head again`);
+  if (pull.head?.sha !== commit) warn(`PR ${pr}'s head is ${String(pull.head?.sha).slice(0, 9)}, not ${commit.slice(0, 9)}: the block names ${commit.slice(0, 9)} anyway`);
   const body = withPageBlock(pull.body ?? '', pageBlock({ link, commit, merge, gate }));
   if (dry) return { recorded: false, body };
   if (body !== (pull.body ?? '')) call(['api', '-X', 'PATCH', `repos/${repo}/pulls/${pr}`, '--input', '-'], JSON.stringify({ body }));
@@ -115,7 +117,8 @@ export function main(argv, { env = process.env, call = gh, root } = {}) {
     if (!link || link === '<link>') throw new Error('--record needs --link URL, the link of the page open in Pane');
   } else {
     const problem = pageProblem(page, commit, pr, { proseWords: config.proseWords, leadWords: config.leadWords });
-    if (problem) throw new Error(problem);
+    if (problem && (!page || !existsSync(page))) throw new Error(problem);
+    if (problem) console.error(`ship-publish: warning (advisory, linked anyway): ${problem}`);
     link ??= pathToFileURL(page).href;
   }
   return { pr: String(pr), commit, link, merge_command: merge, gate, recorded: record({ repo, pr, commit, link, merge, gate, dry, call }).recorded };

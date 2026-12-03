@@ -78,9 +78,9 @@ test('a same-context review must say why, and other reviewer values are refused'
   assert.ok(parseUiReview('reviewer: me').problems.some(problem => problem.startsWith('reviewer is "me"')));
 });
 
-test('the command exits 1 with the reasons, and 0 with the parsed review as JSON', () => {
+test('the command warns with the reasons and exits 0 (advisory since 2026-12-03), also with the parsed review as JSON', () => {
   const bad = spawnSync(process.execPath, [script, '--report', report(['inbox']), '--commit', SHA], { encoding: 'utf8' });
-  assert.equal(bad.status, 1);
+  assert.equal(bad.status, 0);
   assert.match(bad.stderr, /no ui-review.md/);
   const good = spawnSync(process.execPath, [script, '--report', report(['inbox-open-question', 'inbox-open-question-question-chat'], stackedButtons), '--commit', SHA, '--json'], { encoding: 'utf8' });
   assert.equal(good.status, 0);

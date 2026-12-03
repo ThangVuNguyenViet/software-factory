@@ -14,6 +14,8 @@ Matt Pocock's skills flow (`/ask-matt` is the full map) plus the owner's additio
 
 ## The merge checks (`sdlc/merge-checks.json`, `bin/sdlc check --gate merge`)
 
+Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): the checks print what a PR lacks and `bin/ship merge` merges on the owner's command either way.
+
 1. The PR description links a review page that names the head commit.
 2. The person's Merge is recorded for that head: a resolved Orca decision gate whose question names the repository, the PR and the head, copied into the ship ledger.
 3. `local/gate` succeeded on the head (`bin/ship gate`, or the train).

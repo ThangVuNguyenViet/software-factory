@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Says whether a PR may be shown to the owner: exit 0 only when GitHub has it OPEN and mergeable into its base as it is.
+"""Says whether a PR may be shown to the owner: GitHub has it OPEN and mergeable into its base as it is, or the one line why not.
+Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): exit 0 either way. Ready prints its line on
+stdout; not ready prints `not ready (advisory): <why>` on stderr, and nothing waits on it. Exit 2 is still "GitHub could not be read".
 
   pr-ready <owner/name> <pr> [--page FILE] [--timeout SECONDS]
 
 Ready means: the PR is open, its base is the repository's default branch, GitHub's merge state is CLEAN (or HAS_HOOKS, clean with pre-receive hooks), and, with --page, the head
 commit the page shows is the PR's current head. While GitHub says UNKNOWN (it computes mergeability lazily after a push or a merge to
-the base) it asks again every PR_READY_POLL_SECONDS (default 3) until --timeout (default 90). Otherwise it exits 1 and prints one line
+the base) it asks again every PR_READY_POLL_SECONDS (default 3) until --timeout (default 90). Otherwise it prints one line
 saying why: DIRTY (conflicts with the base), BEHIND, BLOCKED, UNSTABLE, DRAFT, closed, merged, a base that is not the default branch,
 or a page showing another commit. A PR stacked on another PR's branch is never ready: GitHub would merge it into that branch, not
 the default branch, and the work would never reach it (PRs 91 and 92, 2026-11-12). Retarget it to the default branch first.
-Exit 2 means GitHub could not be read.
 
 UNSTABLE whose only failing checks are the review gate itself, or checks GitHub never ran to a verdict (cancelled, stale, startup
 failure, action required), counts as ready: that gate (the not-reviewed-yet job, or the `reviewed` job of ship-reviewed.yml) fails on a
@@ -186,8 +187,8 @@ def main(argv=None):
     except Unreadable as error:
         print(f'pr-ready: could not read PR {args.pr} of {args.repo}: {error}', file=sys.stderr)
         return 2
-    print(reason, file=sys.stdout if ready else sys.stderr)
-    return 0 if ready else 1
+    print(reason if ready else f'not ready (advisory): {reason}', file=sys.stdout if ready else sys.stderr)
+    return 0
 
 
 if __name__ == '__main__':

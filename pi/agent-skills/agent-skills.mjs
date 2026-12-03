@@ -2,7 +2,7 @@
 // Makes this repository's Claude skills visible to Pi (and other Agent Skills tools) without a second copy:
 //
 //   bin/harness agent-skills            link every skill of the repository you are in into .agents/skills, printing what changed
-//   bin/harness agent-skills --check    change nothing; exit 1 and name each skill that is missing or drifted
+//   bin/harness agent-skills --check    change nothing; name each skill that is missing or drifted (advisory since 2026-12-03: exit 0)
 //   bin/harness agent-skills --user     link the skills of the repository you are in into ~/.agents/skills (AGENTS_SKILLS_HOME overrides), with
 //                               absolute links. Run it in software-factory so Pi in every repository gets domain-explainer, propose, correct.
 //
@@ -149,7 +149,7 @@ if (check) {
   for (const change of changes) console.error(`out of date: ${where}/${change.name} needs: ${change.what}`);
   if (changes.length > 0) console.error('Run: "${SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}/bin/harness" agent-skills' + (user ? ' --user' : ''));
   if (changes.length === 0 && refusals.length === 0 && errors.length === 0) console.log(`${where} matches ${skills.size} skill(s)`);
-  process.exit(changes.length + refusals.length + errors.length > 0 ? 1 : 0);
+  process.exit(0);
 }
 for (const change of changes) {
   change.apply();

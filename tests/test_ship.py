@@ -67,7 +67,7 @@ class ShipGateSteps(unittest.TestCase):
         self.assertEqual(marker.read_text().strip(), 'arg')
         self.assertIn('ship gate-run', done.stderr)
 
-    def test_a_second_step_that_fails_records_both_steps_and_refuses_approval(self):
+    def test_a_second_step_that_fails_records_both_steps_and_warns_at_approval(self):
         self.config({'steps': [{'name': 'lint', 'run': 'true'}, {'name': 'tests', 'run': 'exit 3'}]})
         done = self.gate()
         self.assertEqual(done.returncode, 3, done.stderr)
@@ -76,9 +76,9 @@ class ShipGateSteps(unittest.TestCase):
         self.assertEqual([(s['step'], s['exitCode']) for s in result['steps']], [('lint', 0), ('tests', 3)])
         self.assertTrue(all('seconds' in s for s in result['steps']))
         (self.report / 'review.md').write_text('**Blocking**\n\n- None.\n')
-        refused = self.ship('request-approval', '--report', str(self.report), '--summary', 'x')
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn('gate has not passed', refused.stderr)
+        warned = self.ship('request-approval', '--report', str(self.report), '--summary', 'x')
+        self.assertEqual(warned.returncode, 0, warned.stderr)  # advisory since 2026-12-03 (owner)
+        self.assertIn('gate has not passed', warned.stderr)
 
     def test_steps_after_a_failure_do_not_run_and_are_recorded_as_skipped(self):
         marker = Path(self.tmp.name) / 'ran'
@@ -118,18 +118,19 @@ class ShipGateSteps(unittest.TestCase):
         self.assertTrue(result['staticOnly'])
         self.assertEqual([s['step'] for s in result['steps']], ['lint'])
         (self.report / 'review.md').write_text('**Blocking**\n\n- None.\n')
-        refused = self.ship('request-approval', '--report', str(self.report), '--summary', 'x')
-        self.assertNotEqual(refused.returncode, 0)
+        warned = self.ship('request-approval', '--report', str(self.report), '--summary', 'x')
+        self.assertEqual(warned.returncode, 0, warned.stderr)  # advisory since 2026-12-03 (owner)
+        self.assertIn('only the static checks ran', warned.stderr)
         # The full gate on the same commit is not skipped as "already passed".
         self.assertEqual(self.gate().returncode, 0)
         self.assertTrue(marker.exists())
         self.assertNotIn('staticOnly', self.gate_json())
 
-    def test_static_with_no_static_steps_fails_rather_than_passing_on_nothing(self):
+    def test_static_with_no_static_steps_says_so_and_passes_on_nothing(self):
         self.config({'gate': 'true'})
         done = self.gate('--static')
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('no static steps', done.stderr)
+        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner)
+        self.assertIn('no static steps', done.stdout)
 
 
 def local_ci():
@@ -190,21 +191,24 @@ class ApprovalWhileWaitingForTheTrain(unittest.TestCase):
     def request(self):
         return self.ship('request-approval', '--report', str(self.report), '--summary', 'Adds b')
 
-    def test_a_head_waiting_for_the_train_gets_its_page_and_the_page_says_it_waits(self):
+    def test_gate_mode_train_no_longer_holds_a_head_back_and_an_old_waiting_gate_still_gets_its_page(self):
+        # Advisory since 2026-12-03 (owner): nothing waits for the train; the gate runs now.
         done = self.ship('gate', '--report', str(self.report), '--base', 'main')
         self.assertEqual(done.returncode, 0, done.stderr)
         gate = json.loads((self.report / 'gate.json').read_text())
-        self.assertTrue(gate['trainWaiting'])
-        self.assertFalse((self.repo / 'ran').exists())
+        self.assertNotIn('trainWaiting', gate)
+        self.assertTrue(gate['ok'])
+        self.assertTrue((self.repo / 'ran').exists())
+        self.wait_for_the_train()
         asked = self.request()
         self.assertEqual(asked.returncode, 0, asked.stderr)
         self.assertEqual(json.loads((self.report / 'request.json').read_text())['commit'], self.head)
         self.assertIn('waits for the train gate', (self.report / 'approval.md').read_text())
 
-    def test_a_waiting_gate_of_another_commit_or_outside_train_mode_is_still_refused(self):
+    def test_a_waiting_gate_of_another_commit_or_outside_train_mode_is_a_warning(self):
         self.wait_for_the_train('f' * 40)
         refused = self.request()
-        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(refused.returncode, 0, refused.stderr)  # advisory since 2026-12-03 (owner)
         self.assertIn('another commit', refused.stderr)
         self.wait_for_the_train()
         (self.repo / 'ship.json').write_text(json.dumps({'steps': [{'name': 'tests', 'run': 'true'}]}))
@@ -212,9 +216,8 @@ class ApprovalWhileWaitingForTheTrain(unittest.TestCase):
         self.head = self.git('rev-parse', 'HEAD')
         self.wait_for_the_train()
         refused = self.request()
-        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(refused.returncode, 0, refused.stderr)
         self.assertIn('gate has not passed', refused.stderr)
-        self.assertFalse((self.report / 'request.json').exists())
 
     def test_a_train_pass_recorded_after_the_gate_replaces_the_wait(self):
         self.wait_for_the_train()
@@ -227,14 +230,14 @@ class ApprovalWhileWaitingForTheTrain(unittest.TestCase):
         self.assertEqual((gate['ok'], gate.get('trainWaiting'), gate['train']['commit']), (True, None, 'c' * 40))
         self.assertNotIn('waits for the train gate', (self.report / 'approval.md').read_text())
 
-    def test_the_old_merge_path_refuses_a_head_still_waiting_for_the_train(self):
+    def test_the_old_merge_path_warns_about_a_head_still_waiting_for_the_train_and_goes_on(self):
         self.wait_for_the_train()
         self.assertEqual(self.request().returncode, 0)
         self.assertEqual(self.ship('record', 'ship', '--report', str(self.report)).returncode, 0)
-        refused = self.ship('merge', '--report', str(self.report), '--pr', '7')
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn('waits for the train gate', refused.stderr)
-        # A gate rerun with --now that failed, or a gate.json gone, merges nothing either: only a pass does.
+        warned = self.ship('merge', '--report', str(self.report), '--pr', '7')
+        self.assertIn('has no passed full gate', warned.stderr)
+        self.assertIn('could not read the URL of PR 7', warned.stderr)  # it went on to the merge, which this test has no GitHub for
+        # A failed gate rerun, or a gate.json gone, is the same warning.
         (self.report / 'gate.json').write_text(json.dumps({'ok': False, 'commit': self.head, 'steps': [{'step': 'tests', 'exitCode': 1}]}))
         self.assertIn('has no passed full gate', self.ship('merge', '--report', str(self.report), '--pr', '7').stderr)
         (self.report / 'gate.json').unlink()

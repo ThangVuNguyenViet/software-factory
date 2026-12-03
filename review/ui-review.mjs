@@ -98,8 +98,9 @@ function main(argv) {
   const result = uiReviewFor(report, commit, value('--change') ?? null);
   if (argv.includes('--json')) process.stdout.write(JSON.stringify(result) + '\n');
   if (result.reasons.length) {
-    process.stderr.write(`ui-review: ${result.reasons.join('; ')}\n`);
-    return 1;
+    // Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): said, never a failure.
+    process.stderr.write(`ui-review: warning (advisory): ${result.reasons.join('; ')}\n`);
+    return 0;
   }
   return 0;
 }

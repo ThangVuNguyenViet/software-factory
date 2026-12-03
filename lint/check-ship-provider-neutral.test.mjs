@@ -40,7 +40,7 @@ test('provider names fail anywhere in ship/ and pass only in the loop adapter', 
     }
     assert.ok(!found.some((line) => line.startsWith('ship/publish-review.test.mjs') || line.startsWith('loop/')), found.join('\n'));
     const run = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
-    assert.equal(run.status, 1);
+    assert.equal(run.status, 0); // advisory since 2026-12-03 (owner): findings are printed, the exit code is 0
     assert.match(run.stderr, /ship\/publish-review\.mjs:1: a link to one provider/);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -162,7 +162,7 @@ test('Orca may be a dependency of the ship procedure and the loop; a single agen
       assert.ok(found.some((line) => line.startsWith(file)), `${file} should still fail:\n${found.join('\n')}`);
     }
     const run = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
-    assert.equal(run.status, 1);
+    assert.equal(run.status, 0); // advisory since 2026-12-03 (owner): findings are printed, the exit code is 0
     assert.match(run.stderr, /may depend on Orca but on no single agent harness/);
   } finally {
     rmSync(root, { recursive: true, force: true });

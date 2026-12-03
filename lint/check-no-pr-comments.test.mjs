@@ -38,8 +38,8 @@ test('every way a script posted a comment fails: one line, split argv, a POST a 
       'bin/note:2', 'libexec/ship-notify:4', 'loop/scripts/fields.py:1', 'pi/tool.ts:1', 'ship/hack.mjs:1', 'ship/notify.mjs:1',
     ]);
     const run = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
-    assert.equal(run.status, 1);
-    assert.match(run.stderr, /No PR or issue comments from scripts \(owner, 2026-11-17\)/);
+    assert.equal(run.status, 0); // advisory since 2026-12-03 (owner): findings are printed, the exit code is 0
+    assert.match(run.stderr, /no PR or issue comments from scripts \(owner, 2026-11-17\)/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
