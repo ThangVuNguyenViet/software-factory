@@ -78,7 +78,7 @@ Where GOD's gate exists (`~/.orca/bots/god/bin/review-gate.mjs`), the artifact i
 node bin/review-gate.mjs assemble --approval state/approvals/<key>.json --draft dist/index.html --out ~/review-staging/<repo>-pr-<n>/index.html
 ```
 
-It refuses a stale approval (live head or base moved), changed evidence bytes, a missing scenario or flow, and any image that is not reviewer evidence. For HTML it embeds each verified file as a `data:` URI and writes `<out>.review.json` with the hashes. After `assemble`, do not touch the file: `check` (run by `bin/item-needs-you.mjs` before it posts the ask) re-derives every embedded image against the approval and refuses an edited or hand-made copy. Without the gate (another bot or repo), embed the same reviewer files yourself, and print their sha256 next to each figure.
+It warns about a stale approval (live head or base moved), changed evidence bytes, a missing scenario or flow, and any image that is not reviewer evidence, and writes the artifact anyway (advisory since 2026-12-03). For HTML it embeds each verified file as a `data:` URI and writes `<out>.review.json` with the hashes. After `assemble`, do not touch the file: `check` (run by `bin/item-needs-you.mjs` before it posts the ask) re-derives every embedded image against the approval and warns about an edited or hand-made copy. Without the gate (another bot or repo), embed the same reviewer files yourself, and print their sha256 next to each figure.
 
 ## Page structure
 

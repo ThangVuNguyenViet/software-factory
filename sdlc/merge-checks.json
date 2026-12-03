@@ -91,29 +91,37 @@
   "merged_window_days": 7,
   "review_blocks": {
     "required": [
-      "## Every PR is reviewed, and merges only on the person's Merge (owner, 2026-11-26)",
+      "## How work runs here, and the person's Merge (owner, 2026-11-26, 2026-12-04)",
       "",
-      "\"Every PR on every repo (software-factory exempt) has a review artifact and merges only after the person's Merge answer\" (owner, 2026-11-26). Work runs in Orca (owner, 2026-11-29); the flow is the skills in `~/.agents/skills` plus `sdlc/WORKFLOW.md` in software-factory.",
-      "This replaces the opt-out of 2026-11-20, under which an agent merged its own PR once the tests passed. For every PR here:",
+      "The flow, in order (owner, 2026-11-29; it is here because no agent reads `sdlc/WORKFLOW.md` in software-factory (`~/Workspace/software-factory/sdlc/WORKFLOW.md`) on its own; open that file only for detail):",
       "",
-      "1. The PR's implementor builds its review page for the head commit as the last step of its job (the review-artifact skill), in `~/review-staging/<repo>-pr-<n>/`,",
-      "   never in the repo or on GitHub, and names the page's path in its `worker_done`. The page has a before/after slider for each changed screen, an archify lifecycle graph of what changed,",
-      "   Built on top of (the base files it extends), Reuse (lines kept against lines new, measured), the diff collapsed, the independent review or \"Review: none\", and one decision with",
-      "   three answers, exactly one recommended. The PR description names the head commit and does not link the page.",
-      "2. The review-artifact skill raises the Merge decision as an Orca decision gate on the task that runs the work:",
-      "   `orca orchestration gate-create --task <id> --question \"<owner/repo>#<pr> at <head sha>: Merge, Send back or Hold? <page path>\" --options '[\"Merge\",\"Send back\",\"Hold\"]'`.",
-      "   The question names the repository, the PR number and the full head commit. The coordinator resolves the gate with the person's answer (`gate-resolve`).",
-      "3. Merge only after a resolved gate says Merge for that head (`bin/sdlc check --gate merge` reads it from Orca and records it in the ship ledger): a new commit needs a new page and a new gate.",
-      "4. Merge through `bin/ship merge`, which also needs `local/gate` green on the head and every `Not done` bullet and `STUB(...)` linked to an open ticket. Never run `gh pr merge` on your own.",
+      "1. Research before inventing: reuse a fresh file in `docs/research/`, else a research worker (`research`, `peer-survey`, `ui-research` for big UI only).",
+      "2. `/batch-grill-me`, then for anything with a screen `/research-and-product-design` (a `/prototype` on the repo's own design patterns).",
+      "3. `/to-spec` (`/to-tickets` for large work). Owner gate 2: the owner reviews the spec and, for screen work, the prototype.",
+      "4. Build with `/implement` (`/diagnosing-bugs` for a bug), `/tdd` where it can. Screen work loads `impeccable` and the repo's `DESIGN.md`. The implementor does not review its own work.",
+      "5. Independent review when the coordinator asks for one: one fresh `code-reviewer` worker, one round. Its Must-Fix goes back to the same implementor session, which fixes and pushes.",
+      "6. The implementor's last step: the review page for the PR's head with `/review-artifact`, in `~/review-staging/<repo>-pr-<n>/`, never in the repo or on GitHub",
+      "   (\"Review: none\" when no reviewer ran). Name the page's path in `worker_done` and in the PR description's Review page line, with the head commit.",
+      "7. Owner gate 3, raised on the task that runs the work: `orca orchestration gate-create --task <id> --question \"<owner/repo>#<pr> at <head sha>: Merge, Send back or Hold? <page path>\" --options '[\"Merge\",\"Send back\",\"Hold\"]'`.",
+      "8. Merge after the person's Merge for that head, with the Ship command in the PR template; Never run `gh pr merge` on your own. A new commit needs a new page and a new gate.",
       "",
-      "A draft PR is exempt until it is marked ready."
+      "The merge checks only print what a PR lacks (the page path and head in the description, the Merge answer, `local/gate`, a ticket for each `Not done` bullet and `STUB(...)`); nothing blocks a merge (owner, 2026-12-03). A draft PR is exempt until it is marked ready."
     ],
     "own-merge": [
-      "## software-factory: a review page before an owner PR, a green test pass to merge (owner, 2026-11-26, 2026-12-03)",
+      "## software-factory: how work runs here, and a green test pass to merge (owner, 2026-11-26, 2026-12-04)",
       "",
-      "Every PR the person decides on has a review page for its head commit (the review-artifact skill): the PR's implementor builds it as the last step of its job, in `~/review-staging/<repo>-pr-<n>/` (never in the repo or on GitHub), and names its path in `worker_done`. The page is how he decides; it never holds up a merge here.",
-      "software-factory has no Merge gate and merges with `gh pr merge <n> --merge --match-head-commit <sha>`. A change needs a green test pass (`python3 -m unittest discover -s tests`, naming any failure that also fails on main) and every `Not done` bullet and `STUB(...)` linked to an open ticket.",
-      "How this repository merges is in its own rules below; the flow is `sdlc/WORKFLOW.md`."
+      "The flow, in order (owner, 2026-11-29; it is here because no agent reads `sdlc/WORKFLOW.md` in software-factory (`~/Workspace/software-factory/sdlc/WORKFLOW.md`) on its own; open that file only for detail):",
+      "",
+      "1. Research before inventing: reuse a fresh file in `docs/research/`, else a research worker (`research`, `peer-survey`, `ui-research` for big UI only).",
+      "2. `/batch-grill-me`, then for anything with a screen `/research-and-product-design` (a `/prototype` on the repo's own design patterns).",
+      "3. `/to-spec` (`/to-tickets` for large work). Owner gate 2: the owner reviews the spec and, for screen work, the prototype.",
+      "4. Build with `/implement` (`/diagnosing-bugs` for a bug), `/tdd` where it can. Screen work loads `impeccable` and the repo's `DESIGN.md`. The implementor does not review its own work.",
+      "5. Independent review when the coordinator asks for one: one fresh `code-reviewer` worker, one round. Its Must-Fix goes back to the same implementor session, which fixes and pushes.",
+      "6. The implementor's last step: the review page for the PR's head with `/review-artifact`, in `~/review-staging/<repo>-pr-<n>/`, never in the repo or on GitHub",
+      "   (\"Review: none\" when no reviewer ran). Name the page's path in `worker_done` and in the PR description's Review page line, with the head commit.",
+      "7. software-factory has no Merge gate: merge with `gh pr merge <n> --merge --match-head-commit <sha>` after a green test pass (`python3 -m unittest discover -s tests`, naming any failure that also fails on main), never a push to main. The merge never waits on the page.",
+      "",
+      "The merge checks only print what a PR lacks (a ticket for each `Not done` bullet and `STUB(...)`, and the test pass); nothing blocks a merge (owner, 2026-12-03). How this repository merges is in its own rules below."
     ]
   }
 }
