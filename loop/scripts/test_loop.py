@@ -98,7 +98,8 @@ def with_issues(issues, titles=()):
 
 def issue(number, labels=('ready-for-agent',), assignees=0, blocked_by=(), parent=None):
     """One open issue as GitHub's REST API returns it."""
-    blockers = [{'number': n, 'state': state.lower(), '_branch': branch} for n, state, branch in blocked_by]
+    blockers = [{'number': n, 'state': state.split(':')[0].lower(), 'state_reason': (state.split(':') + [None])[1], '_branch': branch}
+                for n, state, branch in blocked_by]
     return {
         'number': number,
         'title': f'Issue {number}',
@@ -502,6 +503,15 @@ class Issues(unittest.TestCase):
     def test_an_open_blocker_with_an_open_pr_lets_the_ticket_stack_on_its_branch(self):
         found = self.frontier(issue(5, blocked_by=[(1, 'OPEN', 'claude/x')]))
         self.assertEqual([(t['number'], t['stack_on']) for t in found['startable']], [(5, 'claude/x')])
+
+    def test_a_blocker_closed_as_not_planned_still_holds(self):
+        found = self.frontier(issue(5, blocked_by=[(1, 'CLOSED:not_planned', None)]), issue(6, blocked_by=[(1, 'CLOSED:completed', None)]))
+        self.assertEqual([t['number'] for t in found['startable']], [6])
+        self.assertEqual([(t['number'], t['blocked_by']) for t in found['waiting']], [(5, [1])])
+
+    def test_a_second_built_blocker_still_blocks_as_for_a_file(self):
+        found = self.frontier(issue(5, blocked_by=[(1, 'OPEN', 'claude/x'), (2, 'OPEN', 'claude/y')]))
+        self.assertEqual([(t['number'], t['blocked_by']) for t in found['waiting']], [(5, [2])])
 
     def test_one_built_blocker_does_not_clear_another_that_is_not(self):
         self.assertEqual(self.frontier(issue(5, blocked_by=[(1, 'OPEN', 'claude/x'), (2, 'OPEN', None)]))['startable'], [])

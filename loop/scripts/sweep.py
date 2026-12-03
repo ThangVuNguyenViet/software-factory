@@ -5,7 +5,7 @@ A ticket the eligibility check finds done, replaced, parked by loop.yaml's `auto
 reasons; the rest stay in the proposal, then `park` holds back what matches it.
 
 stdin:  {"state": {"event": str}}
-The loop starts nothing: work runs in Orca workers the coordinator tracks, so nothing counts as running here.
+The loop starts nothing: work runs in Orca workers GOD starts and counts (bin/queue.mjs), so nothing counts as running here.
 
 stdout: {"proposal": str, "stale": str, "parked": str, "running": str, "queue_state": str, "to_close": str, "not_checked": str}   (JSON lists)
 """
@@ -17,7 +17,9 @@ from loop import SOURCES, every_ticket, finish, load_spec, not_running, parked, 
 state()
 spec = load_spec()
 every = every_ticket()
-running = []  # work runs in Orca workers the coordinator tracks; the loop only proposes
+# GOD owns the running count (owner, 2026-12-03): its bin/queue.mjs counts its live ticket workers and holds a start at
+# autostart.max_running, and drops a second start of a running ticket. The loop has no cheap view of Orca's workers, so it counts none.
+running = []
 fresh, stale = proposal(sweep(every, len(running))['startable'], pull_requests())
 cache, pending = load_json(CACHE), load_json(PENDING)
 fresh, stale, to_close, not_checked = eligibility(fresh, stale, every, running, spec, repo_roots(json.loads(SOURCES.read_text())),
