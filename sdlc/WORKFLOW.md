@@ -1,6 +1,6 @@
 # software-factory: the flow
 
-Matt Pocock's skills flow (`/ask-matt` is the full map) plus the owner's additions. Each skill hands off to the next; the order of steps lives in the skills, not in a config. Work runs in Orca workers. The owner types only **`/batch-grill-me`**, **`/to-spec`** and **`/implement-spec`**. A retro (`/retro`) runs only when the owner asks for it.
+Matt Pocock's skills flow (`/ask-matt` is the full map) plus the owner's additions. Each skill hands off to the next; the order of steps lives in the skills, not in a config. Work runs in Orca workers. The owner types only **`/batch-grill-me`**: that one session then goes on by itself through `/to-spec` and, for small and medium work, `/implement`, pausing only at owner gate 2 and owner gate 3. A retro (`/retro`) runs only when the owner asks for it.
 
 ## The flow
 
@@ -8,10 +8,10 @@ Matt Pocock's skills flow (`/ask-matt` is the full map) plus the owner's additio
 2. **Research**, "steal before invent": `research` for facts from primary sources in any domain; `peer-survey` for UI or backend peers and state of the art (3 patterns to copy, 2 to avoid); `ui-research` for a full crawl, big UI only.
 3. **Idea.** An idea the owner types himself needs no gate: he is the proposer. An idea the loop or another agent proposes raises **owner gate 1** (Orca decision gate: Ship / Changes / Drop).
 4. **`/batch-grill-me`** sharpens the ideas by interview and writes the ADRs and `GLOSSARY.md` (`/domain-modeling`). Foggy, multi-session work goes through `/wayfinder` first.
-5. **`/research-and-product-design`** for anything with a screen: a lightweight `/prototype` (UI) built with `impeccable` on top of the repo's existing design patterns (components, tokens, `DESIGN.md`), on a `prototype/<name>` branch, plus the journey graph (Archify; the same artifact as the saved UI screen-flow map). It raises **owner gate 2**. A side-by-side against a competitor is optional. Without a screen, `/prototype` answers a logic question.
-6. **`/to-spec`**, then **`/to-tickets` for large work only**.
+5. **`/research-and-product-design`** for anything with a screen: a lightweight `/prototype` (UI) built with `impeccable` on top of the repo's existing design patterns (components, tokens, `DESIGN.md`), on a `prototype/<name>` branch, plus the journey graph (Archify; the same artifact as the saved UI screen-flow map). Its prototype is reviewed with the spec at **owner gate 2** (step 6). A side-by-side against a competitor is optional. Without a screen, `/prototype` answers a logic question.
+6. **`/to-spec`**, which the same session starts by itself once the grill is done, without waiting for the owner to type it; then **`/to-tickets` for large work only**. The session pauses here at **owner gate 2**: the owner reviews the spec (and, for screen work, the prototype) and answers.
 7. **Build** is a fork. `/diagnosing-bugs` for a bug.
-   - **Small and medium work:** one Opus (medium effort) worker runs `/implement` in place; it runs `/tdd` where it can and `/code-review` itself. One worker, no separate reviewer.
+   - **Small and medium work:** the same session goes straight on to `/implement` in place, without waiting for the owner to type it (Opus, medium effort); it runs `/tdd` where it can and `/code-review` itself. One worker, no separate reviewer.
    - **Large work:** `/to-tickets`, then one worker per ticket running `/implement`, each ticket its own PR. A ticket blocked by an open-PR ticket stacks on that branch (the ticket loop reads this). `/implement-spec` stays available when the owner wants one integration branch with parallel subagents.
 8. **Review page** (`/review-artifact`): before/after sliders, archify graphs, Built on top of, Reuse, the diff. It raises **owner gate 3**: `orca orchestration gate-create --task <id> --question "<owner/repo>#<pr> at <head sha>: Merge, Send back or Hold?" --options '["Merge","Send back","Hold"]'`.
 9. **Merge** through `bin/ship merge <pr> --commit <head>`, after the four merge checks.
@@ -21,8 +21,9 @@ Matt Pocock's skills flow (`/ask-matt` is the full map) plus the owner's additio
 Scripts and pages never refuse on any of this. It saves tokens: the prompt cache goes cold after about 5 minutes idle, and compacting or restarting just for size throws it away, so do neither for size alone.
 
 - **Research** (steps 1-2: `/be-ambitious`, `research`, `peer-survey`) runs in its own session on a cheaper model (Sonnet; Haiku for pure page reads) and leaves a file. It does not fill the Opus window.
-- **Grill, prototype decisions, `/to-spec`** (and `/to-tickets` for large work) stay in one Opus session at medium effort, resumed at each step, so the decisions stay in its window.
-- **Small and medium builds** continue in that same session: spec and decisions are already in context, the cache is warm, there is no handoff. One-shot Opus, and the same agent runs `/code-review`.
+- **One main session runs the chain on its own:** the grill, prototype decisions, `/to-spec` (and `/to-tickets` for large work) stay in one Opus session at medium effort, and it goes from one to the next without the owner typing `/to-spec` or `/implement`. It stops only at owner gate 2 (spec, and the prototype for screen work) and owner gate 3 (review page, Merge).
+- **Small and medium builds** continue in that same session: spec and decisions are already in context, the cache is warm, there is no handoff. The same agent runs `/code-review`.
+- **The owner can steer at any time.** A new thought or a change in the middle of the session is folded into the work in progress. An unrelated task is fine in the same session: note it on its own item or branch, and when it is a different repository, in that repository's own checkout.
 - **Large builds:** a fresh session per ticket, starting from the ticket, one PR each, stacked on an open-PR blocker.
 - Reuse a cache-warm worker for each step when one exists on the repo (`orca worktree ps`); start a new one only when none does.
 
