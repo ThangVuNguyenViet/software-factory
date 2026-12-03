@@ -65,6 +65,10 @@ A list of implementation decisions that were made. This can include:
 - API contracts
 - Specific interactions
 
+## Screens affected
+
+The screens and states this work touches, by their names in the repo's screen map (`docs/ui/journeys.json` where it exists), or `none`. Mark it in the grill. It is the trigger for loading the UI skills in the build and for the UI part of the independent review (`sdlc/WORKFLOW.md`, step 7); the repo's affected-screens script confirms it from the diff. For `none`, no UI skill is loaded.
+
 ## Testing Decisions
 
 A list of testing decisions that were made. Include:
