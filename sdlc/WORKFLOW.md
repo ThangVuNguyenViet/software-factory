@@ -4,15 +4,20 @@ Matt Pocock's skills flow (`/ask-matt` is the full map) plus the owner's additio
 
 ## The flow
 
-1. **Idea.** Whoever proposes it raises **owner gate 1** (Orca decision gate: Ship / Changes / Drop).
-2. **`/batch-grill-me`** sharpens the ideas by interview and writes the ADRs and `GLOSSARY.md` (`/domain-modeling`). Foggy, multi-session work goes through `/wayfinder` first.
-3. **`/research-and-product-design`** for anything with a screen: brief-fit table (`bin/brief-ledger`), research and competitors (`procedures/ui-research` for BIG UI), journeys, the **prototype on `prototype/<name>`**, then the side-by-side. It raises **owner gate 2** (prototype and side-by-side; approve only with no "worse" row). Without a screen, `/prototype` answers a logic question.
-4. **`/to-spec`**, then **`/implement-spec`**: tickets as a task graph, built test-first (`/tdd`), reviewed by `/code-review`. `/diagnosing-bugs` for a bug.
-5. **Review page** (`/review-artifact`): before/after sliders, archify graphs, Built on top of, Reuse, the diff. It raises **owner gate 3**: `orca orchestration gate-create --task <id> --question "<owner/repo>#<pr> at <head sha>: Merge, Send back or Hold?" --options '["Merge","Send back","Hold"]'`.
-6. **Merge** through `bin/ship merge <pr> --commit <head>`, after the four merge checks.
-7. **`/retro`** looks back and turns each recommendation into a ticket or `won't do: <why>` (`bin/sdlc retro-check`).
+1. **`/be-ambitious`** on the raw idea, before research. Run only when the owner invokes it on an idea worth the cost; at this stage it stops after the plan and the rewritten prompt and does not start building.
+2. **Research**: the `research` skill, plus a peer survey for screens.
+3. **Idea.** Whoever proposes it raises **owner gate 1** (Orca decision gate: Ship / Changes / Drop).
+4. **`/batch-grill-me`** sharpens the ideas by interview and writes the ADRs and `GLOSSARY.md` (`/domain-modeling`). Foggy, multi-session work goes through `/wayfinder` first.
+5. **`/research-and-product-design`** for anything with a screen: brief-fit table (`bin/brief-ledger`), research and competitors (`procedures/ui-research` for BIG UI), journeys, the **prototype on `prototype/<name>`**, then the side-by-side. It raises **owner gate 2** (prototype and side-by-side; approve only with no "worse" row). Without a screen, `/prototype` answers a logic question.
+6. **`/to-spec`**, then **`/to-tickets` for large work only**.
+7. **Build** is a fork. `/diagnosing-bugs` for a bug.
+   - **Small and medium work:** one Opus (medium effort) worker runs `/implement` in place; it runs `/tdd` where it can and `/code-review` itself. One worker, no separate reviewer.
+   - **Large work:** `/to-tickets`, then one worker per ticket running `/implement`, each ticket its own PR. A ticket blocked by an open-PR ticket stacks on that branch (the ticket loop reads this). `/implement-spec` stays available when the owner wants one integration branch with parallel subagents.
+8. **Review page** (`/review-artifact`): before/after sliders, archify graphs, Built on top of, Reuse, the diff. It raises **owner gate 3**: `orca orchestration gate-create --task <id> --question "<owner/repo>#<pr> at <head sha>: Merge, Send back or Hold?" --options '["Merge","Send back","Hold"]'`.
+9. **Merge** through `bin/ship merge <pr> --commit <head>`, after the four merge checks.
+10. **`/retro`** looks back and turns each recommendation into a ticket or `won't do: <why>` (`bin/sdlc retro-check`).
 
-## The merge checks (`sdlc/merge-checks.json`, `bin/sdlc check --gate merge`)
+## The merge checks, advisory helpers (`sdlc/merge-checks.json`, `bin/sdlc check --gate merge`)
 
 Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): the checks print what a PR lacks and `bin/ship merge` merges on the owner's command either way.
 
