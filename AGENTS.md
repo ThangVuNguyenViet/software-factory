@@ -10,7 +10,7 @@ How this repository merges is in its own rules below; the flow is `WORKFLOW.md`.
 
 ## Work runs in Orca (owner, 2026-11-29)
 
-"WE ARE IN ORCA NOW" (owner, 2026-11-29). software-factory is Matt Pocock's skills flow plus the owner's additions, mapped in `sdlc/WORKFLOW.md`; the order of steps lives in the skills, not in a config. Start workers with `orca orchestration task-create` and `worker-start`; a worker asks through `orca orchestration ask`. Each owner gate is an Orca decision gate (`orca orchestration gate-create`) raised by the skill at that step.
+"WE ARE IN ORCA NOW" (owner, 2026-11-29). software-factory is Matt Pocock's skills flow plus the owner's additions, mapped in `sdlc/WORKFLOW.md`; the order of steps lives in the skills, not in a config. Start workers with `orca orchestration task-create` and `worker-start`; a worker asks through `orca orchestration ask`, always with `--options "<recommended> (recommended),<choice>,<choice>"` (comma-separated, recommended first; owner, 2026-12-03: "ask me questions and give me the recommendations options"), never with the choices only in the question text. Each owner gate is an Orca decision gate (`orca orchestration gate-create`) raised by the skill at that step.
 
 ## software-factory merges with `gh pr merge`, never a push to main (owner, 2026-12-03; was local merge, 2026-11-26)
 
