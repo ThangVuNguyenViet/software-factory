@@ -7,7 +7,7 @@ description: Explain a domain, a use case or a new feature to the owner as one p
 
 One page the owner can learn a domain from, question the client's expert with, and decide on. The agent writes content as JSON (Archify candidates plus example rows); scripts check it, draw it and add the click panel. Reference output: `explainer/examples/cms-2/` (the page the owner liked best, 29 Nov 2026).
 
-Never look at this page's own picture (owner, 2026-12-03): do not screenshot, view or fix the diagrams or the page by eye. Check the `finalize` receipts, `check-explainer.mjs` and `check-panel.mjs` output, the file size and the file contents; only the owner reads the page.
+Never look at the pictures of this page's graphs and diagrams (owner, 2026-12-03: "they're token wasting"): do not screenshot, view or fix a diagram by eye. Check the `finalize` receipts, `check-explainer.mjs` and `check-panel.mjs` output, the file size and the file contents. The page itself may be looked at.
 
 ## The six blocks, in order
 

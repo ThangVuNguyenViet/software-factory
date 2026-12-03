@@ -101,7 +101,7 @@ It lists every changed file and hunk, matches them against `coverage.json` (the 
 
 ## Check it before handing it over (receipts, not pictures)
 
-Owner rule, 2026-12-03: **never look at the picture of this page or of any figure on it.** Do not screenshot it to judge it, open it to see it, crop it and view the crops, or fix its layout by eye. Visual judgement and screenshots are for the owner's app UI, in a session with the UI skills loaded, and the reviewer's product screenshots are for APP UI changes only. This page is checked by what the tools say and by what is in the file:
+Owner rule, 2026-12-03: **never look at the picture of a graph or diagram on this page** ("they're token wasting"). Do not screenshot an Archify or mdxcn figure, statechart or data-flow graph to judge it, crop it and view the crops, or fix its layout by eye; its `finalize` receipt is the check. The review page itself may be looked at, and so may the owner's app UI. Check the page by what the tools say and by what is in the file:
 
 1. Each Archify figure's `finalize` receipt says it passed (layout, routes, both themes). A failed receipt is fixed in the diagram's JSON, then finalized again.
 2. The assembler's own check output has no errors, and the assembled file is under the size limits above (512 KB for an Orca chat, 800 KiB for `orca artifacts share`).
