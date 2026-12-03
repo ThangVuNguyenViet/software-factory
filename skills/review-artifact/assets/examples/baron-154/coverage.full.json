@@ -1,0 +1,38 @@
+{
+ "entries": [
+  {
+   "file": "scripts/ui/affected-screens.mjs",
+   "figure": "Flow: diff to affected screens"
+  },
+  {
+   "file": "scripts/ui/affected-screens.test.mjs",
+   "figure": "Checks: test:ui-map"
+  },
+  {
+   "file": "tests/ui/pairing.spec.ts",
+   "figure": "Screens: Pairing 1440 and 390 baselines"
+  },
+  {
+   "file": "playwright.config.ts",
+   "note": "Playwright setup for the baseline screenshots"
+  },
+  {
+   "file": "package.json",
+   "lines": "15-18",
+   "note": "adds the test:ui, ui:affected and test:ui-map scripts"
+  },
+  {
+   "file": "package.json",
+   "lines": "31",
+   "note": "adds the @playwright/test dev dependency"
+  },
+  {
+   "file": ".gitignore",
+   "note": "ignores Playwright output folders"
+  },
+  {
+   "file": "docs/ui/journeys.json",
+   "note": "the screen map: one screen (Pairing) with its entry page and two viewports"
+  }
+ ]
+}
