@@ -30,6 +30,10 @@ Scripts and pages never refuse on any of this. It saves tokens: the prompt cache
   - **Research** (see the first bullet): a cheaper model that leaves a file.
   - **Independent code review:** a subagent or a fresh session, not the author. The author's session may still run `/code-review` as a first pass.
   - **App-UI judgement:** a short session or subagent with the UI skills loaded, because screenshots are heavy and would stay in the main context for every later turn.
+- **Pi subagents for the main session's small jobs** (the `explore`, `researcher` and `code-reviewer` agents in `pi/agents/`, linked into `~/.pi/agent/agents/`; owner, 2026-12-03). Each runs as a fresh child with its own context, so only its short answer enters the Opus window. All are read-only; none is a gate and nothing checks that they ran.
+  - `explore` (Haiku): codebase lookups, such as locating files or tracing who calls a function, instead of reading many files into the main context.
+  - `researcher` (Sonnet): one small research question inside the session, answered from a primary source. The big research step 2 stays its own session that leaves a file.
+  - `code-reviewer` (Opus, medium effort): the author's own `/code-review` first pass, run as a fresh subagent instead of in the author's context. This is not the independent review: the independent review of a large or UI diff stays an Orca worker, so it is visible and a person can follow it.
 - **The owner can steer at any time.** A new thought or a change in the middle of the session is folded into the work in progress. An unrelated task is fine in the same session: note it on its own item or branch, and when it is a different repository, in that repository's own checkout.
 - **Large builds:** a fresh session per ticket, starting from the ticket, one PR each, stacked on an open-PR blocker.
 - Reuse a cache-warm worker for each step when one exists on the repo (`orca worktree ps`); start a new one only when none does.
