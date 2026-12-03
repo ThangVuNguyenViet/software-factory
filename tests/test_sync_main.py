@@ -1,5 +1,10 @@
 """libexec/sync-main keeps a clone at origin/main by fast-forward only, and is never a blocker (real git in temp folders)."""
 
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import os
 import subprocess
 import tempfile
 import unittest
@@ -27,7 +32,7 @@ class SyncMain(unittest.TestCase):
         git(self.tmp, 'clone', '-q', str(self.up), 'mirror')
 
     def run_sync(self):
-        done = subprocess.run(['sh', str(SCRIPT), str(self.mirror)], capture_output=True, text=True)
+        done = subprocess.run(['sh', str(SCRIPT), str(self.mirror)], capture_output=True, text=True, check=False)
         log = (self.tmp / 'mirror.sync.log').read_text().splitlines()[-1]
         return done, log
 
@@ -71,12 +76,10 @@ class SyncMain(unittest.TestCase):
         self.assertEqual((self.mirror / 'a').read_text(), 'edited')
 
     def test_missing_clone_is_a_warning_not_a_failure(self):
-        done = subprocess.run(['sh', str(SCRIPT), str(self.tmp / 'nope')], capture_output=True, text=True)
+        done = subprocess.run(['sh', str(SCRIPT), str(self.tmp / 'nope')], capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0)
 
     def test_ship_merge_runs_it_after_a_merge_and_a_failure_is_only_a_note(self):
-        import importlib.machinery, importlib.util, os, contextlib, io
-
         loader = importlib.machinery.SourceFileLoader('ship_merge_sync', str(SCRIPT.parent / 'ship-merge'))
         mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('ship_merge_sync', loader))
         loader.exec_module(mod)

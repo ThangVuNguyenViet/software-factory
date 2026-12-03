@@ -362,10 +362,10 @@ def sync_mirror():
     if os.environ.get('SHIP_MERGE_NO_SYNC') or not (mirror / '.git').is_dir():
         return
     try:
-        done = subprocess.run([str(ROOT / 'libexec' / 'sync-main'), str(mirror)], capture_output=True, text=True, timeout=120)
+        done = subprocess.run([str(ROOT / 'libexec' / 'sync-main'), str(mirror)], capture_output=True, text=True, timeout=120, check=False)
         if done.returncode or done.stderr.strip():
             print(f'Note: the software-factory mirror was not synced: {(done.stderr or done.stdout).strip()}', file=sys.stderr)
-    except Exception as why:  # a helper never stops the merge
+    except (OSError, subprocess.SubprocessError) as why:  # a helper never stops the merge
         print(f'Note: the software-factory mirror was not synced: {why}', file=sys.stderr)
 
 
