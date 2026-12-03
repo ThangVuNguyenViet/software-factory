@@ -7,7 +7,10 @@
       "path": "~/Workspace/hackathon",
       "default": "main",
       "ship": "node scripts/ship/merge.mjs",
-      "review": "required"
+      "review": "required",
+      "aliases": [
+        "Braise-Lab/carehub"
+      ]
     },
     {
       "slug": "Braise-Lab/paino",
@@ -41,6 +44,13 @@
       "review": "required"
     },
     {
+      "slug": "ThangVuNguyenViet/travel",
+      "path": "~/Workspace/travel",
+      "default": "main",
+      "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>",
+      "review": "required"
+    },
+    {
       "slug": "ThangVuNguyenViet/software-factory",
       "path": "~/Workspace/software-factory",
       "default": "main",
@@ -52,8 +62,8 @@
     {
       "id": "page",
       "title": "Review page names the head",
-      "needs": "the PR description links the review page and names the head commit (7+ characters)",
-      "pattern": "(?i)https://claude\\.ai/(?:code/)?artifact/\\S+|https?://\\S*review\\S*\\.html|file://\\S*review\\S*\\.html"
+      "needs": "the PR description names the review page's local path (~/review-staging/<repo>-pr-<n>/, never a link to a copy on GitHub) and the head commit (7+ characters)",
+      "pattern": "(?i)https://claude\\.ai/(?:code/)?artifact/\\S+|https?://\\S*review\\S*\\.html|file://\\S*review\\S*\\.html|~/review-staging/\\S+"
     },
     {
       "id": "answer",
@@ -83,12 +93,13 @@
     "required": [
       "## Every PR is reviewed, and merges only on the person's Merge (owner, 2026-11-26)",
       "",
-      "\"Every PR on every repo (software-factory exempt) has a review artifact and merges only after the person's Merge answer\" (owner, 2026-11-26). Work runs in Orca (owner, 2026-11-29); the flow is the skills in `~/.agents/skills` plus `WORKFLOW.md` in software-factory.",
+      "\"Every PR on every repo (software-factory exempt) has a review artifact and merges only after the person's Merge answer\" (owner, 2026-11-26). Work runs in Orca (owner, 2026-11-29); the flow is the skills in `~/.agents/skills` plus `sdlc/WORKFLOW.md` in software-factory.",
       "This replaces the opt-out of 2026-11-20, under which an agent merged its own PR once the tests passed. For every PR here:",
       "",
-      "1. Build its review page for the head commit (the review-artifact skill): a before/after slider for each changed screen, an archify lifecycle graph of what changed,",
-      "   Built on top of (the base files it extends), Reuse (lines kept against lines new, measured), the diff collapsed, and one decision with",
-      "   three answers, exactly one recommended. The PR description links the page and names the head commit.",
+      "1. The PR's implementor builds its review page for the head commit as the last step of its job (the review-artifact skill), in `~/review-staging/<repo>-pr-<n>/`,",
+      "   never in the repo or on GitHub, and names the page's path in its `worker_done`. The page has a before/after slider for each changed screen, an archify lifecycle graph of what changed,",
+      "   Built on top of (the base files it extends), Reuse (lines kept against lines new, measured), the diff collapsed, the independent review or \"Review: none\", and one decision with",
+      "   three answers, exactly one recommended. The PR description names the head commit and does not link the page.",
       "2. The review-artifact skill raises the Merge decision as an Orca decision gate on the task that runs the work:",
       "   `orca orchestration gate-create --task <id> --question \"<owner/repo>#<pr> at <head sha>: Merge, Send back or Hold? <page path>\" --options '[\"Merge\",\"Send back\",\"Hold\"]'`.",
       "   The question names the repository, the PR number and the full head commit. The coordinator resolves the gate with the person's answer (`gate-resolve`).",
@@ -100,9 +111,9 @@
     "own-merge": [
       "## software-factory: a review page before an owner PR, a green test pass to merge (owner, 2026-11-26, 2026-12-03)",
       "",
-      "Every PR the person decides on has a review page for its head commit (the review-artifact skill), linked in the PR description: the page is how he decides.",
+      "Every PR the person decides on has a review page for its head commit (the review-artifact skill): the PR's implementor builds it as the last step of its job, in `~/review-staging/<repo>-pr-<n>/` (never in the repo or on GitHub), and names its path in `worker_done`. The page is how he decides; it never holds up a merge here.",
       "software-factory has no Merge gate and merges with `gh pr merge <n> --merge --match-head-commit <sha>`. A change needs a green test pass (`python3 -m unittest discover -s tests`, naming any failure that also fails on main) and every `Not done` bullet and `STUB(...)` linked to an open ticket.",
-      "How this repository merges is in its own rules below; the flow is `WORKFLOW.md`."
+      "How this repository merges is in its own rules below; the flow is `sdlc/WORKFLOW.md`."
     ]
   }
 }

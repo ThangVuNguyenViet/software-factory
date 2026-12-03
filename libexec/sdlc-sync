@@ -89,7 +89,7 @@ def pr_template(entry):
             '## Tests',
             '',
             '',
-            'Review page: <link to the published review page for the head commit, named by its sha>',
+            f'Review page: ~/review-staging/{slug.split("/")[-1]}-pr-<this PR number>/ for `<head sha>` (built by the implementor; never committed or linked here)',
             f'Ship: `{ship} <this PR number>`',
             '',
         ]

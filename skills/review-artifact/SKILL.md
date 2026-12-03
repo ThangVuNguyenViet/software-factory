@@ -1,6 +1,6 @@
 ---
 name: review-artifact
-description: Create the visual review page for a pull request so the owner can decide Merge / Send back / Hold in seconds by looking, not reading. Every artifact is a rendered, self-contained, theme-aware HTML page built from rendered mdxcn components (steps, compare tables, stats, checks, file diffs), Archify diagrams for every graph, and the independent reviewer's before/after screenshots with sliders, plus PNG captures of those visuals for the PR body. The page reuses the reviewer's verified verdict and evidence; it never captures its own. Use this skill whenever the user asks for a "review artifact", "review page", "PR review page", "visual PR summary", "ship review", a handoff page, or a structured summary to review a PR before merging, and whenever a PR needs its review page, even if the user only says "open the PR".
+description: Create the visual review page for a pull request so the owner can decide Merge / Send back / Hold in seconds by looking, not reading. Every artifact is a rendered, self-contained, theme-aware HTML page built from rendered mdxcn components (steps, compare tables, stats, checks, file diffs), Archify diagrams for every graph, and the independent reviewer's before/after screenshots with sliders, plus PNG captures of those visuals. It lives in ~/review-staging/<repo>-pr-<n>/, never in the repo or on GitHub. The PR's implementor builds it as the last step of its job and names its path in worker_done. The page reuses the reviewer's verified verdict and evidence when a reviewer ran, and says "Review: none" when none did. Use this skill whenever the user asks for a "review artifact", "review page", "PR review page", "visual PR summary", "ship review", a handoff page, or a structured summary to review a PR before merging, and whenever a PR needs its review page, even if the user only says "open the PR".
 ---
 
 # Review Artifact
@@ -19,20 +19,26 @@ The owner refused all of these (28 Nov). Do not produce them, even as a fallback
 
 If a figure is not drawn as shapes and lines in a browser, it is not a figure.
 
-## Evidence comes from the independent reviewer
+## Who builds it, and when
 
-Every PR is reviewed first by a fresh independent reviewer at a frozen head. The page shows that review; it does not redo it. Why: the author of the page must not be the one who decides what the evidence is, and two captures of the same screen disagree.
+The PR's implementor builds the page as the last step of its job, for the PR's head, after any Must-Fix round, and names the page's path in its `worker_done` (owner, 2026-12-04, item 192). No one else picks it up later. It is built once per head and rebuilt only when the owner asks for a change.
+
+## Evidence comes from the independent reviewer, when one ran
+
+A PR may get one fresh independent reviewer at a frozen head; the coordinator decides per PR, and a quick task gets none (`sdlc/WORKFLOW.md`, step 7). When one ran, the page shows that review and does not redo it. Why: the author of the page must not be the one who decides what the evidence is, and two captures of the same screen disagree.
 
 - The reviewer owns: the verdict (Must-Fix first, or Approve), its model and effort, the reviewed base and head SHAs, the checks it ran, and the sha256 of every evidence file.
 - For UI changes the reviewer captures and inspects before (base) and after (head) screenshots per scenario and named viewport, reviews the affected screen-flow graph (entry, navigation, states, exits), and reports golden coverage. Where the repo has a saved screen map (`docs/ui/journeys.json`) with a generator (baron: `pnpm ui:graph`), the screen-flow graph is that script's output (changed screens highlighted with their states, neighbours dimmed, run on the reviewed diff): use it as the graph and add by hand only what the diff adds (a new screen, a new transition), instead of drawing from scratch. Finalize it with Archify and judge it by the finalize receipt, file size and contents, never by looking at it.
 - For UI changes the reviewer takes the repo's saved baselines (`docs/ui/baseline`, or the repo's equivalent) as its "before", and notes whether its own capture of the unchanged screens differs from the promoted images. The review is one fresh Opus session at medium effort, one round (`sdlc/WORKFLOW.md`, step 7).
 - For a change to services, APIs, data models, queues, workflows or dataflow the reviewer also draws the before and after system, workflow or dataflow diagrams (`design.diagrams` in its manifest) and reports design Must-Fix items; you reuse those diagrams and that verdict and draw none of your own.
-- You **reuse** those files. Never take screenshots, redraw the screen flow from your own capture, or re-run the reviewer's checks to fill a gap. Existing screenshots in the PR are claims, not evidence.
-- Missing, stale (head moved) or unverified evidence means the review is incomplete: send it back to review and stop. There is no owner handoff without a verified approval for the PR's current head.
+- You **reuse** those files. When a reviewer ran, never take screenshots, redraw the screen flow from your own capture, or re-run the reviewer's checks to fill a gap. Existing screenshots in the PR are claims, not evidence.
+- Stale evidence (the fixes moved the head), missing or unverified evidence is shown on the page as a warning next to the reviewed head and the current head. It never starts a second review, and the page is still built.
+
+**No reviewer ran.** Build the page anyway. `{{review:block}}` becomes "Review: none", and the Evidence section shows the implementor's own report and test output, labelled as the author's. For a screen change, the implementor captures before (base) and after (head) screenshots itself and labels each one "author capture, not independently reviewed". Skip `assemble` (it needs an approval): replace the placeholders yourself and print each embedded file's sha256 next to its figure.
 
 ## The artifact
 
-One self-contained `.html` file, committed at `docs/reviews/<YYYY-MM-DD>-pr-<n>-<slug>.html`, plus PNG captures of its figures at `docs/reviews/assets/pr-<n>-<figure>.png`.
+One self-contained `.html` file at `~/review-staging/<repo>-pr-<n>/index.html`, plus PNG captures of its figures at `~/review-staging/<repo>-pr-<n>/assets/<figure>.png`. Never commit it to the repo, push it, or link it from GitHub (owner, 2026-12-04): a GitHub blob link to an `.html` file shows its source, not the page.
 
 - Self-contained: inline CSS, JS, data and images (`data:` URIs); fonts from Google Fonts at most. It opens from disk. Why: Orca's attachment preview serves pages with CSP `img-src 'self' data:`, so a local path or remote URL renders blank.
 - Theme-aware: CSS variables (`--bg`, `--fg`, `--muted`, `--border`, `--accent`) with `prefers-color-scheme` light and dark values; in Orca read Orca's tokens first (`var(--background, …)`). Never light-only colours.
@@ -69,7 +75,7 @@ Why Archify for every graph: its `finalize` validates layout, routes and both th
 Where GOD's gate exists (`~/.orca/bots/god/bin/review-gate.mjs`), the artifact is assembled, never hand-edited:
 
 ```sh
-node bin/review-gate.mjs assemble --approval state/approvals/<key>.json --draft dist/index.html --out docs/reviews/<…>.html
+node bin/review-gate.mjs assemble --approval state/approvals/<key>.json --draft dist/index.html --out ~/review-staging/<repo>-pr-<n>/index.html
 ```
 
 It refuses a stale approval (live head or base moved), changed evidence bytes, a missing scenario or flow, and any image that is not reviewer evidence. For HTML it embeds each verified file as a `data:` URI and writes `<out>.review.json` with the hashes. After `assemble`, do not touch the file: `check` (run by `bin/item-needs-you.mjs` before it posts the ask) re-derives every embedded image against the approval and refuses an edited or hand-made copy. Without the gate (another bot or repo), embed the same reviewer files yourself, and print their sha256 next to each figure.
@@ -106,19 +112,14 @@ Owner rule, 2026-12-03: **never look at the picture of a graph or diagram on thi
 1. Each Archify figure's `finalize` receipt says it passed (layout, routes, both themes). A failed receipt is fixed in the diagram's JSON, then finalized again.
 2. The assembler's own check output has no errors, and the assembled file is under the size limits above (512 KB for an Orca chat, 800 KiB for `orca artifacts share`).
 3. No missing data: grep the HTML for each `src`/`data:` image (none empty, none a path that does not resolve), every figure the Evidence section names is present, and the Coverage result (`coverage.result.json`) shows no not-covered hunk, or the Coverage section lists it.
-4. The PNG crops for the PR body (`docs/reviews/assets/pr-<n>-<figure>.png`) are made by script (headless Chrome capture, then `sips -c <height> <width> --cropOffset <y> <x>`) and not inspected. Check only that each file exists and is not empty (a few hundred bytes means the capture ran too early: rerun it with `--virtual-time-budget=5000`).
+4. The PNG crops (`~/review-staging/<repo>-pr-<n>/assets/<figure>.png`) are made by script (headless Chrome capture, then `sips -c <height> <width> --cropOffset <y> <x>`) and not inspected. Check only that each file exists and is not empty (a few hundred bytes means the capture ran too early: rerun it with `--virtual-time-budget=5000`).
 
 Report the receipts, sizes and file paths, not how the page looks.
 
-## Delivery: two outputs
+## Delivery: Orca only
 
-**Owner-facing (Orca).** The decision happens here. Attach the assembled HTML to the Item and let Orca's ask carry the decision: `bin/item-needs-you.mjs --file <page> --approval <approval>` posts the ask (`item set --status needs-you` with `--ask` and the options Merge / Send back / Hold, or whatever the caller uses). The page carries no decision UI and the ask carries the options. Show the page or its main PNG inline (orca-chat-visuals) so the owner sees it without opening anything. Never publish it with `orca artifacts share` (a link outside this Mac) unless the owner explicitly allowed it for this PR.
+The decision happens in Orca. Name the page's path (`~/review-staging/<repo>-pr-<n>/index.html`) in `worker_done`; the coordinator opens it for the owner as a rendered tab (`orca tab create --url file://<path> --split right --focus`), and a Needs-you card names the same local path. Attach the assembled HTML to the Item and let Orca's ask carry the decision: `bin/item-needs-you.mjs --file <page> --approval <approval>` posts the ask (`item set --status needs-you` with `--ask` and the options Merge / Send back / Hold, or whatever the caller uses). The page carries no decision UI and the ask carries the options. Show the page or its main PNG inline (orca-chat-visuals) so the owner sees it without opening anything. Never publish it with `orca artifacts share` (a link outside this Mac) unless the owner explicitly allowed it for this PR.
 
-**GitHub copy.** GitHub cannot run the page, so its images carry the review there.
-- Commit the HTML and PNGs on the PR branch (`node scripts/commit-paths.mjs` where the repo has it).
-- PR body: header line with a link to the HTML, the merge command, the review verdict line, and each figure as an image.
-- Link images as `https://github.com/<owner>/<repo>/blob/<commit-sha>/docs/reviews/assets/pr-<n>-<figure>.png?raw=true`; this works for private repos, where `raw.githubusercontent.com` returns 404, and keeps the repo's access rules.
-- Never upload screenshots or pages to a public host (gist, imgur, public bucket, public Pages, a shared Orca Artifact link) without the owner's explicit permission for that PR. If the only route is public, leave images out of the GitHub copy and point to the Orca Item instead.
-- Never put private URLs, tokens or customer data in either output.
+**Nothing goes to GitHub.** Do not commit the page or its PNGs, do not link or embed them in the PR body, and never upload them to a public host (gist, imgur, public bucket, public Pages, a shared Orca Artifact link). The PR body carries the merge command and the review verdict line as text. Never put private URLs, tokens or customer data in the page.
 
-Report the PR head SHA, the approval path, the HTML path and size, the finalize and coverage receipts, and the image paths.
+In `worker_done`, report the PR head SHA, the approval path (or "Review: none"), the page's path and size, the finalize and coverage receipts, and the image paths.
