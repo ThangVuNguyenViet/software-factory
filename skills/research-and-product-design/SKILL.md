@@ -32,6 +32,7 @@ Run `/prototype` in its UI mode (`~/.agents/skills/prototype/UI.md`), kept small
 - Charts come from the prototype's chart set (bars by group, trend line, and the heatmap, e.g. action × day: `node archify-additions/charts.mjs heatmap in.json out.html`). Walk each journey with `references/example-cms-2/src/` as the model.
 - Optional check: `node <software-factory>/ui/product-ui.mjs [--click <tab>]... prototype.html` (no panel over about 3 lines of plain text, no coloured `border-left` stripes, one continuous stacked bar).
 - Commit the prototype on a `prototype/<name>` branch in the client repo, and link it from `docs/<feature>/`.
+- Do not stop to ask the owner to type the next command: the session goes on to `/to-spec`, and the owner reviews the prototype together with the spec (owner gate 2).
 
 Reference example: [prototype](references/example-cms-2/cms-2-prototype.html), [journey flow graph](references/example-cms-2/cms-2-ui-flow.html), sources in `references/example-cms-2/src/`.
 

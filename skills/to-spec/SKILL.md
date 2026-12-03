@@ -82,3 +82,7 @@ A description of the things that are out of scope for this spec.
 Any further notes about the feature.
 
 </spec-template>
+
+## After the spec
+
+When this ran from `/batch-grill-me` in one session, do not wait for the user to type the next command. Show the spec (and, for screen work, the prototype) for the user's review and answers. Once they approve it, small and medium work goes straight on to `/implement` in this same session; large work goes to `/to-tickets`, one worker per ticket. A change the user makes along the way is folded into the spec.
