@@ -7,6 +7,9 @@ pointing here and does not repeat these rules.
 
 - Work on your own branch, in your own worktree. Never commit on main, never touch the main checkout or another PR's branch, and never
   edit files an open PR holds.
+- Never create a git worktree yourself (`git worktree add`, `claude --worktree`, Claude Code worktree isolation, a `.worktrees/` folder).
+  Orca creates and cleans every worktree: a worker gets one with `orca orchestration worker-start --worktree new-child`, and a reviewer is
+  its own Orca worker on the branch. A worktree Orca did not create is never cleaned up.
 - One task is one PR (`gh pr create`, ready, never a draft). Never merge it: the person merges.
 - Build on the existing code. Name the base files you extend in the PR and show Reuse: lines kept against lines new, measured.
 - Before you open the PR, rebase on origin/main (other workers touch nearby code) and run the tests
