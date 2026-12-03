@@ -97,15 +97,16 @@ node assets/coverage.mjs --base <base> --head <head> [--repo <dir>] [--accountin
 
 It lists every changed file and hunk, matches them against `coverage.json` (the format is in the script header), and writes `coverage.result.json` with the covered, mechanical and not-covered lists and the counts. Binary files, lockfiles and pure renames are listed as mechanical on their own. It proves each hunk is accounted for, not that the explanation is right; the independent reviewer still judges that. Put the counts and the not-covered list in the Coverage section.
 
-## Check it yourself before handing it over
+## Check it before handing it over (receipts, not pictures)
 
-This checks the page you built, not the product. The product screenshots are the reviewer's.
+Owner rule, 2026-12-03: **never look at the picture of this page or of any figure on it.** Do not screenshot it to judge it, open it to see it, crop it and view the crops, or fix its layout by eye. Visual judgement and screenshots are for the owner's app UI, in a session with the UI skills loaded, and the reviewer's product screenshots are for APP UI changes only. This page is checked by what the tools say and by what is in the file:
 
-1. Screenshot the assembled page in headless Chrome at 1280 px wide, tall enough for the whole page, with `--virtual-time-budget=5000` so enter motion has finished (an empty frame means the capture was too early). Chrome sometimes exits without writing the file; retry, writing each run to a new file name.
-2. Look at it. Every frame shows its dashed border and content, every embedded screenshot shows (a blank image means a path slipped through), diagrams are unbroken, no text is clipped or overlapping. Fix the draft, re-assemble, recapture.
-3. Crop each figure into its own PNG (`sips -c <height> <width> --cropOffset <y> <x>`) at `docs/reviews/assets/pr-<n>-<figure>.png`, and look at each crop.
+1. Each Archify figure's `finalize` receipt says it passed (layout, routes, both themes). A failed receipt is fixed in the diagram's JSON, then finalized again.
+2. The assembler's own check output has no errors, and the assembled file is under the size limits above (512 KB for an Orca chat, 800 KiB for `orca artifacts share`).
+3. No missing data: grep the HTML for each `src`/`data:` image (none empty, none a path that does not resolve), every figure the Evidence section names is present, and the Coverage result (`coverage.result.json`) shows no not-covered hunk, or the Coverage section lists it.
+4. The PNG crops for the PR body (`docs/reviews/assets/pr-<n>-<figure>.png`) are made by script (headless Chrome capture, then `sips -c <height> <width> --cropOffset <y> <x>`) and not inspected. Check only that each file exists and is not empty (a few hundred bytes means the capture ran too early: rerun it with `--virtual-time-budget=5000`).
 
-Never tell the owner the artifact is ready without having looked at these screenshots.
+Report the receipts, sizes and file paths, not how the page looks.
 
 ## Delivery: two outputs
 
@@ -118,4 +119,4 @@ Never tell the owner the artifact is ready without having looked at these screen
 - Never upload screenshots or pages to a public host (gist, imgur, public bucket, public Pages, a shared Orca Artifact link) without the owner's explicit permission for that PR. If the only route is public, leave images out of the GitHub copy and point to the Orca Item instead.
 - Never put private URLs, tokens or customer data in either output.
 
-Report the PR head SHA, the approval path, the HTML path and size, and the image paths.
+Report the PR head SHA, the approval path, the HTML path and size, the finalize and coverage receipts, and the image paths.
