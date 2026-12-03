@@ -136,10 +136,12 @@ class MergeChecks(unittest.TestCase):
         self.assertIn('advisory', done.stdout)
         self.assertIn('local/gate passed on the head', done.stdout)
 
-    def test_software_factory_needs_only_the_gate_and_the_gaps(self):
+    def test_software_factory_has_no_merge_answer_but_still_gets_the_page_check(self):
         body = 'Closes #10\n'
         done = self.merge(self.answers(pull(5, body, repo=SF), repo=SF), repo=SF)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('Review page names the head', done.stdout)
+        self.assertNotIn("Owner's Merge answer for the head", done.stdout)
 
     def test_preserved_wip_is_listed_apart_and_never_gated_through(self):
         _, report = self.run_check(self.answers(pull(5, 'x', ref='wip/old')), '--repo', REPO, '--json', 'report.json')

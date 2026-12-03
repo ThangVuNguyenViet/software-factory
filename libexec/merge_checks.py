@@ -42,7 +42,7 @@ def repo_entry(slug, cfg=None):
 
 
 def review_required(slug, cfg=None):
-    """A repository not listed is `required`; software-factory is `optional`."""
+    """A repository not listed is `required`; software-factory is `own-merge` (no Merge answer, but still a review page)."""
     return (repo_entry(slug, cfg) or {}).get('review', 'required') == 'required'
 
 
@@ -118,7 +118,7 @@ def merge_answer(repo, pr, head, patch=None, gates=None):
 
 
 def merge_refusal(repo, pr, head, patch=None, gates=None):
-    """Check 2 as a refusal: why `repo#pr` must not merge at `head`, or None. A repository whose review is optional is exempt."""
+    """Check 2 as a refusal: why `repo#pr` must not merge at `head`, or None. A repository whose review is `own-merge` is exempt from the answer."""
     if not review_required(repo):
         return None
     pick, where = merge_answer(repo, pr, head, patch, gates)

@@ -10,7 +10,7 @@ The checks (owner, 2026-11-29: keep a check only if nothing else catches its ris
   gate    commit status `local/gate` is success on the head
   gaps    each bullet under Not done / Still missing and each STUB(...) the PR adds links an open ticket
 
-A repository whose `review` is `optional` (software-factory) is not held to page and answer. Everything is read from GitHub over REST
+A repository whose `review` is `own-merge` (software-factory) still gets the page check but has no Merge answer. Everything is read from GitHub over REST
 (`gh api -X GET`), never GraphQL. Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): the table
 and `--gate merge` report and exit 0, also when GitHub could not be read (that is said on stderr). SDLC_GH replaces the gh binary (the tests use a fake),
 SDLC_SPEC replaces sdlc/merge-checks.json, SHIP_ORCA_DB replaces Orca's database.
@@ -138,7 +138,7 @@ def check_pr(gh, cycle, repo, pull):
     result, why = {}, {}
     for check in cycle['checks']:
         cid = check['id']
-        if cid in ('page', 'answer') and not required:
+        if cid == 'answer' and not required:
             result[cid] = 'n/a'
             continue
         if cid == 'page':

@@ -10,7 +10,7 @@
                                    in sdlc/merge-checks.json that is checked out on this machine
 
 The block's words come from sdlc/merge-checks.json (`review_blocks`), by each repository's `review` mode: `required` (every PR has a
-review page and merges only on the person's Merge, an Orca decision gate, at the reviewed head) or `optional` (software-factory only).
+review page and merges only on the person's Merge, an Orca decision gate, at the reviewed head) or `own-merge` (software-factory only: the review page is still made, but no Merge gate and it merges with `gh pr merge`).
 `check` is a static ship.json step of every repository.
 """
 
@@ -26,13 +26,13 @@ import merge_checks
 
 BEGIN = '<!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/merge-checks.json there, never here) -->'
 END = '<!-- sdlc:end -->'
-MODES = ('required', 'optional')
+MODES = ('required', 'own-merge')
 # Words only the old opt-out blocks carried (owner, 2026-11-20); a `required` repository never keeps one (owner, 2026-11-26).
 OPT_OUT = re.compile(r'merge it yourself|SDLC is optional|review artifact (is )?optional|the owner merges', re.IGNORECASE)
 
 
 def review_mode(entry):
-    """`required` unless sdlc.json marks the repository `optional`; a repository it does not list is `required`."""
+    """`required` unless merge-checks.json marks the repository `own-merge`; a repository it does not list is `required`."""
     mode = (entry or {}).get('review', 'required')
     if mode not in MODES:
         raise SystemExit(f'sdlc/merge-checks.json: review must be one of {", ".join(MODES)}, not {mode!r}')
