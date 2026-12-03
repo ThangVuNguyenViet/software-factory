@@ -5,7 +5,7 @@
 //
 // explainer.json names its files: the headline, the one worked example, the actors before/after (Archify workflow candidates), the data flow
 // (an Archify dataflow candidate plus the In/Out examples for every box and arrow), one context diagram, an optional lifecycle, and the questions.
-// Exit 0 prints `ok`; exit 1 prints one line per problem; exit 2 is bad usage.
+// Exit 0 prints `ok`, or one `warning` line per problem (Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): it never fails); exit 2 is bad usage.
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -110,6 +110,6 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (!target) { console.error('usage: node explainer/check-explainer.mjs <folder|explainer.json> [--glossary GLOSSARY.md]'); process.exit(2); }
   const file = existsSync(join(resolve(target), 'explainer.json')) ? join(resolve(target), 'explainer.json') : resolve(target);
   const found = problems(file, { glossary });
-  if (found.length) { console.log(found.map((p) => `- ${p}`).join('\n')); process.exit(1); }
+  if (found.length) { console.log(`warning (advisory):\n${found.map((p) => `- ${p}`).join('\n')}`); process.exit(0); }
   console.log('ok');
 }

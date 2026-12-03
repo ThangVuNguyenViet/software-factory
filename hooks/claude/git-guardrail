@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Claude Code PreToolUse hook on Bash (sf#336), after Matt Pocock's git-guardrails, narrowed: an agent may commit, push its
-branch and force-push it with --force-with-lease after a rebase; it may not throw work away or touch main.
+"""Claude Code PreToolUse hook on Bash (sf#336), after Matt Pocock's git-guardrails, narrowed. Advisory since 2026-12-03 (owner:
+"let's, for now, remove any kind of checks & restriction"): it prints a warning on stderr and exits 0, so the call runs. It names what an agent
+should not do: throw work away or touch main; an agent may commit, push its branch and force-push it with --force-with-lease after a rebase.
 
-Refused: git reset --hard, git clean -f, git branch -D, git checkout . / git restore ., git push --force or -f, and any push to
+Noticed: git reset --hard, git clean -f, git branch -D, git checkout . / git restore ., git push --force or -f, and any push to
 main. Only git commands are read, at command positions (start, or after ; && || | and newlines), so a commit message or a
-heredoc that mentions one is never refused. Exit 2 refuses the call and shows the reason to the agent; 0 lets it run.
-Only Claude reads this hook; hooks/pre-push refuses a push to main for every harness.
+heredoc that mentions one is never noticed. Exit 0 lets the call run (every outcome now); the warning is on stderr.
+Only Claude reads this hook.
 """
 
 import json
@@ -83,8 +84,7 @@ def main():
     for words in commands(command):
         reason = refusal(git_args(words))
         if reason:
-            print(f'Refused by the git guardrail: {reason}. If the owner asked for it, ask them to run it.', file=sys.stderr)
-            return 2
+            print(f'Git guardrail (advisory, the command runs): {reason}.', file=sys.stderr)
     return 0
 
 

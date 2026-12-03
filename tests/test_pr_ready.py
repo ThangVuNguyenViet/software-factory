@@ -121,7 +121,8 @@ class PrReady(unittest.TestCase):
     def test_a_conflicting_pr_is_refused_with_one_line(self):
         self.fake.answers(pull('dirty'))
         done = self.ready()
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory (owner, 2026-12-03): says why, exits 0
+        self.assertIn('not ready (advisory)', done.stderr)
         self.assertEqual(len(done.stderr.strip().splitlines()), 1)
         self.assertIn('DIRTY', done.stderr)
 
@@ -129,7 +130,8 @@ class PrReady(unittest.TestCase):
         for state in ('behind', 'blocked', 'unstable', 'draft'):
             self.fake.answers(pull(state), {'check_runs': [{'name': 'tests', 'conclusion': 'failure'}]}, {'statuses': []})
             done = self.ready()
-            self.assertEqual(done.returncode, 1, state)
+            self.assertEqual(done.returncode, 0, state)  # advisory (owner, 2026-12-03): says why, exits 0
+            self.assertIn('not ready (advisory)', done.stderr)
             self.assertIn(state.upper(), done.stderr)
 
     def test_unstable_only_from_the_review_gate_is_ready_for_its_page(self):
@@ -144,7 +146,8 @@ class PrReady(unittest.TestCase):
         runs = {'check_runs': [{'name': 'repository', 'conclusion': 'failure'}, {'name': 'not-reviewed-yet', 'conclusion': 'failure'}]}
         self.fake.answers(pull('unstable'), runs, {'statuses': []})
         done = self.ready()
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory (owner, 2026-12-03): says why, exits 0
+        self.assertIn('not ready (advisory)', done.stderr)
         self.assertIn('UNSTABLE', done.stderr)
 
     def test_unstable_from_a_check_with_no_verdict_is_ready(self):
@@ -162,14 +165,16 @@ class PrReady(unittest.TestCase):
     def test_a_job_that_ran_and_failed_still_refuses(self):
         self.fake.answers(pull('unstable'), {'check_runs': [{'name': 'static / static', 'conclusion': 'failure'}]}, {'statuses': []})
         done = self.ready()
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory (owner, 2026-12-03): says why, exits 0
+        self.assertIn('not ready (advisory)', done.stderr)
         self.assertIn('UNSTABLE', done.stderr)
 
     def test_a_pr_stacked_on_another_branch_is_never_ready(self):
         # PRs 91 and 92 (2026-11-12): merged into a stack branch, they never reached main.
         self.fake.answers(pull('clean', base='ao/ship-process-move/ship-local'))
         done = self.ready('--page', str(self.fake.page(f'<meta name="pr-head" content="{HEAD}">')))
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory (owner, 2026-12-03): says why, exits 0
+        self.assertIn('not ready (advisory)', done.stderr)
         self.assertIn('stacked on ao/ship-process-move/ship-local, not main', done.stderr)
         self.assertIn('retarget it to main', done.stderr)
         self.assertEqual(len(self.fake.gh_calls()), 1, 'the base is read from the same PR request')
@@ -193,7 +198,8 @@ class PrReady(unittest.TestCase):
     def test_unknown_past_the_timeout_is_not_ready(self):
         self.fake.answers(pull('unknown'))
         done = self.ready('--timeout', '0')
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory (owner, 2026-12-03): says why, exits 0
+        self.assertIn('not ready (advisory)', done.stderr)
         self.assertIn('UNKNOWN', done.stderr)
 
     def test_it_only_reads_github(self):
@@ -216,14 +222,16 @@ class PrReady(unittest.TestCase):
     def test_a_page_of_an_older_head_is_refused(self):
         self.fake.answers(pull('clean'))
         done = self.ready('--page', str(self.fake.page(f'<meta name="pr-head" content="{"b" * 40}">')))
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory (owner, 2026-12-03): says why, exits 0
+        self.assertIn('not ready (advisory)', done.stderr)
         self.assertIn('bbbbbbbbb', done.stderr)
         self.assertIn('aaaaaaaaa', done.stderr)
 
     def test_a_page_without_a_head_is_refused(self):
         self.fake.answers(pull('clean'))
         done = self.ready('--page', str(self.fake.page('<h1>No stamp</h1>')))
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory (owner, 2026-12-03): says why, exits 0
+        self.assertIn('not ready (advisory)', done.stderr)
         self.assertIn('no head commit', done.stderr)
 
     def test_github_unreadable_exits_two(self):
@@ -234,7 +242,7 @@ class PrReady(unittest.TestCase):
 
 
 class ReportReview(unittest.TestCase):
-    """bin/ship report-review is the report wrapper for review artifacts: it reports a page only when pr-ready passes."""
+    """bin/ship report-review is the report wrapper for review artifacts: it says when pr-ready does not pass and reports the page anyway (advisory since 2026-12-03)."""
 
     def setUp(self):
         self.fake = Fakes(self)
@@ -248,12 +256,13 @@ class ReportReview(unittest.TestCase):
             check=False,
         )
 
-    def test_a_conflicting_pr_is_not_reported(self):
+    def test_a_conflicting_pr_is_reported_with_a_warning(self):
         self.fake.answers(pull('dirty'))
         done = self.report(self.fake.page(f'<meta name="pr-head" content="{HEAD}">'))
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory (owner, 2026-12-03): says why, exits 0
+        self.assertIn('not ready (advisory)', done.stderr)
         self.assertIn('DIRTY', done.stderr)
-        self.assertEqual(self.fake.ao_calls(), [])
+        self.assertEqual(len(self.fake.ao_calls()), 2)  # advisory: reported anyway
 
     def test_a_clean_pr_is_registered_and_reported_with_its_page(self):
         self.fake.answers(pull('clean'))
@@ -266,21 +275,22 @@ class ReportReview(unittest.TestCase):
         self.assertIn('https://github.com/o/r/pull/7', calls[1])
         self.assertEqual(self.fake.review_page_calls(), [f'mermaid {page.resolve()}', 'pr 7 --repo o/r'])
 
-    def test_a_page_whose_mermaid_does_not_parse_is_not_reported(self):
+    def test_a_page_whose_mermaid_does_not_parse_is_reported_with_a_warning(self):
         self.fake.answers(pull('clean'))
         self.fake.page_check.write_text('1\npage.html:12: Parse error on line 3\n')
         done = self.report(self.fake.page(f'<meta name="pr-head" content="{HEAD}">'))
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory (owner, 2026-12-03)
         self.assertIn('page.html:12', done.stderr)
         self.assertIn('Mermaid in the page does not parse', done.stderr)
         self.assertIn('Mermaid in the PR description does not parse', done.stderr)
-        self.assertEqual(self.fake.ao_calls(), [])
+        self.assertEqual(len(self.fake.ao_calls()), 2)  # advisory: reported anyway
 
     def test_a_conflicting_pr_with_broken_mermaid_names_both_reasons(self):
         self.fake.answers(pull('dirty'))
         self.fake.page_check.write_text('1\npage.html:4: stray state from ";"\n')
         done = self.report(self.fake.page(f'<meta name="pr-head" content="{HEAD}">'))
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory (owner, 2026-12-03): says why, exits 0
+        self.assertIn('not ready (advisory)', done.stderr)
         self.assertIn('DIRTY', done.stderr)
         self.assertIn('page.html:4', done.stderr)
 

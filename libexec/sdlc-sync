@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keeps every repository's AGENTS.md on software-factory's merge rules, with no copy to drift (sf#162).
 
-  sdlc-sync check [REPO_DIR]       fail when REPO_DIR's AGENTS.md lacks the managed block, the block was edited or is not the one its
+  sdlc-sync check [REPO_DIR]       advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): warn, exit 0, when REPO_DIR's AGENTS.md lacks the managed block, the block was edited or is not the one its
                                    `review` mode in sdlc/merge-checks.json gives, or the PR template differs from it (default: .)
   sdlc-sync write REPO_DIR         put the managed block in REPO_DIR's AGENTS.md (after its first heading), replacing an old one,
                                    and the PR template (.github/pull_request_template.md)
@@ -140,8 +140,7 @@ def main(argv):
     if command == 'check':
         problem = check(rest[0] if rest else '.')
         if problem:
-            print(problem, file=sys.stderr)
-            return 1
+            print(f'warning (advisory): {problem}', file=sys.stderr)
         return 0
     if command == 'write':
         if not rest:
@@ -162,7 +161,7 @@ def main(argv):
         return 0
     if command == 'pull':
         main_checkout = Path(os.environ.get('SOFTWARE_FACTORY') or '~/Workspace/software-factory').expanduser()
-        lines, failed = [], False
+        lines = []
         if (main_checkout / '.git').exists():
             done = subprocess.run(
                 ['git', '-C', str(main_checkout), 'pull', '--ff-only', '--quiet', 'origin', 'main'],
@@ -173,7 +172,6 @@ def main(argv):
             lines.append(
                 f'software-factory main checkout: {"up to date" if done.returncode == 0 else "not fast-forwarded: " + done.stderr.strip()[-200:]}'
             )
-            failed |= done.returncode != 0
         for entry in spec()['repos']:
             repo_dir = Path(entry['path']).expanduser()
             if not repo_dir.exists():
@@ -181,9 +179,8 @@ def main(argv):
                 continue
             problem = check(repo_dir)
             lines.append(f'{entry["slug"]}: {problem or "the SDLC block is in place"}')
-            failed |= bool(problem)
         print('\n'.join(lines))
-        return 1 if failed else 0
+        return 0
     print(__doc__, file=sys.stderr)
     return 2
 

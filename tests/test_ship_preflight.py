@@ -58,14 +58,16 @@ class ShipPreflight(unittest.TestCase):
     def test_preflight_passes_a_clean_branch_whose_commit_names_the_ticket_and_runs_only_the_static_steps(self):
         done = self.ship('preflight', '--ticket', 'o/r#7')
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
-        self.assertIn('preflight passed', done.stdout)
+        self.assertIn('0 warnings (advisory)', done.stdout)
         self.assertIn('lint', done.stdout)
         self.assertNotIn('tests', done.stdout)  # the full gate (exit 9) never ran
 
     def test_preflight_takes_the_ticket_from_a_trailer_or_a_number_with_the_origins_repository(self):
         self.git(self.work, 'commit', '-q', '--amend', '-m', 'feat: the widget\n\nTicket: 7')
-        self.assertEqual(self.ship('preflight', '--ticket', '7').returncode, 0)
-        self.assertNotEqual(self.ship('preflight', '--ticket', '70').returncode, 0)
+        self.assertIn('0 warnings', self.ship('preflight', '--ticket', '7').stdout)
+        wrong = self.ship('preflight', '--ticket', '70')
+        self.assertEqual(wrong.returncode, 0)  # advisory since 2026-12-03 (owner): a warning, never a failure
+        self.assertIn('warn  ticket', wrong.stdout)
 
     def test_preflight_says_so_when_the_project_marks_no_static_step(self):
         self.config({'gate': 'exit 9'}, folder=self.work)
@@ -74,7 +76,7 @@ class ShipPreflight(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('marks no step', done.stdout)
 
-    def test_preflight_names_each_cheap_failure(self):
+    def test_preflight_names_each_cheap_failure_as_a_warning(self):
         cases = []
         (self.work / 'scratch.py').write_text('x\n')
         cases.append(('uncommitted', self.ship('preflight', '--ticket', 'o/r#7')))
@@ -86,14 +88,15 @@ class ShipPreflight(unittest.TestCase):
         cases.append(('lint', self.ship('preflight', '--ticket', 'o/r#7')))
         for needle, done in cases:
             with self.subTest(needle):
-                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertEqual(done.returncode, 0, done.stdout)  # advisory since 2026-12-03 (owner)
+                self.assertIn('warn', done.stdout)
                 self.assertIn(needle, done.stderr + done.stdout)
 
-    def test_preflight_refuses_a_branch_with_no_commit_over_its_base(self):
+    def test_preflight_warns_about_a_branch_with_no_commit_over_its_base(self):
         self.git(self.work, 'reset', '-q', '--hard', 'main')
         done = self.ship('preflight', '--ticket', 'o/r#7')
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('no commit', done.stderr)
+        self.assertEqual(done.returncode, 0)
+        self.assertIn('no commit', done.stdout)
 
 
 if __name__ == '__main__':

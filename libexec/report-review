@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Attaches a review page to the worker's report only when its PR may be shown to the owner.
+"""Attaches a review page to the worker's report, and says when its PR may not be ready to be shown to the owner (advisory since 2026-12-03:
+owner, "let's, for now, remove any kind of checks & restriction"; it reports either way).
 
   report-review <owner/name> <pr> --page FILE --note TEXT [--done]
 
 It runs bin/ship pr-ready <owner/name> <pr> --page FILE first: the PR must be open, CLEAN on GitHub, and the page must show the PR's current
 head. Then bin/ship review-page (PR 72) checks every Mermaid diagram: `review-page mermaid FILE` for the page and `review-page pr <pr> --repo
 <owner/name>` for the PR description; each must exit 0. Before bin/ship review-page exists in this checkout, those two checks are skipped
-and that is printed. Every failure is printed, with FILE:LINE for each diagram. Only when all pass does it register the page (`ao artifact add FILE`) and attach it (`ao report --checkpoint|--done --artifact FILE
---pr-created <PR url> --note TEXT`). Otherwise it exits 1 with pr-ready's reason and reports nothing, so a page of a conflicting or
-moved PR, or one whose diagrams do not draw, never reaches the owner. REPORT_REVIEW_AO replaces the ao binary,
+and that is printed. Every failure is printed, with FILE:LINE for each diagram. It then registers the page (`ao artifact add FILE`) and attaches it (`ao report --checkpoint|--done --artifact FILE
+--pr-created <PR url> --note TEXT`); a failed check is printed as a warning first, and the report goes out anyway. REPORT_REVIEW_AO replaces the ao binary,
 REPORT_REVIEW_PR_READY the pr-ready script and REPORT_REVIEW_PAGE the review-page script.
 """
 
@@ -52,12 +52,12 @@ def main(argv=None):
     page = str(Path(args.page).resolve())
     ready = run([os.environ.get('REPORT_REVIEW_PR_READY') or str(HERE / 'pr-ready'), args.repo, str(args.pr), '--page', page])
     failed = []
-    if ready.returncode:
+    # pr-ready is advisory (exit 0 whatever it found): a PR that is not ready is the line it prints on stderr.
+    if ready.returncode or ready.stderr.strip():
         failed.append((ready.stderr or ready.stdout).strip() or f'pr-ready exited {ready.returncode}')
     failed += diagram_problems(page, args.repo, args.pr)
     if failed:
-        print('report-review: not reported:\n' + '\n'.join(failed), file=sys.stderr)
-        return 1
+        print('report-review: warning (advisory), reporting anyway:\n' + '\n'.join(failed), file=sys.stderr)
     ao = os.environ.get('REPORT_REVIEW_AO') or shutil.which('ao') or 'ao'
     added = run([ao, 'artifact', 'add', page])
     if added.returncode:

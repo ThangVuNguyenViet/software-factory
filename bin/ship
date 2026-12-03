@@ -19,7 +19,12 @@ Steps the scripts run (`ship <step> --help` for each):
 Old names (bin/ratchet, and `ship gate-run -- cmd`, which now runs cmd directly) still work for one release.
 Old GitHub path, deprecated: request-approval, record, merge --report DIR --pr N.
 
-Gate: ship.json "gateMode": "train" makes the full gate wait for `ship train` (gate.json trainWaiting; --now runs it alone; posting it starts the train, and request-approval accepts it); a step with "paths" runs only when the change touches them; ship.json "gateEnv" is set for the steps; a passed gate is
+Advisory (owner, 2026-12-03: "let's, for now, remove any kind of checks & restriction"): nothing here refuses, blocks or waits for a
+condition. A check that fails is a warning line and the step goes on; `ship merge --report` merges on the owner's command; the gate still
+runs the project's steps and records them in gate.json, its exit code is the result of those commands and no step reads it as a condition.
+Still stopped: a full disk (resource protection, libexec/shipgate.py) and what cannot be done (no ship.json steps to run is a warning, a closed PR, GitHub's own refusals).
+
+Gate: ship.json "gateMode": "train" is ignored (no gate waits for `ship train` any more; --now is the same as no flag); a step with "paths" runs only when the change touches them; ship.json "gateEnv" is set for the steps; a passed gate is
 reused for the same HEAD and merge-base trees (SHIP_GATE_CACHE, "off" to turn off; SHIP_GATE_TIMEOUT_SECONDS ends a stuck one); a main merge that leaves the PR's diff alone runs static steps and carries the rest (sf#320). One gate runs per worktree (libexec/shipgate.py).
 Environment: SHIP_GH, SHIP_PR_READY, SHIP_REPO replace gh, pr-ready and the repo. The old merge path is a REST merge pinned to the approved head.
 """
@@ -366,15 +371,20 @@ def gate(args):
     if args.static:
         planned = [step for step in planned if step['static']]
         if not planned:
-            sys.exit(
-                'ship: ship.json lists no static steps, so `ship gate --static` would pass without checking anything; mark the lint, type and rule steps "static": true.'
+            print(
+                'ship: warning (advisory): ship.json lists no static steps, so `ship gate --static` passes without checking anything; mark the lint, type and rule steps "static": true.',
+                flush=True,
             )
     code, steps = 0, []
+    # A second gate in the same worktree is a warning, not a refusal (owner, 2026-12-03): it runs without holding the lock.
+    guard = shipgate.worktree_guard(' '.join(sys.argv))
     try:
-        guard = shipgate.worktree_guard(' '.join(sys.argv)).__enter__()
-        shipgate.require_free_disk([os.getcwd()])
+        guard.__enter__()
     except shipgate.GateAlreadyRunning as error:
-        sys.exit(f'ship: {error}')
+        print(f'ship: warning (advisory, the gate runs anyway): {error}', flush=True)
+    # A full disk still stops it: resource protection, not a rule about the work.
+    try:
+        shipgate.require_free_disk([os.getcwd()])
     except shipgate.DiskTooFull as error:
         guard.__exit__()
         sys.exit(f'ship: {error}')
@@ -461,9 +471,9 @@ def carried_steps(change, planned):
 
 def waits_for_train(config, args):
     """Whether this full gate waits for the train: ship.json "gateMode": "train", unless --now or SHIP_GATE_NOW=1 asks for it now."""
-    if args.static or getattr(args, 'now', False) or os.environ.get('SHIP_GATE_NOW') == '1':
-        return False
-    return bool(config) and config.get('gateMode') == 'train'
+    # Advisory (owner, 2026-12-03): no gate waits for a condition. ship.json "gateMode": "train" is read and ignored; the full gate runs now.
+    # To bring the wait back: return bool(config) and config.get('gateMode') == 'train' when neither --static, --now nor SHIP_GATE_NOW=1 is set.
+    return False
 
 
 def train_passed(commit):
@@ -504,10 +514,12 @@ def gate_steps(config):
     elif config and config.get('gate'):
         steps = [{'name': 'gate', 'run': config['gate'], 'static': False, 'paths': []}]
     else:
-        sys.exit(
-            'ship: this project has no ship.json with {"steps": [{"name": "<check>", "run": "<command>", "static": true|false}, ...]} '
-            'or {"gate": "<command that runs its checks>"}; add it before the first release.'
+        print(
+            'ship: warning (advisory): this project has no ship.json with {"steps": [{"name": "<check>", "run": "<command>", "static": true|false}, ...]} '
+            'or {"gate": "<command that runs its checks>"}, so the gate runs nothing; add it before the first release.',
+            flush=True,
         )
+        steps = []
     return sorted(steps, key=lambda step: not step['static'])
 
 
@@ -707,6 +719,8 @@ def review_text(report, commit):
             said.get(seen['verdict'], 'The reviewer is reviewing this commit.')
             + ('\n\n' + seen['body'].strip() if seen.get('body') else '')
         ).strip()
+    if not (report / 'review.md').exists():
+        return 'No code review of this commit was recorded.'
     findings = (report / 'review.md').read_text().strip().split('\n')
     if findings[0].startswith('# '):
         findings = findings[1:]
@@ -740,9 +754,12 @@ def not_ready(pr, page=None):
         return f'cannot tell which GitHub repository PR {pr} is in (no GitHub origin remote)'
     command = [os.environ.get('SHIP_PR_READY') or str(ship_steps.HERE / 'pr-ready'), slug, str(number)]
     checked = sh([*command, *(['--page', str(page)] if page else [])])
-    if checked.returncode == 0:
+    # pr-ready is advisory (exit 0 either way): a PR that is not ready is the one line it prints on stderr.
+    said = (
+        (checked.stderr or '').strip().splitlines() if checked.returncode == 0 else (checked.stderr or checked.stdout).strip().splitlines()
+    )
+    if checked.returncode == 0 and not said:
         return None
-    said = (checked.stderr or checked.stdout).strip().splitlines()
     return said[-1] if said else f'pr-ready exited {checked.returncode}'
 
 
@@ -765,35 +782,38 @@ def waits_in_train_mode(gate):
     return bool(gate.get('trainWaiting')) and not gate.get('staticOnly') and (read_json('ship.json') or {}).get('gateMode') == 'train'
 
 
+def warn(text):
+    """An advisory line (owner, 2026-12-03: nothing here refuses): what used to stop the step is said and the step goes on."""
+    print(f'ship: warning (advisory): {text}', file=sys.stderr, flush=True)
+
+
 def request_approval(args):
     report = Path(args.report)
-    gate_result = train_gate(report, read_json(report / 'gate.json'))
-    if not gate_result or not (gate_result.get('ok') or waits_in_train_mode(gate_result)):
-        sys.exit('ship: the gate has not passed; run `ship gate` and fix what it reports first.')
+    gate_result = train_gate(report, read_json(report / 'gate.json')) or {}
+    if not (gate_result.get('ok') or waits_in_train_mode(gate_result)):
+        warn('the gate has not passed; run `ship gate` to see what it reports.')
     if gate_result.get('staticOnly'):
-        sys.exit('ship: only the static checks ran; run the full `ship gate` before asking for approval.')
+        warn('only the static checks ran; the full `ship gate` has not.')
     if dirty():
-        sys.exit('ship: uncommitted changes; commit everything before asking for approval.')
+        warn('uncommitted changes; the page shows the commit, not them.')
     commit = head()
     if gate_result.get('commit') != commit:
-        sys.exit('ship: the gate ran on another commit than HEAD; run `ship gate` again.')
+        warn('the gate ran on another commit than HEAD (or has not run).')
     remote = unpushed(commit) if args.pr else None
     if remote:
-        sys.exit(
-            f'ship: {commit[:9]} is not pushed: GitHub has {remote[:9]} on this branch, so Ship could not merge it. Push it, then ask again.'
-        )
-    # A PR that conflicts with its base, or is behind it, would merge something nobody saw; it gets no page (bin/ship pr-ready).
+        warn(f'{commit[:9]} is not pushed: GitHub has {remote[:9]} on this branch, so Ship merges that one until it is pushed.')
+    # A PR that conflicts with its base, or is behind it, would merge something nobody saw (bin/ship pr-ready says so).
     blocked = not_ready(args.pr) if args.pr else None
     if blocked:
-        sys.exit(f'ship: no review page for a PR GitHub cannot merge as it is: {blocked}')
+        warn(f'GitHub cannot merge this PR as it is: {blocked}')
     if not (report / 'review.json').exists() and not (report / 'review.md').exists():
-        sys.exit(f'ship: no review in {report}; the code review of this head or a review.md comes first.')
+        warn(f'no review in {report}; the code review of this head or a review.md would come first.')
     base = base_of(report, None)
     documents = markdown_only_changes(base)
     design = design_diff(report, base)
     if not has_evidence(report, documents):
-        sys.exit(
-            f'ship: nothing the owner can review: add before and after images to {report}/pairs/ or the archify graphs to {report}/graphs.json.'
+        warn(
+            f'nothing the owner can review yet: add before and after images to {report}/pairs/ or the archify graphs to {report}/graphs.json.'
         )
     # A revision after the owner's changes says what moved since the commit they last saw.
     previous = read_json(report / 'request.json') or {}
@@ -830,12 +850,13 @@ def record(args):
     report = Path(args.report)
     request = read_json(report / 'request.json')
     if not request:
-        sys.exit('ship: no approval was requested; run `ship request-approval` first.')
+        warn('no approval was requested (`ship request-approval`); recording the verdict anyway.')
     commit = head()
-    if commit != request['commit']:
-        sys.exit('ship: the branch moved after the owner was shown the page; run `ship request-approval` again.')
+    if request and commit != request['commit']:
+        warn('the branch moved after the owner was shown the page; the verdict is recorded for the commit it is at now.')
     if args.verdict == 'changes' and sum(v['verdict'] == 'changes' for v in verdicts(report)) >= MAX_REWORKS:
-        sys.exit(f'ship: {MAX_REWORKS} reworks are done; ask the owner how to proceed.')
+        warn(f'{MAX_REWORKS} reworks are done already; the owner may want to say how to proceed.')
+    report.mkdir(parents=True, exist_ok=True)
     entry = {
         'verdict': args.verdict,
         'commit': commit,
@@ -868,17 +889,17 @@ def pr_number(url):
 def merge(args):
     """Merges the commit the owner approved by REST, pinned to that head: GitHub refuses the merge when the head moved."""
     report = Path(args.report)
-    request = read_json(report / 'request.json')
+    request = read_json(report / 'request.json') or {}
     history = verdicts(report)
-    if not request or not history or history[-1]['verdict'] != 'ship':
-        sys.exit("ship: the owner's newest verdict is not `ship`; nothing merges.")
-    approved = history[-1]['commit']
-    if head() != approved or approved != request['commit']:
-        sys.exit('ship: the branch is not at the commit the owner approved; nothing merges.')
+    if not history or history[-1]['verdict'] != 'ship':
+        warn("the owner's newest verdict is not `ship`; merging on the owner's command anyway.")
+    # The commit it merges is the one checked out, pinned in the REST call: GitHub refuses if the branch on GitHub is another one.
+    approved = head()
+    if history and history[-1]['commit'] != approved or request.get('commit', approved) != approved:
+        warn('the branch is not at the commit the owner approved; merging the commit that is checked out.')
     gated = read_json(report / 'gate.json') or {}
     if not ((gated.get('ok') and not gated.get('staticOnly') and gated.get('commit') == approved) or train_passed(approved)):
-        waiting = 'still waits for the train gate (`ship train`)' if gated.get('trainWaiting') else 'has no passed full gate'
-        sys.exit(f'ship: {approved[:9]} {waiting}; nothing merges here before local/gate passes on it.')
+        warn(f'{approved[:9]} has no passed full gate.')
     url = pr_url(args.pr)
     number = pr_number(url)
     # Asked of GitHub, not of the report: the base changes when the PR below merges.
@@ -887,9 +908,9 @@ def merge(args):
     stacked_on = request.get('stackedOn')
     if stacked_on:
         if live_base is None:
-            sys.exit(f'ship: could not read the base of this PR from GitHub, and it was stacked on {stacked_on}; nothing merges.')
-        if live_base == stacked_on:
-            sys.exit(f'ship: this PR sits on {stacked_on}, which has not merged; ship that one first.')
+            warn(f'could not read the base of this PR from GitHub, and it was stacked on {stacked_on}.')
+        elif live_base == stacked_on:
+            warn(f'this PR sits on {stacked_on}, which has not merged; it merges into that branch.')
         # The PR below may have changed after this one was built and reviewed on it; merging then would ship a mix nobody saw.
         repo = url.split('/pull/')[0].removeprefix('https://github.com/')
         # REST, not `gh pr list` (GraphQL): the closed PRs from that branch; the merged one is the PR below.
@@ -904,9 +925,9 @@ def merge(args):
         if below:
             sh(['git', 'fetch', 'origin'])
             if sh(['git', 'merge-base', '--is-ancestor', below, approved]).returncode != 0:
-                sys.exit(f'ship: {stacked_on} changed after this PR was built on it; update this branch and ask for approval again.')
+                warn(f'{stacked_on} changed after this PR was built on it; merging this PR as it is.')
     elif live_base and live_base.split('/')[-1] != default_base().split('/')[-1]:
-        sys.exit(f'ship: this PR sits on {live_base}, which has not merged; ship that one first.')
+        warn(f'this PR sits on {live_base}, which has not merged; it merges into that branch.')
     repo = url.split('/pull/')[0].removeprefix('https://github.com/')
     done = sh([gh_binary(), 'api', '-X', 'PUT', f'repos/{repo}/pulls/{number}/merge', '-f', f'sha={approved}', '-f', 'merge_method=merge'])
     said = (done.stdout + done.stderr).strip()

@@ -123,15 +123,16 @@ class ShipDesignDiff(unittest.TestCase):
         self.assertEqual(body.count('<!-- design-diff:end -->'), 1)
         self.assertIn(':::added', body)
 
-    def test_a_pr_that_conflicts_with_its_base_gets_no_page(self):
+    def test_a_pr_that_conflicts_with_its_base_still_gets_a_page_and_a_warning(self):
+        # Advisory since 2026-12-03 (owner): bin/ship pr-ready's answer is a warning line, not a refusal.
         self.ready.write_text("1\nPR 7 is DIRTY: it conflicts with its base; babysit-pr in the PR's Pane rebases it\n")
         done = self.request('--pr', '7')
-        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('PR 7 is DIRTY', done.stderr)
-        self.assertNotIn('Review needed', done.stdout)
-        self.assertFalse((self.report / 'approval.md').exists())
-        self.assertFalse((self.report / 'request.json').exists())
-        self.assertEqual(self.body.read_text(), 'What this PR does.\n')
+        self.assertIn('warning (advisory)', done.stderr)
+        self.assertIn('Review needed', done.stdout)
+        self.assertTrue((self.report / 'approval.md').exists())
+        self.assertTrue((self.report / 'request.json').exists())
         self.assertEqual(self.ready_log.read_text().split(), ['o/r', '7'])
 
     def test_a_clean_pr_is_asked_of_pr_ready_before_its_page_is_written(self):

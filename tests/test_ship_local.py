@@ -124,21 +124,21 @@ class ShipLocal(unittest.TestCase):
         edited = json.loads(subprocess.run(['node', '-e', check], env=self.env, capture_output=True, text=True, check=True).stdout)
         self.assertIn('changed after its receipt was written', edited)
 
-    def test_a_failing_gate_gives_a_failed_receipt_the_button_refuses(self):
+    def test_a_failing_gate_gives_a_failed_receipt_and_still_exits_0(self):
         (self.repo / 'ship.json').write_text(json.dumps({'steps': [{'name': 'tests', 'run': 'false'}]}))
         self.git('commit', '-qam', 'a failing check')
         self.head = self.git('rev-parse', 'HEAD')
         done = self.run_local(sandbox=False)
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): the state is in the receipt
         self.assertEqual(self.receipt()['gate']['state'], 'failed')
         self.assertIn('data-gate="failed"', self.page.read_text())
 
-    def test_uncommitted_work_gets_no_receipt(self):
+    def test_uncommitted_work_is_a_warning_and_still_gets_a_receipt(self):
         (self.repo / 'b.txt').write_text('b\n')
         done = self.run_local(sandbox=False)
-        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner)
         self.assertIn('uncommitted', done.stderr)
-        self.assertFalse((self.state / 'ledger' / 'receipts').exists())
+        self.assertTrue((self.state / 'ledger' / 'receipts').exists())
 
     def test_js_and_python_sign_non_ascii_values_the_same(self):
         # Python's json.dumps escapes non-ASCII as \\uXXXX (ensure_ascii); JSON.stringify would not, so ship/receipt.mjs escapes it too.

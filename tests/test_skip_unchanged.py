@@ -141,14 +141,15 @@ class GateCarry(Repo):
         self.assertNotIn('carriedFrom', self.gate())
         self.assertEqual(self.runs(), ['lint', 'tests', 'web'])
 
-    def test_a_carry_never_stands_in_for_the_train(self):
+    def test_gate_mode_train_in_main_changes_nothing_and_carries_nothing(self):
+        # Advisory since 2026-12-03 (owner): no gate waits for the train; ship.json moved, so nothing is carried.
         self.git('switch', '-q', 'main')
         self.write_config({'gateMode': 'train'})
         self.git('commit', '-qam', 'train mode')
         self.git('switch', '-q', 'work')
         self.git('merge', '-q', '--no-edit', 'main')
         gate = self.gate()
-        self.assertEqual((gate['ok'], gate.get('trainWaiting'), gate.get('carriedFrom')), (False, True, None))
+        self.assertEqual((gate['ok'], gate.get('trainWaiting'), gate.get('carriedFrom')), (True, None, None))
 
     def test_the_cache_off_carries_nothing(self):
         self.env['SHIP_GATE_CACHE'] = 'off'

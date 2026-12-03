@@ -249,7 +249,7 @@ function shipBox({ pr, commit, command }, end) {
   const code = `<code class="command">${escape(command)}</code> <button type="button" data-copy>Copy</button>`
   return end
     ? `<footer class="shipcmd end"><div><b>Terminal:</b> ${code}</div><p class="small">Merges only commit <code class="sha">${escape(commit)}</code> of PR #${escape(pr)}.</p></footer>`
-    : `<div class="shipcmd"><b>Or ship from a terminal on the Mac:</b> ${code}<p class="small">It merges only commit <code class="sha">${short}</code> of PR #${escape(pr)}, and refuses if the PR moved on after this page.</p></div>`
+    : `<div class="shipcmd"><b>Or ship from a terminal on the Mac:</b> ${code}<p class="small">It merges only commit <code class="sha">${short}</code> of PR #${escape(pr)}, and says so if the PR moved on after this page.</p></div>`
 }
 
 /**
@@ -387,15 +387,13 @@ async function main(argv) {
 async function run(argv) {
   const [command, ...args] = argv
   const { checkText } = await import('./mermaid-check.mjs')
-  // A page is written only when its colours come from the theme and every diagram parses.
+  // A page whose colours do not come from the theme, or whose diagram does not parse, is reported; it is still written.
   const write = async (html) => {
     const out = option(args, '--out')
     const name = out ?? 'page.html'
     const problems = [...check(name, html, proseBudget()), ...(await checkText(name, html))]
-    if (problems.length) {
-      console.error(`${problems.join('\n')}\n\nThe page was not written.`)
-      return 1
-    }
+    // Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): the problems are printed, the page is written.
+    if (problems.length) console.error(`${problems.join('\n')}\n\nwarning (advisory): the page is written anyway.`)
     if (out) writeFileSync(out, html)
     else process.stdout.write(html)
     return 0
@@ -454,9 +452,9 @@ async function run(argv) {
     }
     if (problems.length) {
       console.error(
-        `${problems.join('\n')}\n\n${problems.length} problem${problems.length === 1 ? '' : 's'}: a review page takes its colours from review/review-page.css, so it reads in light and dark mode, and every diagram on it must parse; a ship review page is few words and mostly visual.`,
+        `${problems.join('\n')}\n\nwarning (advisory since 2026-12-03), ${problems.length} problem${problems.length === 1 ? '' : 's'}: a review page takes its colours from review/review-page.css, so it reads in light and dark mode, and every diagram on it should parse; a ship review page is few words and mostly visual.`,
       )
-      return 1
+      return 0
     }
     console.log(`review pages: ${files.length === 1 ? 'the file takes its' : `all ${files.length} files take their`} colours from the theme, and every diagram parses`)
     return 0

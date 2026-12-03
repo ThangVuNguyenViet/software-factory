@@ -82,9 +82,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (found.length) {
     console.error(found.join('\n'));
     console.error(
-      `\n${found.length} line(s) show the person a raw Markdown or text file. Anything the person reads is HTML: render it first ` +
+      `\nwarning (advisory since 2026-12-03): ${found.length} line(s) show the person a raw Markdown or text file. Anything the person reads is HTML: render it first ` +
         '(node review/markdown-page.mjs --in NOTE.md --out PAGE.html) and link or open the .html.',
     );
-    process.exitCode = 1;
+    process.exitCode = 0;
   } else console.log('no raw Markdown shown to the person');
 }

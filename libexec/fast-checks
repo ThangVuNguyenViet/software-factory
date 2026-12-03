@@ -6,7 +6,8 @@ when they pass and only the failing check's tail when one fails, so a builder sp
 
 The checks are the steps the repo's ship.json marks `static: true` (lint, format, repository checks: seconds, no app), run as
 the repo declares them, with SHIP_BASE=origin/main. A repo without ship.json falls back to its package.json `lint` and
-`typecheck` scripts. A repo with neither has nothing to run, which passes. Exit 0 when every check passes, 1 when one fails.
+`typecheck` scripts. A repo with neither has nothing to run, which passes. Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): a failing
+check is printed as a warning, with its tail, and the exit code is still 0, so the push goes ahead.
 Peers do the same before the first push (Stripe lints in under 5 seconds), so the PR starts green.
 
 A pass on a clean worktree records the commit's tree in the worktree's git dir. With --if-needed, a tree already recorded
@@ -93,8 +94,8 @@ def main(argv=None):
         done = subprocess.run(['sh', '-c', command], cwd=repo, env=env, capture_output=True, text=True, check=False)
         if done.returncode != 0:
             tail = '\n'.join((done.stdout + done.stderr).strip().splitlines()[-TAIL:])
-            print(f'fast checks: FAILED "{name}" (exit {done.returncode}): {command}\n{tail}')
-            return 1
+            print(f'fast checks: WARNING "{name}" failed (exit {done.returncode}, advisory, the push goes ahead): {command}\n{tail}')
+            return 0
         took.append((time.monotonic() - began, name))
     if tree and recorded:
         recorded.write_text(tree + '\n')

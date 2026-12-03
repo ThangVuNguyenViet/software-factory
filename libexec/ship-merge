@@ -1,33 +1,33 @@
 #!/usr/bin/env python3
-"""The terminal ship command: merges a PR at the head its review page shows, through the merge checks, then fires the ticket loop.
+"""The terminal ship command: merges a PR, then fires the ticket loop.
 
   bin/ship merge <pr> [--repo OWNER/NAME] [--commit SHA] [--checkout DIR] [--wait]
 
-Every merge goes through this command (after the person's Merge on an Orca decision gate), never a bare `gh pr merge` or `PUT pulls/N/merge`
-(sf#165; bin/harness merge-guard refuses those for agents). Running it is the owner's approval (owner, 2026-11-14: "I use command merge means
-I merge"), so it refuses only what would merge something the owner did not see:
-  - a PR that is closed (a merged one only gets its loop event, so a merge made another way still reaches the loop);
-  - a head that moved past --commit, the commit the review page shows, unless --patch-id is the approved content's patch-id and the new
-    head has that same patch-id with green checks: a same-content rebase merges at the new head with no new card (token retro 1,
-    libexec/same_change.py), printing and keeping as the PR's note "Merged at <new>: same content as approved at <old>, only rebased".
-It runs `bin/sdlc check --gate merge` and says each stage the PR lacks; a missing stage is a note on the PR, not a refusal, as a draft,
-a missing `ship/reviewed` or a failed `local/gate` are (owner, 2026-11-14). A draft is marked ready first. The merge is one REST call
+Running it is the owner's approval (owner, 2026-11-14: "I use command merge means I merge"), and since 2026-12-03 nothing here checks
+anything (owner: "let's, for now, remove any kind of checks & restriction"): it merges on the owner's command. What used to refuse is a
+printed note, kept as the PR's note in the ship ledger:
+  - the owner's Merge answer for the head (libexec/merge_checks.py merge_refusal) and the four merge checks (`bin/sdlc check --gate merge`);
+  - a head that moved past --commit, the commit the review page shows: it merges the head the PR has now and says so (a same-content
+    rebase, libexec/same_change.py, is named as such);
+  - the local gate failing after the base was merged in.
+Only what cannot be done stops it: a PR that is closed (a merged one only gets its loop event, so a merge made another way still reaches the
+loop), a real git conflict, a push or merge GitHub itself refuses. A draft is marked ready first. The merge is one REST call
 pinned to the head (sha=<head>, so a push after the read fails it), as a merge commit. Then the loop's merge event runs
 (loop/scripts/merge_event.py, detached unless --wait): the loop writes what can start to dispatch.json, once per merge.
 
 When the PR conflicts with its base (or GitHub refuses the merge as not mergeable), it brings the base in, in a temporary worktree of the
 repository's main checkout (--checkout, else the sibling of software-factory named after the repository):
   1. `git merge origin/<base>` by script. Clean: go on.
-  2. A real conflict: it stops (owner, 2026-12-02: no hidden model call in the workflow). It aborts the merge, removes the worktree so
+  2. A real conflict: it stops, since there is nothing to merge (owner, 2026-12-02: no hidden model call in the workflow). It aborts the merge, removes the worktree so
      nothing is left behind, keeps a ledger note naming the conflicting files, prints the message and exits 1. No agent is started and
      nothing is pushed or merged: the worker that owns the PR resolves the conflict on its branch and runs the merge command again.
-  3. The local gate (`bin/ship gate`, SHIP_MERGE_GATE overrides) on the new head; when it fails the run stops the same way, with the
-     gate's output in the message.
+  3. The local gate (`bin/ship gate`, SHIP_MERGE_GATE overrides) on the new head; when it fails the run goes on and prints the gate's
+     output as a note.
   4. A push pinned to the reviewed head (--force-with-lease=<branch>:<reviewed>), and the merge of the new head by its sha.
 The run prints, and keeps as the PR's note in the ship ledger the reviewed commit, the merged commit and the compare link, so the owner
 reviews the update after. The worktree is removed whatever happens.
 GitHub is read and written over REST as the owner's gh login, except `gh pr ready` (REST cannot leave draft). Never reverts.
-Exit: 0 merged (or already merged), 1 refused or not merged (says why).
+Exit: 0 merged (or already merged), 1 not merged (says why: closed, conflict, GitHub refused).
 """
 
 import argparse
@@ -86,11 +86,12 @@ def repo_here():
 
 
 def sdlc_notes(repo, pr, check=None):
-    """The merge checks (sdlc/merge-checks.json) the PR fails, one line each; [] when the merge gate passes. A gate that cannot run is a note too."""
+    """What the merge checks (sdlc/merge-checks.json) say the PR lacks, one line each, as notes: the check is advisory and exits 0
+    (owner, 2026-12-03), printing `advisory: ...` when something is missing. [] when nothing is; a check that cannot run is a note too."""
     done = run(check or SDLC_CHECK, '--gate', 'merge', '--repo', repo, '--pr', str(pr))
-    if done.returncode == 0:
-        return []
     said = [line.strip() for line in (done.stdout + done.stderr).splitlines() if line.strip()]
+    if done.returncode == 0:
+        return [line.removeprefix('advisory: ') for line in said if line.startswith('advisory')]
     if done.returncode == 1 and said:
         return said
     return [f'the merge checks could not run ({(said or ["no output"])[-1]})']
@@ -160,21 +161,25 @@ class Update:
                 f'PR #{pr} resolves the conflict on its branch, then runs the merge command again.'
             )
         ok, said = self.gate(worktree, pr)
-        if not ok:
-            raise Refused(f'the local gate fails after merging {base} into {branch}: {said[-300:]}. Nothing merged; the PR owner fixes it.')
+        failed_gate = None if ok else (said[-300:] or 'it printed nothing')
         new = self.git('rev-parse', 'HEAD', cwd=worktree).stdout.strip()
         pushed = self.git(
             'push', '-q', f'--force-with-lease={branch}:{old}', 'origin', f'{new}:refs/heads/{branch}', cwd=worktree, timeout=600
         )
         if pushed.returncode:
             raise Refused(f'the push of {new[:9]} was refused (someone pushed to {branch}?): {pushed.stderr.strip()[-200:]}')
-        return {'head': new}
+        return {'head': new, 'gateFailed': failed_gate}
 
 
 def update_note(repo, old, base, updated):
     new = updated['head']
+    gate = (
+        'the local gate passed'
+        if not updated.get('gateFailed')
+        else f'the local gate FAILED (advisory, merged anyway): {updated["gateFailed"]}'
+    )
     return (
-        f'{base} moved after the review, so the terminal ship command merged {base} into the branch cleanly; the local gate passed on '
+        f'{base} moved after the review, so the terminal ship command merged {base} into the branch cleanly; {gate} on '
         f'`{new}`. The review page showed `{old}`; review the update after: https://github.com/{repo}/compare/{old}...{new}'
     )
 
@@ -212,25 +217,30 @@ def _ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fi
         return {'merged': head, 'already': True, 'loop': fire(repo, pr, wait=wait)}
     if pull.get('state') != 'open':
         raise Refused(f'the PR is {pull.get("state")}')
-    same = ''
+    same, notes = '', []
     if commit and not head.startswith(commit):
-        if not patch_id:
-            raise Refused(f'the PR moved on to {head[:9]} after the page you saw ({commit[:9]}); look at the new page first')
-        green, why = same_change.checks_green((checks_of or pr_checks)(repo, pr))
-        outcome, same = same_change.rule(commit, patch_id, head, same_change.patch_id((diff_of or pr_diff)(repo, pr)), green, why)
-        if outcome != same_change.SAME:
-            raise Refused(f'{same}; look at the new page first')
-    # fix 8: a send-back's fix (new commits or a new PR) merges only after its own page and card. A same-content rebase (token
-    # retro 1) merges on the Merge kept for the head the person approved, since its change is that one. sf#412: only the
-    # person's Merge counts (merge_checks.merge_refusal, the check every merge path runs: a resolved Orca decision gate).
+        # Advisory (owner, 2026-12-03): the head moved past the page the owner saw. It merges the head the PR has now, and says so.
+        green, why = same_change.checks_green((checks_of or pr_checks)(repo, pr)) if patch_id else (False, '')
+        outcome, said = (
+            same_change.rule(commit, patch_id, head, same_change.patch_id((diff_of or pr_diff)(repo, pr)), green, why)
+            if patch_id
+            else (None, '')
+        )
+        if outcome == same_change.SAME:
+            same = said
+        else:
+            notes.append(
+                f'the PR moved on to {head[:9]} after the page the owner saw ({commit[:9]}){": " + said if said else ""}; merged at {head[:9]}'
+            )
+    # The owner's Merge answer (merge_checks.merge_refusal, an Orca decision gate) is advisory too: no answer is a note, not a refusal.
     problem = merge_checks.merge_refusal(repo, pr, head, patch=patch_id, gates=answers)
     if problem and same:
         known = ledger.reviewed(repo, pr) or ''
         approved = commit if len(commit) == 40 else known if known.startswith(commit) else ''
         problem = merge_checks.merge_refusal(repo, pr, approved, patch=patch_id, gates=answers) if approved else problem
     if problem:
-        raise Refused(problem)
-    notes = notes_of(repo, pr)
+        notes.append(problem)
+    notes += notes_of(repo, pr)
     for note in notes:
         out(f'Note: {note}')
     if pull.get('draft'):
@@ -252,7 +262,7 @@ def _ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fi
         said = update_note(repo, reviewed, pull['base']['ref'], done)
         out(said)
         ledger.add_note(repo, pr, 'ship-merge update', said, head=done['head'])
-        out(f'Updated to {done["head"][:9]}; the gate passed.')
+        out(f'Updated to {done["head"][:9]}; the gate {"FAILED (advisory)" if done.get("gateFailed") else "passed"}.')
         return done
 
     if conflicted(pull):
@@ -267,7 +277,7 @@ def _ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fi
     # No PR comment (owner, 2026-11-17): the merge and what the merge checks said are printed (the notes above) and kept as the PR's note.
     text = f"Merged at `{head}` with the terminal ship command, on the owner's run of it."
     if notes:
-        text += ' The merge checks said: ' + '; '.join(notes) + '.'
+        text += ' Advisory notes (none stopped the merge): ' + '; '.join(notes) + '.'
     if same:
         out(same)
         text += ' ' + same

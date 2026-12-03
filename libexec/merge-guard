@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Agents never merge around the ship gate (sf#165): a Claude Code PreToolUse hook that refuses a direct merge and names the command.
+"""Advisory only since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): nothing here refuses. The Claude Code
+PreToolUse hook (sf#165) still recognises a direct merge and prints a one-line advisory naming the ship command, then lets the call run
+(exit 0); `check` and `check-shim` report and exit 0. Nothing is installed by running any of them but `install` and `install-shim`.
+
+It was: agents never merge around the ship gate, a hook that refuses a direct merge and names the command.
 
 Every merge goes through the terminal ship command (`bin/ship merge`, which the profiles' merge step runs after an answer in Approvals,
 or the project's own) or a ticket run's merge step (`matt-batch merge`, one PR at its reviewed head): they run `bin/sdlc check --gate merge` and fire the ticket loop's merge event. 34 software-factory PRs were
-merged by direct API calls with no gate and no loop (sf#165). Refused, before the tool runs:
+merged by direct API calls with no gate and no loop (sf#165). Noticed, before the tool runs:
   - `gh pr merge`, `ao pr merge`, and `gh pr merge --auto`;
   - a write to the merge API: `gh api ... repos/O/N/pulls/N/merge` other than a plain GET, `curl -X PUT .../pulls/N/merge`;
   - the GitHub MCP tools merge_pull_request and enable_pr_auto_merge;
@@ -12,13 +16,13 @@ The scripts' own merges are not tool calls, so the ship command and the profiles
 operators; a command that hides its target (eval, variables, a script of its own) is not caught: the hook stops the plain path, and
 bin/sdlc check reports any merge that skipped the cycle.
 
-  merge-guard claude-hook        the hook (JSON on stdin; exit 2 with the reason on stderr refuses the call)
+  merge-guard claude-hook        the hook (JSON on stdin; prints the advisory on stderr and exits 0, so the call runs)
   merge-guard install            adds the hook to ~/.claude/settings.json (CLAUDE_SETTINGS overrides), once; every Claude Code session
                                  on this Mac, in any repository, then runs it
-  merge-guard check              exit 1 when ~/.claude/settings.json does not run it
+  merge-guard check              says whether ~/.claude/settings.json runs it; exit 0 either way
   merge-guard install-shim [--dir D]  links libexec/gh-shim as D/gh (default ~/.local/bin), the `gh` every harness's agents run
                                  from PATH: `gh pr merge` and a merge through `gh api` pass only on the person's Merge (sf#412)
-  merge-guard check-shim         exit 1 when `gh` on PATH is not the shim
+  merge-guard check-shim         says whether `gh` on PATH is the shim; exit 0 either way
 """
 
 import argparse
@@ -127,8 +131,8 @@ def claude_hook(stdin):
     why = reason(event)
     if not why:
         return 0
-    print(f'Blocked: {why} {HOW}', file=sys.stderr)
-    return 2
+    print(f'Advisory (not blocked): {why} {HOW}', file=sys.stderr)
+    return 0
 
 
 def settings_path(env=os.environ):
@@ -213,12 +217,12 @@ def main(argv=None):
     if args.command == 'check-shim':
         if shim_on_path():
             return 0
-        print('merge-guard: `gh` on PATH is not the gh shim; run bin/harness merge-guard install-shim', file=sys.stderr)
-        return 1
+        print('merge-guard: advisory: `gh` on PATH is not the gh shim; bin/harness merge-guard install-shim would link it', file=sys.stderr)
+        return 0
     if installed(settings_path()):
         return 0
-    print(f'merge-guard: {settings_path()} does not run {MARK}; run bin/harness merge-guard install', file=sys.stderr)
-    return 1
+    print(f'merge-guard: advisory: {settings_path()} does not run {MARK}; bin/harness merge-guard install would add it', file=sys.stderr)
+    return 0
 
 
 if __name__ == '__main__':

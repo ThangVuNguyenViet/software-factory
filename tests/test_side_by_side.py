@@ -22,7 +22,7 @@ class SideBySide(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertIn('4 better, 3 on par, 0 worse', done.stdout)
 
-    def test_a_worse_row_or_an_empty_column_stops_the_build(self):
+    def test_a_worse_row_or_an_empty_column_warns_and_the_page_is_built_anyway(self):
         with tempfile.TemporaryDirectory() as tmp:
             data = json.loads(ROWS.read_text())
             data['rows'][0]['verdict'] = 'worse'
@@ -33,10 +33,10 @@ class SideBySide(unittest.TestCase):
             path = Path(tmp) / 'rows.json'
             path.write_text(json.dumps(data))
             done = self.build(path, Path(tmp) / 'out.html')
-            self.assertEqual(done.returncode, 1)
-            self.assertIn('worse than a competitor, so the owner cannot approve yet: Campaigns', done.stdout)
+            self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner)
+            self.assertIn('worse than a competitor, so the owner may not approve yet: Campaigns', done.stdout)
             self.assertIn('theirs_has is empty', done.stdout)
-            self.assertFalse((Path(tmp) / 'out.html').exists())
+            self.assertTrue((Path(tmp) / 'out.html').exists())
 
 
 if __name__ == '__main__':

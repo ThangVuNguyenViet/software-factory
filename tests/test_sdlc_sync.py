@@ -15,11 +15,11 @@ def sync(*args, cwd=None):
 
 
 class SdlcSync(unittest.TestCase):
-    def test_write_then_check_and_an_edited_block_fails(self):
+    def test_write_then_check_and_an_edited_block_warns(self):
         with tempfile.TemporaryDirectory() as tmp:
             agents = Path(tmp) / 'AGENTS.md'
             agents.write_text('# AGENTS.md\n\nRead CONTEXT.md first.\n')
-            self.assertEqual(sync('check', tmp).returncode, 1)
+            self.assertEqual(sync('check', tmp).returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
             self.assertEqual(sync('write', tmp).returncode, 0)
             text = agents.read_text()
             self.assertTrue(text.startswith('# AGENTS.md\n\n<!-- sdlc:begin'))
@@ -36,7 +36,7 @@ class SdlcSync(unittest.TestCase):
             self.assertIn('Never run', text)
             agents.write_text(text.replace('Never run', 'You may run'))
             done = sync('check', tmp)
-            self.assertEqual(done.returncode, 1)
+            self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
             self.assertIn('edited', done.stderr)
 
     def test_this_repository_carries_the_block(self):
@@ -119,7 +119,7 @@ class ReviewMode(unittest.TestCase):
             sync('write', tmp)
             agents.write_text(agents.read_text().replace(block_of(agents.read_text()) + '<!-- sdlc:end -->', old))
             done = sync('check', tmp)
-            self.assertEqual(done.returncode, 1)
+            self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
             self.assertIn('review: required', done.stderr)
             sync('write', tmp)
             self.assertEqual(sync('check', tmp).returncode, 0, 'write replaces the stale block')
@@ -132,7 +132,7 @@ class ReviewMode(unittest.TestCase):
             sync('write', hack)
             agents.write_text(optional.read_text())
             done = sync('check', hack)
-            self.assertEqual(done.returncode, 1)
+            self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
             self.assertIn('review: required', done.stderr)
 
 

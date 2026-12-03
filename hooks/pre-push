@@ -1,6 +1,6 @@
 #!/bin/sh
 # git pre-push hook (sf#336), for every agent whatever its harness: allows a push to main (software-factory merges locally, no PR; owner, 2026-11-26), and runs the repo's fast checks (libexec/fast-checks) on the commit being pushed, unless that commit's tree already
-# passed them. Install per clone with a one-line .git/hooks/pre-push that runs this file with "$@" and stdin.
+# passed them. Advisory since 2026-12-03 (owner): a failing check is printed as a warning and the push goes ahead; this hook always exits 0. Install per clone with a one-line .git/hooks/pre-push that runs this file with "$@" and stdin.
 
 sf="${SOFTWARE_FACTORY:-$(cd "$(dirname "$0")/.." && pwd)}"
 head_sha=$(git rev-parse HEAD 2>/dev/null)
@@ -11,4 +11,5 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 done
 
 [ "$check" = 1 ] || exit 0
-"$sf/libexec/fast-checks" --repo "$(git rev-parse --show-toplevel)" --if-needed >&2
+"$sf/libexec/fast-checks" --repo "$(git rev-parse --show-toplevel)" --if-needed >&2 || true
+exit 0

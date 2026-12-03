@@ -4,7 +4,7 @@
 // reports no errors.
 
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -84,10 +84,12 @@ test('the CLI turns a note with a flowchart, a state diagram and a picture into 
   assert.equal(readFileSync(again, 'utf8'), html.replace('page-files/', 'again-files/'))
 })
 
-test('the CLI writes no page whose diagram Mermaid cannot parse', () => {
+test('the CLI warns about a diagram Mermaid cannot parse and writes the page anyway (advisory since 2026-12-03)', () => {
   writeFileSync(join(dir, 'broken.md'), '# Broken\n\n```mermaid\nstateDiagram-v2\n  A --> B: turn ends; sent as a new prompt\n```\n')
-  assert.throws(() => execFileSync('node', [join(HERE, 'markdown-page.mjs'), '--in', join(dir, 'broken.md'), '--out', join(dir, 'broken.html')], { stdio: 'pipe' }), /status 1|Command failed/)
-  assert.equal(existsSync(join(dir, 'broken.html')), false)
+  const run = spawnSync('node', [join(HERE, 'markdown-page.mjs'), '--in', join(dir, 'broken.md'), '--out', join(dir, 'broken.html')], { encoding: 'utf8' })
+  assert.equal(run.status, 0)
+  assert.match(run.stderr, /stray states/)
+  assert.equal(existsSync(join(dir, 'broken.html')), true)
 })
 
 test('Markdown renders headings, lists, tables, quotes, code and links, and escapes HTML', () => {

@@ -262,10 +262,8 @@ export async function main(args) {
   const html = markdownPage({ markdown, title: option(args, '--title'), ship, command })
   const { checkText } = await import('./mermaid-check.mjs')
   const problems = [...check(out, html, proseBudget()), ...(await checkText(out, html))]
-  if (problems.length) {
-    console.error(`${problems.join('\n')}\n\nThe page was not written.`)
-    return 1
-  }
+  // Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): the problems are printed, the page is written.
+  if (problems.length) console.error(`${problems.join('\n')}\n\nwarning (advisory): the page is written anyway.`)
   const written = writeMarkdownPage({ markdown, out, base: dirname(resolve(input)), title: option(args, '--title'), ship, command, archify })
   for (const src of written.missing) console.error(`${input}: picture ${src} does not exist; the page leaves it out`)
   console.log(`${out}: ${written.title}${written.images.length ? `, ${written.images.length} picture${written.images.length === 1 ? '' : 's'} in ${basename(out, extname(out))}-files/` : ''}`)

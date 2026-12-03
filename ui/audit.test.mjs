@@ -101,11 +101,11 @@ test('impeccable findings fail the audit, and a rule in ui.audit.ignore is accep
   const impeccable = { stdout: JSON.stringify([finding('side-tab'), finding('side-tab'), finding('overused-font')]), status: 2 };
   const dir = project(UI, { 'web/new.html': '<p>new</p>' });
   const r = audit(dir, { impeccable });
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /2 finding\(s\) to fix/u, 'a finding the detector repeats is listed once');
+  assert.equal(r.status, 0); // advisory since 2026-12-03 (owner): warnings, never a failure
+  assert.match(r.stderr, /warning \(advisory\), 2 finding\(s\)/u, 'a finding the detector repeats is listed once');
   assert.match(r.stderr, /impeccable side-tab: web\/new\.html:3/u);
   writeFileSync(join(dir, 'ship.json'), JSON.stringify({ ui: { globs: ['web/**'], audit: { ignore: ['side-tab', 'overused-font'] } } }));
-  assert.equal(audit(dir, { impeccable }).status, 0);
+  assert.doesNotMatch(audit(dir, { impeccable }).stderr, /warning/u);
   rmSync(dir, { recursive: true });
 });
 
@@ -116,11 +116,11 @@ test('design-os errors fail, warnings are notes, and a gate it refuses to run fa
   assert.equal(warned.status, 0, warned.stderr);
   assert.match(warned.stdout, /1 note\(s\), not failing:\n {2}design-os taste\/motion-ease: web\/new\.html:2: bouncy/u);
   const failed = audit(dir, { designOs: gate([{ checkId: 'focus-visible', severity: 'error', message: 'no focus ring' }]) });
-  assert.equal(failed.status, 1);
+  assert.equal(failed.status, 0); // advisory
   assert.match(failed.stderr, /design-os taste\/focus-visible: web\/new\.html: no focus ring/u);
   const refused = audit(dir, { designOs: { stdout: JSON.stringify({ ok: false, error: { code: 'READ_ERROR', message: 'cannot read' } }), status: 1 } });
-  assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /could not run:\n {2}design-os ui gate failed on web\/new\.html \(READ_ERROR\)/u);
+  assert.equal(refused.status, 0); // advisory
+  assert.match(refused.stderr, /a check could not run:\n {2}design-os ui gate failed on web\/new\.html \(READ_ERROR\)/u);
   rmSync(dir, { recursive: true });
 });
 
@@ -131,7 +131,7 @@ test('axe fails on serious and critical violations and lists the rest', () => {
   assert.equal(minor.status, 0, minor.stderr);
   assert.match(minor.stdout, /axe region/u);
   const serious = audit(dir, { axe: page('serious') });
-  assert.equal(serious.status, 1);
+  assert.equal(serious.status, 0); // advisory
   assert.match(serious.stderr, /axe region: web\/new\.html \(p\): serious/u);
   rmSync(dir, { recursive: true });
 });
@@ -142,7 +142,7 @@ test('a check that cannot run fails the audit with its reason; ui.audit.checks n
     cwd: dir, encoding: 'utf8',
     env: { ...process.env, UI_AUDIT_IMPECCABLE: join(dir, 'no-such-impeccable'), UI_AUDIT_DESIGN_OS: fake(dir, 'd', CLEAN.designOs), UI_AUDIT_AXE: fake(dir, 'a', CLEAN.axe) },
   });
-  assert.equal(broken.status, 1);
+  assert.equal(broken.status, 0); // advisory
   assert.match(broken.stderr, /impeccable detect returned no JSON/u);
   writeFileSync(join(dir, 'ship.json'), JSON.stringify({ ui: { globs: ['web/**'], audit: { checks: ['axe'] } } }));
   const narrowed = audit(dir);
@@ -156,8 +156,8 @@ test('a check that cannot run fails the audit with its reason; ui.audit.checks n
 test('--url audits a rendered page even with no file changed', () => {
   const dir = project(UI, { 'server/api.ts': 'export {}' });
   const r = audit(dir, {}, '--url', 'https://staging.example/orders');
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /design-os: could not render the URLs/u, 'a URL that does not load fails, never passes silently');
+  assert.equal(r.status, 0); // advisory
+  assert.match(r.stderr, /design-os: could not render the URLs/u, 'a URL that does not load is said, never passes silently');
   assert.deepEqual(r.calls('impeccable'), [['detect', '--json', 'https://staging.example/orders']]);
   assert.deepEqual(r.calls('axe'), [['https://staging.example/orders']]);
   rmSync(dir, { recursive: true });

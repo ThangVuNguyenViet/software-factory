@@ -4,10 +4,12 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -35,7 +37,7 @@ def bash(command):
 
 
 class MergeGuard(unittest.TestCase):
-    def test_the_direct_merges_of_sf_165_are_refused_and_the_ship_command_is_named(self):
+    def test_the_direct_merges_of_sf_165_are_noticed_and_the_ship_command_is_named_but_nothing_is_refused(self):
         for command in (
             'gh pr merge 156 --squash',
             'gh pr merge 156 --repo ThangVuNguyenViet/software-factory --merge --match-head-commit abc',
@@ -53,7 +55,8 @@ class MergeGuard(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 code, said = bash(command)
-                self.assertEqual(code, 2)
+                self.assertEqual(code, 0)  # advisory since 2026-12-03 (owner): the call runs
+                self.assertIn('Advisory (not blocked)', said)
                 self.assertIn('bin/ship merge <pr>', said)
                 self.assertIn('ship <n>', said)
 
@@ -74,12 +77,22 @@ class MergeGuard(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(bash(command), (0, ''))
 
-    def test_the_github_mcp_merge_tools_are_refused(self):
+    def test_the_github_mcp_merge_tools_are_noticed_and_allowed(self):
         for tool in ('mcp__github__merge_pull_request', 'mcp__plugin_engineering_github__enable_pr_auto_merge'):
             code, said = hook({'tool_name': tool, 'tool_input': {'owner': 'o', 'repo': 'r', 'pullNumber': 1}})
-            self.assertEqual(code, 2)
+            self.assertEqual(code, 0)
             self.assertIn('SDLC merge gate', said)
         self.assertEqual(hook({'tool_name': 'mcp__github__pull_request_read', 'tool_input': {}}), (0, ''))
+
+    def test_check_and_check_shim_report_and_exit_zero(self):
+        # Advisory since 2026-12-03 (owner): a missing install is said, never a failure. Nothing is installed by checking.
+        with tempfile.TemporaryDirectory() as tmp:
+            said = io.StringIO()
+            with mock.patch.dict(os.environ, {'CLAUDE_SETTINGS': str(Path(tmp) / 'none.json'), 'PATH': tmp}), redirect_stderr(said):
+                self.assertEqual(guard.main(['check']), 0)
+                self.assertEqual(guard.main(['check-shim']), 0)
+            self.assertIn('advisory', said.getvalue())
+            self.assertFalse((Path(tmp) / 'none.json').exists())
 
     def test_install_adds_the_hook_once_beside_the_owners_other_hooks(self):
         with tempfile.TemporaryDirectory() as tmp:

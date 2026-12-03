@@ -27,8 +27,8 @@ and should not rely on github actions & things at all. Issues and PRs are meant 
   local-ci status --repo OWNER/NAME --sha SHA [--context local/gate]
         The recorded result as JSON. Exit 0 passed, 1 failed, 3 none recorded.
   local-ci no-actions [--root DIR]
-        Fails, naming them, when .github/workflows holds a workflow: nothing of ours may run on or wait for GitHub Actions. Projects
-        run it as a static step of ship.json.
+        Warns, naming them (exit 0, advisory since 2026-12-03), when .github/workflows holds a workflow: nothing of ours should run on or wait
+        for GitHub Actions. Projects run it as a static step of ship.json.
 
 Results live in ${LOCAL_CI_DIR:-~/.dsh/state/local-ci}/<owner>__<name>/<sha>.<kind>.json, so a merge script can trust the Mac's own
 record; the commit status is the same result shown on the PR, posted with the owner's gh login through the REST API (not Actions).
@@ -755,10 +755,10 @@ def main(argv=None):
         found = workflows_in(Path(args.root))
         for path in found:
             print(
-                f'{path}: a GitHub Actions workflow. Our workflows run locally (owner, 2026-11-13); run it from a script and ship.json.',
+                f'warning (advisory): {path}: a GitHub Actions workflow. Our workflows run locally (owner, 2026-11-13); run it from a script and ship.json.',
                 file=sys.stderr,
             )
-        return 1 if found else 0
+        return 0
     if args.command == 'post':
         print(json.dumps(post(args.report, args.repo)))
     elif args.command == 'run':

@@ -166,12 +166,14 @@ class TwelveBranches(Repo):
         self.assertIn('step7: three', final)
         self.assertNotIn('NINE', final)
 
-    def test_a_failing_suite_stops_that_one_pr_and_the_rest_merge(self):
+    def test_a_failing_suite_is_a_warning_and_the_pr_still_merges(self):
+        # Advisory since 2026-12-03 (owner): a failing suite no longer stops a PR.
         prs = [p for p in self.twelve() if p['number'] in (1, 2, 3, 4, 5)]
         _, report, _, gated = self.run_queue(prs, gate_ok=lambda n: n != 2)
-        self.assertEqual(sorted(report['merged']), [1, 3, 4, 5])
-        self.assertEqual([s['pr'] for s in report['stopped']], [2])
-        self.assertIn('the suite failed', report['stopped'][0]['why'])
+        self.assertEqual(sorted(report['merged']), [1, 2, 3, 4, 5])
+        self.assertEqual(report['stopped'], [])
+        self.assertEqual([w['pr'] for w in report['warnings']], [2])
+        self.assertIn('the suite failed', report['warnings'][0]['why'])
         self.assertEqual(len(gated), 5)
 
     def test_the_work_tree_checkout_is_left_clean_and_no_worktree_is_left_behind(self):

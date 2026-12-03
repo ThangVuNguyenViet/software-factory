@@ -41,7 +41,8 @@ untried += [
     if job not in {ref.get('job') for ref in current['studied']}
 ]
 if untried:
-    sys.exit('ui-research: references come from trying the product:\n' + '\n'.join(untried))
+    # Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): said, and the file is written anyway.
+    print('ui-research: warning (advisory): references come from trying the product:\n' + '\n'.join(untried), file=sys.stderr)
 path = Path(current['folder']) / 'references.json'
 references = [
     {key: ref.get(key, '') for key in ('name', 'job', 'url', 'screenshot', 'takeaway', 'avoid')}
@@ -59,5 +60,5 @@ if docs:
 path.write_text(json.dumps({'topic': current['topic'], 'references': references}, indent=1, ensure_ascii=False) + '\n')
 result = check(path, current.get('minimum') or 3)
 if result['problems']:
-    sys.exit('ui-research: this references.json is incomplete:\n' + '\n'.join(result['problems']))
+    print('ui-research: warning (advisory): this references.json is incomplete:\n' + '\n'.join(result['problems']), file=sys.stderr)
 finish(written=str(path), complete=result['complete'])

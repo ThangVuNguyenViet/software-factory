@@ -8,13 +8,14 @@ lint, hook or test that fails when the rule is broken, named in backticks (`scri
 is read relative to the file's folder; `~` is the home folder, and a `:12` line or `#anchor` suffix is ignored. Backticked words
 that are not paths (`main`, `HEAD`) are ignored.
 
-It prints the rules enforced by none, which are the candidates for the `correct` skill. --check also fails (exit 1) when the
+It prints the rules enforced by none, which are the candidates for the `correct` skill. --check also reports (as a warning on stderr; the
+exit code is 0, advisory since 2026-12-03, owner: "let's, for now, remove any kind of checks & restriction") when the
 file has no table, when a row names no path and is not `none`, or when a path it names no longer exists, so an enforcer that
 was deleted or moved cannot leave its rule looking enforced.
 
---strict (implies --check) is for owner rules that the harness must enforce, such as a project's owner-rules.md:
-  - a plain `none` fails. A rule not enforced yet is written `none until YYYY-MM-DD: <reason>`, the same form as a ratchet
-    suppression; it passes until that date, and a date more than 30 days ahead fails.
+--strict (implies --check) is for owner rules that the harness must enforce, such as a project's owner-rules.md; it reports, never fails:
+  - a plain `none` is reported. A rule not enforced yet is written `none until YYYY-MM-DD: <reason>`, the same form as a ratchet
+    suppression; it passes until that date, and a date more than 30 days ahead is reported.
   - an enforced row also names, in a third column "Tested by", the test that fails when the enforcer is removed. The test file must
     exist and mention the file name of one of the row's enforcers, so deleting or renaming the enforcer breaks it.
 """
@@ -138,7 +139,6 @@ def main():
     args = parser.parse_args()
     args.check = args.check or args.strict
     today = datetime.date.fromisoformat(os.environ['RULE_TABLE_TODAY']) if os.environ.get('RULE_TABLE_TODAY') else None
-    failed = False
     for name in args.files:
         path = Path(name)
         rules, unenforced, problems = check_file(path, args.strict, today)
@@ -147,9 +147,8 @@ def main():
             print('Enforced by none (fix one at the highest layer the next time it is broken):')
             print(''.join(f'- {rule}\n' for rule in unenforced), end='')
         for problem in problems:
-            print(problem, file=sys.stderr)
-        failed = failed or bool(problems)
-    sys.exit(1 if failed and args.check else 0)
+            print(f'warning (advisory): {problem}', file=sys.stderr)
+    sys.exit(0)
 
 
 if __name__ == '__main__':

@@ -55,10 +55,10 @@ class RuleTable(unittest.TestCase):
         self.assertIn('- Studio copy states only what the person needs', result.stdout)
         self.assertNotIn('Never commit on main\n', result.stdout.split('Enforced by none')[-1])
 
-    def test_check_fails_when_an_enforcer_no_longer_exists(self):
+    def test_check_warns_when_an_enforcer_no_longer_exists(self):
         (self.folder / 'scripts/check-ticket.mjs').unlink()
         result = self.run_table(TABLE, '--check')
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
         self.assertIn('Every commit names a ticket', result.stderr)
         self.assertIn('scripts/check-ticket.mjs does not exist', result.stderr)
 
@@ -70,13 +70,13 @@ class RuleTable(unittest.TestCase):
 
     def test_an_enforcer_must_name_a_path_or_none(self):
         result = self.run_table(TABLE.replace('`scripts/hooks/pre-commit`', 'the pre-commit hook'), '--check')
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
         self.assertIn('Never commit on main', result.stderr)
         self.assertIn('name the script, lint or test in backticks, or none', result.stderr)
 
-    def test_a_file_without_the_table_fails_the_check(self):
+    def test_a_file_without_the_table_warns_the_check(self):
         result = self.run_table('# AGENTS.md\n\nNo table here.\n', '--check')
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
         self.assertIn('no table with the columns "Rule | Enforced by"', result.stderr)
 
     def test_line_numbers_anchors_and_home_paths_resolve(self):
@@ -124,30 +124,30 @@ class StrictRuleTable(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('2 rules, 1 enforced', result.stdout)
 
-    def test_a_plain_none_fails(self):
+    def test_a_plain_none_warns(self):
         result = self.run_table(STRICT.replace('none until 2026-12-01: the gate lands next', 'none'))
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
         self.assertIn('"Research before UI": enforced by none', result.stderr)
 
-    def test_an_exception_fails_on_its_date(self):
+    def test_an_exception_warns_on_its_date(self):
         result = self.run_table(STRICT, today='2026-12-02')
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
         self.assertIn('ran out on 2026-12-01', result.stderr)
 
     def test_an_exception_cannot_be_put_far_off(self):
         result = self.run_table(STRICT.replace('2026-12-01', '2027-06-01'))
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
         self.assertIn('more than 30 days ahead', result.stderr)
 
     def test_an_enforced_rule_names_its_test(self):
         result = self.run_table(STRICT.replace('`tests/pre-commit.test.mjs`', ''))
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
         self.assertIn('name the test that fails when its enforcer is removed', result.stderr)
 
     def test_the_test_must_exercise_the_enforcer(self):
         (self.folder / 'tests/pre-commit.test.mjs').write_text('assert.ok(true)')
         result = self.run_table(STRICT)
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
         self.assertIn('does not mention pre-commit', result.stderr)
 
     def test_an_enforcer_whose_name_starts_with_none_is_still_an_enforcer(self):
@@ -157,10 +157,10 @@ class StrictRuleTable(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('2 rules, 1 enforced', result.stdout)
 
-    def test_removing_the_enforcer_fails(self):
+    def test_removing_the_enforcer_warns(self):
         (self.folder / 'scripts/hooks/pre-commit').unlink()
         result = self.run_table(STRICT)
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
         self.assertIn('scripts/hooks/pre-commit does not exist', result.stderr)
 
 

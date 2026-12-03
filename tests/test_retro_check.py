@@ -40,28 +40,28 @@ class RetroCheck(unittest.TestCase):
         done = self.check(GOOD)
         self.assertEqual(done.returncode, 0, done.stderr)
 
-    def test_a_recommendation_with_no_ticket_or_reason_fails_and_is_named(self):
+    def test_a_recommendation_with_no_ticket_or_reason_warns_and_is_named(self):
         done = self.check(GOOD + '3. Cache before screens per main sha\n')
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
         self.assertIn('Cache before screens per main sha', done.stderr)
 
     def test_a_bare_number_is_not_a_ticket_and_a_reason_must_follow_wont_do(self):
         done = self.check(GOOD + "- Resume from the failed step (#12)\n- won't do:\n")
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
         self.assertEqual(done.stderr.count('no ticket link'), 2)
 
     def test_each_earlier_retro_must_be_named_and_a_later_one_need_not(self):
         (self.folder / 'retro-261119-ao.md').write_text('# older\n')
         done = self.check(GOOD)
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
         self.assertIn('retro-261119-ao.md', done.stderr)
         (self.folder / 'retro-261119-ao.md').unlink()
         (self.folder / 'retro-261121-later.md').write_text('# later\n')
         self.assertEqual(self.check(GOOD).returncode, 0)
 
-    def test_missing_sections_fail(self):
+    def test_missing_sections_warns(self):
         done = self.check('# Retro\n\n## Findings\n\n- slow\n')
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): warns, exits 0
         self.assertIn('no `## Recommendations` section', done.stderr)
         self.assertIn('no `## Earlier recommendations` section', done.stderr)
 

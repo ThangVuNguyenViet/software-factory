@@ -1,17 +1,18 @@
 #!/usr/bin/env node
-// Lists every open, ready PR that links no published review page for its head commit, and fails on one (owner, 2026-11-13: every PR
+// Lists every open, ready PR that links no published review page for its head commit (owner, 2026-11-13: every PR
 // for review links its published review page; this overrides 2026-11-12's "nothing is hosted"). No PR is ever a draft (owner, 2026-11-15), so every open PR is checked.
+// Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): it only lists them and always exits 0; --warn is accepted and is now the default.
 //
 //   node ship/check-local-review.mjs [--repo OWNER/NAME] [--warn]
 //
 // The review-link block bin/ship publish --record writes at the top of the description (ship/review-link.mjs), naming the head sha, is the
-// review from any harness. Without it the PR fails; the lines below say what else is checked, to name what is missing.
+// review from any harness. Without it the PR is flagged; the lines below say what else is checked, to name what is missing.
 // A valid local receipt from libexec/ship-local for the head (ship/receipt.mjs) counts when the description has no such block, with no
-// harness or GitHub call beyond the PR list. The failure names the missing element. The page itself opens beside the run in Pane
+// harness or GitHub call beyond the PR list. The line names the missing element. The page itself opens beside the run in Pane
 // (`runpane panels open`), and `bin/ship publish --record` writes its link into the PR.
 //
-// One REST call lists the PRs. Prints one line per PR and exits 1 when a ready PR lacks a page (0 with --warn, which only flags it).
-// It changes no PR: the ready gate comments what is missing. SHIP_GH replaces gh.
+// One REST call lists the PRs. Prints one line per PR, flagging a ready PR that lacks a page, and exits 0.
+// It changes no PR. SHIP_GH replaces gh.
 import { execFileSync } from 'node:child_process';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
 import { ghCall } from './github.mjs';
@@ -61,7 +62,7 @@ function main(argv) {
   if (!missing.length) return;
   console.error(`${missing.length} open PR(s) link no published review page for their head commit: ${missing.map((result) => `#${result.number}`).join(' ')}. `
     + `Build one with ${config.build}, open it with runpane panels open, and link it with bin/ship publish --record --pr <n> --commit <head> --link <page url>.`);
-  if (!argv.includes('--warn')) process.exit(1);
+  // Advisory: the list above is the whole result.
 }
 
 if (isMain(import.meta)) {

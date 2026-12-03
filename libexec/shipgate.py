@@ -2,6 +2,9 @@
 
 The queue itself (tickets, memory-sized slots, backfill) is gone (owner, 2026-11-21, sf#344).
 
+Since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction") bin/ship treats `GateAlreadyRunning` as a warning and runs the gate anyway;
+`DiskTooFull` is resource protection and still stops it.
+
 Settings: SHIP_GATE_MIN_FREE_GIB (6).
 """
 

@@ -15,8 +15,8 @@ fixed order by code, with no model. The retro's 12-branch case cost a worker ses
 it). `gate(worktree, pr)` is `bin/ship gate --now --report DIR --pr N`, the same command libexec/ship-merge's Update uses (libexec/
 local-ci's train gates every waiting PR in one run, which is the opposite of one suite per head, so it is not used here).
 `land(worktree, pr, head)` is, for software-factory itself, its own rule (AGENTS.md: merge locally, `git push origin HEAD:main`, never
-force); for another repo it is `bin/ship merge <pr> --commit <head>`, which refuses without the person's Merge answer on its Orca decision gate
-(libexec/merge_checks.py merge_refusal), so the queue never merges there on its own. Parses on Python 3.9.
+force); for another repo it is `bin/ship merge <pr> --commit <head>`, which since 2026-12-03 checks nothing (the person's Merge answer is a note,
+libexec/merge_checks.py merge_refusal). A failing suite is a warning, not a stop (owner, 2026-12-03). Parses on Python 3.9.
 """
 
 import shutil
@@ -127,7 +127,9 @@ class Queue:
             report['gates'] += 1
             ok, said = self.gate(tree, number)
             if not ok:
-                return self.stop(report, number, f'the suite failed at {head[:9]}: {said.strip()[-200:]}')
+                # Advisory (owner, 2026-12-03): a failing suite is a warning line; the PR still lands.
+                report.setdefault('warnings', []).append({'pr': number, 'why': f'the suite failed at {head[:9]}: {said.strip()[-200:]}'})
+                report['lines'].append(f'#{number}: warning (advisory, landing anyway): the suite failed at {head[:9]}')
             ok, said = self.land(tree, number, head)
             if not ok:
                 return self.stop(report, number, f'landing {head[:9]} was refused: {said.strip()[-200:]}')
@@ -158,7 +160,7 @@ def land_local(run=default_run, remote='origin', base='main'):
 
 
 def land_ship(ship, repo, run=default_run):
-    """Any other repo: bin/ship merge, which needs the person's Merge answer on its Orca decision gate and refuses without it."""
+    """Any other repo: bin/ship merge, which merges on the owner's command and notes a missing Merge answer."""
 
     def land(tree, number, head):
         args = [ship, 'merge', str(number), '--commit', head] + (['--repo', repo] if repo else [])

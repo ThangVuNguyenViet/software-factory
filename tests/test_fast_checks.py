@@ -35,8 +35,8 @@ class FastChecks(unittest.TestCase):
                  {'name': 'never reached', 'run': 'touch reached', 'static': True}]  # fmt: skip
         (self.repo / 'ship.json').write_text(json.dumps({'steps': steps}))
         done = self.run_checks()
-        self.assertEqual(done.returncode, 1)
-        self.assertIn('FAILED "ESLint" (exit 3)', done.stdout)
+        self.assertEqual(done.returncode, 0)  # advisory (owner, 2026-12-03): the failure is a warning
+        self.assertIn('WARNING "ESLint" failed (exit 3', done.stdout)
         self.assertIn('line 100', done.stdout)
         self.assertNotIn('line 60\n', done.stdout)
         self.assertFalse((self.repo / 'reached').exists())

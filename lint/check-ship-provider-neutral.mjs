@@ -100,8 +100,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const root = process.argv[2] ?? process.cwd();
   const found = [...findings(root), ...coreFindings(root)];
   if (found.length) {
-    console.error(`Shipping and the loop may depend on ${WORKBENCH} but on no single agent harness. Name a provider only in loop/scripts/harness.py. Remove:\n${found.join('\n')}`);
-    process.exit(1);
+    console.error(`warning (advisory since 2026-12-03): shipping and the loop may depend on ${WORKBENCH} but on no single agent harness. Name a provider only in loop/scripts/harness.py. Found:\n${found.join('\n')}`);
+    process.exit(0);
   }
   console.log(`Outside loop/scripts/harness.py, the ship scripts, loop, skills and rules name no provider; ${WORKBENCH} is the one dependency they may name.`);
 }

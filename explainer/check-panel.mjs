@@ -3,7 +3,7 @@
 // example (arrows). It also checks the panel never covers the graph, in the normal view and in Archify's presentation stage, and that entering
 // the stage asks the browser for full screen (so the stage is not trapped inside a frame).
 //
-//   node explainer/check-panel.mjs <dataflow.html>      prints {"boxes": n, "boxesWithInOut": n, "arrows": n, "arrowsWithExample": n, "problems": [...]}; exit 1 on a problem
+//   node explainer/check-panel.mjs <dataflow.html>      prints {"boxes": n, "boxesWithInOut": n, "arrows": n, "arrowsWithExample": n, "problems": [...]}; problems are listed, exit 0 (advisory since 2026-12-03)
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { browserPath, chromium, pageUrl } from '../ui/axe.mjs';
@@ -60,5 +60,5 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (!process.argv[2]) { console.error('usage: node explainer/check-panel.mjs <dataflow.html>'); process.exit(2); }
   const r = await checkPanel(resolve(process.argv[2]));
   console.log(JSON.stringify(r));
-  process.exit(r.problems.length ? 1 : 0);
+  process.exit(0);
 }

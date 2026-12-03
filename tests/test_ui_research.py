@@ -51,7 +51,8 @@ class UiResearch(unittest.TestCase):
         if ok:
             self.assertEqual(run.returncode, 0, run.stderr)
             return json.loads(run.stdout)
-        self.assertNotEqual(run.returncode, 0)
+        # ok=False: what used to stop the step is a warning on stderr now (advisory since 2026-12-03, owner), and it exits 0.
+        self.assertEqual(run.returncode, 0, run.stderr)
         return run.stderr
 
     def walked(self, folder, names):

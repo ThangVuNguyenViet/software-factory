@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """ship preflight: the builder's check before it hands a branch off (sf#254), in its own tab and before anything ships, so a cheap failure
 is fixed where it was made instead of inside a ship round. The static gate failed 27% of ship runs and was found only inside a round.
+Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): every problem is a `warn` line and the
+checks go on; it always exits 0.
 
   ship preflight --ticket OWNER/REPO#N | N [--base REF]
 
-Checks, cheapest first, and stops at the first failure with what to fix:
+Checks, cheapest first; each prints what to fix, none stops the next:
   1. the working tree is clean (everything is committed);
   2. the branch is not the default branch, and has at least one commit over its base (origin's default branch);
   3. a commit over the base names the ticket: `Ticket: N`, `#N`, `OWNER/REPO#N` or `.../issues/N` (a project's own static steps, such as
      hackathon's ticket-trailer check, may ask for more);
   4. the project's static gate steps (`ship gate --static`: lint, types, rule tables; ship.json "static": true).
-Exits 0 with one line per check and the seconds it took; 1 naming the failed check. The sf-ticket profile's preflight step runs it. The static gate waits
+Exits 0 with one line per check (`ok` or `warn`) and the seconds it took. The sf-ticket profile's preflight step runs it. The static gate waits
 in the machine's gate queue like any gate, so on a full Mac the wait, not the checks, sets the time; the queue's progress goes to stderr.
 """
 
@@ -65,7 +67,7 @@ def names_ticket(message, key):
 
 
 def checks(key, base):
-    """Yields (name, problem or None, detail) for each check in order; the caller stops at the first problem."""
+    """Yields (name, problem or None, detail) for each check in order; the caller prints each problem as a warning."""
     dirty = git('status', '--porcelain')
     yield 'clean tree', (f'uncommitted changes: {", ".join(line[3:] for line in dirty.splitlines()[:8])}' if dirty else None), ''
     branch = git('branch', '--show-current')
@@ -79,9 +81,12 @@ def checks(key, base):
     messages = git('log', '--no-merges', '--format=%B%x00', f'{base}..HEAD').split('\x00')
     messages = [message for message in messages if message.strip()]
     yield 'commits', (f'no commit over {base}: commit the work first' if not messages else None), f'{len(messages)} over {base}'
-    named = sum(names_ticket(message, key) for message in messages)
-    problem = None if named else f'no commit names {key}: add `Closes <issue url>` or `Ticket: {key.split("#")[1]}` to the commit message'
-    yield 'ticket', problem, f'{named} commit(s) name {key}'
+    if key:
+        named = sum(names_ticket(message, key) for message in messages)
+        problem = (
+            None if named else f'no commit names {key}: add `Closes <issue url>` or `Ticket: {key.split("#")[1]}` to the commit message'
+        )
+        yield 'ticket', problem, f'{named} commit(s) name {key}'
     # The static gate waits its turn in the machine's gate queue like every gate (sf#223); its progress (who holds the machine, its place)
     # goes to stderr as it comes, so a queued preflight is never silence.
     config = json.loads(Path('ship.json').read_text()) if Path('ship.json').exists() else {}
@@ -104,21 +109,24 @@ def checks(key, base):
 
 
 def preflight(ticket, base=None):
-    """Runs the checks; prints each and returns 0, or prints the failed one to stderr and returns 1."""
+    """Runs the checks and prints each: `ok`, or `warn` with the problem. Always returns 0."""
     key = ticket_key(ticket)
     if not key:
-        print(f'ship preflight: {ticket!r} is not OWNER/REPO#N, and origin is not a GitHub repository to take it from.', file=sys.stderr)
-        return 2
+        print(
+            f'ship preflight: warning: {ticket!r} is not OWNER/REPO#N, and origin is not a GitHub repository to take it from; the ticket check is skipped.',
+            file=sys.stderr,
+        )
+        key = ''
     began = time.time()
-    lines = []
+    lines, warned = [], 0
     for name, problem, detail in checks(key, base or default_base()):
         if problem:
-            print('\n'.join(lines), flush=True)
-            print(f'ship preflight: {name}: {problem}', file=sys.stderr)
-            return 1
+            warned += 1
+            lines.append(f'  warn  {name}: {problem}')
+            continue
         lines.append(f'  ok  {name}{": " + detail if detail else ""}')
     print('\n'.join(lines))
-    print(f'preflight passed in {time.time() - began:.1f} s for {key}')
+    print(f'preflight finished in {time.time() - began:.1f} s for {key or ticket}: {warned} warning{"s" * (warned != 1)} (advisory)')
     return 0
 
 

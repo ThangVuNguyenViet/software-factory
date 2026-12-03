@@ -19,7 +19,7 @@
 // accepts findings by rule id (impeccable antipattern, design-os check id, axe rule id). A check that cannot run fails the audit with
 // its reason, never passes silently. The commands are pinned and overridable for tests and offline use: UI_AUDIT_IMPECCABLE (default
 // `npx -y impeccable@4.9.1`), UI_AUDIT_DESIGN_OS (default `npx -y -p ease-design@0.7.1 ui`), UI_AUDIT_AXE (default
-// `node ui/axe.mjs`). Exit 0 passes, 1 fails, 2 bad usage.
+// `node ui/axe.mjs`). Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): findings and checks that could not run are printed as warnings and the exit code is 0; 2 is still bad usage.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -212,13 +212,13 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   if (opts.json) console.log(JSON.stringify({ targets, checks, findings, notes, cannot }, null, 2));
   else {
     const line = (f) => `  ${f.check} ${f.rule}: ${f.where}: ${f.message}${f.detail ? ` (${f.detail})` : ''}`;
-    if (findings.length) console.error(`ui-audit: ${findings.length} finding(s) to fix:\n${findings.map(line).join('\n')}`);
-    if (cannot.length) console.error(`ui-audit: a check could not run:\n${cannot.map((c) => `  ${c}`).join('\n')}`);
+    if (findings.length) console.error(`ui-audit: warning (advisory), ${findings.length} finding(s):\n${findings.map(line).join('\n')}`);
+    if (cannot.length) console.error(`ui-audit: warning (advisory), a check could not run:\n${cannot.map((c) => `  ${c}`).join('\n')}`);
     if (notes.length) console.log(`ui-audit: ${notes.length} note(s), not failing:\n${notes.map(line).join('\n')}`);
     if (!findings.length && !cannot.length) console.log(`ui-audit: ${checks.join(', ')} passed on ${targets.length} target(s): ${targets.slice(0, 5).join(', ')}${targets.length > 5 ? ', ...' : ''}.`);
     else console.error('Fix them, or accept a rule for this project in ship.json ui.audit.ignore.');
   }
-  return findings.length || cannot.length ? 1 : 0;
+  return 0;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
