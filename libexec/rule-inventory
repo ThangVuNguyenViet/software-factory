@@ -3,7 +3,7 @@
 
   rule-inventory [--json] [PROJECT ...]     every AO project by default
 
-For each file of owner rules (~/AGENTS.md, software-factory's ao/owner-rules.md, and each project's AGENTS.md and the rules files its
+For each file of owner rules (~/AGENTS.md, and each project's AGENTS.md and the rules files its
 AO config names) it counts the rule lines, and reads its `Rule | Enforced by` table with bin/sdlc rule-table: how many rows, how many
 enforced by none. For each project it says whether its AO config points orchestratorRulesFile and agentRulesFile at files that exist.
 A file with rules and no table holds every one of them by prose alone.
@@ -74,7 +74,7 @@ def inventory(project_ids):
         listed = ao('project', 'ls', '--json')
         project_ids = [p['id'] for p in listed.get('projects', [])]
     projects = [project_entry(ao('project', 'get', pid, '--json')['project']) for pid in project_ids]
-    shared = [describe(HOME / 'AGENTS.md'), describe(ROOT / 'ao' / 'owner-rules.md')]
+    shared = [describe(HOME / 'AGENTS.md')]
     return {'shared': shared, 'projects': projects}
 
 

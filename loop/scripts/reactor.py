@@ -15,10 +15,8 @@ Each fact becomes an inbox line with an idempotency key; a key already done is s
   merged          the loop's merge event (merge_event.fire: on_github.py --event merge): after_merge.settle (claim in the ledger; close
                   issues; notes only), and the loop (its proposal goes to needs-review.md, nothing to GitHub), once per merge;
                   the base moved, so the repository's open PRs that are now BEHIND or DIRTY get bin/ship pr-rebase (`after-merge`)
-  head moved      bin/ship review-gate post (ao-review pending on the new head)
-  review changed  bin/ship review-gate post
   conflicting     a `conflicting` line in the attention list, then bin/ship pr-rebase one: the DIRTY or BEHIND PR is rebased onto its
-                  base, gated through the machine queue and pushed pinned to its old head (two tries, then needs-input)
+                  base and pushed pinned to its old head (two tries, then needs-input)
   session ended   room may have freed: run the loop (`thread-done`), whose launch.py starts tickets within max_running when allowed
   ticket changed  an issue of a factory repository was opened, labelled, closed or reopened since the last sweep: run the loop
                   (`--event ticket`), which reads blockers and the queue again. This is what ticket-loop.yml's `issues` trigger did on the
@@ -28,10 +26,6 @@ Each fact becomes an inbox line with an idempotency key; a key already done is s
      public address, no GitHub Actions): pull_request and issues events reach a local port and become the same facts the moment they
      happen. While the forwarders run, the sweep is only the fallback, every REACTOR_FALLBACK_SWEEP_SECONDS (30 minutes); without them
      (no `gh webhook` extension, no admin right on the repository) it stays at 5 minutes.
-
-A new head also runs bin/ship local-ci on-push: what the project's pull_request workflows did on GitHub Actions (the pending review status,
-the ready gate), and the static checks for a ready PR whose head has no local result (owner, 2026-11-13: workflows run locally, never
-on GitHub Actions; issues and PRs are tracking only).
 
   reactor.py run            follow the stream and the webhooks, sweep as above, forever (launchd: launchd/dev.dartdesk.reactor.plist)
   reactor.py sweep          one sweep, then exit
@@ -124,11 +118,6 @@ def facts_from_webhook(event, payload):
         pr = pull.get('number')
         if action == 'closed' and pull.get('merged'):
             yield 'merged', f'merged:{repo}#{pr}', {'repo': repo, 'pr': pr}
-        elif action in ('opened', 'synchronize', 'reopened', 'ready_for_review') and pull.get('state') == 'open':
-            sha = (pull.get('head') or {}).get('sha')
-            # ready_for_review keeps the head, so its own key lets a draft that turned ready get its checks.
-            suffix = '+ready' if action == 'ready_for_review' else ''
-            yield 'head', f'head:{repo}#{pr}@{sha}{suffix}', {'repo': repo, 'pr': pr, 'sha': sha}
     elif event == 'issues' and 'pull_request' not in (payload.get('issue') or {}):
         issue = payload.get('issue') or {}
         if payload.get('action') in ('opened', 'closed', 'reopened', 'labeled', 'unlabeled'):
@@ -220,18 +209,6 @@ def facts_from_event(event, prs):
             yield 'merged', f'merged:{repo}#{pr}', {'repo': repo, 'pr': pr}
         if payload.get('mergeability') == 'conflicting' and before.get('mergeability') != 'conflicting':
             yield 'conflicting', f'conflicting:{repo}#{pr}@{event["seq"]}', {'repo': repo, 'pr': pr, 'session': payload.get('session')}
-        if payload.get('state') in ('open', 'draft') and (
-            kind == 'pr_created' or (before and payload.get('review') != before.get('review'))
-        ):
-            yield 'review', f'review:{repo}#{pr}@{event["seq"]}', {'repo': repo, 'pr': pr}
-    elif kind == 'pr_check_recorded' and payload.get('pr') and payload.get('commit'):
-        repo, pr = repo_and_number(payload['pr'])
-        yield 'head', f'head:{repo}#{pr}@{payload["commit"]}', {'repo': repo, 'pr': pr, 'sha': payload['commit']}
-    elif kind == 'review_run_updated':
-        url = payload.get('prUrl') or payload.get('pr')
-        if url:
-            repo, pr = repo_and_number(url)
-            yield 'review', f'review:{repo}#{pr}@{event["seq"]}', {'repo': repo, 'pr': pr}
     elif kind == 'session_updated' and payload.get('isTerminated') and event.get('projectId') in LOOP_PROJECTS:
         yield 'session_ended', f'ended:{payload.get("id")}', {'session': payload.get('id')}
 
@@ -337,8 +314,6 @@ def sweep(repos=None, now=time.time):
                 pull = ghcache.pull_state_or_raise(repo, pr, max_age=SWEEP_SECONDS)
             except (ghcache.RateLimited, RuntimeError):
                 break
-            if enqueue('head', f'head:{repo}#{pr}@{pull["headRefOid"]}', repo=repo, pr=pr, sha=pull['headRefOid']):
-                found.append(('head', repo, pr))
             if pull['mergeStateStatus'] in ('DIRTY', 'BEHIND') and enqueue(
                 'conflicting', f'conflicting:{repo}#{pr}@{pull["headRefOid"]}', repo=repo, pr=pr, state=pull['mergeStateStatus']
             ):
@@ -392,7 +367,7 @@ def compact(done_keys):
 
 
 def pr_rebase(*args):
-    """bin/ship pr-rebase in the background: a rebase gates for minutes, and the reactor must keep hearing events meanwhile. Its own
+    """bin/ship pr-rebase in the background: a rebase can take minutes, and the reactor must keep hearing events meanwhile. Its own
     per-PR lock keeps two runs off one PR; its output goes to the reactor's log folder."""
     if os.environ.get('REACTOR_NO_REBASE'):
         return 'off'
@@ -401,17 +376,6 @@ def pr_rebase(*args):
     with open(log, 'a') as out:
         subprocess.Popen([sys.executable, str(ROOT / 'libexec' / 'pr-rebase'), *args], stdout=out, stderr=out, start_new_session=True, cwd=ROOT)
     return 'started'
-
-
-def local_ci_on_push(item):
-    """bin/ship local-ci on-push for a new head: the project's push checks, run on this Mac instead of GitHub Actions."""
-    if os.environ.get('REACTOR_NO_LOCAL_CI'):
-        return 'off'
-    args = [sys.executable, str(ROOT / 'libexec' / 'local-ci'), 'on-push', '--repo', item['repo'], '--pr', str(item['pr'])]
-    done = subprocess.run(args + (['--sha', item['sha']] if item.get('sha') else []), text=True, capture_output=True, check=False)
-    if done.returncode:
-        return {'error': done.stderr.strip()[-300:]}
-    return json.loads(done.stdout or '{}').get('gate', 'ran')
 
 
 def default_actions():
@@ -425,18 +389,6 @@ def default_actions():
         if fired['exit']:
             return {'error': f"the loop's merge event failed: {fired['out'][-300:]}"}
         return {'loop': 'ran', 'pr_rebase': pr_rebase('after-merge', '--repo', item['repo'])}
-
-    def review(item):
-        done = subprocess.run(
-            [sys.executable, str(ROOT / 'libexec' / 'review-gate'), 'post', '--repo', item['repo'], '--pr', str(item['pr'])],
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        return {'review_gate': done.returncode == 0 or done.stderr.strip()[-300:]}
-
-    def head(item):
-        return {**review(item), 'local_ci': local_ci_on_push(item)}
 
     def conflicting(item):
         attention = state_dir() / 'attention.jsonl'
@@ -460,8 +412,6 @@ def default_actions():
 
     return {
         'merged': merged,
-        'head': head,
-        'review': review,
         'conflicting': conflicting,
         'session_ended': session_ended,
         'ticket': ticket,

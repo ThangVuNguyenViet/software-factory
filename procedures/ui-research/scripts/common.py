@@ -32,7 +32,7 @@ def project():
 def research_root():
     """Where the topic folders go. UI_RESEARCH_HOME when set; else, in an AO session (the AO adapter), the session folder the Pi
     worker gate reads, $AO_DATA_DIR/artifacts/$AO_SESSION_ID/research; else, under any harness, the project's ship.json ui.research
-    (default docs/research/ui), the folder bin/ship ui-references reads, so the research is committed with the change."""
+    (default docs/research/ui), the folder the research is committed to, so it is committed with the change."""
     if os.environ.get('UI_RESEARCH_HOME'):
         return Path(os.environ['UI_RESEARCH_HOME'])
     session = os.environ.get('AO_SESSION_ID')

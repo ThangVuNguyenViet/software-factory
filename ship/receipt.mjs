@@ -1,8 +1,7 @@
-// The local review receipt libexec/ship-local writes (ship-local-receipt/1, agreed with software-factory-71's Merge button). It stands in
-// for GitHub's ship/reviewed status and its Actions run, so a PR is judged on this machine even when GitHub Actions or its API cannot run.
+// The local review receipt libexec/ship-local writes (ship-local-receipt/1, agreed with software-factory-71's Merge button). 
 //
 //   ${SHIP_LEDGER_DIR:-~/.dsh/state/ship-ledger}/receipts/<owner>__<name>#<pr>@<head>.json
-//   {"schema", "repo", "pr", "head", "base", "page", "pageSha256", "merge", "gate": {"state", "position", "commit", "steps"},
+//   {"schema", "repo", "pr", "head", "base", "page", "pageSha256", "merge",
 //    "session", "reported", "at", "sig"}
 // sig = HMAC-SHA256 over the receipt without sig as JSON with sorted keys and no spaces (Python's json.dumps(sort_keys=True,
 // separators=(',', ':'))), keyed by the trimmed text of SHIP_PAGE_KEY (default ~/.dsh/state/ship-page.key).
@@ -31,8 +30,8 @@ export const signature = (key, receipt) => {
 };
 
 /**
- * Why the receipt for `repo` PR `pr` does not show `head` reviewed with a passed gate, or null when it does. Checks, in order: the file,
- * the schema, the key, the signature, repo/pr/head, gate.state passed on head, and the page bytes against pageSha256.
+ * Why the receipt for `repo` PR `pr` does not show `head` reviewed, or null when it does. Checks, in order: the file,
+ * the schema, the key, the signature, repo/pr/head, and the page bytes against pageSha256.
  */
 export function receiptProblem(repo, pr, head, file = receiptFile(repo, pr, head)) {
   if (!existsSync(file)) return `no local receipt for ${String(head).slice(0, 9)} (${file}); run bin/ship --pr ${pr} --page FILE`;
@@ -48,8 +47,6 @@ export function receiptProblem(repo, pr, head, file = receiptFile(repo, pr, head
   const given = Buffer.from(String(receipt.sig ?? ''), 'hex');
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) return `${file} is not signed by this machine`;
   if (receipt.repo !== repo || Number(receipt.pr) !== Number(pr) || receipt.head !== head) return `${file} is for ${receipt.repo}#${receipt.pr}@${String(receipt.head).slice(0, 9)}`;
-  if (receipt.gate?.state !== 'passed') return `the gate is ${receipt.gate?.state ?? 'missing'}${receipt.gate?.position ? ` (position ${receipt.gate.position})` : ''} on ${String(head).slice(0, 9)}`;
-  if (receipt.gate.commit !== head) return `the gate passed on ${String(receipt.gate.commit).slice(0, 9)}, not ${String(head).slice(0, 9)}`;
   if (!existsSync(receipt.page)) return `${receipt.page} is missing`;
   if (createHash('sha256').update(readFileSync(receipt.page)).digest('hex') !== receipt.pageSha256) return `${receipt.page} changed after its receipt was written`;
   return null;

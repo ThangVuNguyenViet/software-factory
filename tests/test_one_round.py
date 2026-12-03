@@ -119,15 +119,6 @@ class OneRoundTest(TicketFixture):
         self.assertIn('review-checkouts', review)
         self.assertNotIn('publish', self.ship_calls())
 
-    def test_a_head_waiting_for_the_train_still_gets_its_page(self):
-        (self.fake / 'gate-train').touch()
-        self.worker()
-        shown = self.shown(self.ticket())
-        self.assertEqual(shown['result']['outcome'], 'reviewed')
-        self.assertIn('waiting for the train', Path(shown['result']['page']).read_text())
-        # The waiting head is posted on its open PR, which starts the train (sf#262).
-        self.assertIn('local-ci post --report', (self.fake / 'ship.log').read_text())
-
     def capture_config(self, verdict):
         """ship.json: a capture command that writes one before/after pair when the change touches *.txt; the UI reviewer's verdict."""
         make = (

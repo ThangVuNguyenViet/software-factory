@@ -2,18 +2,18 @@
 """Keeps every repository on software-factory's one SDLC, with no copy to drift (sf#162).
 
   sdlc-sync workflow [--check]     write sdlc/WORKFLOW.md (the worker-facing cycle and its statechart) from sdlc/sdlc.json;
-                                   --check fails when the committed page differs from what sdlc.json gives
-  sdlc-sync check [REPO_DIR]       fail when REPO_DIR's AGENTS.md lacks the managed block, the block was edited, or the PR template
-                                   differs from sdlc.json (default: .)
+                                   --check says so when the committed page differs from what sdlc.json gives
+  sdlc-sync check [REPO_DIR]       say, as a note and with exit 0, when REPO_DIR's AGENTS.md lacks the managed block, the block was edited, or
+                                   the PR template differs from sdlc.json (default: .)
   sdlc-sync write REPO_DIR         put the managed block in REPO_DIR's AGENTS.md (after its first heading), replacing an old one,
                                    and the PR template whose lines are the artifacts bin/sdlc check reads (.github/pull_request_template.md)
   sdlc-sync template OWNER/NAME    print the PR template for that repository
   sdlc-sync pull                   after a software-factory merge: fast-forward the main checkout every repository's block points
                                    at, then check each repository listed in sdlc.json that is checked out on this machine
 
-The block holds no rule of its own: it points at sdlc/WORKFLOW.md on software-factory's main checkout, which `pull` brings up to date
+The block holds no rule of its own (its text is `agents_md_block` in sdlc/sdlc.json): it points at sdlc/WORKFLOW.md on software-factory's main checkout, which `pull` brings up to date
 on the merge event (loop/scripts/after_merge.py), so a change to the cycle reaches every repository and every harness (Claude Code,
-Pi, Codex, anything that reads AGENTS.md) with no PR in any of them. `check` is a static ship.json step of every repository.
+Pi, Codex, anything that reads AGENTS.md) with no PR in any of them. `check` is a note, never a failure.
 """
 
 import json
@@ -26,18 +26,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BEGIN = '<!-- sdlc:begin (managed by software-factory bin/sdlc-sync; edit sdlc/sdlc.json there, never here) -->'
 END = '<!-- sdlc:end -->'
-BLOCK = f"""{BEGIN}
-## The SDLC is optional (owner, 2026-11-20)
-
-software-factory's cycle, ship gate, review page and `sdlc-check` gates are not required: they caused more harm than benefit.
-Work on a branch, open a PR, and the owner merges it. Use `bin/ship`, the ship-review procedure or the ticket loop only when
-the owner asks for them. `sdlc/WORKFLOW.md` in software-factory stays as reference.
-{END}"""
 BLOCK_RE = re.compile(re.escape('<!-- sdlc:begin') + r'.*?' + re.escape(END), re.DOTALL)
 
 
 def spec():
     return json.loads((ROOT / 'sdlc' / 'sdlc.json').read_text())
+
+
+def block():
+    """The managed block: its text is `agents_md_block` in sdlc/sdlc.json, between the markers."""
+    return f'{BEGIN}\n{spec()["agents_md_block"].strip()}\n{END}'
 
 
 def owner_gates(cycle):
@@ -102,19 +100,15 @@ def workflow(cycle):
         out.append(f'{number}. {stage["title"]} (`{stage["id"]}`): {stage["artifact"]}')
     out += [
         '',
-        '## Checks',
+        '## Notes bin/sdlc check prints',
         '',
-        '- Start (owner gate 1), checked on the ticket (its body, comments and its map), never on the PR: `start <n>` goes ahead only when '
+        'Nothing refuses on these (owner, 2026-11-20); they say which artifact a ticket or PR does not have yet.',
+        '',
+        '- Start, read on the ticket (its body, comments and its map): '
         + ', '.join(titles[s] for s in cycle['gate_start'])
-        + ' have their artifacts (`bin/sdlc check --gate start --repo <owner/name> --ticket <n>`, which names each missing item; the explainer '
-        'and grill only for an idea, the judged UI references only for a ticket that builds UI, the brief lines only for a client use case).',
-        '- Ready for review (no PR is ever a draft): a PR is up for review only when '
-        + ', '.join(titles[s] for s in cycle['gate_ready'])
-        + ' have their artifacts '
-        '(`bin/sdlc check --gate ready`, run by `ship/ready-gate.mjs`).',
-        '- Ship (owner gate 2): the Merge button and the terminal ship command merge only when '
-        + ', '.join(titles[s] for s in cycle['gate_merge'])
-        + ' have theirs (`bin/sdlc check --gate merge`). The start items show in the PR table but never block ready or merge.',
+        + ' (`bin/sdlc check --gate start --repo <owner/name> --ticket <n>`, which names each missing item and each open PR that already carries the ticket).',
+        '- Ready for review: ' + ', '.join(titles[s] for s in cycle['gate_ready']) + ' (`bin/sdlc check --gate ready`).',
+        '- Merge: ' + ', '.join(titles[s] for s in cycle['gate_merge']) + ' (`bin/sdlc check --gate merge`).',
         f'- A PR whose head branch matches `{cycle["not_in_cycle"]["head_ref"]}` is not in the cycle: {cycle["not_in_cycle"]["why"]}.',
         '',
         '## Rules every stage keeps',
@@ -125,7 +119,7 @@ def workflow(cycle):
         '',
         '## Where the cycle is checked',
         '',
-        '- `bin/sdlc check`: the per-repository, per-PR table (`--json`, `--md`) and the gates.',
+        '- `bin/sdlc check`: the per-repository, per-PR table (`--json`, `--md`) and the notes above.',
         "- `bin/sdlc sync check`: every repository's AGENTS.md carries the managed block that points here (a static ship.json step).",
         '- `bin/sdlc sync pull`: a software-factory merge brings this page up to date for every repository.',
     ]
@@ -138,10 +132,10 @@ def agents_md(repo_dir):
 
 def with_block(text):
     if BLOCK_RE.search(text):
-        return BLOCK_RE.sub(lambda _: BLOCK, text, count=1)
+        return BLOCK_RE.sub(lambda _: block(), text, count=1)
     lines = text.splitlines(keepends=True)
     at = next((i + 1 for i, line in enumerate(lines) if line.startswith('# ')), 0)
-    return ''.join(lines[:at]) + ('\n' if at else '') + BLOCK + '\n\n' + ''.join(lines[at:]).lstrip('\n')
+    return ''.join(lines[:at]) + ('\n' if at else '') + block() + '\n\n' + ''.join(lines[at:]).lstrip('\n')
 
 
 TEMPLATE_HEAD = '<!-- managed by software-factory bin/sdlc-sync from sdlc/sdlc.json; edit it there, never here -->'
@@ -156,7 +150,7 @@ def repo_entry(repo_dir):
 
 
 def pr_template(entry):
-    """The PR description every repository starts from: one line per artifact bin/sdlc check reads on a PR (sf#167)."""
+    """The PR description every repository starts from: one line per artifact bin/sdlc check reports on a PR (sf#167)."""
     slug = (entry or {}).get('slug', 'OWNER/NAME')
     ship = (
         (entry or {})
@@ -204,7 +198,7 @@ def check_block(repo_dir):
     found = BLOCK_RE.search(path.read_text())
     if not found:
         return f'{path} has no SDLC block: run `$SOFTWARE_FACTORY/bin/sdlc sync write .`'
-    if found.group(0) != BLOCK:
+    if found.group(0) != block():
         return f'{path}: the SDLC block was edited or is old: run `$SOFTWARE_FACTORY/bin/sdlc sync write .` (edit sdlc/sdlc.json instead)'
     return None
 
@@ -220,7 +214,6 @@ def main(argv):
         if '--check' in rest:
             if not page.exists() or page.read_text() != text:
                 print('sdlc/WORKFLOW.md differs from sdlc/sdlc.json: run bin/sdlc sync workflow', file=sys.stderr)
-                return 1
             return 0
         page.write_text(text)
         return 0
@@ -231,8 +224,7 @@ def main(argv):
     if command == 'check':
         problem = check(rest[0] if rest else '.')
         if problem:
-            print(problem, file=sys.stderr)
-            return 1
+            print(f'note: {problem}', file=sys.stderr)
         return 0
     if command == 'write':
         if not rest:
@@ -253,7 +245,7 @@ def main(argv):
         return 0
     if command == 'pull':
         main_checkout = Path(os.environ.get('SOFTWARE_FACTORY') or '~/Workspace/software-factory').expanduser()
-        lines, failed = [], False
+        lines = []
         if (main_checkout / '.git').exists():
             done = subprocess.run(
                 ['git', '-C', str(main_checkout), 'pull', '--ff-only', '--quiet', 'origin', 'main'],
@@ -264,7 +256,6 @@ def main(argv):
             lines.append(
                 f'software-factory main checkout: {"up to date" if done.returncode == 0 else "not fast-forwarded: " + done.stderr.strip()[-200:]}'
             )
-            failed |= done.returncode != 0
         for entry in spec()['repos']:
             repo_dir = Path(entry['path']).expanduser()
             if not repo_dir.exists():
@@ -272,9 +263,8 @@ def main(argv):
                 continue
             problem = check(repo_dir)
             lines.append(f'{entry["slug"]}: {problem or "the SDLC block is in place"}')
-            failed |= bool(problem)
         print('\n'.join(lines))
-        return 1 if failed else 0
+        return 0
     print(__doc__, file=sys.stderr)
     return 2
 

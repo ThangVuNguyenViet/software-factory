@@ -104,7 +104,7 @@ test('a failed publish does not fail the run: ao refused, or the Claude tool mis
   assert.match(missing.stderr, /claude-artifact could not publish the page \(Claude Code's Artifact tool is not available here/);
 });
 
-test('a full publish whose ao call fails still edits the PR, posts the status and exits 0', () => {
+test('a full publish whose ao call fails still edits the PR and exits 0', () => {
   const commit = 'd5e9beb061ae109f1c49cef51f7ca44c83a074de';
   const root = join(work, 'repo');
   mkdirSync(join(root, 'report'), { recursive: true });
@@ -115,7 +115,7 @@ test('a full publish whose ao call fails still edits the PR, posts the status an
   writeFileSync(join(work, 'key'), 'k'.repeat(64));
   const merge = `http://127.0.0.1:1/merge?repo=acme%2Fwidgets&pr=7&sha=${commit}`;
   writeFileSync(join(root, 'page.html'), stamped('<html><head></head><body><h1>Review</h1></body></html>',
-    factsBlock({ commit, prUrl: 'https://github.com/acme/widgets/pull/7', merge, gate: { ok: true, commit } }), commit, 'k'.repeat(64)));
+    factsBlock({ commit, prUrl: 'https://github.com/acme/widgets/pull/7', merge, }), commit, 'k'.repeat(64)));
   // Answers both the old and the REST shape of a PR, so this test holds across either GitHub call.
   writeFileSync(join(root, 'gh'), `#!/bin/sh\necho "$@" >> "${join(root, 'gh.log')}"\necho '{"body":"","headRefOid":"${commit}","head":{"sha":"${commit}"},"state":"OPEN"}'\n`);
   chmodSync(join(root, 'gh'), 0o755);
@@ -123,7 +123,6 @@ test('a full publish whose ao call fails still edits the PR, posts the status an
   const run = spawnSync(process.execPath, [script, '--report', join(root, 'report'), '--page', join(root, 'page.html')], { cwd: root, encoding: 'utf8', env });
   assert.equal(run.status, 0, run.stderr);
   const out = JSON.parse(run.stdout);
-  assert.equal(out.status, 'success');
   assert.match(out.reported, /^not reported: ao failed/);
-  assert.match(readFileSync(join(root, 'gh.log'), 'utf8'), /statuses\//);
+  assert.doesNotMatch(readFileSync(join(root, 'gh.log'), 'utf8'), /statuses\//);
 });

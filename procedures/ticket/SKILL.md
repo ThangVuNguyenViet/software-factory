@@ -98,21 +98,20 @@ steps:
     inputs_to: gate
   - name: gate
     kind: execution
-    description: The project's full gate (`ship gate`); under ship.json gateMode train the head waits for the train, which posts local/gate.
+    description: The project's full gate (`ship gate`), run for the round's own result; it posts no status.
     inputs:
       - {name: report, type: string}
     script: scripts/gate.py
     timeout: 7200
     outputs:
-      - {name: gate_result, type: string, description: passed, failed, or train.}
+      - {name: gate_result, type: string, description: passed or failed.}
     inputs_to: by-gate
   - name: by-gate
     kind: router
-    description: A failed gate ends the round; a passed gate or a head waiting for the train goes on to the captures.
+    description: A failed gate ends the round; a passed gate goes on to the captures.
     branch_on: gate_result
     branches:
       passed: capture
-      train: capture
       failed: close
   - name: capture
     kind: execution

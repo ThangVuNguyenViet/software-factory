@@ -95,8 +95,8 @@ class EntryPoints(unittest.TestCase):
                     self.assertIn(f"steps.alias('{old}', sys.argv[1:])", (ROOT / 'bin' / old).read_text())
 
     def test_an_alias_says_its_new_form_once_and_keeps_output_and_exit_code(self):
-        new = run(ROOT / 'bin' / 'sdlc', 'rule-table', '--check', 'AGENTS.md')
-        old = run(ROOT / 'bin' / 'rule-table', '--check', 'AGENTS.md')
+        new = run(ROOT / 'bin' / 'sdlc', 'rule-table', 'AGENTS.md')
+        old = run(ROOT / 'bin' / 'rule-table', 'AGENTS.md')
         self.assertEqual(new.returncode, 0, new.stderr)
         self.assertEqual((old.returncode, old.stdout), (new.returncode, new.stdout))
         self.assertEqual(old.stderr, 'rule-table: renamed to `sdlc rule-table` (sf#185); `bin/rule-table` goes after one release.\n')

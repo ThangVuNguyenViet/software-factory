@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { BODY_LIMIT, MARKER, findings, mermaidProblem, reviewSection, reviewedStatus, screenPairs, statusDescription, withReview } from './publish.mjs';
+import { BODY_LIMIT, MARKER, findings, mermaidProblem, reviewSection, screenPairs, withReview } from './publish.mjs';
 import { factsBlock, stamped } from './stamp.mjs';
 
 const script = fileURLToPath(new URL('./publish.mjs', import.meta.url));
@@ -20,7 +20,6 @@ const section = (overrides = {}) => reviewSection({
   design: '',
   review: null,
   notes: '# Review\n\n**Blocking**\n\n- None.\n',
-  gate: { ok: true, commit, steps: [{ step: 'tests', exitCode: 0 }, { step: 'lint', skipped: true }] },
   ...overrides,
 });
 
@@ -28,13 +27,13 @@ test('only screens with both a before and an after image become pairs', () => {
   assert.deepEqual(screenPairs(['a-before.png', 'a-after.png', 'b-before.png', 'notes.txt']), [{ screen: 'a', before: 'a-before.png', after: 'a-after.png' }]);
 });
 
-test('the PR description is the review: full commit, the local page, Merge to ship, images inline, graphs, checks', () => {
+test('the PR description is the review: full commit, the local page, Merge to ship, images inline, graphs', () => {
   const text = section();
   assert.match(text, new RegExp(`This review shows commit \`${commit}\`\\. Its page is the local file \`/work/\\.git/ship-report-files/review\\.html\``));
   assert.match(text, /\*\*To ship:\*\* press \*\*Merge\*\* on this PR\. \*\*For changes:\*\* request changes in a review, or comment on this PR\./);
   assert.match(text, /<img src="https:\/\/github\.com\/o\/r\/blob\/c1\/pr-38\/x\/inbox-before\.png\?raw=true" width="420">/);
   assert.match(text, /### What changes behind the screen\n## Who answers\n\n```mermaid\nflowchart LR/);
-  assert.match(text, /Ship gate: passed on `d5e9beb06` \(tests\)\./);
+  assert.doesNotMatch(text, /gate/i);
   assert.match(text, /### Review findings\n\*\*Blocking\*\*/);
   assert.doesNotMatch(text, /revert/i);
 });
@@ -53,13 +52,6 @@ test('a review with nothing to look at says so', () => {
 test('the code review of another commit is not shown as this one\'s', () => {
   assert.match(findings({ commit: 'f'.repeat(40), verdict: 'approved' }, '', commit), /has not reached `d5e9beb06`/);
   assert.match(findings({ commit, verdict: 'approved', body: 'Looks right.' }, '', commit), /approved this commit\.\n\nLooks right\./);
-});
-
-test('the status names the full commit, fits 140 characters, and goes only on an open PR still at that commit', () => {
-  assert.ok(statusDescription(commit).includes(commit) && statusDescription(commit).length <= 140);
-  assert.equal(reviewedStatus({ state: 'OPEN', headRefOid: commit }, commit), 'success');
-  assert.match(reviewedStatus({ state: 'OPEN', headRefOid: 'f'.repeat(40) }, commit), /moved on/);
-  assert.match(reviewedStatus({ state: 'MERGED', headRefOid: commit }, commit), /merged/);
 });
 
 test('the review replaces the last one and keeps what was written above it', () => {
@@ -133,7 +125,7 @@ test('--dry-run writes the description for a stamped page and changes nothing on
   }
 });
 
-test('the review status goes on the PR only from a page stamped for its head; a hand-written page posts nothing', () => {
+test('the review goes on the PR only from a page stamped for its head; a hand-written page posts nothing', () => {
   const hand = `<html><body><p>Commit ${commit}</p><p>https://github.com/acme/widgets/pull/7</p></body></html>`;
   for (const [page, said] of [[signed('a'.repeat(40)), /shows commit aaaaaaaaa/], [hand, /lacks the Merge link for d5e9beb06/], [null, /is missing/]]) {
     const { root, publish } = checkout({ page });
@@ -186,7 +178,7 @@ test('outside a worker session nothing is reported, and the page then fails the 
     assert.equal(run.status, 0, run.stderr);
     assert.match(JSON.parse(run.stdout).reported, /not reported: no AO_SESSION_ID/);
     assert.ok(!existsSync(join(root, 'ao.log')));
-    assert.ok(!existsSync(join(root, 'page.html.reported.json')), 'no receipt, so check-local-review fails the PR');
+    assert.ok(!existsSync(join(root, 'page.html.reported.json')), 'no receipt for a page that was not reported');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -200,7 +192,7 @@ test('publish reads and edits the PR through REST only, never GraphQL', () => {
     assert.ok(calls.every((line) => line.startsWith('api -X ')), calls.join('\n'));
     assert.ok(!calls.some((line) => /graphql|^pr /.test(line)), calls.join('\n'));
     assert.deepEqual(calls.map((line) => line.split(' ').slice(0, 4).join(' ')), [
-      'api -X GET repos/acme/widgets/pulls/7', 'api -X PATCH repos/acme/widgets/pulls/7', `api -X POST repos/acme/widgets/statuses/${commit}`,
+      'api -X GET repos/acme/widgets/pulls/7', 'api -X PATCH repos/acme/widgets/pulls/7',
     ]);
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -10,10 +10,9 @@
 // publish through a tool its agent calls, it prints that one call and the --record command to run with the link the call returns:
 // the agent makes the call and runs the command, and writes nothing else.
 // Record: writes the review-link block (ship/review-link.mjs) at the top of the PR description: the link, the commit, the terminal
-// command that merges only that commit (ship.json review.merge), and the local gate on it (DIR/gate.json, default the page's folder).
-// ship/check-local-review.mjs fails a ready PR whose description has no such block for its head.
+// command that merges only that commit (ship.json review.merge). No gate is shown (owner, 2026-11-20).
 //
-// Prints one JSON object: {"pr","commit","publisher","link","call","record","merge_command","gate","recorded"}. `call` is null or
+// Prints one JSON object: {"pr","commit","publisher","link","call","record","merge_command","recorded"}. `call` is null or
 // {tool, file_path, files, capabilities}; `record` the command to run with the link when `call` is set. Every GitHub call is REST.
 // SHIP_GH replaces the gh binary.
 import { execFileSync } from 'node:child_process';
@@ -23,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { proseProblems } from '../review/review-page.mjs';
 import { isMain, repoSlug, shipConfig } from './config.mjs';
 import { publishWith } from './publishers/index.mjs';
-import { gateLine, pageBlock, withPageBlock } from './review-link.mjs';
+import { pageBlock, withPageBlock } from './review-link.mjs';
 import { factoryCheckout, shipCommandProblem, terminalCommand } from './terminal-command.mjs';
 
 export { factoryCheckout };
@@ -31,53 +30,29 @@ export { factoryCheckout };
 const gh = (args, input) => execFileSync(process.env.SHIP_GH || 'gh', args, { encoding: 'utf8', input }).trim();
 const git = (args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
-/** The gate.json `ship gate` wrote in `report`, or null. */
-export function readGate(report) {
-  const file = report ? join(report, 'gate.json') : '';
-  return file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
-}
-
-/**
- * The gate result for `commit`: the report's gate.json when it ran on this commit, else the Mac's local-ci record for it, which is
- * where a train gate's pass lands (sf#239). A gate.json that only says the commit waits for the train gives way to a recorded result.
- */
-export function gateFor(report, repo, commit, recorded = localRecord) {
-  const gate = readGate(report);
-  if (gate && !gate.trainWaiting && (!gate.commit || gate.commit === commit)) return gate;
-  const record = repo && commit ? recorded(repo, commit) : null;
-  return record?.gate ? { ...record.gate, commit } : gate;
-}
-
-/** local-ci's record of the full gate on `commit` (`ship local-ci status`), or null. */
-function localRecord(repo, commit) {
-  try {
-    const out = execFileSync('python3', [join(dirname(fileURLToPath(import.meta.url)), '..', 'libexec', 'local-ci'), 'status', '--repo', repo, '--sha', commit], {
-      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    return JSON.parse(out);
-  } catch (error) {
-    // Exit 1 is a recorded failure: its JSON is still on stdout.
-    try { return JSON.parse(error.stdout ?? ''); } catch { return null; }
-  }
-}
-
-/**
- * Why `page` cannot be published as the review of `commit`, or null. A page with `pr` must show the terminal command for it.
- * A ship review page is few words, mostly visual (owner, 2026-11-15): review/review-page.mjs's prose rule, with `budget` from
- * ship.json, applies to every page published here.
- */
-export function pageProblem(page, commit, pr, budget = {}, root = gitTop()) {
+/** Why `page` cannot be published at all, or null: the sha is not a full commit, or there is no page. Nothing else refuses a page. */
+export function pageProblem(page, commit) {
   if (!/^[0-9a-f]{40}$/.test(String(commit))) return `--commit must be the full 40-character sha, not ${commit}`;
   if (!page || !existsSync(page)) return `the page ${page} is missing`;
+  return null;
+}
+
+/**
+ * What a page lacks, as notes printed on stderr and never a refusal (owner, 2026-11-20): it does not name `commit`, it carries more
+ * prose than review/review-page.mjs's rule (`budget` from ship.json), it has no Brief coverage block in a repository that keeps a
+ * brief ledger, or a page with `pr` does not show the terminal command for it.
+ */
+export function pageNotes(page, commit, pr, budget = {}, root = gitTop()) {
   const html = readFileSync(page, 'utf8');
-  if (!html.includes(commit)) return `the page ${page} does not name ${commit}: build it again for this commit`;
-  const prose = proseProblems(page, html, budget);
-  if (prose.length) return prose.join('\n');
-  // sf#206: in a repository that keeps a brief ledger, the page shows the Brief coverage block (bin/sdlc brief-ledger coverage).
+  const notes = [];
+  if (!html.includes(commit)) notes.push(`the page ${page} does not name ${commit}`);
+  notes.push(...proseProblems(page, html, budget));
   if (pr && root && existsSync(join(root, 'requirements')) && !html.includes('data-brief-coverage')) {
-    return `the page has no Brief coverage block, and this repository keeps a brief ledger: build it again with bin/ship review-page build --pr ${pr} (--covers <rows>)`;
+    notes.push(`the page has no Brief coverage block, and this repository keeps a brief ledger (bin/ship review-page build --pr ${pr} --covers <rows>)`);
   }
-  return pr ? shipCommandProblem(html, pr, commit) : null;
+  const command = pr ? shipCommandProblem(html, pr, commit) : null;
+  if (command) notes.push(command);
+  return notes;
 }
 
 /** The checkout's top folder, or null outside one. */
@@ -95,10 +70,10 @@ export const recordCommand = ({ pr, commit, report, repo }) => [BIN, '--record',
   ...(report ? ['--report', report] : []), ...(repo ? ['--repo', repo] : [])].join(' ');
 
 /** Writes the block for `link` into PR `pr` of `repo`. Returns {recorded, body}. */
-export function record({ repo, pr, commit, link, merge, gate, dry = false, call = gh }) {
+export function record({ repo, pr, commit, link, merge, dry = false, call = gh }) {
   const pull = JSON.parse(call(['api', '-X', 'GET', `repos/${repo}/pulls/${pr}`]));
   if (pull.head?.sha !== commit) throw new Error(`PR ${pr}'s head is ${String(pull.head?.sha).slice(0, 9)}, not ${commit.slice(0, 9)}: review the head again`);
-  const body = withPageBlock(pull.body ?? '', pageBlock({ link, commit, merge, gate }));
+  const body = withPageBlock(pull.body ?? '', pageBlock({ link, commit, merge }));
   if (dry) return { recorded: false, body };
   if (body !== (pull.body ?? '')) call(['api', '-X', 'PATCH', `repos/${repo}/pulls/${pr}`, '--input', '-'], JSON.stringify({ body }));
   return { recorded: true, body };
@@ -116,17 +91,17 @@ export function main(argv, { env = process.env, run, call = gh, root } = {}) {
   if (!repo) throw new Error('name the repository with --repo OWNER/NAME: the origin remote is not on GitHub.');
   const page = value('--page') ? resolve(value('--page')) : null;
   const report = value('--report') ?? (page ? dirname(page) : undefined);
-  const gate = gateLine(gateFor(report, repo, commit), commit);
   const merge = terminalCommand({ top, pr, commit, repo, env });
-  const out = { pr: String(pr), commit, publisher: null, link: null, call: null, record: null, merge_command: merge, gate, recorded: false };
+  const out = { pr: String(pr), commit, publisher: null, link: null, call: null, record: null, merge_command: merge, recorded: false };
   const dry = argv.includes('--dry-run');
   if (argv.includes('--record')) {
     const link = value('--link');
     if (!link || link === '<link>') throw new Error('--record needs --link URL, the link the publish call returned');
-    return { ...out, link, recorded: record({ repo, pr, commit, link, merge, gate, dry, call }).recorded };
+    return { ...out, link, recorded: record({ repo, pr, commit, link, merge, dry, call }).recorded };
   }
-  const problem = pageProblem(page, commit, pr, { proseWords: config.proseWords, leadWords: config.leadWords });
+  const problem = pageProblem(page, commit);
   if (problem) throw new Error(problem);
+  for (const note of pageNotes(page, commit, pr, { proseWords: config.proseWords, leadWords: config.leadWords })) console.error(`ship-publish: note: ${note}`);
   const prUrl = `https://github.com/${repo}/pull/${pr}`;
   const { publisher, result } = publishWith({ page, commit, pr: prUrl, merge, requested: config.publisher, env, ...(run ? { run } : {}) });
   if (!result.done) {
@@ -136,7 +111,7 @@ export function main(argv, { env = process.env, run, call = gh, root } = {}) {
   // local leaves the page where it is: nothing the owner can open from the PR, so nothing is recorded and the check still fails.
   const link = publisher === 'local' ? null : (result.link ?? result.where);
   if (!link) return { ...out, publisher };
-  return { ...out, publisher, link, recorded: record({ repo, pr, commit, link, merge, gate, dry, call }).recorded };
+  return { ...out, publisher, link, recorded: record({ repo, pr, commit, link, merge, dry, call }).recorded };
 }
 
 if (isMain(import.meta)) {

@@ -4,7 +4,7 @@
 //
 //   ui-audit [--base REF] [--file PATH]... [--url URL]... [--json]
 //
-// Run from a project checkout. The UI files are ship.json → "ui": {"globs": [...], "exempt": [...]} (the same globs bin/ship ui-references
+// Run from a project checkout. The UI files are ship.json → "ui": {"globs": [...], "exempt": [...]} (the same globs the worker gate
 // reads). Without --file, the targets are the UI files the change from the merge base with REF (default origin/main) to HEAD adds or
 // modifies; --url adds rendered pages (a dev server or staging), which a project's screenshot step passes. Three checks run:
 //   - impeccable: its detector (`impeccable detect --json`, 62 rules: AI-slop tells, typography, contrast, layout, motion) on the

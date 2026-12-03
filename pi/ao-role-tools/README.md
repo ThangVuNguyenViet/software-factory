@@ -174,12 +174,7 @@ The orchestrator's bash policy also refuses `ao spawn --mode tui` (O7). Bash is
 read as shell words, so a script that writes the file itself is not caught; the
 gate stops the plain path. `bash_job` is never blocked for a worker.
 
-`references.mjs` holds the references schema and the UI globs for both the
-worker gate and `ui-references.mjs` (run as `bin/ship ui-references`), the PR-side check: a change touching
-`ui.globs` fails unless it commits a `references.json` under `ui.research`
-(default `docs/research/ui/<topic>/`) and the PR description cites each url.
-Tests: `worker-gate.test.mjs`, `ui-references.test.mjs`. `ao/owner-rules.md`
-names them per rule.
+`references.mjs` holds the references schema and the UI globs for the worker gate. Test: `worker-gate.test.mjs`.
 
 ### A running command never holds a worker
 

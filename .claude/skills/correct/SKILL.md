@@ -29,13 +29,13 @@ Group them into classes. A class counts once it has happened twice. Then ask of 
 
 ## Fix and prove
 
-Fix the most frequent class now, one commit each, with the repository's ticket trailer. Prove each new check fails on the real past mistake: replay the commit, the file or the command that broke the rule, show the check failing on it, and keep that replay as a test. Put the step in `ship.json` so the local gate and CI run the same command. An exception goes on the offending line with a reason and an expiry date (`ratchet-ignore <rule> until <date>: <reason>`), and the owner approves it.
+Fix the most frequent class now, one commit each, with the repository's ticket trailer. Prove each new check fails on the real past mistake: replay the commit, the file or the command that broke the rule, show the check failing on it, and keep that replay as a test. A check is a command the owner or an agent may run; nothing makes it block a PR or a merge (owner, 2026-11-20). An exception goes on the offending line with a reason and an expiry date (`ratchet-ignore <rule> until <date>: <reason>`), and the owner approves it.
 
-## Keep the rule table
+## Keep the rules
 
-Each AGENTS.md has a table under "Rules and what enforces them" with the columns `Rule | Enforced by`. The enforcer is the script, lint, hook or test in backticks, or `none`. `bin/sdlc rule-table --check` (software-factory) lists the rules enforced by none and fails when an enforcer path no longer exists.
+Each AGENTS.md lists its rules as plain text under "Rules". Nothing enforces them or fails when one is broken (owner, 2026-11-20).
 
-When the owner corrects you, fix the mistake and add the rule. If the rule was already in the table with `none`, that is a repeat: fix it at the highest layer in the same change and name the enforcer. Drop a rule once its mistake cannot happen.
+When the owner corrects you, fix the mistake and add the rule as a line there. If the rule was already listed, that is a repeat: fix it at the highest layer that works in the same change. Drop a rule once its mistake cannot happen.
 
 **Reply:** each class with its evidence, the layer you picked, why a higher layer did not work, and the command that shows the check failing on the past mistake.
 

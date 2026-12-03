@@ -19,7 +19,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listedFiles } from './listed-files.mjs';
 
-export const SCANNED = ['ship', 'loop', 'skills', 'ao/worker-rules.md', 'ao/orchestrator-rules.md', 'ao/owner-rules.md'];
+export const SCANNED = ['ship', 'loop', 'skills', 'ao/worker-rules.md', 'ao/orchestrator-rules.md'];
 
 /** The workbench every run needs (sf#287): never a finding, in the core or anywhere scanned. */
 export const WORKBENCH = 'Pane';

@@ -76,27 +76,29 @@ class SdlcSync(unittest.TestCase):
         text = (ROOT / 'sdlc' / 'WORKFLOW.md').read_text()
         self.assertIn('Every ticket or PR an agent mentions is its GitHub link', text)
 
-    def test_write_then_check_and_an_edited_block_fails(self):
+    def test_write_then_check_names_drift_as_a_note_and_never_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             agents = Path(tmp) / 'AGENTS.md'
             agents.write_text('# AGENTS.md\n\nRead CONTEXT.md first.\n')
-            self.assertEqual(sync('check', tmp).returncode, 1)
+            missing = sync('check', tmp)
+            self.assertEqual(missing.returncode, 0, 'a note, never a failure')
+            self.assertIn('no SDLC block', missing.stderr)
             self.assertEqual(sync('write', tmp).returncode, 0)
             text = agents.read_text()
             self.assertTrue(text.startswith('# AGENTS.md\n\n<!-- sdlc:begin'))
             self.assertIn('Read CONTEXT.md first.', text)
-            self.assertEqual(sync('check', tmp).returncode, 0)
+            self.assertEqual(sync('check', tmp).stderr, '')
             template = Path(tmp) / '.github' / 'pull_request_template.md'
             self.assertIn('Research:', template.read_text())
             template.write_text('Anything goes\n')
             self.assertIn('pull_request_template', sync('check', tmp).stderr)
             sync('write', tmp)
-            self.assertEqual(sync('check', tmp).returncode, 0)
+            self.assertEqual(sync('check', tmp).stderr, '')
             sync('write', tmp)
             self.assertEqual(agents.read_text(), text, 'a second write changes nothing')
-            agents.write_text(text.replace('never skip a stage', 'may skip the review page'))
+            agents.write_text(text.replace('Nothing enforces process', 'Everything enforces process'))
             done = sync('check', tmp)
-            self.assertEqual(done.returncode, 1)
+            self.assertEqual(done.returncode, 0)
             self.assertIn('edited', done.stderr)
 
     def test_this_repository_carries_the_block(self):

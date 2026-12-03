@@ -1,5 +1,4 @@
-"""The project's full gate, `ship gate`, on the head. Under ship.json gateMode train it does not run here: the head waits for `ship
-train`, which posts local/gate on it, and the page says so. Never an agent. Only a gate that ran on this head and recorded a failed step
+"""The project's full gate, `ship gate`, on the head. Never an agent. Only a gate that ran on this head and recorded a failed step
 ends the round as failed; a gate that could not run (no gate.json for this head) fails the step, so the run pauses for a retry."""
 
 import json
@@ -17,6 +16,6 @@ if gate.get('commit') and gate['commit'] != git('rev-parse', 'HEAD'):
 if not gate:
     sys.exit(f'ship gate wrote no result for this head (exit {done.returncode}):\n{(done.stdout + done.stderr).strip()[-3000:]}')
 if done.returncode == 0:
-    answer(gate_result='train' if gate.get('trainWaiting') else 'passed')
+    answer(gate_result='passed')
 else:
     answer(gate_result='failed')

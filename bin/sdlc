@@ -4,7 +4,7 @@
   sdlc check --gate start|ready|merge --repo R --pr N    does the PR have every stage's artifact (--open: every open PR)
   sdlc page SRC OUT                                        render sdlc/WORKFLOW.md as the SDLC page
   sdlc sync workflow|check|pull|template ...               the AGENTS.md block that points at the cycle, in every repository
-  sdlc rule-table --check|--strict FILE                    every rule row names what enforces it, and that file exists
+  sdlc rule-table [FILE]                                    the rules a table lists and which nothing enforces
   sdlc rule-inventory                                      every rule the repositories state, in one list
   sdlc find-prior-research TERMS...                        saved research and issues that already answer a question
   sdlc grill-log                                           record the grill's questions and answers

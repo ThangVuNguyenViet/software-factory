@@ -106,7 +106,7 @@ else:
 """
 
 # software-factory's `bin/ship` in the fixture's software-factory tree: it logs each call and does what the ticket run's scripts read.
-# Flag files make the preflight fail (once, or always) or the gate fail, the gate wait for the train, or the gate hold.
+# Flag files make the preflight fail (once, or always) or the gate fail, or the gate hold.
 SHIP = """\
 #!{python}
 import json, os, subprocess, sys, time
@@ -141,13 +141,10 @@ elif verb == 'gate':
         time.sleep(0.1)
     report = Path(flag('--report'))
     report.mkdir(parents=True, exist_ok=True)
-    if (fixture / 'gate-train').exists():
-        gate = {{'ok': False, 'trainWaiting': True, 'commit': head, 'steps': []}}
-    else:
-        ok = not (fixture / 'gate-fails').exists()
-        gate = {{'ok': ok, 'commit': head, 'steps': [{{'step': 'tests', 'static': False, 'exitCode': 0 if ok else 1}}]}}
+    ok = not (fixture / 'gate-fails').exists()
+    gate = {{'ok': ok, 'commit': head, 'steps': [{{'step': 'tests', 'static': False, 'exitCode': 0 if ok else 1}}]}}
     (report / 'gate.json').write_text(json.dumps(gate))
-    sys.exit(0 if gate['ok'] or gate.get('trainWaiting') else 1)
+    sys.exit(0 if gate['ok'] else 1)
 elif verb == 'review-page' and args[1] == 'build':
     body = Path(flag('--body')).read_text()
     Path(flag('--out')).write_text(f'<html><h1>{{flag("--title")}}</h1>ship merge {{flag("--pr")}} --commit {{flag("--commit")}}{{body}}</html>')
@@ -157,8 +154,6 @@ elif verb == 'publish':
                       'merge_command': f'ship merge {{pr}} --repo o/r --commit {{commit}}'}}))
 elif verb == 'merge':
     print(f'merged #{{args[1]}} at {{flag("--commit")}}')
-elif verb == 'local-ci' and args[1] == 'post':
-    print('{{}}')
 else:
     sys.exit('fake ship: ' + ' '.join(args))
 """

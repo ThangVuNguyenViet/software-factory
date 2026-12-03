@@ -1,11 +1,10 @@
 // The review-link block at the top of a PR description: the published review page, the commit it shows, the terminal command that
-// merges only that commit, and the gate on it. ship/publish-review.mjs writes it; ship/check-local-review.mjs reads it. It names no
+// merges only that commit. ship/publish-review.mjs writes it. It names no
 // harness: the link is whatever the publisher for this harness returned.
 //
 //   <!-- ship-page commit=<sha> -->
 //   **Review page:** <link> (shows `<sha>`)
 //   **Ship:** press Merge on this PR, or run `<command>` in a terminal: it merges only this commit.
-//   **Gate:** passed on `<sha9>`.
 //   <!-- /ship-page -->
 export const OPEN = /<!-- ship-page commit=([0-9a-f]{40}) -->/;
 export const CLOSE = '<!-- /ship-page -->';
@@ -17,26 +16,14 @@ const quoted = (path) => (/\s/.test(path) ? `'${path}'` : String(path));
 export const fill = (template, { pr, commit, repo = '', root = '', factory = '' }) => String(template).replaceAll('{pr}', String(pr)).replaceAll('{commit}', String(commit))
   .replaceAll('{repo}', String(repo)).replaceAll('{root}', quoted(root)).replaceAll('{factory}', quoted(factory));
 
-/** One line on the local gate for `commit`, from the gate.json `ship gate` wrote, or null when there is none. */
-export function gateLine(gate, commit) {
-  if (!gate) return 'not run for this commit';
-  if (gate.trainWaiting) return 'waits for the train gate (`ship train`)';
-  if (gate.train && gate.ok) return `passed in train \`${String(gate.train.commit).slice(0, 9)}\` (${(gate.train.prs ?? []).map((n) => `#${n}`).join(' ')} merged onto ${gate.train.base ?? 'main'})`;
-  if (gate.unrunnable) return `could not run here (${gate.unrunnable})`;
-  if (gate.commit && commit && gate.commit !== commit) return `ran on \`${String(gate.commit).slice(0, 9)}\`, not on this commit`;
-  if (gate.markdownOnly) return 'only Markdown changed, so no test ran';
-  return `${gate.ok ? 'passed' : 'FAILED'} on \`${String(gate.commit ?? commit).slice(0, 9)}\``;
-}
-
 /** The block for `link` showing `commit`. */
-export function pageBlock({ link, commit, merge, gate }) {
+export function pageBlock({ link, commit, merge }) {
   if (!/^[0-9a-f]{40}$/.test(String(commit))) throw new Error(`the review link needs the full commit, not ${commit}`);
   if (!link) throw new Error('the review link needs a link');
   return [
     `<!-- ship-page commit=${commit} -->`,
     `**Review page:** ${link} (shows \`${commit}\`)`,
     `**Ship:** press Merge on this PR, or run \`${merge}\` in a terminal: it merges only this commit.`,
-    `**Gate:** ${gate}.`,
     CLOSE,
   ].join('\n');
 }

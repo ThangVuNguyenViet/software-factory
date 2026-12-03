@@ -34,7 +34,7 @@ purpose: >
   start to finish with its end, empty, filled, error and settings screens in flow order into shots/<product>/, what blocked it and why)
   into walkthrough.json with its job-by-product matrix, write research.md checking that each claim cites a page the crawl read, write references.json from the best walked screen per job, through the gate's own check and draw
   the owner's page; the agent picks the products, lists the jobs, tries each product on every job, reads the pages, studies each screenshot and chooses the direction. It runs the same under any agent harness: the folder is the
-  project's ship.json ui.research (aip's --workdir is the project), and bin/ship ui-references refuses the PR until it commits that file and
+  project's ship.json ui.research (aip's --workdir is the project), and the PR should commit that file and
   its description cites the references. In an AO session the folder is the session's, the session browser is a capture adapter, and
   the Pi worker gate (pi/ao-role-tools/worker-gate.mjs) refuses the screen's files until the file exists.
 
@@ -370,7 +370,7 @@ anti_patterns:
   - A reference that is a marketing page or a login screen; write_references.py takes only the walked screens of a job, past the sign-in.
   - Skipping a flow that needs an account, or typing a password; sign-ins are the owner's, asked for all products in one message.
   - Connecting a real shop or channel, paying, or publishing an agent during a trial.
-  - Writing the screen's files before the write step has passed; bin/ship ui-references refuses the change anyway.
+  - Writing the screen's files before the write step has passed.
   - Using a template gallery, a Dribbble shot or our own earlier page as a reference.
   - A takeaway that cannot be checked, such as "clean and modern".
   - Writing references.json by hand instead of through the write step.

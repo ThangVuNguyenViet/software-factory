@@ -14,12 +14,12 @@ const old = 'a'.repeat(40);
 const repo = 'acme/widgets';
 const merge = (sha) => `http://127.0.0.1:1/merge?repo=acme%2Fwidgets&pr=7&sha=${sha}&checkout=%2Fw`;
 
-function workspace({ gate = { ok: true, commit: head, steps: [{ step: 'tests', exitCode: 0 }] }, link = merge(head) } = {}) {
+function workspace({ gate = null, link = merge(head) } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ship-stamp-'));
   const report = join(root, 'report');
   mkdirSync(report);
   writeFileSync(join(report, 'request.json'), JSON.stringify({ commit: head, pr: '7' }));
-  writeFileSync(join(report, 'gate.json'), JSON.stringify(gate));
+  if (gate) writeFileSync(join(report, 'gate.json'), JSON.stringify(gate));
   writeFileSync(join(report, 'approval.md'), `# Change\n\nCommit \`${head.slice(0, 9)}\`\n${link ? `\n## Merge\n\nCommit \`${head}\`. [Merge this commit](${link}): it opens a confirm page on this Mac.\n` : ''}`);
   const page = join(root, 'page.html');
   writeFileSync(page, '<!doctype html><html><head><title>Review</title></head><body><h1>What changes</h1></body></html>\n');
@@ -38,7 +38,7 @@ function workspace({ gate = { ok: true, commit: head, steps: [{ step: 'tests', e
   return { root, report, page, stamp, check, done: () => rmSync(root, { recursive: true, force: true }) };
 }
 
-test('a stamped page carries the head sha, the PR link, the Merge link for that sha and the gate, and passes', () => {
+test('a stamped page carries the head sha, the PR link, the Merge link for that sha, and passes with no gate', () => {
   const w = workspace();
   try {
     const run = w.stamp();
@@ -47,7 +47,7 @@ test('a stamped page carries the head sha, the PR link, the Merge link for that 
     assert.ok(text.includes(head));
     assert.ok(text.includes('https://github.com/acme/widgets/pull/7'));
     assert.deepEqual(mergeLinks(text)[0], { repo, pr: '7', sha: head });
-    assert.match(text, /data-gate="passed" data-gate-commit="c9680064c/);
+    assert.doesNotMatch(text, /data-gate/);
     assert.equal(w.check(), null);
     assert.equal(w.stamp().status, 0, 'stamping again replaces the block and signature');
     assert.equal(readFileSync(w.page, 'utf8').match(/data-ship-facts/g).length, 1);
@@ -60,7 +60,7 @@ test('a stamped page carries the head sha, the PR link, the Merge link for that 
 test('a hand-written page with no Merge link fails and the failure names the Merge link', () => {
   const w = workspace();
   try {
-    writeFileSync(w.page, `<html><head><meta name="pr-head" content="${head}"></head><body><p>Commit ${head}. https://github.com/acme/widgets/pull/7</p><p>Gate passed.</p></body></html>`);
+    writeFileSync(w.page, `<html><head><meta name="pr-head" content="${head}"></head><body><p>Commit ${head}. https://github.com/acme/widgets/pull/7</p><p></p></body></html>`);
     assert.match(w.check(), /lacks the Merge link for c9680064c/);
   } finally {
     w.done();
@@ -90,7 +90,7 @@ test('a page edited after it was stamped fails', () => {
   }
 });
 
-test('each missing element is named: the head, the PR link, a Merge link for another sha, the gate', () => {
+test('each missing element is named: the head, the PR link, a Merge link for another sha', () => {
   const w = workspace();
   try {
     assert.equal(w.stamp().status, 0);
@@ -100,20 +100,13 @@ test('each missing element is named: the head, the PR link, a Merge link for ano
     assert.match(w.check(), /lacks the PR link https:\/\/github\.com\/acme\/widgets\/pull\/7/);
     writeFileSync(w.page, text.replaceAll(`sha=${head}`, `sha=${old}`));
     assert.match(w.check(), /lacks the Merge link for c9680064c \(its Merge link is for aaaaaaaaa\)/);
-    writeFileSync(w.page, text.replace(/data-gate="passed"/, ''));
-    assert.match(w.check(), /lacks the gate state/);
-    writeFileSync(w.page, text.replace('data-gate="passed"', 'data-gate="failed"'));
-    assert.match(w.check(), /shows the gate failed on c9680064c, not passed/);
   } finally {
     w.done();
   }
 });
 
-test('stamping is refused without a passed gate on the head or without the Merge link request-approval writes', () => {
+test('stamping needs no gate, only the Merge link request-approval writes', () => {
   for (const [options, said] of [
-    [{ gate: { ok: false, commit: head } }, /the gate has not passed on c9680064c/],
-    [{ gate: { ok: true, commit: old } }, /the gate has not passed on c9680064c/],
-    [{ gate: { ok: true, commit: head, staticOnly: true } }, /the gate has not passed/],
     [{ link: null }, /approval\.md has no Merge link for c9680064c; bin\/ship request-approval --pr 7 writes it/],
     [{ link: merge(old) }, /approval\.md has no Merge link for c9680064c/],
   ]) {
@@ -150,7 +143,7 @@ test('a Merge button server that does not answer gets a loud line on the page; o
     const link = `http://127.0.0.1:${server.address().port}/merge?repo=a%2Fb&pr=1&sha=${head}`;
     assert.equal(await serverAnswers(link), true);
     assert.equal(await serverAnswers('http://127.0.0.1:1/merge'), false);
-    assert.doesNotMatch(factsBlock({ commit: head, prUrl: 'https://github.com/a/b/pull/1', merge: link, gate: { ok: true }, serverUp: true }), /data-merge-server/);
+    assert.doesNotMatch(factsBlock({ commit: head, prUrl: 'https://github.com/a/b/pull/1', merge: link, serverUp: true }), /data-merge-server/);
   } finally {
     server.close();
   }

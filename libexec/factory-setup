@@ -46,7 +46,7 @@ when ~/.claude/settings.json lacks it.
     ~/.pi/agent/settings.json, read only) load a software-factory pi/ao-role-tools whose checkout has capacity-guard.mjs; for Claude
     Code, .claude/settings.json on the default branch runs `bin/machine capacity claude-hook` before Bash. Other harnesses have no guard
     yet and fail. The rules PR adds the Claude Code hook where it is missing;
-  - and, as a warning, ship.json ui.globs, without which the worker gate and bin/ship ui-references know no UI file but artifact pages.
+  - and, as a warning, ship.json ui.globs, without which the worker gate knows no UI file but artifact pages.
 
 Config is written only with field flags of `ao project set-config`. --config-json and --clear are refused. After writing, the config is
 read back and every field this script does not own is compared with the original. A difference is an error.
@@ -676,7 +676,7 @@ def check_project(project):
         ui = {}
     if not ui.get('globs'):
         warnings.append(
-            'ship.json has no ui.globs, so only session artifact pages count as UI for the worker gate and bin/ship ui-references'
+            'ship.json has no ui.globs, so only session artifact pages count as UI for the worker gate'
         )
     return failures, warnings
 

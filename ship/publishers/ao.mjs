@@ -1,9 +1,9 @@
 // Orchestrator, the default whenever AO_SESSION_ID is set: copies the review page and the images it links into this session's artifact folder, with
 // the same relative paths so the links keep working, registers the copy with `ao artifact add`, and posts one
 // `ao report --checkpoint --artifact` whose note carries the Merge link for this exact head, so the owner gets one clickable page with
-// no model turn. Then the signed receipt beside the copy that ship/check-local-review.mjs requires. A page already inside the artifact
+// no model turn. Then the signed receipt beside the copy. A page already inside the artifact
 // folder is registered where it is. SHIP_AO replaces the ao binary; AO_ARTIFACT_DIR, else AO_DATA_DIR, names the folder.
-// It is also the AO harness's page registry (pageRegistry below), which ship/check-local-review.mjs and ship/ready-gate.mjs --local ask
+// It is also the AO harness's page registry (pageRegistry below), which callers ask
 // through ship/publishers/index.mjs when AO is the harness in use.
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, rmSync } from 'node:fs';

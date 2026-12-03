@@ -14,7 +14,7 @@ Layout under SHIP_LEDGER_DIR (default ~/.dsh/state/ship-ledger):
   locks/<owner>__<name>#<pr>.lock         held while the merge button works on a PR, so two clicks never merge twice
   receipts/<owner>__<name>#<pr>@<sha>.json  the local review receipt libexec/ship-local writes for that exact head (below)
   resolving/<owner>__<name>#<pr>@<sha>.json one quick agent per conflict of that reviewed head with its base: who, which files, the outcome
-  notes.jsonl                             what a ship, merge or ready-gate script has to say about a PR, one JSON line each (below)
+  notes.jsonl                             what a ship or merge script has to say about a PR, one JSON line each (below)
 
 No script posts a PR or issue comment (owner, 2026-11-17: "I'm the solo dev, only me here").
 What a comment used to say is printed by the run and appended to notes.jsonl ({at, repo, pr, kind, head, text}; text null clears the
@@ -142,7 +142,7 @@ def notes_path():
 
 
 def add_note(repo, pr, kind, text, head=None, merged=False):
-    """Appends one note about `repo#pr` from the script `kind` (ready-gate, merge-button, ship-merge); text None clears that kind's note.
+    """Appends one note about `repo#pr` from the script `kind` (merge-button, ship-merge); text None clears that kind's note.
     `merged` marks the note a merge wrote."""
     path = notes_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -206,7 +206,7 @@ def receipt_sig(key, receipt):
 
 
 def receipt(repo, pr, sha):
-    """(receipt, None) when a valid local receipt says the gate passed on exactly `sha` of `repo#pr`, else (None, the plain reason)."""
+    """(receipt, None) when a valid signed local receipt names exactly `sha` of `repo#pr`, else (None, the plain reason). No gate is read."""
     if not HEX40.fullmatch(sha or ''):
         return None, 'the link does not name a full 40-character commit'
     path = receipt_path(repo, pr, sha)
@@ -218,18 +218,15 @@ def receipt(repo, pr, sha):
         return None, 'this Mac has no page key, so the receipt cannot be checked'
     if not isinstance(found, dict) or not hmac.compare_digest(str(found.get('sig', '')), receipt_sig(key, found)):
         return None, f'the receipt for {sha[:9]} is not signed by this Mac (sig)'
-    gate = found.get('gate') if isinstance(found.get('gate'), dict) else {}
     wrong = [
         (found.get('schema') == RECEIPT_SCHEMA, f'it is not a {RECEIPT_SCHEMA} receipt (schema)'),
         (found.get('repo') == repo, f'it is for {found.get("repo")}, not {repo} (repo)'),
         (str(found.get('pr')) == str(pr), f'it is for PR {found.get("pr")}, not {pr} (pr)'),
         (found.get('head') == sha, f'it is for {str(found.get("head"))[:9]}, not {sha[:9]} (head)'),
-        (gate.get('state') == 'passed', f'the gate has not passed: it is {gate.get("state") or "missing"} (gate.state)'),
-        (gate.get('commit') == sha, f'the gate ran on {str(gate.get("commit"))[:9]}, not {sha[:9]} (gate.commit)'),
     ]
     for ok, why in wrong:
         if not ok:
-            return None, f'the receipt for {sha[:9]} does not allow a merge: {why}'
+            return None, f'the receipt for {sha[:9]} does not match: {why}'
     try:
         page = Path(found.get('page') or '').read_bytes()
     except OSError:

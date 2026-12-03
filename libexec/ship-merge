@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""The terminal ship command: merges a PR at the head its review page shows, through the SDLC merge gate, then fires the ticket loop.
+"""The terminal ship command: merges a PR at the head its review page shows, then fires the ticket loop.
 
   bin/ship merge <pr> [--repo OWNER/NAME] [--commit SHA] [--checkout DIR] [--wait]
 
 Every merge goes through this command or the Merge button (bin/ship merge-button), never a bare `gh pr merge` or `PUT pulls/N/merge`
 (sf#165; bin/harness merge-guard refuses those for agents). Running it is the owner's approval (owner, 2026-11-14: "I use command merge means
-I merge"), so it refuses only what would merge something the owner did not see:
+I merge"), so it refuses only what would merge something the owner did not see, and checks no gate, SDLC stage or status:
   - a PR that is closed (a merged one only gets its loop event, so a merge made another way still reaches the loop);
   - a head that moved past --commit, the commit the review page shows.
-It runs `bin/sdlc check --gate merge` and says each stage the PR lacks; a missing stage is a note on the PR, not a refusal, as a draft,
-a missing `ship/reviewed` or a failed `local/gate` are (owner, 2026-11-14). A draft is marked ready first. The merge is one REST call
+The merge is one REST call
 pinned to the head (sha=<head>, so a push after the read fails it), as a merge commit. Then the loop's merge event runs
 (loop/scripts/merge_event.py, detached unless --wait): the loop lists what can start in needs-review.md, once per merge.
 
@@ -20,12 +19,10 @@ It always merges (owner, 2026-11-14, sf#172: "whenever I use the merge command, 
   2. A real conflict: ONE bounded headless resolver agent in that worktree (SHIP_MERGE_RESOLVER, default `claude -p` with edit and
      read-only git tools; SHIP_MERGE_MINUTES, default 20), its log kept in the ledger folder. The script then checks that no file is
      left conflicted or carries a conflict marker, and commits the merge.
-  3. The local gate (`bin/ship gate`, SHIP_MERGE_GATE overrides) on the new head; when it fails, one more resolver round with the
-     gate's output, then the gate again.
-  4. A push pinned to the reviewed head (--force-with-lease=<branch>:<reviewed>), and the merge of the new head by its sha.
+  3. A push pinned to the reviewed head (--force-with-lease=<branch>:<reviewed>), and the merge of the new head by its sha.
 The run prints, and keeps as the PR's note in the ship ledger (listed in the loop's needs-review.md), the reviewed commit, the merged
 commit, the compare link, the files the agent resolved and where its log is: the owner reviews the fix after (the bounded exception to the no-unattended-agent rule, sf#172). It refuses, saying which
-file or step, only when the agent left a conflict or the gate still fails. The worktree is removed whatever happens.
+file or step, only when the agent left a conflict. The worktree is removed whatever happens.
 GitHub is read and written over REST as the owner's gh login, except `gh pr ready` (REST cannot leave draft). Never reverts.
 Exit: 0 merged (or already merged), 1 refused or not merged (says why).
 """
@@ -48,8 +45,6 @@ import ledger
 import merge_event
 
 GH = os.environ.get('SHIP_MERGE_GH') or 'gh'
-SDLC_CHECK = os.environ.get('SDLC_CHECK') or str(ROOT / 'libexec' / 'sdlc-check')
-SHIP = str(ROOT / 'bin' / 'ship')
 NOT_MERGEABLE = ('not mergeable', 'merge conflict')
 RESOLVER_TOOLS = 'Read,Edit,Write,Grep,Glob,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)'
 
@@ -81,19 +76,8 @@ def repo_here():
     return merge_event.slug_of(done.stdout)
 
 
-def sdlc_notes(repo, pr, check=None):
-    """The stages of sdlc/sdlc.json the PR lacks, one line each; [] when the merge gate passes. A gate that cannot run is a note too."""
-    done = run(check or SDLC_CHECK, '--gate', 'merge', '--repo', repo, '--pr', str(pr))
-    if done.returncode == 0:
-        return []
-    said = [line.strip() for line in (done.stdout + done.stderr).splitlines() if line.strip()]
-    if done.returncode == 1 and said:
-        return said
-    return [f'the SDLC merge gate could not run ({(said or ["no output"])[-1]})']
-
-
 class Update:
-    """Brings the base into a PR's head in a temporary worktree and gates it (sf#172). Every outside program is a field, for tests."""
+    """Brings the base into a PR's head in a temporary worktree (sf#172). Every outside program is a field, for tests."""
 
     def __init__(self, checkout, env=os.environ, log_dir=None):
         self.checkout = str(checkout)
@@ -109,13 +93,6 @@ class Update:
         if custom:
             return [*shlex.split(custom), prompt]
         return ['claude', '-p', prompt, '--permission-mode', 'acceptEdits', '--allowedTools', RESOLVER_TOOLS]
-
-    def gate_command(self, report, pr):
-        custom = self.env.get('SHIP_MERGE_GATE')
-        if custom:
-            return shlex.split(custom)
-        # --now: in a train-mode project the gate would only record the new head as waiting, which reads as a pass here.
-        return [SHIP, 'gate', '--now', '--report', report, '--pr', str(pr)]
 
     def ask_agent(self, worktree, log, prompt):
         """One resolver round in `worktree`, appended to `log`. Returns its exit code."""
@@ -139,14 +116,9 @@ class Update:
         lists them unmerged; the markers are what says a conflict is left."""
         return sorted(set(self.git('grep', '-l', '-E', '^(<<<<<<<|>>>>>>>) ', cwd=worktree).stdout.split()))
 
-    def gate(self, worktree, pr):
-        report = str(Path(worktree) / 'plans' / 'reports' / f'ship-merge-{pr}')
-        done = run(*self.gate_command(report, pr), cwd=worktree, timeout=7200)
-        return done.returncode == 0, (done.stdout + done.stderr).strip()[-3000:]
-
     def __call__(self, repo, pr, branch, base, old):
-        """Merges origin/<base> into `old` and gates it; returns {'head': new, 'files': [...], 'log': path, 'rounds': n, 'clean': bool}.
-        Pushes the new head pinned to `old`. Raises Refused when the agent left a conflict or the gate still fails."""
+        """Merges origin/<base> into `old`; returns {'head': new, 'files': [...], 'log': path, 'rounds': n, 'clean': bool}.
+        Pushes the new head pinned to `old`. Raises Refused when the agent left a conflict."""
         fetched = self.git('fetch', '-q', 'origin', base, branch, timeout=600)
         if fetched.returncode:
             raise Refused(f'git fetch in {self.checkout} failed: {fetched.stderr.strip()[-200:]}')
@@ -181,17 +153,6 @@ class Update:
             committed = self.git('commit', '--no-edit', cwd=worktree)
             if committed.returncode:
                 raise Refused(f'the resolved merge could not be committed: {committed.stderr.strip()[-200:]}')
-        ok, said = self.gate(worktree, pr)
-        if not ok:
-            rounds += 1
-            self.ask_agent(worktree, log, gate_prompt(repo, pr, base, said))
-            if self.unresolved(worktree):
-                raise Refused(f'the resolver left conflict markers while fixing the gate (log: {log})')
-            self.git('add', '-A', cwd=worktree)
-            self.git('commit', '-q', '-m', f'fix: the gate after merging {base} (bin/ship merge resolver)', cwd=worktree)
-            ok, said = self.gate(worktree, pr)
-            if not ok:
-                raise Refused(f'the local gate still fails after merging {base} and one fix round: {said[-300:]} (log: {log})')
         new = self.git('rev-parse', 'HEAD', cwd=worktree).stdout.strip()
         pushed = self.git(
             'push', '-q', f'--force-with-lease={branch}:{old}', 'origin', f'{new}:refs/heads/{branch}', cwd=worktree, timeout=600
@@ -207,17 +168,8 @@ def resolve_prompt(repo, pr, base, branch, files):
         f"conflicts in: {', '.join(files)}. Resolve every conflict keeping the intent of both sides: the PR's change, applied on top of "
         f"what {base} changed since. Edit the files only: remove every conflict marker, keep both sides' behaviour, and regenerate a "
         'lockfile or generated file from its source rather than hand-merging it when you can tell how. Do not commit, push, merge, '
-        'switch branches or open PRs: the merge command commits, runs the gate and merges after you. Finish with one line per file '
+        'switch branches or open PRs: the merge command commits and merges after you. Finish with one line per file '
         'saying how you resolved it.'
-    )
-
-
-def gate_prompt(repo, pr, base, said):
-    return (
-        f'{base} was merged into {repo} PR #{pr} in this folder and the local gate now fails. Its output ends with:\n\n{said[-2500:]}\n\n'
-        f"Fix the code so the gate passes, keeping both the PR's change and {base}'s. Never skip, disable or loosen a test or a check. "
-        'Do not commit, push or merge: the merge command commits, runs the gate again and merges after you. Finish with one line per '
-        'file you changed.'
     )
 
 
@@ -225,8 +177,8 @@ def update_note(repo, old, base, updated):
     new = updated['head']
     how = 'cleanly' if updated['clean'] else 'with conflicts in ' + ', '.join(f'`{f}`' for f in updated['files']) + ' resolved by the agent'
     text = (
-        f'{base} moved after the review, so the terminal ship command merged {base} into the branch {how}; the local gate passed on '
-        f'`{new}`. The review page showed `{old}`; review the fix after: https://github.com/{repo}/compare/{old}...{new}'
+        f'{base} moved after the review, so the terminal ship command merged {base} into the branch {how}; '
+        f'the new head is `{new}`. The review page showed `{old}`; review the fix after: https://github.com/{repo}/compare/{old}...{new}'
     )
     if updated['rounds'] and updated['log']:
         text += f' The resolver log is on the Mac: {updated["log"]}'
@@ -245,7 +197,7 @@ def checkout_of(repo, given=None):
     return after_merge.checkout_for(repo)
 
 
-def ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fire=merge_event.fire, ready=None, out=print,
+def ship(repo, pr, commit=None, wait=False, gh=gh_json, fire=merge_event.fire, ready=None, out=print,
          update=None, checkout=None, sleep=time.sleep):  # fmt: skip
     """Merges `repo#pr` at its head when the PR is open and the head is `commit` (when given); a PR that conflicts with its base is
     brought up to date first (Update). Returns what happened; raises Refused."""
@@ -258,9 +210,6 @@ def ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fir
         raise Refused(f'the PR is {pull.get("state")}')
     if commit and not head.startswith(commit):
         raise Refused(f'the PR moved on to {head[:9]} after the page you saw ({commit[:9]}); look at the new page first')
-    notes = notes_of(repo, pr)
-    for note in notes:
-        out(f'Note: {note}')
     if pull.get('draft'):
         out('Note: the PR was a draft; it is marked ready to merge.')
         done = (ready or (lambda: run(GH, 'pr', 'ready', str(pr), '--repo', repo)))()
@@ -279,7 +228,7 @@ def ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fir
         said = update_note(repo, reviewed, pull['base']['ref'], done)
         out(said)
         ledger.add_note(repo, pr, 'ship-merge update', said, head=done['head'])
-        out(f'Updated to {done["head"][:9]} ({"clean" if done["clean"] else "resolved: " + ", ".join(done["files"])}); the gate passed.')
+        out(f'Updated to {done["head"][:9]} ({"clean" if done["clean"] else "resolved: " + ", ".join(done["files"])}).')
         return done
 
     if conflicted(pull):
@@ -291,14 +240,12 @@ def ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fir
     if merged is None or isinstance(merged, str):
         raise Refused(f"GitHub's merge was refused: {merged or 'not mergeable'}. Nothing merged.")
     head = updated['head'] if updated else head
-    # No PR comment (owner, 2026-11-17): the merge and what the SDLC gate said are printed (the notes above) and kept as the PR's note.
+    # No PR comment (owner, 2026-11-17): the merge is printed and kept as the PR's note.
     text = f"Merged at `{head}` with the terminal ship command, on the owner's run of it."
-    if notes:
-        text += ' The SDLC merge gate said: ' + '; '.join(notes) + '.'
     ledger.add_note(repo, pr, 'ship-merge', text, head=head, merged=True)
     loop = fire(repo, pr, wait=wait)
     out(f"Merged https://github.com/{repo}/pull/{pr} at {head}. The loop's merge event is running ({loop.get('log') or loop.get('exit')}).")
-    return {'merged': head, 'reviewed': reviewed, 'updated': updated, 'merge_commit': merged.get('sha'), 'notes': notes, 'loop': loop}
+    return {'merged': head, 'reviewed': reviewed, 'updated': updated, 'merge_commit': merged.get('sha'), 'loop': loop}
 
 
 def read_pull(gh, repo, pr, sleep, tries=4):

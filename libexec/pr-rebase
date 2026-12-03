@@ -8,12 +8,10 @@
 For each PR whose merge state is DIRTY or BEHIND, holding a per-PR lock:
   1. A throwaway worktree of the repository's checkout at the PR's head; a worker's own worktree is never rebased in place.
   2. `git rebase origin/<base>`. A conflict stops the rebase (`--abort`), nothing is pushed, and the attempt counts.
-  3. The gate on the rebased commit: `bin/ship gate`, which waits its turn in the machine's gate queue (libexec/shipgate.py), like every
-     other gate (bin/ship gate-run). A failed gate pushes nothing and counts as an attempt.
-  4. Push with --force-with-lease pinned to the PR's old head: a branch someone moved meanwhile is never overwritten.
-  5. The live session's worktree follows: when it has the branch checked out, is clean and still at the old head, `git reset --keep`
+  3. Push with --force-with-lease pinned to the PR's old head: a branch someone moved meanwhile is never overwritten.
+  4. The live session's worktree follows: when it has the branch checked out, is clean and still at the old head, `git reset --keep`
      moves it to the new head (it refuses rather than lose a change). Otherwise its session is told to pull the rebased branch.
-  6. The review page follows the head: when that worktree recorded a ship report (`git rev-parse --git-path ship-report`) for this PR,
+  5. The review page follows the head: when that worktree recorded a ship report (`git rev-parse --git-path ship-report`) for this PR,
      `bin/ship request-approval` writes approval.md for the new head, then ship/stamp.mjs and ship/publish.mjs re-sign and publish the
      page. When there is none, the page is left to its worker and the result says so.
 Two attempts per PR head and base (ledger: SHIP_LEDGER_DIR/rebase/<repo>#<pr>.json); after the second failure it asks for input once:
@@ -166,7 +164,7 @@ def checkout_for(repo):
 
 
 def rebase_in(where, pull, dry_run=False):
-    """Rebases `where` (at the PR's head) onto its base, gates and pushes it. Returns (outcome, new head or None)."""
+    """Rebases `where` (at the PR's head) onto its base and pushes it. Returns (outcome, new head or None)."""
     base, branch, old = pull['baseRefName'], pull['headRefName'], pull['headRefOid']
     fetched = git('fetch', '-q', 'origin', base, cwd=where)
     if fetched.returncode:
@@ -181,11 +179,6 @@ def rebase_in(where, pull, dry_run=False):
     new = git('rev-parse', 'HEAD', cwd=where).stdout.strip()
     if dry_run:
         return {'result': 'would push', 'new': new}, None
-    with tempfile.TemporaryDirectory() as report:
-        gate = run(SHIP, 'gate', '--report', report, '--base', f'origin/{base}', cwd=where, timeout=4 * 3600)
-        if gate.returncode:
-            tail = (gate.stdout + gate.stderr).strip().splitlines()[-3:]
-            return {'result': 'gate failed', 'new': new, 'why': ' / '.join(tail)[-300:]}, None
     pushed = git('push', '-q', f'--force-with-lease={branch}:{old}', 'origin', f'HEAD:refs/heads/{branch}', cwd=where, timeout=120)
     if pushed.returncode:
         return {'result': 'push refused', 'why': f'{branch} moved on GitHub since {old[:9]}: {pushed.stderr.strip()[-200:]}'}, None
@@ -234,7 +227,7 @@ def ask_for_help(repo, pr, pull, seen, session):
     note = (
         f'NEEDS INPUT from pr-rebase: PR {pull["url"]} ({pull["mergeStateStatus"]}) could not be brought onto origin/'
         f'{pull["baseRefName"]} in {len(seen["tries"])} tries at head {pull["headRefOid"]}: {last.get("why") or last.get("result")}. '
-        'Resolve it in its worktree (keep both sides), run bin/ship gate, push with --force-with-lease pinned to that head, then '
+        'Resolve it in its worktree (keep both sides), push with --force-with-lease pinned to that head, then '
         'refresh its review page.'
     )
     to = session['id'] if session else ESCALATE

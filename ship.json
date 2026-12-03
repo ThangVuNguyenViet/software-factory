@@ -1,10 +1,6 @@
 {
   "steps": [
-    { "name": "no GitHub Actions", "run": "bin/ship local-ci no-actions", "static": true },
     { "name": "ruff check", "run": "bin/ship ratchet --name ruff --baseline lint/ruff-baseline.json -- uvx ruff@0.17.4 check --output-format=json .", "static": true },
-    { "name": "SDLC page and AGENTS.md block", "run": "bin/sdlc sync workflow --check && bin/sdlc sync check . && python3 bin/sdlc rule-table --check AGENTS.md", "static": true },
-    { "name": "owner rules", "run": "python3 bin/sdlc rule-table --strict ao/owner-rules.md", "static": true },
-    { "name": "UI references", "run": "bin/ship ui-references --base origin/main", "static": true },
     { "name": "UI audit", "run": "bin/ship ui-audit --base origin/main", "static": true },
     { "name": "UI audit tests", "run": "cd ui && pnpm install --frozen-lockfile --silent && node --test", "static": true },
     { "name": "ruff format", "run": "uvx ruff@0.17.4 format --check .", "static": true },
@@ -28,9 +24,5 @@
       { "name": "Ticket loop", "kind": "loop-events", "files": ["loop/loop.yaml"], "watch": ["loop/"] },
       { "name": "Script imports", "kind": "imports-ts", "root": ".", "exclude": ["tests/fixtures", "plans"], "watch": ["design/", "explainer/", "procedures/"] }
     ]
-  },
-  "localCi": {
-    "onPush": ["node ship/ready-gate.mjs --repo {repo} --pr {pr}"],
-    "onPushPaths": ["ship.json", "ship", "bin", "libexec", "loop/scripts"]
   }
 }

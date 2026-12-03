@@ -1,7 +1,7 @@
-"""bin/ship pr-rebase against a real bare remote: GitHub's answers come from a stand-in gh (REST paths only), the gate and AO from stand-ins.
+"""bin/ship pr-rebase against a real bare remote: GitHub's answers come from a stand-in gh (REST paths only), and AO from stand-ins.
 
 Each test builds origin (bare), a checkout of it (the repository's own checkout on this Mac), a PR branch, and moves main so the PR is
-BEHIND or DIRTY. Nothing touches the machine's gate or GitHub.
+BEHIND or DIRTY. Nothing touches GitHub.
 """
 
 import json
@@ -29,7 +29,7 @@ path = next(a for a in args[1:] if not a.startswith('-') and a != 'If-None-Match
 remote = state['remote']
 def sha(ref):
     return subprocess.run(['git', '-C', remote, 'rev-parse', ref], capture_output=True, text=True).stdout.strip()
-head = sha(state['branch'])
+head = state.get('head') or sha(state['branch'])
 if path.startswith('repos/o/r/pulls?state=open'):
     body = [{'number': 7}]
 elif path == 'repos/o/r/pulls/7':
@@ -48,8 +48,6 @@ print(json.dumps(body))
 
 FAKE_SHIP = """#!/bin/sh
 echo "$PWD $*" >> "$FAKE_SHIP_CALLS"
-[ -n "$FAKE_GATE_FAIL" ] && { echo 'gate FAILED at tests'; exit 1; }
-echo 'gate passed'
 """
 
 FAKE_AO = """#!/bin/sh
@@ -88,7 +86,7 @@ class PrRebase(unittest.TestCase):
             'GIT_COMMITTER_EMAIL': 't@t',
             'GIT_CONFIG_GLOBAL': '/dev/null',
         }
-        for key in ('FAKE_GATE_FAIL', 'GH_RATE_FLOOR'):
+        for key in ('GH_RATE_FLOOR',):
             self.env.pop(key, None)
         self.git('init', '-q', '--bare', '-b', 'main', str(self.remote), cwd=root)
         self.git('clone', '-q', str(self.remote), str(self.dev), cwd=root)
@@ -145,7 +143,7 @@ class PrRebase(unittest.TestCase):
         path = Path(self.env[f'FAKE_{name}_CALLS'])
         return path.read_text().splitlines() if path.exists() else []
 
-    def test_a_behind_pr_is_rebased_gated_and_pushed_onto_main(self):
+    def test_a_behind_pr_is_rebased_and_pushed_onto_main(self):
         self.move_main()
         self.github('BEHIND')
         [result] = self.pr_rebase('one', '--repo', REPO, '--pr', '7')
@@ -156,10 +154,8 @@ class PrRebase(unittest.TestCase):
         # The new head sits on main and keeps the feature's change.
         self.assertEqual(self.git('merge-base', 'main', 'feature', cwd=self.remote), self.sha('main'))
         self.assertIn('feature', self.git('show', 'feature:b.txt', cwd=self.remote))
-        # The gate ran on the rebased commit, against the base, before the push.
-        [gate] = self.calls('SHIP')
-        self.assertIn('gate --report', gate)
-        self.assertIn('--base origin/main', gate)
+        # No gate runs before the push (owner, 2026-11-20).
+        self.assertEqual(self.calls('SHIP'), [])
         # GitHub was read through REST only.
         self.assertFalse(any('graphql' in line for line in self.calls('GH')))
 
@@ -176,14 +172,6 @@ class PrRebase(unittest.TestCase):
         self.github('BEHIND', draft=True)
         [result] = self.pr_rebase('one', '--repo', REPO, '--pr', '7')
         self.assertNotEqual(result['result'], 'skipped')
-
-    def test_a_failed_gate_pushes_nothing(self):
-        self.move_main()
-        self.github('BEHIND')
-        [result] = self.pr_rebase('one', '--repo', REPO, '--pr', '7', env={'FAKE_GATE_FAIL': '1'})
-        self.assertEqual(result['result'], 'gate failed')
-        self.assertEqual(self.sha('feature'), self.old)
-        self.assertEqual(result['attempt'], 1)
 
     def test_a_conflict_aborts_and_after_two_tries_asks_for_input_once(self):
         self.move_main('b.txt', 'main wrote this file too\n')
@@ -217,16 +205,12 @@ class PrRebase(unittest.TestCase):
     def test_a_branch_someone_pushed_meanwhile_is_never_overwritten(self):
         self.move_main()
         self.github('BEHIND')
-        # The worker pushes while the gate runs: the stand-in ship pushes a commit to feature before pr-rebase pushes.
+        # The worker pushes after GitHub's answer and before pr-rebase pushes: the lease pinned to the old head refuses it.
         racer = Path(self.tmp.name) / 'racer'
         self.git('clone', '-q', '-b', 'feature', str(self.remote), str(racer), cwd=self.tmp.name)
-        hook = Path(self.env['PR_REBASE_SHIP'])
-        hook.write_text(
-            hook.read_text().replace(
-                "echo 'gate passed'",
-                f"(cd {racer} && echo racer > r.txt && git add -A && git commit -qm racer && git push -q origin feature); echo 'gate passed'",
-            )
-        )
+        self.git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'racer', cwd=racer)
+        self.git('push', '-q', 'origin', 'feature', cwd=racer)
+        self.github('BEHIND', head=self.old)  # GitHub's answer was read before the push
         [result] = self.pr_rebase('one', '--repo', REPO, '--pr', '7')
         self.assertEqual(result['result'], 'push refused', result)
         self.assertEqual(self.git('log', '-1', '--format=%s', 'feature', cwd=self.remote), 'racer')

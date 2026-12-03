@@ -28,7 +28,7 @@
 // stamped by ship/stamp.mjs, fails `check` when it has no diagram or picture (Mermaid, <img>, <svg>, <figure>), when more than
 // ship.json review.leadWords (60) words of prose come before its first one, or when its prose runs over review.proseWords (300).
 // Prose is what a reader reads as text: tables, code, Mermaid source, figures and their captions, and the head/ship block
-// (<section data-ship-facts>, or an element of class ship, meta or head) do not count. bin/ship publish applies the same rule.
+// (<section data-ship-facts>, or an element of class ship, meta or head) do not count. bin/ship publish prints the same rule as a note, never a refusal.
 //
 // review-page.css and review-theme.js are the only files allowed to hold colours. A built page carries them in
 // <style data-review-shared> and <script data-review-theme>, which `check` accepts only when they match those files exactly.

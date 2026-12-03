@@ -1,22 +1,20 @@
 """A project's one config (sf#257, spec sf#248): its ship.json, extended for driven runs, and the check that a misconfigured project
-fails at start, not mid-run. `sdlc-check --gate start` checks it on the project's default branch for a repository sdlc.json marks
+fails at start, not mid-run. `sdlc-check` reports it on the project's default branch for a repository sdlc.json marks
 `"driven": true`; `durable-run ticket` checks the run's worktree before a run is queued.
 
   steps | gate     the gate: a non-empty list of {name, run} steps, or one command (bin/ship reads either)
   ui.globs         the files that count as UI, a list of glob strings; [] says no file is UI here
-  gateMode         absent, or "train" (bin/ship: the full gate waits for `ship train`)
   agents           per-step overrides, {step: {"agents": [names], "model": "<model>"}}: which agents may run the step, in order, and
                    its model. A step is one with an `agent` block in a procedure under procedures/; the agent names are the keys of
                    libexec/durable-agents.json. The steps, their order, tool profiles and time caps stay software-factory's.
 
-Every other key (ci, design, localCi, review, ...) belongs to the tools that read it and is not checked here.
+Every other key (ci, design, review, ...) belongs to the tools that read it and is not checked here.
 """
 
 import json
 import re
 from pathlib import Path
 
-GATE_MODES = ('train',)
 OVERRIDES = ('agents', 'model')
 # The procedure is the skill's fenced yaml block (libexec/durable-run load_procedure); its steps are read by indentation, with no yaml
 # library, since sdlc-check runs on plain python3.
@@ -65,8 +63,6 @@ def problems(config, root):
         out.append('ship.json has no ui.globs: list the files that count as UI ([] when none do)')
     elif not (ui['globs'] == [] or strings(ui['globs'])):
         out.append('ship.json ui.globs is not a list of glob strings')
-    if 'gateMode' in config and config['gateMode'] not in GATE_MODES:
-        out.append(f'ship.json gateMode is {json.dumps(config["gateMode"])}: leave it out, or use {" or ".join(GATE_MODES)}')
     overrides = config.get('agents')
     if overrides is None:
         return out

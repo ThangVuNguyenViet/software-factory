@@ -2,14 +2,12 @@
 """Checks that every open PR (and every PR merged in the last week) in every factory repository went through the whole SDLC.
 
   sdlc-check [--repo OWNER/NAME ...] [--json FILE] [--md FILE] [--open] the per-repo, per-PR table (--open: open PRs only)
-  sdlc-check --gate ready|merge --repo OWNER/NAME --pr N [--skip a,b]  exit 1, naming each missing stage, when the PR may not go
-                                                                       ready (ready) or be merged (merge); --skip leaves out stages
-                                                                       the caller proves itself (the merge button's local receipt
-                                                                       proves gate and reviewed); ready also refuses a PR when
-                                                                       another open PR outside its stack names the same ticket
-  sdlc-check --gate start --repo OWNER/NAME --ticket N                 exit 1, one `- <what is missing>` line per item, when the
-                                                                       ticket may not start: the owner's first gate, checked on the
-                                                                       ticket (its body, comments and map), never on a PR; a
+  sdlc-check --gate ready|merge --repo OWNER/NAME --pr N               prints, as notes, each stage the PR lacks before it is
+                                                                       ready or merged, and every other open PR (outside its stack)
+                                                                       that names the same ticket. Always exit 0: nothing refuses on it
+  sdlc-check --gate start --repo OWNER/NAME --ticket N                 prints one `- <what is missing>` line per item the ticket
+                                                                       lacks, as a note, checked on the ticket (its body, comments
+                                                                       and map), never on a PR; a
                                                                        `continue:` line names each open PR that already carries it;
                                                                        for a repo sdlc.json marks "driven", its ship.json on the
                                                                        default branch must be a valid project config (sf#257),
@@ -17,7 +15,7 @@
                                                                        pane/profiles installed and valid (sf#287, pane/setup check)
 
 The cycle is sdlc/sdlc.json, one statechart: each stage names the artifact that proves it and the check below that looks for it.
-Everything is read from GitHub over REST (`gh api -X GET`), never GraphQL, and nothing is written. Exit 2 means GitHub could not be
+Everything is read from GitHub over REST (`gh api -X GET`), never GraphQL, and nothing is written. Nothing here refuses or blocks (since 2026-11-20 the SDLC is optional); `--gate` only picks which stage's notes to print. Exit 2 means GitHub could not be
 read. SDLC_GH replaces the gh binary (the tests use a fake); SDLC_SPEC replaces sdlc/sdlc.json; SDLC_PANE_CHECK replaces pane/setup check.
 
 A stage is ok, missing, bad (its artifact says the cycle was broken, such as a merge with no review on record) or n/a (it does not
@@ -506,7 +504,7 @@ def continuing(gh, repo, number):
     return [p for p in pulls if pr_tickets.key(repo, number) in names(p, repo)]
 
 
-def gate(gh, cycle, repo, number, which, skip=()):
+def gate(gh, cycle, repo, number, which):
     entry = next((r for r in cycle['repos'] if r['slug'].lower() == repo.lower()), {'slug': repo, 'default': 'main'})
     pull = gh.get(f'repos/{repo}/pulls/{number}')
     if re.search(cycle['not_in_cycle']['head_ref'], pull['head']['ref']):
@@ -517,11 +515,11 @@ def gate(gh, cycle, repo, number, which, skip=()):
     need = cycle['gate_ready'] if which == 'ready' else cycle['gate_merge']
     out = []
     for s in need:
-        if s in skip or stages.get(s) not in ('missing', 'bad'):
+        if stages.get(s) not in ('missing', 'bad'):
             continue
         detail = DETAILS.get((repo.lower(), number, s))
         out.append(f'{titles[s]["title"]}: ' + ('; '.join(detail) if detail else titles[s]['artifact']))
-    # A second open PR for one ticket is duplicated work: it is refused before review, naming both PRs.
+    # A second open PR for one ticket is duplicated work: it is named as a note, both PRs.
     return out + (duplicates(gh, repo, pull, pulls) if which == 'ready' else [])
 
 
@@ -626,7 +624,6 @@ def main(argv=None):
     parser.add_argument('--pr', type=int)
     parser.add_argument('--ticket', type=int, help='the issue number (with --gate start)')
     parser.add_argument('--gate', choices=['start', 'ready', 'merge'])
-    parser.add_argument('--skip', default='', help='comma-separated stage ids the caller checks itself (with --gate)')
     parser.add_argument('--json', dest='json_out')
     parser.add_argument('--md', dest='md_out')
     parser.add_argument('--open', action='store_true', help='open PRs only, not those merged in the last week (`ship status`)')
@@ -651,7 +648,7 @@ def main(argv=None):
             for p in carriers
         )
         if problems:
-            print(f'{args.repo[0]}#{args.ticket} may not start yet:\n' + '\n'.join(f'- {p}' for p in problems) + carry)
+            print(f'{args.repo[0]}#{args.ticket} lacks, as a note (nothing refuses):\n' + '\n'.join(f'- {p}' for p in problems) + carry)
         else:
             print(f'{args.repo[0]}#{args.ticket}: every start item is on the ticket' + carry)
         # What starting this leaves out of its case (sf#205), so the owner sees it before `start <n>`. Never a `- ` line: it blocks nothing.
@@ -661,18 +658,18 @@ def main(argv=None):
                 f'Left out of {case}: {len(rows)} line{"s" * (len(rows) != 1)} no open ticket covers and the owner has not parked'
                 + ''.join(f'\n  · {r}' for r in rows)
             )
-        return 1 if problems else 0
+        return 0
     if args.gate:
         if not args.repo or not args.pr:
             parser.error('--gate needs --repo and --pr')
         try:
-            problems = gate(gh, cycle, args.repo[0], args.pr, args.gate, {x for x in args.skip.split(',') if x})
+            problems = gate(gh, cycle, args.repo[0], args.pr, args.gate)
         except Unreadable as error:
             print(f'sdlc-check: GitHub could not be read: {error}', file=sys.stderr)
             return 2
         if problems:
-            print(f'PR {args.pr} may not go {args.gate}: missing ' + '; '.join(problems))
-            return 1
+            print(f'PR {args.pr} lacks before {args.gate}, as a note (nothing refuses): ' + '; '.join(problems))
+            return 0
         print(f'PR {args.pr}: every stage before {args.gate} has its artifact')
         return 0
     wanted = [r for r in cycle['repos'] if not args.repo or r['slug'].lower() in {x.lower() for x in args.repo}]

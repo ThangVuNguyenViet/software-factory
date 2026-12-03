@@ -45,7 +45,7 @@ class Reactor(unittest.TestCase):
 
             return act
 
-        return {k: record(k) for k in ('merged', 'head', 'review', 'conflicting', 'session_ended', 'ticket')}
+        return {k: record(k) for k in ('merged', 'conflicting', 'session_ended', 'ticket')}
 
     def follow(self, *events):
         opened = []
@@ -79,14 +79,13 @@ class Reactor(unittest.TestCase):
         event = {'seq': 1, 'type': 'session_updated', 'projectId': None, 'payload': {'id': 'standalone-24', 'isTerminated': True}}
         self.assertEqual(list(reactor.facts_from_event(event, {})), [])
 
-    def test_a_new_head_and_a_review_change_ask_for_the_review_status(self):
+    def test_a_new_head_or_a_review_change_starts_nothing(self):
         self.follow(
             (30, 'pr_check_recorded', {'pr': URL, 'commit': 'a' * 40, 'status': 'in_progress'}),
-            (31, 'pr_check_recorded', {'pr': URL, 'commit': 'a' * 40, 'status': 'completed'}),
             (32, 'review_run_updated', {'prUrl': URL}),
         )
         reactor.drain(self.actions())
-        self.assertEqual([c[0] for c in self.calls], ['head', 'review'])
+        self.assertEqual(self.calls, [], 'no status is posted and no check runs for a head or a review (owner, 2026-11-20)')
 
     def test_conflicting_is_a_state_of_its_own(self):
         self.follow((40, 'pr_updated', {'url': URL, 'state': 'open', 'review': 'none', 'mergeability': 'conflicting', 'session': 's9'}))
@@ -118,10 +117,10 @@ class Reactor(unittest.TestCase):
         with mock.patch.object(reactor.subprocess, 'run', gh), mock.patch.object(reactor.ghcache, 'pull_state_or_raise', return_value=pull):
             found = reactor.sweep(repos=['o/r'])
             again = reactor.sweep(repos=['o/r'])
-        self.assertEqual(found, [('merged', 'o/r', 7), ('head', 'o/r', 8), ('conflicting', 'o/r', 8)])
+        self.assertEqual(found, [('merged', 'o/r', 7), ('conflicting', 'o/r', 8)])
         self.assertEqual(again, [])  # the same facts are not queued twice
         reactor.drain(self.actions())
-        self.assertEqual([c[0] for c in self.calls], ['merged', 'head', 'conflicting'])
+        self.assertEqual([c[0] for c in self.calls], ['merged', 'conflicting'])
 
     def test_a_ticket_change_runs_the_loop_without_actions_or_the_runner(self):
         # ticket-loop.yml's `issues: [labeled, unlabeled, closed, reopened]` trigger, replaced: the sweep reads changed issues itself.
@@ -172,7 +171,7 @@ class Reactor(unittest.TestCase):
         ]
         self.assertEqual(
             [(kind, key) for kind, key, _ in facts],
-            [('merged', 'merged:o/r#7'), ('head', f'head:o/r#8@{"b" * 40}'), ('ticket', 'ticket:o/r#5@t1')],
+            [('merged', 'merged:o/r#7'), ('ticket', 'ticket:o/r#5@t1')],
         )
 
     def test_a_forwarded_delivery_is_handled_once_even_when_the_sweep_sees_it_too(self):
@@ -192,21 +191,6 @@ class Reactor(unittest.TestCase):
         self.assertFalse(reactor.enqueue('merged', 'merged:o/r#7', repo='o/r', pr=7))
         reactor.drain(self.actions())
         self.assertEqual(self.calls, [('merged', 7, None)])
-
-    def test_a_new_head_runs_the_local_push_checks(self):
-        reactor.enqueue('head', 'head:o/r#8@' + 'c' * 40, repo='o/r', pr=8, sha='c' * 40)
-        ran = []
-
-        def fake_run(args, **kwargs):
-            ran.append(args)
-            out = json.dumps({'gate': 'started'}) if 'local-ci' in str(args[1]) else ''
-            return subprocess.CompletedProcess(args, 0, out, '')
-
-        with mock.patch.object(reactor.subprocess, 'run', side_effect=fake_run):
-            handled = reactor.drain(reactor.default_actions())
-        self.assertEqual(handled[0][1]['local_ci'], 'started')
-        local = next(args for args in ran if str(args[1]).endswith('local-ci'))
-        self.assertEqual(local[2:], ['on-push', '--repo', 'o/r', '--pr', '8', '--sha', 'c' * 40])
 
     def test_the_reactor_has_no_merge_push_or_revert(self):
         source = (ROOT / 'loop' / 'scripts' / 'reactor.py').read_text()

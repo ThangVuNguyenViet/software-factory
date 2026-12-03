@@ -1,6 +1,6 @@
 """ao/worker-rules.md tells a worker what to do when AO says its PR has merge conflicts.
 
-AO's daemon sends that message itself when GitHub marks the PR conflicting. These rules are what keep the fix safe: the lease, the gate,
+AO's daemon sends that message itself when GitHub marks the PR conflicting. These rules are what keep the fix safe: the lease,
 no merge, the new head reported to the owner and a cap on attempts. A rewrite that drops one of them fails here.
 """
 
@@ -29,10 +29,6 @@ class ConflictRules(unittest.TestCase):
         self.assertIn('--force-with-lease=<branch>:<old-head-sha>', section)
         self.assertIn('Never use plain `--force`', section)
 
-    def test_gate_runs_before_the_push(self):
-        section = conflict_section()
-        self.assertLess(section.index('bin/ship gate'), section.index('--force-with-lease'))
-
     def test_never_merges(self):
         self.assertIn('Never merge', conflict_section())
 
@@ -58,12 +54,18 @@ class ReviewPageRules(unittest.TestCase):
         self.assertIn('makes no GitHub call', text)
         self.assertIn('never `~/Workspace/deepseek-stack/bin/ship`', text)
 
-    def test_ship_local_posts_the_page_before_and_after_the_gate(self):
+    def test_ship_local_posts_the_page_with_the_merge_link_and_no_gate(self):
         text = RULES.read_text()
-        self.assertIn('posts the page with the local Merge link for that head to this thread while the gate waits', text)
-        self.assertIn('posts the page again with the result', text)
-        self.assertIn('ship/publish.mjs', text)
+        self.assertIn('posts the page with the local Merge link for that head to this thread', text)
+        self.assertNotIn('ready gate', text)
+        self.assertNotIn('ship/reviewed', text)
         self.assertIn('--pr <N>', text)
+
+    def test_nothing_in_the_rules_requires_a_gate_before_a_pr_or_a_push(self):
+        text = RULES.read_text()
+        self.assertIn('Nothing enforces process', text)
+        self.assertNotIn('check-local-review', text)
+        self.assertNotIn('Run `bin/ship gate` on the new head', text)
 
 
 class NarrationRule(unittest.TestCase):
@@ -95,17 +97,13 @@ class HostedCiRule(unittest.TestCase):
     """Owner, 2026-11-13, stated many times: the workflow must not depend on GitHub Actions, and a billing block is never a blocker."""
 
     SENTENCE = (
-        'Hosted CI is optional and the local gate is the truth: a GitHub Actions job refused for billing or never started is CI not '
+        'Hosted CI is optional: a GitHub Actions job refused for billing or never started is CI not '
         'run, never a blocker; no status line or report calls it one.'
     )
 
     def test_the_rule_is_in_the_first_section_word_for_word(self):
         first = RULES.read_text().split('\n# ', 1)[0]
         self.assertIn(f'- {self.SENTENCE}\n', first)
-
-    def test_the_owner_rule_table_names_the_gate_that_enforces_it(self):
-        row = next(line for line in (RULES.parent / 'owner-rules.md').read_text().splitlines() if line.startswith('| W11 '))
-        self.assertIn('worker-gate.mjs', row)
 
 
 if __name__ == '__main__':
