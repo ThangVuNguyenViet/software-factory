@@ -1,0 +1,146 @@
+"""#596: bin/sf-install makes a machine match what software-factory expects; the tick fixes drift on every machine, doctor shows it.
+Real files in a temp HOME and a temp git clone; fake `orca` and `ssh` on PATH (the pattern of tests/test_dispatch_*)."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'tests'))
+from test_dispatch_tracer import Dispatch  # noqa: E402
+
+FAKE_ORCA = r'''#!/usr/bin/env python3
+import json, os, sys
+log = os.environ['FAKE_LOG']
+open(log, 'a').write(json.dumps(sys.argv[1:]) + '\n')
+if sys.argv[1:3] == ['project', 'setups']:
+    print(open(os.environ['FAKE_SETUPS']).read())
+'''
+
+
+class Install(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.sf = self.home / 'Workspace' / 'software-factory'
+        (self.sf / 'hooks' / 'pi').mkdir(parents=True)
+        (self.sf / 'hooks' / 'claude').mkdir(parents=True)
+        (self.sf / 'hooks' / 'pi' / 'sync-main-on-start.ts').write_text('//')
+        (self.sf / 'hooks' / 'pi' / 'x.test.mjs').write_text('//')
+        (self.sf / 'hooks' / 'claude' / 'git-guardrail').write_text('#!/bin/sh\n')
+        (self.sf / 'dispatcher.yaml').write_text('repos:\n  - acme/app   # a comment\n  - acme/gone\nmachines:\n  local: {}\n')
+        self.repo = self.home / 'Workspace' / 'app'
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        (self.home / 'AGENTS.md').write_text('x')
+        (self.home / '.agents' / 'skills').mkdir(parents=True)
+        (self.home / '.claude').mkdir()
+        (self.home / '.claude' / 'settings.json').write_text('{"hooks": {"PreToolUse": []}}')
+        self.bin = self.home / 'bin'
+        self.bin.mkdir()
+        (self.bin / 'orca').write_text(FAKE_ORCA)
+        (self.bin / 'orca').chmod(0o755)
+        self.log = self.home / 'orca.log'
+        self.setups = self.home / 'setups.json'
+        self.setups.write_text(json.dumps({'result': {'setups': [{'id': 's1', 'path': str(self.repo), 'worktreeBasePath': '/elsewhere'}]}}))
+
+    def run_install(self, *args):
+        env = {**os.environ, 'HOME': str(self.home), 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'SOFTWARE_FACTORY': str(self.sf),
+               'FAKE_LOG': str(self.log), 'FAKE_SETUPS': str(self.setups), 'CLAUDE_SETTINGS': str(self.home / '.claude' / 'settings.json')}
+        return subprocess.run([sys.executable, str(ROOT / 'bin' / 'sf-install'), *args], capture_output=True, text=True, env=env, check=False)
+
+    def test_check_reports_every_drift_and_changes_nothing(self):
+        done = self.run_install('--check')
+        self.assertEqual(done.returncode, 1)
+        for want in ('pi extension sync-main-on-start.ts: missing', 'claude git-guardrail hook', 'app hooks/pre-push: missing',
+                     'app /worktrees/ in .git/info/exclude', 'app Orca worktree base: is /elsewhere', 'gone: not checked out'):
+            self.assertIn(want, done.stdout)
+        self.assertFalse((self.home / '.pi').exists())
+        self.assertFalse((self.repo / '.git' / 'hooks' / 'pre-push').exists())
+        self.assertNotIn('setup-update', self.log.read_text())
+
+    def test_it_fixes_what_it_can_and_names_what_it_cannot(self):
+        done = self.run_install()
+        self.assertEqual(done.returncode, 1)                  # acme/gone is not checked out; the SDLC block is the sdlc-sync PR's
+        self.assertIn('fixed: pi extension sync-main-on-start.ts', done.stdout)
+        link = self.home / '.pi' / 'agent' / 'extensions' / 'sync-main-on-start.ts'
+        self.assertEqual(os.readlink(link), str(self.sf / 'hooks' / 'pi' / 'sync-main-on-start.ts'))
+        self.assertFalse((self.home / '.pi' / 'agent' / 'extensions' / 'x.test.mjs').exists())
+        hooks = json.loads((self.home / '.claude' / 'settings.json').read_text())['hooks']['PreToolUse']
+        self.assertEqual(hooks[0]['hooks'][0]['command'], str(self.sf / 'hooks' / 'claude' / 'git-guardrail'))
+        hook = self.repo / '.git' / 'hooks' / 'pre-push'
+        self.assertIn('software-factory pre-push', hook.read_text())
+        self.assertTrue(os.access(hook, os.X_OK))
+        self.assertIn('/worktrees/\n', (self.repo / '.git' / 'info' / 'exclude').read_text())
+        self.assertIn(['project', 'setup-update', '--setup', 's1', '--worktree-base-path', str(self.repo / 'worktrees')],
+                      [json.loads(l) for l in self.log.read_text().splitlines()])
+        self.assertIn('drift: gone: not checked out', done.stdout)
+
+    def test_a_second_run_changes_nothing_and_a_repointed_link_is_repaired(self):
+        self.run_install()
+        self.setups.write_text(json.dumps({'result': {'setups': [{'id': 's1', 'path': str(self.repo), 'worktreeBasePath': str(self.repo / 'worktrees')}]}}))
+        link = self.home / '.pi' / 'agent' / 'extensions' / 'sync-main-on-start.ts'
+        self.assertNotIn('fixed', self.run_install().stdout)
+        link.unlink()
+        link.symlink_to('/old/software-factory-main/hooks/pi/sync-main-on-start.ts')
+        done = self.run_install('--check')
+        self.assertIn('pi extension sync-main-on-start.ts: links to /old/', done.stdout)
+        self.assertIn('fixed: pi extension', self.run_install().stdout)
+
+    def test_a_pre_push_hook_of_the_clones_own_is_left_alone(self):
+        hook = self.repo / '.git' / 'hooks' / 'pre-push'
+        hook.write_text('#!/bin/sh\necho mine\n')
+        done = self.run_install()
+        self.assertIn('the clone has a pre-push hook of its own', done.stdout)
+        self.assertIn('echo mine', hook.read_text())
+
+    def test_machine_other_than_local_runs_it_over_ssh(self):
+        ssh = self.bin / 'ssh'
+        ssh.write_text('#!/bin/sh\necho "$@" > "$FAKE_LOG.ssh"\necho "drift: x: y"\nexit 1\n')
+        ssh.chmod(0o755)
+        done = self.run_install('--check', '--machine', 'brother-vm')
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual((self.home / 'orca.log.ssh').read_text().strip(), 'brother-vm ~/Workspace/software-factory/bin/sf-install --check')
+
+
+class Tick(Dispatch):
+    def installs(self):
+        return self.calls('sf-install')
+
+    def test_a_tick_checks_both_machines_and_fixes_only_one_that_differs(self):
+        self.seed()
+        (self.bin / 'sf-install').write_text(
+            '#!/bin/sh\necho "$@" >> "$FAKE_STATE.calls"\ncase "$*" in *--check*) [ "$2" = brother-vm ] && { echo "drift: pre-push: missing"; exit 1; };; esac\nexit 0\n')
+        self.assertEqual(self.run_cli('tick').returncode, 0)
+        calls = (Path(str(self.state_file) + '.calls')).read_text().splitlines()
+        self.assertEqual(sorted(calls), ['--machine brother-vm', '--machine brother-vm --check', '--machine local --check'])
+
+    def test_a_dry_run_tick_never_fixes(self):
+        self.seed()
+        (self.bin / 'sf-install').write_text('#!/bin/sh\necho "$@" >> "$FAKE_STATE.calls"\necho "drift: a: b"\nexit 1\n')
+        self.run_cli('tick', '--dry-run')
+        self.assertTrue(all('--check' in l for l in Path(str(self.state_file) + '.calls').read_text().splitlines()))
+
+    def test_drift_left_is_said_on_stderr_and_never_fails_the_tick(self):
+        self.seed()
+        (self.bin / 'sf-install').write_text('#!/bin/sh\necho "drift: gone: not checked out"\nexit 1\n')
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0)
+        self.assertIn('sf-install local: drift: gone: not checked out', done.stderr)
+
+    def test_doctor_lists_install_drift_per_machine_and_exits_1(self):
+        self.seed()
+        (self.bin / 'sf-install').write_text('#!/bin/sh\n[ "$2" = brother-vm ] && { echo "drift: x: missing"; exit 1; }\nexit 0\n')
+        done = self.run_cli('doctor')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('drift: brother-vm: drift: x: missing', done.stdout)
+        self.assertNotIn('drift: local', done.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

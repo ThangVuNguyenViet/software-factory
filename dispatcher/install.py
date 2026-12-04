@@ -1,0 +1,235 @@
+"""#596: one install for every machine and repo. `bin/sf-install` makes this machine match what software-factory expects; the tick runs it
+with --check on every machine in dispatcher.yaml and fixes drift (like dispatcher/sync.py); `dispatch doctor` shows what differs. No model call.
+
+Per machine: Pi extensions (symlinks from ~/.pi/agent/extensions into hooks/pi), the Claude Code git-guardrail hook in ~/.claude/settings.json,
+~/AGENTS.md and the skills present (copied by dispatcher/sync.py, not here).
+Per repo in dispatcher.yaml (the machine's checkout, ~/Workspace/<name>): the AGENTS.md SDLC block (reported only: it is fixed by the
+sdlc-sync PR, ADR 0018), hooks/pre-push, /worktrees/ in .git/info/exclude, Orca worktree base <repo>/worktrees (orca project setup-update).
+Stdlib only: it runs on a machine whose Python has no yaml."""
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Callable, List, Optional, Tuple
+
+ROOT = Path(__file__).resolve().parent.parent
+REMOTE_SF = '~/Workspace/software-factory'
+PRE_PUSH_MARK = 'software-factory pre-push'
+PRE_PUSH = f'''#!/bin/sh
+# {PRE_PUSH_MARK} (sf#336, installed by bin/sf-install): fast checks before a push. Remove this file to turn it off.
+f="${{SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}}/hooks/pre-push"
+[ -x "$f" ] && exec "$f" "$@"
+exit 0
+'''
+
+Item = Tuple[str, str, Optional[Callable[[], None]]]     # (what, why it differs, fix or None when it cannot be fixed here)
+
+
+def sf_dir() -> Path:
+    """The main software-factory checkout on this machine (never a worktree: the links must outlive it)."""
+    return Path(os.environ.get('SOFTWARE_FACTORY') or '~/Workspace/software-factory').expanduser()
+
+
+def repo_slugs(config_text: str) -> List[str]:
+    block = re.search(r'^repos:\s*\n((?:[ \t]+-.*\n?)+)', config_text, re.M)
+    return [m.group(1) for m in re.finditer(r'^[ \t]+-\s+([\w.-]+/[\w.-]+)', block.group(1), re.M)] if block else []
+
+
+def checkout(slug: str) -> Path:
+    return Path('~/Workspace').expanduser() / slug.split('/')[-1]
+
+
+def _git(repo: Path, *args: str) -> str:
+    done = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True, check=False)
+    return done.stdout.strip() if done.returncode == 0 else ''
+
+
+# ---- per machine
+
+def pi_items(sf: Path) -> List[Item]:
+    items: List[Item] = []
+    ext = Path('~/.pi/agent/extensions').expanduser()
+    for src in sorted((sf / 'hooks' / 'pi').glob('*.ts')):
+        link = ext / src.name
+
+        def fix(link=link, src=src):
+            link.parent.mkdir(parents=True, exist_ok=True)
+            if link.is_symlink():
+                link.unlink()
+            link.symlink_to(src)
+        if link.is_symlink():
+            if os.readlink(link) == str(src) and src.exists():
+                continue
+            items.append((f'pi extension {src.name}', f'links to {os.readlink(link)}, not {src}', fix))
+        elif link.exists():
+            items.append((f'pi extension {src.name}', f'{link} is a file of its own, not a link to {src}', None))
+        else:
+            items.append((f'pi extension {src.name}', f'missing in {ext}', fix))
+    return items
+
+
+def claude_items(sf: Path) -> List[Item]:
+    settings = Path(os.environ.get('CLAUDE_SETTINGS') or '~/.claude/settings.json').expanduser()
+    if not settings.exists() and not settings.parent.exists():
+        return []                                                     # Claude Code is not on this machine
+    hook = sf / 'hooks' / 'claude' / 'git-guardrail'
+    data = json.loads(settings.read_text() or '{}') if settings.exists() else {}
+    if any(str(hook) in h.get('command', '') for e in data.get('hooks', {}).get('PreToolUse', []) for h in e.get('hooks', [])):
+        return []
+
+    def fix():
+        d = json.loads(settings.read_text() or '{}') if settings.exists() else {}
+        d.setdefault('hooks', {}).setdefault('PreToolUse', []).append({'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': str(hook)}]})
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps(d, indent=2) + '\n')
+    return [('claude git-guardrail hook', f'not in {settings}', fix)]
+
+
+def rules_items() -> List[Item]:
+    items: List[Item] = []
+    for path in ('~/AGENTS.md', '~/.agents/skills'):
+        if not Path(path).expanduser().exists():
+            items.append((f'{path}', 'missing (the Mac copies it on each tick)', None))
+    return items
+
+
+# ---- per repo
+
+def _sdlc_sync():
+    loader = importlib.machinery.SourceFileLoader('sdlc_sync_mod', str(sf_dir() / 'libexec' / 'sdlc-sync'))
+    spec = importlib.util.spec_from_loader('sdlc_sync_mod', loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def orca_setups() -> Tuple[list, str]:
+    try:
+        done = subprocess.run(['orca', 'project', 'setups', '--json'], capture_output=True, text=True, check=False, timeout=60)
+        if done.returncode:
+            return [], (done.stderr or done.stdout).strip()[:120] or f'orca exit {done.returncode}'
+        return json.loads(done.stdout)['result']['setups'], ''
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError) as err:
+        return [], str(err)[:120]
+
+
+def repo_items(slug: str, setups: list, setups_error: str) -> List[Item]:
+    name, repo, items = slug.split('/')[-1], checkout(slug), []
+    if not (repo / '.git').exists():
+        return [(f'{name}', f'not checked out at {repo}', None)]
+    common = Path(_git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir') or repo / '.git')
+    hook = common / 'hooks' / 'pre-push'
+    if not hook.exists() or PRE_PUSH_MARK in hook.read_text():
+        if not hook.exists() or hook.read_text() != PRE_PUSH:
+            def fix_hook(hook=hook):
+                hook.parent.mkdir(parents=True, exist_ok=True)
+                hook.write_text(PRE_PUSH)
+                hook.chmod(0o755)
+            items.append((f'{name} hooks/pre-push', 'missing' if not hook.exists() else 'old', fix_hook))
+    else:
+        items.append((f'{name} hooks/pre-push', 'the clone has a pre-push hook of its own', None))
+    exclude = common / 'info' / 'exclude'
+    if '/worktrees/' not in (exclude.read_text().split('\n') if exclude.exists() else []):
+        def fix_exclude(exclude=exclude):
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            old = exclude.read_text() if exclude.exists() else ''
+            exclude.write_text(old + ('' if old.endswith('\n') or not old else '\n') + '/worktrees/\n')
+        items.append((f'{name} /worktrees/ in .git/info/exclude', 'missing', fix_exclude))
+    base = str(repo / 'worktrees')
+    if setups_error:
+        items.append((f'{name} Orca worktree base', f'cannot read Orca: {setups_error}', None))
+    else:
+        found = next((s for s in setups if os.path.realpath(s.get('path', '')) == os.path.realpath(repo)), None)
+        if found is None:
+            items.append((f'{name} Orca worktree base', 'not an Orca project on this machine', None))
+        elif found.get('worktreeBasePath') != base:
+            def fix_base(sid=found['id']):
+                done = subprocess.run(['orca', 'project', 'setup-update', '--setup', sid, '--worktree-base-path', base],
+                                      capture_output=True, text=True, check=False, timeout=60)
+                if done.returncode:
+                    raise RuntimeError((done.stderr or done.stdout).strip()[:120])
+            items.append((f'{name} Orca worktree base', f'is {found.get("worktreeBasePath")}, not {base}', fix_base))
+    try:
+        problem = _sdlc_sync().check(repo)
+    except (OSError, SystemExit, KeyError) as err:
+        problem = f'cannot check: {err}'
+    if problem:
+        items.append((f'{name} AGENTS.md SDLC block', 'differs (the sdlc-sync PR fixes it)', None))
+    return items
+
+
+# ---- this machine
+
+def drift(slugs: List[str]) -> List[Item]:
+    sf = sf_dir()
+    items = [*pi_items(sf), *claude_items(sf), *rules_items()]
+    setups, error = orca_setups() if slugs else ([], '')
+    for slug in slugs:
+        items += repo_items(slug, setups, error)
+    return items
+
+
+def local_main(check: bool, repos: List[str]) -> int:
+    """Print one line per drift; unless --check, fix what can be fixed here. Exit 1 when drift remains (always, with --check)."""
+    slugs = repos or repo_slugs((sf_dir() / 'dispatcher.yaml').read_text())
+    left = 0
+    for what, why, fix in drift(slugs):
+        if check or fix is None:
+            print(f'drift: {what}: {why}')
+            left += 1
+            continue
+        try:
+            fix()
+            print(f'fixed: {what}')
+        except (OSError, RuntimeError, ValueError) as err:
+            print(f'drift: {what}: fix failed: {err}')
+            left += 1
+    return 1 if left else 0
+
+
+# ---- every machine, from the Mac
+
+def command(machine: str, check: bool, repos: Optional[List[str]] = None) -> list:
+    tail = (['--check'] if check else []) + [a for r in repos or [] for a in ('--repo', r)]
+    override = os.environ.get('DISPATCH_SF_INSTALL')            # tests
+    if override:
+        return [override, '--machine', machine, *tail]
+    if machine == 'local':
+        return [str(ROOT / 'bin' / 'sf-install'), *tail]
+    sf = os.environ.get('DISPATCH_REMOTE_SF', REMOTE_SF)
+    return ['ssh', machine, ' '.join([f'{sf}/bin/sf-install', *tail])]
+
+
+def _run(cmd) -> Tuple[int, str]:
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=300)
+        return done.returncode, (done.stdout + done.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return 1, str(err)
+
+
+def check_all(config) -> List[str]:
+    """One line per drift on any machine, prefixed with the machine; an unreachable machine is a line too."""
+    lines = []
+    for machine in config.machines:
+        code, text = _run(command(machine, True))
+        lines += [f'{machine}: {l}' for l in text.splitlines() if l.startswith(('drift:', 'fixed:'))] or ([f'{machine}: cannot check: {text[:120] or "exit " + str(code)}'] if code else [])
+    return lines
+
+
+def run(config, dry_run: bool = False) -> None:
+    """Every tick: check each machine, fix the drift, say on stderr what is left. Never fails the tick."""
+    for machine in config.machines:
+        code, text = _run(command(machine, True))
+        if not code:
+            continue
+        if not dry_run:
+            code, text = _run(command(machine, False))
+        if code:
+            print(f'dispatch: sf-install {machine}: {" | ".join(l for l in text.splitlines() if l.startswith("drift:")) or text[:200] or "exit " + str(code)}', file=sys.stderr, flush=True)
