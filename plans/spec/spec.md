@@ -196,6 +196,7 @@ Orca nudges and worker mail go to the dispatcher and no longer wake the model. E
   - The task id is `<owner>/<repo>#<n>`.
   - The `step:` and `approved:` labels are created in each repo on first run.
 - **Step machine:** grill → prototype (only with `ui`) → build → verify (only when the implementor's `critic-decide` says big) → review → merge → done.
+  - A docs-only PR (only `*.md`, `docs/` or `plans/` files) skips the review page and the merge gate and merges automatically (ADR 0018).
   - `ledger.move` refuses `grill→prototype/build`, `prototype→build` and `review→merge` without the matching `approved:` label (ADR 0001).
   - Everything else is advice, as today.
 - **Orca seam:** only `workers.py` runs `orca`.
