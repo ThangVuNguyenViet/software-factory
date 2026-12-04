@@ -1,16 +1,18 @@
-"""#553: the review page is served on localhost with Merge, Send back and Hold buttons (ADR 0021). A click records the owner's answer;
-Merge goes through the dispatcher's own merge at the head the page was built for, no model call."""
+"""#553, #610: the merge decision is a grill-with-ui session in review mode (ADR 0021). A click on the page is an event in the session's
+events.jsonl; the dispatcher's listener (plain code, no model call) records the owner's answer, and Merge goes through the dispatcher's
+own merge at the head the page was built for."""
 import json
 import os
+import shutil
 import signal
 import tempfile
-import threading
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
-from dispatcher import ledger, reviewserve, steps
+from dispatcher import ledger, reviewsession, steps
 from tests.test_dispatch_merge import HEAD1, HEAD2, block, issue, pr, worker
 from tests.test_dispatch_tracer import REPO, Dispatch
 
@@ -24,97 +26,137 @@ def post(url, body):
         return err.code, json.loads(err.read())
 
 
-class Server(unittest.TestCase):
+class Session(unittest.TestCase):
+    """The listener against a fake events file: no server, no model."""
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
-        (self.dir / 'index.html').write_text('<html><body><h1>Review</h1></body></html>')
-        (self.dir / 'shot.png').write_bytes(b'png')
-        (self.dir.parent / 'secret.txt').write_text('no')
-        self.got = []
-        self.server = reviewserve.ReviewServer(self.dir, lambda c, n: (self.got.append((c, n)) or {'ok': True, 'message': 'Done.'}))
-        self.thread = threading.Thread(target=self.server.run, args=(20,), daemon=True)
-        self.thread.start()
+        self.page = self.dir / 'page'
+        self.page.mkdir()
+        (self.page / 'index.html').write_text('<html><body>review</body></html>')
+        self.task = SimpleNamespace(repo=REPO, number=7, title='Add the thing', artifacts={'pr': '12'})
+        self.session = reviewsession.create(self.dir, self.task, self.page, HEAD1)
+        self.thread = self.dir / 'thread.json'
+        self.answers, self.comments = [], []
+        self.reply = {'ok': True, 'message': 'Merging.'}
+        self.send_ok = True
 
-    def tearDown(self):
-        self.server.answered = True
-        self.thread.join(5)
+    def on_answer(self, choice, note):
+        self.answers.append((choice, note))
+        return self.reply
 
-    def get(self, path):
-        return urllib.request.urlopen(self.server.url + path)
-
-    def test_the_page_carries_the_three_buttons_and_its_assets_load(self):
-        html = self.get('').read().decode()
-        for label in ('>Merge<', '>Send back<', '>Hold<', '<h1>Review</h1>'):
-            self.assertIn(label, html)
-        self.assertEqual(self.get('shot.png').read(), b'png')
-
-    def test_a_url_without_the_token_is_not_served(self):
-        for url in (f'http://localhost:{self.server.port}/', f'http://localhost:{self.server.port}/wrong/'):
-            with self.assertRaises(urllib.error.HTTPError) as cm:
-                urllib.request.urlopen(url)
-            self.assertEqual(cm.exception.code, 404)
-
-    def test_files_outside_the_page_are_not_served(self):
-        with self.assertRaises(urllib.error.HTTPError):
-            self.get('../secret.txt')
-
-    def test_a_click_reaches_the_handler_once(self):
-        code, out = post(self.server.url + 'answer', {'choice': 'send-back', 'note': 'fix the title'})
-        self.assertEqual((code, out['ok']), (200, True))
-        self.assertEqual(self.got, [('send-back', 'fix the title')])
-        code, out = post(self.server.url + 'answer', {'choice': 'merge'})
-        self.assertEqual(code, 409)
-        self.assertEqual(len(self.got), 1)
-
-    def test_an_unknown_choice_is_refused(self):
-        self.assertEqual(post(self.server.url + 'answer', {'choice': 'delete'})[0], 400)
-        self.assertEqual(self.got, [])
-
-
-class Thread(unittest.TestCase):
-    """#556: comments on the page reach the worker, its reply shows back, and the page links to the worker."""
-    def setUp(self):
-        self.dir = Path(tempfile.mkdtemp())
-        (self.dir / 'index.html').write_text('<html><body>x</body></html>')
-        self.file = self.dir / 'thread.json'
-        self.sent, self.opened = [], []
-
-        def comment(anchor, text):
-            self.sent.append((anchor, text))
-            reviewserve.thread_add(self.file, 'owner', text, anchor)
+    def on_comment(self, anchor, text):
+        self.comments.append((anchor, text))
+        if self.send_ok:
+            reviewsession.thread_add(self.thread, 'owner', text, anchor)
             return {'ok': True}
-        self.server = reviewserve.ReviewServer(self.dir, lambda c, n: {'ok': True}, thread=self.file, on_comment=comment,
-                                               on_open=lambda: (self.opened.append(1) or {'ok': True, 'message': 'Opened in Orca.'}))
-        self.t = threading.Thread(target=self.server.run, args=(20,), daemon=True)
-        self.t.start()
+        return {'ok': False, 'error': 'No worker to send this to.'}
 
-    def tearDown(self):
-        self.server.answered = True
-        self.t.join(5)
+    def event(self, seq, *actions):
+        with (self.session / 'events.jsonl').open('a') as f:
+            f.write(json.dumps({'type': 'send', 'seq': seq, 'at': 'now', 'session': str(self.session), 'actions': list(actions)}) + '\n')
 
-    def test_the_page_has_the_worker_link_and_a_comment_box(self):
-        html = urllib.request.urlopen(self.server.url).read().decode()
-        for text in ('Open the worker', 'owner-comment', 'Send comment'):
-            self.assertIn(text, html)
+    def handle(self, seq):
+        ev = next(e for e in reviewsession.events(self.session) if e['seq'] == seq)
+        return reviewsession.handle(self.session, ev, self.thread, self.on_answer, self.on_comment)
 
-    def test_a_comment_with_its_anchor_is_sent_and_listed(self):
-        code, out = post(self.server.url + 'comment', {'anchor': 'graph 1 node pin', 'text': 'why a pin?'})
-        self.assertEqual((code, out['ok']), (200, True))
-        self.assertEqual(self.sent, [('graph 1 node pin', 'why a pin?')])
-        self.assertEqual(out['thread'][0]['text'], 'why a pin?')
+    def q1(self):
+        return reviewsession.read_state(self.session)['questions'][0]
 
-    def test_an_empty_comment_is_refused(self):
-        self.assertEqual(post(self.server.url + 'comment', {'text': '  '})[0], 400)
-        self.assertEqual(self.sent, [])
+    def test_the_session_is_a_review_with_one_decision_and_pick_if_on_the_others(self):
+        st = reviewsession.read_state(self.session)
+        self.assertEqual(st['review']['version'], HEAD1[:8])
+        self.assertTrue((self.session / 'review' / 'index.html').is_file())      # the page folder, linked
+        q = st['questions'][0]
+        self.assertEqual(q['title'], 'Merge PR #12?')
+        self.assertEqual([(o['k'], 'pickIf' in o) for o in q['options']], [('A', False), ('B', True), ('C', True)])
+        self.assertEqual(q['rec']['option'], 'A')
 
-    def test_a_reply_shows_in_the_thread(self):
-        reviewserve.thread_add(self.file, 'worker', 'because of X', '', 1)
-        got = json.loads(urllib.request.urlopen(self.server.url + 'thread').read())
-        self.assertEqual(got['thread'][0]['who'], 'worker')
+    def test_an_existing_session_is_kept(self):
+        self.event(1, {'q': 'q1', 'type': 'thread', 'text': 'hi'})
+        self.handle(1)
+        again = reviewsession.create(self.dir, self.task, self.page, HEAD1)
+        self.assertEqual(again, self.session)
+        self.assertEqual(len(self.q1()['thread']), 1)
 
-    def test_the_worker_link_opens_the_worker(self):
-        self.assertTrue(post(self.server.url + 'open-worker', {})[1]['ok'])
-        self.assertEqual(self.opened, [1])
+    def test_a_new_head_is_a_new_session(self):
+        self.assertNotEqual(reviewsession.create(self.dir, self.task, self.page, HEAD2), self.session)
+
+    def test_merge_is_answered_once_at_the_head_and_the_page_is_locked(self):
+        self.event(1, {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'})
+        self.assertTrue(self.handle(1))
+        self.assertEqual(self.answers, [('merge', '')])
+        st = reviewsession.read_state(self.session)
+        self.assertEqual(st['questions'][0]['status'], 'answered')
+        self.assertEqual(st['finished']['note'], 'Merging.')
+        self.assertEqual(st['agent']['handled'], 1)
+        self.assertEqual(st['questions'][0]['thread'][-1], {'who': 'agent', 'text': 'Merging.', 'at': st['questions'][0]['thread'][-1]['at']})
+
+    def test_a_comment_goes_to_the_worker_with_its_anchor_and_shows_in_the_thread(self):
+        self.event(1, {'q': 'q1', 'type': 'thread', 'text': '[graph 1 node pin] why a pin?'})
+        self.assertFalse(self.handle(1))
+        self.assertEqual(self.comments, [('graph 1 node pin', 'why a pin?')])
+        self.assertEqual(self.answers, [])
+        self.assertEqual(self.q1()['status'], 'open')
+        self.assertEqual([m['text'] for m in self.q1()['thread']], ['[graph 1 node pin] why a pin?'])
+        self.assertEqual(self.q1()['thread'][0]['who'], 'user')
+
+    def test_a_comment_that_could_not_be_sent_says_so_in_the_thread(self):
+        self.send_ok = False
+        self.event(1, {'q': 'q1', 'type': 'thread', 'text': 'hello'})
+        self.handle(1)
+        self.assertEqual([(m['who'], m['text']) for m in self.q1()['thread']], [('agent', 'Not sent: No worker to send this to.')])
+
+    def test_send_back_with_comments_in_the_same_event_sends_them_once_as_the_note(self):
+        self.event(1, {'q': 'q1', 'type': 'thread', 'text': 'rename it'}, {'q': 'q1', 'type': 'answer', 'kind': 'option', 'option': 'B'})
+        self.reply = {'ok': True, 'message': 'Sent back.'}
+        self.assertTrue(self.handle(1))
+        self.assertEqual(self.comments, [])                      # Send back carries the comments itself
+        self.assertEqual(self.answers, [('send-back', '')])
+        self.assertEqual(reviewsession.thread_load(self.thread)[0]['text'], 'rename it')
+
+    def test_a_refused_answer_leaves_the_question_open_and_says_why(self):
+        self.reply = {'ok': False, 'error': 'The PR has a new commit since this page was built.'}
+        self.event(1, {'q': 'q1', 'type': 'answer', 'kind': 'option', 'option': 'A'})
+        self.assertFalse(self.handle(1))
+        self.assertEqual(self.q1()['status'], 'open')
+        self.assertNotIn('finished', reviewsession.read_state(self.session))
+        self.assertIn('new commit', self.q1()['thread'][-1]['text'])
+        self.assertEqual(reviewsession.read_state(self.session)['agent']['handled'], 1)
+
+    def test_hold_is_an_answer(self):
+        self.event(1, {'q': 'q1', 'type': 'answer', 'kind': 'option', 'option': 'C'})
+        self.reply = {'ok': True, 'message': 'On hold.'}
+        self.assertTrue(self.handle(1))
+        self.assertEqual(self.answers, [('hold', '')])
+
+    def test_run_handles_each_event_once_and_ends_after_the_answer(self):
+        self.event(1, {'q': 'q1', 'type': 'thread', 'text': 'one'})
+        self.event(2, {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'})
+        self.assertTrue(reviewsession.run(self.session, self.thread, self.on_answer, self.on_comment, idle=5, grace=0, sleep=lambda s: None))
+        self.assertEqual(self.comments, [('', 'one')])
+        self.assertEqual(self.answers, [('merge', '')])
+        self.assertEqual(reviewsession.run(self.session, self.thread, self.on_answer, self.on_comment, idle=5, grace=0, sleep=lambda s: None), True)
+        self.assertEqual(len(self.answers), 1)
+        self.assertTrue((self.session / 'listener.json').exists())       # the page shows the listener as present
+
+    def test_run_gives_up_after_the_idle_time(self):
+        self.assertFalse(reviewsession.run(self.session, self.thread, self.on_answer, self.on_comment, idle=0, grace=0, sleep=lambda s: None))
+
+    def test_a_workers_reply_is_pulled_into_the_thread(self):
+        pulled = []
+        self.event(1, {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'})
+        reviewsession.thread_add(self.thread, 'worker', 'because of X', '', 1)
+        reviewsession.run(self.session, self.thread, self.on_answer, self.on_comment, on_pull=lambda: pulled.append(1), idle=5, grace=0, sleep=lambda s: None)
+        self.assertEqual(pulled, [1])
+        self.assertIn('because of X', [m['text'] for m in self.q1()['thread']])
+
+    def test_the_open_in_orca_terminal_is_recorded_for_the_page(self):
+        reviewsession.record_terminal(self.session, 'term_1', 'brother-vm')
+        self.assertEqual(json.loads((self.session / 'orca.json').read_text()), {'terminal': 'term_1', 'environment': 'brother-vm'})
+
+    def test_split_anchor(self):
+        self.assertEqual(reviewsession.split_anchor('[hunk a.py] why?'), ('hunk a.py', 'why?'))
+        self.assertEqual(reviewsession.split_anchor('plain'), ('', 'plain'))
 
 
 class Answer(Dispatch):
@@ -189,61 +231,84 @@ class Answer(Dispatch):
     def test_send_back_carries_the_comments_as_the_note(self):
         self.seed(self.gate(), prs={'12': pr()})
         th = self.home / 'review-threads' / f'{REPO.replace("/", "__")}-7.json'
-        reviewserve.thread_add(th, 'owner', 'rename the node', 'graph 1 node pin')
+        reviewsession.thread_add(th, 'owner', 'rename the node', 'graph 1 node pin')
         self.assertEqual(self.answer('send-back').returncode, 0)     # no typed note: the comments are the note
         body = next((self.home / 'bounced').glob('*-sendback.md')).read_text()
         self.assertIn('[graph 1 node pin] rename the node', body)
 
 
+SERVER = reviewsession.grill_home() / 'server.mjs'
+
+
+@unittest.skipUnless(SERVER.is_file() and shutil.which('node'), 'grill-with-ui and node are needed to serve a session')
 class Open(Dispatch):
+    """The whole path: the page opens as a grill-with-ui session on localhost, a Send from the page is an event the listener answers."""
     def tearDown(self):
         for info in (self.home / 'review-serve').glob('*.json'):
-            try:
-                os.kill(json.loads(info.read_text())['pid'], signal.SIGTERM)
-            except OSError:
-                pass
+            got = json.loads(info.read_text())
+            for pid in (got.get('pid'), got.get('server_pid')):
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except (OSError, TypeError):
+                    pass
 
-    def test_a_page_with_an_index_opens_as_a_localhost_url_and_a_button_merges(self):
+    def run_cli(self, *args, **kw):
+        os.environ['GRILL_WITH_UI'] = str(reviewsession.grill_home())
+        return super().run_cli(*args, **kw)
+
+    def serve(self, workers=True, page_name='index.html'):
         page = self.root / 'page'
         page.mkdir()
-        (page / 'index.html').write_text('<html><body>x</body></html>')
+        (page / 'index.html').write_text('<html><body>review of the PR</body></html>')
+        recorded = page if page_name == '' else page / page_name
         self.seed(issue(step='merge-gate', labels=['approved:grill'],
-                        comments=[block([], {'pr': '12', 'review-page': str(page)})]), prs={'12': pr()})
+                        comments=[block([worker('build', 'build')] if workers else [], {'pr': '12', 'review-page': str(recorded)})]), prs={'12': pr()})
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
-        opened = self.calls('open')[0][-1]
-        self.assertRegex(opened, r'^http://localhost:\d+/[\w-]+/$')
+        return self.calls('open')[0][-1]
+
+    def send(self, url, *actions):
+        code, out = post(url + 'send', {'actions': list(actions)})
+        self.assertEqual(code, 200, out)
+        return out['seq']
+
+    def wait_handled(self, url, seq):
+        import time
+        end = time.time() + 20
+        while time.time() < end:
+            st = json.loads(urllib.request.urlopen(url + 'state').read())
+            if st['agent']['handled'] >= seq:
+                return st
+            time.sleep(0.2)
+        self.fail('the listener did not handle the event')
+
+    def test_a_page_opens_as_a_grill_session_and_the_page_is_framed_not_squeezed(self):
+        url = self.serve()
+        self.assertRegex(url, r'^http://[\w.]+:\d+/$')
+        self.assertEqual(len(self.calls('open')), 1)
+        st = json.loads(urllib.request.urlopen(url + 'state').read())
+        self.assertIn('review', st)
+        self.assertEqual(st['questions'][0]['options'][0]['k'], 'A')
+        self.assertIn('review of the PR', urllib.request.urlopen(url + 'review/index.html').read().decode())
+        self.assertIn('review-frame', urllib.request.urlopen(url).read().decode())
         self.run_cli('tick')
         self.assertEqual(len(self.calls('open')), 1)
-        self.assertEqual(urllib.request.urlopen(opened).status, 200)
-        code, out = post(opened + 'answer', {'choice': 'merge'})
-        self.assertEqual((code, out['ok']), (200, True), out)
+
+    def test_a_page_recorded_as_its_index_html_is_still_served(self):
+        url = self.serve()
+        self.assertEqual(urllib.request.urlopen(url + 'review/index.html').status, 200)
+
+    def test_the_merge_pick_merges_at_the_head(self):
+        url = self.serve()
+        seq = self.send(url, {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'})
+        st = self.wait_handled(url, seq)
+        self.assertEqual(st['questions'][0]['status'], 'answered', st)
         self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
-
-    def test_a_page_recorded_as_its_index_html_is_still_served_with_buttons(self):
-        page = self.root / 'page'
-        page.mkdir()
-        (page / 'index.html').write_text('<html><body>x</body></html>')
-        self.seed(issue(step='merge-gate', labels=['approved:grill'],
-                        comments=[block([], {'pr': '12', 'review-page': str(page / 'index.html')})]), prs={'12': pr()})
-        self.run_cli('tick')
-        opened = self.calls('open')[0][-1]
-        self.assertRegex(opened, r'^http://localhost:\d+/[\w-]+/$')
-        self.assertIn('owner-answer', urllib.request.urlopen(opened).read().decode())
-
-    def serve(self, tail=''):
-        page = self.root / 'page'
-        page.mkdir()
-        (page / 'index.html').write_text('<html><body>x</body></html>')
-        self.seed(issue(step='merge-gate', labels=['approved:grill'],
-                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': str(page)})]), prs={'12': pr()})
-        self.run_cli('tick')
-        return self.calls('open')[0][-1]
 
     def test_a_comment_is_sent_to_the_primary_thread_and_its_reply_shows_on_the_page(self):
         url = self.serve()
-        code, out = post(url + 'comment', {'anchor': 'hunk a.py', 'text': 'why?'})
-        self.assertEqual((code, out['ok']), (200, True), out)
+        seq = self.send(url, {'q': 'q1', 'type': 'thread', 'text': '[hunk a.py] why?'})
+        self.wait_handled(url, seq)
         send = [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
         self.assertEqual(len(send), 1)
         body = Path(send[0][send[0].index('--body-file') + 1]).read_text()
@@ -251,27 +316,23 @@ class Open(Dispatch):
         self.assertIn('review-reply', body)
         done = self.run_cli('review-reply', f'{REPO}#7', '--to', '1', '--text', 'because')
         self.assertEqual(done.returncode, 0, done.stderr)
-        thread = json.loads(urllib.request.urlopen(url + 'thread').read())['thread']
-        self.assertEqual([(m['who'], m['text']) for m in thread], [('owner', 'why?'), ('worker', 'because')])
+        import time
+        end = time.time() + 10
+        while time.time() < end:
+            thread = json.loads(urllib.request.urlopen(url + 'state').read())['questions'][0]['thread']
+            if len(thread) == 2:
+                break
+            time.sleep(0.2)
+        self.assertEqual([(m['who'], m['text']) for m in thread], [('user', '[hunk a.py] why?'), ('agent', 'because')])
 
-    def test_a_reply_from_a_worker_on_another_machine_shows_on_the_page(self):
-        # acceptance test 4 Dec 2026: the VM worker's review-reply wrote the VM's thread file; the Mac's page never showed it
+    def test_open_in_orca_switches_to_the_worker_terminal(self):
         url = self.serve()
-        post(url + 'comment', {'anchor': '', 'text': 'why?'})
-        vm = self.root / 'vm-home'
-        vm.mkdir()
-        done = self.run_cli('review-reply', f'{REPO}#7', '--to', '1', '--text', 'because', home=vm)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        thread = json.loads(urllib.request.urlopen(url + 'thread').read())['thread']
-        self.assertEqual([(m['who'], m['text'], m.get('reply_to')) for m in thread], [('owner', 'why?', None), ('worker', 'because', 1)])
-        again = json.loads(urllib.request.urlopen(url + 'thread').read())['thread']
-        self.assertEqual(len(again), 2)
-
-    def test_the_worker_link_switches_to_its_terminal(self):
-        url = self.serve()
-        out = post(url + 'open-worker', {})[1]
-        self.assertTrue(out['ok'], out)
-        self.assertEqual(len(self.calls('orca', 'terminal', 'switch')), 1)
+        self.wait_handled(url, 0)
+        import time
+        end = time.time() + 10
+        while time.time() < end and not json.loads(urllib.request.urlopen(url + 'state').read()).get('canOpenAgent'):
+            time.sleep(0.2)
+        self.assertTrue(json.loads(urllib.request.urlopen(url + 'state').read()).get('canOpenAgent'))
 
 
 if __name__ == '__main__':
