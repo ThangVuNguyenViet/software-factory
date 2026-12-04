@@ -43,6 +43,8 @@ export type WatchOptions = {
   debounceMs?: number
   /** A full rescan this often, in case events were missed. 0 turns it off. */
   rescanMs?: number
+  /** Old snapshot objects are pruned this often (default hourly). 0 turns it off. */
+  gcMs?: number
 }
 
 export const SKIP_DIRS = new Set([
@@ -123,7 +125,7 @@ function hashText(s: string): string {
 
 const nul = (xs: string[]) => xs.map((x) => x + '\0').join('')
 
-export function startWatcher(o: WatchOptions): { ready: Promise<void>; flush: () => Promise<void>; stop: () => Promise<void> } {
+export function startWatcher(o: WatchOptions): { ready: Promise<void>; gc: () => Promise<void>; flush: () => Promise<void>; stop: () => Promise<void> } {
   const log = o.log ?? (() => {})
   const debounceMs = o.debounceMs ?? 500
   let stopped = false
@@ -162,6 +164,7 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; flush: ()
     if (existsSync(join(u.gitDir, 'HEAD'))) return true
     await mkdir(o.stateDir, { recursive: true })
     await git(['init', '-q', '--bare', u.gitDir])
+    await git(['config', 'core.logAllRefUpdates', 'false'], { gitDir: u.gitDir, cwd: o.stateDir })
     return false
   }
 
@@ -325,7 +328,9 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; flush: ()
     if (head && hadHead) {
       const diff = await git(['diff-tree', '-r', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U3', headTree, tree], g)
       const now = Date.now()
-      for (const f of splitGitDiff(diff).slice(0, MAX_FILES_PER_FLUSH)) {
+      const all = splitGitDiff(diff)
+      if (all.length > MAX_FILES_PER_FLUSH) log(`${u.root.path}: ${all.length} files changed at once (a branch switch or a generator?), showing the first ${MAX_FILES_PER_FLUSH}`)
+      for (const f of all.slice(0, MAX_FILES_PER_FLUSH)) {
         const abs = absOf(u, f.file)
         const op = /^new file mode/m.test(f.patch) ? 'add' : /^deleted file mode/m.test(f.patch) ? 'delete' : 'edit'
         const kind = kindOf(f.file)
@@ -341,12 +346,19 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; flush: ()
         changes.push({ root: u.root.path, file: abs, op, kind, patch, at: Math.round(at), scratch: Boolean(u.root.scratch), ...(catchUp ? { catchUp: true } : {}) })
       }
     }
-    const args = ['commit-tree', tree, ...(head ? ['-p', head] : []), '-m', 'snapshot']
+    // No parent: the last snapshot is the only one kept reachable, so `gc --prune=now` frees every older version.
+    const args = ['commit-tree', tree, '-m', 'snapshot']
     const commit = (await git(args, g)).trim()
     await git(['update-ref', 'HEAD', commit], g)
     return changes
   }
 
+  /** Drops what only older snapshots held; the disk would otherwise grow with every version of every edited file. */
+  async function collect(u: Unit): Promise<void> {
+    if (!existsSync(join(u.gitDir, 'HEAD'))) return
+    await git(['reflog', 'expire', '--expire=now', '--all'], { gitDir: u.gitDir, cwd: o.stateDir }).catch(() => {}) // a reflog keeps old commits reachable
+    await git(['gc', '--prune=now', '--quiet'], { gitDir: u.gitDir, cwd: o.stateDir })
+  }
   function enqueue(job: () => Promise<void>): Promise<void> {
     chain = chain.then(job).catch((err) => log(`watch: ${(err as Error).message.split('\n')[0]}`))
     return chain
@@ -441,16 +453,28 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; flush: ()
         log(`snapshot ${u.root.path}: ${Date.now() - t0} ms`)
       })
     }
-    if ((o.rescanMs ?? 600_000) > 0) {
+    if ((o.gcMs ?? 3_600_000) > 0) {
+      const iv = setInterval(() => {
+        for (const u of units) void enqueue(() => collect(u))
+      }, o.gcMs ?? 3_600_000)
+      timers.add(iv)
+      for (const u of units) void enqueue(() => collect(u))
+    }
+    if ((o.rescanMs ?? 3_600_000) > 0) {
       const iv = setInterval(() => {
         for (const u of units) void enqueue(() => runUnit(u, null))
-      }, o.rescanMs ?? 600_000)
+      }, o.rescanMs ?? 3_600_000)
       timers.add(iv)
     }
   })()
 
   return {
     ready,
+    /** Prunes old snapshot objects now (tests). */
+    gc: async () => {
+      await ready
+      for (const u of units) await enqueue(() => collect(u))
+    },
     /** Takes any pending events now and waits for the snapshot work to finish (tests, shutdown). */
     flush: async () => {
       await ready

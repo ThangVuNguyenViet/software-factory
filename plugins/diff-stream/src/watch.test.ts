@@ -174,3 +174,23 @@ test('a broken worktree (its .git file points at a git dir that is gone) is walk
   await w.stop()
   assert.deepEqual(s.got.map((c) => rel(c, s.base)), ['w/dead/src/deep/a.ts'])
 })
+
+test('the snapshot store stays bounded: after many edits and a gc only the latest version is kept', async () => {
+  const s = setup((b) => [{ path: join(b, 'w') }])
+  mkdirSync(join(s.base, 'w'))
+  writeFileSync(join(s.base, 'w/big.txt'), 'start\n')
+  const w = s.make()
+  await w.ready
+  for (let i = 0; i < 12; i++) {
+    writeFileSync(join(s.base, 'w/big.txt'), `version ${i}\n${String(i).repeat(5000)}\n`)
+    await sleep(120)
+    await w.flush()
+  }
+  assert.equal(s.got.length, 12)
+  await w.gc()
+  await w.stop()
+  const gitDir = join(s.state, readdirOnly(s.state))
+  const objects = execFileSync('git', [`--git-dir=${gitDir}`, 'count-objects', '-v']).toString()
+  const n = (k: string) => Number(new RegExp(`^${k}: (\\d+)`, 'm').exec(objects)?.[1] ?? 0)
+  assert.ok(n('count') + n('in-pack') <= 4, objects) // one commit, one tree, one blob (and slack)
+})

@@ -742,6 +742,20 @@ export default function activate(orca: OrcaWorkerApi): void {
     const depth = rootName === 'workspaces' ? 2 : ['Workspace', 'bots', 'skills', 'agent'].includes(rootName) ? 1 : 0
     return depth && parts.length > depth ? join(c.root, ...parts.slice(0, depth)) : c.root.endsWith('.md') ? dirname(c.root) : c.root
   }
+  /**
+   * True when hook, Pi or git entries for this file, from the minutes before the watcher's change, already show every
+   * line it changed: two quick hooked edits make one watcher diff that matches neither hook's key, and a turn-end git
+   * diff holds the same lines cumulatively. Only a change nothing else explained is the watcher's to show.
+   */
+  function coveredByOthers(abs: string, patch: string, at: number): boolean {
+    const seen = stream.entries.filter((x) => x.source !== 'watch' && x.absFile === abs && x.at >= at - 120_000 && x.at <= at + 120_000)
+    if (!seen.length) return false
+    if (seen.some((x) => x.truncated)) return true
+    const shown = new Set<string>()
+    for (const x of seen) for (const h of lineSet(x.patch)) shown.add(h)
+    const mine = lineSet(patch)
+    return mine.size > 0 && [...mine].every((h) => shown.has(h))
+  }
   /** `from` set: an edit the Pi extension recorded (exact patch, its session is the agent), else a file change the watcher saw. */
   function addWatched(c: WatchChange, host: string | null, from?: { session: string }): void {
     if (disposed || isSecretPath(c.file)) return
@@ -760,6 +774,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       truncated = capped.truncated
       redacted = clean.redacted
     }
+    if (!from && !image && coveredByOthers(abs, c.patch, c.at)) return
     const agent = from ? 'pi' : attribute(abs)
     const entry: Entry = {
       id: `${Date.now().toString(36)}-${(seq++).toString(36)}-${hashText(abs).slice(0, 4)}`,
@@ -789,9 +804,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     save()
   }
   /** An edit from the Pi extension's log: shown at once (no hold; it is the richer source), in any watched folder or workspace. */
-  function onPiEdit(e: PiEdit, host: string | null): void {
-    const scratch = WATCH_ROOTS.find((r) => r.scratch && (e.path === r.path || e.path.startsWith(r.path + '/')))
-    const root = WATCH_ROOTS.find((r) => e.path === r.path || e.path.startsWith(r.path + '/'))?.path ?? dirname(e.path)
+  function onPiEdit(e: PiEdit & { root?: string; scratch?: boolean }, host: string | null): void {
+    const within = (r: { path: string }) => e.path === r.path || e.path.startsWith(r.path + '/')
+    // Here: only a watched folder or a workspace counts. On a remote machine its own watcher (watch-cli) has already applied its roots.
+    if (!host && !WATCH_ROOTS.some(within) && !workspaceOf(e.path)) return
+    const scratch = host ? e.scratch : WATCH_ROOTS.find((r) => r.scratch && within(r))
+    const root = host ? e.root ?? dirname(e.path) : WATCH_ROOTS.find(within)?.path ?? workspaceOf(e.path)?.path ?? dirname(e.path)
     const kind = kindOf(e.path)
     const op = e.patch.startsWith('--- /dev/null') ? 'add' : 'edit'
     void loaded.then(() => addWatched({ root, file: e.path, op, kind, patch: e.patch, at: e.ts, scratch: Boolean(scratch) }, host, { session: e.session }))

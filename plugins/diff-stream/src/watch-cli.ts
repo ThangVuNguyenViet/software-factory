@@ -27,7 +27,11 @@ const w = startWatcher({
   emit: (c) => send({ type: 'change', host, ...c }),
   log: (message) => send({ type: 'log', message })
 })
-tailEditLog(opt('--edit-log', join(homedir(), '.pi', 'agent', 'diff-stream', 'edits.jsonl')), (e) => send({ type: 'edit', host, ...e }))
+tailEditLog(opt('--edit-log', join(homedir(), '.pi', 'agent', 'diff-stream', 'edits.jsonl')), (e) => {
+  // only edits inside a watched root, tagged with it, as the worker does for its own machine
+  const r = roots.find((x) => e.path === x.path || e.path.startsWith(x.path + '/'))
+  if (r) send({ type: 'edit', host, root: r.path, scratch: Boolean((r as { scratch?: boolean }).scratch), ...e })
+})
 w.ready.then(() => send({ type: 'ready' }))
 process.stdin.resume()
 process.stdin.on('end', () => void w.stop().then(() => process.exit(0)))

@@ -153,3 +153,41 @@ test('an edit the Pi extension recorded (a codemode tools.edit) shows at once wi
     await w.deactivate()
   }
 })
+
+test('two quick hooked edits to one file leave two hook entries and no watcher card; a Pi edit outside every folder is ignored; a brother-vm Pi edit under its ~/tmp is scratch', async () => {
+  const w = await mountWorker(main, { host: host() })
+  logsOf = () => w.logs.slice(-12)
+  try {
+    await until(async () => w.logs.some((l: string) => l.includes('watch vm: ready')))
+    const f = join(REPO, 'quick.ts')
+    writeFileSync(f, Array.from({ length: 10 }, (_, i) => `l${i + 1}`).join('\n') + '\n')
+    await until(async () => (await entries(w)).find((e) => e.file === 'quick.ts'))
+    const hook = (line: string, old: string) => ({
+      agent: 'claude', workspaceId: `r::${REPO}`, terminalId: 'term_c', tool: 'Edit',
+      input: { file_path: f, old_string: old, new_string: line },
+      output: { structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-' + old, '+' + line] }] }
+    })
+    const text = readFileSync(f, 'utf8')
+    writeFileSync(f, text.replace('l2\n', 'X1\n'))
+    await w.hooks.fire('agent.tool.after', hook('X1', 'l2'))
+    writeFileSync(f, readFileSync(f, 'utf8').replace('l8\n', 'X2\n'))
+    await w.hooks.fire('agent.tool.after', hook('X2', 'l8'))
+    await sleep(1800)
+    const mine = (await entries(w)).filter((e) => e.file === 'quick.ts' && e.patch.includes('X'))
+    assert.deepEqual(mine.map((e) => e.source).sort(), ['hook', 'hook'])
+    // a Pi edit outside every watched folder and workspace is not shown
+    const out = join(root, 'elsewhere', 'doc.ts')
+    appendFileSync(join(root, 'edits.jsonl'), JSON.stringify({ session: 's', cwd: root, path: out, patch: '--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n', ts: Date.now(), tool: 'edit', parent: null }) + '\n')
+    await sleep(1200)
+    assert.equal((await entries(w)).some((e) => e.absFile === out), false)
+    // brother-vm: the remote watcher tags the edit with its root and scratch
+    appendFileSync(
+      join(root, 'vm-edits.jsonl'),
+      JSON.stringify({ session: 'sv', cwd: REMOTE, path: join(REMOTE, 'tmp', 't.ts'), patch: '--- a/t\n+++ b/t\n@@ -1 +1 @@\n-a\n+b\n', ts: Date.now(), tool: 'edit', parent: null }) + '\n'
+    )
+    await sleep(1200)
+    assert.equal((await entries(w)).some((e) => e.file.endsWith('t.ts')), true, 'REMOTE is a root of the remote watcher, so its edit shows')
+  } finally {
+    await w.deactivate()
+  }
+})

@@ -10,13 +10,14 @@
 // Installed by symlinking this one file into ~/.pi/agent/extensions/ (like git-guardrail.ts); it needs nothing else.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
 const OUT = process.env.DIFF_STREAM_EDIT_LOG ?? join(homedir(), ".pi", "agent", "diff-stream", "edits.jsonl");
 const TOOLS = new Set(["edit", "write"]);
 const MAX_BYTES = 512 * 1024;
+const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const SECRET = /(^|\/)(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)[^/]*|auth\.json|credentials(\.json)?|\.npmrc|\.netrc|\.pypirc|[^/]*\.(pem|key|p12|pfx))$|(^|\/)\.(ssh|aws|gnupg|kube)\/|secret/i;
 
 function pathOf(input: unknown): string | null {
@@ -84,6 +85,9 @@ export default function (pi: ExtensionAPI) {
       const patch = unifiedPatch(was.abs, was.text, now);
       if (!patch) return;
       mkdirSync(join(OUT, ".."), { recursive: true });
+      try {
+        if (statSync(OUT).size > MAX_LOG_BYTES) renameSync(OUT, OUT + ".1"); // the plugin tails from the end: old lines are dead weight
+      } catch {}
       appendFileSync(
         OUT,
         JSON.stringify({

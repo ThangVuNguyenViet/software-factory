@@ -136,3 +136,6 @@ html.light .hljs-type, html.light .hljs-params { color: #953800; }
   .d2h-file-diff .line-num1 { display: none; }
 }
 .hidden-note { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 8px 0; padding: 6px 8px; border: 1px solid var(--orca-border, #333); border-radius: var(--orca-radius, 6px); color: var(--orca-muted-foreground, #999); }
+
+.chips.also { align-items: center; margin-left: 8px; padding-left: 12px; border-left: 1px solid var(--orca-border, #333); }
+.chips.also .muted { opacity: .7; margin-right: 2px; }

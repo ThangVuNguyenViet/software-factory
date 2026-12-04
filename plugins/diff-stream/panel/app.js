@@ -157,7 +157,7 @@
     div.innerHTML =
       '<div class="meta"><span class="dot" aria-hidden="true"></span><span class="file">' + esc(e.file) + '</span>' + counts + flags +
       '<span class="muted">' + esc(wsName(e.workspacePath)) + ' · ' + esc(e.agent) + (e.source === 'git' ? ' (turn)' : '') + (e.host ? ' · ' + esc(e.host) : '') + (e.scratch ? ' · scratch' : '') + ' · <time data-at="' + e.at + '">' + ago(e.at) + '</time></span>' +
-      (e.kind !== 'image' ? '<button class="chip open" data-open="' + esc(e.id) + '" title="Open this file\'s diff in Orca, where you can add notes for the AI">Open diff</button>' : '') +
+      (e.kind !== 'image' && !e.host ? '<button class="chip open" data-open="' + esc(e.id) + '" title="Open this file\'s diff in Orca, where you can add notes for the AI">Open diff</button>' : '') +
       '</div><div class="body"></div>'
     var body = div.querySelector('.body')
     if (e.kind === 'image') {
