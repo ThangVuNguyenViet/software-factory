@@ -150,9 +150,19 @@ class Sweep(unittest.TestCase):
         def build(root):
             make(root, 'a', 4, 'ready-for-agent')
 
-        found = self.run_sweep(build, active=loop.MAX_ACTIVE)
+        with mock.patch.dict(os.environ, {'LOOP_MAX_ACTIVE': '2'}):
+            found = self.run_sweep(build, active=2)
         self.assertEqual(found['queue'], [])
         self.assertEqual(found['held_for_room'], 1)
+
+    def test_with_no_count_set_every_startable_ticket_is_queued(self):
+        def build(root):
+            for number in range(1, 8):
+                make(root, 'a', number, 'ready-for-agent')
+
+        with mock.patch.dict(os.environ, {'LOOP_MAX_ACTIVE': ''}):
+            found = self.run_sweep(build, active=6)
+        self.assertEqual((len(found['queue']), found['held_for_room']), (7, 0))
 
     def test_unknown_blocker_holds(self):
         found = self.run_sweep(lambda root: make(root, 'a', 2, 'ready-for-agent', '99'))
@@ -188,7 +198,8 @@ class Sweep(unittest.TestCase):
         def build(root):
             make(root, 'a', 4, 'ready-for-agent')
 
-        found = self.run_sweep(build, active=loop.MAX_ACTIVE)
+        with mock.patch.dict(os.environ, {'LOOP_MAX_ACTIVE': '3'}):
+            found = self.run_sweep(build, active=3)
         self.assertEqual((found['queue'], found['held_for_room']), ([], 1))
 
 
@@ -264,6 +275,12 @@ class Autostart(unittest.TestCase):
         self.assertEqual([t['ticket']['number'] for t in self.tasks(proposed, ['hackathon#1', 'x#9'], room=3)], [2])
         self.assertEqual(self.tasks(proposed, ['a#1', 'b#2', 'c#3', 'd#4']), [])
 
+    def test_with_no_count_every_ticket_starts(self):
+        proposed = [self.ticket(n, title=f'CareHub {n}') for n in range(1, 9)]
+        with mock.patch.dict(os.environ, {'LOOP_MAX_ACTIVE': ''}):
+            tasks = loop.autostart_tasks(proposed, ['a#1', 'b#2', 'c#3', 'd#4'], {'lanes': self.LANES}, self.AGENT)
+        self.assertEqual([t['ticket']['number'] for t in tasks if t['step'] == 'start'], list(range(1, 9)))
+
     def test_a_lane_with_nothing_to_start_and_nothing_running_gets_one_propose_task(self):
         tasks = self.tasks([self.ticket(1, title='CareHub a')], ['propose:factory'])
         self.assertEqual([(t['step'], t.get('lane')) for t in tasks], [('start', None), ('propose', 'kfc')])
@@ -290,8 +307,10 @@ class Autostart(unittest.TestCase):
         self.assertEqual(loop.lane_of(self.ticket(433, effort='kfc-headless-recommendation'), spec['lanes']), 'kfc')
         self.assertEqual(loop.lane_of(self.ticket(32, 'nestle-vn'), spec['lanes']), 'nestle')
         self.assertEqual(loop.lane_project(spec['lanes'], 'nestle'), 'nestle-vn')
-        self.assertIs(spec['launch'], True, 'owner, 2026-12-03: autostart is on; the loop starts the next unblocked tickets within max_running')
-        self.assertLessEqual(loop.max_running(spec), 4)
+        self.assertIs(spec['launch'], True, 'owner, 2026-12-03: autostart is on; the loop starts the next unblocked tickets')
+        self.assertNotIn('max_running', spec, 'owner, 2026-12-04: no count of running work; the spawn gate (memory, CPU, disk) decides')
+        with mock.patch.dict(os.environ, {'LOOP_MAX_ACTIVE': ''}):
+            self.assertEqual(loop.max_running(spec), float('inf'))
         self.assertNotIn('worker', spec, 'workers are AO sessions, not a headless command')
 
 
@@ -617,7 +636,7 @@ class Spec(unittest.TestCase):
         self.assertTrue({'housekept', 'proposal', 'stale', 'parked', 'running', 'dispatch', 'to_close', 'not_checked'} <= set(done))
         self.assertTrue(json.loads(done['housekept'])['dry'])
         written = json.loads(Path(done['dispatch']).read_text())
-        room = loop.load_spec()['autostart']['max_running']
+        room = loop.max_running(loop.load_spec()['autostart'])
         worktree_tasks = [t for t in written['tasks'] if t['step'] != 'eligibility']  # the eligibility task needs no worktree, so no room
         self.assertLessEqual(len(worktree_tasks) + len(written['running']), max(room, len(written['running'])))
         self.assertTrue(all(t['step'] in ('start', 'propose', 'eligibility') for t in written['tasks']))

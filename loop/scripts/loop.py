@@ -5,6 +5,7 @@ The loop never edits a ticket. With loop.yaml `autostart.launch: true` it starts
 with `launch: false` nothing starts without the owner's `start <n>`. A started ticket is a task the coordinator hands to an Orca worker.
 A ticket's status comes from its GitHub issue. A legacy ticket file counts only while no issue carries it."""
 import json
+import math
 import os
 import re
 import subprocess
@@ -24,15 +25,15 @@ DONE = {'resolved', 'done', 'closed', 'wontfix'}
 # A ticket on its way: built and waiting on the owner, so work that needs it can stack on its branch.
 BUILT = {'in-review'}
 OWNER = {'needs-info', 'ready-for-human', 'in-review'}
-# The loop's live sessions at once (owner, 2026-11-12: autostart within max 4). Config and LOOP_MAX_ACTIVE may lower it, never raise it.
-HARD_CAP = 4
-MAX_ACTIVE = min(HARD_CAP, int(os.environ.get('LOOP_MAX_ACTIVE', str(HARD_CAP))))
+# No count of the loop's sessions holds a ticket back (owner, 2026-12-04: "there's still 2GB of room, use those more"; was at most 4,
+# 2026-11-12). Each launch passes GOD's spawn gate instead (memory used over 17 of 18 GB, CPU or disk holds it). LOOP_MAX_ACTIVE or
+# loop.yaml autostart.max_running still set a count when one is written.
 
 
 def max_running(autostart=None):
-    """How many of the loop's sessions may run at once: loop.yaml's autostart.max_running or LOOP_MAX_ACTIVE, never above HARD_CAP."""
-    wanted = os.environ.get('LOOP_MAX_ACTIVE') or (autostart or {}).get('max_running') or HARD_CAP
-    return max(0, min(HARD_CAP, int(wanted)))
+    """How many of the loop's sessions may run at once: LOOP_MAX_ACTIVE or loop.yaml's autostart.max_running, else no count (infinity)."""
+    wanted = os.environ.get('LOOP_MAX_ACTIVE') or (autostart or {}).get('max_running')
+    return math.inf if wanted in (None, '') else max(0, int(wanted))
 # A ticket or effort untouched for longer than this may no longer say what is true.
 STALE_DAYS = 14
 FIELD = re.compile(r'^(Status|Type|Blocked by):[ \t]*(.*)$')
@@ -321,8 +322,9 @@ def sweep(every, active=None):
         why = 'Nothing blocks it' if not ticket['blockers'] else 'Its blockers are cleared: ' + ', '.join(names.get(ticket['path'], []))
         (waiting if blocked_by else startable).append({**ticket, 'stack_on': stack_on, 'blocked_by': blocked_by, 'why': why})
     active = 0 if active is None else active
-    room = max(0, MAX_ACTIVE - active)
-    return {'startable': startable, 'queue': startable[:room], 'held_for_room': len(startable[room:]), 'waiting': waiting, 'active': active}
+    room = max(0, max_running() - active)
+    queue = startable if room == math.inf else startable[:room]
+    return {'startable': startable, 'queue': queue, 'held_for_room': len(startable) - len(queue), 'waiting': waiting, 'active': active}
 
 
 def days_since_commit(base, path, now=None):
