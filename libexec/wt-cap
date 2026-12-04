@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""wt-cap: keeps a machine under its worktree cap by deleting worktrees whose PR has merged (ADR 0011, item 172, sf#521).
+
+  wt-cap [--repo DIR] [--cap N] [--dry-run]
+
+A worktree is deleted only when ALL hold: its branch's PR is merged on GitHub, `git status` is empty, and `git log @{u}..` is empty
+(a branch whose upstream was deleted after the merge counts as pushed when its HEAD is already in the default branch).
+Anything else is refused with the reason on its own line, never deleted: uncommitted files, unpushed commits, no merged PR, no
+upstream and not in the default branch. The main worktree and the one you run it from are never touched.
+--dry-run prints `would delete` lines and changes nothing. --cap N (default WT_CAP, else 12) makes it report `over cap` when the
+worktrees left still exceed N; it never deletes an unmerged worktree to get under the cap.
+WT_CAP_GH replaces the gh binary (tests). Exit 0 always except 2 when DIR is not a git repository.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+
+def git(cwd, *args):
+    return subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True, check=False)
+
+
+def worktrees(repo):
+    """[(path, branch or None)] for every worktree, main first."""
+    out, items, cur = git(repo, 'worktree', 'list', '--porcelain').stdout, [], {}
+    for line in out.splitlines() + ['']:
+        if not line:
+            if cur:
+                items.append((cur['worktree'], cur.get('branch', '').removeprefix('refs/heads/') or None))
+            cur = {}
+        else:
+            key, _, val = line.partition(' ')
+            cur[key] = val
+    return items
+
+
+def default_ref(repo):
+    for ref in ('origin/main', 'origin/master', 'main', 'master'):
+        if git(repo, 'rev-parse', '--verify', '-q', ref).returncode == 0:
+            return ref
+    return None
+
+
+def pr_merged(repo, branch):
+    gh = os.environ.get('WT_CAP_GH', 'gh')
+    try:
+        done = subprocess.run([gh, 'pr', 'list', '--head', branch, '--state', 'merged', '--json', 'number'],
+                              cwd=repo, capture_output=True, text=True, check=False)
+        return done.returncode == 0 and bool(json.loads(done.stdout or '[]'))
+    except (OSError, ValueError):
+        return False
+
+
+def judge(repo, path, branch, base):
+    """None when the worktree may go, else the one-line reason it stays."""
+    if not branch:
+        return 'detached HEAD'
+    if git(path, 'status', '--porcelain').stdout.strip():
+        return 'uncommitted files'
+    if git(path, 'rev-parse', '--verify', '-q', '@{u}').returncode == 0:
+        if git(path, 'log', '@{u}..').stdout.strip():
+            return 'unpushed commits'
+    elif not base or git(path, 'merge-base', '--is-ancestor', 'HEAD', base).returncode != 0:
+        return 'unpushed commits (no upstream)'
+    if not pr_merged(repo, branch):
+        return 'PR not merged'
+    return None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--repo', default='.')
+    ap.add_argument('--cap', type=int, default=int(os.environ.get('WT_CAP', 12)))
+    ap.add_argument('-n', '--dry-run', action='store_true')
+    args = ap.parse_args()
+    top = git(args.repo, 'rev-parse', '--show-toplevel')
+    if top.returncode:
+        print(f'wt-cap: {args.repo} is not a git repository', file=sys.stderr)
+        return 2
+    here = os.path.realpath(top.stdout.strip())
+    items = worktrees(args.repo)
+    base = default_ref(args.repo)
+    left = len(items)
+    for path, branch in items[1:]:
+        if os.path.realpath(path) == here:
+            print(f'keep {path}: current worktree')
+            continue
+        why = judge(args.repo, path, branch, base)
+        if why:
+            print(f'refuse {path} ({branch}): {why}')
+        elif args.dry_run:
+            print(f'would delete {path} ({branch})')
+            left -= 1
+        else:
+            done = git(args.repo, 'worktree', 'remove', path)  # no --force: git itself also refuses a dirty tree
+            if done.returncode:
+                print(f'refuse {path} ({branch}): {done.stderr.strip()}')
+            else:
+                print(f'deleted {path} ({branch})')
+                left -= 1
+    if left > args.cap:
+        print(f'over cap: {left} worktrees, cap {args.cap}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

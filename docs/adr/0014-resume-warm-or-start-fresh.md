@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded for the primary thread by ADR 0019
 date: 2026-12-04
 decided-by: owner (GOD redesign grill, round 2: "okay agree to all")
 ---

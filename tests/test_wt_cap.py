@@ -1,0 +1,93 @@
+"""libexec/wt-cap: deletes only merged, clean, pushed worktrees (ADR 0011, sf#521). Real git in temp dirs."""
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+WT_CAP = Path(__file__).resolve().parent.parent / 'libexec' / 'wt-cap'
+
+
+def git(cwd, *a):
+    subprocess.run(['git', '-c', 'user.email=t@t', '-c', 'user.name=t', *a], cwd=cwd, check=True, capture_output=True)
+
+
+class WtCap(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = Path(self.tmp.name)
+        self.remote, self.repo = t / 'remote.git', t / 'repo'
+        git(t, 'init', '--bare', '-b', 'main', str(self.remote))
+        git(t, 'clone', str(self.remote), str(self.repo))
+        git(self.repo, 'checkout', '-b', 'main')
+        (self.repo / 'a').write_text('a')
+        git(self.repo, 'add', '.')
+        git(self.repo, 'commit', '-m', 'init')
+        git(self.repo, 'push', '-u', 'origin', 'main')
+        self.gh = t / 'gh'
+        self.gh.write_text('#!/bin/sh\ncase "$*" in *"--head $MERGED_BRANCH "*) echo \'[{"number":1}]\';; *) echo "[]";; esac\n')
+        self.gh.chmod(0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def worktree(self, name, push=True):
+        path = Path(self.tmp.name) / name
+        git(self.repo, 'worktree', 'add', '-b', name, str(path))
+        (path / name).write_text(name)
+        git(path, 'add', '.')
+        git(path, 'commit', '-m', name)
+        if push:
+            git(path, 'push', '-u', 'origin', name)
+        return path
+
+    def run_cap(self, *args, merged=''):
+        env = dict(os.environ, WT_CAP_GH=str(self.gh), MERGED_BRANCH=merged)
+        return subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), *args], capture_output=True, text=True, env=env).stdout
+
+    def test_deletes_merged_clean_worktree(self):
+        p = self.worktree('done')
+        out = self.run_cap(merged='done')
+        self.assertIn('deleted', out)
+        self.assertFalse(p.exists())
+
+    def test_refuses_unpushed_commits(self):
+        p = self.worktree('wip')
+        (p / 'more').write_text('x')
+        git(p, 'add', '.')
+        git(p, 'commit', '-m', 'more')
+        out = self.run_cap(merged='wip')
+        self.assertIn('unpushed commits', out)
+        self.assertTrue(p.exists())
+
+    def test_refuses_no_upstream(self):
+        p = self.worktree('local', push=False)
+        self.assertIn('no upstream', self.run_cap(merged='local'))
+        self.assertTrue(p.exists())
+
+    def test_refuses_uncommitted_files(self):
+        p = self.worktree('dirty')
+        (p / 'junk').write_text('x')
+        self.assertIn('uncommitted files', self.run_cap(merged='dirty'))
+        self.assertTrue(p.exists())
+
+    def test_refuses_unmerged_pr(self):
+        p = self.worktree('open')
+        self.assertIn('PR not merged', self.run_cap())
+        self.assertTrue(p.exists())
+
+    def test_dry_run_changes_nothing(self):
+        p = self.worktree('done')
+        out = self.run_cap('--dry-run', merged='done')
+        self.assertIn('would delete', out)
+        self.assertTrue(p.exists())
+
+    def test_reports_over_cap(self):
+        self.worktree('a1')
+        self.assertIn('over cap', self.run_cap('--cap', '1'))
+
+
+if __name__ == '__main__':
+    unittest.main()

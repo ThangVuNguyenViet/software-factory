@@ -9,7 +9,15 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 from dispatcher import ledger, prs, steps  # noqa: E402
-from test_dispatch_tracer import REPO, Dispatch, issue  # noqa: E402
+from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
+from test_dispatch_tracer import issue as tracer_issue  # noqa: E402
+
+
+def issue(comments=(), **kw):
+    """The tracer's issue (each approved:<gate> label with its answer comment) plus extra comments such as the workers block."""
+    made = tracer_issue(**kw)
+    made['comments'] += list(comments)
+    return made
 
 DIFF = 'diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n'
 OTHER = DIFF.replace('x = 2', 'x = 3')

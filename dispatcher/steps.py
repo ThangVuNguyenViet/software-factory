@@ -186,6 +186,8 @@ def next_action(task, config: Config, now: float = 0.0):
         return PostCard(step.gate)
     if missing:
         return Wait(f'{step.name} needs {", ".join(missing)}')
+    if any(w.role == step.role and w.dispatch == 'pending' for w in task.workers):
+        return Wait(f'{step.role} worker-start was not confirmed; check Orca and fix the workers block by hand')
     if step.role == 'verifier':
         return _verify(task, config, step)
     mine = [w for w in task.workers if w.role == step.role]
