@@ -50,7 +50,8 @@ def gate_card(task, gate: str) -> dict:
     verb, go, change = verbs[gate]
     ask = {'question': _fit(verb, task.title),
            'options': [dict(zip(('label', 'detail'), o.split(' | '))) for o in (go, change, 'Hold | not now')], 'recommended': 0}
-    return {'task': task.id, 'title': task.title, 'gate': gate, 'context': f'{clip(task.title, 200)}\nStep: {gate}.',
+    session = f'\nSession to open: {task.session_name(task.primary)}' if task.primary else ''
+    return {'task': task.id, 'title': task.title, 'gate': gate, 'context': f'{clip(task.title, 150)}\nStep: {gate}.{session}',
             'asks': [ask], 'files': [], 'refs': [f'https://github.com/{task.repo}/issues/{task.number}']}
 
 
@@ -59,16 +60,37 @@ def _fit(verb: str, title: str) -> str:
     return f'{verb} "{clip(title, room)}"?'
 
 
-def path_for(outbox: Path, task) -> Path:
-    return Path(outbox) / f'{task.repo.replace("/", "__")}-{task.number}.json'
+def path_for(outbox: Path, task, kind: str = '') -> Path:
+    return Path(outbox) / f'{task.repo.replace("/", "__")}-{task.number}{"-" + kind if kind else ""}.json'
 
 
-def write(outbox: Path, task, card: dict) -> bool:
+def clear(outbox: Path, task) -> None:
+    """Drop the task's gate card: its open questions were answered (on the card or typed in the session), so they are replaced."""
+    path_for(outbox, task).unlink(missing_ok=True)
+
+
+def scrub(text: str) -> str:
+    return OPAQUE.sub('…', text)
+
+
+def stuck_card(task, ref, machine: str, prompt: str) -> dict:
+    """The card for a worker parked on a prompt only the owner can answer (trust, sign-in, permission, a menu)."""
+    shown = clip(' / '.join(l.strip() for l in scrub(prompt).splitlines() if l.strip()), 160)
+    ask = {'question': 'A worker is waiting on a prompt. What now?',
+           'options': [{'label': 'Open session', 'detail': 'answer the prompt there'},
+                       {'label': 'Stop worker', 'detail': 'I will restart it myself'}, {'label': 'Hold', 'detail': 'not now'}],
+           'recommended': 0}
+    return {'task': task.id, 'title': task.title, 'gate': 'stuck',
+            'context': f'{clip(task.title, 80)}\nWorker {ref.role} on {machine} shows: {shown}\nSession to open: {task.session_name(ref)}',
+            'asks': [ask], 'files': [], 'refs': [f'https://github.com/{task.repo}/issues/{task.number}']}
+
+
+def write(outbox: Path, task, card: dict, kind: str = '') -> bool:
     """Write the card; False when the same card is already there. Refuses a card Orca's lint would flag."""
     problems = lint(card)
     if problems:
         raise CardError(f'{task.id}: ' + '; '.join(problems))
-    path = path_for(outbox, task)
+    path = path_for(outbox, task, kind)
     text = json.dumps(card, indent=1, sort_keys=True) + '\n'
     if path.exists() and path.read_text() == text:
         return False

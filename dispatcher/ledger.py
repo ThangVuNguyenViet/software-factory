@@ -29,6 +29,7 @@ class WorkerRef:
     machine: str
     role: str
     step: str
+    sent: Tuple[str, ...] = ()    # steps this worker has been told about (its brief or a resume message)
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,14 @@ class Task:
     workers_comment: Optional[int] = None
     step_labels: Tuple[str, ...] = ()
 
+    @property
+    def primary(self) -> Optional[WorkerRef]:
+        """The task's primary thread (ADR 0019): the first worker, started at the grill and kept for the whole task."""
+        return self.workers[0] if self.workers else None
+
+    def session_name(self, ref: WorkerRef) -> str:
+        return f'{self.repo.split("/")[1]}-{self.number}-{ref.role}'
+
 
 def gh(*args) -> str:
     done = subprocess.run(['gh', *args], capture_output=True, text=True, check=False)
@@ -60,7 +69,7 @@ def parse_block(comments) -> Tuple[tuple, dict, Optional[int]]:
             m = re.search(r'```json\n(.*?)\n```', c['body'], re.S)
             data = json.loads(m.group(1)) if m else {}
             cid = re.search(r'issuecomment-(\d+)', c.get('url', ''))
-            workers = tuple(WorkerRef(**w) for w in data.get('workers', []))
+            workers = tuple(WorkerRef(**{**w, 'sent': tuple(w.get('sent', ()))}) for w in data.get('workers', []))
             return workers, data.get('artifacts', {}), int(cid.group(1)) if cid else None
     return (), {}, None
 
@@ -128,8 +137,7 @@ def record_approval(task: Task, gate: str, answer: str, by: str, config: stepmod
     return replace(task, approvals=task.approvals | {gate})
 
 
-def record_worker(task: Task, ref: WorkerRef) -> Task:
-    workers = task.workers + (ref,)
+def _write_block(task: Task, workers: Tuple[WorkerRef, ...]) -> Task:
     body = (WORKERS_MARK + '\n```json\n' + json.dumps({'workers': [w.__dict__ for w in workers], 'artifacts': task.artifacts},
                                                       indent=1) + '\n```')
     if task.workers_comment:
@@ -137,6 +145,16 @@ def record_worker(task: Task, ref: WorkerRef) -> Task:
     else:
         gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', body)
     return replace(task, workers=workers)
+
+
+def record_worker(task: Task, ref: WorkerRef) -> Task:
+    return _write_block(task, task.workers + (ref,))
+
+
+def record_sent(task: Task, ref: WorkerRef, step: str) -> Task:
+    """Note that `ref` has been told about `step`, so the next tick does not send it again."""
+    told = replace(ref, sent=ref.sent + ((step,) if step not in ref.sent else ()))
+    return _write_block(task, tuple(told if w.dispatch == ref.dispatch else w for w in task.workers))
 
 
 def missing_gate_step(task: Task, config: stepmod.Config) -> Optional[str]:

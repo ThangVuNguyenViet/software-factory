@@ -1,9 +1,16 @@
-"""The Orca seam: the only module that runs `orca`. This ticket starts workers; resume, run-use and warm rules come later."""
+"""The Orca seam: the only module that runs `orca`. Starts workers in the machine's long-lived dispatcher Run, resumes them (run-use
+before every send, ADR 0004), decides resume or fresh (ADR 0014; the primary thread always resumes, ADR 0019) and reads a stuck
+worker's screen."""
 from __future__ import annotations
 
+import json
 import re
 import subprocess
+import time
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 from .ledger import Task, WorkerRef
 
@@ -12,10 +19,37 @@ class OrcaError(Exception):
     pass
 
 
+PRIMARY_BRIEF = ('You are this task\'s primary thread (ADR 0019): you run the grill, the spec, the prototype, the build, the fixes and '
+                 'the review page, in that order, and the owner may open this session any time.\n'
+                 'Grill with batch-grill-me; each round is also a card in the dispatcher outbox. An answer the owner types here counts '
+                 'like a card answer: record it with `bin/dispatch approve <task> <gate> --answer "<answer>"`, which replaces the card.\n'
+                 'Research and the independent review are your children (a subagent or a child worker), never separate tasks.\n'
+                 'Later steps arrive here as messages from the dispatcher.\n')
+
+
 def brief(task: Task, role: str, step: str, answers: str = '') -> str:
     return (f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
-            f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n{answers}')
+            f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
+            f'{PRIMARY_BRIEF if role == "grill" else ""}{answers}')
+
+
+def message(task: Task, step: str, role: str) -> str:
+    return (f'Task {task.id}: the task is now at step {step} (role {role}).\n'
+            f'Read the issue for the owner\'s answers first: gh issue view {task.number} -R {task.repo}\n'
+            f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n')
+
+
+def _orca(cmd, machine: str = 'local') -> str:
+    full = ['orca', *cmd]
+    done = subprocess.run(full, capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise OrcaError(f'{" ".join(full)}: {(done.stderr or done.stdout).strip()}')
+    return done.stdout
+
+
+def _env(machine: str) -> list:
+    return [] if machine == 'local' else ['--environment', machine]
 
 
 def start(task: Task, role: str, step: str, agent: str, machine: str, run, state: Path) -> WorkerRef:
@@ -23,16 +57,97 @@ def start(task: Task, role: str, step: str, agent: str, machine: str, run, state
     briefs.mkdir(parents=True, exist_ok=True)
     file = briefs / f'{task.repo.replace("/", "__")}-{task.number}-{role}.md'
     file.write_text(brief(task, role, step))
-    cmd = ['orca', 'orchestration', 'worker-start', '--spec-file', str(file), '--agent', agent, '--worktree', 'new-top-level',
+    cmd = ['orchestration', 'worker-start', '--spec-file', str(file), '--agent', agent, '--worktree', 'new-top-level',
            '--name', f'{task.repo.split("/")[1]}-{task.number}-{role}', '--repo', f'name:{task.repo.split("/")[1]}',
-           '--task-title', task.title[:80], '--json']
+           '--task-title', task.title[:80], '--json', *_env(machine)]
     if run:
         cmd += ['--run', run]
-    done = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if done.returncode:
-        raise OrcaError(f'{" ".join(cmd)}: {done.stderr.strip()}')
-    ctx = re.search(r'ctx_[0-9a-f]+', done.stdout)
+    out = _orca(cmd)
+    ctx = re.search(r'ctx_[0-9a-f]+', out)
     if not ctx:
-        raise OrcaError(f'worker-start printed no dispatch id: {done.stdout.strip()[:200]}')
-    run_id = re.search(r'run_[0-9a-f]+', done.stdout)
-    return WorkerRef(dispatch=ctx.group(0), run=run_id.group(0) if run_id else run, machine=machine, role=role, step=step)
+        raise OrcaError(f'worker-start printed no dispatch id: {out.strip()[:200]}')
+    run_id = re.search(r'run_[0-9a-f]+', out)
+    return WorkerRef(dispatch=ctx.group(0), run=run_id.group(0) if run_id else run, machine=machine, role=role, step=step, sent=(step,))
+
+
+@dataclass(frozen=True)
+class Status:
+    """What `orca orchestration worker-show --json` says about one worker. Fields Orca does not give stay None."""
+    live: bool
+    stage: str
+    run: Optional[str]
+    terminal: Optional[str]
+    finished_at: Optional[float]      # epoch seconds
+    context_tokens: Optional[int]
+
+    @property
+    def awaiting_agent(self) -> bool:
+        return self.stage == 'awaiting_agent'
+
+
+def _epoch(value) -> Optional[float]:
+    if value in (None, ''):
+        return None
+    if isinstance(value, (int, float)):
+        return value / 1000 if value > 1e12 else float(value)
+    try:
+        return datetime.fromisoformat(str(value).replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return None
+
+
+def status(ref: WorkerRef) -> Status:
+    out = _orca(['orchestration', 'worker-show', '--dispatch', ref.dispatch, '--json', *_env(ref.machine)])
+    try:
+        data = json.loads(out)
+    except ValueError:
+        raise OrcaError(f'worker-show for {ref.dispatch} printed no JSON: {out.strip()[:200]}')
+    d = data.get('result', data)
+    tokens = d.get('contextTokens')
+    return Status(live=d.get('liveness') == 'live', stage=d.get('stage') or '', run=d.get('runId'), terminal=d.get('terminal'),
+                  finished_at=_epoch(d.get('finishedAt') or d.get('settledAt')),
+                  context_tokens=tokens if isinstance(tokens, int) else None)
+
+
+def warm(st: Status, now: float, warm_minutes: int, small_tokens: int) -> bool:
+    """ADR 0014: live, or finished less than `warm_minutes` ago, or context under `small_tokens`. Unknown values never count as warm."""
+    if st.live:
+        return True
+    if st.finished_at is not None and now - st.finished_at < warm_minutes * 60:
+        return True
+    return st.context_tokens is not None and st.context_tokens < small_tokens
+
+
+def choose(task: Task, ref: WorkerRef, st: Status, now: float, warm_minutes: int, small_tokens: int) -> str:
+    """'resume' or 'fresh'. The primary thread always resumes, warm or cold (ADR 0019); any other worker follows ADR 0014."""
+    if ref == task.primary or warm(st, now, warm_minutes, small_tokens):
+        return 'resume'
+    return 'fresh'
+
+
+def resume(task: Task, ref: WorkerRef, step: str, role: str, st: Status, state: Path) -> None:
+    """Bind this caller to the worker's Run, then send. The Run comes first, every time (ADR 0004): a send from a caller bound to
+    another Run is refused as consumer_fenced."""
+    run = ref.run or st.run
+    if not run:
+        raise OrcaError(f'{ref.dispatch} has no Run to bind')
+    msgs = Path(state) / 'briefs'
+    msgs.mkdir(parents=True, exist_ok=True)
+    file = msgs / f'{task.repo.replace("/", "__")}-{task.number}-{ref.role}-{step}-message.md'
+    file.write_text(message(task, step, role))
+    _orca(['orchestration', 'run-use', '--id', run, *_env(ref.machine)])
+    _orca(['orchestration', 'send', '--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
+           '--body-file', str(file), '--type', 'dispatch', '--run', run, *_env(ref.machine)])
+
+
+PROMPTS = re.compile(r'trust|sign[ -]?in|log[ -]?in|authenticat|permission|allow|approve|\(y/n\)|\[y/n\]|press enter|'
+                     r'^\s*[❯>]\s*\d\.|^\s*\d\.\s+(yes|no)\b|select', re.I | re.M)
+
+
+def stuck_prompt(ref: WorkerRef, st: Status) -> Optional[str]:
+    """The prompt text when a not-ready worker's screen shows one (trust, sign-in, permission, a menu), else None."""
+    if not st.terminal:
+        return None
+    out = _orca(['terminal', 'read', '--terminal', st.terminal, '--screen', *_env(ref.machine)])
+    lines = [l for l in out.splitlines() if l.strip()]
+    return '\n'.join(lines[-8:]) if PROMPTS.search(out) else None
