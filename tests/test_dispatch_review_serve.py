@@ -195,7 +195,7 @@ class Open(Dispatch):
                         comments=[block([], {'pr': '12', 'review-page': str(page)})]), prs={'12': pr()})
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
-        opened = self.calls('open')[0][1]
+        opened = self.calls('open')[0][-1]
         self.assertRegex(opened, r'^http://localhost:\d+/[\w-]+/$')
         self.run_cli('tick')
         self.assertEqual(len(self.calls('open')), 1)
@@ -211,7 +211,7 @@ class Open(Dispatch):
         self.seed(issue(step='merge-gate', labels=['approved:grill'],
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': str(page)})]), prs={'12': pr()})
         self.run_cli('tick')
-        return self.calls('open')[0][1]
+        return self.calls('open')[0][-1]
 
     def test_a_comment_is_sent_to_the_primary_thread_and_its_reply_shows_on_the_page(self):
         url = self.serve()

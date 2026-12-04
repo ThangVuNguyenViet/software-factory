@@ -107,3 +107,7 @@ The decision happens in Orca. Name the page's path (`~/review-staging/<repo>-pr-
 **Nothing goes to GitHub.** Do not commit the page or its pictures, do not link or embed them in the PR body, and never upload them to a public host. Never put private URLs, tokens or customer data in the page.
 
 In `worker_done`, report the PR head SHA, the review verdict line (or "Review: none"), the merge command, the page's path and size, and the coverage line: this is where the information the page no longer carries lives.
+
+## Opening the page
+
+A page the owner should see opens in Google Chrome with focus: `open -a 'Google Chrome' <url>` (plain `open <url>` when Chrome is missing). The dispatcher does this itself once the page is recorded with `bin/dispatch worker-done`.
