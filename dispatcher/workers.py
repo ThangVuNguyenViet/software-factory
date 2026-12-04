@@ -126,14 +126,12 @@ STATE_BRIEF = ('At every owner gate and at worker_done, write the state comment 
                '[--notes "<what a new session must know>"]`. Nothing a later step needs may live only in this session.\n')
 
 
-<<<<<<< HEAD
 CRITIC_NUDGE = ('Verify waits on your critic decision and none is recorded for your PR. Judge your own diff by size and risk, then run '
                 '~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --decision big|small --why "<size and risk>".\n')
-=======
+
 ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card: run `bin/dispatch ask <task> --question "<one line ending in ?>" '
              '--options "<recommended> (recommended),<choice>,<choice>" --worker <your dispatch id>` (comma-separated, recommended first). It opens a page '
              'in his Chrome and his answer comes back to you as a message; end your turn and wait for it. `orca orchestration ask` is for agent-to-agent questions only.\n')
->>>>>>> origin/ThangVuNguyenViet/software-factory-605-build
 
 
 def _message(task: Task, step: str, role: str) -> str:
