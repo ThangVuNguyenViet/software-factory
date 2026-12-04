@@ -12,7 +12,9 @@ from typing import List, Tuple
 def _argv(machine: str, path: str, dry_run: bool, itemize: bool) -> list:
     src = os.path.expanduser(path)
     slash = '/' if os.path.isdir(src) else ''
-    flags = '-a' + ('n' if dry_run else '') + 'c'     # -c: compare content, not mtimes, so a touched file is no drift
+    # -L: copy what a symlink points to. The Mac's skills are symlinks (some absolute, into /Users/...), which would arrive broken on
+    # another machine or clash with the real folder already there. -c: compare content, not mtimes, so a touched file is no drift.
+    flags = '-aL' + ('n' if dry_run else '') + 'c'
     return ['rsync', flags, *(['--itemize-changes'] if itemize else []), src + slash, f'{machine}:{path}{slash}']
 
 
