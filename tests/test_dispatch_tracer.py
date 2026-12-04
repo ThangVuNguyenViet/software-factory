@@ -41,6 +41,7 @@ elif args[:2] == ['issue', 'comment']:
         sys.stderr.write('HTTP 502'); sys.exit(1)
     cid = len(i['comments']) + 100
     i['comments'].append({'body': flag('--body'), 'url': f'https://x/issues/{i["number"]}#issuecomment-{cid}'})
+    out = i['comments'][-1]['url'] + '\n'
 elif args[:1] == ['label']:
     pass
 elif args[:3] == ['api', '-X', 'PATCH']:
@@ -66,8 +67,14 @@ print(json.dumps({'dispatch': {'id': 'ctx_abc123def456'}, 'run': {'id': 'run_012
 '''
 
 
-def issue(number=7, step='grill', labels=(), title='Add the export button', body='Export the table as CSV.', comments=()):
+def issue(number=7, step='grill', labels=(), title='Add the export button', body='Export the table as CSV.', comments=(),
+          answers=True):
+    """An issue; each approved:<gate> label gets its answer comment (as bin/dispatch approve writes it) unless answers=False
+    or the comments are given."""
     names = [f'step:{step}', *labels]
+    if answers and not comments:
+        comments = [{'body': f'Approved {l[9:]} by owner on 2026-12-04:\n\n> Go', 'url': f'https://x/issues/{number}#issuecomment-{k}'}
+                    for k, l in enumerate(labels) if l.startswith('approved:')]
     return {'number': number, 'title': title, 'body': body, 'labels': [{'name': n} for n in names], 'comments': list(comments)}
 
 
@@ -225,7 +232,7 @@ class CriticHoles(Dispatch):
 
     def test_an_approved_label_without_the_answer_comment_does_not_pass_the_gate(self):
         # any agent or a crash between approve's label and its comment leaves the label alone
-        self.seed(issue(labels=['approved:grill']))
+        self.seed(issue(labels=['approved:grill'], answers=False))
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['post-card'], done.stdout)
         self.assertEqual(self.labels(), {'step:grill', 'approved:grill'})
