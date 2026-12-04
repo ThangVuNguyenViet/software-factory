@@ -13,6 +13,8 @@
                                                                (--dry-run: its own agent that ticks with --dry-run; --no-load: write the plist only)
   dispatch approve <owner/repo#n> <gate> --answer TEXT [--by W] record the owner's answer: label approved:<gate> plus the answer comment
   dispatch grill-ready <owner/repo#n> --url URL                the grill thread's page is up: the next tick posts the one-line "Grill ready" card
+  dispatch verify-failed <owner/repo#n> --why TEXT            the verifier found a problem: the task goes back to build (the on_fail edge); after max_rework
+                                                               returns (failed verifies and Send backs, dispatcher.yaml) it stops with needs:owner and one card
   dispatch worker-done <owner/repo#n> --role R [--pr N] [--review-page PATH] [--machine local|brother-vm]
                                                                record a worker's worker_done: the role is done, its PR and review page are kept
   dispatch report <owner/repo#n> --worker CTX --file F [--run R] check a worker's report against the readable format (dispatcher/fmt.py):
@@ -277,6 +279,11 @@ def tick_task(task, config, state, tasks=()) -> int:
             reviewserve.stop(state, task)
             say(task, 'merge', head=task.head, via=merge.command(task.repo, task.artifacts['pr'], task.head, task.docs_only)[1])
             return 0
+        elif isinstance(act, steps.StopTask):
+            task = ledger.stop(task, act.reasons)
+            wrote = cards.write(state / 'outbox', task, cards.rework_card(task, act.reasons), config.format, kind='rework')
+            say(task, 'stop', returns=len(act.reasons), written=wrote)
+            return 0
         elif isinstance(act, steps.PostCard):
             task = fetch_page(task)
             wrote = cards.write(state / 'outbox', task, cards.gate_card(task, act.gate), config.format)
@@ -374,6 +381,8 @@ def reply(config, state: Path, item: str, answer: str, event) -> int:
     repo, _, _ = task_id.partition('#')
     task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
     path = cards.path_for(state / 'outbox', task) if task else None
+    if task is not None and task.stopped and cards.path_for(state / 'outbox', task, 'rework').exists():
+        path = cards.path_for(state / 'outbox', task, 'rework')      # a stopped task's open card is the rework card (#559)
     if task is None or not path.exists():
         print(json.dumps({'task': task_id, 'action': 'reply', 'handled': False, 'why': 'no open card'}))
         return 0
@@ -383,6 +392,8 @@ def reply(config, state: Path, item: str, answer: str, event) -> int:
         print(json.dumps({'task': task.id, 'action': 'reply', 'handled': False, 'why': 'free text'}))
         return 0
     gate = card.get('gate')
+    if gate == 'rework':
+        return answer_rework(config, state, task, label)
     if label in frontdesk.APPROVES and gate in steps.GATES:
         ledger.record_approval(task, gate, answer, 'owner', config)
         cards.clear(state / 'outbox', task)
@@ -396,6 +407,41 @@ def reply(config, state: Path, item: str, answer: str, event) -> int:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(label)
     return tick(config, state)
+
+
+def answer_rework(config, state: Path, task, label: str) -> int:
+    """The owner's answer on the stopped-task card (#559): Send back resets the count, Close closes the issue, Hold only notes it."""
+    if label == 'Send back':
+        reasons = task.returns
+        task = ledger.reset_rework(task, config)
+        step = config.step(task.step)
+        ref = primary_ref(task)
+        if ref and not (step and step.role):        # no worker role on this step to resume: tell the primary thread
+            body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-reset.md'
+            body.parent.mkdir(parents=True, exist_ok=True)
+            body.write_text('The owner sent this back after repeated failures. The count starts again. What failed:\n\n'
+                            + ''.join(f'- {r.splitlines()[0]}\n' for r in reasons[-3:]))
+            workers.send(ref, f'Sent back: {task.title}'[:140], body)
+    elif label == 'Close':
+        ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Close".')
+        ledger.gh('issue', 'close', str(task.number), '-R', task.repo)
+    else:
+        ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "{label}".')
+    if label != 'Hold':
+        cards.clear_rework(state / 'outbox', task)
+    print(json.dumps({'task': task.id, 'action': 'rework-answer', 'label': label, 'handled': True}))
+    return tick(config, state) if label == 'Send back' else 0
+
+
+def verify_failed(config, task, why: str) -> int:
+    """The verifier found a problem: back to build along the on_fail edge. The move comment is the count's record."""
+    step = config.step(task.step)
+    if step is None or step.role != 'verifier' or not step.on_fail:
+        print(f'dispatch: {task.id} is at {task.step}, not at a verify step', file=sys.stderr)
+        return 2
+    task = ledger.move(task, step.on_fail, f'verify failed: {why.strip().splitlines()[0] if why.strip() else "no reason given"}', config)
+    print(json.dumps({'task': task.id, 'action': 'verify-failed', 'to': step.on_fail, 'returns': len(task.returns) + 1}))
+    return 0
 
 
 def main(argv=None) -> int:
@@ -427,6 +473,9 @@ def main(argv=None) -> int:
     ap_launchd.add_argument('--plist-dir')
     ap_launchd.add_argument('--dry-run', action='store_true', help='the dry-run agent: ticks with --dry-run, its own label')
     ap_launchd.add_argument('--no-load', action='store_true', help='write the plist only; launchctl is not called')
+    ap_vf = sub.add_parser('verify-failed')
+    ap_vf.add_argument('task')
+    ap_vf.add_argument('--why', required=True)
     ap_ready = sub.add_parser('grill-ready')
     ap_ready.add_argument('task')
     ap_ready.add_argument('--url', required=True)
@@ -527,6 +576,8 @@ def main(argv=None) -> int:
             ledger.record_artifacts(task, {k: v for k, v in found.items() if v}, done_role=args.role)
             print(json.dumps({'task': task.id, 'action': 'worker-done', 'role': args.role}))
             return 0
+        if args.cmd == 'verify-failed':
+            return verify_failed(config, task, args.why)
         if args.cmd == 'grill-ready':
             ledger.record_artifacts(task, {'grill-page': args.url})
             print(json.dumps({'task': task.id, 'action': 'grill-ready'}))

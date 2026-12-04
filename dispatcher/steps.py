@@ -76,6 +76,7 @@ class Config:
     warm_minutes: int = 60            # ADR 0014: resume a non-primary worker finished less than this long ago
     small_context_tokens: int = 50000  # ... or whose context is under this
     format: fmt.Limits = fmt.Limits()
+    max_rework: int = 3               # returns to a step (failed verify, Send back) before the task stops for the owner (#559)
 
     @property
     def agent(self) -> str:
@@ -141,6 +142,9 @@ def parse(data: dict) -> Config:
         errors.append(f'gate "{gate}" is on two steps')
     if errors:
         raise ConfigError('dispatcher.yaml: ' + '; '.join(errors))
+    max_rework = data.get('max_rework', 3)
+    if not isinstance(max_rework, int) or isinstance(max_rework, bool) or max_rework < 1:
+        raise ConfigError('dispatcher.yaml: max_rework must be a whole number of 1 or more')
     machines = data.get('machines') or {'local': {}}
     for name in machines:
         if name not in ('local', 'brother-vm'):
@@ -155,7 +159,7 @@ def parse(data: dict) -> Config:
                             for m, v in machines.items()},
                   warm_minutes=(data.get('resume') or {}).get('warm_minutes', 60),
                   small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
-                  format=fmt.Limits.from_dict(data.get('format')))
+                  format=fmt.Limits.from_dict(data.get('format')), max_rework=max_rework)
 
 
 def load_config(path=None) -> Config:
@@ -224,6 +228,11 @@ class Merge:
 
 
 @dataclass(frozen=True)
+class StopTask:
+    reasons: tuple    # what failed each time, oldest first
+
+
+@dataclass(frozen=True)
 class Wait:
     reason: str
 
@@ -239,6 +248,10 @@ def next_action(task, config: Config, now: float = 0.0):
     step = config.step(task.step)
     if step is None:
         return Wait(f'unknown step "{task.step}"')
+    if task.stopped:
+        return Wait('stopped for the owner (needs:owner): Send back, Hold or Close on the card')
+    if len(task.returns) >= config.max_rework and not (step.kind == 'owner-gate' and step.gate in task.approvals):
+        return StopTask(task.returns)
     if task.docs_only and step.name in ('verify', 'merge-gate'):
         return Merge('docs-only PR (ADR 0018)')
     if step.role == 'prototype' and 'prototype' in task.approvals:
