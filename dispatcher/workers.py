@@ -113,7 +113,7 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
     if role == 'retro':
         return retro_brief(task, answers)
     return with_task_id(task, f'{PRIMARY_BRIEF + cold_brief(task, step) if cold else ""}'
-            f'{STATE_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{verifier_line(role)}'
+            f'{STATE_BRIEF}{ASK_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{verifier_line(role)}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
@@ -123,6 +123,11 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
 STATE_BRIEF = ('At every owner gate and at worker_done, write the state comment on the issue (ADR 0023): `bin/dispatch state <task> --at '
                '<gate or worker-done> --decided "<the owner\'s words>" --done "<PR, head, page>" --next "<what happens next>" '
                '[--notes "<what a new session must know>"]`. Nothing a later step needs may live only in this session.\n')
+
+
+ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card: run `bin/dispatch ask <task> --question "<one line ending in ?>" '
+             '--options "<recommended> (recommended),<choice>,<choice>" --worker <your dispatch id>` (comma-separated, recommended first). It opens a page '
+             'in his Chrome and his answer comes back to you as a message; end your turn and wait for it. `orca orchestration ask` is for agent-to-agent questions only.\n')
 
 
 def _message(task: Task, step: str, role: str) -> str:
@@ -136,7 +141,7 @@ def message(task: Task, step: str, role: str) -> str:
     return with_task_id(task, _message(task, step, role))
 
 
-NEEDS_CALLER = {'send', 'worker-start', 'run-use'}
+NEEDS_CALLER = {'send', 'worker-start', 'run-use', 'reply'}
 
 
 def _caller(cmd) -> list:
@@ -307,6 +312,11 @@ def stuck_prompt(ref: WorkerRef, st: Status) -> Optional[str]:
 def send(ref: WorkerRef, subject: str, body_file: Path) -> None:
     """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004)."""
     _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file)])
+
+
+def reply(message_id: str, text: str) -> None:
+    """Answer a worker's `orchestration ask` with the owner's answer (the id of its mail)."""
+    _orca(['orchestration', 'reply', '--id', str(message_id), '--body', text])
 
 
 def open_thread(ref: WorkerRef) -> None:

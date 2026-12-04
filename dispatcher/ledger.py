@@ -25,6 +25,8 @@ RETURN = re.compile(r'^dispatch: (\S+) -> (\S+): ?(.*)', re.S)
 SENDBACK = re.compile(r'^Owner answered "Send back"[.:]?\s*(.*)', re.S)
 RESET = 'Rework count reset by owner.'
 STOPPED = 'needs:owner'
+ASK_MARK = '<!-- dispatch:ask id='
+ASK_ANSWER_MARK = '<!-- dispatch:ask-answer id='
 
 
 class GateRefused(Exception):
@@ -78,6 +80,8 @@ class Task:
     retro: bool = False             # a retro task: label retro; it gets no retro of its own
     returns: Tuple[str, ...] = ()   # why each return to an earlier step happened since the owner last reset the count (#559)
     stopped: bool = False           # label needs:owner: the task hit max_rework and waits for the owner
+    asks: Tuple[dict, ...] = ()     # questions a worker put on the issue with `dispatch ask` (a comment with the ask marker), oldest first
+    ask_answers: frozenset = frozenset()   # ids of those asks the owner has answered (an ask-answer comment)
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
 
     @property
@@ -105,6 +109,25 @@ def parse_block(comments) -> Tuple[tuple, dict, Optional[int]]:
             workers = tuple(WorkerRef(**{**w, 'sent': tuple(w.get('sent', ())), 'finished': tuple(w.get('finished', ()))}) for w in data.get('workers', []))
             return workers, data.get('artifacts', {}), int(cid.group(1)) if cid else None
     return (), {}, None
+
+
+def parse_asks(comments) -> Tuple[tuple, frozenset]:
+    """Questions a worker put on the issue (`dispatch ask`) and the ones answered: the tracker is the truth, so a VM worker's question
+    reaches the Mac's tick and a lost state dir loses nothing."""
+    asks, answered = [], set()
+    for c in comments:
+        body = c.get('body', '')
+        m = re.match(re.escape(ASK_MARK) + r'(\w+) -->\n(.*)', body, re.S)
+        if m:
+            try:
+                asks.append({**json.loads(m.group(2)), 'id': m.group(1)})
+            except ValueError:
+                pass
+            continue
+        m = re.match(re.escape(ASK_ANSWER_MARK) + r'(\w+) -->', body)
+        if m:
+            answered.add(m.group(1))
+    return tuple(asks), frozenset(answered)
 
 
 def parse_states(comments) -> tuple:
@@ -191,8 +214,9 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
         workers, artifacts, cid = parse_block(comments)
     except (ValueError, TypeError, AttributeError) as err:
         return replace(task, error=f'workers block is unreadable ({err}); fix the comment by hand')
+    asks, answered = parse_asks(comments)
     return replace(task, workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
-                   states=parse_states(comments))
+                   states=parse_states(comments), asks=asks, ask_answers=answered)
 
 
 def load(repos, config: Optional[stepmod.Config] = None) -> list:

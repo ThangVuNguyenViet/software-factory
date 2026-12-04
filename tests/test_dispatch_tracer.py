@@ -182,6 +182,7 @@ class Dispatch(unittest.TestCase):
         (self.root / 'gate.sh').write_text(FAKE_GATE)
         self.hold = ''      # machines the fake spawn gate holds
         self.home = self.root / 'god'
+        self.addCleanup(self.stop_ask_server)
         self.config = self.root / 'dispatcher.yaml'
         shutil.copy(ROOT / 'dispatcher.yaml', self.config)
         text = self.config.read_text().replace('ThangVuNguyenViet/software-factory', REPO)
@@ -189,6 +190,14 @@ class Dispatch(unittest.TestCase):
         data = yaml.safe_load(text)
         data['repos'] = [REPO]      # the fake gh answers every repo with the same issues
         self.config.write_text(yaml.safe_dump(data))
+
+    def stop_ask_server(self):
+        """A tick that opens an owner page starts the ask server (a detached process); the test ends it."""
+        for info in self.root.glob('**/ask-server.json'):
+            try:
+                os.kill(int(json.loads(info.read_text())['pid']), 15)
+            except (OSError, ValueError, KeyError):
+                pass
 
     def grill_session(self) -> str:
         """A grill-with-ui session whose last round asks Approve spec (the check of #597 reads its state.json)."""
