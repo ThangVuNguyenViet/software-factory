@@ -19,7 +19,8 @@
     { "name": "ship scripts", "run": "node --test ship/*.test.mjs", "static": true },
     { "name": "no PR or issue comments from scripts", "run": "node lint/check-no-pr-comments.mjs", "static": true },
     { "name": "provider-neutral ship", "run": "node lint/check-ship-provider-neutral.mjs && node --test lint/*.test.mjs", "static": true },
-    { "name": "the person reads HTML, never raw Markdown", "run": "node lint/check-no-raw-markdown.mjs", "static": true }
+    { "name": "the person reads HTML, never raw Markdown", "run": "node lint/check-no-raw-markdown.mjs", "static": true },
+    { "name": "every SKILL.md front matter parses", "run": "cd design && pnpm install --frozen-lockfile --silent && cd .. && node lint/check-skill-front-matter.mjs", "static": true }
   ],
   "ui": { "globs": [] },
   "design": {
