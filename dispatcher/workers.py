@@ -72,19 +72,47 @@ def retro_brief(task: Task, why: str = '') -> str:
             f'{session_hint(task)}{RETRO_BRIEF}')
 
 
-def brief(task: Task, role: str, step: str, answers: str = '') -> str:
+def cold_brief(task: Task, step: str) -> str:
+    """ADR 0023: the previous primary thread is gone. Everything this one knows comes from the issue, its state comments, the PR and git."""
+    last = task.states[-1]['text'] if task.states else 'none was written; read the issue comments for the owner\'s answers.'
+    pr = task.artifacts.get('pr')
+    return ('The previous primary thread is gone. You replace it and know nothing it knew except what is on the issue, its state '
+            'comments, the PR and git (no session file).\n'
+            f'Read first: gh issue view {task.number} -R {task.repo} --comments\n'
+            f'The latest state comment:\n{last}\n'
+            f'The PR: {pr or "none yet"}\n'
+            'Git: check out the PR branch and read git log and git status before you change anything.\n')
+
+
+VERIFY_BRIEF = ('When verify fails, run `bin/dispatch verify-failed <task> --why "<what failed>"` before you report, so the dispatcher counts '
+                'the round and sends the task back to build (after the cap it asks the owner).\n')
+
+
+def verifier_line(role: str) -> str:
+    return VERIFY_BRIEF if role == 'verifier' else ''
+
+
+def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False) -> str:
     if role == 'retro':
         return retro_brief(task, answers)
-    return (f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
+    return (f'{PRIMARY_BRIEF + cold_brief(task, step) if cold else ""}'
+            f'{STATE_BRIEF}{verifier_line(role)}'
+            f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
-            f'{PRIMARY_BRIEF if role == "grill" else ""}{answers}')
+            f'{PRIMARY_BRIEF if role == "grill" and not cold else ""}{answers}')
+
+
+STATE_BRIEF = ('At every owner gate and at worker_done, write the state comment on the issue (ADR 0023): `bin/dispatch state <task> --at '
+               '<gate or worker-done> --decided "<the owner\'s words>" --done "<PR, head, page>" --next "<what happens next>" '
+               '[--notes "<what a new session must know>"]`. Nothing a later step needs may live only in this session.\n')
 
 
 def message(task: Task, step: str, role: str) -> str:
     return (f'Task {task.id}: the task is now at step {step} (role {role}).\n'
             f'Read the issue for the owner\'s answers first: gh issue view {task.number} -R {task.repo}\n'
-            f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n')
+            f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
+            f'{STATE_BRIEF}{verifier_line(role)}')
 
 
 def _orca(cmd, machine: str = 'local') -> str:
@@ -99,11 +127,11 @@ def _env(machine: str) -> list:
     return [] if machine == 'local' else ['--environment', machine]
 
 
-def start(task: Task, role: str, step: str, agent: str, machine: str, run, state: Path, why: str = '') -> WorkerRef:
+def start(task: Task, role: str, step: str, agent: str, machine: str, run, state: Path, cold: bool = False, why: str = '') -> WorkerRef:
     briefs = Path(state) / 'briefs'
     briefs.mkdir(parents=True, exist_ok=True)
     file = briefs / f'{task.repo.replace("/", "__")}-{task.number}-{role}.md'
-    file.write_text(brief(task, role, step, why))
+    file.write_text(brief(task, role, step, answers=why, cold=cold))
     cmd = ['orchestration', 'worker-start', '--spec-file', str(file), '--agent', agent, '--worktree', 'new-top-level',
            '--name', f'{task.repo.split("/")[1]}-{task.number}-{role}', '--repo', f'name:{task.repo.split("/")[1]}',
            '--task-title', task.title[:80], '--json']
@@ -158,6 +186,20 @@ def status(ref: WorkerRef) -> Status:
                   context_tokens=tokens if isinstance(tokens, int) else None)
 
 
+GONE = re.compile(r'not found|no such|unknown|does not exist|consumer_fenced|fenced|gone', re.I)
+
+
+def status_or_gone(ref: WorkerRef) -> Status:
+    """status(), except that a worker Orca no longer knows (deleted, fenced) reads as gone, which sends the primary thread to a fresh
+    session (ADR 0023). Any other Orca error still stops the tick."""
+    try:
+        return status(ref)
+    except OrcaError as err:
+        if GONE.search(str(err)):
+            return Status(live=False, stage='gone', run=ref.run, terminal=None, finished_at=0.0, context_tokens=None)
+        raise
+
+
 def warm(st: Status, now: float, warm_minutes: int, small_tokens: int) -> bool:
     """ADR 0014: live, or finished less than `warm_minutes` ago, or context under `small_tokens`. Unknown values never count as warm."""
     if st.live:
@@ -168,8 +210,9 @@ def warm(st: Status, now: float, warm_minutes: int, small_tokens: int) -> bool:
 
 
 def choose(task: Task, ref: WorkerRef, st: Status, now: float, warm_minutes: int, small_tokens: int) -> str:
-    """'resume' or 'fresh'. The primary thread always resumes, warm or cold (ADR 0019); any other worker follows ADR 0014."""
-    if ref == task.primary or warm(st, now, warm_minutes, small_tokens):
+    """'resume' or 'fresh', by the warm rule of ADR 0014 for every worker. A primary thread that is gone is replaced by a session briefed
+    from the issue, its state comments, the PR and git (ADR 0023, which amends ADR 0019)."""
+    if warm(st, now, warm_minutes, small_tokens):
         return 'resume'
     return 'fresh'
 

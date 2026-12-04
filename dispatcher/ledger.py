@@ -16,9 +16,15 @@ from typing import Optional, Tuple
 from . import retro as retromod, steps as stepmod
 
 WORKERS_MARK = '<!-- dispatch:workers -->'
+STATE_MARK = '<!-- dispatch:state -->'   # a state comment (ADR 0023)
+STATE_AT = re.compile(r'^State at ([\w-]+)')
 PENDING = 'pending'          # WorkerRef.dispatch while worker-start runs; a tick that finds it starts nothing
 ANSWER = re.compile(r'^Approved (\w+) by ')
 ARRIVAL = re.compile(r'^dispatch: \S+ -> (\S+):')
+RETURN = re.compile(r'^dispatch: (\S+) -> (\S+): ?(.*)', re.S)
+SENDBACK = re.compile(r'^Owner answered "Send back"[.:]?\s*(.*)', re.S)
+RESET = 'Rework count reset by owner.'
+STOPPED = 'needs:owner'
 
 
 class GateRefused(Exception):
@@ -62,9 +68,12 @@ class Task:
     critic: Optional[str] = None          # 'big' | 'small' from bin/critic-decide
     docs_only: bool = False
     machine: Optional[str] = None   # label on:<machine>, written at the first build start (ADR 0008)
+    states: Tuple[dict, ...] = ()   # state comments, oldest first: {at, text} (ADR 0023)
     pinned: bool = False            # label pin: the Mac only
     friction: Tuple[str, ...] = ()  # why the task was hard (dispatcher/retro.py); read from the issue
     retro: bool = False             # a retro task: label retro; it gets no retro of its own
+    returns: Tuple[str, ...] = ()   # why each return to an earlier step happened since the owner last reset the count (#559)
+    stopped: bool = False           # label needs:owner: the task hit max_rework and waits for the owner
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
 
     @property
@@ -94,6 +103,39 @@ def parse_block(comments) -> Tuple[tuple, dict, Optional[int]]:
     return (), {}, None
 
 
+def parse_states(comments) -> tuple:
+    found = []
+    for c in comments:
+        body = c.get('body', '')
+        if body.startswith(STATE_MARK):
+            m = STATE_AT.match(body[len(STATE_MARK):].lstrip())
+            found.append({'at': m.group(1) if m else '', 'text': body[len(STATE_MARK):].strip()})
+    return tuple(found)
+
+
+def write_state(task: Task, at: str, decided: str, done: str, next_: str, notes: str = '', today: Optional[str] = None) -> Task:
+    """The state comment (ADR 0023): what was decided (the owner's words), what is done, what is next, what a new session must know."""
+    lines = [f'State at {at}, {today or time.strftime("%Y-%m-%d")}.', f'Decided: {decided}', f'Done: {done}', f'Next: {next_}']
+    if notes:
+        lines.append(f'Notes: {notes}')
+    gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', STATE_MARK + '\n' + '\n'.join(lines))
+    return replace(task, states=task.states + ({'at': at, 'text': '\n'.join(lines)},))
+
+
+def gates_without_state(task: Task) -> list:
+    """Approved gates whose state comment was never written. The design session's one approval covers the prototype gate too."""
+    have = {s['at'] for s in task.states}
+    return [g for g in ('grill', 'prototype', 'merge') if g in task.approvals and g not in have
+            and not (g == 'prototype' and 'grill' in have)]
+
+
+def promote(task: Task, ref: WorkerRef, old: WorkerRef) -> Task:
+    """A fresh session replaces the primary thread that is gone (ADR 0023): it goes first and keeps what the old one reported done."""
+    new = replace(ref, finished=old.finished)
+    rest = tuple(w for w in task.workers if w.dispatch not in (old.dispatch, ref.dispatch))
+    return write_workers(task, (new,) + rest)
+
+
 def answered_gates(comments, config: stepmod.Config) -> set:
     """Gates with an answer comment newer than the task's last arrival at the gate's step."""
     arrived, answered = {}, {}
@@ -107,6 +149,25 @@ def answered_gates(comments, config: stepmod.Config) -> set:
     return {g for g, n in answered.items() if g in gate_step and n > arrived.get(gate_step[g], -1)}
 
 
+def returns_of(comments, config: stepmod.Config) -> tuple:
+    """Each return to an earlier step, read from the comments so the count survives restarts: a move along a rework or on_fail edge,
+    and the owner's Send back. The owner's reset comment starts the count again."""
+    found = []
+    for c in comments:
+        body = c.get('body', '').strip()
+        if body == RESET:
+            found = []
+            continue
+        moved, sent = RETURN.match(body), SENDBACK.match(body)
+        if moved:
+            src = config.step(moved.group(1))
+            if src and moved.group(2) in (src.rework, src.on_fail):
+                found.append(moved.group(3).strip() or f'{moved.group(1)} sent back to {moved.group(2)}')
+        elif sent:
+            found.append(re.sub(r'^>\s*', '', sent.group(1).strip().splitlines()[0]) if sent.group(1).strip() else 'sent back by the owner')
+    return tuple(found)
+
+
 def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) -> Optional[Task]:
     labels = [l['name'] for l in issue.get('labels', [])]
     steps = tuple(l[5:] for l in labels if l.startswith('step:'))
@@ -116,13 +177,15 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     comments = issue.get('comments', [])
     task = Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
                 body=issue.get('body') or '', step=steps[0], ui='ui' in labels, step_labels=steps,
-                machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, friction=tuple(retromod.friction(comments, labels)), retro='retro' in labels,
+                stopped=STOPPED in labels, returns=returns_of(comments, config),
+                machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels,
+                friction=tuple(retromod.friction(comments, labels)), retro='retro' in labels,
                 approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
     try:
         workers, artifacts, cid = parse_block(comments)
     except (ValueError, TypeError, AttributeError) as err:
         return replace(task, error=f'workers block is unreadable ({err}); fix the comment by hand')
-    return replace(task, workers=workers, artifacts=artifacts, workers_comment=cid)
+    return replace(task, workers=workers, artifacts=artifacts, workers_comment=cid, states=parse_states(comments))
 
 
 def load(repos, config: Optional[stepmod.Config] = None) -> list:
@@ -272,3 +335,20 @@ def set_machine(task: Task, machine: str) -> Task:
     ensure_label(task.repo, f'on:{machine}')
     gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', f'on:{machine}')
     return replace(task, machine=machine)
+
+
+def stop(task: Task, reasons: tuple) -> Task:
+    """max_rework reached: label needs:owner and say so on the issue. Nothing starts until the owner answers the card."""
+    ensure_label(task.repo, STOPPED)
+    gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', STOPPED)
+    gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: stopped after {len(reasons)} returns, waiting for the owner.')
+    return replace(task, stopped=True)
+
+
+def reset_rework(task: Task, config: stepmod.Config) -> Task:
+    """The owner's Send back on a stopped task: the count starts again and the step's worker is told again."""
+    gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', RESET)
+    gh('issue', 'edit', str(task.number), '-R', task.repo, '--remove-label', STOPPED)
+    task = replace(task, stopped=False, returns=())
+    step = config.step(task.step)
+    return reset_for_rework(task, step) if step else task
