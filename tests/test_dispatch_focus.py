@@ -1,6 +1,9 @@
 """#551: a ready design session or review page opens on the Mac at once (`open <url>`, ADR 0021); a grill page on brother-vm is
 reached through an SSH tunnel held until the session ends (ADR 0020)."""
 import json
+import os
+import tempfile
+from pathlib import Path
 
 from tests.test_dispatch_tracer import FAKE_TOOL, REPO, Dispatch, issue
 from tests.test_dispatch_merge import HEAD1, pr
@@ -9,6 +12,13 @@ URL = 'http://localhost:4317/?t=abc'
 
 
 class Focus(Dispatch):
+    def setUp(self):
+        super().setUp()
+        self._tdir = tempfile.TemporaryDirectory(prefix='t', dir='/tmp')
+        os.environ['DISPATCH_TUNNEL_DIR'] = self._tdir.name
+        self.addCleanup(self._tdir.cleanup)
+        self.addCleanup(os.environ.pop, 'DISPATCH_TUNNEL_DIR', None)
+
     def ready(self, labels=(), machine='local'):
         self.seed(issue(labels=[*labels, f'on:{machine}']))
         self.run_cli('tick')
@@ -35,7 +45,10 @@ class Focus(Dispatch):
         self.ready(machine='brother-vm')
         self.run_cli('tick')
         # the fake ssh makes no socket; stand in for ssh -M
-        sock = next((self.home / 'tunnels').glob('*.sock'), None) or (self.home / 'tunnels' / f'{REPO.replace("/", "__")}-7.sock')
+        from types import SimpleNamespace
+        from dispatcher import focus
+        sock = focus._socket(self.home, SimpleNamespace(repo=REPO, number=7))
+        self.assertLess(len(str(sock)) + 17, 104)      # ssh adds a 17-byte suffix while binding
         sock.parent.mkdir(parents=True, exist_ok=True)
         sock.write_text('')
         self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')

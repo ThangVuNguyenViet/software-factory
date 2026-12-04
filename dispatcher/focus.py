@@ -2,6 +2,7 @@
 is reached through an SSH tunnel held while the design session lasts. Each page opens once per url (a marker in <state>/opened)."""
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -26,7 +27,11 @@ def _slug(task) -> str:
 
 
 def _socket(state: Path, task) -> Path:
-    return Path(state) / 'tunnels' / f'{_slug(task)}.sock'
+    # A Unix socket path must stay under ~104 bytes on macOS, and ssh appends a random suffix while it binds, so the socket lives
+    # in a short directory named by a hash of the state dir and task (a long home + repo slug failed on 4 Dec 2026).
+    import hashlib
+    key = hashlib.sha1(f'{Path(state).resolve()}|{_slug(task)}'.encode()).hexdigest()[:12]
+    return Path(os.environ.get('DISPATCH_TUNNEL_DIR', '/tmp/god-tunnels')) / f'{key}.sock'
 
 
 def tunnel(state: Path, task, url: str, host: str = VM_HOST) -> bool:
