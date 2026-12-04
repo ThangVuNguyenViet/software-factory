@@ -1,0 +1,74 @@
+"""Owner gates take the owner's focus at once (ADR 0020, 0021): `open <url>` on the Mac, no queue. A grill page served on brother-vm
+is reached through an SSH tunnel held while the design session lasts. Each page opens once per url (a marker in <state>/opened)."""
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+from typing import Optional
+
+VM_HOST = 'brother-vm'
+LOCAL_URL = re.compile(r'^https?://(?:localhost|127\.0\.0\.1):(\d+)')
+
+
+class FocusError(Exception):
+    pass
+
+
+def _run(cmd) -> None:
+    done = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise FocusError(f'{" ".join(cmd)}: {(done.stderr or done.stdout).strip()[:300]}')
+
+
+def _slug(task) -> str:
+    return f'{task.repo.replace("/", "__")}-{task.number}'
+
+
+def _socket(state: Path, task) -> Path:
+    return Path(state) / 'tunnels' / f'{_slug(task)}.sock'
+
+
+def tunnel(state: Path, task, url: str, host: str = VM_HOST) -> bool:
+    """Forward the page's port from the Mac to the VM, held in the background by ssh's control socket. False when already up."""
+    port = LOCAL_URL.match(url)
+    if not port:
+        return False
+    sock = _socket(state, task)
+    sock.parent.mkdir(parents=True, exist_ok=True)
+    if sock.exists():
+        return False
+    _run(['ssh', '-f', '-N', '-M', '-S', str(sock), '-o', 'ExitOnForwardFailure=yes', '-L', f'{port.group(1)}:localhost:{port.group(1)}', host])
+    return True
+
+
+def close(state: Path, task, host: str = VM_HOST) -> bool:
+    """End the task's tunnel (the design session is over). False when there was none."""
+    sock = _socket(state, task)
+    if not sock.exists():
+        return False
+    subprocess.run(['ssh', '-S', str(sock), '-O', 'exit', host], capture_output=True, text=True, check=False)
+    sock.unlink(missing_ok=True)
+    return True
+
+
+def page_url(page: str) -> str:
+    """A review page on the Mac is a directory with index.html; a url is used as it is."""
+    if re.match(r'^https?://', page):
+        return page
+    path = Path(page).expanduser()
+    return (path if path.suffix else path / 'index.html').resolve().as_uri()
+
+
+def focus(state: Path, task, kind: str, url: str, remote: Optional[str] = None) -> Optional[str]:
+    """Open the page for the owner once. remote = the machine serving it when it is not the Mac: a tunnel is opened first.
+    Returns the opened url, or None when this url was already opened for this kind."""
+    mark = Path(state) / 'opened' / f'{_slug(task)}-{kind}'
+    if mark.exists() and mark.read_text() == url:
+        return None
+    if remote and remote != 'local':
+        tunnel(state, task, url, remote)
+    _run(['open', url])
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text(url)
+    return url

@@ -1,0 +1,71 @@
+"""#551: a ready design session or review page opens on the Mac at once (`open <url>`, ADR 0021); a grill page on brother-vm is
+reached through an SSH tunnel held until the session ends (ADR 0020)."""
+import json
+
+from tests.test_dispatch_tracer import FAKE_TOOL, REPO, Dispatch, issue
+from tests.test_dispatch_merge import HEAD1, pr
+
+URL = 'http://localhost:4317/?t=abc'
+
+
+class Focus(Dispatch):
+    def ready(self, labels=(), machine='local'):
+        self.seed(issue(labels=[*labels, f'on:{machine}']))
+        self.run_cli('tick')
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', URL)
+
+    def test_a_ready_grill_page_opens_once(self):
+        self.ready()
+        done = self.run_cli('tick')
+        self.assertIn('open-page', done.stderr)
+        self.assertEqual(self.calls('open'), [['open', URL]])
+        self.assertEqual(self.calls('ssh'), [])
+        self.run_cli('tick')
+        self.assertEqual(len(self.calls('open')), 1)
+
+    def test_a_vm_grill_page_gets_a_tunnel_before_it_opens(self):
+        self.ready(machine='brother-vm')
+        self.run_cli('tick')
+        calls = [c for c in self.db()['calls'] if c[0] in ('ssh', 'open')]
+        self.assertEqual([c[0] for c in calls], ['ssh', 'open'])
+        self.assertIn('4317:localhost:4317', calls[0])
+        self.assertEqual(calls[0][-1], 'brother-vm')
+
+    def test_approving_the_grill_closes_the_tunnel(self):
+        self.ready(machine='brother-vm')
+        self.run_cli('tick')
+        # the fake ssh makes no socket; stand in for ssh -M
+        sock = next((self.home / 'tunnels').glob('*.sock'), None) or (self.home / 'tunnels' / f'{REPO.replace("/", "__")}-7.sock')
+        sock.parent.mkdir(parents=True, exist_ok=True)
+        sock.write_text('')
+        self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
+        exits = [c for c in self.calls('ssh') if '-O' in c]
+        self.assertEqual(len(exits), 1)
+        self.assertFalse(sock.exists())
+
+    def test_a_failed_open_is_said_and_tried_again(self):
+        self.ready()
+        (self.bin / 'open').write_text('#!/bin/sh\nexit 1\n')
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('focus-failed', done.stdout)
+        (self.bin / 'open').write_text(FAKE_TOOL)
+        done = self.run_cli('tick')
+        self.assertIn('open-page', done.stderr)
+
+
+import tests.test_dispatch_merge as _m  # noqa: E402
+
+
+class ReviewPage(Dispatch):
+    gate_issue = _m.MergeGate.gate_issue
+
+    def test_the_review_page_opens_after_it_is_copied_to_the_mac(self):
+        self.seed(self.gate_issue(artifacts={'review-page': '/home/azuraith/review-staging/app-pr-12', 'review-page-on': 'brother-vm'}),
+                  prs={'12': pr()})
+        self.run_cli('tick')
+        mac = self.root / 'review-staging' / 'app-pr-12' / 'index.html'
+        self.assertEqual(self.calls('open'), [['open', mac.resolve().as_uri()]])
+        self.assertEqual(self.calls('ssh'), [])
+        self.run_cli('tick')
+        self.assertEqual(len(self.calls('open')), 1)

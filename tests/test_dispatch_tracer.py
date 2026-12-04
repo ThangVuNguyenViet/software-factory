@@ -142,7 +142,7 @@ class Dispatch(unittest.TestCase):
         self.root = Path(tmp.name)
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL)):
+        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.state_file = self.root / 'gh.json'
