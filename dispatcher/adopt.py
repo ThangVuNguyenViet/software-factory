@@ -25,6 +25,7 @@ def read_item(item: str, file: Optional[str]) -> dict:
     if done.returncode:
         raise ledger.GhError(f'orca bot item show {item}: {(done.stderr or done.stdout).strip()}')
     data = json.loads(done.stdout)
+    data = data.get('result', data) if isinstance(data.get('result'), dict) else data    # Orca wraps it: {ok, result: {item}}
     return data.get('item', data)
 
 
@@ -34,6 +35,10 @@ def _comment_text(c) -> str:
 
 def body_for(item: str, data: dict) -> str:
     parts = [str(data.get('description') or data.get('body') or '').strip()]
+    if data.get('doneMeans'):
+        parts.append('Done means: ' + str(data['doneMeans']).strip())
+    if data.get('question'):
+        parts.append('Open question on the Orca item: ' + str(data['question']).strip())
     notes = [_comment_text(c).strip() for c in data.get('comments') or []]
     if any(notes):
         parts.append('Comments on the Orca item:\n\n' + '\n\n'.join('> ' + n.replace('\n', '\n> ') for n in notes if n))
@@ -46,7 +51,8 @@ def existing(repo: str, item: str) -> Optional[int]:
     return next((i['number'] for i in json.loads(out or '[]') if marker(item) in (i.get('body') or '')), None)
 
 
-def adopt(config, repo: str, item: str, data: dict, step: str, ui: bool, answer: Optional[str], pr: Optional[str], dry_run: bool) -> dict:
+def adopt(config, repo: str, item: str, data: dict, step: str, ui: bool, answer: Optional[str], pr: Optional[str], dry_run: bool,
+          hold: bool = False) -> dict:
     if config.step(step) is None:
         raise ledger.GateRefused(f'adopt: "{step}" is not a step')
     gates = [s.gate for s in stepmod.gates_before(config, step, ui)]
@@ -54,12 +60,15 @@ def adopt(config, repo: str, item: str, data: dict, step: str, ui: bool, answer:
         raise ledger.GateRefused(f'adopt: {step} is past the {", ".join(gates)} gate; give the owner\'s answer with --answer')
     title = str(data.get('title') or f'Orca item {item}')
     if dry_run:
-        return {'action': 'adopt', 'item': item, 'title': title, 'step': step, 'gates': gates, 'dry_run': True}
+        return {'action': 'adopt', 'item': item, 'title': title, 'step': step, 'gates': gates, 'hold': hold, 'dry_run': True}
     found = existing(repo, item)
     if found:
         return {'action': 'adopt-exists', 'item': item, 'issue': f'{repo}#{found}'}
     ledger.ensure_label(repo, f'step:{step}')
-    labels = [f'step:{step}'] + (['ui'] if ui else [])
+    # --hold: the issue waits for the owner (needs:owner), so adopting a backlog starts no worker until he picks it
+    labels = [f'step:{step}'] + (['ui'] if ui else []) + ([ledger.STOPPED] if hold else [])
+    if hold:
+        ledger.ensure_label(repo, ledger.STOPPED)
     if ui:
         ledger.ensure_label(repo, 'ui')
     out = ledger.gh('issue', 'create', '-R', repo, '--title', title, '--body', body_for(item, data), *[x for l in labels for x in ('--label', l)])
@@ -69,4 +78,4 @@ def adopt(config, repo: str, item: str, data: dict, step: str, ui: bool, answer:
         task = ledger._approve(task, gate, answer, 'owner', None)
     if pr:
         ledger.record_artifacts(task, {'pr': pr})
-    return {'action': 'adopt', 'item': item, 'issue': f'{repo}#{number}', 'step': step}
+    return {'action': 'adopt', 'item': item, 'issue': f'{repo}#{number}', 'step': step, 'hold': hold}

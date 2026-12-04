@@ -6,7 +6,7 @@
   dispatch status [--config F]                                 every task, its step, machine and what it waits on (passes fmt.check)
   dispatch tick --dry-run                                      the same tick with every write turned into a line in <state>/dry-run.log (cut-over, #524);
                                                                state of the dry-run is <state>/dry-run; wt-cap runs with --dry-run
-  dispatch adopt <item> [--file F] [--repo R] [--step S --answer TEXT] [--pr N] [--ui] [--dry-run]
+  dispatch adopt <item> [--file F] [--repo R] [--step S --answer TEXT] [--pr N] [--ui] [--hold] [--dry-run]
                                                                an open Orca item becomes an issue (read with `orca bot item show`); once only; past the
                                                                grill only with the owner's answer
   dispatch launchd install|uninstall [--plist-dir D] [--dry-run] [--no-load]   the launchd agent: tick at login and every 10 minutes
@@ -542,6 +542,7 @@ def main(argv=None) -> int:
     ap_adopt.add_argument('--ui', action='store_true')
     ap_adopt.add_argument('--answer')
     ap_adopt.add_argument('--pr')
+    ap_adopt.add_argument('--hold', action='store_true', help='label needs:owner: nothing starts until the owner picks it')
     ap_adopt.add_argument('--dry-run', action='store_true')
     sub.add_parser('doctor')
     ap_done = sub.add_parser('worker-done')
@@ -627,7 +628,7 @@ def main(argv=None) -> int:
                 dryrun.enable(Path(args.state) / 'dry-run.log')
             repo = args.repo or config.repos[0]
             out = adoptmod.adopt(config, repo, args.item, adoptmod.read_item(args.item, args.file), args.step, args.ui, args.answer,
-                                 args.pr, args.dry_run)
+                                 args.pr, args.dry_run, hold=args.hold)
             print(json.dumps(out))
             return 0
         if args.cmd == 'tick':

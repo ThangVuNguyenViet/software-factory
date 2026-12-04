@@ -212,6 +212,25 @@ class Adopt(Dispatch):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.db()['issues'][0]['title'], 'Export the table as CSV')
 
+    def test_orcas_wrapped_item_json_is_unwrapped(self):
+        self.seed()
+        wrapped = {'id': 'x', 'ok': True, 'result': {'item': {**ITEM, 'doneMeans': 'CSV opens in Excel'}}}
+        (self.bin / 'orca').write_text(FAKE_ORCA.replace("elif cmd == ['terminal', 'read']:",
+            "elif cmd == ['bot', 'item'] and args[2] == 'show':\n    save()\n    print(json.dumps(%r))\nelif cmd == ['terminal', 'read']:" % wrapped))
+        done = self.run_cli('adopt', '187', '--repo', REPO)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        made = self.db()['issues'][0]
+        self.assertEqual(made['title'], 'Export the table as CSV')
+        self.assertIn('Done means: CSV opens in Excel', made['body'])
+
+    def test_a_held_adoption_starts_nothing(self):
+        self.seed()
+        done = self.run_cli('adopt', '187', '--file', self.item(), '--repo', REPO, '--hold')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.labels(1), {'step:grill', 'needs:owner'})
+        tick = self.run_cli('tick')
+        self.assertNotIn('start-worker', [a['action'] for a in self.actions(tick)])
+
 
 class Launchd(Dispatch):
     def test_a_dry_run_agent_ticks_with_dry_run_under_its_own_label(self):
