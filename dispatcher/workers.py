@@ -127,14 +127,18 @@ def _env(machine: str) -> list:
     return [] if machine == 'local' else ['--environment', machine]
 
 
-def start(task: Task, role: str, step: str, agent: str, machine: str, run, state: Path, cold: bool = False, why: str = '') -> WorkerRef:
+def start(task: Task, role: str, step: str, worker, machine: str, run, state: Path, cold: bool = False, why: str = '') -> WorkerRef:
     briefs = Path(state) / 'briefs'
     briefs.mkdir(parents=True, exist_ok=True)
     file = briefs / f'{task.repo.replace("/", "__")}-{task.number}-{role}.md'
     file.write_text(brief(task, role, step, answers=why, cold=cold))
-    cmd = ['orchestration', 'worker-start', '--spec-file', str(file), '--agent', agent, '--worktree', 'new-top-level',
+    cmd = ['orchestration', 'worker-start', '--spec-file', str(file), '--agent', worker.agent, '--worktree', 'new-top-level',
            '--name', f'{task.repo.split("/")[1]}-{task.number}-{role}', '--repo', f'name:{task.repo.split("/")[1]}',
            '--task-title', task.title[:80], '--json']
+    if worker.model:
+        cmd += ['--model', worker.model]
+        if worker.effort:
+            cmd += ['--effort', worker.effort]
     if machine != 'local':
         cmd += ['--on', machine]    # the VM's own Orca; never --item, which is a Mac item number (ADR 0002)
     if run:

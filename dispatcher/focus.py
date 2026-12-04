@@ -1,4 +1,4 @@
-"""Owner gates take the owner's focus at once (ADR 0020, 0021): `open <url>` on the Mac, no queue. A grill page served on brother-vm
+"""Owner gates take the owner's focus at once (ADR 0020, 0021): `open -a 'Google Chrome' <url>` on the Mac (plain `open` without Chrome), no queue. A grill page served on brother-vm
 is reached through an SSH tunnel held while the design session lasts. Each page opens once per url (a marker in <state>/opened)."""
 from __future__ import annotations
 
@@ -60,6 +60,14 @@ def page_url(page: str) -> str:
     return (path if path.suffix else path / 'index.html').resolve().as_uri()
 
 
+def open_in_chrome(url: str) -> None:
+    """Chrome comes to the front with the page (owner, 2026-12-04); plain `open` when Chrome is missing."""
+    try:
+        _run(['open', '-a', 'Google Chrome', url])
+    except FocusError:
+        _run(['open', url])
+
+
 def focus(state: Path, task, kind: str, url: str, remote: Optional[str] = None) -> Optional[str]:
     """Open the page for the owner once. remote = the machine serving it when it is not the Mac: a tunnel is opened first.
     Returns the opened url, or None when this url was already opened for this kind."""
@@ -68,7 +76,7 @@ def focus(state: Path, task, kind: str, url: str, remote: Optional[str] = None) 
         return None
     if remote and remote != 'local':
         tunnel(state, task, url, remote)
-    _run(['open', url])
+    open_in_chrome(url)
     mark.parent.mkdir(parents=True, exist_ok=True)
     mark.write_text(url)
     return url
