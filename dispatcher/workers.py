@@ -19,10 +19,13 @@ class OrcaError(Exception):
     pass
 
 
-PRIMARY_BRIEF = ('You are this task\'s primary thread (ADR 0019): you run the grill, the spec, the prototype, the build, the fixes and '
-                 'the review page, in that order, and the owner may open this session any time.\n'
-                 'Grill with batch-grill-me; each round is also a card in the dispatcher outbox. An answer the owner types here counts '
-                 'like a card answer: record it with `bin/dispatch approve <task> <gate> --answer "<answer>"`, which replaces the card.\n'
+PRIMARY_BRIEF = ('You are this task\'s primary thread (ADR 0019): you run the design session, the build, the fixes and the review '
+                 'page, in that order, and the owner may open this session any time.\n'
+                 'The design session is batch-grill-me\'s browser mode (ADR 0020, 0021, 0022): grill on a grill-with-ui page in wait '
+                 'mode (this harness has no Monitor), then Visualize, then a last round that shows the design doc and asks Approve '
+                 'spec / Change / Hold. When the page is up, run `bin/dispatch grill-ready <task> --url <url>`; the owner sees one line '
+                 'and the link, never the questions. When the owner approves the spec, run `bin/dispatch approve <task> grill '
+                 '--answer "Approve spec"`; that records the grill, prototype and spec approvals at once.\n'
                  'Research and the independent review are your children (a subagent or a child worker), never separate tasks.\n'
                  'Later steps arrive here as messages from the dispatcher.\n')
 

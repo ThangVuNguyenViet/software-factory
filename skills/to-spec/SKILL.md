@@ -4,6 +4,8 @@ description: "Turn the current conversation into a spec in plans/spec/spec.md an
 disable-model-invocation: true
 ---
 
+> **ADR 0022 (owner, 2026-12-04):** `/batch-grill-me` no longer calls this skill. Its design session writes interfaces and seams, the test plan and out of scope into the design doc, and that doc is the spec the owner approves in the last round. Use this skill only when the owner asks for it by name, or to turn a conversation that was not a design session into a spec.
+
 This skill takes the current conversation context and codebase understanding and produces a spec. Do NOT interview the user; just synthesize what you already know.
 
 The issue tracker and triage label vocabulary should have been provided to you. If not, read [`../setup-matt-pocock-skills/SKILL.md`](../setup-matt-pocock-skills/SKILL.md), run it, then continue.

@@ -164,9 +164,15 @@ def _relabel(task: Task, to: str, note: str) -> Task:
 
 
 def record_approval(task: Task, gate: str, answer: str, by: str, config: stepmod.Config, today: Optional[str] = None) -> Task:
+    """Record the owner's answer. The design session's one approval (ADR 0021) also covers the prototype of a task with screens."""
     step = config.step(task.step)
     if step is None or step.kind != 'owner-gate' or step.gate != gate:
         raise GateRefused(f'{task.id} is at {task.step}, not at the {gate} gate')
+    task = _approve(task, gate, answer, by, today)
+    return _approve(task, 'prototype', answer, by, today) if gate == 'grill' and task.ui else task
+
+
+def _approve(task: Task, gate: str, answer: str, by: str, today: Optional[str]) -> Task:
     quoted = '\n'.join('> ' + line for line in answer.splitlines() or [''])
     # the answer first: a crash before the label leaves an answer without a label, which passes nothing
     gh('issue', 'comment', str(task.number), '-R', task.repo, '--body',

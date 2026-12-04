@@ -195,18 +195,19 @@ class GateRefusal(Dispatch):
         self.seed(issue())
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'post-card'])
+        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'wait'])    # no card until the page is up (#517)
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/?t=x')
+        self.run_cli('tick')
         card = json.loads(next((self.home / 'outbox').glob('*.json')).read_text())
         self.assertEqual(card['task'], f'{REPO}#7')
-        self.assertTrue(card['asks'][0]['question'].endswith('?'))
+        self.assertEqual(card['asks'], [])
         self.assertEqual(self.labels(), {'step:grill', 'on:brother-vm'})
         self.assertEqual(self.started_names(), ['app-7-grill'])        # the primary thread runs the grill; nothing builds
-        self.assertIn('Session to open: app-7-grill', card['context'])
 
     def test_step_build_set_by_hand_is_put_back_at_the_grill(self):
         self.seed(issue(step='build'))
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['revert', 'start-worker', 'post-card'])
+        self.assertEqual([a['action'] for a in self.actions(done)], ['revert', 'start-worker', 'wait'])
         self.assertEqual(self.labels(), {'step:grill', 'on:brother-vm'})
         self.assertEqual(self.started_names(), ['app-7-grill'])
 
@@ -526,7 +527,7 @@ class CriticHoles(Dispatch):
         # any agent or a crash between approve's label and its comment leaves the label alone
         self.seed(issue(labels=['approved:grill'], answers=False))
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'post-card'], done.stdout)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'wait'], done.stdout)
         self.assertEqual(self.labels(), {'step:grill', 'approved:grill', 'on:brother-vm'})
         self.assertEqual(self.started_names(), ['app-7-grill'])     # the grill thread only; no build
 
@@ -536,7 +537,7 @@ class CriticHoles(Dispatch):
         back = {'body': 'dispatch: build -> grill: sent back', 'url': 'https://x/issues/7#issuecomment-2'}
         self.seed(issue(labels=['approved:grill'], comments=[old, back]))
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'post-card'], done.stdout)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'wait'], done.stdout)
         self.assertEqual(self.started_names(), ['app-7-grill'])     # the grill thread only; no build
 
     def test_approve_then_tick_still_passes(self):

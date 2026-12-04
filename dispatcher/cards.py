@@ -27,6 +27,9 @@ def gate_card(task, gate: str) -> dict:
     verbs = {'grill': ('Start work on', 'Go | start the build as the issue says', 'Change | reply with what to change'),
              'prototype': ('Build', 'Go | the preview is right, build it', 'Change | send the prototype back'),
              'merge': ('Merge', 'Merge | merge the reviewed PR', 'Send back | the worker fixes it first')}
+    if gate == 'grill':     # ADR 0020: one line and the page link; the questions live on the page
+        return {'task': task.id, 'title': task.title, 'gate': gate, 'context': f'Grill ready: {clip(task.title, 150)}',
+                'asks': [], 'files': [], 'refs': refs(task, first=task.artifacts.get('grill-page'))}
     verb, go, change = verbs[gate]
     ask = {'question': _fit(verb, task.title),
            'options': [dict(zip(('label', 'detail'), o.split(' | '))) for o in (go, change, 'Hold | not now')], 'recommended': 0}
@@ -35,8 +38,8 @@ def gate_card(task, gate: str) -> dict:
             'asks': [ask], 'files': [], 'refs': refs(task)}
 
 
-def refs(task) -> list:
-    out = [f'https://github.com/{task.repo}/issues/{task.number}']
+def refs(task, first=None) -> list:
+    out = ([first] if first else []) + [f'https://github.com/{task.repo}/issues/{task.number}']
     if task.artifacts.get('pr'):
         out.append(f'https://github.com/{task.repo}/pull/{task.artifacts["pr"]}')
     if task.artifacts.get('review-page'):

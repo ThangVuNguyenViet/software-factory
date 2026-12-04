@@ -20,4 +20,16 @@ Finding *facts* is your job, never the user's. When a frontier question needs a 
 
 The session is done when the frontier is empty: every branch of the design tree visited, nothing left silently assumed. Do not act on it until the user confirms you have reached a shared understanding.
 
-Once the user confirms the shared understanding, carry on in this same session without waiting for the user to type the next command, and hand off without asking: read [`../to-spec/SKILL.md`](../to-spec/SKILL.md) and follow it to turn the understanding into a spec, or, when the work fits one session with no real task graph, read [`../implement/SKILL.md`](../implement/SKILL.md) and follow it to build it directly. The only pauses after that are the owner's review of the spec (and, for screen work, the prototype) and, at the end, the review page; a new thought from the user at any time is folded in.
+## Browser mode: the design session (Orca; owner, 2026-12-04, ADR 0020, 0021, 0022)
+
+Outside Orca, everything above is unchanged: rounds in chat, numbered questions, a recommendation on each. In Orca the task's primary thread runs this same interview as **one design session on a grill-with-ui page** (read `~/.agents/skills/grill-with-ui/SKILL.md`), and nothing about it is a card of questions.
+
+1. **Open the page.** Start grill-with-ui in **wait mode** (Pi has no Monitor tool) with `--open`, so the page takes the owner's focus in the default browser. Then run `bin/dispatch grill-ready <owner/repo#n> --url <url>`: the dispatcher posts the whole Needs-you card, one line "Grill ready: <task>" with the link, and no questions. Every round, answer and thread reply lives on the page.
+2. **Grill rounds** are the frontier rounds above, as page questions (one `--recommended` answer each, options with their why). Glossary entries and ADRs are written as answers settle, exactly as in chat.
+3. **Visualize.** When the frontier is empty, use the page's Visualize: for a task with screens a prototype drawn inside the real app (read `DESIGN.md` and the "impeccable" guidance first), otherwise a system, workflow or dataflow diagram. The draw subagent runs on **Sonnet**. Its approval counts as the prototype gate. Measure the first real session with `loop pi-cost`.
+4. **The design doc is the spec** (ADR 0022). The last step writes the design doc with three more sections: interfaces and seams (code blocks with the proposed signatures), the test plan, and out of scope. Judge the size of the work: small and medium builds in this same thread; large work lists its `/to-tickets` breakdown. Say the size and the reason.
+5. **The last round** is one question showing the spec (and the ticket breakdown for large work): **Approve spec**, **Change** or **Hold**. On Approve, run `bin/dispatch approve <owner/repo#n> grill --answer "Approve spec"`, which records the grill, prototype and spec approvals at once; for large work file the tickets with `/to-tickets` (one primary thread each). Then build in this thread. Change goes back to a round; Hold stops.
+
+An answer the owner types into this session instead of the page counts the same: record it as the page would.
+
+A new thought from the user at any time is folded in. There is no separate `/to-spec` pass; the only pauses after the grill are the approval in the last round and, at the end, the review page.
