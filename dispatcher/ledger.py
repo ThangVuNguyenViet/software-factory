@@ -144,12 +144,29 @@ def move(task: Task, to: str, note: str, config: stepmod.Config) -> Task:
         raise GateRefused(f'{task.id}: {task.step} -> {to} is not a step of the graph')
     if step.kind == 'owner-gate' and to == stepmod.resolve_next(config, step, task.ui) and step.gate not in task.approvals:
         raise GateRefused(f'{task.id}: {task.step} -> {to} needs approved:{step.gate}')
-    return _relabel(task, to, note)
+    moved = _relabel(task, to, note)
+    if to in (step.rework, step.on_fail):
+        moved = reset_for_rework(moved, config.step(to))
+    return moved
 
 
-def revert(task: Task, to: str, note: str) -> Task:
+def revert(task: Task, to: str, note: str, config: Optional[stepmod.Config] = None) -> Task:
     """Put a task back at an earlier step (a label set outside the dispatcher). Never forward, so it needs no approval."""
-    return _relabel(task, to, note)
+    moved = _relabel(task, to, note)
+    target = config.step(to) if config else None
+    return reset_for_rework(moved, target) if target else moved
+
+
+def reset_for_rework(task: Task, step: stepmod.Step) -> Task:
+    """A step reached again (Send back, a failed verify) is a new round: its worker is told again, so forget that it was told about
+    the step and that its role finished (#537)."""
+    if not step.role:
+        return task
+    def fresh(w: WorkerRef) -> WorkerRef:
+        return replace(w, sent=tuple(s for s in w.sent if s != step.name), finished=tuple(r for r in w.finished if r != step.role),
+                       done=False if w.role == step.role else w.done)
+    workers = tuple(fresh(w) for w in task.workers)
+    return write_workers(task, workers) if workers != task.workers else task
 
 
 def _relabel(task: Task, to: str, note: str) -> Task:
