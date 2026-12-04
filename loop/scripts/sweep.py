@@ -17,8 +17,8 @@ from loop import SOURCES, every_ticket, finish, load_spec, not_running, parked, 
 state()
 spec = load_spec()
 every = every_ticket()
-# GOD owns the running count (owner, 2026-12-03): its bin/queue.mjs counts its live ticket workers and holds a start at
-# autostart.max_running, and drops a second start of a running ticket. The loop has no cheap view of Orca's workers, so it counts none.
+# GOD owns the launches (owner, 2026-12-03): its bin/queue.mjs holds a start on its spawn gate (memory, CPU, disk; no worker count
+# since 2026-12-04 unless autostart.max_running is set), and drops a second start of a running ticket. The loop has no cheap view of Orca's workers, so it counts none.
 running = []
 fresh, stale = proposal(sweep(every, len(running))['startable'], pull_requests())
 cache, pending = load_json(CACHE), load_json(PENDING)
