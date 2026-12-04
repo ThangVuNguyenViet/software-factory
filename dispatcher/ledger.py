@@ -61,6 +61,8 @@ class Task:
     workers: Tuple[WorkerRef, ...] = ()
     artifacts: dict = field(default_factory=dict)   # pr, preview-link, review-page
     workers_comment: Optional[int] = None
+    seen_artifacts: dict = field(default_factory=dict)   # the artifacts as read, so a write applies only this run's changes
+    seen_workers: tuple = ()                               # the worker refs as read, for the same reason
     step_labels: Tuple[str, ...] = ()
     # read from the PR by the tick, never stored
     head: Optional[str] = None
@@ -187,7 +189,8 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
         workers, artifacts, cid = parse_block(comments)
     except (ValueError, TypeError, AttributeError) as err:
         return replace(task, error=f'workers block is unreadable ({err}); fix the comment by hand')
-    return replace(task, workers=workers, artifacts=artifacts, workers_comment=cid, states=parse_states(comments))
+    return replace(task, workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
+                   states=parse_states(comments))
 
 
 def load(repos, config: Optional[stepmod.Config] = None) -> list:
@@ -277,9 +280,44 @@ def drop_pending(task: Task, role: str, step: str) -> Task:
     return write_workers(task, tuple(w for w in task.workers if not (w.dispatch == PENDING and w.role == role and w.step == step)))
 
 
+def _merge_remote(task: Task, workers: tuple) -> Tuple[tuple, dict]:
+    """A worker's `dispatch worker-done` and a tick can write the block at the same time; the tick read the issue first, so writing its
+    copy back erased the PR and review page the worker had just recorded (acceptance test, 4 Dec 2026). Re-read the block and
+    apply only what this process changed since it read the block: artifacts it set or removed, and the done/finished marks of a ref
+    it changed (a Send back clears them on purpose); any other ref keeps the marks now on the issue."""
+    try:
+        body = gh('api', f'repos/{task.repo}/issues/comments/{task.workers_comment}', '--jq', '.body')
+        remote_workers, remote_artifacts, _ = parse_block([{'body': body}])
+    except (GhError, ValueError, TypeError, AttributeError):
+        return workers, task.artifacts
+    artifacts = dict(remote_artifacts)
+    for k in set(task.seen_artifacts) | set(task.artifacts):
+        if task.artifacts.get(k) != task.seen_artifacts.get(k):
+            if k in task.artifacts:
+                artifacts[k] = task.artifacts[k]
+            else:
+                artifacts.pop(k, None)
+    theirs = {w.dispatch: w for w in remote_workers}
+    seen = {w.dispatch: w for w in task.seen_workers}
+    merged = []
+    for w in workers:
+        r, before = theirs.get(w.dispatch), seen.get(w.dispatch)
+        if r and before:
+            if w.done == before.done:
+                w = replace(w, done=r.done)
+            if w.finished == before.finished:
+                w = replace(w, finished=r.finished)
+        merged.append(w)
+    return tuple(merged), artifacts
+
+
 def write_workers(task: Task, workers: tuple) -> Task:
+    if task.workers_comment:
+        workers, artifacts = _merge_remote(task, workers)
+        task = replace(task, artifacts=artifacts)
     body = (WORKERS_MARK + '\n```json\n' + json.dumps({'workers': [w.__dict__ for w in workers], 'artifacts': task.artifacts},
                                                       indent=1) + '\n```')
+    task = replace(task, seen_artifacts=dict(task.artifacts), seen_workers=tuple(workers))
     if task.workers_comment:
         gh('api', '-X', 'PATCH', f'repos/{task.repo}/issues/comments/{task.workers_comment}', '-f', f'body={body}')
     else:

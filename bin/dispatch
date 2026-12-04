@@ -550,7 +550,7 @@ def main(argv=None) -> int:
     ap_done.add_argument('--role', required=True)
     ap_done.add_argument('--pr')
     ap_done.add_argument('--review-page')
-    ap_done.add_argument('--machine', default='local')
+    ap_done.add_argument('--machine', default=None)
     sub.add_parser('status')
     ap_launchd = sub.add_parser('launchd')
     ap_launchd.add_argument('action', choices=('install', 'uninstall'))
@@ -673,8 +673,10 @@ def main(argv=None) -> int:
             print(f'dispatch: {args.task} has no step label or is not open', file=sys.stderr)
             return 2
         if args.cmd == 'worker-done':
+            # a VM worker that leaves out --machine still has its page fetched: the task's on:<machine> label says where it ran
+            machine = args.machine or task.machine or 'local'
             found = {'pr': args.pr, 'review-page': args.review_page,
-                     'review-page-on': args.machine if args.review_page and args.machine != 'local' else None}
+                     'review-page-on': machine if args.review_page and machine != 'local' else None}
             ledger.record_artifacts(task, {k: v for k, v in found.items() if v}, done_role=args.role)
             print(json.dumps({'task': task.id, 'action': 'worker-done', 'role': args.role}))
             return 0

@@ -73,6 +73,12 @@ elif args[:3] == ['api', '-X', 'PATCH']:
         for c in i['comments']:
             if c['url'].endswith(f'issuecomment-{cid}'):
                 c['body'] = args[5][len('body='):]
+elif args[:1] == ['api'] and '-X' not in args:
+    cid = int(args[1].rsplit('/', 1)[1])
+    found = [c for i in db['issues'] for c in i['comments'] if c['url'].endswith(f'issuecomment-{cid}')]
+    if not found:
+        sys.stderr.write('HTTP 404'); sys.exit(1)
+    out = found[0]['body']
 else:
     sys.stderr.write('fake gh: unhandled ' + ' '.join(args)); sys.exit(1)
 json.dump(db, open(state, 'w'))
@@ -460,6 +466,33 @@ class Resume(Dispatch):
         self.assertEqual(run_use[run_use.index('--id') + 1], 'run_0123456789ab')
         send = self.calls('orca', 'orchestration', 'send')[0]
         self.assertIn(f'dispatch:{self.PRIMARY}', send)
+
+    def test_a_tick_writing_its_old_copy_keeps_what_worker_done_recorded(self):
+        # acceptance test 4 Dec 2026: the tick read the issue, the worker ran `dispatch worker-done` (PR and page), then the tick wrote
+        # its copy of the block back and the PR and page were gone
+        self.seed(issue(step='build', labels=['approved:grill'], extra=[worker_block((self.PRIMARY, 'build', 'build'))]))
+        old = ledger.parse_task(REPO, self.db()['issues'][0])
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', '/tmp/p/index.html')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        env = {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': 'chat-1'}
+        saved = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        try:
+            ledger.record_sent(old, old.workers[0], 'merge-gate')
+        finally:
+            for k, v in saved.items():
+                os.environ.pop(k) if v is None else os.environ.__setitem__(k, v)
+        now = ledger.parse_task(REPO, self.db()['issues'][0])
+        self.assertEqual(now.artifacts.get('pr'), '2')
+        self.assertEqual(now.artifacts.get('review-page'), '/tmp/p/index.html')
+        self.assertTrue(now.workers[0].done)
+        self.assertIn('merge-gate', now.workers[0].sent)
+
+    def test_worker_done_without_machine_takes_the_tasks_machine(self):
+        self.seed(issue(step='build', labels=['approved:grill', 'on:brother-vm'],
+                        extra=[worker_block((self.PRIMARY, 'build', 'build'), machine='brother-vm')]))
+        self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', '/tmp/p/index.html')
+        self.assertEqual(ledger.parse_task(REPO, self.db()['issues'][0]).artifacts.get('review-page-on'), 'brother-vm')
 
     def test_a_vm_worker_is_reached_with_send_on_and_no_run_use(self):
         # acceptance test 4 Dec 2026: run-use --environment and send --environment are both refused for a VM worker
