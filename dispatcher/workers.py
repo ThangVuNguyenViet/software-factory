@@ -38,3 +38,13 @@ def start(task: Task, role: str, step: str, agent: str, machine: str, run, state
         raise OrcaError(f'worker-start printed no dispatch id: {done.stdout.strip()[:200]}')
     run_id = re.search(r'run_[0-9a-f]+', done.stdout)
     return WorkerRef(dispatch=ctx.group(0), run=run_id.group(0) if run_id else run, machine=machine, role=role, step=step)
+
+
+def send(ref: WorkerRef, subject: str, body_file: Path) -> None:
+    """Send the worker a message (the reasons its report was bounced). Resume rules (run-use, warm) come with the resume ticket."""
+    cmd = ['orca', 'orchestration', 'send', '--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file)]
+    if ref.run:
+        cmd += ['--run', ref.run]
+    done = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise OrcaError(f'{" ".join(cmd)}: {done.stderr.strip()}')

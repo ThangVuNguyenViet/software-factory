@@ -6,6 +6,9 @@
   dispatch status [--config F]                                 every task, its step, machine and what it waits on (passes fmt.check)
   dispatch launchd install|uninstall [--plist-dir D]           the launchd agent: tick at login and every 10 minutes
   dispatch approve <owner/repo#n> <gate> --answer TEXT [--by W] record the owner's answer: label approved:<gate> plus the answer comment
+  dispatch report <owner/repo#n> --worker CTX --file F [--run R] check a worker's report against the readable format (dispatcher/fmt.py):
+                                                               readable -> a card with the first line and the full report attached;
+                                                               not readable -> one send back to the worker with the reasons, never a second
   dispatch doctor [--config F]                                 validate dispatcher.yaml
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
@@ -64,7 +67,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             task = ledger.move(task, act.to, act.note, config)
             say(task, 'move', to=act.to)
         elif isinstance(act, steps.PostCard):
-            wrote = cards.write(state / 'outbox', task, cards.gate_card(task, act.gate))
+            wrote = cards.write(state / 'outbox', task, cards.gate_card(task, act.gate), config.format)
             say(task, 'post-card', gate=act.gate, file=str(cards.path_for(state / 'outbox', task)), written=wrote)
             return 0
         elif isinstance(act, steps.StartWorker):
@@ -93,6 +96,29 @@ def tick_task(task, config, state, tasks=()) -> int:
     return 0
 
 
+def report(task, config, state: Path, worker: str, run, file: Path) -> int:
+    text = file.read_text()
+    reasons = fmt.check(text, config.format)
+    marker = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-{worker}.json'
+    if not reasons:
+        card = cards.report_card(task, text, file.resolve())
+        wrote = cards.write(state / 'outbox', task, card, config.format, kind='report')
+        say(task, 'relay-report', file=str(cards.path_for(state / 'outbox', task, 'report')), written=wrote)
+        return 0
+    if marker.exists():
+        say(task, 'report-unreadable', reasons=reasons, why='already sent back once; the owner sees the first line and the file')
+        return 1
+    body = state / 'bounced' / f'{marker.stem}.md'
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    body.write_text('Your report is not in the readable format (ADR 0016). Rewrite it and send it again:\n\n'
+                    + ''.join(f'- {r}\n' for r in reasons)
+                    + '\nFirst line: what happened or what is needed. At most 5 bullets. Ids, hashes and paths on a last Refs: line.\n')
+    workers.send(ledger.WorkerRef(dispatch=worker, run=run, machine='local', role='', step=''), f'Report not readable: {task.title}'[:140], body)
+    marker.write_text(json.dumps({'reasons': reasons}))
+    say(task, 'bounce', worker=worker, reasons=reasons)
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog='dispatch', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--config')
@@ -104,6 +130,11 @@ def main(argv=None) -> int:
     ap_launchd = sub.add_parser('launchd')
     ap_launchd.add_argument('action', choices=('install', 'uninstall'))
     ap_launchd.add_argument('--plist-dir')
+    ap_report = sub.add_parser('report')
+    ap_report.add_argument('task')
+    ap_report.add_argument('--worker', required=True)
+    ap_report.add_argument('--run')
+    ap_report.add_argument('--file', required=True)
     ap_approve = sub.add_parser('approve')
     ap_approve.add_argument('task')
     ap_approve.add_argument('gate', choices=steps.GATES)
@@ -131,10 +162,12 @@ def main(argv=None) -> int:
         if task is None:
             print(f'dispatch: {args.task} has no step label or is not open', file=sys.stderr)
             return 2
+        if args.cmd == 'report':
+            return report(task, config, Path(args.state), args.worker, args.run, Path(args.file))
         ledger.record_approval(task, args.gate, args.answer, args.by, config)
         print(json.dumps({'task': task.id, 'action': 'approve', 'gate': args.gate}))
         return 0
-    except (steps.ConfigError, ledger.GateRefused, ledger.GhError) as err:
+    except (steps.ConfigError, ledger.GateRefused, ledger.GhError, workers.OrcaError, cards.CardError) as err:
         print(f'dispatch: {err}', file=sys.stderr)
         return 2
 
