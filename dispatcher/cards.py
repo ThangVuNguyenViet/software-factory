@@ -32,7 +32,16 @@ def gate_card(task, gate: str) -> dict:
            'options': [dict(zip(('label', 'detail'), o.split(' | '))) for o in (go, change, 'Hold | not now')], 'recommended': 0}
     session = f'\nSession to open: {task.session_name(task.primary)}' if task.primary else ''
     return {'task': task.id, 'title': task.title, 'gate': gate, 'context': f'{clip(task.title, 150)}\nStep: {gate}.{session}',
-            'asks': [ask], 'files': [], 'refs': [f'https://github.com/{task.repo}/issues/{task.number}']}
+            'asks': [ask], 'files': [], 'refs': refs(task)}
+
+
+def refs(task) -> list:
+    out = [f'https://github.com/{task.repo}/issues/{task.number}']
+    if task.artifacts.get('pr'):
+        out.append(f'https://github.com/{task.repo}/pull/{task.artifacts["pr"]}')
+    if task.artifacts.get('review-page'):
+        out.append(task.artifacts['review-page'])
+    return out
 
 
 def _fit(verb: str, title: str) -> str:

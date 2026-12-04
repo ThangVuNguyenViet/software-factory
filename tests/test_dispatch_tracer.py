@@ -45,6 +45,15 @@ elif args[:2] == ['issue', 'comment']:
     out = i['comments'][-1]['url'] + '\n'
 elif args[:1] == ['label']:
     pass
+elif args[:2] == ['issue', 'close']:
+    issue(args[2])['closed'] = True
+elif args[:2] == ['pr', 'view']:
+    pr = db['prs'][args[2]]
+    out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']]})
+elif args[:2] == ['pr', 'diff']:
+    out = db['prs'][args[2]]['diff']
+elif args[:2] == ['pr', 'merge']:
+    pass
 elif args[:3] == ['api', '-X', 'PATCH']:
     if db.get('fail_api_patch_and_new_block') and 'ctx_' in args[5]:
         sys.stderr.write('HTTP 502'); sys.exit(1)
@@ -80,7 +89,7 @@ if cmd == ['orchestration', 'worker-start']:
     print(json.dumps({'dispatch': {'id': ctx}, 'run': {'id': run}}))
 elif cmd == ['orchestration', 'worker-show']:
     save()
-    print(json.dumps({'ok': True, 'result': o['workers'][flag('--dispatch')]}))
+    print(json.dumps({'ok': True, 'result': o['workers'].get(flag('--dispatch'), {'liveness': 'live', 'stage': 'input_accepted'})}))
 elif cmd == ['orchestration', 'run-use']:
     o['bound'][caller] = flag('--id')
     save()
@@ -99,6 +108,13 @@ elif cmd == ['terminal', 'read']:
 else:
     save()
     sys.stderr.write('fake orca: unhandled ' + ' '.join(args)); sys.exit(1)
+'''
+FAKE_TOOL = r'''#!/usr/bin/env python3
+import json, os, sys
+state = os.environ['FAKE_STATE']
+db = json.load(open(state))
+db['calls'].append([os.path.basename(sys.argv[0])] + sys.argv[1:])
+json.dump(db, open(state, 'w'))
 '''
 
 
@@ -126,7 +142,7 @@ class Dispatch(unittest.TestCase):
         self.root = Path(tmp.name)
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA)):
+        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.state_file = self.root / 'gh.json'
@@ -138,8 +154,8 @@ class Dispatch(unittest.TestCase):
         text = self.config.read_text().replace('ThangVuNguyenViet/software-factory', REPO)
         self.config.write_text(text)
 
-    def seed(self, *issues):
-        self.state_file.write_text(json.dumps({'issues': list(issues), 'calls': []}))
+    def seed(self, *issues, prs=None):
+        self.state_file.write_text(json.dumps({'issues': list(issues), 'calls': [], 'prs': prs or {}}))
 
     def db(self):
         return json.loads(self.state_file.read_text())
@@ -152,6 +168,8 @@ class Dispatch(unittest.TestCase):
 
     def run_cli(self, *args, home=None, caller='chat-1'):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
+               'DISPATCH_SHIP': str(self.bin / 'ship'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
+               'REVIEW_STAGING': str(self.root / 'review-staging'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold}
         done = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--config', str(self.config),
                                '--state', str(home or self.home), *args], capture_output=True, text=True, env=env, check=False)
@@ -391,10 +409,10 @@ class Resume(Dispatch):
     """ADR 0004, 0014, 0019: run-use before every send; warm, cold and small cases; a new chat; the primary thread always resumes."""
     PRIMARY, CHILD = 'ctx_abc123def456', 'ctx_abc123def457'
 
-    def threads(self, primary=None, child=None, step='verify', labels=('approved:grill',)):
+    def threads(self, primary=None, child=None, step='prototype', labels=('approved:grill', 'ui')):
         """A task at `step` with a primary thread (the grill) and a verifier worker, both known to the fake Orca."""
         self.seed(issue(step=step, labels=labels,
-                        extra=[worker_block((self.PRIMARY, 'grill', 'grill'), (self.CHILD, 'verifier', 'x'))]))
+                        extra=[worker_block((self.PRIMARY, 'grill', 'grill'), (self.CHILD, 'prototype', 'x'))]))
         db = self.db()
         base = {'state': 'ready', 'stage': 'input_accepted', 'runId': 'run_0123456789ab', 'terminal': 'term_1'}
         db['orca'] = {'bound': {}, 'screens': {}, 'workers': {
@@ -418,14 +436,14 @@ class Resume(Dispatch):
         self.assertIn(f'dispatch:{self.PRIMARY}', send)
 
     def test_a_new_chat_still_reaches_the_worker_in_the_dispatcher_run(self):
-        self.threads(step='build')
+        self.threads(step='build', labels=['approved:grill'])
         first = self.run_cli('tick', caller='chat-1')
         self.assertEqual([a['action'] for a in self.actions(first)], ['resume-worker'], first.stderr)
         # a new GOD chat is a different caller bound to no Run, or to another one; the next step still gets through
         db = self.db()
         db['orca']['bound'] = {'chat-2': 'run_other000000'}
         for i in db['issues']:
-            i['labels'] = [{'name': n} for n in ('step:verify', 'approved:grill')]
+            i['labels'] = [{'name': n} for n in ('step:prototype', 'approved:grill', 'ui')]
         self.state_file.write_text(json.dumps(db))
         second = self.run_cli('tick', caller='chat-2')
         self.assertEqual(second.returncode, 0, second.stderr)
@@ -442,9 +460,9 @@ class Resume(Dispatch):
         self.threads(child={'liveness': 'gone', 'finishedAt': time.time() - 3 * 3600, 'contextTokens': 159000})
         done = self.run_cli('tick')
         acts = self.actions(done)
-        self.assertEqual([(a['action'], a['role'], a.get('why')) for a in acts], [('start-worker', 'verifier', 'cold')])
+        self.assertEqual([(a['action'], a['role'], a.get('why')) for a in acts], [('start-worker', 'prototype', 'cold')])
         self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
-        self.assertEqual(self.started_names(), ['app-7-verifier'])
+        self.assertEqual(self.started_names(), ['app-7-prototype'])
 
     def test_a_cold_small_worker_is_resumed(self):
         self.threads(child={'liveness': 'gone', 'finishedAt': time.time() - 3 * 3600, 'contextTokens': 20000})
@@ -453,13 +471,13 @@ class Resume(Dispatch):
         self.assertEqual(self.starts(), [])
 
     def test_a_cold_primary_thread_is_still_resumed(self):
-        self.threads(step='build', primary={'liveness': 'gone', 'finishedAt': time.time() - 9 * 3600, 'contextTokens': 159000})
+        self.threads(step='build', labels=['approved:grill'], primary={'liveness': 'gone', 'finishedAt': time.time() - 9 * 3600, 'contextTokens': 159000})
         done = self.run_cli('tick')
         self.assertEqual([(a['action'], a['dispatch']) for a in self.actions(done)], [('resume-worker', self.PRIMARY)])
         self.assertEqual(self.starts(), [])
 
     def test_a_worker_told_about_the_step_is_not_messaged_again(self):
-        self.threads(step='build')
+        self.threads(step='build', labels=['approved:grill'])
         self.run_cli('tick')
         again = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(again)], ['wait'])

@@ -37,6 +37,9 @@ class WorkerRef:
     role: str
     step: str
     sent: Tuple[str, ...] = ()    # steps this worker has been told about (its brief or a resume message)
+    patch_id: Optional[str] = None    # the PR patch a verifier was started on (ADR 0005)
+    done: bool = False                # its worker_done arrived
+    finished: Tuple[str, ...] = ()    # roles the primary thread reported done (worker-done --role) while it served that step
 
 
 @dataclass(frozen=True)
@@ -53,6 +56,11 @@ class Task:
     artifacts: dict = field(default_factory=dict)   # pr, preview-link, review-page
     workers_comment: Optional[int] = None
     step_labels: Tuple[str, ...] = ()
+    # read from the PR by the tick, never stored
+    head: Optional[str] = None
+    patch: Optional[str] = None
+    critic: Optional[str] = None          # 'big' | 'small' from bin/critic-decide
+    docs_only: bool = False
     machine: Optional[str] = None   # label on:<machine>, written at the first build start (ADR 0008)
     pinned: bool = False            # label pin: the Mac only
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
@@ -79,7 +87,7 @@ def parse_block(comments) -> Tuple[tuple, dict, Optional[int]]:
             m = re.search(r'```json\n(.*?)\n```', c['body'], re.S)
             data = json.loads(m.group(1)) if m else {}
             cid = re.search(r'issuecomment-(\d+)', c.get('url', ''))
-            workers = tuple(WorkerRef(**{**w, 'sent': tuple(w.get('sent', ()))}) for w in data.get('workers', []))
+            workers = tuple(WorkerRef(**{**w, 'sent': tuple(w.get('sent', ())), 'finished': tuple(w.get('finished', ()))}) for w in data.get('workers', []))
             return workers, data.get('artifacts', {}), int(cid.group(1)) if cid else None
     return (), {}, None
 
@@ -195,6 +203,35 @@ def record_sent(task: Task, ref: WorkerRef, step: str) -> Task:
     """Note that `ref` has been told about `step`, so the next tick does not send it again."""
     told = replace(ref, sent=ref.sent + ((step,) if step not in ref.sent else ()))
     return write_workers(task, tuple(told if w.dispatch == ref.dispatch else w for w in task.workers))
+
+
+def record_artifacts(task: Task, artifacts: dict, done_role: Optional[str] = None) -> Task:
+    """Merge artifacts (pr, review-page, ...) into the block; a None value removes one. done_role marks that role's newest worker done."""
+    merged = {**task.artifacts, **artifacts}
+    workers = list(task.workers)
+    if done_role:
+        for i in range(len(workers) - 1, -1, -1):
+            if workers[i].role == done_role:
+                workers[i] = replace(workers[i], done=True)
+                break
+        else:                       # the primary thread served this role's step (ADR 0019)
+            if workers and done_role not in workers[0].finished:
+                workers[0] = replace(workers[0], finished=workers[0].finished + (done_role,))
+    task = replace(task, artifacts={k: v for k, v in merged.items() if v is not None})
+    return write_workers(task, tuple(workers))
+
+
+def require_merge_allowed(task: Task, docs_only: bool):
+    """No merge without approved:merge, except a docs-only PR (ADR 0018)."""
+    if not docs_only and 'merge' not in task.approvals:
+        raise GateRefused(f'{task.id}: no merge without approved:merge')
+
+
+def finish(task: Task, note: str) -> Task:
+    """After a merge: label step:done and close the issue. Callers have run require_merge_allowed."""
+    task = _relabel(task, 'done', note)
+    gh('issue', 'close', str(task.number), '-R', task.repo)
+    return task
 
 
 def missing_gate_step(task: Task, config: stepmod.Config) -> Optional[str]:

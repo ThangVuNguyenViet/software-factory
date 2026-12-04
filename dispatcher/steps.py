@@ -183,6 +183,11 @@ class ResumeWorker:
 
 
 @dataclass(frozen=True)
+class Merge:
+    reason: str
+
+
+@dataclass(frozen=True)
 class Wait:
     reason: str
 
@@ -194,13 +199,17 @@ def met(task, req: str) -> bool:
 
 
 def next_action(task, config: Config, now: float = 0.0):
-    """What the dispatcher does for `task` now. A gate step without its approval gives PostCard, never Move."""
+    """What the dispatcher does for `task` now. A gate step without its approval gives PostCard, never Move or Merge."""
     step = config.step(task.step)
     if step is None:
         return Wait(f'unknown step "{task.step}"')
+    if task.docs_only and step.name in ('verify', 'merge-gate'):
+        return Merge('docs-only PR (ADR 0018)')
     missing = [r for r in step.requires if not met(task, r)]
     if step.kind == 'owner-gate':
         if step.gate in task.approvals:
+            if step.gate == 'merge':
+                return Wait('merge needs pr') if not met(task, 'pr') else Merge('approved:merge')
             return Move(resolve_next(config, step, task.ui), f'{step.gate} approved')
         if missing:
             return Wait(f'{step.name} needs {", ".join(missing)}')
@@ -211,10 +220,28 @@ def next_action(task, config: Config, now: float = 0.0):
         return Wait(f'{step.name} needs {", ".join(missing)}')
     if any(w.dispatch == 'pending' for w in task.workers):
         return Wait('a worker-start was not confirmed; check Orca and fix the workers block by hand')
+    if step.role == 'verifier':
+        return _verify(task, config, step)
     if not task.workers:
         return StartWorker(step.role, step.name)
     # a non-primary worker of this role gets the message (warm rule, ADR 0014); everything else goes to the primary thread (ADR 0019)
     ref = next((w for w in reversed(task.workers[1:]) if w.role == step.role), task.primary)
+    if ref.done or step.role in ref.finished:
+        return Move(resolve_next(config, step, task.ui), f'{step.role} done')
     if step.name in ref.sent:
         return Wait(f'{ref.role} worker already told about {step.name}')
     return ResumeWorker(ref, step.name, step.role)
+
+
+def _verify(task, config: Config, step: Step):
+    """The implementor's critic-decide decides whether verify runs; a verifier runs again only when the patch-id changed (ADR 0005)."""
+    if task.critic is None:
+        return Wait('verify waits for critic-decide on the PR')
+    if task.critic == 'small':
+        return Move(resolve_next(config, step, task.ui), 'critic-decide: small, no verify')
+    same = [w for w in task.workers if w.role == step.role and w.patch_id == task.patch]
+    if any(w.done for w in same):
+        return Move(resolve_next(config, step, task.ui), 'verified this patch')
+    if same:
+        return Wait('verifier running on this patch')
+    return StartWorker(step.role, step.name)
