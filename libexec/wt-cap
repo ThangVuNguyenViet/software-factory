@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """wt-cap: keeps a machine under its worktree cap by deleting worktrees whose PR has merged (ADR 0011, item 172, sf#521).
 
-  wt-cap [--repo DIR] [--cap N] [--dry-run]
+  wt-cap [--repo DIR] [--cap N] [--dry-run] [--orca]
 
 A worktree is deleted only when ALL hold: its branch's PR is merged on GitHub, `git status` is empty, and `git log @{u}..` is empty
 (a branch whose upstream was deleted after the merge counts as pushed when its HEAD is already in the default branch).
@@ -75,6 +75,8 @@ def main():
     ap.add_argument('--repo', default='.')
     ap.add_argument('--cap', type=int, default=int(os.environ.get('WT_CAP', 12)))
     ap.add_argument('-n', '--dry-run', action='store_true')
+    ap.add_argument('--orca', action='store_true', help='remove through `orca worktree rm`, which also stops the worktree\'s Orca sessions; '
+                    'falls back to git when Orca refuses')
     args = ap.parse_args()
     top = git(args.repo, 'rev-parse', '--show-toplevel')
     if top.returncode:
@@ -95,6 +97,14 @@ def main():
             print(f'would delete {path} ({branch})')
             left -= 1
         else:
+            done = None
+            if args.orca:    # the session goes with the worktree (owner, 4 Dec: clean both as soon as the work is merged)
+                orca = subprocess.run([os.environ.get('WT_CAP_ORCA', 'orca'), 'worktree', 'rm', '--worktree', f'path:{path}'],
+                                      capture_output=True, text=True, check=False)
+                if orca.returncode == 0 and not os.path.exists(path):
+                    print(f'deleted {path} ({branch}) and its Orca session')
+                    left -= 1
+                    continue
             done = git(args.repo, 'worktree', 'remove', path)  # no --force: git itself also refuses a dirty tree
             if done.returncode:
                 print(f'refuse {path} ({branch}): {done.stderr.strip()}')

@@ -4,7 +4,13 @@
   dispatch tick [--config F] [--state DIR]                     read the issues, move what may move, post cards, start workers;
                                                                prints one JSON line per action
   dispatch status [--config F]                                 every task, its step, machine and what it waits on (passes fmt.check)
-  dispatch launchd install|uninstall [--plist-dir D]           the launchd agent: tick at login and every 10 minutes
+  dispatch tick --dry-run                                      the same tick with every write turned into a line in <state>/dry-run.log (cut-over, #524);
+                                                               state of the dry-run is <state>/dry-run; wt-cap runs with --dry-run
+  dispatch adopt <item> [--file F] [--repo R] [--step S --answer TEXT] [--pr N] [--ui] [--dry-run]
+                                                               an open Orca item becomes an issue (read with `orca bot item show`); once only; past the
+                                                               grill only with the owner's answer
+  dispatch launchd install|uninstall [--plist-dir D] [--dry-run] [--no-load]   the launchd agent: tick at login and every 10 minutes
+                                                               (--dry-run: its own agent that ticks with --dry-run; --no-load: write the plist only)
   dispatch approve <owner/repo#n> <gate> --answer TEXT [--by W] record the owner's answer: label approved:<gate> plus the answer comment
   dispatch grill-ready <owner/repo#n> --url URL                the grill thread's page is up: the next tick posts the one-line "Grill ready" card
   dispatch worker-done <owner/repo#n> --role R [--pr N] [--review-page PATH] [--machine local|brother-vm]
@@ -39,11 +45,23 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from dispatcher import cards, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, reviewserve, status, steps, workers  # noqa: E402
+from dispatcher import adopt as adoptmod, cards, dryrun, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, reviewserve, status, steps, workers, wtcap  # noqa: E402
 
 
 def say(task, action, **info):
+    if dryrun.active():
+        info['dry_run'] = True
+        dryrun.write(task=task.id, action=action, **info)
     print(json.dumps({'task': task.id, 'action': action, **info}), flush=True)
+
+
+def post_all(state: Path) -> None:
+    """Post the outbox. A card Orca refuses is said and stays in the outbox; the next post tries it again."""
+    errors = []
+    for task_id, item, tip in frontdesk.post(state, errors):
+        print(json.dumps({'task': task_id, 'action': 'post-item', 'item': item, **({'tip': tip} if tip else {})}))
+    for task_id, why in errors:
+        print(json.dumps({'task': task_id, 'action': 'post-failed', 'why': why}))
 
 
 def tick(config, state: Path) -> int:
@@ -332,8 +350,7 @@ def event(config, state: Path, text: str) -> int:
     else:
         print(json.dumps({'action': 'event', 'type': mail['type'], 'handled': True}))
     code = tick(config, state)
-    for task_id, item, tip in frontdesk.post(state):
-        print(json.dumps({'task': task_id, 'action': 'post-item', 'item': item, **({'tip': tip} if tip else {})}))
+    post_all(state)
     return code
 
 
@@ -380,7 +397,17 @@ def main(argv=None) -> int:
     ap.add_argument('--config')
     ap.add_argument('--state', default=os.environ.get('DISPATCH_STATE') or str(Path.home() / '.orca/bots/god'))
     sub = ap.add_subparsers(dest='cmd', required=True)
-    sub.add_parser('tick')
+    ap_tick = sub.add_parser('tick')
+    ap_tick.add_argument('--dry-run', action='store_true')
+    ap_adopt = sub.add_parser('adopt')
+    ap_adopt.add_argument('item')
+    ap_adopt.add_argument('--file')
+    ap_adopt.add_argument('--repo')
+    ap_adopt.add_argument('--step', default='grill')
+    ap_adopt.add_argument('--ui', action='store_true')
+    ap_adopt.add_argument('--answer')
+    ap_adopt.add_argument('--pr')
+    ap_adopt.add_argument('--dry-run', action='store_true')
     sub.add_parser('doctor')
     ap_done = sub.add_parser('worker-done')
     ap_done.add_argument('task')
@@ -392,6 +419,8 @@ def main(argv=None) -> int:
     ap_launchd = sub.add_parser('launchd')
     ap_launchd.add_argument('action', choices=('install', 'uninstall'))
     ap_launchd.add_argument('--plist-dir')
+    ap_launchd.add_argument('--dry-run', action='store_true', help='the dry-run agent: ticks with --dry-run, its own label')
+    ap_launchd.add_argument('--no-load', action='store_true', help='write the plist only; launchctl is not called')
     ap_ready = sub.add_parser('grill-ready')
     ap_ready.add_argument('task')
     ap_ready.add_argument('--url', required=True)
@@ -434,15 +463,28 @@ def main(argv=None) -> int:
             return 0
         if args.cmd == 'launchd':
             if args.action == 'install':
-                print(f'installed {launchd.install(args.plist_dir, args.state, args.config)}')
+                print(f'installed {launchd.install(args.plist_dir, args.state, args.config, args.dry_run, not args.no_load)}')
             else:
-                print('removed' if launchd.uninstall(args.plist_dir) else 'not installed')
+                print('removed' if launchd.uninstall(args.plist_dir, args.dry_run) else 'not installed')
             return 0
         if args.cmd == 'status':
             print(status.render(ledger.load(config.repos), config))
             return 0
+        if args.cmd == 'adopt':
+            if args.dry_run:
+                dryrun.enable(Path(args.state) / 'dry-run.log')
+            repo = args.repo or config.repos[0]
+            out = adoptmod.adopt(config, repo, args.item, adoptmod.read_item(args.item, args.file), args.step, args.ui, args.answer,
+                                 args.pr, args.dry_run)
+            print(json.dumps(out))
+            return 0
         if args.cmd == 'tick':
-            return tick(config, Path(args.state))
+            root = Path(args.state)
+            if args.dry_run:
+                dryrun.enable(root / 'dry-run.log')
+            code = tick(config, root / 'dry-run' if args.dry_run else root)
+            wtcap.run(config, root, args.dry_run)       # finished workspaces go on every tick, on both machines
+            return code
         if args.cmd == 'event':
             return event(config, Path(args.state), Path(args.file).read_text() if args.file else sys.stdin.read())
         if args.cmd == 'review-serve':
@@ -461,8 +503,7 @@ def main(argv=None) -> int:
             print(json.dumps({'ok': True, 'id': msg['id']}))
             return 0
         if args.cmd == 'post-cards':
-            for task_id, item, tip in frontdesk.post(Path(args.state)):
-                print(json.dumps({'task': task_id, 'action': 'post-item', 'item': item, **({'tip': tip} if tip else {})}))
+            post_all(Path(args.state))
             return 0
         if args.cmd == 'reply':
             return reply(config, Path(args.state), args.item, args.answer, args.event)

@@ -31,6 +31,11 @@ def issue(n):
 out = ''
 if args[:2] == ['issue', 'list']:
     out = json.dumps(db['issues'])
+elif args[:2] == ['issue', 'create']:
+    n = max([i['number'] for i in db['issues']] + [0]) + 1
+    db['issues'].append({'number': n, 'title': flag('--title'), 'body': flag('--body'), 'comments': [],
+                         'labels': [{'name': l} for l in flags('--label')]})
+    out = f'https://github.com/x/issues/{n}\n'
 elif args[:2] == ['issue', 'edit']:
     i = issue(args[2])
     names = [l['name'] for l in i['labels']]
@@ -145,7 +150,7 @@ class Dispatch(unittest.TestCase):
         self.root = Path(tmp.name)
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL)):
+        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.state_file = self.root / 'gh.json'
@@ -171,7 +176,7 @@ class Dispatch(unittest.TestCase):
 
     def run_cli(self, *args, home=None, caller='chat-1'):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
-               'DISPATCH_SHIP': str(self.bin / 'ship'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
+               'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
                'REVIEW_STAGING': str(self.root / 'review-staging'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold}
         done = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--config', str(self.config),

@@ -5,8 +5,9 @@ repos:
 machines:
   # run: the dispatcher Run for this machine (run_...), passed to worker-start --run when set; max_workers: parallel workers on it;
   # gate: its spawn gate script (default $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh), run as `sh <gate> <machine>`.
-  local:      { run: null, max_workers: 3 }
-  brother-vm: { run: null, max_workers: 6 }
+  # wt_cap: repo checkouts on that machine; every tick runs libexec/wt-cap on each (the VM over ssh), so merged worktrees are deleted (sf#521).
+  local:      { run: null, max_workers: 3, wt_cap: ["~/Workspace/software-factory"] }
+  brother-vm: { run: null, max_workers: 6, wt_cap: ["~/Workspace/software-factory"] }
 worker: { agent: claude }
 format: { max_paragraph_words: 60, max_card_words: 120, max_bullets: 5 }   # ADR 0016; dispatcher/fmt.py
 steps:

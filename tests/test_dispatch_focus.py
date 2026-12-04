@@ -19,14 +19,14 @@ class Focus(Dispatch):
         done = self.run_cli('tick')
         self.assertIn('open-page', done.stderr)
         self.assertEqual(self.calls('open'), [['open', URL]])
-        self.assertEqual(self.calls('ssh'), [])
+        self.assertEqual([c for c in self.calls('ssh') if 'wt-cap' not in c[2]], [])
         self.run_cli('tick')
         self.assertEqual(len(self.calls('open')), 1)
 
     def test_a_vm_grill_page_gets_a_tunnel_before_it_opens(self):
         self.ready(machine='brother-vm')
         self.run_cli('tick')
-        calls = [c for c in self.db()['calls'] if c[0] in ('ssh', 'open')]
+        calls = [c for c in self.db()['calls'] if c[0] in ('ssh', 'open') and 'wt-cap' not in ' '.join(c)]
         self.assertEqual([c[0] for c in calls], ['ssh', 'open'])
         self.assertIn('4317:localhost:4317', calls[0])
         self.assertEqual(calls[0][-1], 'brother-vm')
@@ -66,6 +66,6 @@ class ReviewPage(Dispatch):
         self.run_cli('tick')
         mac = self.root / 'review-staging' / 'app-pr-12' / 'index.html'
         self.assertEqual(self.calls('open'), [['open', mac.resolve().as_uri()]])
-        self.assertEqual(self.calls('ssh'), [])
+        self.assertEqual([c for c in self.calls('ssh') if 'wt-cap' not in c[2]], [])
         self.run_cli('tick')
         self.assertEqual(len(self.calls('open')), 1)
