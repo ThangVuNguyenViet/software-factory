@@ -18,4 +18,5 @@ steps:
   - { name: build,          kind: worker, role: build, requires: [issue-spec], next: verify }
   - { name: verify,         kind: worker, role: verifier, requires: [pr], on_fail: build, max_rounds: 3, escalate_to: merge-gate, next: merge-gate }
   - { name: merge-gate,     kind: owner-gate, gate: merge, requires: [pr, review-page], next: done, rework: build }
+max_rework: 3   # returns to a step (failed verify, Send back) before the task stops with needs:owner and a card (#559)
 resume: { warm_minutes: 60, small_context_tokens: 50000 }   # ADR 0014, for non-primary workers; the primary thread always resumes (ADR 0019)
