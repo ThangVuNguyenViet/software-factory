@@ -1,0 +1,101 @@
+"""The front desk's plain code (spec #509 ticket 8, ADR 0006): worker mail -> task, outbox cards -> Orca items, the owner's quick
+reply -> approved:<gate>. The router extension (god/extensions/god-router.ts) only forwards text to bin/dispatch; no model reads it."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import subprocess
+from pathlib import Path
+from typing import Optional
+
+HEADER = re.compile(r'From:\s*(?P<from>.+?)\s*\((?P<type>[a-z_]+)\)')
+DISPATCH = re.compile(r'\bctx_[0-9a-f]+\b')
+PR = re.compile(r'(?:/pull/|\bPR\s*#?)(\d+)')
+PAGE = re.compile(r'(~?/[^\s,]*review-staging/[^\s,]+)')
+APPROVES = {'Go': None, 'Merge': None}          # a quick reply with one of these labels approves the card's gate
+
+
+class OrcaItemError(Exception):
+    pass
+
+
+def parse_mail(text: str) -> dict:
+    """The type from the `──── From: x (<type>) ────` header; nudges have no header. Dispatch id, PR and review page from the body."""
+    head = HEADER.search(text)
+    kind = head.group('type') if head else ('nudge' if re.search(r'nudge', text, re.I) else 'text')
+    pr, page = PR.search(text), PAGE.search(text)
+    return {'type': kind, 'dispatch': next(iter(DISPATCH.findall(text)), None), 'pr': pr.group(1) if pr else None,
+            'review-page': page.group(1) if page else None}
+
+
+def owning(tasks, dispatch: Optional[str]):
+    for task in tasks:
+        for ref in task.workers:
+            if dispatch and ref.dispatch == dispatch:
+                return task, ref
+    return None, None
+
+
+# ---- cards -> Orca items --------------------------------------------------------------------------------------------------------
+
+def orca(*args) -> str:
+    done = subprocess.run(['orca', *args], capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise OrcaItemError(f'orca {" ".join(args[:3])}: {done.stderr.strip()}')
+    return done.stdout + done.stderr
+
+
+def _items(state: Path) -> dict:
+    path = state / 'items.json'
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def _save_items(state: Path, items: dict):
+    (state / 'items.json').write_text(json.dumps(items, indent=1, sort_keys=True) + '\n')
+
+
+def item_for(state: Path, task_id: str, title: str) -> str:
+    """One Orca item per task, titled with the task title (spec: Cards)."""
+    items = _items(state)
+    if task_id not in items:
+        out = json.loads(orca('bot', 'item', 'add', '--title', title, '--json'))
+        found = out.get('number') or out.get('id') or (out.get('item') or {}).get('number') or (out.get('item') or {}).get('id')
+        if found is None:
+            raise OrcaItemError(f'orca bot item add gave no item number: {out}')
+        items[task_id] = str(found)
+        _save_items(state, items)
+    return items[task_id]
+
+
+def post(state: Path) -> list:
+    """Post every outbox card not yet posted, word for word. Returns [(task, item, tip)]; a card is marked posted by its hash."""
+    posted = state / 'posted'
+    posted.mkdir(parents=True, exist_ok=True)
+    done = []
+    for path in sorted((state / 'outbox').glob('*.json')):
+        raw = path.read_text()
+        mark = posted / path.name
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        if mark.exists() and mark.read_text() == digest:
+            continue
+        card = json.loads(raw)
+        item = item_for(state, card['task'], card['title'])
+        context = card['context'] + ''.join(f'\n{r}' for r in card.get('refs', []))
+        files = [x for f in card.get('files', []) for x in ('--file', f)]
+        if card.get('asks'):
+            ask = card['asks'][0]
+            opts = [x for o in ask['options'] for x in ('--option', f'{o["label"]} | {o["detail"]}')]
+            out = orca('bot', 'item', 'set', item, '--status', 'needs-you', '--comment', context, '--ask', ask['question'], *opts,
+                       '--recommended', str(ask.get('recommended', 0) + 1), *files)
+        else:
+            out = orca('bot', 'item', 'comment', item, '--comment', context, *files)
+        mark.write_text(digest)
+        done.append((card['task'], item, 'Tip:' in out and out[out.index('Tip:'):].strip() or None))
+    return done
+
+
+# ---- the owner's reply -> approve -----------------------------------------------------------------------------------------------
+
+def task_of_item(state: Path, item: str) -> Optional[str]:
+    return next((t for t, n in _items(state).items() if n == str(item)), None)
