@@ -3,6 +3,8 @@
 
   dispatch tick [--config F] [--state DIR]                     read the issues, move what may move, post cards, start workers;
                                                                prints one JSON line per action
+  dispatch status [--config F]                                 every task, its step, machine and what it waits on (passes fmt.check)
+  dispatch launchd install|uninstall [--plist-dir D]           the launchd agent: tick at login and every 10 minutes
   dispatch approve <owner/repo#n> <gate> --answer TEXT [--by W] record the owner's answer: label approved:<gate> plus the answer comment
   dispatch doctor [--config F]                                 validate dispatcher.yaml
 
@@ -19,7 +21,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from dispatcher import cards, ledger, place, steps, workers  # noqa: E402
+from dispatcher import cards, fmt, launchd, ledger, place, status, steps, workers  # noqa: E402
 
 
 def say(task, action, **info):
@@ -98,6 +100,10 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('tick')
     sub.add_parser('doctor')
+    sub.add_parser('status')
+    ap_launchd = sub.add_parser('launchd')
+    ap_launchd.add_argument('action', choices=('install', 'uninstall'))
+    ap_launchd.add_argument('--plist-dir')
     ap_approve = sub.add_parser('approve')
     ap_approve.add_argument('task')
     ap_approve.add_argument('gate', choices=steps.GATES)
@@ -108,6 +114,15 @@ def main(argv=None) -> int:
         config = steps.load_config(args.config)
         if args.cmd == 'doctor':
             print(f'ok: {len(config.steps)} steps, {len(config.repos)} repos')
+            return 0
+        if args.cmd == 'launchd':
+            if args.action == 'install':
+                print(f'installed {launchd.install(args.plist_dir, args.state, args.config)}')
+            else:
+                print('removed' if launchd.uninstall(args.plist_dir) else 'not installed')
+            return 0
+        if args.cmd == 'status':
+            print(status.render(ledger.load(config.repos), config))
             return 0
         if args.cmd == 'tick':
             return tick(config, Path(args.state))
