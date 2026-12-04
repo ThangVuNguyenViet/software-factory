@@ -147,6 +147,14 @@ class MergeGate(Dispatch):
             ledger.require_merge_allowed(task, docs_only=False)
         ledger.require_merge_allowed(task, docs_only=True)
 
+    def test_a_vm_page_named_by_its_index_html_copies_its_folder(self):
+        self.seed(self.gate_issue(artifacts={'review-page': '/home/azuraith/review-staging/app-pr-12/index.html', 'review-page-on': 'brother-vm'}),
+                  prs={'12': pr()})
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['post-card'], done.stderr)
+        rsync = [c for c in self.calls('rsync') if c[1] == '-a']
+        self.assertEqual(rsync[0][2], 'brother-vm:/home/azuraith/review-staging/app-pr-12/')
+
     def test_a_vm_review_page_is_rsynced_once_before_the_card(self):
         self.seed(self.gate_issue(artifacts={'review-page': '/home/azuraith/review-staging/app-pr-12', 'review-page-on': 'brother-vm'}),
                   prs={'12': pr()})
