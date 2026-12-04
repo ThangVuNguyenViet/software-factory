@@ -35,7 +35,7 @@
                                                                send-back sends the note to the primary thread, hold records it
   dispatch review-reply <owner/repo#n> --text T [--to ID]      the primary thread's reply to a comment on the review page; the page shows it
                                                                a known failure (escalation mail: network, no worker_done, worker-start refused, setup) is handled too: #560
-  dispatch doctor [--config F]                                 validate dispatcher.yaml
+  dispatch doctor [--config F]                                 validate dispatcher.yaml; report `sync:` paths that differ on another machine (exit 1)
   (tick also starts the weekly wiki-lint worker, dispatcher/wiki.py: libexec/god-wiki lint on <state>/wiki, #562)
 
 A failed run becomes one issue labelled `fix` (dispatcher/fixes.py, #560): from escalation mail, a stuck worker or a tick error, deduped by
@@ -56,7 +56,7 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from dispatcher import adopt as adoptmod, cards, dryrun, fixes, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, retro, reviewserve, status, steps, wiki, workers, wtcap  # noqa: E402
+from dispatcher import adopt as adoptmod, cards, dryrun, fixes, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, retro, reviewserve, sdlcsync, status, steps, sync, wiki, workers, wtcap  # noqa: E402
 
 
 def say(task, action, **info):
@@ -142,6 +142,18 @@ def start_pending(task, role, step, machine, config, state, patch_id=None, cold=
     return ledger.record_worker(task, ref), ref
 
 
+def send_sdlc(task, config, state: Path) -> None:
+    """#578: a merge that changed sdlc/merge-checks.json sends the new managed block to every repo as a docs-only PR. A failure is said and
+    never undoes the merge; the next such merge sends it again (a repo already current is left alone)."""
+    if not task.sdlc:
+        return
+    if dryrun.active():
+        dryrun.would(f'sdlc-sync write for {", ".join(config.repos)}')
+        return
+    for row in sdlcsync.run(config.repos, state / 'sdlc-sync', pull=not os.environ.get('DISPATCH_NO_PULL')):
+        say(task, 'sdlc-sync', **row)
+
+
 def start_retro(task, config, state, tasks):
     """#561: on merge, a retro worker for the tasks with friction and for a sample of the rest. It runs where the task ran (its session
     lives there). No retro when no machine is open: the next merge is the next chance, nothing is queued."""
@@ -162,7 +174,7 @@ def read_pr(task):
         return task
     got = prs.facts(task.repo, task.artifacts['pr'])
     head = got.get('headRefOid')
-    return replace(task, head=head, docs_only=prs.docs_only(got.get('files', [])), patch=prs.patch_id(task.repo, task.artifacts['pr']),
+    return replace(task, head=head, docs_only=prs.docs_only(got.get('files', [])), sdlc=sdlcsync.changed(got.get('files', [])), patch=prs.patch_id(task.repo, task.artifacts['pr']),
                    critic=prs.decision(f'{task.repo}#{task.artifacts["pr"]}', head))
 
 
@@ -332,6 +344,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             reviewserve.stop(state, task)
             say(task, 'merge', head=task.head, via=merge.command(task.repo, task.artifacts['pr'], task.head, task.docs_only)[1])
             start_retro(task, config, state, tasks)
+            send_sdlc(task, config, state)
             return 0
         elif isinstance(act, steps.StopTask):
             task = ledger.stop(task, act.reasons)
@@ -586,7 +599,10 @@ def main(argv=None) -> int:
         config = steps.load_config(args.config)
         if args.cmd == 'doctor':
             print(f'ok: {len(config.steps)} steps, {len(config.repos)} repos')
-            return 0
+            lines = sync.drift(config) if config.sync else []
+            for line in lines:
+                print(f'drift: {line}')
+            return 1 if lines else 0
         if args.cmd == 'launchd':
             if args.action == 'install':
                 print(f'installed {launchd.install(args.plist_dir, args.state, args.config, args.dry_run, not args.no_load)}')
@@ -610,6 +626,7 @@ def main(argv=None) -> int:
                 dryrun.enable(root / 'dry-run.log')
             code = tick(config, root / 'dry-run' if args.dry_run else root)
             wtcap.run(config, root, args.dry_run)       # finished workspaces go on every tick, on both machines
+            sync.run(config, args.dry_run)              # #578: ~/AGENTS.md and the skills reach every machine
             if not args.dry_run:
                 try:
                     if wiki.run(config, root):          # #562: GOD's memory wiki is linted by a worker once a week

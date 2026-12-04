@@ -57,6 +57,12 @@ elif args[:2] == ['pr', 'view']:
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']]})
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2]]['diff']
+elif args[:2] == ['pr', 'list']:
+    out = json.dumps(db.get('open_prs', {}).get(flag('--head'), []))
+elif args[:2] == ['pr', 'create']:
+    db['prs']['99'] = {'head': 'abc99', 'files': ['AGENTS.md'], 'diff': ''}
+    db.setdefault('created', []).append(flag('--head'))
+    out = 'https://github.com/x/pull/99\n'
 elif args[:2] == ['pr', 'merge']:
     pass
 elif args[:3] == ['api', '-X', 'PATCH']:
