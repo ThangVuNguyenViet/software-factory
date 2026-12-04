@@ -1,0 +1,47 @@
+# Software factory
+
+How the owner's work moves from an idea to a merged PR across projects and machines. The research behind these terms is in docs/research/god-orchestrator-sota-261204.md.
+
+## Work
+
+**Task**:
+One unit of work the owner asked for. It goes through the owner gates on its way to a merged PR, and its record lives in the task ledger.
+_Avoid_: item, job, ticket (when meaning the whole unit)
+
+**Task ledger**:
+The single record of every task and the step it is at. It is the source of truth; Orca items only show it.
+_Avoid_: queue, worker-queue, items list
+
+**Step**:
+Where a task is in the pipeline: grill, prototype (UI only), build, verify, review page, merge.
+_Avoid_: phase, status, stage
+
+## Owner gates
+
+**Owner gate**:
+A step that a task cannot pass until the owner's approval is recorded. There are three: the grill, the prototype preview (UI work only) and the review page before merge.
+_Avoid_: checkpoint, point, gate (alone), review gate
+
+**Capacity check**:
+The reading of a machine's free memory, CPU and disk that decides whether a worker can start there now.
+_Avoid_: spawn gate, gate, HOLD rule
+
+## Roles
+
+**Dispatcher**:
+The non-LLM service that moves tasks through steps, places workers on machines, retries, and refuses to pass an owner gate without approval.
+_Avoid_: router, queue, drain loop, GOD (for this part)
+
+**Front desk**:
+GOD's chat. It talks to the owner, puts owner-gate questions to them, and makes judgement calls; it does not schedule.
+_Avoid_: router, orchestrator, GOD (for the whole system)
+
+**Verifier**:
+A fresh agent, never the author, that checks a PR's patch on the real app and reports a verdict for that patch.
+_Avoid_: critic, reviewer (when meaning this independent check)
+
+## Machines
+
+**Pinned job**:
+Work that must run on the Mac: simulator, signed iOS/macOS build, or the owner's browser or GUI.
+_Avoid_: local-only, Mac job
