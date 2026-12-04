@@ -1,7 +1,7 @@
 """`dispatch status`: every task, its step, machine and what it waits on. One block per task, each passing fmt.check; ids go on Refs."""
 from __future__ import annotations
 
-from . import fmt, steps
+from . import fmt, ledger, steps
 
 
 def waiting_on(task, config) -> str:
@@ -28,6 +28,9 @@ def machine(task) -> str:
 
 def block(task, config) -> str:
     text = (f'{task.title}\nStep: {task.step}. Machine: {machine(task)}.\nWaiting on: {waiting_on(task, config)}.')
+    missing = ledger.gates_without_state(task)
+    if missing:
+        text += f'\nState comment missing at the {", ".join(missing)} gate.'
     refs = [task.id] + [w.dispatch for w in task.workers]
     return text + '\nRefs: ' + ', '.join(refs)
 

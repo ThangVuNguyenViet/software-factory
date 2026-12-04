@@ -15,6 +15,9 @@
   dispatch grill-ready <owner/repo#n> --url URL                the grill thread's page is up: the next tick posts the one-line "Grill ready" card
   dispatch worker-done <owner/repo#n> --role R [--pr N] [--review-page PATH] [--machine local|brother-vm]
                                                                record a worker's worker_done: the role is done, its PR and review page are kept
+  dispatch state <owner/repo#n> --at GATE --decided T --done T --next T [--notes T]
+                                                               the primary thread's state comment on the issue (ADR 0023): at every gate and at worker_done;
+                                                               a fresh session after a lost primary thread is briefed from it, the PR and git
   dispatch report <owner/repo#n> --worker CTX --file F [--run R] check a worker's report against the readable format (dispatcher/fmt.py):
                                                                readable -> a card with the first line and the full report attached;
                                                                not readable -> one send back to the worker with the reasons, never a second
@@ -83,12 +86,12 @@ def tick(config, state: Path) -> int:
     return code
 
 
-def start_pending(task, role, step, machine, config, state, patch_id=None):
+def start_pending(task, role, step, machine, config, state, patch_id=None, cold=False):
     """Pending first (it carries the chosen machine): a crash or a failed gh write after worker-start leaves "pending", never a
     second start."""
     task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, machine, role, step))
     try:
-        ref = workers.start(task, role, step, config.agent, machine, config.runs.get(machine), state)
+        ref = workers.start(task, role, step, config.agent, machine, config.runs.get(machine), state, cold)
     except workers.OrcaError:
         ledger.drop_pending(task, role, step)
         raise
@@ -247,7 +250,7 @@ def tick_task(task, config, state, tasks=()) -> int:
         task = ledger.revert(task, back, f'{task.step} set without approval; back at the gate', config)
         say(task, 'revert', to=back)
     primary = task.primary if task.primary and task.primary.dispatch != ledger.PENDING else None
-    primary_status = workers.status(primary) if primary else None
+    primary_status = workers.status_or_gone(primary) if primary else None
     if primary_status and primary_status.awaiting_agent:
         # not ready: read its screen before anything else, and never retry into the same prompt (owner, 4 Dec)
         prompt = workers.stuck_prompt(primary, primary_status)
@@ -293,9 +296,12 @@ def tick_task(task, config, state, tasks=()) -> int:
                 continue                    # the grill thread is up; its first round card follows in this tick
             return 0
         elif isinstance(act, steps.ResumeWorker):
-            st = primary_status if act.ref == primary else workers.status(act.ref)
+            st = primary_status if act.ref == primary else workers.status_or_gone(act.ref)
             if workers.choose(task, act.ref, st, time.time(), config.warm_minutes, config.small_context_tokens) == 'fresh':
-                task, ref = start_pending(task, act.role, act.step, act.ref.machine, config, state)
+                is_primary = act.ref == primary
+                task, ref = start_pending(task, act.role, act.step, act.ref.machine, config, state, cold=is_primary)
+                if is_primary:      # ADR 0023: the fresh session is the task's primary thread now
+                    task = ledger.promote(task, ref, act.ref)
                 say(task, 'start-worker', role=act.role, machine=act.ref.machine, dispatch=ref.dispatch, why='cold')
             else:
                 workers.resume(task, act.ref, act.step, act.role, st, state)
@@ -448,6 +454,13 @@ def main(argv=None) -> int:
     ap_reply.add_argument('--item', required=True)
     ap_reply.add_argument('--answer', required=True)
     ap_reply.add_argument('--event')
+    ap_state = sub.add_parser('state')
+    ap_state.add_argument('task')
+    ap_state.add_argument('--at', required=True)
+    ap_state.add_argument('--decided', required=True)
+    ap_state.add_argument('--done', required=True)
+    ap_state.add_argument('--next', required=True, dest='next_')
+    ap_state.add_argument('--notes', default='')
     ap_approve = sub.add_parser('approve')
     ap_approve.add_argument('task')
     ap_approve.add_argument('gate', choices=steps.GATES)
@@ -517,6 +530,10 @@ def main(argv=None) -> int:
                      'review-page-on': args.machine if args.review_page and args.machine != 'local' else None}
             ledger.record_artifacts(task, {k: v for k, v in found.items() if v}, done_role=args.role)
             print(json.dumps({'task': task.id, 'action': 'worker-done', 'role': args.role}))
+            return 0
+        if args.cmd == 'state':
+            ledger.write_state(task, args.at, args.decided, args.done, args.next_, args.notes)
+            print(json.dumps({'task': task.id, 'action': 'state', 'at': args.at}))
             return 0
         if args.cmd == 'grill-ready':
             ledger.record_artifacts(task, {'grill-page': args.url})
