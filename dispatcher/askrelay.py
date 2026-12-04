@@ -1,5 +1,5 @@
 """A worker's question that lands in the loop terminal's Orca mail is never read by a person. Each round the loop reads that mail
-(`orca orchestration check`) and relays every question to GOD's chat as a card (#597). Plain code, no model call."""
+(`orca orchestration check`) and opens a one-question page in Chrome for each (#597, #605). Plain code, no model call."""
 from __future__ import annotations
 
 import hashlib
@@ -7,10 +7,9 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Optional
 
-from . import cards, frontdesk, ledger
+from . import askpage, frontdesk, ledger
 
 TYPES = 'ask,escalation,decision_gate'     # mail that needs a person; worker_done and heartbeats are the router's
 
@@ -32,8 +31,25 @@ def _text(msg: dict) -> str:
     return ' '.join(str(p) for p in parts if p).strip()
 
 
-def relay(config, state: Path, mail: Optional[list] = None) -> list:
-    """Write one outbox card per question; returns [(task id, first line)]. A question from a worker no task owns goes on a card for the home repo."""
+def _options(msg: dict) -> list:
+    payload = msg.get('payload') if isinstance(msg.get('payload'), dict) else {}
+    raw = msg.get('options') or payload.get('options') or []
+    return [o if isinstance(o, str) else str(o.get('label') or o.get('text') or o) for o in raw if o]
+
+
+def waits_for_owner(task, config) -> bool:
+    """A task that already waits on an owner page (stopped, or at an owner gate whose page is up): a stop of its worker is no news."""
+    if task is None:
+        return False
+    step = config.step(task.step)
+    page = {'grill': 'grill-page', 'merge': 'review-page', 'prototype': 'preview-link'}.get(step.gate) if step and step.kind == 'owner-gate' else None
+    return task.stopped or bool(page and step.gate not in task.approvals and task.artifacts.get(page))
+
+
+def relay(config, state: Path, mail: Optional[list] = None, argv: Optional[list] = None, on_escalation=None) -> list:
+    """A question in the loop's mail becomes a one-question page (askpage) with its options, recommended first, and a text box; the owner's
+    answer goes back as `orchestration reply`. An escalation is not a question for the owner: `on_escalation(task, ref, text)` files it
+    on the fix-task path (dropped when the task waits on a page). Returns [(task id, first line)] for the questions."""
     mail = read_mail() if mail is None else mail
     tasks = ledger.load(config.repos, config) if mail else []
     out = []
@@ -43,13 +59,18 @@ def relay(config, state: Path, mail: Optional[list] = None) -> list:
         text = _text(msg)
         ctx = frontdesk.DISPATCH.search(json.dumps(msg))
         task, ref = frontdesk.owning(tasks, ctx.group(0) if ctx else None)
-        task = task or SimpleNamespace(repo=config.home_repo, number=0, id=f'{config.home_repo}#0', title='Worker question')
+        if str(msg.get('type') or '') == 'escalation':
+            if on_escalation and not waits_for_owner(task, config):
+                on_escalation(task, ref, text)
+            continue
         first = re.sub(r'\s+', ' ', text)[:200] or 'A worker asked a question.'
         who = f'{ref.role} worker' if ref else 'a worker'
-        card = {'task': task.id, 'title': task.title, 'gate': None,
-                'context': cards.clip(f'Question from {who}: {cards.scrub(first)}\nIt was sent to the loop, which no person reads. Answer on the grill or review page.', cards.MAX_CONTEXT),
-                'asks': [], 'files': [], 'refs': [f'https://github.com/{task.repo}/issues/{task.number}'] if task.number else []}
-        kind = f'ask-{msg.get("id") or hashlib.sha1(first.encode()).hexdigest()[:10]}'
-        cards.write(state / 'outbox', task, card, kind=kind)
-        out.append((task.id, first))
+        msg_id = msg.get('id') or hashlib.sha1(first.encode()).hexdigest()[:10]
+        labels = _options(msg)
+        links = [{'label': 'The issue', 'url': f'https://github.com/{task.repo}/issues/{task.number}'}] if task else []
+        made = askpage.create(state, f'worker:{msg_id}', 'worker', first[:300], askpage.options_of(labels), f'Question from the {who}.',
+                              task.id if task else None, task.title if task else 'Worker question', links, 0, True,
+                              extra={'reply_to': msg_id})
+        if made is not None:
+            out.append((task.id if task else config.home_repo, first))
     return out
