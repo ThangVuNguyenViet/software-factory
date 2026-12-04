@@ -1,0 +1,27 @@
+"""Review pages built on brother-vm stay on the VM; copy one to the Mac's ~/review-staging/<repo>-pr-<n>/ with rsync (owner, 4 Dec)."""
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+VM_HOST = 'brother-vm'
+
+
+class PageError(Exception):
+    pass
+
+
+def mac_path(repo: str, number) -> Path:
+    root = Path(os.environ.get('REVIEW_STAGING') or Path.home() / 'review-staging')
+    return root / f'{repo.split("/")[1]}-pr-{number}'
+
+
+def fetch(repo: str, number, remote_path: str, host: str = VM_HOST) -> str:
+    dest = mac_path(repo, number)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ['rsync', '-a', f'{host}:{remote_path.rstrip("/")}/', f'{dest}/']
+    done = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise PageError(f'{" ".join(cmd)}: {done.stderr.strip()[:300]}')
+    return str(dest)

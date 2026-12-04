@@ -1,0 +1,46 @@
+"""What the dispatcher reads about a PR: head, files, patch-id (ADR 0005) and the implementor's critic-decide record. Reads only."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+from typing import Optional
+
+from .ledger import gh
+
+DOC_PREFIXES = ('docs/', 'plans/')
+
+
+def facts(repo: str, number) -> dict:
+    return json.loads(gh('pr', 'view', str(number), '-R', repo, '--json', 'headRefOid,files') or '{}')
+
+
+def docs_only(files) -> bool:
+    """ADR 0018: only Markdown files and files under docs/ or plans/; an empty list is not docs-only."""
+    paths = [f['path'] if isinstance(f, dict) else f for f in files]
+    return bool(paths) and all(p.endswith('.md') or p.startswith(DOC_PREFIXES) for p in paths)
+
+
+def patch_id(repo: str, number) -> Optional[str]:
+    """`git patch-id --stable` of the PR diff: the same after a rebase that leaves the patch alone."""
+    diff = gh('pr', 'diff', str(number), '-R', repo)
+    done = subprocess.run(['git', 'patch-id', '--stable'], input=diff, capture_output=True, text=True, check=False)
+    return done.stdout.split()[0] if done.stdout.split() else None
+
+
+def critic_ledger() -> Path:
+    state = os.environ.get('GOD_STATE_DIR') or Path(os.environ.get('GOD_HOME') or Path.home() / '.orca/bots/god') / 'state'
+    return Path(state) / 'critic-decisions.json'
+
+
+def decision(task_id: str, head: Optional[str]) -> Optional[str]:
+    """'big' or 'small' from bin/critic-decide for this PR: the entry for this head, else the newest one for the PR (a rebase moves the head)."""
+    try:
+        data = json.loads(critic_ledger().read_text())
+    except (OSError, ValueError):
+        return None
+    mine = [e for e in data.values() if isinstance(e, dict) and e.get('pr') == task_id]
+    exact = [e for e in mine if e.get('head') == head]
+    pick = (exact or sorted(mine, key=lambda e: e.get('decidedAt', '')))[-1:] 
+    return pick[0].get('decision') if pick else None

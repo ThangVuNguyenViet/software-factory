@@ -29,6 +29,8 @@ class WorkerRef:
     machine: str
     role: str
     step: str
+    patch_id: Optional[str] = None    # the PR patch a verifier was started on (ADR 0005)
+    done: bool = False                # its worker_done arrived
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,11 @@ class Task:
     artifacts: dict = field(default_factory=dict)   # pr, preview-link, review-page
     workers_comment: Optional[int] = None
     step_labels: Tuple[str, ...] = ()
+    # read from the PR by the tick, never stored
+    head: Optional[str] = None
+    patch: Optional[str] = None
+    critic: Optional[str] = None          # 'big' | 'small' from bin/critic-decide
+    docs_only: bool = False
 
 
 def gh(*args) -> str:
@@ -128,15 +135,46 @@ def record_approval(task: Task, gate: str, answer: str, by: str, config: stepmod
     return replace(task, approvals=task.approvals | {gate})
 
 
-def record_worker(task: Task, ref: WorkerRef) -> Task:
-    workers = task.workers + (ref,)
-    body = (WORKERS_MARK + '\n```json\n' + json.dumps({'workers': [w.__dict__ for w in workers], 'artifacts': task.artifacts},
+def _write_block(task: Task):
+    body = (WORKERS_MARK + '\n```json\n' + json.dumps({'workers': [w.__dict__ for w in task.workers], 'artifacts': task.artifacts},
                                                       indent=1) + '\n```')
     if task.workers_comment:
         gh('api', '-X', 'PATCH', f'repos/{task.repo}/issues/comments/{task.workers_comment}', '-f', f'body={body}')
     else:
         gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', body)
-    return replace(task, workers=workers)
+
+
+def record_worker(task: Task, ref: WorkerRef) -> Task:
+    task = replace(task, workers=task.workers + (ref,))
+    _write_block(task)
+    return task
+
+
+def record_artifacts(task: Task, artifacts: dict, done_role: Optional[str] = None) -> Task:
+    """Merge artifacts (pr, review-page, ...) into the block; a None value removes one. done_role marks that role's newest worker done."""
+    merged = {**task.artifacts, **artifacts}
+    workers = list(task.workers)
+    if done_role:
+        for i in range(len(workers) - 1, -1, -1):
+            if workers[i].role == done_role:
+                workers[i] = replace(workers[i], done=True)
+                break
+    task = replace(task, artifacts={k: v for k, v in merged.items() if v is not None}, workers=tuple(workers))
+    _write_block(task)
+    return task
+
+
+def require_merge_allowed(task: Task, docs_only: bool):
+    """No merge without approved:merge, except a docs-only PR (ADR 0018)."""
+    if not docs_only and 'merge' not in task.approvals:
+        raise GateRefused(f'{task.id}: no merge without approved:merge')
+
+
+def finish(task: Task, note: str) -> Task:
+    """After a merge: label step:done and close the issue. Callers have run require_merge_allowed."""
+    task = _relabel(task, 'done', note)
+    gh('issue', 'close', str(task.number), '-R', task.repo)
+    return task
 
 
 def missing_gate_step(task: Task, config: stepmod.Config) -> Optional[str]:

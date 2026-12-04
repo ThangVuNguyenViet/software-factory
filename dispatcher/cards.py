@@ -51,7 +51,16 @@ def gate_card(task, gate: str) -> dict:
     ask = {'question': _fit(verb, task.title),
            'options': [dict(zip(('label', 'detail'), o.split(' | '))) for o in (go, change, 'Hold | not now')], 'recommended': 0}
     return {'task': task.id, 'title': task.title, 'gate': gate, 'context': f'{clip(task.title, 200)}\nStep: {gate}.',
-            'asks': [ask], 'files': [], 'refs': [f'https://github.com/{task.repo}/issues/{task.number}']}
+            'asks': [ask], 'files': [], 'refs': refs(task)}
+
+
+def refs(task) -> list:
+    out = [f'https://github.com/{task.repo}/issues/{task.number}']
+    if task.artifacts.get('pr'):
+        out.append(f'https://github.com/{task.repo}/pull/{task.artifacts["pr"]}')
+    if task.artifacts.get('review-page'):
+        out.append(task.artifacts['review-page'])
+    return out
 
 
 def _fit(verb: str, title: str) -> str:

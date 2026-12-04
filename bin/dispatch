@@ -4,6 +4,8 @@
   dispatch tick [--config F] [--state DIR]                     read the issues, move what may move, post cards, start workers;
                                                                prints one JSON line per action
   dispatch approve <owner/repo#n> <gate> --answer TEXT [--by W] record the owner's answer: label approved:<gate> plus the answer comment
+  dispatch worker-done <owner/repo#n> --role R [--pr N] [--review-page PATH] [--machine local|brother-vm]
+                                                               record a worker's worker_done: the role is done, its PR and review page are kept
   dispatch doctor [--config F]                                 validate dispatcher.yaml
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
@@ -15,10 +17,11 @@ import json
 import os
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from dispatcher import cards, ledger, steps, workers  # noqa: E402
+from dispatcher import cards, ledger, merge, pages, prs, steps, workers  # noqa: E402
 
 
 def say(task, action, **info):
@@ -30,10 +33,28 @@ def tick(config, state: Path) -> int:
     for task in ledger.load(config.repos):
         try:
             code |= tick_task(task, config, state)
-        except (ledger.GhError, workers.OrcaError, cards.CardError) as err:
+        except (ledger.GhError, workers.OrcaError, cards.CardError, ledger.GateRefused, merge.MergeError, pages.PageError) as err:
             say(task, 'error', why=str(err))
             code = 1
     return code
+
+
+def read_pr(task):
+    """At verify and merge-gate, read the PR the worker reported: head, files, patch-id and the critic-decide record."""
+    if task.step not in ('verify', 'merge-gate') or not task.artifacts.get('pr'):
+        return task
+    got = prs.facts(task.repo, task.artifacts['pr'])
+    head = got.get('headRefOid')
+    return replace(task, head=head, docs_only=prs.docs_only(got.get('files', [])), patch=prs.patch_id(task.repo, task.artifacts['pr']),
+                   critic=prs.decision(f'{task.repo}#{task.artifacts["pr"]}', head))
+
+
+def fetch_page(task):
+    """A review page built on brother-vm is copied to the Mac before the card names it."""
+    if task.step != 'merge-gate' or task.artifacts.get('review-page-on', 'local') == 'local' or not task.artifacts.get('review-page'):
+        return task
+    mac = pages.fetch(task.repo, task.artifacts['pr'], task.artifacts['review-page'], task.artifacts['review-page-on'])
+    return ledger.record_artifacts(task, {'review-page': mac, 'review-page-on': None})
 
 
 def tick_task(task, config, state) -> int:
@@ -45,16 +66,25 @@ def tick_task(task, config, state) -> int:
         task = ledger.revert(task, back, f'{task.step} set without approval; back at the gate')
         say(task, 'revert', to=back)
     for _ in range(len(config.steps) + 1):
+        task = read_pr(task)
         act = steps.next_action(task, config, time.time())
         if isinstance(act, steps.Move):
             task = ledger.move(task, act.to, act.note, config)
             say(task, 'move', to=act.to)
+        elif isinstance(act, steps.Merge):
+            ledger.require_merge_allowed(task, task.docs_only)
+            merge.run(task.repo, task.artifacts['pr'], task.head, task.docs_only)
+            task = ledger.finish(task, act.reason)
+            say(task, 'merge', head=task.head, via=merge.command(task.repo, task.artifacts['pr'], task.head, task.docs_only)[1])
+            return 0
         elif isinstance(act, steps.PostCard):
+            task = fetch_page(task)
             wrote = cards.write(state / 'outbox', task, cards.gate_card(task, act.gate))
             say(task, 'post-card', gate=act.gate, file=str(cards.path_for(state / 'outbox', task)), written=wrote)
             return 0
         elif isinstance(act, steps.StartWorker):
             ref = workers.start(task, act.role, act.step, config.agent, 'local', config.runs.get('local'), state)
+            ref = replace(ref, patch_id=task.patch if act.role == 'verifier' else None)
             ledger.record_worker(task, ref)
             say(task, 'start-worker', role=act.role, dispatch=ref.dispatch)
             return 0
@@ -71,6 +101,12 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('tick')
     sub.add_parser('doctor')
+    ap_done = sub.add_parser('worker-done')
+    ap_done.add_argument('task')
+    ap_done.add_argument('--role', required=True)
+    ap_done.add_argument('--pr')
+    ap_done.add_argument('--review-page')
+    ap_done.add_argument('--machine', default='local')
     ap_approve = sub.add_parser('approve')
     ap_approve.add_argument('task')
     ap_approve.add_argument('gate', choices=steps.GATES)
@@ -89,6 +125,12 @@ def main(argv=None) -> int:
         if task is None:
             print(f'dispatch: {args.task} has no step label or is not open', file=sys.stderr)
             return 2
+        if args.cmd == 'worker-done':
+            found = {'pr': args.pr, 'review-page': args.review_page,
+                     'review-page-on': args.machine if args.review_page and args.machine != 'local' else None}
+            ledger.record_artifacts(task, {k: v for k, v in found.items() if v}, done_role=args.role)
+            print(json.dumps({'task': task.id, 'action': 'worker-done', 'role': args.role}))
+            return 0
         ledger.record_approval(task, args.gate, args.answer, args.by, config)
         print(json.dumps({'task': task.id, 'action': 'approve', 'gate': args.gate}))
         return 0
