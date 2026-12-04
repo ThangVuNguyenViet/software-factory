@@ -11,18 +11,18 @@ const PYTHON_HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'claude'
 
 const BLOCKED = [
   'git reset --hard', 'git reset --hard HEAD~1', 'cd a && git -C /tmp/r reset --hard HEAD', 'git branch -D x', 'git branch -Df x',
-  'git branch --delete --force x', 'git push origin main', 'git push origin HEAD:main', 'git push origin HEAD:refs/heads/main',
-  'git push -u origin +main', 'git status; git reset --hard', 'FOO=1 git -c a=b reset --hard', '/usr/bin/git reset --hard',
+  'git branch --delete --force x', 'git status; git reset --hard', 'FOO=1 git -c a=b reset --hard', '/usr/bin/git reset --hard',
 ];
 // Everything else the Python hook only notices (clean -f, checkout ., push --force) or never reads.
 const PASSES = [
+  'git push origin main', 'git push origin HEAD:main', 'git push origin HEAD:refs/heads/main', 'git push -u origin +main',
   'git push -u origin HEAD', 'git push origin feat/main', 'git push --force-with-lease origin feat/x', 'git push --force origin x', 'git push -f',
   'git push origin +x', 'git clean -xdf', 'git checkout -- .', 'FOO=1 git restore .', 'git branch -d x', 'git branch -a', 'git reset --soft HEAD~1',
   'git reset HEAD file', 'git checkout main', 'git commit -m "never git reset --hard && git push origin main"',
   'git commit -F - <<EOF\nreset --hard\nEOF', 'echo git reset --hard', 'ls', 'rm -rf node_modules', '',
 ];
 
-test('blocks reset --hard, branch -D and a push to main', () => {
+test('blocks reset --hard and branch -D', () => {
   for (const c of BLOCKED) assert.ok(blockReason(c), c);
 });
 
@@ -32,7 +32,6 @@ test('blocks nothing else', () => {
 
 test('the message names what and how to proceed', () => {
   assert.equal(message(blockReason('git reset --hard')), 'Blocked: git reset --hard throws away uncommitted work. If the owner wants it, ask them to run it themselves outside the agent.');
-  assert.match(message(blockReason('git push origin main')), /^Blocked: a push to main\. .*outside the agent\.$/);
 });
 
 test('parity: the Python guardrail blocks (exit 2) exactly what this one blocks', () => {

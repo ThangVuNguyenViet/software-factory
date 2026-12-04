@@ -1,5 +1,9 @@
 """The task ledger on GitHub issues (ADR 0002): labels step:<name>, approved:<gate>, ui; workers and artifacts in one comment block.
-The tracker is the truth; nothing here is cached between ticks. The only writer of step labels is move()."""
+The tracker is the truth; nothing here is cached between ticks. The only writer of step labels is move().
+
+A gate counts as approved only with both halves (spec: "each backed by an answer comment"): the approved:<gate> label and an
+"Approved <gate> by" answer comment posted after the task last arrived at the gate step ("dispatch: <from> -> <gate step>:").
+A label alone (an agent's gh call, a crash inside approve) or an answer from an earlier visit to the gate passes nothing."""
 from __future__ import annotations
 
 import json
@@ -12,6 +16,9 @@ from typing import Optional, Tuple
 from . import steps as stepmod
 
 WORKERS_MARK = '<!-- dispatch:workers -->'
+PENDING = 'pending'          # WorkerRef.dispatch while worker-start runs; a tick that finds it starts nothing
+ANSWER = re.compile(r'^Approved (\w+) by ')
+ARRIVAL = re.compile(r'^dispatch: \S+ -> (\S+):')
 
 
 class GateRefused(Exception):
@@ -47,6 +54,7 @@ class Task:
     step_labels: Tuple[str, ...] = ()
     machine: Optional[str] = None   # label on:<machine>, written at the first build start (ADR 0008)
     pinned: bool = False            # label pin: the Mac only
+    error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
 
 
 def gh(*args) -> str:
@@ -67,23 +75,42 @@ def parse_block(comments) -> Tuple[tuple, dict, Optional[int]]:
     return (), {}, None
 
 
-def parse_task(repo: str, issue: dict) -> Optional[Task]:
+def answered_gates(comments, config: stepmod.Config) -> set:
+    """Gates with an answer comment newer than the task's last arrival at the gate's step."""
+    arrived, answered = {}, {}
+    for n, c in enumerate(comments):
+        body = c.get('body', '')
+        if ARRIVAL.match(body):
+            arrived[ARRIVAL.match(body).group(1)] = n
+        if ANSWER.match(body):
+            answered[ANSWER.match(body).group(1)] = n
+    gate_step = {s.gate: s.name for s in config.steps if s.kind == 'owner-gate'}
+    return {g for g, n in answered.items() if g in gate_step and n > arrived.get(gate_step[g], -1)}
+
+
+def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) -> Optional[Task]:
     labels = [l['name'] for l in issue.get('labels', [])]
     steps = tuple(l[5:] for l in labels if l.startswith('step:'))
     if not steps:
         return None
-    workers, artifacts, cid = parse_block(issue.get('comments', []))
-    return Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
-                body=issue.get('body') or '', step=steps[0], ui='ui' in labels, workers=workers, artifacts=artifacts,
-                approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')), workers_comment=cid, step_labels=steps,
-                machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels)
+    config = config or stepmod.load_config()
+    comments = issue.get('comments', [])
+    task = Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
+                body=issue.get('body') or '', step=steps[0], ui='ui' in labels, step_labels=steps,
+                machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels,
+                approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
+    try:
+        workers, artifacts, cid = parse_block(comments)
+    except (ValueError, TypeError, AttributeError) as err:
+        return replace(task, error=f'workers block is unreadable ({err}); fix the comment by hand')
+    return replace(task, workers=workers, artifacts=artifacts, workers_comment=cid)
 
 
-def load(repos) -> list:
+def load(repos, config: Optional[stepmod.Config] = None) -> list:
     tasks = []
     for repo in repos:
         out = gh('issue', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', 'number,title,body,labels,comments')
-        tasks += [t for t in (parse_task(repo, i) for i in json.loads(out or '[]')) if t]
+        tasks += [t for t in (parse_task(repo, i, config) for i in json.loads(out or '[]')) if t]
     return tasks
 
 
@@ -123,22 +150,35 @@ def record_approval(task: Task, gate: str, answer: str, by: str, config: stepmod
     step = config.step(task.step)
     if step is None or step.kind != 'owner-gate' or step.gate != gate:
         raise GateRefused(f'{task.id} is at {task.step}, not at the {gate} gate')
-    ensure_label(task.repo, f'approved:{gate}')
-    gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', f'approved:{gate}')
     quoted = '\n'.join('> ' + line for line in answer.splitlines() or [''])
+    # the answer first: a crash before the label leaves an answer without a label, which passes nothing
     gh('issue', 'comment', str(task.number), '-R', task.repo, '--body',
        f'Approved {gate} by {by} on {today or time.strftime("%Y-%m-%d")}:\n\n{quoted}')
+    ensure_label(task.repo, f'approved:{gate}')
+    gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', f'approved:{gate}')
     return replace(task, approvals=task.approvals | {gate})
 
 
 def record_worker(task: Task, ref: WorkerRef) -> Task:
-    workers = task.workers + (ref,)
+    """Add `ref`, replacing a pending ref for the same role and step (written before worker-start, see bin/dispatch)."""
+    workers = tuple(w for w in task.workers if not (w.dispatch == PENDING and w.role == ref.role and w.step == ref.step)) + (ref,)
+    return write_workers(task, workers)
+
+
+def drop_pending(task: Task, role: str, step: str) -> Task:
+    """worker-start failed: remove the pending ref so the next tick may try again."""
+    return write_workers(task, tuple(w for w in task.workers if not (w.dispatch == PENDING and w.role == role and w.step == step)))
+
+
+def write_workers(task: Task, workers: tuple) -> Task:
     body = (WORKERS_MARK + '\n```json\n' + json.dumps({'workers': [w.__dict__ for w in workers], 'artifacts': task.artifacts},
                                                       indent=1) + '\n```')
     if task.workers_comment:
         gh('api', '-X', 'PATCH', f'repos/{task.repo}/issues/comments/{task.workers_comment}', '-f', f'body={body}')
     else:
-        gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', body)
+        out = gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', body)
+        cid = re.search(r'issuecomment-(\d+)', out or '')
+        return replace(task, workers=workers, workers_comment=int(cid.group(1)) if cid else None)
     return replace(task, workers=workers)
 
 
