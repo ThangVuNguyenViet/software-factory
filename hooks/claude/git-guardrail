@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse hook on Bash (sf#336), after Matt Pocock's git-guardrails, narrowed. Reads Claude Code's PreToolUse JSON on stdin.
 
-Blocked (exit 2, owner 2026-12-03): git reset --hard, git branch -D, and a push to main. Everything else it knows is only noticed
+Blocked (exit 2, owner 2026-12-03): git reset --hard and git branch -D. A push to main is allowed (owner, 4 Dec 2026: "remove this guard. I never wanted this"). Everything else it knows is only noticed
 (a warning on stderr, exit 0, the call runs; every other check in this repository is advisory since 2026-12-03): git clean -f,
 git checkout . / git restore ., git push --force or -f. An agent may commit, push its branch and force-push it with
 --force-with-lease after a rebase. Only git commands are read, at command positions (start, or after ; && || | and newlines), so a
@@ -49,13 +49,8 @@ def git_args(words):
     return rest
 
 
-def targets_main(refspec):
-    destination = refspec.lstrip('+').split(':')[-1]
-    return destination in ('main', 'refs/heads/main')
-
-
 def refusal(args):
-    """(reason, blocks): what a git command should not do, and whether it is one of the three that block."""
+    """(reason, blocks): what a git command should not do, and whether it is one of the two that block."""
     if not args:
         return None
     verb, rest = args[0], args[1:]
@@ -64,8 +59,6 @@ def refusal(args):
         return 'git reset --hard throws away uncommitted work', True
     if verb == 'branch' and ('D' in shorts or ('--delete' in rest and '--force' in rest)):
         return 'git branch -D deletes a branch with unmerged commits', True
-    if verb == 'push' and any(targets_main(word) for word in rest if not word.startswith('-')):
-        return 'a push to main', True
     if verb == 'clean' and ('f' in shorts or '--force' in rest):
         return 'git clean -f deletes untracked files', False
     if verb in ('checkout', 'restore') and '.' in rest:
