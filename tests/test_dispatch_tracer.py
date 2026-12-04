@@ -517,14 +517,14 @@ class StuckPrompt(Dispatch):
         for _ in range(2):
             done = self.run_cli('tick')
             self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertEqual([a['action'] for a in self.actions(done)], ['stuck'])
+            self.assertEqual([a['action'] for a in self.actions(done) if a['task'] == f'{REPO}#7'], ['stuck'])     # #8 is the fix issue (#560)
         cards = sorted((self.home / 'outbox').glob('*.json'))
         self.assertEqual(len(cards), 1)
         card = json.loads(cards[0].read_text())
         self.assertIn('Trust project folder?', card['context'])
         self.assertIn('Session to open: app-7-grill', card['context'])
         self.assertEqual([o['label'] for o in card['asks'][0]['options']][:1], ['Open session'])
-        self.assertEqual(self.starts(), [])
+        self.assertEqual([n for n in self.started_names() if n.startswith('app-7')], [])
         self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
         self.assertEqual(self.labels(), {'step:grill', 'approved:grill'})      # nothing moved on
 
