@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -129,8 +130,13 @@ ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card:
              '--options "<recommended> (recommended),<choice>,<choice>" --worker <your dispatch id>` (comma-separated, recommended first). It opens a page '
              'in his Chrome and his answer comes back to you as a message; end your turn and wait for it. `orca orchestration ask` is for agent-to-agent questions only.\n')
 
+CRITIC_NUDGE = ('Verify waits on your critic decision and none is recorded for your PR. Judge your own diff by size and risk, then run '
+                '~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --decision big|small --why "<size and risk>".\n')
+
 
 def _message(task: Task, step: str, role: str) -> str:
+    if step == 'verify' and role == 'build':
+        return f'Task {task.id}: ' + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'))
     return (f'Task {task.id}: the task is now at step {step} (role {role}).\n'
             f'Read the issue for the owner\'s answers first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
@@ -325,3 +331,10 @@ def open_thread(ref: WorkerRef) -> None:
     if not st.terminal:
         raise OrcaError('The worker has no open terminal.')
     _orca(['terminal', 'switch', '--terminal', st.terminal, *_env(ref.machine)])
+    bring_orca_forward()
+
+
+def bring_orca_forward() -> None:
+    """Orca has no deep link to a terminal (#604): `terminal switch` picks the tab, `open -a Orca` raises the window. Never fatal."""
+    if sys.platform == 'darwin':
+        subprocess.run(['open', '-a', 'Orca'], capture_output=True, check=False)

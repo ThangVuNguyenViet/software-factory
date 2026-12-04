@@ -175,7 +175,7 @@ class Dispatch(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL)):
+        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('sf-install', FAKE_TOOL)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.state_file = self.root / 'gh.json'
@@ -219,6 +219,16 @@ class Dispatch(unittest.TestCase):
     def db(self):
         return json.loads(self.state_file.read_text())
 
+    def critic_decided(self, *numbers, decision='small'):
+        """The implementor ran bin/critic-decide for these PRs (worker-done for a build needs it)."""
+        d = self.root / 'godstate'
+        d.mkdir(exist_ok=True)
+        path = d / 'critic-decisions.json'
+        data = json.loads(path.read_text()) if path.exists() else {}
+        for n in numbers or ('2', '12'):
+            data[f'{REPO}#{n}@any'] = {'pr': f'{REPO}#{n}', 'head': 'any', 'decision': decision, 'decidedAt': '2026-12-04T09:00:00'}
+        path.write_text(json.dumps(data))
+
     def labels(self, number=7):
         return {l['name'] for i in self.db()['issues'] if i['number'] == number for l in i['labels']}
 
@@ -227,7 +237,7 @@ class Dispatch(unittest.TestCase):
 
     def run_cli(self, *args, home=None, caller='chat-1'):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
-               'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
+               'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
                'REVIEW_STAGING': str(self.root / 'review-staging'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold}
         done = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--config', str(self.config),
@@ -502,6 +512,7 @@ class Resume(Dispatch):
                   prs={'2': {'head': 'a' * 40, 'files': ['a.py'], 'diff': ''}})
         old = ledger.parse_task(REPO, self.db()['issues'][0])
         page = self.built_page()
+        self.critic_decided()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', page)
         self.assertEqual(done.returncode, 0, done.stderr)
         env = {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': 'chat-1'}
@@ -522,6 +533,7 @@ class Resume(Dispatch):
         self.seed(issue(step='build', labels=['approved:grill', 'on:brother-vm'],
                         extra=[worker_block((self.PRIMARY, 'build', 'build'), machine='brother-vm')]),
                   prs={'2': {'head': 'a' * 40, 'files': ['a.py'], 'diff': ''}})
+        self.critic_decided()
         self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', self.built_page())
         self.assertEqual(ledger.parse_task(REPO, self.db()['issues'][0]).artifacts.get('review-page-on'), 'brother-vm')
 

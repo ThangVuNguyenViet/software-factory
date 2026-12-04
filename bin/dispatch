@@ -43,7 +43,7 @@
                                                                send-back sends the note to the primary thread, hold records it
   dispatch review-reply <owner/repo#n> --text T [--to ID]      the primary thread's reply to a comment on the review page; the page shows it
                                                                a known failure (escalation mail: network, no worker_done, worker-start refused, setup) is handled too: #560
-  dispatch doctor [--config F]                                 validate dispatcher.yaml; report `sync:` paths that differ on another machine (exit 1)
+  dispatch doctor [--config F]                                 validate dispatcher.yaml; report `sync:` paths and sf-install drift on every machine (exit 1)
   (tick also starts the weekly wiki-lint worker, dispatcher/wiki.py: libexec/god-wiki lint on <state>/wiki, #562)
 
 A failed run becomes one issue labelled `fix` (dispatcher/fixes.py, #560): from escalation mail, a stuck worker or a tick error, deduped by
@@ -66,7 +66,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, dryrun, fixes, fmt, focus, frontdesk, host, launchd, ledger, merge, pages, place, prs, retro, reviewserve, sdlcsync, status, steps, sync, wiki, workers, wtcap  # noqa: E402
+    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, dryrun, fixes, fmt, focus, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewserve, sdlcsync, status, steps, sync, wiki, workers, wtcap  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -133,6 +133,7 @@ def housekeeping(config, root: Path, dry_run: bool = False) -> None:
     """Every 10 minutes (the fast tick reads issues and acts every minute): wt-cap on both machines over ssh, the rules sync, wiki lint, doctor."""
     wtcap.run(config, root, dry_run)       # finished workspaces go on both machines
     sync.run(config, dry_run)              # #578: ~/AGENTS.md and the skills reach every machine
+    install.run(config, dry_run)           # #596: the same hooks, extensions and repo setup on every machine
     if dry_run:
         return
     try:
@@ -914,6 +915,7 @@ def main(argv=None) -> int:
             if not code:
                 print(f'ok: {len(config.steps)} steps, {len(config.repos)} repos')
                 lines = sync.drift(config) if config.sync else []
+                lines += install.check_all(config)      # #596: hooks, extensions and repo setup on every machine
                 for line in lines:
                     print(f'drift: {line}')
                 code = 1 if lines else 0
@@ -1010,6 +1012,12 @@ def main(argv=None) -> int:
                 problem = checks.review_page_problem(args.review_page or task.artifacts.get('review-page'))
                 if problem:     # #597: a README that said "Review: none" once reached the Merge card
                     print(f'dispatch: worker-done refused: {problem}', file=sys.stderr)
+                    return 2
+                machine_ = args.machine or task.machine or 'local'
+                if prs.decision(f'{task.repo}#{pr}', prs.facts(task.repo, pr).get('headRefOid'), machine_) is None:
+                    # acceptance, 4 Dec 2026: three PRs sat at verify for ever because no implementor had run critic-decide
+                    print(f'dispatch: worker-done refused: run ~/Workspace/software-factory/bin/critic-decide --pr {task.repo}#{pr} '
+                          '--decision big|small --why "<size and risk>" first; verify waits on it', file=sys.stderr)
                     return 2
             # a VM worker that leaves out --machine still has its page fetched: the task's on:<machine> label says where it ran
             machine = args.machine or task.machine or 'local'

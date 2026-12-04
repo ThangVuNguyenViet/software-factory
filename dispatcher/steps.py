@@ -305,6 +305,9 @@ def next_action(task, config: Config, now: float = 0.0):
 def _verify(task, config: Config, step: Step):
     """The implementor's critic-decide decides whether verify runs; a verifier runs again only when the patch-id changed (ADR 0005)."""
     if task.critic is None:
+        builder = next((w for w in reversed(task.workers) if w.role == 'build'), None)
+        if builder and 'verify' not in builder.sent:   # acceptance, 4 Dec 2026: PRs sat at verify; tell the implementor once
+            return ResumeWorker(builder, 'verify', 'build')
         return Wait('verify waits for critic-decide on the PR')
     if task.critic == 'small':
         return Move(resolve_next(config, step, task.ui), 'critic-decide: small, no verify')
