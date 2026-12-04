@@ -89,7 +89,7 @@ if cmd == ['orchestration', 'worker-start']:
     print(json.dumps({'dispatch': {'id': ctx}, 'run': {'id': run}}))
 elif cmd == ['orchestration', 'worker-show']:
     save()
-    print(json.dumps({'ok': True, 'result': o['workers'].get(flag('--dispatch'), {'liveness': 'live', 'stage': 'input_accepted'})}))
+    print(json.dumps({'ok': True, 'result': o['workers'].get(flag('--dispatch'), {'liveness': 'live', 'stage': 'input_accepted', 'terminal': 'term_x'})}))
 elif cmd == ['orchestration', 'run-use']:
     o['bound'][caller] = flag('--id')
     save()
@@ -102,6 +102,9 @@ elif cmd == ['orchestration', 'send']:
         sys.exit(1)
     save()
     print(json.dumps({'ok': True}))
+elif cmd == ['terminal', 'switch']:
+    save()
+    print('ok')
 elif cmd == ['terminal', 'read']:
     save()
     print(o['screens'].get(flag('--terminal'), ''))
