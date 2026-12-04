@@ -656,7 +656,8 @@ class WorkerLaunch(Dispatch):
 
 class Doctor(Dispatch):
     def test_doctor_names_its_interpreter(self):
-        done = self.run_cli('doctor')
+        self.seed()
+        done = self.run_cli("doctor")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn(f'python: {sys.executable}', done.stdout)
 
