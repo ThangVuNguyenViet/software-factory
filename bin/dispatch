@@ -28,6 +28,7 @@
   dispatch review-answer <owner/repo#n> --head SHA --choice merge|send-back|hold [--note T]
                                                                what a button does: merge records approved:merge and merges at that head (a moved head is refused),
                                                                send-back sends the note to the primary thread, hold records it
+  dispatch review-reply <owner/repo#n> --text T [--to ID]      the primary thread's reply to a comment on the review page; the page shows it
   dispatch doctor [--config F]                                 validate dispatcher.yaml
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
@@ -143,7 +144,11 @@ def answer_review(config, state: Path, task_id: str, head: str, choice: str, not
             tick(config, state)
             return {'ok': True, 'message': 'Merging.'}
         if choice == 'send-back':
-            ref = task.primary if task.primary and task.primary.dispatch != ledger.PENDING else None
+            ref = primary_ref(task)
+            owner = [m for m in reviewserve.thread_load(thread_file(state, task)) if m['who'] == 'owner']
+            if owner:
+                note = (note.strip() + '\n\n' if note.strip() else '') + 'Comments on the page:\n' + '\n'.join(
+                    f'- {"[" + m["anchor"] + "] " if m["anchor"] else ""}{m["text"]}' for m in owner)
             if ref is None or not note.strip():
                 return {'ok': False, 'error': 'Write the note first.' if ref else 'No worker to send this to.'}
             body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-sendback.md'
@@ -158,13 +163,57 @@ def answer_review(config, state: Path, task_id: str, head: str, choice: str, not
         return {'ok': False, 'error': str(err)[:300]}
 
 
+def thread_file(state: Path, task) -> Path:
+    return Path(state) / 'review-threads' / f'{task.repo.replace("/", "__")}-{task.number}.json'
+
+
+def primary_ref(task):
+    return task.primary if task.primary and task.primary.dispatch != ledger.PENDING else None
+
+
+def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str) -> dict:
+    """A comment on the review page goes to the primary thread (orchestration send); its reply comes back by `review-reply`."""
+    repo, _, _ = task_id.partition('#')
+    task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
+    ref = primary_ref(task) if task else None
+    if ref is None:
+        return {'ok': False, 'error': 'No worker to send this to.'}
+    msg = reviewserve.thread_add(thread_file(state, task), 'owner', text, anchor)
+    body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-comment-{msg["id"]}.md'
+    body.parent.mkdir(parents=True, exist_ok=True)
+    body.write_text(f'Owner comment {msg["id"]} on the review page of {task.id}'
+                    f'{" at " + anchor if anchor else ""}:\n\n{text}\n\n'
+                    f'Answer it with: bin/dispatch review-reply {task.id} --to {msg["id"]} --text "<your reply>"\n')
+    try:
+        workers.send(ref, f'Review comment on {task.title}'[:140], body)
+    except workers.OrcaError as err:
+        return {'ok': False, 'error': str(err)[:300]}
+    return {'ok': True}
+
+
+def open_worker(config, task_id: str) -> dict:
+    repo, _, _ = task_id.partition('#')
+    task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
+    ref = primary_ref(task) if task else None
+    if ref is None:
+        return {'ok': False, 'error': 'No worker to open.'}
+    try:
+        workers.open_thread(ref)
+    except workers.OrcaError as err:
+        return {'ok': False, 'error': str(err)[:300]}
+    return {'ok': True, 'message': 'Opened in Orca.'}
+
+
 def review_serve(config, state: Path, task_id: str, head: str) -> int:
     repo, _, _ = task_id.partition('#')
     task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
     if task is None or not task.artifacts.get('review-page'):
         return 2
     server = reviewserve.ReviewServer(Path(task.artifacts['review-page']).expanduser(),
-                                      lambda choice, note: answer_review(config, state, task_id, head, choice, note))
+                                      lambda choice, note: answer_review(config, state, task_id, head, choice, note),
+                                      thread=thread_file(state, task),
+                                      on_comment=lambda anchor, text: comment_on_review(config, state, task_id, anchor, text),
+                                      on_open=lambda: open_worker(config, task_id))
     reviewserve.announce(state, task, server, head)
     server.run()
     reviewserve.stop(state, task)
@@ -391,6 +440,10 @@ def main(argv=None) -> int:
     ap_ans.add_argument('--head', required=True)
     ap_ans.add_argument('--choice', required=True, choices=reviewserve.CHOICES)
     ap_ans.add_argument('--note', default='')
+    ap_rr = sub.add_parser('review-reply')
+    ap_rr.add_argument('task')
+    ap_rr.add_argument('--text', required=True)
+    ap_rr.add_argument('--to', type=int)
     ap_reply = sub.add_parser('reply')
     ap_reply.add_argument('--item', required=True)
     ap_reply.add_argument('--answer', required=True)
@@ -440,6 +493,15 @@ def main(argv=None) -> int:
             out = answer_review(config, Path(args.state), args.task, args.head, args.choice, args.note)
             print(json.dumps(out))
             return 0 if out['ok'] else 1
+        if args.cmd == 'review-reply':
+            repo, _, _ = args.task.partition('#')
+            task = next((t for t in ledger.load([repo], config) if t.id == args.task), None)
+            if task is None:
+                print(json.dumps({'ok': False, 'error': 'unknown task'}))
+                return 1
+            msg = reviewserve.thread_add(thread_file(Path(args.state), task), 'worker', args.text, '', args.to)
+            print(json.dumps({'ok': True, 'id': msg['id']}))
+            return 0
         if args.cmd == 'post-cards':
             post_all(Path(args.state))
             return 0

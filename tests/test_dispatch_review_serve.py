@@ -71,6 +71,52 @@ class Server(unittest.TestCase):
         self.assertEqual(self.got, [])
 
 
+class Thread(unittest.TestCase):
+    """#556: comments on the page reach the worker, its reply shows back, and the page links to the worker."""
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        (self.dir / 'index.html').write_text('<html><body>x</body></html>')
+        self.file = self.dir / 'thread.json'
+        self.sent, self.opened = [], []
+
+        def comment(anchor, text):
+            self.sent.append((anchor, text))
+            reviewserve.thread_add(self.file, 'owner', text, anchor)
+            return {'ok': True}
+        self.server = reviewserve.ReviewServer(self.dir, lambda c, n: {'ok': True}, thread=self.file, on_comment=comment,
+                                               on_open=lambda: (self.opened.append(1) or {'ok': True, 'message': 'Opened in Orca.'}))
+        self.t = threading.Thread(target=self.server.run, args=(20,), daemon=True)
+        self.t.start()
+
+    def tearDown(self):
+        self.server.answered = True
+        self.t.join(5)
+
+    def test_the_page_has_the_worker_link_and_a_comment_box(self):
+        html = urllib.request.urlopen(self.server.url).read().decode()
+        for text in ('Open the worker', 'owner-comment', 'Send comment'):
+            self.assertIn(text, html)
+
+    def test_a_comment_with_its_anchor_is_sent_and_listed(self):
+        code, out = post(self.server.url + 'comment', {'anchor': 'graph 1 node pin', 'text': 'why a pin?'})
+        self.assertEqual((code, out['ok']), (200, True))
+        self.assertEqual(self.sent, [('graph 1 node pin', 'why a pin?')])
+        self.assertEqual(out['thread'][0]['text'], 'why a pin?')
+
+    def test_an_empty_comment_is_refused(self):
+        self.assertEqual(post(self.server.url + 'comment', {'text': '  '})[0], 400)
+        self.assertEqual(self.sent, [])
+
+    def test_a_reply_shows_in_the_thread(self):
+        reviewserve.thread_add(self.file, 'worker', 'because of X', '', 1)
+        got = json.loads(urllib.request.urlopen(self.server.url + 'thread').read())
+        self.assertEqual(got['thread'][0]['who'], 'worker')
+
+    def test_the_worker_link_opens_the_worker(self):
+        self.assertTrue(post(self.server.url + 'open-worker', {})[1]['ok'])
+        self.assertEqual(self.opened, [1])
+
+
 class Answer(Dispatch):
     PRIMARY = 'ctx_aaaaaaaaaaaa'
 
@@ -124,6 +170,14 @@ class Answer(Dispatch):
         self.seed(issue(step='build', labels=['approved:grill']))
         self.assertEqual(self.answer('merge').returncode, 1)
 
+    def test_send_back_carries_the_comments_as_the_note(self):
+        self.seed(self.gate(), prs={'12': pr()})
+        th = self.home / 'review-threads' / f'{REPO.replace("/", "__")}-7.json'
+        reviewserve.thread_add(th, 'owner', 'rename the node', 'graph 1 node pin')
+        self.assertEqual(self.answer('send-back').returncode, 0)     # no typed note: the comments are the note
+        body = next((self.home / 'bounced').glob('*-sendback.md')).read_text()
+        self.assertIn('[graph 1 node pin] rename the node', body)
+
 
 class Open(Dispatch):
     def tearDown(self):
@@ -149,6 +203,35 @@ class Open(Dispatch):
         code, out = post(opened + 'answer', {'choice': 'merge'})
         self.assertEqual((code, out['ok']), (200, True), out)
         self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+
+    def serve(self, tail=''):
+        page = self.root / 'page'
+        page.mkdir()
+        (page / 'index.html').write_text('<html><body>x</body></html>')
+        self.seed(issue(step='merge-gate', labels=['approved:grill'],
+                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': str(page)})]), prs={'12': pr()})
+        self.run_cli('tick')
+        return self.calls('open')[0][1]
+
+    def test_a_comment_is_sent_to_the_primary_thread_and_its_reply_shows_on_the_page(self):
+        url = self.serve()
+        code, out = post(url + 'comment', {'anchor': 'hunk a.py', 'text': 'why?'})
+        self.assertEqual((code, out['ok']), (200, True), out)
+        send = [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
+        self.assertEqual(len(send), 1)
+        body = Path(send[0][send[0].index('--body-file') + 1]).read_text()
+        self.assertIn('hunk a.py', body)
+        self.assertIn('review-reply', body)
+        done = self.run_cli('review-reply', f'{REPO}#7', '--to', '1', '--text', 'because')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        thread = json.loads(urllib.request.urlopen(url + 'thread').read())['thread']
+        self.assertEqual([(m['who'], m['text']) for m in thread], [('owner', 'why?'), ('worker', 'because')])
+
+    def test_the_worker_link_switches_to_its_terminal(self):
+        url = self.serve()
+        out = post(url + 'open-worker', {})[1]
+        self.assertTrue(out['ok'], out)
+        self.assertEqual(len(self.calls('orca', 'terminal', 'switch')), 1)
 
 
 if __name__ == '__main__':
