@@ -20,3 +20,4 @@ steps:
   - { name: merge-gate,     kind: owner-gate, gate: merge, requires: [pr, review-page], next: done, rework: build }
 max_rework: 3   # returns to a step (failed verify, Send back) before the task stops with needs:owner and a card (#559)
 resume: { warm_minutes: 60, small_context_tokens: 50000 }   # ADR 0014, for non-primary workers; the primary thread always resumes (ADR 0019)
+retro: { sample: 5 }   # #561: on merge about one task in five gets a retro worker (friction always); 0 turns it off; dispatcher/retro.py
