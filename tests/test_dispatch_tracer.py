@@ -94,6 +94,8 @@ if cmd == ['orchestration', 'worker-start']:
     print(json.dumps({'dispatch': {'id': ctx}, 'run': {'id': run}}))
 elif cmd == ['orchestration', 'worker-show']:
     save()
+    if flag('--dispatch') in o.get('deleted', []):
+        sys.stderr.write('worker not found: ' + flag('--dispatch')); sys.exit(1)
     print(json.dumps({'ok': True, 'result': o['workers'].get(flag('--dispatch'), {'liveness': 'live', 'stage': 'input_accepted', 'terminal': 'term_x'})}))
 elif cmd == ['orchestration', 'run-use']:
     o['bound'][caller] = flag('--id')
@@ -482,11 +484,14 @@ class Resume(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(done)], ['resume-worker'])
         self.assertEqual(self.starts(), [])
 
-    def test_a_cold_primary_thread_is_still_resumed(self):
+    def test_a_cold_primary_thread_gets_a_fresh_session_that_replaces_it(self):
         self.threads(step='build', labels=['approved:grill'], primary={'liveness': 'gone', 'finishedAt': time.time() - 9 * 3600, 'contextTokens': 159000})
         done = self.run_cli('tick')
-        self.assertEqual([(a['action'], a['dispatch']) for a in self.actions(done)], [('resume-worker', self.PRIMARY)])
-        self.assertEqual(self.starts(), [])
+        self.assertEqual([(a['action'], a.get('why')) for a in self.actions(done)], [('start-worker', 'cold')])
+        self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
+        block = json.loads(next(c['body'] for c in self.db()['issues'][0]['comments'] if ledger.WORKERS_MARK in c['body']).split('```json\n')[1].split('\n```')[0])
+        self.assertNotEqual(block['workers'][0]['dispatch'], self.PRIMARY)      # the new session is the primary thread
+        self.assertEqual(block['workers'][0]['role'], 'build')
 
     def test_a_worker_told_about_the_step_is_not_messaged_again(self):
         self.threads(step='build', labels=['approved:grill'])
