@@ -3,14 +3,28 @@
   "version": 2,
   "repos": [
     {
-      "slug": "ThangVuNguyenViet/hackathon",
+      "slug": "Braise-Lab/carehub",
       "path": "~/Workspace/hackathon",
       "default": "main",
       "ship": "node scripts/ship/merge.mjs",
       "review": "required",
       "aliases": [
-        "Braise-Lab/carehub"
+        "ThangVuNguyenViet/hackathon"
       ]
+    },
+    {
+      "slug": "Braise-Lab/recsys",
+      "path": "~/Workspace/recsys",
+      "default": "main",
+      "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>",
+      "review": "required"
+    },
+    {
+      "slug": "Braise-Lab/kfc",
+      "path": "~/Workspace/kfc",
+      "default": "main",
+      "ship": "$SOFTWARE_FACTORY/bin/ship merge --repo {repo} --commit <head>",
+      "review": "required"
     },
     {
       "slug": "Braise-Lab/paino",

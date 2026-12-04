@@ -5,15 +5,25 @@
       "docs/wayfinder"
     ]
   },
-  "hackathon": {
-    "project": "hackathon",
+  "carehub": {
+    "project": "carehub",
     "checkout": "~/Workspace/hackathon",
-    "remote": "https://github.com/ThangVuNguyenViet/hackathon",
+    "remote": "https://github.com/Braise-Lab/carehub",
     "on_merge": "tenants/carehub/deploy/release/send.sh",
     "trackers": [
       "docs/wayfinder",
       ".scratch"
     ]
+  },
+  "recsys": {
+    "project": "recsys",
+    "remote": "https://github.com/Braise-Lab/recsys",
+    "trackers": []
+  },
+  "kfc": {
+    "project": "kfc",
+    "remote": "https://github.com/Braise-Lab/kfc",
+    "trackers": []
   },
   "nestle-vn": {
     "project": "nestle-vn",

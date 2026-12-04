@@ -23,8 +23,9 @@ autostart:
   park:                     # out of POC scope (owner, 2026-11-07): never started; eligibility.py proposes to close a ticket that matches. Matched on the title.
     - '(?i)rate.?limit|per-key|key usage|api.?key|usage count|per-visitor model-cost'
   lanes:                    # a workstream, matched on repo, effort and title, and the project its `propose` worker runs in. A lane with nothing startable and nothing running gets one `propose` task.
-    kfc: {match: '(?i)\bkfc\b|domain-agnostic-recommendation', project: hackathon}
-    carehub: {match: '(?i)carehub|chatbot', project: hackathon}
+    kfc: {match: '(?i)\bkfc\b|domain-agnostic-recommendation', project: kfc}           # item 159: Braise-Lab/kfc, its own repository
+    recsys: {match: '(?i)^recsys\b|recommendation-module', project: recsys}             # item 159: Braise-Lab/recsys
+    carehub: {match: '(?i)carehub|chatbot', project: hackathon}                         # Braise-Lab/carehub; Orca still names its checkout hackathon
     nestle: {match: '(?i)nestl', project: nestle-vn}
     factory: {match: '(?i)^software-factory\b', project: software-factory}
   launch: true              # owner, 2026-12-03: turned on (was false from 2026-11-15, true from 2026-11-12). The loop now starts the next unblocked tickets itself within max_running; the owner's `start <n>` still starts one at once.

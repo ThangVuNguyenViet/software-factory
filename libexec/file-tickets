@@ -5,7 +5,7 @@
 
 tickets.yaml:
 
-  repo: ThangVuNguyenViet/hackathon        # where the tickets go; default the checkout's repository
+  repo: Braise-Lab/carehub                # where the tickets go; default the checkout's repository
   map: ThangVuNguyenViet/software-factory#13   # the effort's map issue (a number is in `repo`); optional
   labels: [ready-for-agent]                # added to every ticket; default ready-for-agent
   tickets:
