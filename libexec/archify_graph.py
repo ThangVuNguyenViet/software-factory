@@ -12,7 +12,9 @@ archify JSON already (pane/review_graphs.py); this module draws the Mermaid that
     finalize(candidate, command)  -> archify's finalized HTML of a candidate of any type, or '' (why_not() says why)
     chrome_path()                 -> the Chrome archify's browser-check drives, found as review/page-browser.mjs finds one, or None
     animate(graph, command=None)  -> the finalized archify HTML of a {title, source} graph, or ''
-    python3 pane/archify_graph.py < graph.json   the same for other builders (hackathon scripts/ship/review-page.mjs)
+    node_ids(source)              -> {archify id: Mermaid id} of the nodes a drawing of source carries (s0.. or p0..)
+    python3 libexec/archify_graph.py < graph.json   the same for other builders (hackathon scripts/ship/review-page.mjs)
+    python3 libexec/archify_graph.py --json < graph.json   {"html", "ids"}: the drawing and node_ids, for review/pr-page.mjs
 
 The states and transitions are read from the Mermaid source, the same input the static box is drawn from: the longest chain is
 the main path, a `{}` node is a decision, a node marked `:::changed` is tagged `changed` and one marked `:::context` is neutral.
@@ -436,6 +438,27 @@ def animate_source(source, title, command, marks=()):
     return ''
 
 
+def node_ids(source):
+    """{archify id: Mermaid id} of the nodes a drawing of `source` carries: a sequence's participants (p0..), else a flowchart's or
+    stateDiagram's states (s0..), in the order sequence() and lifecycle() number them. {} for any other diagram."""
+    lines = (source or '').strip().splitlines()
+    if lines and SEQUENCE.match(lines[0]):
+        names = {}
+        for line in lines[1:]:
+            if SEQ_SKIP.match(line) or not line.strip():
+                continue
+            found = PARTICIPANT.match(line)
+            if found:
+                names.setdefault(found.group(1), True)
+                continue
+            found = MESSAGE.match(line)
+            if found:
+                names.setdefault(found.group(1), True)
+                names.setdefault(found.group(4), True)
+        return {f'p{i}': n for i, n in enumerate(names)}
+    return {f's{i}': n for i, n in enumerate((parse(source) or ({}, []))[0])}
+
+
 def animate(graph, command=None):
     """The finalized archify HTML of a {title, source} graph; '' when archify is missing, the graph is not a flowchart, or no
     candidate passes finalize. ATTEMPTS go from the full graph at showcase to shorter labels, a shorter main path, no edge labels."""
@@ -451,8 +474,13 @@ def animate(graph, command=None):
 if __name__ == '__main__':
     # The command line other builders call (hackathon scripts/ship/review-page.mjs): a {title, source} graph as JSON on stdin, its
     # archify HTML on stdout; exit 1 with nothing printed, and archify's reason on stderr, when the page keeps its Mermaid box.
-    drawn = animate(json.loads(sys.stdin.read() or '{}'))
-    sys.stdout.write(drawn)
+    # --json prints {"html", "ids"} instead, the ids naming which Mermaid node each archify node is (review/pr-page.mjs).
+    graph = json.loads(sys.stdin.read() or '{}')
+    drawn = animate(graph)
+    if '--json' in sys.argv[1:]:
+        sys.stdout.write(json.dumps({'html': drawn, 'ids': node_ids(graph.get('source', '')) if drawn else {}}))
+    else:
+        sys.stdout.write(drawn)
     if not drawn and why_not():
         sys.stderr.write(why_not() + '\n')
     sys.exit(0 if drawn else 1)

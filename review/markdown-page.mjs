@@ -169,7 +169,7 @@ function renderList(lines, start) {
   return [`<${tag}${ordered && first !== 1 ? ` start="${first}"` : ''}>${items.join('\n')}</${tag}>`, at]
 }
 
-const DRAWER = join(dirname(fileURLToPath(import.meta.url)), '..', 'pane', 'archify_graph.py')
+const DRAWER = join(dirname(fileURLToPath(import.meta.url)), '..', 'libexec', 'archify_graph.py')
 const unescapeHtml = (text) => text.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
 
 /**

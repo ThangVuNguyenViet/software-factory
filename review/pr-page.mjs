@@ -1,0 +1,342 @@
+#!/usr/bin/env node
+// The review page of a PR from the two files the model writes (review.md, system.md) and the PR's real diff: the one review-page builder.
+//
+//   node review/review-page.mjs review --dir DIR [--git CHECKOUT] [--base REF] [--head REF] [--out PAGE.html] [--title T]
+//        [--pr N [--commit SHA] [--repo OWNER/NAME]] [--no-archify]
+//
+// DIR holds review.md (the verdict and notes) and system.md (headings, a caption, and ```mermaid graphs, each optionally followed by a
+// ```nodes block naming the files and lines each node covers: review/node-diff.mjs). --base and --head default to DIR/base.txt and
+// DIR/request.json's "commit"; --git (default: the current checkout) is the repository they are read from, read-only. --out defaults to
+// DIR/index.html, and nothing else is written.
+//
+// The page: review.md, the coverage numbers, then the graphs on the left and a diff panel on the right (stacked on a narrow screen).
+// Clicking a node, or its chip under the graph, shows the hunks it claims, file by file with their line ranges; clicking it again clears
+// the panel. Every non-UI hunk no node claims is in the "Other changes" chip, so every non-UI change is reachable from a node; UI hunks
+// (ui/references.mjs uiGlob, on the project's ship.json `ui` at the head) are only counted: "N UI hunks, see the screens".
+// Each graph is drawn by archify (libexec/archify_graph.py --json: finalize validates layout, routes and both themes) and embedded as an
+// iframe whose page posts the clicked node's id to this one; without archify the Mermaid box stays and its nodes click the same way.
+// The coverage numbers print on stdout. Nothing refuses (owner, 2026-12-03: checks are advisory); a node map naming a node that is not in
+// its graph, or a claim that matches no hunk, is a printed warning.
+
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, extname, isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { uiConfigOf, uiGlob } from '../ui/references.mjs'
+import { renderMarkdown } from './markdown-page.mjs'
+import { claim, claims, parseDiff, parseNodeMap, prDiff, unitsOf } from './node-diff.mjs'
+import { build, shipFromArgs } from './review-page.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+export const DRAWER = join(HERE, '..', 'libexec', 'archify_graph.py')
+const PER_HUNK = 200 // lines of one hunk the page carries; the rest is "N more lines"
+const PAGE_LINES = 40000 // lines of diff the whole page carries; a hunk past it shows only its header
+
+const escape = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+
+const MERMAID_FENCE = /^```mermaid[^\n]*\n([\s\S]*?)\n```[ \t]*$/gm
+const NODES_FENCE = /^\s*```nodes[^\n]*\n([\s\S]*?)\n```[ \t]*\n?/
+
+/**
+ * system.md split into its graphs: each ```mermaid fence, and the ```nodes block right after it (blank lines between allowed).
+ * Returns { markdown (the nodes blocks taken out), graphs: [{ source, map, nodes: { id: label } }] }.
+ */
+export function splitSystem(text) {
+  const graphs = []
+  let out = ''
+  let at = 0
+  const source = String(text).replace(/\r\n?/g, '\n')
+  for (const m of source.matchAll(MERMAID_FENCE)) {
+    if (m.index < at) continue
+    out += source.slice(at, m.index + m[0].length)
+    at = m.index + m[0].length
+    const rest = source.slice(at)
+    const nodes = rest.match(/^\n*/)[0]
+    const block = rest.slice(nodes.length).match(NODES_FENCE)
+    const graph = { source: m[1], map: null, nodes: mermaidNodes(m[1]) }
+    if (block) {
+      graph.map = parseNodeMap(block[1])
+      at += nodes.length + block[0].length
+      out += '\n'
+    }
+    graphs.push(graph)
+  }
+  return { markdown: out + source.slice(at), graphs }
+}
+
+/** { id: label } of a Mermaid flowchart, stateDiagram or sequenceDiagram, read as plainly as the node map needs it. */
+export function mermaidNodes(source) {
+  const nodes = {}
+  const lines = source.split('\n')
+  const sequence = /^\s*sequenceDiagram\b/.test(lines[0] ?? '')
+  for (const line of lines.slice(1)) {
+    if (/^\s*(%%|classDef|class |style |linkStyle|click |subgraph|end\s*$|direction)/.test(line)) continue
+    if (sequence) {
+      const p = /^\s*(?:participant|actor)\s+(\w+)(?:\s+as\s+(.+))?\s*$/.exec(line)
+      if (p) nodes[p[1]] ??= (p[2] ?? p[1]).trim()
+      const msg = /^\s*(\w+)\s*(?:-->>|->>|--\)|-\)|-->|->|--x|-x)\s*[+-]?(\w+)\s*:/.exec(line)
+      if (msg) for (const id of [msg[1], msg[2]]) nodes[id] ??= id
+      continue
+    }
+    for (const n of line.matchAll(/(?:^|[\s&>|;-])([A-Za-z0-9_][\w-]*)\s*(?:\(\[|\[\[|\[\(|\(\(|\[\/|\[\\|\{\{|\[|\(|\{|>)\s*(?:"([^"]*)"|([^"\]\)\}]*))/g)) {
+      if (!nodes[n[1]] || nodes[n[1]] === n[1]) nodes[n[1]] = (n[2] ?? n[3]).trim() || n[1]
+    }
+    const states = line.replace(/:::\w[\w-]*/g, '').split(/\s*(?:-\.\s[^>]*?\s\.->|--\s[^>]*?\s-->|-->|---|-\.->|-\.-|==>|===|--o|--x|<-->)\s*(?:\|[^|]*\|)?\s*/)
+    if (states.length > 1) for (const part of states) {
+      const id = /^\s*([A-Za-z0-9_][\w-]*)/.exec(part)?.[1]
+      if (id && id !== 'state') nodes[id] ??= id
+    }
+  }
+  return nodes
+}
+
+/** The finalized archify drawing of a graph and its node ids ({archify id: Mermaid id}), or null when archify cannot draw it. */
+export function drawGraph(title, source, drawer = DRAWER) {
+  const done = spawnSync('python3', [drawer, '--json'], { input: JSON.stringify({ title, source }), encoding: 'utf8', maxBuffer: 64 << 20, timeout: 300_000 })
+  if (done.status !== 0 || !done.stdout) return null
+  try {
+    const drawn = JSON.parse(done.stdout)
+    return drawn.html ? drawn : null
+  } catch {
+    return null
+  }
+}
+
+// Posts the id of the archify node clicked (or opened with Enter) to the page around it; capture phase, so archify's own handlers
+// cannot swallow it. No colours, no network.
+const frameScript = (graph) =>
+  `<script data-node-diff>(function(){function send(e){var n=e.target&&e.target.closest&&e.target.closest('svg [data-node-id]');` +
+  `if(!n)return;if(e.type==='keydown'&&e.key!=='Enter')return;parent.postMessage({ndGraph:${graph},ndNode:n.getAttribute('data-node-id')},'*')}` +
+  `document.addEventListener('click',send,true);document.addEventListener('keydown',send,true)})()</script>`
+
+// archify's relationship lens opens over the drawing on a node click and covers the next node in an embedded frame; the panel beside the
+// graph does its job here, so the embed hides it.
+const FRAME_STYLE = '<style data-node-diff>#focus-chip,.relationship-lens{display:none!important}</style>'
+
+const withFrameScript = (html, graph) => (/<\/body>/i.test(html) ? html.replace(/<\/body>(?![\s\S]*<\/body>)/i, `${FRAME_STYLE}${frameScript(graph)}</body>`) : html + FRAME_STYLE + frameScript(graph))
+
+/** The ship.json `ui` of the project at `head`, read from git (never the working tree), or {} when it has none. */
+export function uiAtHead(gitDir, head) {
+  try {
+    return JSON.parse(execFileSync('git', ['-C', gitDir, 'show', `${head}:ship.json`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })).ui ?? {}
+  } catch {
+    return {}
+  }
+}
+
+/** What the panel shows of each non-UI unit, cut to PER_HUNK lines a hunk and PAGE_LINES a page. */
+function panelUnits(units, uiIds) {
+  let budget = PAGE_LINES
+  const out = {}
+  for (const u of units) {
+    if (uiIds.has(u.id)) continue
+    const room = Math.max(0, Math.min(PER_HUNK, budget))
+    const lines = u.lines.slice(0, room)
+    budget -= lines.length
+    out[u.id] = { path: u.path, oldPath: u.oldPath, status: u.status, kind: u.kind, label: u.label, header: u.header, lines, more: u.lines.length - lines.length, why: u.why ?? null }
+  }
+  return out
+}
+
+const PANEL_SCRIPT = `(function(){
+var data=JSON.parse(document.getElementById('nd-data').textContent);
+var panel=document.getElementById('nd-panel');var current=null;
+var STATUS={A:'added',D:'deleted',M:'changed',R:'renamed'};
+function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+function show(key){
+  current=key;
+  document.querySelectorAll('[data-nd-node]').forEach(function(b){b.setAttribute('aria-pressed',b.getAttribute('data-nd-node')===key?'true':'false')});
+  panel.textContent='';
+  if(!key){panel.appendChild(el('p','nd-empty','Click a node to see the changes it covers.'));panel.removeAttribute('data-nd-shown');return}
+  panel.setAttribute('data-nd-shown',key);
+  var ids=key==='other'?data.other:(data.byNode[key]||[]);
+  panel.appendChild(el('h3','nd-title',(data.labels[key]||key)+' \\u00b7 '+ids.length+' hunk'+(ids.length===1?'':'s')));
+  if(!ids.length){panel.appendChild(el('p','nd-empty',key==='other'?'Every change is claimed by a node.':'This node claims no hunk of the diff.'));return}
+  var byFile=[];var seen={};
+  ids.forEach(function(id){var u=data.units[id];if(!u)return;if(!seen[u.path]){seen[u.path]={path:u.path,oldPath:u.oldPath,status:u.status,units:[]};byFile.push(seen[u.path])}seen[u.path].units.push(u)});
+  byFile.forEach(function(f){
+    var box=el('section','nd-file');box.setAttribute('data-nd-file',f.path);
+    var head=el('div','nd-file-head');
+    head.appendChild(el('span','nd-status nd-'+(STATUS[f.status]||'changed'),STATUS[f.status]||'changed'));
+    head.appendChild(el('code','nd-path',(f.oldPath?f.oldPath+' \\u2192 ':'')+f.path));
+    head.appendChild(el('span','nd-ranges',f.units.map(function(u){return u.label}).join(', ')));
+    box.appendChild(head);
+    f.units.forEach(function(u){
+      if(u.kind==='file'){box.appendChild(el('p','nd-note',u.why+': no lines to show'));return}
+      box.appendChild(el('div','nd-hunk-head',u.header));
+      var pre=el('pre','nd-hunk');
+      u.lines.forEach(function(line){var c=line[0]==='+'?'nd-add':line[0]==='-'?'nd-del':'nd-ctx';pre.appendChild(el('span',c,line||' '))});
+      if(u.more>0)pre.appendChild(el('span','nd-more','\\u2026 '+u.more+' more lines'));
+      if(!u.lines.length&&u.more>0)pre.firstChild.textContent='page budget reached: '+u.more+' lines not embedded';
+      box.appendChild(pre);
+    });
+    panel.appendChild(box);
+  });
+}
+function pick(key){show(current===key?null:key)}
+// The Mermaid box captures the pointer to pan, so the click lands on the box: the node is the one under the press, if it did not move.
+var down=null;
+document.addEventListener('pointerdown',function(e){down={node:e.target.closest('.nd-graph g.node'),x:e.clientX,y:e.clientY}},true);
+document.addEventListener('click',function(e){
+  var chip=e.target.closest('[data-nd-node]');if(chip){pick(chip.getAttribute('data-nd-node'));return}
+  var node=e.target.closest('.nd-graph g.node');
+  if(!node&&down&&down.node&&Math.abs(e.clientX-down.x)<5&&Math.abs(e.clientY-down.y)<5)node=down.node;
+  if(!node)return;
+  var graph=node.closest('[data-nd-graph]');var m=/(?:^|-)(?:flowchart|state)-(.+?)-\\d+$/.exec(node.id||'');
+  if(graph&&m)pick('g'+graph.getAttribute('data-nd-graph')+':'+m[1]);
+});
+window.addEventListener('message',function(e){
+  var d=e.data;if(!d||d.ndGraph==null||!d.ndNode)return;
+  var frames=document.querySelectorAll('iframe[data-nd-frame]');var ok=false;
+  for(var i=0;i<frames.length;i++)if(frames[i].contentWindow===e.source)ok=true;if(!ok)return;
+  var id=(data.ids[d.ndGraph]||{})[d.ndNode];if(id)pick('g'+d.ndGraph+':'+id);
+});
+show(null);
+})()`
+
+/** The coverage block: hunks in all, claimed by a node, in Other changes, and the UI hunks left to the screens. */
+function coverageBlock(counts, mapped) {
+  const warn = counts.other ? ' warn' : ' good'
+  return `<section class="nd-coverage" data-nd-coverage><div class="nd-stat"><span class="num">${counts.nonUi}</span><span class="stat">hunks (non-UI)</span></div>` +
+    `<div class="nd-stat"><span class="num">${counts.claimed}</span><span class="stat">claimed by a node</span></div>` +
+    `<div class="nd-stat"><span class="num${warn}">${counts.other}</span><span class="stat">in Other changes</span></div>` +
+    `<div class="nd-stat"><span class="num">${counts.ui}</span><span class="stat">UI hunks, see the screens</span></div>` +
+    `${mapped ? '' : '<p class="small">system.md has no ```nodes block, so every hunk is in Other changes.</p>'}</section>`
+}
+
+/**
+ * The page's HTML and its coverage, from review.md and system.md (text) and the diff (text, or null for a page without the panel).
+ * `draw(title, source)` returns { html, ids } or null; `isUi(path)` marks UI files.
+ */
+export function reviewPage({ title, review = '', system = '', diff = null, isUi = () => false, draw = drawGraph, command = null, dir = null }) {
+  const { markdown, graphs } = splitSystem(system)
+  const reviewHtml = renderMarkdown(review)
+  const systemHtml = renderMarkdown(markdown)
+  const warnings = []
+  if (dir) {
+    const missing = []
+    reviewHtml.body = inlinePictures(reviewHtml.body, dir, missing)
+    systemHtml.body = inlinePictures(systemHtml.body, dir, missing)
+    for (const src of missing) warnings.push(`picture ${src} is not an image file in ${dir}; the page keeps its address`)
+  }
+  if (diff === null) {
+    return { html: build({ title: title || reviewHtml.title || 'Review', body: `${reviewHtml.body}\n${systemHtml.body}`, command }), counts: null, warnings }
+  }
+  const units = unitsOf(parseDiff(diff))
+  const maps = []
+  const labels = { other: 'Other changes' }
+  graphs.forEach((graph, k) => {
+    for (const [node, list] of Object.entries(graph.map ?? {})) {
+      const key = `g${k}:${node}`
+      maps.push({ key, claims: list })
+      labels[key] = graph.nodes[node] ?? node
+      if (!(node in graph.nodes)) warnings.push(`graph ${k + 1}: the nodes block names ${node}, which is not a node of the graph`)
+      for (const c of list) if (!units.some((u) => claims(c, u))) warnings.push(`graph ${k + 1}: ${node} claims ${c.glob}${c.from === null ? '' : `:${c.from}-${c.to}`}, which matches no hunk`)
+    }
+  })
+  const result = claim(units, maps, isUi)
+  const ids = []
+  let heading = ''
+  let k = -1
+  const body = systemHtml.body.replace(/<h[1-6]>([\s\S]*?)<\/h[1-6]>|<pre class="mermaid">([\s\S]*?)<\/pre>/g, (whole, text, source) => {
+    if (text !== undefined) {
+      heading = text.replace(/<[^>]*>/g, '')
+      return whole
+    }
+    k += 1
+    const graph = graphs[k]
+    const raw = source.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
+    const drawn = draw(heading || 'Graph', raw)
+    ids[k] = drawn ? drawn.ids : {}
+    if (!drawn) warnings.push(`graph ${k + 1} (${heading || 'Graph'}): archify could not draw it, so it keeps its Mermaid box (drawn from a CDN, so not offline)`)
+    if (drawn) for (const node of Object.keys(graph.map ?? {})) if (!Object.values(drawn.ids).includes(node)) warnings.push(`graph ${k + 1}: ${node} is not in archify's drawing; its chip still shows its hunks`)
+    const picture = drawn
+      ? `<iframe data-nd-frame title="${escape(heading || 'Graph')}" srcdoc="${escape(withFrameScript(drawn.html, k))}"></iframe>`
+      : whole
+    const chips = Object.keys(graph.map ?? {})
+      .map((node) => `<button type="button" class="nd-chip" data-nd-node="g${k}:${escape(node)}" aria-pressed="false">${escape(labels[`g${k}:${node}`])} <span class="nd-count">${result.byNode[`g${k}:${node}`].length}</span></button>`)
+      .join('')
+    return `<figure class="nd-graph" data-nd-graph="${k}">${picture}${chips ? `<div class="nd-chips">${chips}</div>` : ''}</figure>`
+  })
+  const uiIds = new Set(result.ui)
+  const data = { units: panelUnits(units, uiIds), byNode: result.byNode, other: result.other, labels, ids }
+  const otherChip = `<div class="nd-chips"><button type="button" class="nd-chip nd-other" data-nd-node="other" aria-pressed="false">Other changes <span class="nd-count">${result.other.length}</span></button></div>`
+  const page = `${reviewHtml.body}
+${coverageBlock(result.counts, maps.length > 0)}
+<div class="nd-split">
+<div class="nd-graphs">${otherChip}
+${body}
+</div>
+<aside class="nd-panel" id="nd-panel" aria-live="polite"></aside>
+</div>
+<script type="application/json" id="nd-data">${JSON.stringify(data).replaceAll('</', '<\\/')}</script>
+<script data-node-diff>${PANEL_SCRIPT}</script>`
+  return { html: build({ title: title || reviewHtml.title || 'Review', body: page, command }), counts: result.counts, warnings }
+}
+
+function option(args, name) {
+  const at = args.indexOf(name)
+  return at === -1 ? undefined : args[at + 1]
+}
+
+const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml' }
+
+/** The body with each local picture (relative to `dir`) inlined as a data: URI, so the page opens on its own; a missing one is named. */
+export function inlinePictures(body, dir, missing = []) {
+  return body.replace(/<img src="([^"]+)"/g, (whole, src) => {
+    const path = src.replaceAll('&amp;', '&').replaceAll('&quot;', '"')
+    if (/^(?:[a-z][\w+.-]*:|\/\/|#|\{\{)/i.test(path)) return whole
+    const file = isAbsolute(path) ? path : join(dir, decodeURI(path))
+    const type = TYPES[extname(file).toLowerCase()]
+    if (!type || !existsSync(file)) {
+      missing.push(src)
+      return whole
+    }
+    return `<img src="data:${type};base64,${readFileSync(file).toString('base64')}"`
+  })
+}
+
+const readIf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '')
+
+export async function main(args) {
+  const dir = option(args, '--dir')
+  if (!dir || !existsSync(dir)) {
+    console.error('Usage: review-page.mjs review --dir DIR [--git CHECKOUT] [--base REF] [--head REF] [--out PAGE.html] [--title T] [--pr N [--commit SHA] [--repo OWNER/NAME]] [--no-archify]')
+    return 2
+  }
+  const gitDir = resolve(option(args, '--git') ?? process.cwd())
+  let request = {}
+  try {
+    request = JSON.parse(readIf(join(dir, 'request.json')) || '{}')
+  } catch {
+    request = {}
+  }
+  const base = option(args, '--base') ?? (readIf(join(dir, 'base.txt')).trim() || undefined)
+  const head = option(args, '--head') ?? request.commit
+  const out = option(args, '--out') ?? join(dir, 'index.html')
+  let diff = null
+  if (base && head) diff = prDiff(gitDir, base, head)
+  else console.error('review-page: no --base and --head (nor base.txt and request.json), so the page has no diff panel')
+  const ui = uiConfigOf(uiAtHead(gitDir, head ?? 'HEAD'))
+  const command = args.includes('--pr') ? shipFromArgs([...args, ...(args.includes('--commit') || !head ? [] : ['--commit', head])], { cwd: gitDir }) : null
+  const draw = args.includes('--no-archify') ? () => null : drawGraph
+  const { html, counts, warnings } = reviewPage({
+    title: option(args, '--title'),
+    review: readIf(join(dir, 'review.md')),
+    system: readIf(join(dir, 'system.md')),
+    diff,
+    isUi: (path) => Boolean(uiGlob(path, ui)),
+    draw,
+    command,
+    dir,
+  })
+  for (const w of warnings) console.error(`warning (advisory): ${w}`)
+  mkdirSync(dirname(resolve(out)), { recursive: true })
+  writeFileSync(out, html)
+  if (counts) console.log(`coverage: ${counts.nonUi} non-UI hunks, ${counts.claimed} claimed by a node, ${counts.other} in Other changes; ${counts.ui} UI hunks, see the screens (${counts.total} in all)`)
+  console.log(`${out}: ${Math.round(Buffer.byteLength(html) / 1024)} KB`)
+  return 0
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
