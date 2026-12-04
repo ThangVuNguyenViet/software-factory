@@ -220,6 +220,17 @@ class Open(Dispatch):
         self.assertEqual((code, out['ok']), (200, True), out)
         self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
 
+    def test_a_page_recorded_as_its_index_html_is_still_served_with_buttons(self):
+        page = self.root / 'page'
+        page.mkdir()
+        (page / 'index.html').write_text('<html><body>x</body></html>')
+        self.seed(issue(step='merge-gate', labels=['approved:grill'],
+                        comments=[block([], {'pr': '12', 'review-page': str(page / 'index.html')})]), prs={'12': pr()})
+        self.run_cli('tick')
+        opened = self.calls('open')[0][-1]
+        self.assertRegex(opened, r'^http://localhost:\d+/[\w-]+/$')
+        self.assertIn('owner-answer', urllib.request.urlopen(opened).read().decode())
+
     def serve(self, tail=''):
         page = self.root / 'page'
         page.mkdir()

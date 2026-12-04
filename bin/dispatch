@@ -219,9 +219,16 @@ def fetch_page(task):
 CONFIG_PATH = None      # --config of this run, passed on to the review page server
 
 
+def page_root(page) -> Path:
+    """The review page's folder. A worker may record the folder or its index.html (acceptance test, 4 Dec 2026: an index.html path
+    opened as a file:// page with no buttons)."""
+    root = Path(page).expanduser()
+    return root.parent if root.suffix == '.html' else root
+
+
 def served_url(task, page, state: Path, config_path=None) -> str:
     """ADR 0021: a page with an index.html is served on localhost with the answer buttons; anything else opens as a file."""
-    root = Path(page).expanduser()
+    root = page_root(page)
     if not task.head or not (root / 'index.html').is_file():
         return focus.page_url(page)
     argv = [sys.executable, str(Path(__file__).resolve()), '--state', str(state)]
@@ -353,7 +360,7 @@ def review_serve(config, state: Path, task_id: str, head: str) -> int:
     task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
     if task is None or not task.artifacts.get('review-page'):
         return 2
-    server = reviewserve.ReviewServer(Path(task.artifacts['review-page']).expanduser(),
+    server = reviewserve.ReviewServer(page_root(task.artifacts['review-page']),
                                       lambda choice, note: answer_review(config, state, task_id, head, choice, note),
                                       thread=thread_file(state, task),
                                       on_comment=lambda anchor, text: comment_on_review(config, state, task_id, anchor, text),
