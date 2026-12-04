@@ -14,7 +14,14 @@ GATES = ('grill', 'prototype', 'merge')          # the three owner gates (ADR 00
 REQUIRES = ('issue-spec', 'pr', 'preview-link', 'review-page', 'grill-page')
 KINDS = ('worker', 'owner-gate')
 KEYS = {'name', 'kind', 'role', 'gate', 'when', 'requires', 'next', 'rework', 'on_fail', 'max_rounds', 'escalate_to'}
-DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / 'dispatcher.yaml'
+ROOT = Path(__file__).resolve().parent.parent
+LEGACY_CONFIG = ROOT / 'dispatcher.yaml'
+FACTORY_CONFIG = ROOT / 'factory.yaml'     # sf#598: when present it is the one file; dispatcher.yaml is the fallback until PR 3 deletes it
+DEFAULT_CONFIG = LEGACY_CONFIG
+
+
+def default_config_path() -> Path:
+    return FACTORY_CONFIG if FACTORY_CONFIG.exists() else LEGACY_CONFIG
 
 
 class ConfigError(Exception):
@@ -173,7 +180,7 @@ def parse(data: dict) -> Config:
 
 def load_config(path=None) -> Config:
     try:
-        return parse(yaml.safe_load(Path(path or DEFAULT_CONFIG).read_text()) or {})
+        return parse(yaml.safe_load(Path(path or default_config_path()).read_text()) or {})
     except yaml.YAMLError as err:
         raise ConfigError(f'dispatcher.yaml is not valid YAML: {err}')
 
