@@ -43,12 +43,37 @@ def bind_runs(config) -> list:
     return errors
 
 
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _head(root: Path) -> str:
+    done = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'], capture_output=True, text=True, check=False)
+    return done.stdout.strip()
+
+
+def update_code(root: Path = None) -> bool:
+    """Pull main into the checkout the loop runs from (only on main, only fast-forward, only when clean). True when the code moved.
+    The loop is one long-lived process: without this, merged dispatcher changes and dispatcher.yaml edits never took effect
+    (4 Dec 2026). A pull that fails is said and the loop goes on with the code it has."""
+    root = root or Path(os.environ.get('DISPATCH_CODE_ROOT') or ROOT)
+    before = _head(root)
+    branch = subprocess.run(['git', '-C', str(root), 'branch', '--show-current'], capture_output=True, text=True, check=False).stdout.strip()
+    dirty = subprocess.run(['git', '-C', str(root), 'status', '--porcelain', '--untracked-files=no'], capture_output=True, text=True,
+                           check=False).stdout.strip()
+    if branch in ('main', 'master') and not dirty:
+        done = subprocess.run(['git', '-C', str(root), 'pull', '-q', '--ff-only'], capture_output=True, text=True, check=False)
+        if done.returncode:
+            print(f'dispatch loop: git pull failed: {(done.stderr or done.stdout).strip()[:200]}', file=sys.stderr, flush=True)
+    return bool(before) and _head(root) != before
+
+
 def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=None, housekeeping=None, housekeeping_every: int = HOUSEKEEPING_EVERY,
-         failing=None, clock=time.time) -> int:
+         failing=None, clock=time.time, restart=None) -> int:
     """Fast tick every `every` seconds for ever (rounds=0) or `rounds` times; housekeeping (wt-cap, sync, wiki lint, doctor: minutes, over ssh)
     every `housekeeping_every` seconds, never inside the fast tick. Each round binds the Runs first, then ticks, then reads the loop's
     own mail (`mail`: a worker's question becomes a page in Chrome, #597), then beats. `failing(text)` is called once when the tick raised
     RAISES times in a row (the loop itself failing is a page, #605)."""
+
     if not (os.environ.get('ORCA_TERMINAL_HANDLE') or os.environ.get('ORCA_AGENT_SESSION_ID')):
         print('dispatch loop: not inside an Orca terminal; worker-start would be refused. Use `dispatch ensure-loop`.', file=sys.stderr)
         return 2
@@ -77,6 +102,13 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
         if rounds and n >= rounds:
             return 0
         time.sleep(every)
+        if update_code():         # new code or config on main: start again with it (same process id, same Orca terminal)
+            print('dispatch loop: main moved; restarting with the new code', file=sys.stderr, flush=True)
+            (restart or _reexec)()
+
+
+def _reexec():
+    os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
 def _guarded(name: str, call) -> None:
