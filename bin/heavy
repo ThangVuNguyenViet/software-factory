@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""heavy: a per-machine queue for heavy jobs (builds, test suites, browser checks), ADR 0010.
+
+  heavy <name> -- <cmd> [args...]
+
+Takes one of N slots (HEAVY_SLOTS, default 2) and runs <cmd> at nice 10 (it and its children), waiting while every slot is taken.
+A slot is an OS file lock (flock) on <HEAVY_DIR>/slot-<i>.lock (default: <tmp>/software-factory-heavy-<uid>), so a job that crashes or is
+killed frees its slot when its process ends, with no cleanup. The lock is held by heavy, never inherited by the command. A SIGTERM/SIGINT to
+heavy is passed to the command's process group. Exit code: the command's (128+signal if it was killed); 2 for bad usage.
+Works on macOS and Linux (Python 3 stdlib only).
+"""
+
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+NICE = 10
+POLL = 0.1
+
+
+def slot_dir():
+    d = os.environ.get('HEAVY_DIR') or os.path.join(tempfile.gettempdir(), f'software-factory-heavy-{os.getuid()}')
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def slot_count():
+    try:
+        return max(1, int(os.environ.get('HEAVY_SLOTS', '2')))
+    except ValueError:
+        return 2
+
+
+def acquire(name):
+    """Block until a slot is free; return the open file holding its lock."""
+    d, n = slot_dir(), slot_count()
+    files = [open(os.path.join(d, f'slot-{i}.lock'), 'a+') for i in range(n)]
+    announced = False
+    while True:
+        for f in files:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                continue
+            for other in files:
+                if other is not f:
+                    other.close()
+            f.seek(0)
+            f.truncate()
+            f.write(f'{name} pid {os.getpid()}\n')
+            f.flush()
+            return f
+        if not announced:
+            print(f'heavy: {name} waiting for a slot ({n} in use)', file=sys.stderr)
+            announced = True
+        time.sleep(POLL)
+
+
+def lower_priority():
+    os.setpriority(os.PRIO_PROCESS, 0, max(NICE, os.getpriority(os.PRIO_PROCESS, 0)))
+
+
+def main(argv):
+    if '--' not in argv[1:] or argv[1] == '--' or argv.index('--') == len(argv) - 1:
+        print('usage: heavy <name> -- <cmd> [args...]', file=sys.stderr)
+        return 2
+    i = argv.index('--')
+    name, cmd = ' '.join(argv[1:i]), argv[i + 1:]
+    lock = acquire(name)
+    try:
+        proc = subprocess.Popen(cmd, preexec_fn=lower_priority, start_new_session=True)
+    except OSError as e:
+        print(f'heavy: cannot run {cmd[0]}: {e}', file=sys.stderr)
+        return 127
+    def forward(sig, _frame):
+        try:
+            os.killpg(proc.pid, sig)
+        except OSError:
+            pass
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, forward)
+    code = proc.wait()
+    lock.close()
+    return 128 - code if code < 0 else code
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
