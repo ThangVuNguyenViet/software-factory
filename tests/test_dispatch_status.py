@@ -59,7 +59,7 @@ class StatusAndTimer(Dispatch):
         self.assertEqual(len(blocks), 2)
         self.assertIn('Step: grill. Machine: none yet.', blocks[0])
         self.assertIn('Waiting on: your answer at the grill gate.', blocks[0])
-        self.assertIn('Step: build. Machine: local.', blocks[1])
+        self.assertIn('Step: build. Machine: brother-vm.', blocks[1])
         self.assertIn('Waiting on: the build worker to finish.', blocks[1])
         self.assertIn(f'Refs: {REPO}#8, ctx_abc123def456', blocks[1])
         for b in blocks:
