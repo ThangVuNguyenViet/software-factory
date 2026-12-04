@@ -32,6 +32,7 @@
                                                                send-back sends the note to the primary thread, hold records it
   dispatch review-reply <owner/repo#n> --text T [--to ID]      the primary thread's reply to a comment on the review page; the page shows it
   dispatch doctor [--config F]                                 validate dispatcher.yaml
+  (tick also starts the weekly wiki-lint worker, dispatcher/wiki.py: libexec/god-wiki lint on <state>/wiki, #562)
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
 a step label set by hand past an unapproved gate is put back at the gate on the next tick. The tracker is the truth: delete the state
@@ -48,7 +49,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, cards, dryrun, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, reviewserve, status, steps, workers, wtcap  # noqa: E402
+    from dispatcher import adopt as adoptmod, cards, dryrun, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, reviewserve, status, steps, wiki, workers, wtcap  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -542,6 +543,12 @@ def main(argv=None) -> int:
                 dryrun.enable(root / 'dry-run.log')
             code = tick(config, root / 'dry-run' if args.dry_run else root)
             wtcap.run(config, root, args.dry_run)       # finished workspaces go on every tick, on both machines
+            if not args.dry_run:
+                try:
+                    if wiki.run(config, root):          # #562: GOD's memory wiki is linted by a worker once a week
+                        print(json.dumps({'action': 'wiki-lint'}))
+                except workers.OrcaError as err:
+                    print(f'dispatch: wiki-lint: {err}', file=sys.stderr, flush=True)
             return code
         if args.cmd == 'event':
             return event(config, Path(args.state), Path(args.file).read_text() if args.file else sys.stdin.read())
