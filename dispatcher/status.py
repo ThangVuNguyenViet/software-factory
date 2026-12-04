@@ -1,0 +1,43 @@
+"""`dispatch status`: every task, its step, machine and what it waits on. One block per task, each passing fmt.check; ids go on Refs."""
+from __future__ import annotations
+
+from . import fmt, steps
+
+
+def waiting_on(task, config) -> str:
+    if len(task.step_labels) > 1:
+        return f'you: {len(task.step_labels)} step labels on one issue ({", ".join(task.step_labels)})'
+    act = steps.next_action(task, config)
+    step = config.step(task.step)
+    if isinstance(act, steps.PostCard):
+        return f'your answer at the {act.gate} gate'
+    if isinstance(act, steps.StartWorker):
+        return f'a {act.role} worker to start'
+    if isinstance(act, steps.Move):
+        return f'the next tick, which moves it to {act.to}'
+    if act.reason.endswith('worker already started'):
+        return f'the {step.role} worker to finish'
+    return act.reason
+
+
+def machine(task) -> str:
+    return task.workers[-1].machine if task.workers else 'none yet'
+
+
+def block(task, config) -> str:
+    text = (f'{task.title}\nStep: {task.step}. Machine: {machine(task)}.\nWaiting on: {waiting_on(task, config)}.')
+    refs = [task.id] + [w.dispatch for w in task.workers]
+    return text + '\nRefs: ' + ', '.join(refs)
+
+
+def render(tasks, config) -> str:
+    if not tasks:
+        return 'No open tasks.'
+    out = []
+    for task in sorted(tasks, key=lambda t: t.id):
+        text = block(task, config)
+        problems = fmt.check(text)
+        if problems:
+            text = f'{task.title}\nStep: {task.step}.\nRefs: {task.id}'
+        out.append(text)
+    return '\n\n'.join(out)

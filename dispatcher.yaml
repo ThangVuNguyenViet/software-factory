@@ -3,7 +3,10 @@
 repos:
   - ThangVuNguyenViet/software-factory
 machines:
-  local: { run: null }            # the dispatcher Run for this machine (run_...), passed to worker-start --run when set
+  # run: the dispatcher Run for this machine (run_...), passed to worker-start --run when set; max_workers: parallel workers on it;
+  # gate: its spawn gate script (default $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh), run as `sh <gate> <machine>`.
+  local:      { run: null, max_workers: 3 }
+  brother-vm: { run: null, max_workers: 6 }
 worker: { agent: claude }
 steps:
   # label step:<name>. The grill step is its own owner gate: the card is the grill round, the owner's answer is approved:grill.

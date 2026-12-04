@@ -3,6 +3,8 @@
 
   dispatch tick [--config F] [--state DIR]                     read the issues, move what may move, post cards, start workers;
                                                                prints one JSON line per action
+  dispatch status [--config F]                                 every task, its step, machine and what it waits on (passes fmt.check)
+  dispatch launchd install|uninstall [--plist-dir D]           the launchd agent: tick at login and every 10 minutes
   dispatch approve <owner/repo#n> <gate> --answer TEXT [--by W] record the owner's answer: label approved:<gate> plus the answer comment
   dispatch worker-done <owner/repo#n> --role R [--pr N] [--review-page PATH] [--machine local|brother-vm]
                                                                record a worker's worker_done: the role is done, its PR and review page are kept
@@ -22,7 +24,7 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from dispatcher import cards, ledger, merge, pages, prs, steps, workers  # noqa: E402
+from dispatcher import cards, fmt, launchd, ledger, merge, pages, place, prs, status, steps, workers  # noqa: E402
 
 
 def say(task, action, **info):
@@ -38,9 +40,10 @@ def tick(config, state: Path) -> int:
         print(json.dumps({'action': 'wait', 'why': 'another tick is running'}), flush=True)
         return 0
     code = 0
-    for task in ledger.load(config.repos, config):
+    tasks = ledger.load(config.repos, config)
+    for task in tasks:
         try:
-            code |= tick_task(task, config, state)
+            code |= tick_task(task, config, state, tasks)
         except (ledger.GhError, workers.OrcaError, cards.CardError, ledger.GateRefused, merge.MergeError, pages.PageError) as err:
             say(task, 'error', why=str(err))
             code = 1
@@ -65,7 +68,7 @@ def fetch_page(task):
     return ledger.record_artifacts(task, {'review-page': mac, 'review-page-on': None})
 
 
-def tick_task(task, config, state) -> int:
+def tick_task(task, config, state, tasks=()) -> int:
     if task.error:
         say(task, 'error', why=task.error)
         return 1
@@ -94,16 +97,25 @@ def tick_task(task, config, state) -> int:
             say(task, 'post-card', gate=act.gate, file=str(cards.path_for(state / 'outbox', task)), written=wrote)
             return 0
         elif isinstance(act, steps.StartWorker):
+            where = place.place(task, place.read(config, tasks))
+            if where == place.HOLD:
+                say(task, 'wait', why='held: no machine open (gate or max_workers); starts on the next tick with room')
+                return 0
             # pending first: a crash or a failed gh write after worker-start leaves "pending", never a second start
-            task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, 'local', act.role, act.step))
+            task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, where, act.role, act.step))
             try:
-                ref = workers.start(task, act.role, act.step, config.agent, 'local', config.runs.get('local'), state)
+                ref = workers.start(task, act.role, act.step, config.agent, where, config.runs.get(where), state)
             except workers.OrcaError:
                 ledger.drop_pending(task, act.role, act.step)
                 raise
+            if act.step == 'build' and not task.machine:
+                task = ledger.set_machine(task, where)
             ref = replace(ref, patch_id=task.patch if act.role == 'verifier' else None)
-            ledger.record_worker(task, ref)
-            say(task, 'start-worker', role=act.role, dispatch=ref.dispatch)
+            task = ledger.record_worker(task, ref)
+            for i, t in enumerate(tasks):
+                if t.id == task.id:
+                    tasks[i] = task
+            say(task, 'start-worker', role=act.role, machine=where, dispatch=ref.dispatch)
             return 0
         else:
             say(task, 'wait', why=act.reason)
@@ -124,6 +136,10 @@ def main(argv=None) -> int:
     ap_done.add_argument('--pr')
     ap_done.add_argument('--review-page')
     ap_done.add_argument('--machine', default='local')
+    sub.add_parser('status')
+    ap_launchd = sub.add_parser('launchd')
+    ap_launchd.add_argument('action', choices=('install', 'uninstall'))
+    ap_launchd.add_argument('--plist-dir')
     ap_approve = sub.add_parser('approve')
     ap_approve.add_argument('task')
     ap_approve.add_argument('gate', choices=steps.GATES)
@@ -134,6 +150,15 @@ def main(argv=None) -> int:
         config = steps.load_config(args.config)
         if args.cmd == 'doctor':
             print(f'ok: {len(config.steps)} steps, {len(config.repos)} repos')
+            return 0
+        if args.cmd == 'launchd':
+            if args.action == 'install':
+                print(f'installed {launchd.install(args.plist_dir, args.state, args.config)}')
+            else:
+                print('removed' if launchd.uninstall(args.plist_dir) else 'not installed')
+            return 0
+        if args.cmd == 'status':
+            print(status.render(ledger.load(config.repos), config))
             return 0
         if args.cmd == 'tick':
             return tick(config, Path(args.state))

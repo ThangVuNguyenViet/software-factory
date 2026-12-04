@@ -59,6 +59,8 @@ class Task:
     patch: Optional[str] = None
     critic: Optional[str] = None          # 'big' | 'small' from bin/critic-decide
     docs_only: bool = False
+    machine: Optional[str] = None   # label on:<machine>, written at the first build start (ADR 0008)
+    pinned: bool = False            # label pin: the Mac only
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
 
 
@@ -102,6 +104,7 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     comments = issue.get('comments', [])
     task = Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
                 body=issue.get('body') or '', step=steps[0], ui='ui' in labels, step_labels=steps,
+                machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels,
                 approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
     try:
         workers, artifacts, cid = parse_block(comments)
@@ -218,3 +221,10 @@ def missing_gate_step(task: Task, config: stepmod.Config) -> Optional[str]:
         if s.gate not in task.approvals:
             return s.name
     return None
+
+
+def set_machine(task: Task, machine: str) -> Task:
+    """Write on:<machine> so the task's later steps stay where its build started."""
+    ensure_label(task.repo, f'on:{machine}')
+    gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', f'on:{machine}')
+    return replace(task, machine=machine)
