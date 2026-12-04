@@ -8,6 +8,8 @@ from typing import Optional, Tuple
 
 import yaml
 
+from . import fmt
+
 GATES = ('grill', 'prototype', 'merge')          # the three owner gates (ADR 0001)
 REQUIRES = ('issue-spec', 'pr', 'preview-link', 'review-page')
 KINDS = ('worker', 'owner-gate')
@@ -40,6 +42,7 @@ class Config:
     steps: Tuple[Step, ...]
     agent: str
     runs: dict          # machine -> Run id or None
+    format: fmt.Limits = fmt.Limits()
 
     def step(self, name: str) -> Optional[Step]:
         return next((s for s in self.steps if s.name == name), None)
@@ -96,7 +99,8 @@ def parse(data: dict) -> Config:
         raise ConfigError('dispatcher.yaml: ' + '; '.join(errors))
     machines = data.get('machines') or {'local': {}}
     return Config(repos=tuple(data.get('repos') or ()), steps=tuple(steps), agent=(data.get('worker') or {}).get('agent', 'claude'),
-                  runs={m: (v or {}).get('run') for m, v in machines.items()})
+                  runs={m: (v or {}).get('run') for m, v in machines.items()},
+                  format=fmt.Limits.from_dict(data.get('format')))
 
 
 def load_config(path=None) -> Config:

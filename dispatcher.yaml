@@ -5,6 +5,7 @@ repos:
 machines:
   local: { run: null }            # the dispatcher Run for this machine (run_...), passed to worker-start --run when set
 worker: { agent: claude }
+format: { max_paragraph_words: 60, max_card_words: 120, max_bullets: 5 }   # ADR 0016; dispatcher/fmt.py
 steps:
   # label step:<name>. The grill step is its own owner gate: the card is the grill round, the owner's answer is approved:grill.
   - { name: grill,          kind: owner-gate, gate: grill,      next: prototype }
