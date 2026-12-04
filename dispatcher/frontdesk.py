@@ -68,8 +68,10 @@ def item_for(state: Path, task_id: str, title: str) -> str:
     return items[task_id]
 
 
-def post(state: Path) -> list:
-    """Post every outbox card not yet posted, word for word. Returns [(task, item, tip)]; a card is marked posted by its hash."""
+def post(state: Path, errors: Optional[list] = None) -> list:
+    """Post every outbox card not yet posted, word for word. Returns [(task, item, tip)]; a card is marked posted by its hash.
+    With `errors`, a card Orca refuses ("Only a bot writes items") is appended there as (task, why) and stays unposted for the next
+    call; without it the error is raised."""
     posted = state / 'posted'
     posted.mkdir(parents=True, exist_ok=True)
     done = []
@@ -80,21 +82,32 @@ def post(state: Path) -> list:
         if mark.exists() and mark.read_text() == digest:
             continue
         card = json.loads(raw)
-        item = item_for(state, card['task'], card['title'])
-        context = card['context'] + ''.join(f'\n{r}' for r in card.get('refs', []))
-        files = [x for f in card.get('files', []) for x in ('--file', f)]
-        if card.get('asks'):
-            ask = card['asks'][0]
-            opts = [x for o in ask['options'] for x in ('--option', f'{o["label"]} | {o["detail"]}')]
-            out = orca('bot', 'item', 'set', item, '--status', 'needs-you', '--comment', context, '--ask', ask['question'], *opts,
-                       '--recommended', str(ask.get('recommended', 0) + 1), *files)
-        elif card.get('gate'):      # a gate card with no questions ("Grill ready": one line and the page link, ADR 0020)
-            out = orca('bot', 'item', 'set', item, '--status', 'needs-you', '--comment', context, *files)
-        else:
-            out = orca('bot', 'item', 'comment', item, '--comment', context, *files)
+        try:
+            item = item_for(state, card['task'], card['title'])
+            out = _put(card, item)
+        except OrcaItemError as err:
+            if errors is None:
+                raise
+            errors.append((card['task'], str(err)))
+            continue
         mark.write_text(digest)
         done.append((card['task'], item, 'Tip:' in out and out[out.index('Tip:'):].strip() or None))
     return done
+
+
+def _put(card: dict, item: str) -> str:
+    context = card['context'] + ''.join(f'\n{r}' for r in card.get('refs', []))
+    files = [x for f in card.get('files', []) for x in ('--file', f)]
+    if card.get('asks'):
+        ask = card['asks'][0]
+        opts = [x for o in ask['options'] for x in ('--option', f'{o["label"]} | {o["detail"]}')]
+        out = orca('bot', 'item', 'set', item, '--status', 'needs-you', '--comment', context, '--ask', ask['question'], *opts,
+                   '--recommended', str(ask.get('recommended', 0) + 1), *files)
+    elif card.get('gate'):      # a gate card with no questions ("Grill ready": one line and the page link, ADR 0020)
+        out = orca('bot', 'item', 'set', item, '--status', 'needs-you', '--comment', context, *files)
+    else:
+        out = orca('bot', 'item', 'comment', item, '--comment', context, *files)
+    return out
 
 
 # ---- the owner's reply -> approve -----------------------------------------------------------------------------------------------

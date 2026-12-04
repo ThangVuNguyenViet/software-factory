@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""god-install: put the front desk into GOD's home (ticket #524, the cut-over). Copies god/extensions/god-router.ts, god/router/core.mjs
+(the extension imports it) and god/SOUL.md into ~/.orca/bots/god. A file that was there is first saved as <file>.pre-cutover, once:
+a second run never overwrites the first backup. Keep the backups a week.
+
+  god-install [--dest DIR] [--dry-run]     install
+  god-install [--dest DIR] --restore       put every .pre-cutover file back (a file with no backup is left as it is)
+GOD's chat must be restarted afterwards to load the extension. This script never touches anything else in the home."""
+import argparse
+import shutil
+import sys
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parent.parent / 'god'
+FILES = ('SOUL.md', 'extensions/god-router.ts', 'router/core.mjs')
+SUFFIX = '.pre-cutover'
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--dest', default=str(Path.home() / '.orca/bots/god'))
+    ap.add_argument('--restore', action='store_true')
+    ap.add_argument('--dry-run', action='store_true')
+    args = ap.parse_args()
+    dest = Path(args.dest).expanduser()
+    for rel in FILES:
+        target, backup, source = dest / rel, dest / (rel + SUFFIX), SRC / rel
+        if args.restore:
+            if backup.exists():
+                print(f'restore {target} from {backup.name}')
+                if not args.dry_run:
+                    shutil.copy2(backup, target)
+            else:
+                print(f'no backup for {rel}; left as it is')
+            continue
+        if not source.is_file():
+            print(f'god-install: {source} is missing', file=sys.stderr)
+            return 2
+        if target.exists() and target.read_bytes() == source.read_bytes():
+            print(f'same    {rel}')
+            continue
+        if target.exists() and not backup.exists():
+            print(f'backup  {rel} -> {backup.name}')
+            if not args.dry_run:
+                shutil.copy2(target, backup)
+        print(f'install {rel}')
+        if not args.dry_run:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

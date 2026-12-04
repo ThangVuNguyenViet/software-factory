@@ -13,18 +13,22 @@ INTERVAL = 600
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def plist_path(plist_dir=None) -> Path:
-    return Path(plist_dir or Path.home() / 'Library/LaunchAgents') / f'{LABEL}.plist'
+def label(dry_run=False) -> str:
+    return LABEL + '-dry' if dry_run else LABEL
 
 
-def build(state=None, config=None) -> dict:
+def plist_path(plist_dir=None, dry_run=False) -> Path:
+    return Path(plist_dir or Path.home() / 'Library/LaunchAgents') / f'{label(dry_run)}.plist'
+
+
+def build(state=None, config=None, dry_run=False) -> dict:
     args = [sys.executable, str(ROOT / 'bin' / 'dispatch')]
     if config:
         args += ['--config', str(config)]
     if state:
         args += ['--state', str(state)]
-    log = Path(state or Path.home() / '.orca/bots/god') / 'tick.log'
-    return {'Label': LABEL, 'ProgramArguments': args + ['tick'], 'RunAtLoad': True, 'StartInterval': INTERVAL,
+    log = Path(state or Path.home() / '.orca/bots/god') / ('tick-dry.log' if dry_run else 'tick.log')
+    return {'Label': label(dry_run), 'ProgramArguments': args + ['tick'] + (['--dry-run'] if dry_run else []), 'RunAtLoad': True, 'StartInterval': INTERVAL,
             'WorkingDirectory': str(ROOT), 'StandardOutPath': str(log), 'StandardErrorPath': str(log),
             'EnvironmentVariables': {'PATH': os.environ.get('PATH', '/usr/bin:/bin')}}
 
@@ -33,17 +37,21 @@ def _ctl(*args):
     subprocess.run(['launchctl', *args], capture_output=True, text=True, check=False)
 
 
-def install(plist_dir=None, state=None, config=None) -> Path:
-    path = plist_path(plist_dir)
+def install(plist_dir=None, state=None, config=None, dry_run=False, load=True) -> Path:
+    """The dry-run agent (ticket #524) has its own label and plist and ticks with --dry-run; the live one is installed at the cut-over.
+    load=False only writes the plist."""
+    path = plist_path(plist_dir, dry_run)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _ctl('bootout', f'gui/{os.getuid()}', str(path))          # reload if already loaded
-    path.write_bytes(plistlib.dumps(build(state, config)))
-    _ctl('bootstrap', f'gui/{os.getuid()}', str(path))
+    if load:
+        _ctl('bootout', f'gui/{os.getuid()}', str(path))          # reload if already loaded
+    path.write_bytes(plistlib.dumps(build(state, config, dry_run)))
+    if load:
+        _ctl('bootstrap', f'gui/{os.getuid()}', str(path))
     return path
 
 
-def uninstall(plist_dir=None) -> bool:
-    path = plist_path(plist_dir)
+def uninstall(plist_dir=None, dry_run=False) -> bool:
+    path = plist_path(plist_dir, dry_run)
     _ctl('bootout', f'gui/{os.getuid()}', str(path))
     existed = path.exists()
     path.unlink(missing_ok=True)
