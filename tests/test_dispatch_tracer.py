@@ -102,6 +102,11 @@ else:
 '''
 
 
+FAKE_GATE = '''if case " $HOLD_TARGETS " in *" $1 "*) true;; *) false;; esac; then echo "HOLD target=$1"; exit 1; fi
+echo "ALLOW target=$1"
+'''
+
+
 def issue(number=7, step='grill', labels=(), title='Add the export button', body='Export the table as CSV.', comments=(),
           answers=True, extra=()):
     """An issue; each approved:<gate> label gets its answer comment (as bin/dispatch approve writes it) unless answers=False
@@ -125,6 +130,8 @@ class Dispatch(unittest.TestCase):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.state_file = self.root / 'gh.json'
+        (self.root / 'gate.sh').write_text(FAKE_GATE)
+        self.hold = ''      # machines the fake spawn gate holds
         self.home = self.root / 'god'
         self.config = self.root / 'dispatcher.yaml'
         shutil.copy(ROOT / 'dispatcher.yaml', self.config)
@@ -144,7 +151,8 @@ class Dispatch(unittest.TestCase):
         return [c for c in self.db()['calls'] if c[0] == tool and c[1:1 + len(prefix)] == list(prefix)]
 
     def run_cli(self, *args, home=None, caller='chat-1'):
-        env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller}
+        env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
+               'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold}
         done = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--config', str(self.config),
                                '--state', str(home or self.home), *args], capture_output=True, text=True, env=env, check=False)
         return done
@@ -173,7 +181,7 @@ class GateRefusal(Dispatch):
         card = json.loads(next((self.home / 'outbox').glob('*.json')).read_text())
         self.assertEqual(card['task'], f'{REPO}#7')
         self.assertTrue(card['asks'][0]['question'].endswith('?'))
-        self.assertEqual(self.labels(), {'step:grill'})
+        self.assertEqual(self.labels(), {'step:grill', 'on:brother-vm'})
         self.assertEqual(self.started_names(), ['app-7-grill'])        # the primary thread runs the grill; nothing builds
         self.assertIn('Session to open: app-7-grill', card['context'])
 
@@ -181,7 +189,7 @@ class GateRefusal(Dispatch):
         self.seed(issue(step='build'))
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['revert', 'start-worker', 'post-card'])
-        self.assertEqual(self.labels(), {'step:grill'})
+        self.assertEqual(self.labels(), {'step:grill', 'on:brother-vm'})
         self.assertEqual(self.started_names(), ['app-7-grill'])
 
     def test_ui_task_at_build_without_prototype_approval_goes_back_to_the_first_unapproved_gate(self):
@@ -216,7 +224,7 @@ class Approve(Dispatch):
         self.run_cli('tick')
         done = self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Go, CSV only')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.labels(), {'step:grill', 'approved:grill'})
+        self.assertEqual(self.labels(), {'step:grill', 'approved:grill', 'on:brother-vm'})
         edits = self.calls('gh', 'issue', 'edit')
         comments = self.calls('gh', 'issue', 'comment')
         self.assertIn('approved:grill', edits[-1])
@@ -226,7 +234,7 @@ class Approve(Dispatch):
 
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'resume-worker'], done.stderr)
-        self.assertEqual(self.labels(), {'step:build', 'approved:grill'})
+        self.assertEqual(self.labels(), {'step:build', 'approved:grill', 'on:brother-vm'})   # the machine was fixed at the thread's start
         self.assertEqual(len(self.starts()), 1)                          # the build goes to the same thread, no second worker
         block = [c['body'] for c in self.db()['issues'][0]['comments'] if ledger.WORKERS_MARK in c['body']]
         self.assertIn('ctx_abc123def456', block[0])
@@ -251,6 +259,105 @@ class Approve(Dispatch):
         done = self.run_cli('tick')
         self.assertEqual([(a['action'], a.get('role') or a.get('to')) for a in self.actions(done)],
                          [('move', 'prototype'), ('start-worker', 'prototype')])
+
+
+def worker(machine, step='build', n=1):
+    return {'dispatch': f'ctx_{n:012x}', 'run': None, 'machine': machine, 'role': step, 'step': step}
+
+
+def workers_comment(*refs):
+    return {'body': ledger.WORKERS_MARK + '\n```json\n' + json.dumps({'workers': list(refs), 'artifacts': {}}) + '\n```',
+            'url': 'https://x/issues/1#issuecomment-5'}
+
+
+class Placement(Dispatch):
+    def started(self, done):
+        return [a for a in self.actions(done) if a['action'] == 'start-worker']
+
+    def orca_machine(self):
+        cmd = self.starts()[-1]
+        return cmd[cmd.index('--on') + 1] if '--on' in cmd else 'local'
+
+    def test_pinned_goes_to_the_mac_even_when_the_vm_has_more_room(self):
+        self.seed(issue(labels=['approved:grill', 'pin']))
+        self.run_cli('tick')
+        self.assertEqual(self.orca_machine(), 'local')
+        self.assertEqual(self.labels(), {'step:build', 'approved:grill', 'pin', 'on:local'})
+
+    def test_pinned_waits_when_the_mac_is_held_and_never_spills(self):
+        self.seed(issue(labels=['approved:grill', 'pin']))
+        self.hold = 'local'
+        done = self.run_cli('tick')
+        self.assertEqual(self.started(done), [])
+        self.assertEqual(self.calls('orca'), [])
+
+    def test_sticky_machine_label_wins_over_headroom(self):
+        self.seed(issue(step='build', labels=['approved:grill', 'on:local']))
+        self.run_cli('tick')
+        self.assertEqual(self.orca_machine(), 'local')
+
+    def test_sticky_machine_held_waits_instead_of_moving(self):
+        self.seed(issue(step='build', labels=['approved:grill', 'on:local']))
+        self.hold = 'local'
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
+        self.assertEqual(self.calls('orca'), [])
+
+    def test_more_headroom_wins_and_the_choice_is_written_at_the_first_build_start(self):
+        # local runs 1 of 3 (headroom 2); the VM runs 1 of 6 (headroom 5)
+        self.seed(issue(7, labels=['approved:grill']),
+                  issue(8, step='build', labels=['approved:grill', 'on:local'], comments=[workers_comment(worker('local'))]),
+                  issue(9, step='build', labels=['approved:grill', 'on:brother-vm'],
+                        comments=[workers_comment(worker('brother-vm', n=2))]))
+        self.run_cli('tick')
+        self.assertEqual(self.orca_machine(), 'brother-vm')
+        self.assertIn('on:brother-vm', self.labels(7))
+
+    def test_a_full_vm_sends_new_work_to_the_mac_and_a_tie_goes_to_the_mac(self):
+        refs = [worker('brother-vm', n=i) for i in range(4)]       # VM 4 of 6 -> headroom 2; Mac 0 of 3 -> headroom 3
+        self.seed(issue(7, labels=['approved:grill']),
+                  issue(8, step='build', labels=['approved:grill', 'on:brother-vm'], comments=[workers_comment(*refs)]))
+        self.run_cli('tick')
+        self.assertEqual(self.orca_machine(), 'local')
+        refs = [worker('brother-vm', n=i) for i in range(3)]       # VM 3 of 6 -> 3; Mac 3 -> tie
+        self.seed(issue(7, labels=['approved:grill']),
+                  issue(8, step='build', labels=['approved:grill', 'on:brother-vm'], comments=[workers_comment(*refs)]))
+        self.run_cli('tick')
+        self.assertEqual(self.orca_machine(), 'local')
+
+    def test_one_held_machine_sends_work_to_the_other(self):
+        self.seed(issue(labels=['approved:grill']))
+        self.hold = 'brother-vm'
+        self.run_cli('tick')
+        self.assertEqual(self.orca_machine(), 'local')
+
+    def test_both_held_waits_then_starts_on_the_next_tick_with_room(self):
+        self.seed(issue(labels=['approved:grill']))
+        self.hold = 'local brother-vm'
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'wait'])
+        self.assertEqual(self.calls('orca'), [])
+        self.assertEqual(self.labels(), {'step:build', 'approved:grill'})
+        self.hold = 'local'
+        done = self.run_cli('tick')
+        self.assertEqual(self.started(done)[0]['machine'], 'brother-vm')
+        self.assertEqual(len(self.calls('orca')), 1)
+
+    def test_vm_worker_is_started_on_the_vm_and_never_addresses_a_mac_item(self):
+        self.seed(issue(labels=['approved:grill']))
+        self.run_cli('tick')
+        cmd = self.calls('orca')[0]
+        self.assertEqual(cmd[cmd.index('--on') + 1], 'brother-vm')
+        self.assertNotIn('--item', cmd)
+        spec = Path(cmd[cmd.index('--spec-file') + 1]).read_text()
+        self.assertNotRegex(spec, r'--item|item #?\d')
+
+    def test_a_task_with_a_started_worker_already_counts_against_its_machine(self):
+        self.seed(issue(labels=['approved:grill']))
+        self.run_cli('tick')
+        db = self.db()
+        ref = json.loads(db['issues'][0]['comments'][-1]['body'].split('```json\n')[1].split('\n```')[0])['workers'][0]
+        self.assertEqual(ref['machine'], 'brother-vm')
 
 
 class Recovery(Dispatch):
@@ -402,7 +509,7 @@ class CriticHoles(Dispatch):
         self.seed(issue(labels=['approved:grill'], answers=False))
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'post-card'], done.stdout)
-        self.assertEqual(self.labels(), {'step:grill', 'approved:grill'})
+        self.assertEqual(self.labels(), {'step:grill', 'approved:grill', 'on:brother-vm'})
         self.assertEqual(self.started_names(), ['app-7-grill'])     # the grill thread only; no build
 
     def test_an_approval_from_before_the_task_reached_the_gate_does_not_pass_it(self):

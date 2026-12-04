@@ -59,7 +59,9 @@ def start(task: Task, role: str, step: str, agent: str, machine: str, run, state
     file.write_text(brief(task, role, step))
     cmd = ['orchestration', 'worker-start', '--spec-file', str(file), '--agent', agent, '--worktree', 'new-top-level',
            '--name', f'{task.repo.split("/")[1]}-{task.number}-{role}', '--repo', f'name:{task.repo.split("/")[1]}',
-           '--task-title', task.title[:80], '--json', *_env(machine)]
+           '--task-title', task.title[:80], '--json']
+    if machine != 'local':
+        cmd += ['--on', machine]    # the VM's own Orca; never --item, which is a Mac item number (ADR 0002)
     if run:
         cmd += ['--run', run]
     out = _orca(cmd)
