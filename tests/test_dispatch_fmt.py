@@ -129,8 +129,9 @@ class Bounce(Dispatch):
     def test_a_gate_card_with_a_raw_marker_title_is_refused_before_it_is_written(self):
         self.seed(issue(title='<!-- god-review-spec --> Spec'))
         done = self.run_cli('tick')
-        self.assertEqual(self.actions(done)[0]['action'], 'error')
-        self.assertIn('raw spec text', self.actions(done)[0]['why'])
+        errors = [a for a in self.actions(done) if a['action'] == 'error']      # the grill thread starts; the card is refused
+        self.assertIn('raw spec text', errors[0]['why'])
+        self.assertFalse((self.home / 'outbox').exists() and list((self.home / 'outbox').glob('*.json')))
 
 
 if __name__ == '__main__':

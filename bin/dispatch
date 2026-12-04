@@ -53,6 +53,19 @@ def tick(config, state: Path) -> int:
     return code
 
 
+def start_pending(task, role, step, machine, config, state, patch_id=None):
+    """Pending first (it carries the chosen machine): a crash or a failed gh write after worker-start leaves "pending", never a
+    second start."""
+    task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, machine, role, step))
+    try:
+        ref = workers.start(task, role, step, config.agent, machine, config.runs.get(machine), state)
+    except workers.OrcaError:
+        ledger.drop_pending(task, role, step)
+        raise
+    ref = replace(ref, patch_id=patch_id)
+    return ledger.record_worker(task, ref), ref
+
+
 def read_pr(task):
     """At verify and merge-gate, read the PR the worker reported: head, files, patch-id and the critic-decide record."""
     if task.step not in ('verify', 'merge-gate') or not task.artifacts.get('pr'):
@@ -82,6 +95,17 @@ def tick_task(task, config, state, tasks=()) -> int:
     if back:
         task = ledger.revert(task, back, f'{task.step} set without approval; back at the gate')
         say(task, 'revert', to=back)
+    primary = task.primary if task.primary and task.primary.dispatch != ledger.PENDING else None
+    primary_status = workers.status(primary) if primary else None
+    if primary_status and primary_status.awaiting_agent:
+        # not ready: read its screen before anything else, and never retry into the same prompt (owner, 4 Dec)
+        prompt = workers.stuck_prompt(primary, primary_status)
+        if prompt is None:
+            say(task, 'wait', why=f'{primary.role} worker is not ready')
+            return 0
+        wrote = cards.write(state / 'outbox', task, cards.stuck_card(task, primary, primary.machine, prompt), config.format, kind='stuck')
+        say(task, 'stuck', role=primary.role, machine=primary.machine, written=wrote)
+        return 0
     for _ in range(len(config.steps) + 1):
         task = read_pr(task)
         act = steps.next_action(task, config, time.time())
@@ -104,21 +128,25 @@ def tick_task(task, config, state, tasks=()) -> int:
             if where == place.HOLD:
                 say(task, 'wait', why='held: no machine open (gate or max_workers); starts on the next tick with room')
                 return 0
-            # pending first: a crash or a failed gh write after worker-start leaves "pending", never a second start
-            task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, where, act.role, act.step))
-            try:
-                ref = workers.start(task, act.role, act.step, config.agent, where, config.runs.get(where), state)
-            except workers.OrcaError:
-                ledger.drop_pending(task, act.role, act.step)
-                raise
-            if act.step == 'build' and not task.machine:
+            task, ref = start_pending(task, act.role, act.step, where, config, state, task.patch if act.role == 'verifier' else None)
+            if not task.machine:                # the first worker start fixes the task's machine (the primary thread lives there)
                 task = ledger.set_machine(task, where)
-            ref = replace(ref, patch_id=task.patch if act.role == 'verifier' else None)
-            task = ledger.record_worker(task, ref)
             for i, t in enumerate(tasks):
                 if t.id == task.id:
                     tasks[i] = task
             say(task, 'start-worker', role=act.role, machine=where, dispatch=ref.dispatch)
+            if config.step(task.step).kind == 'owner-gate':
+                continue                    # the grill thread is up; its first round card follows in this tick
+            return 0
+        elif isinstance(act, steps.ResumeWorker):
+            st = primary_status if act.ref == primary else workers.status(act.ref)
+            if workers.choose(task, act.ref, st, time.time(), config.warm_minutes, config.small_context_tokens) == 'fresh':
+                task, ref = start_pending(task, act.role, act.step, act.ref.machine, config, state)
+                say(task, 'start-worker', role=act.role, machine=act.ref.machine, dispatch=ref.dispatch, why='cold')
+            else:
+                workers.resume(task, act.ref, act.step, act.role, st, state)
+                task = ledger.record_sent(task, act.ref, act.step)
+                say(task, 'resume-worker', role=act.role, dispatch=act.ref.dispatch)
             return 0
         else:
             say(task, 'wait', why=act.reason)
@@ -207,6 +235,7 @@ def main(argv=None) -> int:
         if args.cmd == 'report':
             return report(task, config, Path(args.state), args.worker, args.run, Path(args.file))
         ledger.record_approval(task, args.gate, args.answer, args.by, config)
+        cards.clear(Path(args.state) / 'outbox', task)
         print(json.dumps({'task': task.id, 'action': 'approve', 'gate': args.gate}))
         return 0
     except (steps.ConfigError, ledger.GateRefused, ledger.GhError, workers.OrcaError, cards.CardError) as err:

@@ -49,6 +49,8 @@ class Config:
     steps: Tuple[Step, ...]
     agent: str
     machines: dict      # machine name (local | brother-vm) -> Machine
+    warm_minutes: int = 60            # ADR 0014: resume a non-primary worker finished less than this long ago
+    small_context_tokens: int = 50000  # ... or whose context is under this
     format: fmt.Limits = fmt.Limits()
 
     @property
@@ -115,6 +117,8 @@ def parse(data: dict) -> Config:
     return Config(repos=tuple(data.get('repos') or ()), steps=tuple(steps), agent=(data.get('worker') or {}).get('agent', 'claude'),
                   machines={m: Machine(run=(v or {}).get('run'), max_workers=(v or {}).get('max_workers', 3), gate=(v or {}).get('gate'))
                             for m, v in machines.items()},
+                  warm_minutes=(data.get('resume') or {}).get('warm_minutes', 60),
+                  small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
                   format=fmt.Limits.from_dict(data.get('format')))
 
 
@@ -172,6 +176,13 @@ class StartWorker:
 
 
 @dataclass(frozen=True)
+class ResumeWorker:
+    ref: object       # the WorkerRef to message (the primary thread, or a non-primary worker of the step's role)
+    step: str
+    role: str
+
+
+@dataclass(frozen=True)
 class Merge:
     reason: str
 
@@ -202,19 +213,24 @@ def next_action(task, config: Config, now: float = 0.0):
             return Move(resolve_next(config, step, task.ui), f'{step.gate} approved')
         if missing:
             return Wait(f'{step.name} needs {", ".join(missing)}')
+        if step.gate == 'grill' and not task.workers:
+            return StartWorker('grill', step.name)      # the primary thread runs the grill (ADR 0019)
         return PostCard(step.gate)
     if missing:
         return Wait(f'{step.name} needs {", ".join(missing)}')
-    if any(w.role == step.role and w.dispatch == 'pending' for w in task.workers):
-        return Wait(f'{step.role} worker-start was not confirmed; check Orca and fix the workers block by hand')
+    if any(w.dispatch == 'pending' for w in task.workers):
+        return Wait('a worker-start was not confirmed; check Orca and fix the workers block by hand')
     if step.role == 'verifier':
         return _verify(task, config, step)
-    mine = [w for w in task.workers if w.role == step.role]
-    if any(w.done for w in mine):
+    if not task.workers:
+        return StartWorker(step.role, step.name)
+    # a non-primary worker of this role gets the message (warm rule, ADR 0014); everything else goes to the primary thread (ADR 0019)
+    ref = next((w for w in reversed(task.workers[1:]) if w.role == step.role), task.primary)
+    if ref.done or step.role in ref.finished:
         return Move(resolve_next(config, step, task.ui), f'{step.role} done')
-    if mine:
-        return Wait(f'{step.role} worker already started')
-    return StartWorker(step.role, step.name)
+    if step.name in ref.sent:
+        return Wait(f'{ref.role} worker already told about {step.name}')
+    return ResumeWorker(ref, step.name, step.role)
 
 
 def _verify(task, config: Config, step: Step):

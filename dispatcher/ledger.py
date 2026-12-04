@@ -36,8 +36,10 @@ class WorkerRef:
     machine: str
     role: str
     step: str
+    sent: Tuple[str, ...] = ()    # steps this worker has been told about (its brief or a resume message)
     patch_id: Optional[str] = None    # the PR patch a verifier was started on (ADR 0005)
     done: bool = False                # its worker_done arrived
+    finished: Tuple[str, ...] = ()    # roles the primary thread reported done (worker-done --role) while it served that step
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,14 @@ class Task:
     pinned: bool = False            # label pin: the Mac only
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
 
+    @property
+    def primary(self) -> Optional[WorkerRef]:
+        """The task's primary thread (ADR 0019): the first worker, started at the grill and kept for the whole task."""
+        return self.workers[0] if self.workers else None
+
+    def session_name(self, ref: WorkerRef) -> str:
+        return f'{self.repo.split("/")[1]}-{self.number}-{ref.role}'
+
 
 def gh(*args) -> str:
     done = subprocess.run(['gh', *args], capture_output=True, text=True, check=False)
@@ -77,7 +87,7 @@ def parse_block(comments) -> Tuple[tuple, dict, Optional[int]]:
             m = re.search(r'```json\n(.*?)\n```', c['body'], re.S)
             data = json.loads(m.group(1)) if m else {}
             cid = re.search(r'issuecomment-(\d+)', c.get('url', ''))
-            workers = tuple(WorkerRef(**w) for w in data.get('workers', []))
+            workers = tuple(WorkerRef(**{**w, 'sent': tuple(w.get('sent', ())), 'finished': tuple(w.get('finished', ()))}) for w in data.get('workers', []))
             return workers, data.get('artifacts', {}), int(cid.group(1)) if cid else None
     return (), {}, None
 
@@ -189,6 +199,12 @@ def write_workers(task: Task, workers: tuple) -> Task:
     return replace(task, workers=workers)
 
 
+def record_sent(task: Task, ref: WorkerRef, step: str) -> Task:
+    """Note that `ref` has been told about `step`, so the next tick does not send it again."""
+    told = replace(ref, sent=ref.sent + ((step,) if step not in ref.sent else ()))
+    return write_workers(task, tuple(told if w.dispatch == ref.dispatch else w for w in task.workers))
+
+
 def record_artifacts(task: Task, artifacts: dict, done_role: Optional[str] = None) -> Task:
     """Merge artifacts (pr, review-page, ...) into the block; a None value removes one. done_role marks that role's newest worker done."""
     merged = {**task.artifacts, **artifacts}
@@ -198,6 +214,9 @@ def record_artifacts(task: Task, artifacts: dict, done_role: Optional[str] = Non
             if workers[i].role == done_role:
                 workers[i] = replace(workers[i], done=True)
                 break
+        else:                       # the primary thread served this role's step (ADR 0019)
+            if workers and done_role not in workers[0].finished:
+                workers[0] = replace(workers[0], finished=workers[0].finished + (done_role,))
     task = replace(task, artifacts={k: v for k, v in merged.items() if v is not None})
     return write_workers(task, tuple(workers))
 

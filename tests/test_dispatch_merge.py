@@ -88,7 +88,7 @@ class Verify(Dispatch):
         self.seed(self.verify_issue([verifier]), prs={'12': pr(head=HEAD2)})   # the head moved, the patch did not
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
-        self.assertEqual(self.calls('orca'), [])
+        self.assertEqual(self.starts(), [])
 
     def test_a_changed_patch_starts_a_new_verify(self):
         self.decide('big', HEAD2)
@@ -96,7 +96,7 @@ class Verify(Dispatch):
         self.seed(self.verify_issue([verifier]), prs={'12': pr(head=HEAD2, diff=OTHER)})
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker'])
-        self.assertEqual(len(self.calls('orca')), 1)
+        self.assertEqual(len(self.starts()), 1)
 
     def test_a_finished_verify_of_this_patch_moves_to_the_merge_gate(self):
         self.decide('big')
