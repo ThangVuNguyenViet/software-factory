@@ -3,6 +3,7 @@ Merge goes through the dispatcher's own merge at the head the page was built for
 import json
 import os
 import signal
+import sys
 import tempfile
 import threading
 import unittest
@@ -94,7 +95,7 @@ class Thread(unittest.TestCase):
 
     def test_the_page_has_the_worker_link_and_a_comment_box(self):
         html = urllib.request.urlopen(self.server.url).read().decode()
-        for text in ('Open the worker', 'owner-comment', 'Send comment'):
+        for text in ('Open in Orca', 'owner-comment', 'Send comment'):
             self.assertIn(text, html)
 
     def test_a_comment_with_its_anchor_is_sent_and_listed(self):
@@ -273,6 +274,13 @@ class Open(Dispatch):
         out = post(url + 'open-worker', {})[1]
         self.assertTrue(out['ok'], out)
         self.assertEqual(len(self.calls('orca', 'terminal', 'switch')), 1)
+
+    def test_the_page_has_an_open_in_orca_button_that_raises_orca(self):
+        url = self.serve()
+        self.assertIn('Open in Orca', urllib.request.urlopen(url).read().decode())
+        post(url + 'open-worker', {})
+        if sys.platform == 'darwin':
+            self.assertEqual(len(self.calls('open', '-a', 'Orca')), 1)
 
 
 if __name__ == '__main__':

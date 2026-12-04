@@ -33,7 +33,7 @@ fetch('answer',{method:'POST',headers:{'content-type':'application/json'},body:J
 
 PANEL = '''<div id="owner-thread" style="position:fixed;right:16px;top:16px;z-index:99999;width:300px;max-height:70vh;overflow:auto;
 background:#fff;color:#111;border:1px solid #bbb;border-radius:8px;padding:10px;font:13px system-ui;box-shadow:0 2px 12px #0003">
-<div><button id="owner-worker">Open the worker</button> <span id="owner-worker-said"></span></div>
+<div><button id="owner-worker">Open in Orca</button> <span id="owner-worker-said"></span></div>
 <div id="owner-msgs" style="margin:8px 0"></div>
 <div id="owner-on" style="color:#555">Comment on: the whole PR</div>
 <textarea id="owner-comment" rows="2" style="width:100%" placeholder="Comment for the worker"></textarea>
