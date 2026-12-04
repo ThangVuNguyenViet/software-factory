@@ -166,3 +166,11 @@ def send(ref: WorkerRef, subject: str, body_file: Path) -> None:
     if ref.run:
         cmd += ['--run', ref.run]
     _orca(cmd)
+
+
+def open_thread(ref: WorkerRef) -> None:
+    """Bring the worker's terminal to the front in Orca (the review page's link to the worker that built the PR)."""
+    st = status(ref)
+    if not st.terminal:
+        raise OrcaError('The worker has no open terminal.')
+    _orca(['terminal', 'switch', '--terminal', st.terminal, *_env(ref.machine)])
