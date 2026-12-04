@@ -130,6 +130,7 @@ class WtCap(Dispatch):
         ssh = self.calls('ssh', 'brother-vm')
         self.assertEqual(len(ssh), self.checkouts())
         self.assertIn('libexec/wt-cap --repo', ssh[0][2])
+        self.assertTrue(all(c[2].startswith('~/Workspace/software-factory/libexec/wt-cap ') for c in ssh), ssh)
         self.assertIn('--orca', local[0])                       # worktree and Orca session go together, with no grace period
         self.assertIn('--orca', ssh[0][2])
 

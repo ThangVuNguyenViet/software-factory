@@ -10,13 +10,16 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+REMOTE_SF = '~/Workspace/software-factory'
 
 
 def command(machine: str, repo: str, dry_run: bool) -> list:
     tail = ['--orca'] + (['--dry-run'] if dry_run else [])    # --orca: the Orca session goes with the worktree, right after the merge
     if machine == 'local':
         return [os.environ.get('DISPATCH_WT_CAP') or str(ROOT / 'libexec' / 'wt-cap'), '--repo', os.path.expanduser(repo), *tail]
-    return ['ssh', machine, f'{repo}/libexec/wt-cap --repo {repo}' + ''.join(f' {t}' for t in tail)]    # the remote shell expands ~
+    # wt-cap lives in the software-factory checkout on that machine (REMOTE_SF), not in the repo it cleans; the remote shell expands ~
+    sf = os.environ.get('DISPATCH_REMOTE_SF', REMOTE_SF)
+    return ['ssh', machine, f'{sf}/libexec/wt-cap --repo {repo}' + ''.join(f' {t}' for t in tail)]
 
 
 def run(config, state: Path, dry_run: bool = False) -> None:
