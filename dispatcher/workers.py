@@ -24,9 +24,12 @@ PRIMARY_BRIEF = ('You are this task\'s primary thread (ADR 0019): you run the de
                  'page, in that order, and the owner may open this session any time.\n'
                  'The design session is batch-grill-me\'s browser mode (ADR 0020, 0021, 0022): grill on a grill-with-ui page in wait '
                  'mode (this harness has no Monitor), then Visualize, then a last round that shows the design doc and asks Approve '
-                 'spec / Change / Hold. When the page is up, run `bin/dispatch grill-ready <task> --url <url>`; the owner sees one line '
+                 'spec / Change / Hold. Every task is grilled (ADR 0013): a small one is one round, and you never ask whether to skip the grill. '
+                 'When the page is up with its last round (Approve spec / Change / Hold), run `bin/dispatch grill-ready <task> --url <url> '
+                 '--session <the grill-with-ui session folder>`; it is refused without that round. The owner sees one line '
                  'and the link, never the questions. When the owner approves the spec, run `bin/dispatch approve <task> grill '
                  '--answer "Approve spec"`; that records the grill, prototype and spec approvals at once.\n'
+                 'Ask the owner on the page, never by mail: nobody reads the loop terminal\'s mail, and a question sent there reaches the owner late as a card.\n'
                  'Research and the independent review are your children (a subagent or a child worker), never separate tasks.\n'
                  'Later steps arrive here as messages from the dispatcher.\n')
 
@@ -93,6 +96,10 @@ def verifier_line(role: str) -> str:
     return VERIFY_BRIEF if role == 'verifier' else ''
 
 
+REVIEW_PAGE_BRIEF = ('The review page is always built (the review-artifact skill, `bin/ship review-page review`) for a PR that is not '
+                     'docs-only; `bin/dispatch worker-done` refuses a build without it. "Review: none" means no critic, never no page.\n')
+
+
 def with_task_id(task: Task, text: str) -> str:
     """Every `bin/dispatch` command in a brief names this task. A worker given `<task>` twice ran worker-done with the PR number
     as the task (#2 for issue #1) and its report was lost (acceptance test, 4 Dec 2026)."""
@@ -106,7 +113,7 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
     if role == 'retro':
         return retro_brief(task, answers)
     return with_task_id(task, f'{PRIMARY_BRIEF + cold_brief(task, step) if cold else ""}'
-            f'{STATE_BRIEF}{verifier_line(role)}'
+            f'{STATE_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{verifier_line(role)}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
@@ -122,7 +129,7 @@ def _message(task: Task, step: str, role: str) -> str:
     return (f'Task {task.id}: the task is now at step {step} (role {role}).\n'
             f'Read the issue for the owner\'s answers first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
-            f'{STATE_BRIEF}{verifier_line(role)}')
+            f'{STATE_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{verifier_line(role)}')
 
 
 def message(task: Task, step: str, role: str) -> str:

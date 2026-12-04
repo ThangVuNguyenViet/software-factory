@@ -56,7 +56,7 @@ class GrillCard(Dispatch):
     def test_grill_ready_gives_one_line_and_the_link_and_no_questions(self):
         self.seed(issue())
         self.run_cli('tick')
-        done = self.run_cli('grill-ready', f'{REPO}#7', '--url', URL)
+        done = self.run_cli('grill-ready', f'{REPO}#7', '--url', URL, '--session', self.grill_session())
         self.assertEqual(done.returncode, 0, done.stderr)
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['post-card'])
@@ -69,7 +69,7 @@ class GrillCard(Dispatch):
     def test_the_card_is_not_rewritten_on_the_next_tick(self):
         self.seed(issue())
         self.run_cli('tick')
-        self.run_cli('grill-ready', f'{REPO}#7', '--url', URL)
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', URL, '--session', self.grill_session())
         self.run_cli('tick')
         again = self.actions(self.run_cli('tick'))
         self.assertEqual(again[0]['written'], False)

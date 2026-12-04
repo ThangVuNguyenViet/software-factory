@@ -45,7 +45,7 @@ class Replay(Dispatch):
         self.use_orca(BOT_ONLY)
         self.seed(issue())
         self.run_cli('tick')
-        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/?t=x')
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/?t=x', '--session', self.grill_session())
         self.run_cli('tick')
         refused = self.run_cli('post-cards', caller='worker-1')
         self.assertEqual(refused.returncode, 0, refused.stderr)

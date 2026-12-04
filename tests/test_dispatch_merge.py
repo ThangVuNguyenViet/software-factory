@@ -55,7 +55,7 @@ class Verify(Dispatch):
 
     def test_build_worker_done_moves_to_verify_with_the_pr_recorded(self):
         self.seed(issue(step='build', labels=['approved:grill'], comments=[block([worker('build', 'build')])]), prs={'12': pr()})
-        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12')
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
         self.assertEqual(done.returncode, 0, done.stderr)
         again = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(again)], ['move', 'wait'], again.stderr)
@@ -171,10 +171,10 @@ class MergeGate(Dispatch):
     def test_worker_done_from_the_vm_records_the_page_and_its_machine(self):
         self.seed(issue(step='merge-gate', labels=['approved:grill'], comments=[block([worker('build', 'build')], {'pr': '12'})]),
                   prs={'12': pr()})
-        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--review-page', '/vm/page', '--machine', 'brother-vm')
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--review-page', self.built_page(), '--machine', 'brother-vm')
         self.assertEqual(done.returncode, 0, done.stderr)
         arts = ledger.parse_block(self.db()['issues'][0]['comments'])[1]
-        self.assertEqual((arts['review-page'], arts['review-page-on']), ('/vm/page', 'brother-vm'))
+        self.assertEqual((arts['review-page'], arts['review-page-on']), (self.built_page(), 'brother-vm'))
 
     def test_docs_only_pr_merges_with_gh_and_no_review_page_or_gate(self):
         self.seed(issue(step='verify', labels=['approved:grill'], comments=[block([], {'pr': '12'})]),
