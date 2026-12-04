@@ -125,7 +125,13 @@ STATE_BRIEF = ('At every owner gate and at worker_done, write the state comment 
                '[--notes "<what a new session must know>"]`. Nothing a later step needs may live only in this session.\n')
 
 
+CRITIC_NUDGE = ('Verify waits on your critic decision and none is recorded for your PR. Judge your own diff by size and risk, then run '
+                '~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --decision big|small --why "<size and risk>".\n')
+
+
 def _message(task: Task, step: str, role: str) -> str:
+    if step == 'verify' and role == 'build':
+        return f'Task {task.id}: ' + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'))
     return (f'Task {task.id}: the task is now at step {step} (role {role}).\n'
             f'Read the issue for the owner\'s answers first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'

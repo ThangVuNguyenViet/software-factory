@@ -210,6 +210,16 @@ class Dispatch(unittest.TestCase):
     def db(self):
         return json.loads(self.state_file.read_text())
 
+    def critic_decided(self, *numbers, decision='small'):
+        """The implementor ran bin/critic-decide for these PRs (worker-done for a build needs it)."""
+        d = self.root / 'godstate'
+        d.mkdir(exist_ok=True)
+        path = d / 'critic-decisions.json'
+        data = json.loads(path.read_text()) if path.exists() else {}
+        for n in numbers or ('2', '12'):
+            data[f'{REPO}#{n}@any'] = {'pr': f'{REPO}#{n}', 'head': 'any', 'decision': decision, 'decidedAt': '2026-12-04T09:00:00'}
+        path.write_text(json.dumps(data))
+
     def labels(self, number=7):
         return {l['name'] for i in self.db()['issues'] if i['number'] == number for l in i['labels']}
 
@@ -493,6 +503,7 @@ class Resume(Dispatch):
                   prs={'2': {'head': 'a' * 40, 'files': ['a.py'], 'diff': ''}})
         old = ledger.parse_task(REPO, self.db()['issues'][0])
         page = self.built_page()
+        self.critic_decided()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', page)
         self.assertEqual(done.returncode, 0, done.stderr)
         env = {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': 'chat-1'}
@@ -513,6 +524,7 @@ class Resume(Dispatch):
         self.seed(issue(step='build', labels=['approved:grill', 'on:brother-vm'],
                         extra=[worker_block((self.PRIMARY, 'build', 'build'), machine='brother-vm')]),
                   prs={'2': {'head': 'a' * 40, 'files': ['a.py'], 'diff': ''}})
+        self.critic_decided()
         self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', self.built_page())
         self.assertEqual(ledger.parse_task(REPO, self.db()['issues'][0]).artifacts.get('review-page-on'), 'brother-vm')
 

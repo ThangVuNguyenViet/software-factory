@@ -771,6 +771,12 @@ def main(argv=None) -> int:
                 if problem:     # #597: a README that said "Review: none" once reached the Merge card
                     print(f'dispatch: worker-done refused: {problem}', file=sys.stderr)
                     return 2
+                machine_ = args.machine or task.machine or 'local'
+                if prs.decision(f'{task.repo}#{pr}', prs.facts(task.repo, pr).get('headRefOid'), machine_) is None:
+                    # acceptance, 4 Dec 2026: three PRs sat at verify for ever because no implementor had run critic-decide
+                    print(f'dispatch: worker-done refused: run ~/Workspace/software-factory/bin/critic-decide --pr {task.repo}#{pr} '
+                          '--decision big|small --why "<size and risk>" first; verify waits on it', file=sys.stderr)
+                    return 2
             # a VM worker that leaves out --machine still has its page fetched: the task's on:<machine> label says where it ran
             machine = args.machine or task.machine or 'local'
             found = {'pr': args.pr, 'review-page': args.review_page,
