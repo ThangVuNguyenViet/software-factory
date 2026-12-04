@@ -8,6 +8,8 @@ from typing import Optional, Tuple
 
 import yaml
 
+from . import fmt
+
 GATES = ('grill', 'prototype', 'merge')          # the three owner gates (ADR 0001)
 REQUIRES = ('issue-spec', 'pr', 'preview-link', 'review-page')
 KINDS = ('worker', 'owner-gate')
@@ -49,6 +51,7 @@ class Config:
     machines: dict      # machine name (local | brother-vm) -> Machine
     warm_minutes: int = 60            # ADR 0014: resume a non-primary worker finished less than this long ago
     small_context_tokens: int = 50000  # ... or whose context is under this
+    format: fmt.Limits = fmt.Limits()
 
     @property
     def runs(self) -> dict:
@@ -115,7 +118,8 @@ def parse(data: dict) -> Config:
                   machines={m: Machine(run=(v or {}).get('run'), max_workers=(v or {}).get('max_workers', 3), gate=(v or {}).get('gate'))
                             for m, v in machines.items()},
                   warm_minutes=(data.get('resume') or {}).get('warm_minutes', 60),
-                  small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000))
+                  small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
+                  format=fmt.Limits.from_dict(data.get('format')))
 
 
 def load_config(path=None) -> Config:

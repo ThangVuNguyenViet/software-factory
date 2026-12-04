@@ -153,3 +153,13 @@ def stuck_prompt(ref: WorkerRef, st: Status) -> Optional[str]:
     out = _orca(['terminal', 'read', '--terminal', st.terminal, '--screen', *_env(ref.machine)])
     lines = [l for l in out.splitlines() if l.strip()]
     return '\n'.join(lines[-8:]) if PROMPTS.search(out) else None
+
+
+def send(ref: WorkerRef, subject: str, body_file: Path) -> None:
+    """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004)."""
+    if ref.run:
+        _orca(['orchestration', 'run-use', '--id', ref.run, *_env(ref.machine)])
+    cmd = ['orchestration', 'send', '--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file), *_env(ref.machine)]
+    if ref.run:
+        cmd += ['--run', ref.run]
+    _orca(cmd)

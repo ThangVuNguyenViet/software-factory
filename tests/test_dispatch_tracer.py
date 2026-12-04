@@ -87,7 +87,7 @@ elif cmd == ['orchestration', 'run-use']:
     print('ok')
 elif cmd == ['orchestration', 'send']:
     ctx = flag('--to').split(':', 1)[1]
-    if o['bound'].get(caller) != o['workers'][ctx]['runId']:
+    if ctx in o['workers'] and o['bound'].get(caller) != o['workers'][ctx]['runId']:
         save()
         sys.stderr.write('consumer_fenced: This caller coordinates Run %s, not %s' % (o['bound'].get(caller), o['workers'][ctx]['runId']))
         sys.exit(1)
