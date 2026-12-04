@@ -99,3 +99,13 @@ def post(state: Path) -> list:
 
 def task_of_item(state: Path, item: str) -> Optional[str]:
     return next((t for t, n in _items(state).items() if n == str(item)), None)
+
+
+def option_for(card: dict, answer: str) -> Optional[str]:
+    """The card option an answer names: its label, with Orca's " (recommended)" or the " | detail" after it dropped. None = free text."""
+    said = re.sub(r'\s*\(recommended\)\s*$', '', answer.split(' | ')[0].strip(), flags=re.I).strip().lower()
+    for ask in card.get('asks', []):
+        for opt in ask['options']:
+            if opt['label'].lower() == said:
+                return opt['label']
+    return None

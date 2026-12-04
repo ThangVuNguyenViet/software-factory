@@ -101,25 +101,42 @@ class FrontDesk(Dispatch):
         done = self.run_cli('post-cards')
         self.assertIn('long_question', self.actions(done)[0]['tip'])
 
-    def test_go_on_the_item_records_the_approval_for_the_cards_gate_then_ticks(self):
+    def test_go_answer_records_the_approval_for_the_cards_gate_then_ticks(self):
         self.started()
         self.run_cli('post-cards')
-        done = self.run_cli('reply', '--item', '1', '--label', 'Go')
+        done = self.run_cli('reply', '--item', '1', '--answer', 'Go (recommended)', '--event', 'e1')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.actions(done)[0], {'task': f'{REPO}#7', 'action': 'approve', 'gate': 'grill'})
+        self.assertEqual(self.actions(done)[0], {'task': f'{REPO}#7', 'action': 'approve', 'gate': 'grill', 'handled': True})
         self.assertIn('approved:grill', self.labels())
+
+    def test_the_same_event_twice_approves_once(self):
+        self.started()
+        self.run_cli('post-cards')
+        self.run_cli('reply', '--item', '1', '--answer', 'Go', '--event', 'e1')
+        before = len(self.calls('gh', 'issue', 'comment'))
+        again = self.run_cli('reply', '--item', '1', '--answer', 'Go', '--event', 'e1')
+        self.assertEqual(self.actions(again)[0]['action'], 'reply-repeat')
+        self.assertEqual(len(self.calls('gh', 'issue', 'comment')), before)
 
     def test_change_and_hold_pass_no_gate(self):
         self.started()
         self.run_cli('post-cards')
-        for label in ('Change', 'Hold'):
-            done = self.run_cli('reply', '--item', '1', '--label', label, '--text', 'CSV only')
+        for label in ('Change', 'Hold (recommended)'):
+            done = self.run_cli('reply', '--item', '1', '--answer', label)
             self.assertEqual(self.actions(done)[0]['action'], 'reply-noted')
         self.assertNotIn('approved:grill', self.labels())
 
-    def test_a_reply_on_an_unknown_item_is_refused(self):
+    def test_free_text_is_not_handled_and_records_nothing(self):
         self.started()
-        self.assertEqual(self.run_cli('reply', '--item', '9', '--label', 'Go').returncode, 2)
+        self.run_cli('post-cards')
+        done = self.run_cli('reply', '--item', '1', '--answer', 'Go ahead but only the CSV part', '--event', 'e9')
+        self.assertFalse(self.actions(done)[0]['handled'])
+        self.assertNotIn('approved:grill', self.labels())
+
+    def test_an_answer_on_an_unknown_item_is_not_handled(self):
+        self.started()
+        done = self.run_cli('reply', '--item', '9', '--answer', 'Go')
+        self.assertFalse(self.actions(done)[0]['handled'])
 
 
 if __name__ == '__main__':

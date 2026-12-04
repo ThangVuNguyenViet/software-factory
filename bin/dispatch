@@ -14,7 +14,9 @@
   dispatch event [--file F]                                    one piece of mail or a nudge from the router (text on stdin): worker_done is recorded and a tick runs;
                                                                prints {"handled": true|false}; false = needs GOD's judgement (ask, escalation, decision_gate, owner text)
   dispatch post-cards                                          post every new outbox card on the task's Orca item (needs-you ask, options, recommended, files)
-  dispatch reply --item N --label L [--text T]                 the owner's quick reply on an item: Go/Merge records approved:<gate> for that card; others only a comment
+  dispatch reply --item N --answer TEXT [--event E]            the owner's answer on an item: TEXT is mapped to the card's option ("Merge (recommended)" -> Merge);
+                                                               Go/Merge records approved:<gate>; other options only a comment; free text is handled:false (GOD's judgement);
+                                                               --event makes a repeated mail do nothing
   dispatch doctor [--config F]                                 validate dispatcher.yaml
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
@@ -205,28 +207,40 @@ def event(config, state: Path, text: str) -> int:
     return code
 
 
-def reply(config, state: Path, item: str, label: str, text) -> int:
-    """The owner's quick reply on a card's item. Go and Merge record approved:<gate> (the gate the card was for); Change, Send back and
-    Hold only leave the answer on the issue, so nothing passes a gate."""
+def reply(config, state: Path, item: str, answer: str, event) -> int:
+    """The owner's answer on a card's item. The answer is the option's text; Go and Merge record approved:<gate> (the card's gate),
+    Change, Send back and Hold leave the answer on the issue. Free text matches no option: handled:false, nothing recorded."""
     task_id = frontdesk.task_of_item(state, item)
     if task_id is None:
-        print(f'dispatch: item {item} has no task', file=sys.stderr)
-        return 2
+        print(json.dumps({'action': 'reply', 'item': item, 'handled': False, 'why': 'no task has that item'}))
+        return 0
+    marker = state / 'replied' / (event or '')
+    if event and marker.exists():
+        print(json.dumps({'task': task_id, 'action': 'reply-repeat', 'event': event, 'handled': True}))
+        return 0
     repo, _, _ = task_id.partition('#')
     task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
-    if task is None:
-        print(f'dispatch: {task_id} is not open', file=sys.stderr)
-        return 2
-    card = json.loads(cards.path_for(state / 'outbox', task).read_text()) if cards.path_for(state / 'outbox', task).exists() else {}
-    gate, answer = card.get('gate'), text or label
+    path = cards.path_for(state / 'outbox', task) if task else None
+    if task is None or not path.exists():
+        print(json.dumps({'task': task_id, 'action': 'reply', 'handled': False, 'why': 'no open card'}))
+        return 0
+    card = json.loads(path.read_text())
+    label = frontdesk.option_for(card, answer)
+    if label is None:
+        print(json.dumps({'task': task.id, 'action': 'reply', 'handled': False, 'why': 'free text'}))
+        return 0
+    gate = card.get('gate')
     if label in frontdesk.APPROVES and gate in steps.GATES:
         ledger.record_approval(task, gate, answer, 'owner', config)
         cards.clear(state / 'outbox', task)
-        print(json.dumps({'task': task.id, 'action': 'approve', 'gate': gate}))
-        return tick(config, state)
-    ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner replied "{label}":\n\n> {answer}')
-    print(json.dumps({'task': task.id, 'action': 'reply-noted', 'label': label}))
-    return 0
+        print(json.dumps({'task': task.id, 'action': 'approve', 'gate': gate, 'handled': True}))
+    else:
+        ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "{label}".')
+        print(json.dumps({'task': task.id, 'action': 'reply-noted', 'label': label, 'handled': True}))
+    if event:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(label)
+    return tick(config, state)
 
 
 def main(argv=None) -> int:
@@ -256,8 +270,8 @@ def main(argv=None) -> int:
     sub.add_parser('post-cards')
     ap_reply = sub.add_parser('reply')
     ap_reply.add_argument('--item', required=True)
-    ap_reply.add_argument('--label', required=True)
-    ap_reply.add_argument('--text')
+    ap_reply.add_argument('--answer', required=True)
+    ap_reply.add_argument('--event')
     ap_approve = sub.add_parser('approve')
     ap_approve.add_argument('task')
     ap_approve.add_argument('gate', choices=steps.GATES)
@@ -287,7 +301,7 @@ def main(argv=None) -> int:
                 print(json.dumps({'task': task_id, 'action': 'post-item', 'item': item, **({'tip': tip} if tip else {})}))
             return 0
         if args.cmd == 'reply':
-            return reply(config, Path(args.state), args.item, args.label, args.text)
+            return reply(config, Path(args.state), args.item, args.answer, args.event)
         repo, _, number = args.task.partition('#')
         task = next((t for t in ledger.load([repo], config) if t.id == args.task), None)
         if task is None:
