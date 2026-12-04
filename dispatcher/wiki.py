@@ -40,6 +40,7 @@ def run(config, state: Path, now: float = None) -> bool:
     file = briefs / f'{name}.md'
     file.write_text(brief(wiki))
     workers._orca(['orchestration', 'worker-start', '--spec-file', str(file), '--agent', config.agent, '--worktree', 'new-top-level',
-                   '--name', name, '--repo', f'name:{repo.split("/")[1]}', '--task-title', 'Weekly lint of GOD memory wiki', '--json'])
+                   '--name', name, '--repo', f'name:{repo.split("/")[1]}', '--task-title', 'Weekly lint of GOD memory wiki', '--json',
+                   *(['--model', config.worker.model] + (['--effort', config.worker.effort] if config.worker.effort else []) if config.worker.model else [])])
     (state / 'wiki-lint.stamp').write_text(str(now))
     return True

@@ -116,14 +116,19 @@ class DryRun(Dispatch):
 
 
 class WtCap(Dispatch):
+    def checkouts(self):
+        """One wt-cap call per configured checkout on a machine (the shipped yaml lists every project repo)."""
+        import yaml
+        return len(yaml.safe_load(self.config.read_text())['machines']['local']['wt_cap'])
+
     def test_every_tick_runs_wt_cap_on_both_machines_the_vm_over_ssh(self):
         self.seed()
         self.assertEqual(self.run_cli('tick').returncode, 0)
         local = self.calls('wt-cap')
-        self.assertEqual(len(local), 1)
+        self.assertEqual(len(local), self.checkouts())
         self.assertEqual(local[0][1], '--repo')
         ssh = self.calls('ssh', 'brother-vm')
-        self.assertEqual(len(ssh), 1)
+        self.assertEqual(len(ssh), self.checkouts())
         self.assertIn('libexec/wt-cap --repo', ssh[0][2])
         self.assertIn('--orca', local[0])                       # worktree and Orca session go together, with no grace period
         self.assertIn('--orca', ssh[0][2])
@@ -141,7 +146,7 @@ class WtCap(Dispatch):
         self.assertEqual(done.returncode, 0)
         self.assertIn('wt-cap brother-vm', done.stderr)
         self.assertIn('Connection refused', done.stderr)
-        self.assertEqual(len(self.calls('wt-cap')), 1)
+        self.assertEqual(len(self.calls('wt-cap')), self.checkouts())
 
 
 ITEM = {'number': 187, 'title': 'Export the table as CSV', 'status': 'needs-you', 'description': 'Add an Export button to the table.',
