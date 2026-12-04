@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Where a held Mac job runs: the spill rule (owner, 2026-12-04: "let a Mac job spill to the VM when the Mac holds").
+
+GOD's queue starts each job on a target, `local` (the Mac) or `brother-vm`, after its spawn gate (`spawn-gate.sh <target>`, which
+prints `ALLOW target=...` and exits 0, or `HOLD target=...` and exits non-zero). The rule for a job asked for `local`:
+
+1. the gate allows `local`: it runs on the Mac;
+2. the gate holds `local` and allows `brother-vm`: it spills to the VM;
+3. the gate holds both: it waits on the Mac's gate, as before.
+
+A job asked for `brother-vm` only asks the VM's gate, and a pinned job (`--pin`, one that needs the Mac itself: a simulator, a
+signed build, the owner's browser) never spills. A gate that cannot be run counts as a hold.
+
+This is the rule and its test only. GOD's queue (`~/.orca/bots/god/bin/queue.mjs`, outside git) still has to call it, or do the
+same, before it holds a `local` start.
+
+    python3 libexec/spill.py [--target local|brother-vm] [--pin] [--gate PATH] [--json]
+
+It prints the placement (`local`, `brother-vm` or `hold`) and each gate line it read; exit 0 when the job may start, 1 on hold.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+LOCAL, VM, HOLD = 'local', 'brother-vm', 'hold'
+
+
+def default_gate():
+    """GOD's spawn gate: $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh."""
+    return os.environ.get('GOD_SPAWN_GATE') or str(Path.home() / '.orca' / 'bots' / 'god' / 'bin' / 'spawn-gate.sh')
+
+
+def ask_gate(gate, target):
+    """(allowed, line) for one target: the gate's first output line, or why it could not run."""
+    try:
+        done = subprocess.run(['sh', gate, target], capture_output=True, text=True, check=False, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return False, f'HOLD target={target} gate did not run: {error}'
+    line = (done.stdout.strip().splitlines() or [done.stderr.strip() or f'exit {done.returncode}'])[0]
+    return done.returncode == 0, line
+
+
+def place(target=LOCAL, pin=False, gate=None):
+    """Where the job starts, and the gate lines read: (LOCAL | VM | HOLD, [line, ...])."""
+    gate = gate or default_gate()
+    allowed, line = ask_gate(gate, target)
+    lines = [line]
+    if allowed:
+        return target, lines
+    if target != LOCAL or pin:
+        return HOLD, lines
+    allowed, line = ask_gate(gate, VM)
+    lines.append(line)
+    return (VM if allowed else HOLD), lines
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description='Place a job: the Mac, the VM when the Mac holds, or hold.')
+    p.add_argument('--target', default=LOCAL, choices=[LOCAL, VM], help='the machine the job asked for (default local)')
+    p.add_argument('--pin', action='store_true', help='the job needs this machine: never spill')
+    p.add_argument('--gate', help='spawn gate script (default $GOD_SPAWN_GATE or GOD home)')
+    p.add_argument('--json', action='store_true')
+    a = p.parse_args(argv)
+    where, lines = place(a.target, a.pin, a.gate)
+    if a.json:
+        print(json.dumps({'placement': where, 'asked': a.target, 'pinned': a.pin, 'gate': lines}))
+    else:
+        print(where)
+        for line in lines:
+            print(f'  {line}')
+    return 1 if where == HOLD else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

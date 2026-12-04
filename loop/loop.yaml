@@ -20,6 +20,8 @@ events:
 # What the loop may start by itself (owner, 2026-11-12: yes to autostart). With `launch: false`, everything waits for the owner's `start <n>`.
 # No count of running work (owner, 2026-12-04: "there's still 2GB of room, use those more"; was max_running: 4): the Mac's room is
 # GOD's spawn gate, which holds a launch only when memory used is over 18 GB (the whole machine), CPU is busy or the disk is full.
+# A Mac job the gate holds spills to brother-vm when the VM's gate allows it, and waits only when both hold; a job pinned to the Mac
+# never spills (owner, 2026-12-04; the rule is libexec/spill.py).
 # `max_running: <n>` here, or LOOP_MAX_ACTIVE, still sets a count when one is wanted.
 autostart:
   park:                     # out of POC scope (owner, 2026-11-07): never started; eligibility.py proposes to close a ticket that matches. Matched on the title.

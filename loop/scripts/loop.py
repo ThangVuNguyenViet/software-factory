@@ -26,7 +26,8 @@ DONE = {'resolved', 'done', 'closed', 'wontfix'}
 BUILT = {'in-review'}
 OWNER = {'needs-info', 'ready-for-human', 'in-review'}
 # No count of the loop's sessions holds a ticket back (owner, 2026-12-04: "there's still 2GB of room, use those more"; was at most 4,
-# 2026-11-12). Each launch passes GOD's spawn gate instead (memory used over 18 GB, the whole machine, CPU or disk holds it). LOOP_MAX_ACTIVE or
+# 2026-11-12). Each launch passes GOD's spawn gate instead (memory used over 18 GB, the whole machine, CPU or disk holds it; a held Mac
+# job spills to brother-vm when the VM has room, libexec/spill.py, owner 2026-12-04). LOOP_MAX_ACTIVE or
 # loop.yaml autostart.max_running still set a count when one is written.
 
 
