@@ -43,7 +43,19 @@ def tunnel(state: Path, task, url: str, host: str = VM_HOST) -> bool:
     sock.parent.mkdir(parents=True, exist_ok=True)
     if sock.exists():
         return False
-    _run(['ssh', '-f', '-N', '-M', '-S', str(sock), '-o', 'ExitOnForwardFailure=yes', '-L', f'{port.group(1)}:localhost:{port.group(1)}', host])
+    cmd = ['ssh', '-f', '-N', '-M', '-S', str(sock), '-o', 'ExitOnForwardFailure=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+           '-o', 'ServerAliveInterval=30', '-L', f'{port.group(1)}:localhost:{port.group(1)}', host]
+    # ssh -f keeps running in the background with whatever stdout/stderr it was given: captured pipes never reach EOF and the tick
+    # hangs (19 minutes on 4 Dec 2026, acceptance test). So no pipes: stderr goes to a file read after ssh's foreground part exits.
+    import tempfile
+    with tempfile.TemporaryFile(mode='w+') as err:
+        try:
+            done = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, check=False, timeout=60)
+        except subprocess.TimeoutExpired:
+            raise FocusError(f'{" ".join(cmd)}: timed out')
+        if done.returncode:
+            err.seek(0)
+            raise FocusError(f'{" ".join(cmd)}: {err.read().strip()[:300]}')
     return True
 
 

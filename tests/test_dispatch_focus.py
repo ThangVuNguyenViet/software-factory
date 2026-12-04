@@ -41,6 +41,16 @@ class Focus(Dispatch):
         self.assertIn('4317:localhost:4317', calls[0])
         self.assertEqual(calls[0][-1], 'brother-vm')
 
+    def test_a_tunnel_whose_ssh_keeps_running_does_not_hang_the_tick(self):
+        # a fake ssh that, like ssh -f, leaves a child holding stdout/stderr open for a long time
+        real = (self.bin / 'ssh').read_text()
+        (self.bin / 'ssh').write_text(real.replace('import json, os, sys\n', 'import json, os, sys, subprocess\nif "-f" in sys.argv: subprocess.Popen(["sleep", "30"])\n', 1))
+        self.ready(machine='brother-vm')
+        import time
+        started = time.monotonic()
+        self.run_cli('tick')
+        self.assertLess(time.monotonic() - started, 25)
+
     def test_approving_the_grill_closes_the_tunnel(self):
         self.ready(machine='brother-vm')
         self.run_cli('tick')
