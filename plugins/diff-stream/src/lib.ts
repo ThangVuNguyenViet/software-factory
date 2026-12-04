@@ -7,7 +7,7 @@ export type Entry = {
   id: string
   at: number
   agent: string
-  source: 'hook' | 'pi-session' | 'git'
+  source: 'hook' | 'pi-session' | 'git' | 'watch'
   workspaceId: string | null
   workspacePath: string | null
   terminalId: string | null
@@ -22,6 +22,16 @@ export type Entry = {
   removed: number
   /** Dedupe key: file plus changed lines. */
   key: string
+  /** Machine the change was made on, when not this one (watcher entries from brother-vm). */
+  host?: string
+  /** Under a scratch folder (~/tmp): behind the panel's Scratch filter. */
+  scratch?: boolean
+  /** No agent session was working in that folder when the file changed: behind the Unattributed filter. */
+  unattributed?: boolean
+  /** The Pi session that made an edit the Pi extension recorded. */
+  session?: string
+  /** Watcher entries: what happened to the file. */
+  op?: 'add' | 'edit' | 'delete'
   truncated?: boolean
   redacted?: boolean
   /** An image the agent viewed; its pixels are served by stream.image, its thumbnail stored apart. */

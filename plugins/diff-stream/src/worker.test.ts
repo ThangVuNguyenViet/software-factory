@@ -19,6 +19,7 @@ process.env.DIFF_STREAM_EXTRA_ROOTS = GOD
 for (const d of ['bin', 'state', 'specs', '.router-state', 'node_modules/x']) mkdirSync(join(GOD, d), { recursive: true })
 mkdirSync(join(root, 'home-god', '.orca', 'bots', 'retro'), { recursive: true })
 mkdirSync(join(root, 'home-god', 'tmp'), { recursive: true })
+process.env.DIFF_STREAM_WATCH = '0' // the watcher has its own tests (watch.test.ts, watch-feed.test.ts)
 const main = await import('./worker.ts')
 
 /** A repo with one commit and a linked worktree of it, which is what Orca makes: only that is a dedicated workspace. */

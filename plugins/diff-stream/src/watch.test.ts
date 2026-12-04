@@ -1,0 +1,162 @@
+// The watcher on real temporary folders and real git: every kind of change shows, nothing secret does.
+import { assert, test } from 'orca/testing'
+import { execFileSync } from 'node:child_process'
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { defaultRoots, skipRel, startWatcher, type WatchChange, type WatchRoot } from './watch.ts'
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+function setup(roots: (base: string) => WatchRoot[]) {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'diff-stream-watch-')))
+  const state = join(base, '.state')
+  const got: WatchChange[] = []
+  const make = () => startWatcher({ roots: roots(base), stateDir: state, emit: (c) => got.push(c), debounceMs: 50, rescanMs: 0 })
+  return { base, state, got, make }
+}
+const rel = (c: WatchChange, base: string) => c.file.slice(base.length + 1)
+
+test('first look is a silent baseline; a shell edit, add and delete each show as a diff', async () => {
+  const s = setup((b) => [{ path: join(b, 'w') }])
+  mkdirSync(join(s.base, 'w/src'), { recursive: true })
+  writeFileSync(join(s.base, 'w/src/a.ts'), 'const a = 1\n')
+  const w = s.make()
+  await w.ready
+  assert.equal(s.got.length, 0)
+  // sed-style rewrite, cp, rm: what no tool hook sees
+  writeFileSync(join(s.base, 'w/src/a.ts'), 'const a = 2\n')
+  copyFileSync(join(s.base, 'w/src/a.ts'), join(s.base, 'w/src/b.ts'))
+  await sleep(400)
+  await w.flush()
+  rmSync(join(s.base, 'w/src/a.ts'))
+  await sleep(400)
+  await w.flush()
+  await w.stop()
+  const byFile = Object.fromEntries(s.got.map((c) => [`${rel(c, s.base)}:${c.op}`, c]))
+  assert.deepEqual(Object.keys(byFile).sort(), ['w/src/a.ts:delete', 'w/src/a.ts:edit', 'w/src/b.ts:add'])
+  assert.ok(byFile['w/src/a.ts:edit'].patch.includes('-const a = 1') && byFile['w/src/a.ts:edit'].patch.includes('+const a = 2'))
+  assert.ok(byFile['w/src/b.ts:add'].patch.includes('+const a = 2'))
+  assert.ok(byFile['w/src/a.ts:delete'].patch.includes('-const a = 2'))
+  assert.equal(byFile['w/src/a.ts:edit'].kind, 'code')
+})
+
+test('a file outside git, edited in place or replaced atomically, shows (a single-file root like ~/AGENTS.md)', async () => {
+  const s = setup((b) => [{ path: join(b, 'AGENTS.md') }])
+  writeFileSync(join(s.base, 'AGENTS.md'), '# Rules\n')
+  writeFileSync(join(s.base, 'other.md'), 'not watched\n')
+  const w = s.make()
+  await w.ready
+  appendFileSync(join(s.base, 'AGENTS.md'), '- new rule\n')
+  appendFileSync(join(s.base, 'other.md'), 'x\n')
+  await sleep(400)
+  await w.flush()
+  writeFileSync(join(s.base, 'AGENTS.md.tmp'), '# Rules\n- new rule\n- second\n')
+  renameSync(join(s.base, 'AGENTS.md.tmp'), join(s.base, 'AGENTS.md'))
+  await sleep(400)
+  await w.flush()
+  await w.stop()
+  assert.deepEqual(s.got.map((c) => rel(c, s.base)), ['AGENTS.md', 'AGENTS.md'])
+  assert.ok(s.got[0].patch.includes('+- new rule'))
+  assert.ok(s.got[1].patch.includes('+- second'))
+})
+
+test('an edit made through codemode (tools.edit rewrites the file on disk) shows', async () => {
+  const s = setup((b) => [{ path: join(b, 'w') }])
+  mkdirSync(join(s.base, 'w'))
+  writeFileSync(join(s.base, 'w/x.ts'), 'let v = 1\nlet keep = 0\n')
+  const w = s.make()
+  await w.ready
+  // what codemode's tools.edit does: read, replace exactly once, write back
+  const text = readFileSync(join(s.base, 'w/x.ts'), 'utf8')
+  writeFileSync(join(s.base, 'w/x.ts'), text.replace('let v = 1', 'let v = 2'))
+  await sleep(400)
+  await w.flush()
+  await w.stop()
+  assert.equal(s.got.length, 1)
+  assert.ok(s.got[0].patch.includes('-let v = 1') && s.got[0].patch.includes('+let v = 2'))
+})
+
+test('edits made while the watcher was not running are caught up from the snapshot, at their file time', async () => {
+  const s = setup((b) => [{ path: join(b, 'w') }])
+  mkdirSync(join(s.base, 'w'))
+  writeFileSync(join(s.base, 'w/a.txt'), 'one\n')
+  const first = s.make()
+  await first.ready
+  await first.stop()
+  writeFileSync(join(s.base, 'w/a.txt'), 'two\n')
+  writeFileSync(join(s.base, 'w/new.txt'), 'fresh\n')
+  const second = s.make()
+  await second.ready
+  await second.stop()
+  assert.deepEqual(s.got.map((c) => `${rel(c, s.base)}:${c.op}:${c.catchUp}`).sort(), ['w/a.txt:edit:true', 'w/new.txt:add:true'])
+  assert.ok(Math.abs(s.got[0].at - Date.now()) < 10_000)
+})
+
+test('secrets, dependency and build folders, gitignored files and binaries never show or enter the snapshot', async () => {
+  const s = setup((b) => [{ path: join(b, 'w') }])
+  const w0 = join(s.base, 'w')
+  mkdirSync(join(w0, 'repo/node_modules/x'), { recursive: true })
+  mkdirSync(join(w0, 'repo/out'), { recursive: true })
+  execFileSync('git', ['-C', join(w0, 'repo'), 'init', '-q'])
+  writeFileSync(join(w0, 'repo/.gitignore'), 'out/\n*.gen.ts\n')
+  writeFileSync(join(w0, 'repo/keep.ts'), 'k\n')
+  const w = s.make()
+  await w.ready
+  writeFileSync(join(w0, 'repo/.env'), 'API_TOKEN=abcdefghijkl\n')
+  writeFileSync(join(w0, 'repo/node_modules/x/i.js'), 'x\n')
+  writeFileSync(join(w0, 'repo/out/o.js'), 'x\n')
+  writeFileSync(join(w0, 'repo/b.gen.ts'), 'x\n')
+  writeFileSync(join(w0, 'repo/blob.zip'), 'PK')
+  writeFileSync(join(w0, 'repo/keep.ts'), 'k2\n')
+  await sleep(400)
+  await w.flush()
+  await w.stop()
+  assert.deepEqual(s.got.map((c) => rel(c, s.base)), ['w/repo/keep.ts'])
+  const files = execFileSync('git', [`--git-dir=${join(s.state, readdirOnly(s.state))}`, 'ls-tree', '-r', '--name-only', 'HEAD']).toString()
+  assert.equal(files.trim(), 'repo/.gitignore\nrepo/keep.ts')
+  assert.ok(!files.includes('.env'))
+})
+function readdirOnly(dir: string): string {
+  return (execFileSync('ls', [dir]).toString().trim().split('\n'))[0]
+}
+
+test('a new folder with files (mkdir -p, cp -r) shows each file; a deleted folder shows each delete', async () => {
+  const s = setup((b) => [{ path: join(b, 'w') }])
+  mkdirSync(join(s.base, 'w/old'), { recursive: true })
+  writeFileSync(join(s.base, 'w/old/f.txt'), 'f\n')
+  const w = s.make()
+  await w.ready
+  mkdirSync(join(s.base, 'w/deep/er'), { recursive: true })
+  writeFileSync(join(s.base, 'w/deep/er/n.txt'), 'n\n')
+  rmSync(join(s.base, 'w/old'), { recursive: true })
+  await sleep(500)
+  await w.flush()
+  await w.stop()
+  assert.deepEqual(s.got.map((c) => `${rel(c, s.base)}:${c.op}`).sort(), ['w/deep/er/n.txt:add', 'w/old/f.txt:delete'])
+})
+
+test('scratch roots mark their changes', async () => {
+  const s = setup((b) => [{ path: join(b, 'tmp'), scratch: true }])
+  mkdirSync(join(s.base, 'tmp'))
+  writeFileSync(join(s.base, 'tmp/n.txt'), 'a\n')
+  const w = s.make()
+  await w.ready
+  writeFileSync(join(s.base, 'tmp/n.txt'), 'b\n')
+  await sleep(400)
+  await w.flush()
+  await w.stop()
+  assert.equal(s.got.length, 1)
+  assert.equal(s.got[0].scratch, true)
+})
+
+test('skip rules and default roots', () => {
+  const root: WatchRoot = { path: '/h/.orca/bots', skip: [/(^|\/)state(\/|$)/] }
+  assert.equal(skipRel('a/node_modules/x.js', '/h/a/node_modules/x.js', root), true)
+  assert.equal(skipRel('god/state/q.json', '/h/god/state/q.json', root), true)
+  assert.equal(skipRel('god/bin/q.mjs', '/h/god/bin/q.mjs', root), false)
+  assert.equal(skipRel('a/.env', '/h/a/.env', root), true)
+  assert.equal(skipRel('a/pkg/package-lock.json', '/h/a/pkg/package-lock.json', root), true)
+  const names = defaultRoots('/h').map((r) => r.path)
+  assert.deepEqual(names, ['/h/Workspace', '/h/orca/workspaces', '/h/.orca/bots', '/h/.pi/agent', '/h/.agents/skills', '/h/AGENTS.md', '/h/tmp'])
+  assert.equal(defaultRoots('/h').find((r) => r.path === '/h/tmp')?.scratch, true)
+})

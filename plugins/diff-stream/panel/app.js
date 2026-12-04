@@ -10,7 +10,7 @@
   var PREFS = 'diff-stream:prefs'
   var PAGE = 60
   var THUMB_PX = 320
-  var prefs = { kind: 'code', ws: '' }
+  var prefs = { kind: 'code', ws: '', scratch: false, unattr: false }
   try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREFS) || '{}')) } catch (e) {}
   var entries = []
   var held = []
@@ -30,6 +30,8 @@
   }
   function shown(e) {
     if (prefs.ws && e.workspacePath !== prefs.ws) return false
+    if (e.scratch && !prefs.scratch) return false
+    if (e.unattributed && !prefs.unattr) return false
     return prefs.kind === 'all' || e.kind === prefs.kind
   }
   function unreadCount() { return entries.filter(function (e) { return e.at > lastReadAt }).length }
@@ -42,13 +44,15 @@
     if (n) {
       var why = []
       if (prefs.kind !== 'all') why.push(prefs.kind === 'code' ? 'Code' : prefs.kind === 'docs' ? 'Docs' : 'Images')
+      if (!prefs.scratch && entries.some(function (e) { return e.scratch })) why.push('scratch hidden')
+      if (!prefs.unattr && entries.some(function (e) { return e.unattributed })) why.push('unattributed hidden')
       if (prefs.ws) why.push(wsName(prefs.ws))
       hiddenText.textContent = n + (n === 1 ? ' change' : ' changes') + ' hidden by the filter (' + why.join(', ') + ')'
     }
     empty.textContent = n ? 'Nothing here matches the filter.' : 'No changes yet.'
   }
   document.getElementById('showAll').addEventListener('click', function () {
-    prefs.kind = 'all'; prefs.ws = ''; limit = PAGE; savePrefs(); rebuildWorkspaces(); renderAll('bottom')
+    prefs.kind = 'all'; prefs.ws = ''; prefs.scratch = true; prefs.unattr = true; limit = PAGE; savePrefs(); rebuildWorkspaces(); renderAll('bottom')
   })
   function updateRead() {
     updateHidden()
@@ -152,7 +156,7 @@
     var flags = (e.truncated ? '<span class="flag">cut to fit</span>' : '') + (e.redacted ? '<span class="flag">secret hidden</span>' : '')
     div.innerHTML =
       '<div class="meta"><span class="dot" aria-hidden="true"></span><span class="file">' + esc(e.file) + '</span>' + counts + flags +
-      '<span class="muted">' + esc(wsName(e.workspacePath)) + ' · ' + esc(e.agent) + (e.source === 'git' ? ' (turn)' : '') + ' · <time data-at="' + e.at + '">' + ago(e.at) + '</time></span>' +
+      '<span class="muted">' + esc(wsName(e.workspacePath)) + ' · ' + esc(e.agent) + (e.source === 'git' ? ' (turn)' : '') + (e.host ? ' · ' + esc(e.host) : '') + (e.scratch ? ' · scratch' : '') + ' · <time data-at="' + e.at + '">' + ago(e.at) + '</time></span>' +
       (e.kind !== 'image' ? '<button class="chip open" data-open="' + esc(e.id) + '" title="Open this file\'s diff in Orca, where you can add notes for the AI">Open diff</button>' : '') +
       '</div><div class="body"></div>'
     var body = div.querySelector('.body')
@@ -217,6 +221,7 @@
     empty.hidden = list.length > 0
     olderLabel(start)
     document.querySelectorAll('.chip[data-kind]').forEach(function (b) { b.classList.toggle('on', b.dataset.kind === prefs.kind) })
+    syncToggles()
     pending = 0
     updateNewer()
     updateRead()
@@ -254,6 +259,10 @@
     var have = {}
     entries.forEach(function (x) { have[x.id] = true })
     list.forEach(function (e) {
+      if (e.replaces) { // a richer source reported the change the watcher had shown: it takes that card's place
+        var old = entries.findIndex(function (x) { return x.id === e.replaces })
+        if (old >= 0) { entries.splice(old, 1); delete have[e.replaces]; var card0 = stream.querySelector('[data-id="' + CSS.escape(e.replaces) + '"]'); if (card0) card0.remove() }
+      }
       if (have[e.id]) return
       have[e.id] = true
       if (e.at < last) reorder = true // history read back by the worker, not the next change
@@ -285,6 +294,16 @@
     updateRead()
   }
 
+  function syncToggles() {
+    ;[['scratch', 'scratch'], ['unattr', 'unattr']].forEach(function (p) {
+      var b = document.getElementById(p[0])
+      b.classList.toggle('on', Boolean(prefs[p[1]]))
+      b.setAttribute('aria-pressed', prefs[p[1]] ? 'true' : 'false')
+    })
+  }
+  ;['scratch', 'unattr'].forEach(function (k) {
+    document.getElementById(k).addEventListener('click', function () { prefs[k] = !prefs[k]; limit = PAGE; savePrefs(); renderAll('bottom') })
+  })
   document.querySelectorAll('.chip[data-kind]').forEach(function (b) {
     b.addEventListener('click', function () { prefs.kind = b.dataset.kind; limit = PAGE; savePrefs(); renderAll('bottom') })
   })

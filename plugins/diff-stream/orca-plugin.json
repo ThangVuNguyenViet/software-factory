@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "diff-stream",
   "name": "Diff Stream",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "Every agent's code changes across all workspaces as one live stream of coloured diffs, with the images they view.",
   "license": "MIT",
   "engines": {

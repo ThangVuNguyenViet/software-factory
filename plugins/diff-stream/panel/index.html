@@ -14,6 +14,10 @@
         <button data-kind="image" class="chip">Images</button>
         <button data-kind="all" class="chip">All</button>
       </div>
+      <div class="chips" role="group" aria-label="Also show">
+        <button id="scratch" class="chip" aria-pressed="false" title="Changes under ~/tmp (scratch work)">Scratch</button>
+        <button id="unattr" class="chip" aria-pressed="false" title="Changes no agent session was working on: your own edits and background jobs">Unattributed</button>
+      </div>
       <select id="ws" aria-label="Workspace"><option value="">All workspaces</option></select>
       <button id="read" class="chip" title="Mark every change as read">All read</button>
       <button id="pause" class="chip" title="Hold new changes">Pause</button>

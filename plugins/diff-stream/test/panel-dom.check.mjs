@@ -11,7 +11,12 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 const panel = (f) => readFileSync(new URL(`../panel/${f}`, import.meta.url), 'utf8')
-const sample = JSON.parse(readFileSync(new URL('./fixtures/stored-entries.json', import.meta.url), 'utf8'))
+const base = JSON.parse(readFileSync(new URL('./fixtures/stored-entries.json', import.meta.url), 'utf8'))
+// watcher entries: one attributed, one scratch, one unattributed, one from brother-vm (the filters under test)
+const code = base.find((e) => e.kind === 'code')
+const watched = (id, extra) => ({ ...code, id, at: code.at + 1000 + id.length, source: 'watch', agent: 'claude', key: id, file: `w-${id}.ts`, ...extra })
+const sample = base
+const withWatched = [...base, watched('w1', {}), watched('w22', { scratch: true }), watched('w333', { agent: 'unattributed', unattributed: true }), watched('w4444', { host: 'brother-vm' })]
 const jsdomPath = process.env.DIFF_STREAM_JSDOM ?? join(homedir(), 'tmp/diff-stream/tsc/node_modules/jsdom/lib/api.js')
 if (!existsSync(jsdomPath)) throw new Error(`jsdom not found at ${jsdomPath}; set DIFF_STREAM_JSDOM`)
 
@@ -38,7 +43,7 @@ async function open(opts) {
   if (opts.prefs) w.localStorage.setItem('diff-stream:prefs', JSON.stringify(opts.prefs))
   const tries = {}
   const handlers = {}
-  const newestFirst = [...sample].reverse().sort((a, b) => b.at - a.at) // as the worker sends it: newest first
+  const newestFirst = [...(opts.entries ?? sample)].reverse().sort((a, b) => b.at - a.at) // as the worker sends it: newest first
   w.orca = {
     host: { call: async () => null },
     plugin: {
@@ -101,7 +106,7 @@ test('a saved filter that hides everything says so, and one click shows all', as
   w.document.getElementById('showAll').click()
   assert.equal(cards(w), sample.length)
   assert.equal(note(w), '')
-  assert.deepEqual(JSON.parse(w.localStorage.getItem('diff-stream:prefs')), { kind: 'all', ws: '' })
+  assert.deepEqual(JSON.parse(w.localStorage.getItem('diff-stream:prefs')), { kind: 'all', ws: '', scratch: true, unattr: true })
   w.close()
 })
 
@@ -280,3 +285,31 @@ test('filters and Clear keep working: a filter change redraws in order at the bo
 
 // the panel's timers keep a jsdom window alive; end the run when the tests are done
 after(() => setTimeout(() => process.exit(process.exitCode ?? 0), 100).unref?.())
+
+test('Scratch and Unattributed are off by default; each toggle shows its entries, and the hidden note names them', async () => {
+  const w = await open({ entries: withWatched })
+  const ids = () => [...w.document.querySelectorAll('article.entry')].map((c) => c.dataset.id)
+  assert.ok(ids().includes('w1') && ids().includes('w4444'))
+  assert.ok(!ids().includes('w22') && !ids().includes('w333'))
+  assert.match(note(w), /scratch hidden/)
+  assert.match(note(w), /unattributed hidden/)
+  const scratch = w.document.getElementById('scratch')
+  scratch.click()
+  assert.ok(ids().includes('w22') && !ids().includes('w333'))
+  assert.equal(scratch.getAttribute('aria-pressed'), 'true')
+  w.document.getElementById('unattr').click()
+  assert.ok(ids().includes('w333'))
+  assert.equal(JSON.parse(w.localStorage.getItem('diff-stream:prefs')).unattr, true)
+  assert.match(w.document.querySelector('[data-id="w4444"] .meta').textContent, /brother-vm/)
+  w.close()
+})
+
+test('an entry that replaces a watcher card (the tool hook arrived late) takes its place', async () => {
+  const w = await open({ entries: withWatched })
+  const before = cards(w)
+  w.emit('stream.entries', { entries: [{ ...watched('hk', { source: 'hook' }), at: Date.now(), replaces: 'w1' }] })
+  assert.equal(w.document.querySelector('[data-id="w1"]'), null)
+  assert.ok(w.document.querySelector('[data-id="hk"]'))
+  assert.equal(cards(w), before)
+  w.close()
+})

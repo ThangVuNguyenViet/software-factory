@@ -14,7 +14,7 @@
 // Safety: secret files are never read or shown, secret-looking values are redacted, and the
 // worker opens no file outside a local Orca workspace except Pi's own session files.
 import type { OrcaWorkerApi } from 'orca/worker'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import {
   closeSync,
   existsSync,
@@ -28,7 +28,8 @@ import {
   type FSWatcher
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   type Draft,
   type Entry,
@@ -46,6 +47,8 @@ import {
 } from './lib.ts'
 import { isSecretPath, redactText } from './secrets.ts'
 import { LIMITS, Stream, capPatch, changeKey, hashText } from './store.ts'
+import { type PiEdit, tailEditLog } from './edit-log.ts'
+import { type WatchChange, type WatchRoot, defaultRoots, startWatcher } from './watch.ts'
 
 const ORCA_BIN = process.env.ORCA_CLI_BIN_DIR
   ? join(process.env.ORCA_CLI_BIN_DIR, 'orca')
@@ -59,6 +62,24 @@ const PI_SESSIONS = process.env.DIFF_STREAM_PI_SESSIONS ?? join(homedir(), '.pi'
 const EXTRA_ROOTS = (process.env.DIFF_STREAM_EXTRA_ROOTS ?? join(homedir(), '.orca', 'bots', 'god')).split(':').filter(Boolean)
 /** Inside an extra root these are never shown: runtime state, specs, dated backups, dependencies, logs. */
 const EXTRA_SKIP = [/^(state|\.router-state|specs|node_modules)(\/|$)/, /(^|\/)node_modules(\/|$)/, /(^|\/)[^/]*\.pre-[^/]*-2026[^/]*$/, /\.log$/]
+/**
+ * The file watcher (see watch.ts): on this machine, and on each remote machine over ssh. DIFF_STREAM_WATCH=0
+ * turns it off; tests point the other variables at temporary folders and a stand-in for ssh.
+ */
+const WATCH_ON = process.env.DIFF_STREAM_WATCH !== '0'
+const WATCH_ROOTS: WatchRoot[] = process.env.DIFF_STREAM_WATCH_ROOTS
+  ? process.env.DIFF_STREAM_WATCH_ROOTS.split(':').filter(Boolean).map((path) => ({ path, scratch: basename(path) === 'tmp' }))
+  : defaultRoots(homedir())
+const WATCH_STATE = process.env.DIFF_STREAM_STATE_DIR ?? join(homedir(), '.diff-stream', 'state')
+const REMOTES = (process.env.DIFF_STREAM_REMOTES ?? 'brother-vm').split(',').map((h) => h.trim()).filter(Boolean)
+const SSH = process.env.DIFF_STREAM_SSH ?? 'ssh'
+/** A file change waits this long for the tool hook or Pi session entry that explains it, which wins over the watcher. */
+const WATCH_HOLD_MS = Number(process.env.DIFF_STREAM_WATCH_HOLD_MS ?? 4000)
+/** An agent that just finished its turn still owns the changes its last commands made. */
+const ATTRIBUTION_GRACE_MS = 15_000
+const REMOTE_FILES = ['watch.ts', 'watch-cli.ts', 'edit-log.ts', 'secrets.ts', 'lib.ts']
+/** Written by the Pi extension hooks/pi/diff-stream-edits.ts on each machine. */
+const EDIT_LOG = process.env.DIFF_STREAM_EDIT_LOG ?? join(homedir(), '.pi', 'agent', 'diff-stream', 'edits.jsonl')
 const MAX_TAILS = 64
 const TAIL_IDLE_MS = 30 * 60 * 1000
 const STARTUP_SCAN_MS = 6 * 60 * 60 * 1000
@@ -263,6 +284,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!scoped && workspacesKnown) {
       const before = stream.entries.length
       stream.entries = stream.entries.filter((e) => {
+        if (e.source === 'watch') return !isSecretPath(e.absFile)
         const ws = workspaceOf(e.absFile)
         return !isSecretPath(e.absFile) && ws !== null && insideReal(e.absFile, ws)
       })
@@ -341,11 +363,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         ...(isImage ? { hasImage: true } : {})
       }
       if (!stream.add(entry)) continue
+      const replaced = stream.replaced
       if (isImage && d.image && d.image.startsWith('data:') && (d.image.length * 3) / 4 <= LIMITS.imageMaxBytes) {
         images.set(entry.id, d.image)
         while (images.size > 12) images.delete(images.keys().next().value as string)
       }
-      post(entry)
+      post(replaced ? ({ ...entry, replaces: replaced } as Entry) : entry)
       n++
     }
     if (n) save()
@@ -665,6 +688,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const turns = new Map<string, number>() // paneKey -> turn start
   orca.events.on('agent.status.changed', async (raw) => {
     const e = raw as StatusEvent
+    void trackActivity(e)
     await loaded
     await refreshWorkspaces()
     tailPi(e) // Pi: read the session file first, so a turn's tool entries exist before git looks
@@ -685,6 +709,158 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
   orca.events.on('workspace.created', () => void refreshWorkspaces(true))
   orca.events.on('workspace.removed', () => void refreshWorkspaces(true))
+
+  // ---- 4. the file watcher: every add, edit and delete under the watched folders, from any machine ----
+  /** Agent turns by pane: where they work and until when their changes are theirs. */
+  const activity = new Map<string, { path: string; agent: string; working: boolean; until: number }>()
+  async function trackActivity(e: StatusEvent): Promise<void> {
+    const path = workspacePathOf(e.workspaceId)
+    if (!path) return
+    const prev = activity.get(e.paneKey)
+    const agent = prev?.agent ?? (await kindOfTerminal(e)) ?? e.title ?? 'agent'
+    const working = e.state === 'working'
+    activity.set(e.paneKey, { path, agent, working, until: working ? Infinity : Date.now() + ATTRIBUTION_GRACE_MS })
+    if (activity.size > 200) for (const [k, v] of activity) if (!v.working && v.until < Date.now()) activity.delete(k)
+  }
+  /** The agent working in the deepest folder that holds the file right now, or null. */
+  function attribute(abs: string): string | null {
+    let best: { path: string; agent: string } | null = null
+    const now = Date.now()
+    for (const a of activity.values()) {
+      if (!(a.working || a.until > now)) continue
+      if (abs !== a.path && !abs.startsWith(a.path.replace(/\/$/, '') + '/')) continue
+      if (!best || a.path.length > best.path.length) best = a
+    }
+    return best?.agent ?? null
+  }
+  /** Name shown for the place a watched file lives: a worktree or repo folder rather than the whole watched root. */
+  function placeOf(c: WatchChange, host: string | null): string {
+    const local = host ? null : workspaceOf(c.file)
+    if (local) return local.path
+    const rootName = basename(c.root)
+    const parts = relative(c.root, c.file).split('/')
+    const depth = rootName === 'workspaces' ? 2 : ['Workspace', 'bots', 'skills', 'agent'].includes(rootName) ? 1 : 0
+    return depth && parts.length > depth ? join(c.root, ...parts.slice(0, depth)) : c.root.endsWith('.md') ? dirname(c.root) : c.root
+  }
+  /** `from` set: an edit the Pi extension recorded (exact patch, its session is the agent), else a file change the watcher saw. */
+  function addWatched(c: WatchChange, host: string | null, from?: { session: string }): void {
+    if (disposed || isSecretPath(c.file)) return
+    const abs = c.file
+    const place = placeOf(c, host)
+    const image = c.kind === 'image' && !host && c.op !== 'delete'
+    if (c.kind === 'image' && !image) return
+    const shown = relative(place, abs) || basename(abs)
+    let patch = ''
+    let truncated = false
+    let redacted = false
+    if (!image) {
+      const capped = capPatch(retitle(c.patch, shown))
+      const clean = redactText(capped.patch)
+      patch = clean.text
+      truncated = capped.truncated
+      redacted = clean.redacted
+    }
+    const agent = from ? 'pi' : attribute(abs)
+    const entry: Entry = {
+      id: `${Date.now().toString(36)}-${(seq++).toString(36)}-${hashText(abs).slice(0, 4)}`,
+      at: c.at,
+      agent: agent ?? 'unattributed',
+      source: from ? 'pi-session' : 'watch',
+      workspaceId: null,
+      terminalId: null,
+      workspacePath: place,
+      file: shown,
+      absFile: abs,
+      kind: image ? 'image' : c.kind,
+      patch,
+      ...countLines(patch),
+      key: changeKey(abs, image ? '' : redactText(c.patch).text, image),
+      op: c.op,
+      ...(host ? { host } : {}),
+      ...(from ? { session: from.session } : {}),
+      ...(c.scratch ? { scratch: true } : {}),
+      ...(agent ? {} : { unattributed: true }),
+      ...(truncated ? { truncated } : {}),
+      ...(redacted ? { redacted } : {}),
+      ...(image ? { hasImage: true } : {})
+    }
+    if (!stream.add(entry)) return
+    post(stream.replaced ? ({ ...entry, replaces: stream.replaced } as Entry) : entry)
+    save()
+  }
+  /** An edit from the Pi extension's log: shown at once (no hold; it is the richer source), in any watched folder or workspace. */
+  function onPiEdit(e: PiEdit, host: string | null): void {
+    const scratch = WATCH_ROOTS.find((r) => r.scratch && (e.path === r.path || e.path.startsWith(r.path + '/')))
+    const root = WATCH_ROOTS.find((r) => e.path === r.path || e.path.startsWith(r.path + '/'))?.path ?? dirname(e.path)
+    const kind = kindOf(e.path)
+    const op = e.patch.startsWith('--- /dev/null') ? 'add' : 'edit'
+    void loaded.then(() => addWatched({ root, file: e.path, op, kind, patch: e.patch, at: e.ts, scratch: Boolean(scratch) }, host, { session: e.session }))
+  }
+  function onWatch(c: WatchChange, host: string | null): void {
+    // A change found by the catch-up at start is old news: no hook is racing it.
+    const hold = c.catchUp ? 0 : WATCH_HOLD_MS
+    const t = setTimeout(() => {
+      timers.delete(t)
+      void loaded.then(() => addWatched(c, host))
+    }, hold)
+    timers.add(t)
+  }
+  const watchRootsReal = WATCH_ROOTS.map((r) => realOrSelf(r.path))
+  let localWatch: ReturnType<typeof startWatcher> | null = null
+  const stoppers: (() => void)[] = []
+  const remotes = new Set<import('node:child_process').ChildProcess>()
+  const here = dirname(fileURLToPath(import.meta.url))
+  /** One ssh session per remote machine: sends the watcher's files, runs it, reads its JSON lines; reconnects on loss. */
+  function connectRemote(host: string, delay = 5000): void {
+    if (disposed) return
+    const files = REMOTE_FILES.map((f) => `echo ${Buffer.from(readFileSync(join(here, f))).toString('base64')} | base64 -d > "$D/${f}"`)
+    const extra =
+      (process.env.DIFF_STREAM_REMOTE_ROOTS ? ` --roots ${JSON.stringify(process.env.DIFF_STREAM_REMOTE_ROOTS)}` : '') +
+      (process.env.DIFF_STREAM_REMOTE_EDIT_LOG ? ` --edit-log ${JSON.stringify(process.env.DIFF_STREAM_REMOTE_EDIT_LOG)}` : '') +
+      (process.env.DIFF_STREAM_REMOTE_STATE ? ` --state ${JSON.stringify(process.env.DIFF_STREAM_REMOTE_STATE)}` : '')
+    const cmd = `D="$HOME/.diff-stream/bin"; mkdir -p "$D" && ${files.join(' && ')} && exec node "$D/watch-cli.ts" --host ${JSON.stringify(host)}${extra}`
+    const child = spawn(SSH, ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', host, cmd], { stdio: ['pipe', 'pipe', 'pipe'] })
+    remotes.add(child)
+    let next = delay
+    let buf = ''
+    child.stdout.on('data', (d: Buffer) => {
+      buf += d.toString('utf8')
+      const nl = buf.lastIndexOf('\n')
+      if (nl < 0) return
+      const lines = buf.slice(0, nl).split('\n')
+      buf = buf.slice(nl + 1)
+      for (const line of lines) {
+        try {
+          const m = JSON.parse(line) as { type: string; message?: string } & Partial<WatchChange>
+          if (m.type === 'ready') {
+            next = 5000
+            log(`watch ${host}: ready`)
+          } else if (m.type === 'log') log(`watch ${host}: ${m.message}`)
+          else if (m.type === 'edit' && typeof (m as { path?: unknown }).path === 'string') onPiEdit(m as unknown as PiEdit, host)
+          else if (m.type === 'change' && typeof m.file === 'string' && typeof m.patch === 'string') onWatch(m as WatchChange, host)
+        } catch {}
+      }
+    })
+    child.stderr.on('data', () => {})
+    child.on('error', (err) => log(`watch ${host}: ${err.message}`))
+    child.on('close', (code) => {
+      remotes.delete(child)
+      if (disposed) return
+      log(`watch ${host}: ended (${code}), reconnecting in ${Math.round(next / 1000)} s`)
+      const t = setTimeout(() => {
+        timers.delete(t)
+        connectRemote(host, Math.min(next * 2, 60_000))
+      }, next)
+      timers.add(t)
+    })
+  }
+  if (WATCH_ON) {
+    const editTail = tailEditLog(EDIT_LOG, (e) => onPiEdit(e, null))
+    stoppers.push(editTail.stop)
+    localWatch = startWatcher({ roots: WATCH_ROOTS, stateDir: WATCH_STATE, emit: (c) => onWatch(c, null), log: (m) => log(`watch: ${m}`) })
+    localWatch.ready.catch((err) => log(`watch failed: ${(err as Error).message}`))
+    for (const h of REMOTES) connectRemote(h)
+  }
 
   // ---- panel API ----
   const find = (id: string) => stream.entries.find((x) => x.id === id)
@@ -725,7 +901,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     let data = images.get(id)
     if (!data) {
       const ws = workspaceOf(e.absFile)
-      if (!ws || isSecretPath(e.absFile) || !insideReal(e.absFile, ws)) return { missing: true } as never
+      const watched = e.source === 'watch' && !e.host && watchRootsReal.some((r) => realPath(e.absFile) === r || realPath(e.absFile).startsWith(r + '/'))
+      if (isSecretPath(e.absFile) || !(watched || (ws && insideReal(e.absFile, ws)))) return { missing: true } as never
       try {
         if (statSync(e.absFile).size > LIMITS.imageMaxBytes) return { missing: true, tooLarge: true } as never
         data = `data:${mimeOf(e.absFile)};base64,${readFileSync(e.absFile).toString('base64')}`
@@ -802,6 +979,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     clearInterval(poll)
     for (const t of tails.values()) t.watcher?.close()
     tails.clear()
+    for (const stop of stoppers) stop()
+    for (const c of remotes) {
+      c.stdin?.end()
+      c.kill()
+    }
+    await localWatch?.stop()
     await loaded
     await saving
     await saveNow().catch((err) => log(`final save failed: ${(err as Error).message}`))

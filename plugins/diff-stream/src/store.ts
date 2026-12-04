@@ -46,8 +46,13 @@ export function capPatch(patch: string): { patch: string; truncated: boolean } {
 
 const size = (e: Entry) => JSON.stringify(e).length
 
+/** A richer source wins when two report the same change: the tool that made it knows who and why; the watcher only saw the file. */
+const RANK: Record<Entry['source'], number> = { watch: 0, git: 1, 'pi-session': 2, hook: 2 }
+
 export class Stream {
   entries: Entry[] = [] // newest first
+  /** Id of the entry the last add() took the place of (a richer source reported a change the watcher had shown), else null. */
+  replaced: string | null = null
   constructor(private now: () => number = Date.now) {}
 
   /** Loads stored pages; drops bad rows, duplicates and anything past retention. */
@@ -68,12 +73,17 @@ export class Stream {
 
   /** Adds an entry unless the same change is already there within the dedupe window (either side of its time). */
   add(e: Entry): boolean {
+    this.replaced = null
     const since = e.at - LIMITS.dedupeWindowMs
     const until = e.at + LIMITS.dedupeWindowMs
     for (const x of this.entries) {
       if (x.at > until) continue
       if (x.at < since) break
-      if (x.key === e.key) return false
+      if (x.key !== e.key) continue
+      if (RANK[e.source] <= RANK[x.source]) return false
+      this.replaced = x.id
+      this.entries.splice(this.entries.indexOf(x), 1)
+      break
     }
     // Newest first; an entry read back from history lands at its own time, not on top.
     let i = 0
