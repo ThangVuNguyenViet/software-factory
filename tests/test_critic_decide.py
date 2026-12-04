@@ -206,6 +206,39 @@ class CriticDecide(Base):
         self.assertEqual((critic['status'], critic['job']), ('queued', '0123456789ab'))
         self.assertIn('HOLD', critic['why'])
 
+    def test_a_drain_that_refused_another_job_still_records_this_critic_as_started(self):
+        code, _out, err = self.decide(
+            '--pr',
+            'o/app#12',
+            '--decision',
+            'big',
+            '--why',
+            'risky',
+            FAKE_QUEUE_CODE='1',
+            FAKE_QUEUE_OUT='Enqueued enqueue (reviewer) item null job abcdef012345 effort=medium (queue length: 2).\n'
+            'REFUSED item 9 job 999999999999: stacked ticket has no PR yet\n'
+            'SPAWNED reviewer item null job abcdef012345 model=m effort=medium (ALLOW):\nStarted worker dispatch ctx_00000000beef',
+        )
+        self.assertEqual(code, 0, err)
+        critic = self.ledger()[f'o/app#12@{BIG_HEAD}']['critic']
+        self.assertEqual((critic['status'], critic['dispatch']), ('started', 'ctx_00000000beef'))
+
+    def test_an_uncertain_launch_is_not_a_critic_that_exists(self):
+        self.decide(
+            '--pr',
+            'o/app#12',
+            '--decision',
+            'big',
+            '--why',
+            'risky',
+            FAKE_QUEUE_CODE='1',
+            FAKE_QUEUE_OUT='Enqueued enqueue (reviewer) item null job abcdef012345 effort=medium (queue length: 1).\nUNCERTAIN item null job abcdef012345: check orca',
+        )
+        self.assertEqual(self.ledger()[f'o/app#12@{BIG_HEAD}']['critic']['status'], 'uncertain')
+        _code, out, _ = self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'again')
+        self.assertIn('critic started', out)
+        self.assertEqual(len(self.enqueue_args()), 2)
+
     def test_a_refused_queue_exits_1_and_a_bad_pr_exits_2(self):
         code, _, err = self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'x', FAKE_QUEUE_CODE='1', FAKE_QUEUE_OUT='boom')
         self.assertEqual(code, 1)

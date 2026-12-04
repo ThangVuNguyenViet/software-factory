@@ -112,7 +112,10 @@ def critic_from_queue(out, key_hint=None):
     refused = re.search(r'^REFUSED item .*', out, re.MULTILINE)
     if refused:
         return {'status': 'refused', 'dispatch': None, 'job': job, 'why': refused.group(0)[:300]}
-    held = re.search(r'^(?:HOLD|FAILED|UNCERTAIN) item .*|Queue is locked.*', out, re.MULTILINE)
+    uncertain = re.search(r'^UNCERTAIN item .*', out, re.MULTILINE)
+    if uncertain:  # moved out of the queue for a human to check: not a critic that exists, so a later run may start one
+        return {'status': 'uncertain', 'dispatch': None, 'job': job, 'why': uncertain.group(0)[:300]}
+    held = re.search(r'^(?:HOLD|FAILED) item .*|Queue is locked.*', out, re.MULTILINE)
     return {'status': 'queued', 'dispatch': None, 'job': job, **({'why': held.group(0)[:300]} if held else {})}
 
 
@@ -185,7 +188,9 @@ def start_critic(a, repo, number, head, branch, facts):
     q = run(enq)
     out = f'{q.stdout}\n{q.stderr}'
     print(out.strip())
-    if q.returncode != 0:
+    # queue.mjs exits 1 when any job in its drain was refused, this one or another, so the exit code alone says nothing about this
+    # critic: a line naming this job (Enqueued or EXISTS) is trusted first; with none, a non-zero exit means it was not queued.
+    if q.returncode != 0 and not re.search(r'^(?:Enqueued \w+ \(reviewer\)|EXISTS) item ', out, re.MULTILINE):
         return {'status': 'refused', 'dispatch': None, 'job': None, 'why': out.strip()[:300], 'specFile': str(spec_file)}
     return {**critic_from_queue(out), 'specFile': str(spec_file)}
 
@@ -261,6 +266,10 @@ def main(argv=None):
         if not branch:
             print(f'critic-decide: no branch for {a.pr}: pass --branch ({gh_error or "gh gave none"})', file=sys.stderr)
             return 2
+        if not a.ticket:
+            print(
+                'WARNING: no --ticket: the critic gets the PR as its ticket and has no spec to check the change against.', file=sys.stderr
+            )
         if not a.implementor_dispatch:
             print(
                 'WARNING: no --implementor-dispatch: Must-Fix cannot be sent back to your session by review-gate.mjs verify.',
@@ -268,6 +277,9 @@ def main(argv=None):
             )
         entry['critic'] = start_critic(a, repo, number, head, branch, facts)
         ledger = load_ledger(ledger_path)  # the queue ran meanwhile; re-read before the one write
+        kept = (ledger.get(key) or {}).get('critic') or {}
+        if kept.get('status') == 'started' and entry['critic']['status'] == 'exists':
+            entry = ledger[key]  # a run beside this one recorded the start; keep its dispatch
         ledger[key] = entry
         save_ledger(ledger_path, ledger)
         c = entry['critic']
