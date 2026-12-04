@@ -37,12 +37,23 @@ class Step:
 
 
 @dataclass(frozen=True)
+class Machine:
+    run: Optional[str] = None       # the dispatcher Run for this machine (run_...)
+    max_workers: int = 3
+    gate: Optional[str] = None      # spawn gate script; default $GOD_SPAWN_GATE or GOD's home
+
+
+@dataclass(frozen=True)
 class Config:
     repos: Tuple[str, ...]
     steps: Tuple[Step, ...]
     agent: str
-    runs: dict          # machine -> Run id or None
+    machines: dict      # machine name (local | brother-vm) -> Machine
     format: fmt.Limits = fmt.Limits()
+
+    @property
+    def runs(self) -> dict:
+        return {m: v.run for m, v in self.machines.items()}
 
     def step(self, name: str) -> Optional[Step]:
         return next((s for s in self.steps if s.name == name), None)
@@ -98,8 +109,12 @@ def parse(data: dict) -> Config:
     if errors:
         raise ConfigError('dispatcher.yaml: ' + '; '.join(errors))
     machines = data.get('machines') or {'local': {}}
+    for name in machines:
+        if name not in ('local', 'brother-vm'):
+            raise ConfigError(f'dispatcher.yaml: machine "{name}" must be local or brother-vm')
     return Config(repos=tuple(data.get('repos') or ()), steps=tuple(steps), agent=(data.get('worker') or {}).get('agent', 'claude'),
-                  runs={m: (v or {}).get('run') for m, v in machines.items()},
+                  machines={m: Machine(run=(v or {}).get('run'), max_workers=(v or {}).get('max_workers', 3), gate=(v or {}).get('gate'))
+                            for m, v in machines.items()},
                   format=fmt.Limits.from_dict(data.get('format')))
 
 
