@@ -11,6 +11,8 @@ def waiting_on(task, config) -> str:
     step = config.step(task.step)
     if isinstance(act, steps.PostCard):
         return f'your answer at the {act.gate} gate' if act.gate != 'grill' else 'your answer on the grill page'
+    if isinstance(act, steps.StopTask):
+        return f'the next tick, which stops it after {len(act.reasons)} returns'
     if isinstance(act, steps.StartWorker):
         return f'a {act.role} worker to start'
     if isinstance(act, steps.Move):
@@ -19,7 +21,7 @@ def waiting_on(task, config) -> str:
         return f'the next tick, which tells the {act.ref.role} worker about {act.step}'
     if act.reason.endswith('worker already started') or 'already told about' in act.reason:
         return f'the {step.role} worker to finish'
-    return act.reason
+    return 'your answer on the stopped-task card' if task.stopped else act.reason
 
 
 def machine(task) -> str:

@@ -103,5 +103,15 @@ class ColdResume(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(again)], ['wait'])
 
 
+
+class VerifierCountsItsRounds(unittest.TestCase):
+    def test_the_verifier_brief_and_resume_message_call_verify_failed(self):
+        from dispatcher import workers
+        task = ledger.parse_task(REPO, issue(step='verify'))
+        for text in (workers.brief(task, 'verifier', 'verify'), workers.message(task, 'verify', 'verifier')):
+            self.assertIn('dispatch verify-failed', text)
+        self.assertNotIn('verify-failed', workers.brief(task, 'build', 'build'))
+
+
 if __name__ == '__main__':
     unittest.main()

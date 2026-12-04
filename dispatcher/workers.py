@@ -42,9 +42,17 @@ def cold_brief(task: Task, step: str) -> str:
             'Git: check out the PR branch and read git log and git status before you change anything.\n')
 
 
+VERIFY_BRIEF = ('When verify fails, run `bin/dispatch verify-failed <task> --why "<what failed>"` before you report, so the dispatcher counts '
+                'the round and sends the task back to build (after the cap it asks the owner).\n')
+
+
+def verifier_line(role: str) -> str:
+    return VERIFY_BRIEF if role == 'verifier' else ''
+
+
 def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False) -> str:
     return (f'{PRIMARY_BRIEF + cold_brief(task, step) if cold else ""}'
-            f'{STATE_BRIEF}'
+            f'{STATE_BRIEF}{verifier_line(role)}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
@@ -60,7 +68,7 @@ def message(task: Task, step: str, role: str) -> str:
     return (f'Task {task.id}: the task is now at step {step} (role {role}).\n'
             f'Read the issue for the owner\'s answers first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
-            f'{STATE_BRIEF}')
+            f'{STATE_BRIEF}{verifier_line(role)}')
 
 
 def _orca(cmd, machine: str = 'local') -> str:

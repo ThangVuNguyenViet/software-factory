@@ -21,6 +21,10 @@ STATE_AT = re.compile(r'^State at ([\w-]+)')
 PENDING = 'pending'          # WorkerRef.dispatch while worker-start runs; a tick that finds it starts nothing
 ANSWER = re.compile(r'^Approved (\w+) by ')
 ARRIVAL = re.compile(r'^dispatch: \S+ -> (\S+):')
+RETURN = re.compile(r'^dispatch: (\S+) -> (\S+): ?(.*)', re.S)
+SENDBACK = re.compile(r'^Owner answered "Send back"[.:]?\s*(.*)', re.S)
+RESET = 'Rework count reset by owner.'
+STOPPED = 'needs:owner'
 
 
 class GateRefused(Exception):
@@ -66,6 +70,8 @@ class Task:
     machine: Optional[str] = None   # label on:<machine>, written at the first build start (ADR 0008)
     states: Tuple[dict, ...] = ()   # state comments, oldest first: {at, text} (ADR 0023)
     pinned: bool = False            # label pin: the Mac only
+    returns: Tuple[str, ...] = ()   # why each return to an earlier step happened since the owner last reset the count (#559)
+    stopped: bool = False           # label needs:owner: the task hit max_rework and waits for the owner
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
 
     @property
@@ -141,6 +147,25 @@ def answered_gates(comments, config: stepmod.Config) -> set:
     return {g for g, n in answered.items() if g in gate_step and n > arrived.get(gate_step[g], -1)}
 
 
+def returns_of(comments, config: stepmod.Config) -> tuple:
+    """Each return to an earlier step, read from the comments so the count survives restarts: a move along a rework or on_fail edge,
+    and the owner's Send back. The owner's reset comment starts the count again."""
+    found = []
+    for c in comments:
+        body = c.get('body', '').strip()
+        if body == RESET:
+            found = []
+            continue
+        moved, sent = RETURN.match(body), SENDBACK.match(body)
+        if moved:
+            src = config.step(moved.group(1))
+            if src and moved.group(2) in (src.rework, src.on_fail):
+                found.append(moved.group(3).strip() or f'{moved.group(1)} sent back to {moved.group(2)}')
+        elif sent:
+            found.append(re.sub(r'^>\s*', '', sent.group(1).strip().splitlines()[0]) if sent.group(1).strip() else 'sent back by the owner')
+    return tuple(found)
+
+
 def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) -> Optional[Task]:
     labels = [l['name'] for l in issue.get('labels', [])]
     steps = tuple(l[5:] for l in labels if l.startswith('step:'))
@@ -150,6 +175,7 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     comments = issue.get('comments', [])
     task = Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
                 body=issue.get('body') or '', step=steps[0], ui='ui' in labels, step_labels=steps,
+                stopped=STOPPED in labels, returns=returns_of(comments, config),
                 machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels,
                 approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
     try:
@@ -306,3 +332,20 @@ def set_machine(task: Task, machine: str) -> Task:
     ensure_label(task.repo, f'on:{machine}')
     gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', f'on:{machine}')
     return replace(task, machine=machine)
+
+
+def stop(task: Task, reasons: tuple) -> Task:
+    """max_rework reached: label needs:owner and say so on the issue. Nothing starts until the owner answers the card."""
+    ensure_label(task.repo, STOPPED)
+    gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', STOPPED)
+    gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: stopped after {len(reasons)} returns, waiting for the owner.')
+    return replace(task, stopped=True)
+
+
+def reset_rework(task: Task, config: stepmod.Config) -> Task:
+    """The owner's Send back on a stopped task: the count starts again and the step's worker is told again."""
+    gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', RESET)
+    gh('issue', 'edit', str(task.number), '-R', task.repo, '--remove-label', STOPPED)
+    task = replace(task, stopped=False, returns=())
+    step = config.step(task.step)
+    return reset_for_rework(task, step) if step else task
