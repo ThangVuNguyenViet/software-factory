@@ -18,6 +18,10 @@
   dispatch reply --item N --answer TEXT [--event E]            the owner's answer on an item: TEXT is mapped to the card's option ("Merge (recommended)" -> Merge);
                                                                Go/Merge records approved:<gate>; other options only a comment; free text is handled:false (GOD's judgement);
                                                                --event makes a repeated mail do nothing
+  dispatch review-serve <owner/repo#n> --head SHA              serve the task's review page on localhost with Merge, Send back and Hold buttons (started by a tick)
+  dispatch review-answer <owner/repo#n> --head SHA --choice merge|send-back|hold [--note T]
+                                                               what a button does: merge records approved:merge and merges at that head (a moved head is refused),
+                                                               send-back sends the note to the primary thread, hold records it
   dispatch doctor [--config F]                                 validate dispatcher.yaml
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
@@ -34,7 +38,7 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from dispatcher import cards, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, status, steps, workers  # noqa: E402
+from dispatcher import cards, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, reviewserve, status, steps, workers  # noqa: E402
 
 
 def say(task, action, **info):
@@ -91,13 +95,71 @@ def fetch_page(task):
     return ledger.record_artifacts(task, {'review-page': mac, 'review-page-on': None})
 
 
+CONFIG_PATH = None      # --config of this run, passed on to the review page server
+
+
+def served_url(task, page, state: Path, config_path=None) -> str:
+    """ADR 0021: a page with an index.html is served on localhost with the answer buttons; anything else opens as a file."""
+    root = Path(page).expanduser()
+    if not task.head or not (root / 'index.html').is_file():
+        return focus.page_url(page)
+    argv = [sys.executable, str(Path(__file__).resolve()), '--state', str(state)]
+    if config_path or CONFIG_PATH:
+        argv += ['--config', config_path or CONFIG_PATH]
+    return reviewserve.ensure(state, task, root, task.head, argv + ['review-serve', task.id, '--head', task.head])
+
+
+def answer_review(config, state: Path, task_id: str, head: str, choice: str, note: str) -> dict:
+    """A button on the review page. Merge is pinned to the head the owner saw; no model call."""
+    repo, _, _ = task_id.partition('#')
+    task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
+    if task is None or task.step != 'merge-gate':
+        return {'ok': False, 'error': 'This task is no longer waiting for a merge answer.'}
+    task = read_pr(task)
+    if task.head != head:
+        return {'ok': False, 'error': 'The PR has a new commit since this page was built. Reload after the new page opens.'}
+    try:
+        if choice == 'merge':
+            ledger.record_approval(task, 'merge', 'Merge (review page)', 'owner', config)
+            cards.clear(state / 'outbox', task)
+            tick(config, state)
+            return {'ok': True, 'message': 'Merging.'}
+        if choice == 'send-back':
+            ref = task.primary if task.primary and task.primary.dispatch != ledger.PENDING else None
+            if ref is None or not note.strip():
+                return {'ok': False, 'error': 'Write the note first.' if ref else 'No worker to send this to.'}
+            body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-sendback.md'
+            body.parent.mkdir(parents=True, exist_ok=True)
+            body.write_text(note.strip() + '\n')
+            workers.send(ref, f'Sent back: {task.title}'[:140], body)
+            ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "Send back":\n\n> {note.strip()}')
+            return {'ok': True, 'message': 'Sent back.'}
+        ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Hold".')
+        return {'ok': True, 'message': 'On hold.'}
+    except (ledger.GhError, ledger.GateRefused, workers.OrcaError, merge.MergeError, cards.CardError) as err:
+        return {'ok': False, 'error': str(err)[:300]}
+
+
+def review_serve(config, state: Path, task_id: str, head: str) -> int:
+    repo, _, _ = task_id.partition('#')
+    task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
+    if task is None or not task.artifacts.get('review-page'):
+        return 2
+    server = reviewserve.ReviewServer(Path(task.artifacts['review-page']).expanduser(),
+                                      lambda choice, note: answer_review(config, state, task_id, head, choice, note))
+    reviewserve.announce(state, task, server, head)
+    server.run()
+    reviewserve.stop(state, task)
+    return 0
+
+
 def open_for_owner(task, gate, state: Path):
     """ADR 0021: the page is ready, so it opens on the Mac at once, once per url. A failed open is said and tried again next tick."""
     page = task.artifacts.get('grill-page') if gate == 'grill' else task.artifacts.get('review-page') if gate == 'merge' else None
     if not page:
         return
     try:
-        url = focus.page_url(page) if gate == 'merge' else page
+        url = served_url(task, page, state) if gate == 'merge' else page
         opened = focus.focus(state, task, gate, url, task.machine if gate == 'grill' else None)
     except focus.FocusError as err:
         say(task, 'focus-failed', gate=gate, why=str(err))
@@ -139,6 +201,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             merge.run(task.repo, task.artifacts['pr'], task.head, task.docs_only)
             task = ledger.finish(task, act.reason)
             focus.close(state, task)
+            reviewserve.stop(state, task)
             say(task, 'merge', head=task.head, via=merge.command(task.repo, task.artifacts['pr'], task.head, task.docs_only)[1])
             return 0
         elif isinstance(act, steps.PostCard):
@@ -291,6 +354,14 @@ def main(argv=None) -> int:
     ap_event = sub.add_parser('event')
     ap_event.add_argument('--file')
     sub.add_parser('post-cards')
+    ap_serve = sub.add_parser('review-serve')
+    ap_serve.add_argument('task')
+    ap_serve.add_argument('--head', required=True)
+    ap_ans = sub.add_parser('review-answer')
+    ap_ans.add_argument('task')
+    ap_ans.add_argument('--head', required=True)
+    ap_ans.add_argument('--choice', required=True, choices=reviewserve.CHOICES)
+    ap_ans.add_argument('--note', default='')
     ap_reply = sub.add_parser('reply')
     ap_reply.add_argument('--item', required=True)
     ap_reply.add_argument('--answer', required=True)
@@ -301,6 +372,8 @@ def main(argv=None) -> int:
     ap_approve.add_argument('--answer', required=True)
     ap_approve.add_argument('--by', default='owner')
     args = ap.parse_args(argv)
+    global CONFIG_PATH
+    CONFIG_PATH = args.config
     try:
         config = steps.load_config(args.config)
         if args.cmd == 'doctor':
@@ -319,6 +392,12 @@ def main(argv=None) -> int:
             return tick(config, Path(args.state))
         if args.cmd == 'event':
             return event(config, Path(args.state), Path(args.file).read_text() if args.file else sys.stdin.read())
+        if args.cmd == 'review-serve':
+            return review_serve(config, Path(args.state), args.task, args.head)
+        if args.cmd == 'review-answer':
+            out = answer_review(config, Path(args.state), args.task, args.head, args.choice, args.note)
+            print(json.dumps(out))
+            return 0 if out['ok'] else 1
         if args.cmd == 'post-cards':
             for task_id, item, tip in frontdesk.post(Path(args.state)):
                 print(json.dumps({'task': task_id, 'action': 'post-item', 'item': item, **({'tip': tip} if tip else {})}))
