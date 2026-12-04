@@ -3,8 +3,12 @@
 repos:
   - ThangVuNguyenViet/software-factory
 machines:
-  local: { run: null }            # the dispatcher Run for this machine (run_...), passed to worker-start --run when set
+  # run: the dispatcher Run for this machine (run_...), passed to worker-start --run when set; max_workers: parallel workers on it;
+  # gate: its spawn gate script (default $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh), run as `sh <gate> <machine>`.
+  local:      { run: null, max_workers: 3 }
+  brother-vm: { run: null, max_workers: 6 }
 worker: { agent: claude }
+format: { max_paragraph_words: 60, max_card_words: 120, max_bullets: 5 }   # ADR 0016; dispatcher/fmt.py
 steps:
   # label step:<name>. The grill step is its own owner gate: the card is the grill round, the owner's answer is approved:grill.
   - { name: grill,          kind: owner-gate, gate: grill,      next: prototype }
@@ -13,3 +17,4 @@ steps:
   - { name: build,          kind: worker, role: build, requires: [issue-spec], next: verify }
   - { name: verify,         kind: worker, role: verifier, requires: [pr], on_fail: build, max_rounds: 3, escalate_to: merge-gate, next: merge-gate }
   - { name: merge-gate,     kind: owner-gate, gate: merge, requires: [pr, review-page], next: done, rework: build }
+resume: { warm_minutes: 60, small_context_tokens: 50000 }   # ADR 0014, for non-primary workers; the primary thread always resumes (ADR 0019)

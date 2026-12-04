@@ -6,6 +6,11 @@
   dispatch status [--config F]                                 every task, its step, machine and what it waits on (passes fmt.check)
   dispatch launchd install|uninstall [--plist-dir D]           the launchd agent: tick at login and every 10 minutes
   dispatch approve <owner/repo#n> <gate> --answer TEXT [--by W] record the owner's answer: label approved:<gate> plus the answer comment
+  dispatch worker-done <owner/repo#n> --role R [--pr N] [--review-page PATH] [--machine local|brother-vm]
+                                                               record a worker's worker_done: the role is done, its PR and review page are kept
+  dispatch report <owner/repo#n> --worker CTX --file F [--run R] check a worker's report against the readable format (dispatcher/fmt.py):
+                                                               readable -> a card with the first line and the full report attached;
+                                                               not readable -> one send back to the worker with the reasons, never a second
   dispatch doctor [--config F]                                 validate dispatcher.yaml
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
@@ -18,10 +23,11 @@ import json
 import os
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from dispatcher import cards, fmt, launchd, ledger, status, steps, workers  # noqa: E402
+from dispatcher import cards, fmt, launchd, ledger, merge, pages, place, prs, status, steps, workers  # noqa: E402
 
 
 def say(task, action, **info):
@@ -37,16 +43,48 @@ def tick(config, state: Path) -> int:
         print(json.dumps({'action': 'wait', 'why': 'another tick is running'}), flush=True)
         return 0
     code = 0
-    for task in ledger.load(config.repos, config):
+    tasks = ledger.load(config.repos, config)
+    for task in tasks:
         try:
-            code |= tick_task(task, config, state)
-        except (ledger.GhError, workers.OrcaError, cards.CardError) as err:
+            code |= tick_task(task, config, state, tasks)
+        except (ledger.GhError, workers.OrcaError, cards.CardError, ledger.GateRefused, merge.MergeError, pages.PageError) as err:
             say(task, 'error', why=str(err))
             code = 1
     return code
 
 
-def tick_task(task, config, state) -> int:
+def start_pending(task, role, step, machine, config, state, patch_id=None):
+    """Pending first (it carries the chosen machine): a crash or a failed gh write after worker-start leaves "pending", never a
+    second start."""
+    task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, machine, role, step))
+    try:
+        ref = workers.start(task, role, step, config.agent, machine, config.runs.get(machine), state)
+    except workers.OrcaError:
+        ledger.drop_pending(task, role, step)
+        raise
+    ref = replace(ref, patch_id=patch_id)
+    return ledger.record_worker(task, ref), ref
+
+
+def read_pr(task):
+    """At verify and merge-gate, read the PR the worker reported: head, files, patch-id and the critic-decide record."""
+    if task.step not in ('verify', 'merge-gate') or not task.artifacts.get('pr'):
+        return task
+    got = prs.facts(task.repo, task.artifacts['pr'])
+    head = got.get('headRefOid')
+    return replace(task, head=head, docs_only=prs.docs_only(got.get('files', [])), patch=prs.patch_id(task.repo, task.artifacts['pr']),
+                   critic=prs.decision(f'{task.repo}#{task.artifacts["pr"]}', head))
+
+
+def fetch_page(task):
+    """A review page built on brother-vm is copied to the Mac before the card names it."""
+    if task.step != 'merge-gate' or task.artifacts.get('review-page-on', 'local') == 'local' or not task.artifacts.get('review-page'):
+        return task
+    mac = pages.fetch(task.repo, task.artifacts['pr'], task.artifacts['review-page'], task.artifacts['review-page-on'])
+    return ledger.record_artifacts(task, {'review-page': mac, 'review-page-on': None})
+
+
+def tick_task(task, config, state, tasks=()) -> int:
     if task.error:
         say(task, 'error', why=task.error)
         return 1
@@ -57,29 +95,85 @@ def tick_task(task, config, state) -> int:
     if back:
         task = ledger.revert(task, back, f'{task.step} set without approval; back at the gate')
         say(task, 'revert', to=back)
+    primary = task.primary if task.primary and task.primary.dispatch != ledger.PENDING else None
+    primary_status = workers.status(primary) if primary else None
+    if primary_status and primary_status.awaiting_agent:
+        # not ready: read its screen before anything else, and never retry into the same prompt (owner, 4 Dec)
+        prompt = workers.stuck_prompt(primary, primary_status)
+        if prompt is None:
+            say(task, 'wait', why=f'{primary.role} worker is not ready')
+            return 0
+        wrote = cards.write(state / 'outbox', task, cards.stuck_card(task, primary, primary.machine, prompt), config.format, kind='stuck')
+        say(task, 'stuck', role=primary.role, machine=primary.machine, written=wrote)
+        return 0
     for _ in range(len(config.steps) + 1):
+        task = read_pr(task)
         act = steps.next_action(task, config, time.time())
         if isinstance(act, steps.Move):
             task = ledger.move(task, act.to, act.note, config)
             say(task, 'move', to=act.to)
+        elif isinstance(act, steps.Merge):
+            ledger.require_merge_allowed(task, task.docs_only)
+            merge.run(task.repo, task.artifacts['pr'], task.head, task.docs_only)
+            task = ledger.finish(task, act.reason)
+            say(task, 'merge', head=task.head, via=merge.command(task.repo, task.artifacts['pr'], task.head, task.docs_only)[1])
+            return 0
         elif isinstance(act, steps.PostCard):
-            wrote = cards.write(state / 'outbox', task, cards.gate_card(task, act.gate))
+            task = fetch_page(task)
+            wrote = cards.write(state / 'outbox', task, cards.gate_card(task, act.gate), config.format)
             say(task, 'post-card', gate=act.gate, file=str(cards.path_for(state / 'outbox', task)), written=wrote)
             return 0
         elif isinstance(act, steps.StartWorker):
-            # pending first: a crash or a failed gh write after worker-start leaves "pending", never a second start
-            task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, 'local', act.role, act.step))
-            try:
-                ref = workers.start(task, act.role, act.step, config.agent, 'local', config.runs.get('local'), state)
-            except workers.OrcaError:
-                ledger.drop_pending(task, act.role, act.step)
-                raise
-            ledger.record_worker(task, ref)
-            say(task, 'start-worker', role=act.role, dispatch=ref.dispatch)
+            where = place.place(task, place.read(config, tasks))
+            if where == place.HOLD:
+                say(task, 'wait', why='held: no machine open (gate or max_workers); starts on the next tick with room')
+                return 0
+            task, ref = start_pending(task, act.role, act.step, where, config, state, task.patch if act.role == 'verifier' else None)
+            if not task.machine:                # the first worker start fixes the task's machine (the primary thread lives there)
+                task = ledger.set_machine(task, where)
+            for i, t in enumerate(tasks):
+                if t.id == task.id:
+                    tasks[i] = task
+            say(task, 'start-worker', role=act.role, machine=where, dispatch=ref.dispatch)
+            if config.step(task.step).kind == 'owner-gate':
+                continue                    # the grill thread is up; its first round card follows in this tick
+            return 0
+        elif isinstance(act, steps.ResumeWorker):
+            st = primary_status if act.ref == primary else workers.status(act.ref)
+            if workers.choose(task, act.ref, st, time.time(), config.warm_minutes, config.small_context_tokens) == 'fresh':
+                task, ref = start_pending(task, act.role, act.step, act.ref.machine, config, state)
+                say(task, 'start-worker', role=act.role, machine=act.ref.machine, dispatch=ref.dispatch, why='cold')
+            else:
+                workers.resume(task, act.ref, act.step, act.role, st, state)
+                task = ledger.record_sent(task, act.ref, act.step)
+                say(task, 'resume-worker', role=act.role, dispatch=act.ref.dispatch)
             return 0
         else:
             say(task, 'wait', why=act.reason)
             return 0
+    return 0
+
+
+def report(task, config, state: Path, worker: str, run, file: Path) -> int:
+    text = file.read_text()
+    reasons = fmt.check(text, config.format)
+    marker = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-{worker}.json'
+    if not reasons:
+        card = cards.report_card(task, text, file.resolve())
+        wrote = cards.write(state / 'outbox', task, card, config.format, kind='report')
+        say(task, 'relay-report', file=str(cards.path_for(state / 'outbox', task, 'report')), written=wrote)
+        return 0
+    if marker.exists():
+        say(task, 'report-unreadable', reasons=reasons, why='already sent back once; the owner sees the first line and the file')
+        return 1
+    body = state / 'bounced' / f'{marker.stem}.md'
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    body.write_text('Your report is not in the readable format (ADR 0016). Rewrite it and send it again:\n\n'
+                    + ''.join(f'- {r}\n' for r in reasons)
+                    + '\nFirst line: what happened or what is needed. At most 5 bullets. Ids, hashes and paths on a last Refs: line.\n')
+    workers.send(ledger.WorkerRef(dispatch=worker, run=run, machine='local', role='', step=''), f'Report not readable: {task.title}'[:140], body)
+    marker.write_text(json.dumps({'reasons': reasons}))
+    say(task, 'bounce', worker=worker, reasons=reasons)
     return 0
 
 
@@ -90,10 +184,21 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('tick')
     sub.add_parser('doctor')
+    ap_done = sub.add_parser('worker-done')
+    ap_done.add_argument('task')
+    ap_done.add_argument('--role', required=True)
+    ap_done.add_argument('--pr')
+    ap_done.add_argument('--review-page')
+    ap_done.add_argument('--machine', default='local')
     sub.add_parser('status')
     ap_launchd = sub.add_parser('launchd')
     ap_launchd.add_argument('action', choices=('install', 'uninstall'))
     ap_launchd.add_argument('--plist-dir')
+    ap_report = sub.add_parser('report')
+    ap_report.add_argument('task')
+    ap_report.add_argument('--worker', required=True)
+    ap_report.add_argument('--run')
+    ap_report.add_argument('--file', required=True)
     ap_approve = sub.add_parser('approve')
     ap_approve.add_argument('task')
     ap_approve.add_argument('gate', choices=steps.GATES)
@@ -121,10 +226,19 @@ def main(argv=None) -> int:
         if task is None:
             print(f'dispatch: {args.task} has no step label or is not open', file=sys.stderr)
             return 2
+        if args.cmd == 'worker-done':
+            found = {'pr': args.pr, 'review-page': args.review_page,
+                     'review-page-on': args.machine if args.review_page and args.machine != 'local' else None}
+            ledger.record_artifacts(task, {k: v for k, v in found.items() if v}, done_role=args.role)
+            print(json.dumps({'task': task.id, 'action': 'worker-done', 'role': args.role}))
+            return 0
+        if args.cmd == 'report':
+            return report(task, config, Path(args.state), args.worker, args.run, Path(args.file))
         ledger.record_approval(task, args.gate, args.answer, args.by, config)
+        cards.clear(Path(args.state) / 'outbox', task)
         print(json.dumps({'task': task.id, 'action': 'approve', 'gate': args.gate}))
         return 0
-    except (steps.ConfigError, ledger.GateRefused, ledger.GhError) as err:
+    except (steps.ConfigError, ledger.GateRefused, ledger.GhError, workers.OrcaError, cards.CardError) as err:
         print(f'dispatch: {err}', file=sys.stderr)
         return 2
 

@@ -8,6 +8,8 @@ from typing import Optional, Tuple
 
 import yaml
 
+from . import fmt
+
 GATES = ('grill', 'prototype', 'merge')          # the three owner gates (ADR 0001)
 REQUIRES = ('issue-spec', 'pr', 'preview-link', 'review-page')
 KINDS = ('worker', 'owner-gate')
@@ -35,11 +37,25 @@ class Step:
 
 
 @dataclass(frozen=True)
+class Machine:
+    run: Optional[str] = None       # the dispatcher Run for this machine (run_...)
+    max_workers: int = 3
+    gate: Optional[str] = None      # spawn gate script; default $GOD_SPAWN_GATE or GOD's home
+
+
+@dataclass(frozen=True)
 class Config:
     repos: Tuple[str, ...]
     steps: Tuple[Step, ...]
     agent: str
-    runs: dict          # machine -> Run id or None
+    machines: dict      # machine name (local | brother-vm) -> Machine
+    warm_minutes: int = 60            # ADR 0014: resume a non-primary worker finished less than this long ago
+    small_context_tokens: int = 50000  # ... or whose context is under this
+    format: fmt.Limits = fmt.Limits()
+
+    @property
+    def runs(self) -> dict:
+        return {m: v.run for m, v in self.machines.items()}
 
     def step(self, name: str) -> Optional[Step]:
         return next((s for s in self.steps if s.name == name), None)
@@ -95,8 +111,15 @@ def parse(data: dict) -> Config:
     if errors:
         raise ConfigError('dispatcher.yaml: ' + '; '.join(errors))
     machines = data.get('machines') or {'local': {}}
+    for name in machines:
+        if name not in ('local', 'brother-vm'):
+            raise ConfigError(f'dispatcher.yaml: machine "{name}" must be local or brother-vm')
     return Config(repos=tuple(data.get('repos') or ()), steps=tuple(steps), agent=(data.get('worker') or {}).get('agent', 'claude'),
-                  runs={m: (v or {}).get('run') for m, v in machines.items()})
+                  machines={m: Machine(run=(v or {}).get('run'), max_workers=(v or {}).get('max_workers', 3), gate=(v or {}).get('gate'))
+                            for m, v in machines.items()},
+                  warm_minutes=(data.get('resume') or {}).get('warm_minutes', 60),
+                  small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
+                  format=fmt.Limits.from_dict(data.get('format')))
 
 
 def load_config(path=None) -> Config:
@@ -153,6 +176,18 @@ class StartWorker:
 
 
 @dataclass(frozen=True)
+class ResumeWorker:
+    ref: object       # the WorkerRef to message (the primary thread, or a non-primary worker of the step's role)
+    step: str
+    role: str
+
+
+@dataclass(frozen=True)
+class Merge:
+    reason: str
+
+
+@dataclass(frozen=True)
 class Wait:
     reason: str
 
@@ -164,21 +199,49 @@ def met(task, req: str) -> bool:
 
 
 def next_action(task, config: Config, now: float = 0.0):
-    """What the dispatcher does for `task` now. A gate step without its approval gives PostCard, never Move."""
+    """What the dispatcher does for `task` now. A gate step without its approval gives PostCard, never Move or Merge."""
     step = config.step(task.step)
     if step is None:
         return Wait(f'unknown step "{task.step}"')
+    if task.docs_only and step.name in ('verify', 'merge-gate'):
+        return Merge('docs-only PR (ADR 0018)')
     missing = [r for r in step.requires if not met(task, r)]
     if step.kind == 'owner-gate':
         if step.gate in task.approvals:
+            if step.gate == 'merge':
+                return Wait('merge needs pr') if not met(task, 'pr') else Merge('approved:merge')
             return Move(resolve_next(config, step, task.ui), f'{step.gate} approved')
         if missing:
             return Wait(f'{step.name} needs {", ".join(missing)}')
+        if step.gate == 'grill' and not task.workers:
+            return StartWorker('grill', step.name)      # the primary thread runs the grill (ADR 0019)
         return PostCard(step.gate)
     if missing:
         return Wait(f'{step.name} needs {", ".join(missing)}')
-    if any(w.role == step.role and w.dispatch == 'pending' for w in task.workers):
-        return Wait(f'{step.role} worker-start was not confirmed; check Orca and fix the workers block by hand')
-    if any(w.role == step.role for w in task.workers):
-        return Wait(f'{step.role} worker already started')
+    if any(w.dispatch == 'pending' for w in task.workers):
+        return Wait('a worker-start was not confirmed; check Orca and fix the workers block by hand')
+    if step.role == 'verifier':
+        return _verify(task, config, step)
+    if not task.workers:
+        return StartWorker(step.role, step.name)
+    # a non-primary worker of this role gets the message (warm rule, ADR 0014); everything else goes to the primary thread (ADR 0019)
+    ref = next((w for w in reversed(task.workers[1:]) if w.role == step.role), task.primary)
+    if ref.done or step.role in ref.finished:
+        return Move(resolve_next(config, step, task.ui), f'{step.role} done')
+    if step.name in ref.sent:
+        return Wait(f'{ref.role} worker already told about {step.name}')
+    return ResumeWorker(ref, step.name, step.role)
+
+
+def _verify(task, config: Config, step: Step):
+    """The implementor's critic-decide decides whether verify runs; a verifier runs again only when the patch-id changed (ADR 0005)."""
+    if task.critic is None:
+        return Wait('verify waits for critic-decide on the PR')
+    if task.critic == 'small':
+        return Move(resolve_next(config, step, task.ui), 'critic-decide: small, no verify')
+    same = [w for w in task.workers if w.role == step.role and w.patch_id == task.patch]
+    if any(w.done for w in same):
+        return Move(resolve_next(config, step, task.ui), 'verified this patch')
+    if same:
+        return Wait('verifier running on this patch')
     return StartWorker(step.role, step.name)

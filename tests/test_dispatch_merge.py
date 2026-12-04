@@ -1,0 +1,178 @@
+"""#519: verify, review and merge steps through bin/dispatch with fake gh, orca, rsync and ship (the fakes of test_dispatch_tracer)."""
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'tests'))
+from dispatcher import ledger, prs, steps  # noqa: E402
+from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
+from test_dispatch_tracer import issue as tracer_issue  # noqa: E402
+
+
+def issue(comments=(), **kw):
+    """The tracer's issue (each approved:<gate> label with its answer comment) plus extra comments such as the workers block."""
+    made = tracer_issue(**kw)
+    made['comments'] += list(comments)
+    return made
+
+DIFF = 'diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n'
+OTHER = DIFF.replace('x = 2', 'x = 3')
+HEAD1, HEAD2 = 'a' * 40, 'b' * 40
+
+
+def pr(head=HEAD1, files=('a.py',), diff=DIFF):
+    return {'head': head, 'files': list(files), 'diff': diff}
+
+
+def block(workers=(), artifacts=None):
+    body = ledger.WORKERS_MARK + '\n```json\n' + json.dumps({'workers': list(workers), 'artifacts': artifacts or {}}) + '\n```'
+    return {'body': body, 'url': 'https://x/issues/7#issuecomment-55'}
+
+
+def worker(role, step, patch=None, done=False, run='run_0123456789ab'):
+    return {'dispatch': 'ctx_aaaaaaaaaaaa', 'run': run, 'machine': 'local', 'role': role, 'step': step, 'patch_id': patch, 'done': done}
+
+
+class Verify(Dispatch):
+    def decide(self, decision, head=HEAD1):
+        d = self.root / 'godstate'
+        d.mkdir(exist_ok=True)
+        (d / 'critic-decisions.json').write_text(json.dumps({f'{REPO}#12@{head}': {
+            'pr': f'{REPO}#12', 'head': head, 'decision': decision, 'decidedAt': '2026-12-04T10:00:00'}}))
+
+    def verify_issue(self, workers=()):
+        return issue(step='verify', labels=['approved:grill'], comments=[block(workers, {'pr': '12'})])
+
+    def current_patch_id(self, diff=DIFF):
+        import subprocess
+        out = subprocess.run(['git', 'patch-id', '--stable'], input=diff, capture_output=True, text=True).stdout
+        return out.split()[0]
+
+    def test_build_worker_done_moves_to_verify_with_the_pr_recorded(self):
+        self.seed(issue(step='build', labels=['approved:grill'], comments=[block([worker('build', 'build')])]), prs={'12': pr()})
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        again = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(again)], ['move', 'wait'], again.stderr)
+        self.assertEqual(self.labels(), {'step:verify', 'approved:grill'})
+
+    def test_verify_waits_until_critic_decide_has_run(self):
+        self.seed(self.verify_issue(), prs={'12': pr()})
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
+        self.assertEqual(self.calls('orca'), [])
+
+    def test_small_decision_skips_verify(self):
+        self.decide('small')
+        self.seed(self.verify_issue(), prs={'12': pr()})
+        done = self.run_cli('tick')
+        self.assertEqual(self.actions(done)[0]['to'], 'merge-gate')
+        self.assertEqual(self.calls('orca'), [])
+
+    def test_big_decision_starts_one_verifier_on_this_patch(self):
+        self.decide('big')
+        self.seed(self.verify_issue(), prs={'12': pr()})
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker'])
+        self.assertEqual(len(self.calls('orca')), 1)
+        recorded = ledger.parse_block(self.db()['issues'][0]['comments'])[0]
+        self.assertEqual(recorded[0].patch_id, self.current_patch_id())
+
+    def test_a_rebase_with_the_same_patch_id_starts_no_new_verify(self):
+        self.decide('big', HEAD2)
+        verifier = worker('verifier', 'verify', patch=self.current_patch_id())
+        self.seed(self.verify_issue([verifier]), prs={'12': pr(head=HEAD2)})   # the head moved, the patch did not
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
+        self.assertEqual(self.starts(), [])
+
+    def test_a_changed_patch_starts_a_new_verify(self):
+        self.decide('big', HEAD2)
+        verifier = worker('verifier', 'verify', patch=self.current_patch_id(), done=True)
+        self.seed(self.verify_issue([verifier]), prs={'12': pr(head=HEAD2, diff=OTHER)})
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker'])
+        self.assertEqual(len(self.starts()), 1)
+
+    def test_a_finished_verify_of_this_patch_moves_to_the_merge_gate(self):
+        self.decide('big')
+        verifier = worker('verifier', 'verify', patch=self.current_patch_id(), done=True)
+        self.seed(self.verify_issue([verifier]), prs={'12': pr()})
+        done = self.run_cli('tick')
+        self.assertEqual(self.actions(done)[0]['to'], 'merge-gate')
+
+
+class MergeGate(Dispatch):
+    def gate_issue(self, labels=('approved:grill',), artifacts=None):
+        arts = {'pr': '12', 'review-page': '/tmp/page', **(artifacts or {})}
+        return issue(step='merge-gate', labels=list(labels), comments=[block([], arts)])
+
+    def test_without_approved_merge_the_gate_posts_a_card_and_merges_nothing(self):
+        self.seed(self.gate_issue(), prs={'12': pr()})
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['post-card'])
+        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
+        card = json.loads(next((self.home / 'outbox').glob('*.json')).read_text())
+        self.assertIn('/tmp/page', card['refs'])
+
+    def test_approved_merge_runs_ship_merge_on_the_head_then_closes_the_task(self):
+        self.seed(self.gate_issue(), prs={'12': pr()})
+        self.run_cli('tick')
+        self.run_cli('approve', f'{REPO}#7', 'merge', '--answer', 'Merge')
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['merge'])
+        ship = self.calls('ship')
+        self.assertEqual(ship, [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+        self.assertEqual(self.labels(), {'step:done', 'approved:grill', 'approved:merge'})
+        self.assertTrue(self.db()['issues'][0].get('closed'))
+
+    def test_the_merge_refuses_without_approval_whatever_the_caller(self):
+        task = ledger.parse_task(REPO, self.gate_issue())
+        with self.assertRaises(ledger.GateRefused):
+            ledger.require_merge_allowed(task, docs_only=False)
+        ledger.require_merge_allowed(task, docs_only=True)
+
+    def test_a_vm_review_page_is_rsynced_once_before_the_card(self):
+        self.seed(self.gate_issue(artifacts={'review-page': '/home/azuraith/review-staging/app-pr-12', 'review-page-on': 'brother-vm'}),
+                  prs={'12': pr()})
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['post-card'], done.stderr)
+        rsync = self.calls('rsync')
+        mac = str(self.root / 'review-staging' / 'app-pr-12')
+        self.assertEqual(rsync, [['rsync', '-a', 'brother-vm:/home/azuraith/review-staging/app-pr-12/', mac + '/']])
+        card = json.loads(next((self.home / 'outbox').glob('*.json')).read_text())
+        self.assertIn(mac, card['refs'])
+        self.run_cli('tick')
+        self.assertEqual(len(self.calls('rsync')), 1)
+
+    def test_worker_done_from_the_vm_records_the_page_and_its_machine(self):
+        self.seed(issue(step='merge-gate', labels=['approved:grill'], comments=[block([worker('build', 'build')], {'pr': '12'})]),
+                  prs={'12': pr()})
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--review-page', '/vm/page', '--machine', 'brother-vm')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        arts = ledger.parse_block(self.db()['issues'][0]['comments'])[1]
+        self.assertEqual((arts['review-page'], arts['review-page-on']), ('/vm/page', 'brother-vm'))
+
+    def test_docs_only_pr_merges_with_gh_and_no_review_page_or_gate(self):
+        self.seed(issue(step='verify', labels=['approved:grill'], comments=[block([], {'pr': '12'})]),
+                  prs={'12': pr(files=('docs/adr/0021.md', 'README.md', 'plans/x.txt'))})
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['merge'], done.stderr)
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge', '--match-head-commit', HEAD1]])
+        self.assertEqual(self.calls('ship'), [])
+        self.assertEqual(self.calls('orca'), [])
+
+    def test_a_pr_with_one_code_file_is_not_docs_only(self):
+        self.assertTrue(prs.docs_only(['docs/a.txt', 'x.md', 'plans/p/q.json']))
+        self.assertFalse(prs.docs_only(['docs/a.md', 'bin/dispatch']))
+        self.assertFalse(prs.docs_only([]))
+
+
+if __name__ == '__main__':
+    unittest.main()

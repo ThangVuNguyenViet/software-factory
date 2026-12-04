@@ -15,7 +15,9 @@ def waiting_on(task, config) -> str:
         return f'a {act.role} worker to start'
     if isinstance(act, steps.Move):
         return f'the next tick, which moves it to {act.to}'
-    if act.reason.endswith('worker already started'):
+    if isinstance(act, steps.ResumeWorker):
+        return f'the next tick, which tells the {act.ref.role} worker about {act.step}'
+    if act.reason.endswith('worker already started') or 'already told about' in act.reason:
         return f'the {step.role} worker to finish'
     return act.reason
 
