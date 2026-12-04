@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Optional, Tuple
 
-from . import steps as stepmod
+from . import retro as retromod, steps as stepmod
 
 WORKERS_MARK = '<!-- dispatch:workers -->'
 STATE_MARK = '<!-- dispatch:state -->'   # a state comment (ADR 0023)
@@ -71,6 +71,8 @@ class Task:
     states: Tuple[dict, ...] = ()   # state comments, oldest first: {at, text} (ADR 0023)
     pinned: bool = False            # label pin: the Mac only
     fix: bool = False               # label fix: a failure issue (#560); a failure inside its run files nothing
+    friction: Tuple[str, ...] = ()  # why the task was hard (dispatcher/retro.py); read from the issue
+    retro: bool = False             # a retro task: label retro; it gets no retro of its own
     returns: Tuple[str, ...] = ()   # why each return to an earlier step happened since the owner last reset the count (#559)
     stopped: bool = False           # label needs:owner: the task hit max_rework and waits for the owner
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
@@ -178,6 +180,7 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
                 body=issue.get('body') or '', step=steps[0], ui='ui' in labels, step_labels=steps,
                 stopped=STOPPED in labels, returns=returns_of(comments, config),
                 machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, fix='fix' in labels,
+                friction=tuple(retromod.friction(comments, labels)), retro='retro' in labels,
                 approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
     try:
         workers, artifacts, cid = parse_block(comments)
