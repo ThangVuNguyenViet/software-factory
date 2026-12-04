@@ -4,7 +4,6 @@ repos:
   - ThangVuNguyenViet/software-factory
   - ThangVuNguyenViet/baron
   - ThangVuNguyenViet/braise
-  - ThangVuNguyenViet/travel
   - Braise-Lab/carehub
   - Braise-Lab/kfc
   - Braise-Lab/recsys
@@ -16,8 +15,8 @@ machines:
   # run: the dispatcher Run for this machine (run_...), passed to worker-start --run when set; max_workers: parallel workers on it;
   # gate: its spawn gate script (default $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh), run as `sh <gate> <machine>`.
   # wt_cap: repo checkouts on that machine; every tick runs libexec/wt-cap on each (the VM over ssh), so merged worktrees are deleted (sf#521).
-  local:      { run: run_9846c507a3d5, max_workers: 3, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/travel", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
-  brother-vm: { run: run_9846c507a3d5, max_workers: 6, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/travel", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
+  local:      { run: run_9846c507a3d5, max_workers: 3, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
+  brother-vm: { run: run_9846c507a3d5, max_workers: 6, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
 # Workers are Pi in Orca (owner, 4 Dec): Sonnet 5.5 at medium effort; a role may override agent, model or effort (worker-start --agent --model --effort).
 worker:
   agent: pi
