@@ -27,7 +27,7 @@ class Sync(Dispatch):
         targets = [c[-1] for c in sent]
         self.assertIn('brother-vm:~/AGENTS.md', targets)
         self.assertIn('brother-vm:~/.agents/skills/', targets)
-        self.assertIn('brother-vm:~/Workspace/software-factory/skills/', targets)
+        self.assertNotIn('brother-vm:~/Workspace/software-factory/skills/', targets)   # a git checkout is pulled, never synced
         self.assertTrue(all('c' in c[1] for c in sent))                 # -c: content, not mtime
         self.assertFalse(any(c[-1].startswith('local:') for c in self.rsyncs()))
 
