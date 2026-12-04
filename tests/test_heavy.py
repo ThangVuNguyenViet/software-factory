@@ -81,7 +81,7 @@ class Heavy(unittest.TestCase):
 
     def test_command_and_children_run_at_nice_10(self):
         out = os.path.join(self.dir, 'nice')
-        p = self.heavy('a', 'sh', '-c', f'(nice > {out}.child); nice > {out}')
+        p = self.heavy('a', 'sh', '-c', f'(ps -o ni= -p $$ > {out}.child); ps -o ni= -p $$ > {out}')
         self.assertEqual(p.wait(10), 0)
         self.assertEqual(Path(out).read_text().strip(), '10')
         self.assertEqual(Path(out + '.child').read_text().strip(), '10')
