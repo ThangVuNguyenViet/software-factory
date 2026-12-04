@@ -60,3 +60,57 @@ class Host(Dispatch):
     def test_launchd_runs_ensure_loop_and_the_dry_run_agent_still_ticks(self):
         self.assertEqual(launchd.build()['ProgramArguments'][-1], 'ensure-loop')
         self.assertEqual(launchd.build(dry_run=True)['ProgramArguments'][-2:], ['tick', '--dry-run'])
+
+
+class UpdateCode(Host):
+    """4 Dec 2026: the loop is one long-lived process, so merged code and dispatcher.yaml edits never took effect."""
+    def repo(self):
+        import subprocess
+        base = self.root / 'code'
+        remote, work = base / 'remote.git', base / 'work'
+        g = lambda cwd, *a: subprocess.run(['git', '-c', 'user.email=t@t', '-c', 'user.name=t', *a], cwd=cwd, check=True, capture_output=True)
+        base.mkdir()
+        g(base, 'init', '-q', '--bare', '-b', 'main', str(remote))
+        g(base, 'clone', '-q', str(remote), str(work))
+        g(work, 'checkout', '-q', '-b', 'main')
+        (work / 'a').write_text('1')
+        g(work, 'add', '.'); g(work, 'commit', '-qm', 'one'); g(work, 'push', '-q', '-u', 'origin', 'main')
+        other = base / 'other'
+        g(base, 'clone', '-q', str(remote), str(other))
+        return work, other, g
+
+    def test_a_new_commit_on_main_is_pulled_and_reported(self):
+        work, other, g = self.repo()
+        self.assertFalse(host.update_code(work))
+        (other / 'a').write_text('2')
+        g(other, 'commit', '-qam', 'two'); g(other, 'push', '-q')
+        self.assertTrue(host.update_code(work))
+        self.assertEqual((work / 'a').read_text(), '2')
+
+    def test_a_dirty_checkout_is_left_alone(self):
+        work, other, g = self.repo()
+        (other / 'a').write_text('2')
+        g(other, 'commit', '-qam', 'two'); g(other, 'push', '-q')
+        (work / 'a').write_text('local')
+        self.assertFalse(host.update_code(work))
+        self.assertEqual((work / 'a').read_text(), 'local')
+
+    def test_the_loop_restarts_when_main_moved(self):
+        self.orca_env(ORCA_TERMINAL_HANDLE='term_1')
+        restarted = []
+        orig = host.update_code
+        host.update_code = lambda root=None: True
+        self.addCleanup(setattr, host, 'update_code', orig)
+        orig_bind = host.bind_runs
+        host.bind_runs = lambda config: []           # never touch the real orca from a unit test
+        self.addCleanup(setattr, host, 'bind_runs', orig_bind)
+        class Stop(Exception):
+            pass
+        def restart():
+            restarted.append(1)
+            raise Stop()
+        from dispatcher import steps
+        cfg = steps.load_config(str(self.config))
+        with self.assertRaises(Stop):
+            host.loop(cfg, self.home, lambda c, s: None, every=0, restart=restart)
+        self.assertEqual(restarted, [1])

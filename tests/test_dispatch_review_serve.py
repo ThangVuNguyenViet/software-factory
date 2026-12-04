@@ -166,7 +166,8 @@ class Answer(Dispatch):
         tick = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(tick)], ['wait'], tick.stderr)   # the note was this round's message
         self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), 1)
-        self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', '/tmp/page2')
+        self.critic_decided()
+        self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
         again = self.run_cli('tick')
         self.assertEqual(self.actions(again)[0], {'task': f'{REPO}#7', 'action': 'move', 'to': 'verify'})
 
@@ -219,6 +220,17 @@ class Open(Dispatch):
         code, out = post(opened + 'answer', {'choice': 'merge'})
         self.assertEqual((code, out['ok']), (200, True), out)
         self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+
+    def test_a_page_recorded_as_its_index_html_is_still_served_with_buttons(self):
+        page = self.root / 'page'
+        page.mkdir()
+        (page / 'index.html').write_text('<html><body>x</body></html>')
+        self.seed(issue(step='merge-gate', labels=['approved:grill'],
+                        comments=[block([], {'pr': '12', 'review-page': str(page / 'index.html')})]), prs={'12': pr()})
+        self.run_cli('tick')
+        opened = self.calls('open')[0][-1]
+        self.assertRegex(opened, r'^http://localhost:\d+/[\w-]+/$')
+        self.assertIn('owner-answer', urllib.request.urlopen(opened).read().decode())
 
     def serve(self, tail=''):
         page = self.root / 'page'

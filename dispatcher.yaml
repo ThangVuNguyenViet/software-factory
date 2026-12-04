@@ -4,7 +4,6 @@ repos:
   - ThangVuNguyenViet/software-factory
   - ThangVuNguyenViet/baron
   - ThangVuNguyenViet/braise
-  - ThangVuNguyenViet/travel
   - Braise-Lab/carehub
   - Braise-Lab/kfc
   - Braise-Lab/recsys
@@ -16,8 +15,8 @@ machines:
   # run: the dispatcher Run for this machine (run_...), passed to worker-start --run when set; max_workers: parallel workers on it;
   # gate: its spawn gate script (default $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh), run as `sh <gate> <machine>`.
   # wt_cap: repo checkouts on that machine; every tick runs libexec/wt-cap on each (the VM over ssh), so merged worktrees are deleted (sf#521).
-  local:      { run: run_9846c507a3d5, max_workers: 3, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/travel", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
-  brother-vm: { run: run_9846c507a3d5, max_workers: 6, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/travel", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
+  local:      { run: run_9846c507a3d5, max_workers: 3, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
+  brother-vm: { run: run_9846c507a3d5, max_workers: 6, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
 # Workers are Pi in Orca (owner, 4 Dec): Sonnet 5.5 at medium effort; a role may override agent, model or effort (worker-start --agent --model --effort).
 worker:
   agent: pi
@@ -36,8 +35,7 @@ steps:
   - { name: merge-gate,     kind: owner-gate, gate: merge, requires: [pr, review-page], next: done, rework: build }
 max_rework: 3   # returns to a step (failed verify, Send back) before the task stops with needs:owner and a card (#559)
 resume: { warm_minutes: 60, small_context_tokens: 50000 }   # ADR 0014, for non-primary workers; the primary thread always resumes (ADR 0019)
-sync:   # #578: the Mac is the source; each tick copies these to every other machine (rsync, by content), doctor reports what differs
+sync:   # git checkouts (software-factory itself) are never synced: each machine pulls them, and rsync -L turned their symlinks into folders. #578: the Mac is the source; each tick copies these to every other machine (rsync, by content), doctor reports what differs
   - ~/AGENTS.md
   - ~/.agents/skills
-  - ~/Workspace/software-factory/skills
 retro: { sample: 5 }   # #561: on merge about one task in five gets a retro worker (friction always); 0 turns it off; dispatcher/retro.py

@@ -22,7 +22,7 @@ class Focus(Dispatch):
     def ready(self, labels=(), machine='local'):
         self.seed(issue(labels=[*labels, f'on:{machine}']))
         self.run_cli('tick')
-        self.run_cli('grill-ready', f'{REPO}#7', '--url', URL)
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', URL, '--session', self.grill_session())
 
     def test_a_ready_grill_page_opens_once(self):
         self.ready()
