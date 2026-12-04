@@ -11,7 +11,7 @@ import yaml
 from . import fmt
 
 GATES = ('grill', 'prototype', 'merge')          # the three owner gates (ADR 0001)
-REQUIRES = ('issue-spec', 'pr', 'preview-link', 'review-page')
+REQUIRES = ('issue-spec', 'pr', 'preview-link', 'review-page', 'grill-page')
 KINDS = ('worker', 'owner-gate')
 KEYS = {'name', 'kind', 'role', 'gate', 'when', 'requires', 'next', 'rework', 'on_fail', 'max_rounds', 'escalate_to'}
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / 'dispatcher.yaml'
@@ -205,6 +205,8 @@ def next_action(task, config: Config, now: float = 0.0):
         return Wait(f'unknown step "{task.step}"')
     if task.docs_only and step.name in ('verify', 'merge-gate'):
         return Merge('docs-only PR (ADR 0018)')
+    if step.role == 'prototype' and 'prototype' in task.approvals:
+        return Move(resolve_next(config, step, task.ui), 'prototype approved in the design session (ADR 0021)')
     missing = [r for r in step.requires if not met(task, r)]
     if step.kind == 'owner-gate':
         if step.gate in task.approvals:
@@ -215,6 +217,8 @@ def next_action(task, config: Config, now: float = 0.0):
             return Wait(f'{step.name} needs {", ".join(missing)}')
         if step.gate == 'grill' and not task.workers:
             return StartWorker('grill', step.name)      # the primary thread runs the grill (ADR 0019)
+        if step.gate == 'grill' and not met(task, 'grill-page'):
+            return Wait('the grill thread has not said its page is up (dispatch grill-ready)')
         return PostCard(step.gate)
     if missing:
         return Wait(f'{step.name} needs {", ".join(missing)}')

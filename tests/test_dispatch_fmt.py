@@ -128,8 +128,10 @@ class Bounce(Dispatch):
 
     def test_a_gate_card_with_a_raw_marker_title_is_refused_before_it_is_written(self):
         self.seed(issue(title='<!-- god-review-spec --> Spec'))
+        self.run_cli('tick')
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/')
         done = self.run_cli('tick')
-        errors = [a for a in self.actions(done) if a['action'] == 'error']      # the grill thread starts; the card is refused
+        errors = [a for a in self.actions(done) if a['action'] == 'error']      # the grill thread is up; the card is refused
         self.assertIn('raw spec text', errors[0]['why'])
         self.assertFalse((self.home / 'outbox').exists() and list((self.home / 'outbox').glob('*.json')))
 

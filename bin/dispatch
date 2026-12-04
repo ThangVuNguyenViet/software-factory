@@ -6,6 +6,7 @@
   dispatch status [--config F]                                 every task, its step, machine and what it waits on (passes fmt.check)
   dispatch launchd install|uninstall [--plist-dir D]           the launchd agent: tick at login and every 10 minutes
   dispatch approve <owner/repo#n> <gate> --answer TEXT [--by W] record the owner's answer: label approved:<gate> plus the answer comment
+  dispatch grill-ready <owner/repo#n> --url URL                the grill thread's page is up: the next tick posts the one-line "Grill ready" card
   dispatch worker-done <owner/repo#n> --role R [--pr N] [--review-page PATH] [--machine local|brother-vm]
                                                                record a worker's worker_done: the role is done, its PR and review page are kept
   dispatch report <owner/repo#n> --worker CTX --file F [--run R] check a worker's report against the readable format (dispatcher/fmt.py):
@@ -260,6 +261,9 @@ def main(argv=None) -> int:
     ap_launchd = sub.add_parser('launchd')
     ap_launchd.add_argument('action', choices=('install', 'uninstall'))
     ap_launchd.add_argument('--plist-dir')
+    ap_ready = sub.add_parser('grill-ready')
+    ap_ready.add_argument('task')
+    ap_ready.add_argument('--url', required=True)
     ap_report = sub.add_parser('report')
     ap_report.add_argument('task')
     ap_report.add_argument('--worker', required=True)
@@ -312,6 +316,10 @@ def main(argv=None) -> int:
                      'review-page-on': args.machine if args.review_page and args.machine != 'local' else None}
             ledger.record_artifacts(task, {k: v for k, v in found.items() if v}, done_role=args.role)
             print(json.dumps({'task': task.id, 'action': 'worker-done', 'role': args.role}))
+            return 0
+        if args.cmd == 'grill-ready':
+            ledger.record_artifacts(task, {'grill-page': args.url})
+            print(json.dumps({'task': task.id, 'action': 'grill-ready'}))
             return 0
         if args.cmd == 'report':
             return report(task, config, Path(args.state), args.worker, args.run, Path(args.file))

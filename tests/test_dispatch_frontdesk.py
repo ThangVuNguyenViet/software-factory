@@ -43,6 +43,32 @@ class FrontDesk(Dispatch):
         self.seed(issue())
         self.run_cli('tick')
 
+    def started_with_confirm_card(self):
+        """A task at a gate whose card carries one confirm ask (the review page's Merge card has the same shape)."""
+        from dispatcher import cards
+        self.started()
+        (self.home / 'outbox').mkdir(parents=True, exist_ok=True)
+        card = {'task': f'{REPO}#7', 'title': 'Add the export button', 'gate': 'grill', 'context': 'Add the export button\nStep: grill.',
+                'asks': [{'question': 'Start work on "Add the export button"?', 'recommended': 0,
+                          'options': [{'label': 'Go', 'detail': 'start'}, {'label': 'Change', 'detail': 'say what'},
+                                      {'label': 'Hold', 'detail': 'not now'}]}], 'files': [], 'refs': []}
+        cards.write(self.home / 'outbox', type('T', (), {'repo': REPO, 'number': 7})(), card)
+
+    def test_the_grill_ready_card_is_one_needs_you_item_with_the_link_and_no_ask(self):
+        self.started()
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/?t=x')
+        self.run_cli('tick')
+        done = self.run_cli('post-cards')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        sets = self.calls('orca', 'bot', 'item', 'set')
+        self.assertEqual(len(sets), 1)
+        call = sets[0]
+        self.assertEqual(call[call.index('--status') + 1], 'needs-you')
+        self.assertIn('Grill ready: Add the export button', call[call.index('--comment') + 1])
+        self.assertIn('http://localhost:4317/?t=x', call[call.index('--comment') + 1])
+        self.assertNotIn('--ask', call)
+        self.assertEqual(self.run_cli('post-cards').stdout, '')
+
     def test_worker_done_mail_records_the_role_and_ticks_without_a_model(self):
         self.started()
         done = self.run_stdin(mail())
@@ -70,7 +96,7 @@ class FrontDesk(Dispatch):
         self.assertTrue(self.actions(done)[0]['handled'])
 
     def test_a_card_becomes_one_item_with_its_options_and_is_posted_once(self):
-        self.started()
+        self.started_with_confirm_card()
         first = self.run_cli('post-cards')
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertEqual(self.calls('orca', 'bot', 'item', 'add')[0][-3:-1], ['--title', 'Add the export button'])
@@ -94,7 +120,7 @@ class FrontDesk(Dispatch):
         self.assertIn(str(report), comment)
 
     def test_orcas_tip_is_reported_not_swallowed(self):
-        self.started()
+        self.started_with_confirm_card()
         db = self.db()
         db['orca']['tip'] = 'long_question'
         self.state_file.write_text(json.dumps(db))
@@ -102,7 +128,7 @@ class FrontDesk(Dispatch):
         self.assertIn('long_question', self.actions(done)[0]['tip'])
 
     def test_go_answer_records_the_approval_for_the_cards_gate_then_ticks(self):
-        self.started()
+        self.started_with_confirm_card()
         self.run_cli('post-cards')
         done = self.run_cli('reply', '--item', '1', '--answer', 'Go (recommended)', '--event', 'e1')
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -110,7 +136,7 @@ class FrontDesk(Dispatch):
         self.assertIn('approved:grill', self.labels())
 
     def test_the_same_event_twice_approves_once(self):
-        self.started()
+        self.started_with_confirm_card()
         self.run_cli('post-cards')
         self.run_cli('reply', '--item', '1', '--answer', 'Go', '--event', 'e1')
         before = len(self.calls('gh', 'issue', 'comment'))
@@ -119,7 +145,7 @@ class FrontDesk(Dispatch):
         self.assertEqual(len(self.calls('gh', 'issue', 'comment')), before)
 
     def test_change_and_hold_pass_no_gate(self):
-        self.started()
+        self.started_with_confirm_card()
         self.run_cli('post-cards')
         for label in ('Change', 'Hold (recommended)'):
             done = self.run_cli('reply', '--item', '1', '--answer', label)
@@ -127,7 +153,7 @@ class FrontDesk(Dispatch):
         self.assertNotIn('approved:grill', self.labels())
 
     def test_free_text_is_not_handled_and_records_nothing(self):
-        self.started()
+        self.started_with_confirm_card()
         self.run_cli('post-cards')
         done = self.run_cli('reply', '--item', '1', '--answer', 'Go ahead but only the CSV part', '--event', 'e9')
         self.assertFalse(self.actions(done)[0]['handled'])

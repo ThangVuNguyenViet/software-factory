@@ -10,7 +10,7 @@ def waiting_on(task, config) -> str:
     act = steps.next_action(task, config)
     step = config.step(task.step)
     if isinstance(act, steps.PostCard):
-        return f'your answer at the {act.gate} gate'
+        return f'your answer at the {act.gate} gate' if act.gate != 'grill' else 'your answer on the grill page'
     if isinstance(act, steps.StartWorker):
         return f'a {act.role} worker to start'
     if isinstance(act, steps.Move):
