@@ -149,7 +149,7 @@ class Dispatch(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.bin = self.root / 'bin'
         self.bin.mkdir()
         for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL)):

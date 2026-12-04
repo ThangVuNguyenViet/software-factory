@@ -1,6 +1,7 @@
 """libexec/wt-cap: deletes only merged, clean, pushed worktrees (ADR 0011, sf#521). Real git in temp dirs."""
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ def git(cwd, *a):
 class WtCap(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.tmp.name = os.path.realpath(self.tmp.name)
         t = Path(self.tmp.name)
         self.remote, self.repo = t / 'remote.git', t / 'repo'
         git(t, 'init', '--bare', '-b', 'main', str(self.remote))
@@ -67,14 +69,14 @@ class WtCap(unittest.TestCase):
 
     def test_orca_failure_falls_back_to_git(self):
         p = self.worktree('done')
-        env = dict(os.environ, WT_CAP_GH=str(self.gh), MERGED_BRANCH='done', WT_CAP_ORCA='/bin/false')
+        env = dict(os.environ, WT_CAP_GH=str(self.gh), MERGED_BRANCH='done', WT_CAP_ORCA=shutil.which('false'))
         out = subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--orca'], capture_output=True, text=True, env=env).stdout
         self.assertIn('deleted', out)
         self.assertFalse(p.exists())
 
     def test_orca_never_removes_a_refused_worktree(self):
         p = self.worktree('open')
-        env = dict(os.environ, WT_CAP_GH=str(self.gh), WT_CAP_ORCA='/bin/true')
+        env = dict(os.environ, WT_CAP_GH=str(self.gh), WT_CAP_ORCA=shutil.which('true'))
         subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--orca'], capture_output=True, text=True, env=env)
         self.assertTrue(p.exists())
 
