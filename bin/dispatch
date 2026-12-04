@@ -93,7 +93,7 @@ def tick_task(task, config, state, tasks=()) -> int:
         return 0
     back = ledger.missing_gate_step(task, config)
     if back:
-        task = ledger.revert(task, back, f'{task.step} set without approval; back at the gate')
+        task = ledger.revert(task, back, f'{task.step} set without approval; back at the gate', config)
         say(task, 'revert', to=back)
     primary = task.primary if task.primary and task.primary.dispatch != ledger.PENDING else None
     primary_status = workers.status(primary) if primary else None
