@@ -18,7 +18,7 @@ state()
 spec = load_spec()
 every = every_ticket()
 # GOD owns the launches (owner, 2026-12-03): its bin/queue.mjs holds a start on its spawn gate (memory, CPU, disk; no worker count
-# since 2026-12-04 unless autostart.max_running is set), and drops a second start of a running ticket. The loop has no cheap view of Orca's workers, so it counts none.
+# since 2026-12-04 unless autostart.max_running is set; a held Mac start spills to brother-vm when the VM has room, libexec/spill.py), and drops a second start of a running ticket. The loop has no cheap view of Orca's workers, so it counts none.
 running = []
 fresh, stale = proposal(sweep(every, len(running))['startable'], pull_requests())
 cache, pending = load_json(CACHE), load_json(PENDING)
