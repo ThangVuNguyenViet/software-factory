@@ -16,7 +16,7 @@
                                                                a small one in one round, ADR 0013); then a tick runs at once and posts the one-line "Grill ready" card
   dispatch verify-failed <owner/repo#n> --why TEXT            the verifier found a problem: the task goes back to build (the on_fail edge); after max_rework
                                                                returns (failed verifies and Send backs, dispatcher.yaml) it stops with needs:owner and one card
-  dispatch worker-done <owner/repo#n> --role R [--pr N] [--review-page PATH] [--machine local|brother-vm]
+  dispatch worker-done <owner/repo#n> --role R [--pr N] [--review-page PATH] [--machine <name from dispatcher.yaml>]
                                                                record a worker's worker_done: the role is done, its PR and review page are kept; refused for a build
                                                                with a non-docs PR whose page is not index.html built by bin/ship review-page ("Review: none" means
                                                                no critic, never no page); then a tick runs at once (so do grill-ready and approve; poll stays the truth)
@@ -38,7 +38,7 @@
                                                                send-back sends the note to the primary thread, hold records it
   dispatch review-reply <owner/repo#n> --text T [--to ID]      the primary thread's reply to a comment on the review page; the page shows it
                                                                a known failure (escalation mail: network, no worker_done, worker-start refused, setup) is handled too: #560
-  dispatch doctor [--config F]                                 validate dispatcher.yaml; report `sync:` paths that differ on another machine (exit 1)
+  dispatch doctor [--config F]                                 validate dispatcher.yaml; report `sync:` paths that differ and, per machine, reachable / tools / auth / repos (exit 1)
   (tick also starts the weekly wiki-lint worker, dispatcher/wiki.py: libexec/god-wiki lint on <state>/wiki, #562)
 
 A failed run becomes one issue labelled `fix` (dispatcher/fixes.py, #560): from escalation mail, a stuck worker or a tick error, deduped by
@@ -61,7 +61,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askrelay, cards, checks, dryrun, fixes, fmt, focus, frontdesk, host, launchd, ledger, merge, pages, place, prs, retro, reviewserve, sdlcsync, status, steps, sync, wiki, workers, wtcap  # noqa: E402
+    from dispatcher import adopt as adoptmod, askrelay, cards, checks, dryrun, fixes, fmt, focus, frontdesk, host, launchd, ledger, merge, pages, place, prs, retro, reviewserve, sdlcsync, status, steps, sync, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -190,7 +190,7 @@ def start_retro(task, config, state, tasks):
     wanted, why = retro.decide(task, config.retro_sample)
     if not wanted:
         return
-    where = place.place(task, place.read(config, tasks))
+    where = place.place(task, place.read(config, tasks, state))
     if where == place.HOLD:
         say(task, 'retro-skipped', why='no machine open')
         return
@@ -438,7 +438,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             open_for_owner(task, act.gate, state)
             return 0
         elif isinstance(act, steps.StartWorker):
-            where = place.place(task, place.read(config, tasks))
+            where = place.place(task, place.read(config, tasks, state))
             if where == place.HOLD:
                 say(task, 'wait', why='held: no machine open (gate or max_workers); starts on the next tick with room')
                 return 0
@@ -695,6 +695,10 @@ def main(argv=None) -> int:
                 for line in lines:
                     print(f'drift: {line}')
                 code = 1 if lines else 0
+                good, rows = machinecheck.report(config)
+                for row in rows:
+                    print(row)
+                code = 1 if (lines or not good) else 0
             return code
         if args.cmd == 'launchd':
             if args.action == 'install':

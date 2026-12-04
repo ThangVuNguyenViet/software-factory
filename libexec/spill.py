@@ -44,7 +44,7 @@ def ask_gate(gate, target):
     return done.returncode == 0, line
 
 
-def place(target=LOCAL, pin=False, gate=None):
+def place(target=LOCAL, pin=False, gate=None, spill_to=(VM,)):
     """Where the job starts, and the gate lines read: (LOCAL | VM | HOLD, [line, ...])."""
     gate = gate or default_gate()
     allowed, line = ask_gate(gate, target)
@@ -53,19 +53,23 @@ def place(target=LOCAL, pin=False, gate=None):
         return target, lines
     if target != LOCAL or pin:
         return HOLD, lines
-    allowed, line = ask_gate(gate, VM)
-    lines.append(line)
-    return (VM if allowed else HOLD), lines
+    for other in spill_to:      # any number of machines: the first whose gate allows
+        allowed, line = ask_gate(gate, other)
+        lines.append(line)
+        if allowed:
+            return other, lines
+    return HOLD, lines
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description='Place a job: the Mac, the VM when the Mac holds, or hold.')
-    p.add_argument('--target', default=LOCAL, choices=[LOCAL, VM], help='the machine the job asked for (default local)')
+    p.add_argument('--target', default=LOCAL, help='the machine the job asked for (default local): local or a machine in dispatcher.yaml')
+    p.add_argument('--spill-to', default=VM, help='comma-separated machines a held local job may spill to, in order (default brother-vm)')
     p.add_argument('--pin', action='store_true', help='the job needs this machine: never spill')
     p.add_argument('--gate', help='spawn gate script (default $GOD_SPAWN_GATE or GOD home)')
     p.add_argument('--json', action='store_true')
     a = p.parse_args(argv)
-    where, lines = place(a.target, a.pin, a.gate)
+    where, lines = place(a.target, a.pin, a.gate, tuple(m for m in a.spill_to.split(',') if m))
     if a.json:
         print(json.dumps({'placement': where, 'asked': a.target, 'pinned': a.pin, 'gate': lines}))
     else:

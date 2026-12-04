@@ -14,9 +14,11 @@ repos:
 machines:
   # run: the dispatcher Run for this machine (run_...), passed to worker-start --run when set; max_workers: parallel workers on it;
   # gate: its spawn gate script (default $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh), run as `sh <gate> <machine>`.
+  # my-pc is a Windows PC whose ssh lands in WSL Ubuntu (#606); any number of machines may be listed, placement picks by headroom across all of them.
   # wt_cap: repo checkouts on that machine; every tick runs libexec/wt-cap on each (the VM over ssh), so merged worktrees are deleted (sf#521).
   local:      { run: run_9846c507a3d5, max_workers: 3, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
   brother-vm: { run: run_9846c507a3d5, max_workers: 6, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
+  my-pc:      { run: run_9846c507a3d5, max_workers: 4, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
 # Workers are Pi in Orca (owner, 4 Dec): Sonnet 5.5 at medium effort; a role may override agent, model or effort (worker-start --agent --model --effort).
 worker:
   agent: pi

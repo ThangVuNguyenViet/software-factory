@@ -4,7 +4,7 @@ independent critic, and for a big PR it starts that critic (owner, 2026-12-04: "
 
   critic-decide --pr OWNER/REPO#N --decision big|small --why "<size and risk, in a sentence or two>"
                 [--implementor-dispatch ctx_...] [--ticket URL] [--spec-ref REF] [--ui]
-                [--head SHA] [--branch BRANCH] [--item N] [--repo SELECTOR] [--target local|brother-vm] [--from HANDLE] [--json]
+                [--head SHA] [--branch BRANCH] [--item N] [--repo SELECTOR] [--target local|<machine in dispatcher.yaml>] [--from HANDLE] [--json]
 
 The decision is the implementor's, made by reading its own diff: size, and the risk of what it touches (services, APIs, data models, queues,
 workflows, dataflow, auth, money, screens). This script has no threshold and never overrides it; it only records the PR's line and file counts
@@ -208,7 +208,7 @@ def main(argv=None):
     p.add_argument('--ui', action='store_true', help='the diff changes screens: the critic also reviews the app UI')
     p.add_argument('--item', help='GOD item to link the critic to, if any')
     p.add_argument('--repo', help='Orca repo selector (default: the Orca repo whose origin is the PR repo)')
-    p.add_argument('--target', default='local', help='machine for the critic: local (default) or brother-vm')
+    p.add_argument('--target', default='local', help='machine for the critic: local (default) or a machine named in dispatcher.yaml (brother-vm, my-pc)')
     p.add_argument('--from', dest='from_', help='coordinator handle the critic reports to (default: this session)')
     p.add_argument('--json', action='store_true', help='print the recorded decision as JSON')
     a = p.parse_args(argv)

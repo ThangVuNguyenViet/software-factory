@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import difflib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
@@ -71,7 +72,7 @@ class Config:
     repos: Tuple[str, ...]
     steps: Tuple[Step, ...]
     worker: Worker
-    machines: dict      # machine name (local | brother-vm) -> Machine
+    machines: dict      # machine name (local, or an ssh host: brother-vm, my-pc, ...) -> Machine
     roles: dict = None                # role -> Worker, each one the default worker with that role's own keys on top
     warm_minutes: int = 60            # ADR 0014: resume a non-primary worker finished less than this long ago
     small_context_tokens: int = 50000  # ... or whose context is under this
@@ -155,8 +156,8 @@ def parse(data: dict) -> Config:
         raise ConfigError('dispatcher.yaml: max_rework must be a whole number of 1 or more')
     machines = data.get('machines') or {'local': {}}
     for name in machines:
-        if name not in ('local', 'brother-vm'):
-            raise ConfigError(f'dispatcher.yaml: machine "{name}" must be local or brother-vm')
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', name):
+            raise ConfigError(f'dispatcher.yaml: machine "{name}" must be local or an ssh host name (letters, digits, . _ -)')
     block = dict(data.get('worker') or {})
     per_role = block.pop('roles', None) or {}
     worker = parse_worker(block, Worker(), 'worker')
