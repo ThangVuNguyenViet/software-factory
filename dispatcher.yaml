@@ -19,3 +19,4 @@ steps:
   - { name: verify,         kind: worker, role: verifier, requires: [pr], on_fail: build, max_rounds: 3, escalate_to: merge-gate, next: merge-gate }
   - { name: merge-gate,     kind: owner-gate, gate: merge, requires: [pr, review-page], next: done, rework: build }
 resume: { warm_minutes: 60, small_context_tokens: 50000 }   # ADR 0014, for non-primary workers; the primary thread always resumes (ADR 0019)
+retro: { sample: 5 }   # #561: on merge about one task in five gets a retro worker (friction always); 0 turns it off; dispatcher/retro.py

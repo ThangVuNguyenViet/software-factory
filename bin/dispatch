@@ -45,7 +45,7 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from dispatcher import adopt as adoptmod, cards, dryrun, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, reviewserve, status, steps, workers, wtcap  # noqa: E402
+from dispatcher import adopt as adoptmod, cards, dryrun, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, retro, reviewserve, status, steps, workers, wtcap  # noqa: E402
 
 
 def say(task, action, **info):
@@ -94,6 +94,20 @@ def start_pending(task, role, step, machine, config, state, patch_id=None):
         raise
     ref = replace(ref, patch_id=patch_id)
     return ledger.record_worker(task, ref), ref
+
+
+def start_retro(task, config, state, tasks):
+    """#561: on merge, a retro worker for the tasks with friction and for a sample of the rest. It runs where the task ran (its session
+    lives there). No retro when no machine is open: the next merge is the next chance, nothing is queued."""
+    wanted, why = retro.decide(task, config.retro_sample)
+    if not wanted:
+        return
+    where = place.place(task, place.read(config, tasks))
+    if where == place.HOLD:
+        say(task, 'retro-skipped', why='no machine open')
+        return
+    ref = workers.start(task, 'retro', 'retro', config.agent, where, config.runs.get(where), state, why)
+    say(task, 'start-retro', machine=where, dispatch=ref.dispatch, why=why)
 
 
 def read_pr(task):
@@ -270,6 +284,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             focus.close(state, task)
             reviewserve.stop(state, task)
             say(task, 'merge', head=task.head, via=merge.command(task.repo, task.artifacts['pr'], task.head, task.docs_only)[1])
+            start_retro(task, config, state, tasks)
             return 0
         elif isinstance(act, steps.PostCard):
             task = fetch_page(task)

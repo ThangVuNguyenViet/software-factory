@@ -30,7 +30,51 @@ PRIMARY_BRIEF = ('You are this task\'s primary thread (ADR 0019): you run the de
                  'Later steps arrive here as messages from the dispatcher.\n')
 
 
+RETRO_BRIEF = ('You are the retro worker for this merged task (#561). Run the `retro` skill on it: read the issue and its comments, '
+               'the PR and its reviews, the primary thread\'s Pi session and the logs, in that order, and look for what made the work '
+               'slow or wrong.\nThe output is one PR against software-factory\'s own instructions (skills, AGENTS blocks, steps YAML, '
+               'worker brief templates) that fixes the cause. Open it ready, never as a draft, and say "Closes" nothing: the owner merges as '
+               'usual, and a docs-only PR merges by itself (ADR 0018). If nothing in the session calls for a change, say so in worker_done '
+               'and open no PR. You start no helpers, and no retro is ever run on a retro.\n')
+
+
+def session_dir(cwd: str) -> Path:
+    """Pi keeps a session under ~/.pi/agent/sessions/--<cwd with / as ->--/ (one .jsonl per session)."""
+    return Path.home() / '.pi' / 'agent' / 'sessions' / f'--{cwd.strip("/").replace("/", "-")}--'
+
+
+def session_hint(task: Task) -> str:
+    """Where the primary thread's session is: the newest file when this Mac can see it, else the directory and how to find it."""
+    ref = task.primary
+    if ref is None or ref.dispatch == 'pending':
+        return 'The task has no primary thread; read the issue and the PR only.'
+    where = f'on {ref.machine}' if ref.machine != 'local' else 'on this Mac'
+    try:
+        d = json.loads(_orca(['orchestration', 'worker-show', '--dispatch', ref.dispatch, '--json', *_env(ref.machine)]))
+        d = d.get('result', d)
+        cwd = d.get('cwd') or d.get('worktreePath') or d.get('worktree') or ''
+    except (OrcaError, ValueError, AttributeError):
+        cwd = ''
+    if cwd:
+        folder = session_dir(cwd)
+        newest = max(folder.glob('*.jsonl'), key=lambda f: f.stat().st_mtime, default=None) if ref.machine == 'local' and folder.is_dir() else None
+        return f'Primary thread session ({ref.dispatch}, {where}): {newest or str(folder) + "/ (newest .jsonl)"}\n'
+    return (f'Primary thread session: dispatch {ref.dispatch} {where}; its worktree is in `orca orchestration worker-show --dispatch '
+            f'{ref.dispatch} --json`, and its Pi session is the newest .jsonl in ~/.pi/agent/sessions/--<worktree path, / as ->--/.\n')
+
+
+def retro_brief(task: Task, why: str = '') -> str:
+    pr = task.artifacts.get('pr')
+    return (f'Task {task.id}: {task.title}\nStep: retro. Role: retro.\n'
+            f'Why this task: {why or "picked for a retro"}.\n'
+            f'Issue: gh issue view {task.number} -R {task.repo}\n'
+            f'PR: #{pr}: gh pr view {pr} -R {task.repo} --comments\n'
+            f'{session_hint(task)}{RETRO_BRIEF}')
+
+
 def brief(task: Task, role: str, step: str, answers: str = '') -> str:
+    if role == 'retro':
+        return retro_brief(task, answers)
     return (f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
@@ -55,11 +99,11 @@ def _env(machine: str) -> list:
     return [] if machine == 'local' else ['--environment', machine]
 
 
-def start(task: Task, role: str, step: str, agent: str, machine: str, run, state: Path) -> WorkerRef:
+def start(task: Task, role: str, step: str, agent: str, machine: str, run, state: Path, why: str = '') -> WorkerRef:
     briefs = Path(state) / 'briefs'
     briefs.mkdir(parents=True, exist_ok=True)
     file = briefs / f'{task.repo.replace("/", "__")}-{task.number}-{role}.md'
-    file.write_text(brief(task, role, step))
+    file.write_text(brief(task, role, step, why))
     cmd = ['orchestration', 'worker-start', '--spec-file', str(file), '--agent', agent, '--worktree', 'new-top-level',
            '--name', f'{task.repo.split("/")[1]}-{task.number}-{role}', '--repo', f'name:{task.repo.split("/")[1]}',
            '--task-title', task.title[:80], '--json']

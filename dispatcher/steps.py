@@ -53,6 +53,7 @@ class Config:
     warm_minutes: int = 60            # ADR 0014: resume a non-primary worker finished less than this long ago
     small_context_tokens: int = 50000  # ... or whose context is under this
     format: fmt.Limits = fmt.Limits()
+    retro_sample: int = 0             # #561: one merged task in this many gets a retro (0 = none); friction always does
 
     @property
     def runs(self) -> dict:
@@ -121,7 +122,8 @@ def parse(data: dict) -> Config:
                             for m, v in machines.items()},
                   warm_minutes=(data.get('resume') or {}).get('warm_minutes', 60),
                   small_context_tokens=(data.get('resume') or {}).get('small_context_tokens', 50000),
-                  format=fmt.Limits.from_dict(data.get('format')))
+                  format=fmt.Limits.from_dict(data.get('format')),
+                  retro_sample=int((data.get('retro') or {}).get('sample', 0)))
 
 
 def load_config(path=None) -> Config:
