@@ -47,7 +47,14 @@ MARKER = 'data-archify-graph="1"'
 BUDGET_TYPES = {'within': 'success', 'over': 'waiting', 'far': 'failure'}  # archify state types of a node's budget class
 
 FLOWCHART = re.compile(r'^\s*(?:flowchart|graph)\b(?:\s+(TD|TB|LR|RL|BT))?', re.IGNORECASE)
-ARROW = re.compile(r'\s*(?:-->|---|-\.->|-\.-|==>|===|--o|--x|<-->)\s*(?:\|([^|]*)\|)?\s*|\s*--\s+([^->|]+?)\s+-->\s*')
+# A link, its label in group 1 (`-->|text|`) or 2 to 4 (`-- text -->`, `-. text .->`, `== text ==>`); `<-->`, `<-.->` and `<==>` link both
+# ways and are read in the order written.
+ARROW = re.compile(
+    r'\s*(?:<-->|<-\.->|<==>|-->|---|-\.->|-\.-|==>|===|--o|--x)\s*(?:\|([^|]*)\|)?\s*'
+    r'|\s*--\s+([^|>]+?)\s+-->\s*'
+    r'|\s*-\.\s+([^|>]+?)\s+\.->\s*'
+    r'|\s*==\s+([^|>]+?)\s+==>\s*'
+)
 NODE = re.compile(
     r'^\s*([A-Za-z0-9_][\w-]*)\s*'
     r'(\(\[.*?\]\)|\[\[.*?\]\]|\[\(.*?\)\]|\(\(.*?\)\)|\[/.*?/\]|\[\\.*?\\\]|\[.*?\]|\(.*?\)|\{\{.*?\}\}|\{.*?\}|>.*?\])?'
@@ -147,7 +154,7 @@ def parse(source):
             pieces, last, labels = [], 0, []
             for arrow in ARROW.finditer(line):
                 pieces.append(line[last : arrow.start()])
-                labels.append(clean(arrow.group(1) or arrow.group(2) or ''))
+                labels.append(clean(next((g for g in arrow.groups() if g), '')))
                 last = arrow.end()
             pieces.append(line[last:])
             groups = [[node_ref(p, nodes) for p in piece.split('&')] for piece in pieces]

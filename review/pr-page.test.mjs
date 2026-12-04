@@ -183,3 +183,62 @@ test('without archify, a node of the Mermaid box clicks the same way', { skip: !
     assert.deepEqual(light.errors, [])
   })
 })
+
+// A sequence diagram: its participants are the nodes, named in the nodes block like a flowchart's.
+const SEQUENCE = `# Who builds the page
+
+The fetch script reads the pin.
+
+\`\`\`mermaid
+sequenceDiagram
+  participant fetch as fetch script
+  participant pin as recsys.json pins the release
+  fetch->>pin: read the tag
+  pin-->>fetch: v0.1.0
+\`\`\`
+
+\`\`\`nodes
+pin: recsys.json
+fetch: scripts/fetch.mjs:1-3
+\`\`\`
+`
+
+test('a sequence diagram maps its participants to nodes', () => {
+  const { graphs } = splitSystem(SEQUENCE)
+  assert.deepEqual(graphs[0].nodes, { fetch: 'fetch script', pin: 'recsys.json pins the release' })
+})
+
+test('clicking a participant of an archify sequence shows its hunks', { skip: !chrome ? 'no Chrome' : !archify ? 'archify is not installed' : false, timeout: 600_000 }, async () => {
+  const { html, warnings } = reviewPage({ review: REVIEW, system: SEQUENCE, diff: execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' }), isUi: (p) => p.startsWith('web/'), draw: drawGraph })
+  assert.deepEqual(warnings, [])
+  const page = join(dir, 'archify-sequence.html')
+  writeFileSync(page, html)
+  const clickIn = async (tab, node) => {
+    const frame = tab.frameLocator('iframe[data-nd-frame]').first()
+    await frame.locator(`svg g[data-node-id]`).first().waitFor()
+    const id = await tab.evaluate((wanted) => Object.entries(JSON.parse(document.getElementById('nd-data').textContent).ids[0]).find(([, m]) => m === wanted)[0], node)
+    assert.match(id, /^p\d+$/)
+    await frame.locator(`svg g[data-node-id="${id}"]`).click()
+  }
+  await withBrowser(async (browser) => {
+    const light = await clickNode(browser, page, 'light', clickIn)
+    assert.deepEqual(light.errors, [])
+    assert.deepEqual(light.refused, [])
+  })
+})
+
+test('without archify, a participant of the Mermaid sequence clicks the same way', { skip: !chrome ? 'no Chrome' : !existsSync(MERMAID_LOCAL) ? 'review/node_modules is not installed' : false, timeout: 120_000 }, async () => {
+  const { html } = reviewPage({ review: REVIEW, system: SEQUENCE, diff: execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' }), isUi: (p) => p.startsWith('web/'), draw: () => null })
+  const page = join(dir, 'mermaid-sequence.html')
+  writeFileSync(page, html)
+  const clickIn = async (tab, node) => {
+    // The label is what a reader hits: it lies over the participant's box.
+    const target = tab.locator(`.nd-graph g:has(> rect.actor-top[name="${node}"]) > text`)
+    await target.waitFor()
+    await target.click()
+  }
+  await withBrowser(async (browser) => {
+    const light = await clickNode(browser, page, 'light', clickIn)
+    assert.deepEqual(light.errors, [])
+  })
+})

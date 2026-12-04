@@ -82,7 +82,7 @@ export function mermaidNodes(source) {
     for (const n of line.matchAll(/(?:^|[\s&>|;-])([A-Za-z0-9_][\w-]*)\s*(?:\(\[|\[\[|\[\(|\(\(|\[\/|\[\\|\{\{|\[|\(|\{|>)\s*(?:"([^"]*)"|([^"\]\)\}]*))/g)) {
       if (!nodes[n[1]] || nodes[n[1]] === n[1]) nodes[n[1]] = (n[2] ?? n[3]).trim() || n[1]
     }
-    const states = line.replace(/:::\w[\w-]*/g, '').split(/\s*(?:-\.\s[^>]*?\s\.->|--\s[^>]*?\s-->|-->|---|-\.->|-\.-|==>|===|--o|--x|<-->)\s*(?:\|[^|]*\|)?\s*/)
+    const states = line.replace(/:::\w[\w-]*/g, '').split(/\s*(?:-\.\s[^>]*?\s\.->|--\s[^>]*?\s-->|==\s[^>]*?\s==>|<-->|<-\.->|<==>|-->|---|-\.->|-\.-|==>|===|--o|--x)\s*(?:\|[^|]*\|)?\s*/)
     if (states.length > 1) for (const part of states) {
       const id = /^\s*([A-Za-z0-9_][\w-]*)/.exec(part)?.[1]
       if (id && id !== 'state') nodes[id] ??= id
@@ -176,15 +176,21 @@ function show(key){
 }
 function pick(key){show(current===key?null:key)}
 // The Mermaid box captures the pointer to pan, so the click lands on the box: the node is the one under the press, if it did not move.
+// The node a Mermaid box's element belongs to: a flowchart or state node (g.node, its id names the node), or a sequence participant
+// (the g holding rect.actor[name], top or bottom box).
+function nodeAt(t){
+  if(!t||!t.closest)return null;var graph=t.closest('.nd-graph[data-nd-graph]');if(!graph)return null;var k='g'+graph.getAttribute('data-nd-graph')+':';
+  var n=t.closest('g.node');var m=n&&/(?:^|-)(?:flowchart|state)-(.+?)-\\d+$/.exec(n.id||'');if(m)return k+m[1];
+  var g=t.closest('g');var r=t.matches('rect.actor[name]')?t:g&&g.querySelector(':scope>rect.actor[name]');
+  return r?k+r.getAttribute('name'):null;
+}
 var down=null;
-document.addEventListener('pointerdown',function(e){down={node:e.target.closest('.nd-graph g.node'),x:e.clientX,y:e.clientY}},true);
+document.addEventListener('pointerdown',function(e){down={key:nodeAt(e.target),x:e.clientX,y:e.clientY}},true);
 document.addEventListener('click',function(e){
   var chip=e.target.closest('[data-nd-node]');if(chip){pick(chip.getAttribute('data-nd-node'));return}
-  var node=e.target.closest('.nd-graph g.node');
-  if(!node&&down&&down.node&&Math.abs(e.clientX-down.x)<5&&Math.abs(e.clientY-down.y)<5)node=down.node;
-  if(!node)return;
-  var graph=node.closest('[data-nd-graph]');var m=/(?:^|-)(?:flowchart|state)-(.+?)-\\d+$/.exec(node.id||'');
-  if(graph&&m)pick('g'+graph.getAttribute('data-nd-graph')+':'+m[1]);
+  var key=nodeAt(e.target);
+  if(!key&&down&&down.key&&Math.abs(e.clientX-down.x)<5&&Math.abs(e.clientY-down.y)<5)key=down.key;
+  if(key)pick(key);
 });
 window.addEventListener('message',function(e){
   var d=e.data;if(!d||d.ndGraph==null||!d.ndNode)return;
