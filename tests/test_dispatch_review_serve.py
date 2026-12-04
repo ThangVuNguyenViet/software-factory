@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from dispatcher import reviewserve
+from dispatcher import ledger, reviewserve, steps
 from tests.test_dispatch_merge import HEAD1, HEAD2, block, issue, pr, worker
 from tests.test_dispatch_tracer import REPO, Dispatch
 
@@ -153,6 +153,22 @@ class Answer(Dispatch):
         self.assertIn('dispatch:ctx_aaaaaaaaaaaa', send[0])
         self.assertEqual(self.calls('ship'), [])
         self.assertNotIn('approved:merge', self.labels())
+
+    def test_send_back_returns_the_task_to_build_and_the_new_head_goes_round_again(self):
+        # acceptance test 4 Dec 2026: Send back left the task at merge-gate, so the reworked head never reached verify or a new page
+        self.seed(self.gate(), prs={'12': pr()})
+        self.assertEqual(self.answer('send-back', note='add a zero test').returncode, 0)
+        self.assertIn('step:build', self.labels())
+        self.assertNotIn('step:merge-gate', self.labels())
+        task = ledger.parse_task(REPO, self.db()['issues'][0], steps.load_config(self.config))
+        self.assertNotIn('review-page', task.artifacts)
+        self.assertEqual(len(task.returns), 1)                     # counted once, not for the comment and the move
+        tick = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(tick)], ['wait'], tick.stderr)   # the note was this round's message
+        self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), 1)
+        self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', '/tmp/page2')
+        again = self.run_cli('tick')
+        self.assertEqual(self.actions(again)[0], {'task': f'{REPO}#7', 'action': 'move', 'to': 'verify'})
 
     def test_send_back_without_a_note_is_refused(self):
         self.seed(self.gate(), prs={'12': pr()})

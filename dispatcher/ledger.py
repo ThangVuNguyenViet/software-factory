@@ -163,6 +163,8 @@ def returns_of(comments, config: stepmod.Config) -> tuple:
             found = []
             continue
         moved, sent = RETURN.match(body), SENDBACK.match(body)
+        if moved and moved.group(3).strip() == 'owner Send back':
+            continue                    # the owner's Send back comment already counted this return
         if moved:
             src = config.step(moved.group(1))
             if src and moved.group(2) in (src.rework, src.on_fail):

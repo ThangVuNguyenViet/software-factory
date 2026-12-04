@@ -223,19 +223,8 @@ def answer_review(config, state: Path, task_id: str, head: str, choice: str, not
             tick(config, state)
             return {'ok': True, 'message': 'Merging.'}
         if choice == 'send-back':
-            ref = primary_ref(task)
-            owner = [m for m in reviewserve.thread_load(thread_file(state, task)) if m['who'] == 'owner']
-            if owner:
-                note = (note.strip() + '\n\n' if note.strip() else '') + 'Comments on the page:\n' + '\n'.join(
-                    f'- {"[" + m["anchor"] + "] " if m["anchor"] else ""}{m["text"]}' for m in owner)
-            if ref is None or not note.strip():
-                return {'ok': False, 'error': 'Write the note first.' if ref else 'No worker to send this to.'}
-            body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-sendback.md'
-            body.parent.mkdir(parents=True, exist_ok=True)
-            body.write_text(note.strip() + '\n')
-            workers.send(ref, f'Sent back: {task.title}'[:140], body)
-            ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "Send back":\n\n> {note.strip()}')
-            return {'ok': True, 'message': 'Sent back.'}
+            out = send_back(config, state, task, note)
+            return {'ok': True, 'message': 'Sent back.'} if out is None else {'ok': False, 'error': out}
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Hold".')
         return {'ok': True, 'message': 'On hold.'}
     except (ledger.GhError, ledger.GateRefused, workers.OrcaError, merge.MergeError, cards.CardError) as err:
@@ -259,6 +248,38 @@ def pull_replies(task_id: str, path: Path) -> None:
         if m and (int(m.group(1)), m.group(2)) not in have:
             reviewserve.thread_add(path, 'worker', m.group(2), '', int(m.group(1)) or None)
             have.add((int(m.group(1)), m.group(2)))
+
+
+SENT_BACK_NOTE = 'owner Send back'     # the move's note; returns_of counts the Send back comment, not this move again
+
+
+def send_back(config, state: Path, task, note: str):
+    """The owner's Send back at the merge gate, from the page or the card: the note (and the page's comments) go to the primary thread,
+    the answer goes on the issue, and the task returns along the gate's rework edge, so the next PR head needs worker-done, verify
+    and a new page (acceptance test, 4 Dec 2026: a Send back left the task at merge-gate, and the reworked head was never picked up).
+    Returns an error string, or None."""
+    ref = primary_ref(task)
+    owner = [m for m in reviewserve.thread_load(thread_file(state, task)) if m['who'] == 'owner']
+    if owner:
+        note = (note.strip() + '\n\n' if note.strip() else '') + 'Comments on the page:\n' + '\n'.join(
+            f'- {"[" + m["anchor"] + "] " if m["anchor"] else ""}{m["text"]}' for m in owner)
+    if ref is None or not note.strip():
+        return 'Write the note first.' if ref else 'No worker to send this to.'
+    step = config.step(task.step)
+    body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-sendback.md'
+    body.parent.mkdir(parents=True, exist_ok=True)
+    body.write_text(note.strip() + '\n\n' + workers.with_task_id(task, 'Fix it on the same PR, rebuild the review page for the new head, '
+                                                                    'then run worker-done again.\n'))
+    workers.send(ref, f'Sent back: {task.title}'[:140], body)
+    ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "Send back":\n\n> {note.strip()}')
+    cards.clear(state / 'outbox', task)
+    if step is not None and step.rework:
+        task = ledger.record_artifacts(task, {'review-page': None, 'review-page-on': None})
+        task = ledger.move(task, step.rework, SENT_BACK_NOTE, config)
+        told = primary_ref(task)
+        if told is not None:
+            ledger.record_sent(task, told, step.rework)     # the note above is this round's message
+    return None
 
 
 def thread_file(state: Path, task) -> Path:
@@ -498,7 +519,10 @@ def reply(config, state: Path, item: str, answer: str, event) -> int:
     gate = card.get('gate')
     if gate == 'rework':
         return answer_rework(config, state, task, label)
-    if label in frontdesk.APPROVES and gate in steps.GATES:
+    if label == 'Send back' and gate == 'merge':
+        why = send_back(config, state, task, 'Sent back from the card. Read the issue and the page comments; ask on the page if unclear.')
+        print(json.dumps({'task': task.id, 'action': 'send-back', 'handled': why is None, **({'why': why} if why else {})}))
+    elif label in frontdesk.APPROVES and gate in steps.GATES:
         ledger.record_approval(task, gate, answer, 'owner', config)
         cards.clear(state / 'outbox', task)
         if gate == 'grill':
