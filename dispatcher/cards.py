@@ -38,6 +38,16 @@ def gate_card(task, gate: str) -> dict:
             'asks': [ask], 'files': [], 'refs': refs(task)}
 
 
+def rework_card(task, reasons: tuple) -> dict:
+    """#559: the task stopped after max_rework returns. What failed each time, then Send back / Hold / Close."""
+    shown = ''.join(f'\n- {clip(scrub(r.splitlines()[0]), 70)}' for r in reasons[-3:])
+    ask = {'question': _fit('Send back', task.title).replace('Send back "', 'Send back or close "', 1),
+           'options': [{'label': 'Send back', 'detail': 'the count starts again'}, {'label': 'Hold', 'detail': 'leave it stopped'},
+                       {'label': 'Close', 'detail': 'drop the task'}], 'recommended': 0}
+    return {'task': task.id, 'title': task.title, 'gate': 'rework',
+            'context': f'Stopped after {len(reasons)} tries: {clip(scrub(task.title), 80)}{shown}', 'asks': [ask], 'files': [], 'refs': refs(task)}
+
+
 def refs(task, first=None) -> list:
     out = ([first] if first else []) + [f'https://github.com/{task.repo}/issues/{task.number}']
     if task.artifacts.get('pr'):
@@ -59,6 +69,10 @@ def path_for(outbox: Path, task, kind: str = '') -> Path:
 def clear(outbox: Path, task) -> None:
     """Drop the task's gate card: its open questions were answered (on the card or typed in the session), so they are replaced."""
     path_for(outbox, task).unlink(missing_ok=True)
+
+
+def clear_rework(outbox: Path, task) -> None:
+    path_for(outbox, task, 'rework').unlink(missing_ok=True)
 
 
 def scrub(text: str) -> str:
