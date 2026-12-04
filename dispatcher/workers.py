@@ -4,6 +4,7 @@ worker's screen."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import time
@@ -128,8 +129,22 @@ def message(task: Task, step: str, role: str) -> str:
     return with_task_id(task, _message(task, step, role))
 
 
+NEEDS_CALLER = {'send', 'worker-start', 'run-use'}
+
+
+def _caller(cmd) -> list:
+    """Orca names the caller of send, worker-start and run-use from the live session (ORCA_AGENT_SESSION_ID or ORCA_TERMINAL_HANDLE).
+    The 10-minute tick runs from launchd with neither, and every one of those commands failed with no_active_sender_terminal
+    (acceptance test, 4 Dec 2026), so it speaks as GOD's bot (DISPATCH_ORCA_FROM, default bot:GOD): workers' reports reach GOD's chat."""
+    if len(cmd) < 2 or cmd[0] != 'orchestration' or cmd[1] not in NEEDS_CALLER or '--from' in cmd:
+        return []
+    if os.environ.get('ORCA_AGENT_SESSION_ID') or os.environ.get('ORCA_TERMINAL_HANDLE'):
+        return []
+    return ['--from', os.environ.get('DISPATCH_ORCA_FROM', 'bot:GOD')]
+
+
 def _orca(cmd, machine: str = 'local') -> str:
-    full = ['orca', *cmd]
+    full = ['orca', *cmd, *_caller(cmd)]
     done = subprocess.run(full, capture_output=True, text=True, check=False)
     if done.returncode:
         raise OrcaError(f'{" ".join(full)}: {(done.stderr or done.stdout).strip()}')
@@ -203,12 +218,21 @@ def _epoch(value) -> Optional[float]:
 
 
 def status(ref: WorkerRef) -> Status:
-    out = _orca(['orchestration', 'worker-show', '--dispatch', ref.dispatch, '--json', *_env(ref.machine)])
-    try:
-        data = json.loads(out)
-    except ValueError:
-        raise OrcaError(f'worker-show for {ref.dispatch} printed no JSON: {out.strip()[:200]}')
-    d = data.get('result', data)
+    """The worker's state. Each message to a settled worker is a follow-up dispatch, and the old id reads settled and unverifiable,
+    so the newest dispatch in the handedOnTo chain is the one that says whether the session is warm (acceptance test, 4 Dec 2026:
+    a warm primary thread looked cold and the build step started a new session)."""
+    dispatch, d = ref.dispatch, {}
+    for _ in range(20):
+        out = _orca(['orchestration', 'worker-show', '--dispatch', dispatch, '--json', *_env(ref.machine)])
+        try:
+            data = json.loads(out)
+        except ValueError:
+            raise OrcaError(f'worker-show for {dispatch} printed no JSON: {out.strip()[:200]}')
+        d = data.get('result', data)
+        nxt = d.get('handedOnTo') if isinstance(d, dict) else None
+        if not nxt or nxt == dispatch:
+            break
+        dispatch = nxt
     tokens = d.get('contextTokens')
     return Status(live=d.get('liveness') == 'live', stage=d.get('stage') or '', run=d.get('runId'), terminal=d.get('terminal'),
                   finished_at=_epoch(d.get('finishedAt') or d.get('settledAt')),

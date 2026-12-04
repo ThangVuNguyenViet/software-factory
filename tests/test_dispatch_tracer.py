@@ -505,6 +505,39 @@ class Resume(Dispatch):
             self.assertNotIn('<owner/repo', text)
             self.assertIn(f'bin/dispatch worker-done {REPO}#7 --role build', text)
 
+    def test_a_tick_with_no_orca_session_speaks_as_gods_bot(self):
+        # acceptance test 4 Dec 2026: the launchd tick has no ORCA_AGENT_SESSION_ID or ORCA_TERMINAL_HANDLE, and Orca refused
+        # every send and worker-start with no_active_sender_terminal
+        saved = {k: os.environ.pop(k) for k in ('ORCA_AGENT_SESSION_ID', 'ORCA_TERMINAL_HANDLE') if k in os.environ}
+        self.addCleanup(os.environ.update, saved)
+        self.threads(step='build', labels=['approved:grill'])
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['resume-worker'], done.stderr)
+        for name in ('run-use', 'send'):
+            c = self.calls('orca', 'orchestration', name)[0]
+            self.assertEqual(c[c.index('--from') + 1], 'bot:GOD')
+        self.assertNotIn('--from', self.calls('orca', 'orchestration', 'worker-show')[0])
+
+    def test_a_session_inside_orca_keeps_its_own_caller(self):
+        if 'ORCA_AGENT_SESSION_ID' not in os.environ:
+            os.environ['ORCA_AGENT_SESSION_ID'] = 'sess-1'
+            self.addCleanup(os.environ.pop, 'ORCA_AGENT_SESSION_ID', None)
+        self.threads(step='build', labels=['approved:grill'])
+        self.run_cli('tick')
+        self.assertNotIn('--from', self.calls('orca', 'orchestration', 'send')[0])
+
+    def test_warmth_follows_the_handed_on_dispatch(self):
+        # each message to a settled worker makes a follow-up dispatch; the old id reads settled, the newest one is live
+        self.threads(step='build', labels=['approved:grill'],
+                     primary={'liveness': 'unverifiable', 'stage': 'settled', 'state': 'succeeded', 'handedOnTo': 'ctx_abc123def999'})
+        db = self.db()
+        db['orca']['workers']['ctx_abc123def999'] = {'dispatchId': 'ctx_abc123def999', 'runId': 'run_0123456789ab', 'state': 'ready',
+                                                      'stage': 'input_accepted', 'liveness': 'live', 'terminal': 'term_9'}
+        self.state_file.write_text(json.dumps(db))
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['resume-worker'], done.stderr)
+        self.assertEqual(self.calls('orca', 'orchestration', 'worker-start'), [])
+
     def test_a_vm_worker_is_reached_with_send_on_and_no_run_use(self):
         # acceptance test 4 Dec 2026: run-use --environment and send --environment are both refused for a VM worker
         self.seed(issue(step='build', labels=['approved:grill', 'on:brother-vm'],
