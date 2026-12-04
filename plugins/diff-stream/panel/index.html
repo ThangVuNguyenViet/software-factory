@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Diff Stream</title>
+    <link rel="stylesheet" href="vendor/diff2html.min.css" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <div class="chips" role="tablist" aria-label="File type">
+        <button data-kind="code" class="chip on">Code</button>
+        <button data-kind="docs" class="chip">Docs</button>
+        <button data-kind="image" class="chip">Images</button>
+        <button data-kind="all" class="chip">All</button>
+      </div>
+      <select id="ws" aria-label="Workspace"><option value="">All workspaces</option></select>
+      <button id="read" class="chip" title="Mark every change as read">All read</button>
+      <button id="pause" class="chip" title="Hold new changes">Pause</button>
+      <button id="clear" class="chip" title="Clear the stream">Clear</button>
+    </header>
+    <p id="hidden" class="hidden-note" hidden><span id="hiddenText"></span> <button id="showAll" class="chip">Show all</button></p>
+    <button id="more" class="chip more" hidden>Show older</button>
+    <main id="stream"></main>
+    <button id="newer" class="chip newer" hidden></button>
+    <p id="empty" class="empty" hidden>No changes yet.</p>
+    <div id="viewer" class="viewer" hidden></div>
+    <script src="vendor/diff2html-ui-slim.min.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

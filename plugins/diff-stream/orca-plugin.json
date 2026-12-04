@@ -1,0 +1,51 @@
+{
+  "manifestVersion": 2,
+  "id": "diff-stream",
+  "name": "Diff Stream",
+  "version": "0.3.3",
+  "description": "Every agent's code changes across all workspaces as one live stream of coloured diffs, with the images they view.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.257"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "diff-stream",
+        "title": "Diff Stream",
+        "icon": "code",
+        "entry": "panel/index.html"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.tool.after"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "storage:own"
+    }
+  ]
+}

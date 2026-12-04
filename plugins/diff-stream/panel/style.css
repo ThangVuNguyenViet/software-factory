@@ -1,0 +1,138 @@
+:root { color-scheme: dark light; }
+html, body { margin: 0; background: var(--orca-background, #111); color: var(--orca-foreground, #ddd); font: 12px var(--orca-font-sans, system-ui); }
+.bar { position: sticky; top: 0; z-index: 2; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 8px; background: var(--orca-background, #111); border-bottom: 1px solid var(--orca-border, #333); }
+.chips { display: flex; gap: 4px; }
+.chip, select { border: 1px solid var(--orca-border, #333); background: var(--orca-card, #181818); color: inherit; border-radius: var(--orca-radius, 6px); padding: 3px 8px; font: inherit; cursor: pointer; }
+.chip.on { background: var(--orca-accent, #2a2a2a); color: var(--orca-accent-foreground, #fff); border-color: var(--orca-ring, #555); }
+#stream { padding: 8px; display: flex; flex-direction: column; gap: 10px; }
+.entry { border: 1px solid var(--orca-border, #333); border-radius: var(--orca-radius, 6px); background: var(--orca-card, #181818); overflow: hidden; }
+.meta { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--orca-border, #333); flex-wrap: wrap; }
+.meta .file { font-family: var(--orca-font-mono, monospace); font-weight: 600; }
+.meta .muted { color: var(--orca-muted-foreground, #999); }
+.meta .add { color: #3fb950; } .meta .del { color: #f85149; }
+.meta .open { margin-left: auto; }
+.thumb { display: block; max-width: 100%; max-height: 240px; margin: 8px; image-rendering: auto; border-radius: 4px; }
+.empty { padding: 16px; color: var(--orca-muted-foreground, #999); }
+/* diff2html, recoloured from Orca's theme so it reads like Orca's own diff view.
+   The library paints rows and words from --d2h-* variables with rules (paired change rows, ins/del words)
+   that out-rank any plain override, so the variables are the only place colours are set. Its light and
+   its dark sets are both pointed at Orca's theme: whatever colour-scheme class the wrapper carries, a
+   changed row is a dark red or green tint (never the library's pale yellow) and its words a stronger
+   shade, all under the theme's own text colour. */
+:root {
+  --ds-ins: 46, 160, 67;
+  --ds-del: 248, 81, 73;
+  --ds-row: .18;
+  --ds-word: .45;
+  --ds-edge: .4;
+  --d2h-bg-color: var(--orca-card, #181818);
+  --d2h-border-color: var(--orca-border, #333);
+  --d2h-dim-color: var(--orca-muted-foreground, #888);
+  --d2h-line-border-color: var(--orca-border, #333);
+  --d2h-file-header-bg-color: var(--orca-card, #181818);
+  --d2h-file-header-border-color: var(--orca-border, #333);
+  --d2h-empty-placeholder-bg-color: var(--orca-muted, #1d1d1d);
+  --d2h-empty-placeholder-border-color: var(--orca-border, #333);
+  --d2h-selected-color: var(--orca-accent, #2a2a2a);
+  --d2h-ins-bg-color: rgba(var(--ds-ins), var(--ds-row));
+  --d2h-ins-border-color: rgba(var(--ds-ins), var(--ds-edge));
+  --d2h-ins-highlight-bg-color: rgba(var(--ds-ins), var(--ds-word));
+  --d2h-ins-label-color: rgb(var(--ds-ins));
+  --d2h-del-bg-color: rgba(var(--ds-del), var(--ds-row));
+  --d2h-del-border-color: rgba(var(--ds-del), var(--ds-edge));
+  --d2h-del-highlight-bg-color: rgba(var(--ds-del), var(--ds-word));
+  --d2h-del-label-color: rgb(var(--ds-del));
+  --d2h-change-del-color: rgba(var(--ds-del), var(--ds-row));
+  --d2h-change-ins-color: rgba(var(--ds-ins), var(--ds-row));
+  --d2h-info-bg-color: var(--orca-muted, #1d1d1d);
+  --d2h-info-border-color: var(--orca-border, #333);
+  --d2h-change-label-color: var(--orca-muted-foreground, #888);
+  --d2h-moved-label-color: var(--orca-muted-foreground, #888);
+  --d2h-dark-color: var(--orca-card-foreground, #ddd);
+  --d2h-dark-bg-color: var(--d2h-bg-color);
+  --d2h-dark-border-color: var(--d2h-border-color);
+  --d2h-dark-dim-color: var(--d2h-dim-color);
+  --d2h-dark-line-border-color: var(--d2h-line-border-color);
+  --d2h-dark-file-header-bg-color: var(--d2h-file-header-bg-color);
+  --d2h-dark-file-header-border-color: var(--d2h-file-header-border-color);
+  --d2h-dark-empty-placeholder-bg-color: var(--d2h-empty-placeholder-bg-color);
+  --d2h-dark-empty-placeholder-border-color: var(--d2h-empty-placeholder-border-color);
+  --d2h-dark-selected-color: var(--d2h-selected-color);
+  --d2h-dark-ins-bg-color: var(--d2h-ins-bg-color);
+  --d2h-dark-ins-border-color: var(--d2h-ins-border-color);
+  --d2h-dark-ins-highlight-bg-color: var(--d2h-ins-highlight-bg-color);
+  --d2h-dark-ins-label-color: var(--d2h-ins-label-color);
+  --d2h-dark-del-bg-color: var(--d2h-del-bg-color);
+  --d2h-dark-del-border-color: var(--d2h-del-border-color);
+  --d2h-dark-del-highlight-bg-color: var(--d2h-del-highlight-bg-color);
+  --d2h-dark-del-label-color: var(--d2h-del-label-color);
+  --d2h-dark-change-del-color: var(--d2h-change-del-color);
+  --d2h-dark-change-ins-color: var(--d2h-change-ins-color);
+  --d2h-dark-info-bg-color: var(--d2h-info-bg-color);
+  --d2h-dark-info-border-color: var(--d2h-info-border-color);
+  --d2h-dark-change-label-color: var(--d2h-change-label-color);
+  --d2h-dark-moved-label-color: var(--d2h-moved-label-color);
+}
+/* On a light Orca theme the tints sit on white: a lighter row, a word shade that keeps the text readable. */
+html.light { --ds-row: .14; --ds-word: .32; --ds-edge: .5; }
+.d2h-wrapper, .d2h-file-wrapper { margin: 0; border: 0; border-radius: 0; background: transparent; color: var(--orca-card-foreground, #ddd); }
+.d2h-file-header { display: none; }
+.d2h-code-line, .d2h-code-line-ctn, .d2h-code-linenumber { font-family: var(--ds-mono, var(--orca-font-mono, monospace)); font-size: var(--ds-size, 12px); }
+.d2h-diff-table { font-family: var(--ds-mono, var(--orca-font-mono, monospace)); }
+/* Text on every row and word is the theme's; the gutter reads quieter, and a changed row's gutter keeps its tint. */
+.d2h-cntx, .d2h-ins, .d2h-del,
+.d2h-code-line, .d2h-code-line-ctn, .d2h-code-line ins, .d2h-code-line del { color: var(--orca-card-foreground, #ddd); }
+.d2h-info, .d2h-info .d2h-code-line { color: var(--orca-muted-foreground, #888); }
+.d2h-code-linenumber, .d2h-code-side-linenumber { color: var(--orca-muted-foreground, #888); }
+.d2h-code-linenumber.d2h-ins, .d2h-code-linenumber.d2h-del { color: var(--orca-foreground, #ddd); }
+.d2h-cntx { background: var(--orca-card, #181818); }
+/* highlight.js colours for dark and light Orca themes */
+.hljs-keyword, .hljs-selector-tag, .hljs-built_in { color: #ff7b72; }
+.hljs-string, .hljs-attr .hljs-string { color: #a5d6ff; }
+.hljs-title, .hljs-title.function_, .hljs-section { color: #d2a8ff; }
+.hljs-number, .hljs-literal, .hljs-attr, .hljs-variable, .hljs-property { color: #79c0ff; }
+.hljs-comment, .hljs-quote { color: #8b949e; font-style: italic; }
+.hljs-type, .hljs-class .hljs-title, .hljs-params { color: #ffa657; }
+html.light .hljs-keyword, html.light .hljs-built_in { color: #cf222e; }
+html.light .hljs-string { color: #0a3069; }
+html.light .hljs-title, html.light .hljs-title.function_ { color: #8250df; }
+html.light .hljs-number, html.light .hljs-literal, html.light .hljs-attr, html.light .hljs-variable { color: #0550ae; }
+html.light .hljs-comment { color: #6e7781; }
+html.light .hljs-type, html.light .hljs-params { color: #953800; }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: transparent; flex: none; }
+.entry.unread .dot { background: var(--orca-primary, #4c8dff); }
+.flag { font-size: 11px; padding: 0 6px; border-radius: 999px; background: var(--orca-muted, #222); color: var(--orca-muted-foreground, #aaa); }
+.thumb { cursor: zoom-in; }
+.note:empty { display: none; }
+.note { margin: 8px; }
+.more { display: block; margin: 8px auto 0; }
+.newer { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 4; box-shadow: 0 2px 10px rgba(0,0,0,.4); background: var(--orca-primary, #4c8dff); color: var(--orca-primary-foreground, #fff); border-color: transparent; }
+.chip:disabled { opacity: .6; cursor: default; }
+.viewer { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: rgba(0,0,0,.85); color: #eee; cursor: zoom-out; padding: 16px; }
+.viewer img { max-width: 100%; max-height: calc(100% - 40px); object-fit: contain; }
+/* an author display rule beats the UA [hidden] rule, so restate it */
+.viewer[hidden], .more[hidden], .empty[hidden], .hidden-note[hidden], .newer[hidden] { display: none; }
+/* Long lines wrap (app.js asks diff2html for wrapLines, a fixed-layout table with the line numbers in
+   their own column); a table that still cannot fit its minimum width scrolls sideways in its wrapper. */
+.entry { min-width: 0; }
+.meta .file { min-width: 0; overflow-wrap: anywhere; }
+.d2h-wrap-lines > .d2h-code-wrapper { scrollbar-width: thin; }
+.d2h-wrap-lines > .d2h-code-wrapper > .d2h-diff-table > .d2h-diff-tbody > tr > td > .d2h-code-line > .d2h-code-line-ctn {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+/* Narrow panel: a smaller line-number gutter and tighter padding give the code the width. */
+@media (max-width: 520px) {
+  #stream { padding: 6px; gap: 8px; }
+  .d2h-wrap-lines > .d2h-code-wrapper > .d2h-diff-table { min-width: 12em; }
+  .d2h-file-diff .d2h-code-linenumber { width: 5em; }
+  .d2h-file-diff .line-num1, .d2h-file-diff .line-num2 { width: 2.5em; padding: 0 .2em; }
+  .d2h-wrap-lines > .d2h-code-wrapper > .d2h-diff-table > .d2h-diff-tbody > tr > td > .d2h-code-line { padding: 0 .25em; gap: .5ch; }
+}
+/* Very narrow: only the new line number stays. */
+@media (max-width: 360px) {
+  .d2h-file-diff .d2h-code-linenumber { width: 2.8em; }
+  .d2h-file-diff .line-num1 { display: none; }
+}
+.hidden-note { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 8px 0; padding: 6px 8px; border: 1px solid var(--orca-border, #333); border-radius: var(--orca-radius, 6px); color: var(--orca-muted-foreground, #999); }
