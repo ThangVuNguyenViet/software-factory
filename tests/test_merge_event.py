@@ -45,7 +45,14 @@ class MergeEvent(unittest.TestCase):
 
     def test_the_real_sources_cover_every_project_repository(self):
         found = {r.lower() for r in merge_event.repos(env={})}
-        for repo in ('braise-lab/carehub', 'braise-lab/recsys', 'braise-lab/kfc', 'braise-lab/nestle-vn', 'thangvunguyenviet/braise', 'thangvunguyenviet/paino'):
+        for repo in (
+            'braise-lab/carehub',
+            'braise-lab/recsys',
+            'braise-lab/kfc',
+            'braise-lab/nestle-vn',
+            'thangvunguyenviet/braise',
+            'thangvunguyenviet/paino',
+        ):
             self.assertIn(repo, found)
 
     def test_fire_runs_on_githubs_merge_event_detached_or_waiting(self):
