@@ -38,7 +38,7 @@
                                                                send-back sends the note to the primary thread, hold records it
   dispatch review-reply <owner/repo#n> --text T [--to ID]      the primary thread's reply to a comment on the review page; the page shows it
                                                                a known failure (escalation mail: network, no worker_done, worker-start refused, setup) is handled too: #560
-  dispatch doctor [--config F]                                 validate dispatcher.yaml; report `sync:` paths that differ on another machine (exit 1)
+  dispatch doctor [--config F]                                 validate dispatcher.yaml; report `sync:` paths and sf-install drift on every machine (exit 1)
   (tick also starts the weekly wiki-lint worker, dispatcher/wiki.py: libexec/god-wiki lint on <state>/wiki, #562)
 
 A failed run becomes one issue labelled `fix` (dispatcher/fixes.py, #560): from escalation mail, a stuck worker or a tick error, deduped by
@@ -61,7 +61,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askrelay, cards, checks, dryrun, fixes, fmt, focus, frontdesk, host, launchd, ledger, merge, pages, place, prs, retro, reviewserve, sdlcsync, status, steps, sync, wiki, workers, wtcap  # noqa: E402
+    from dispatcher import adopt as adoptmod, askrelay, cards, checks, dryrun, fixes, fmt, focus, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewserve, sdlcsync, status, steps, sync, wiki, workers, wtcap  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -692,6 +692,7 @@ def main(argv=None) -> int:
             if not code:
                 print(f'ok: {len(config.steps)} steps, {len(config.repos)} repos')
                 lines = sync.drift(config) if config.sync else []
+                lines += install.check_all(config)      # #596: hooks, extensions and repo setup on every machine
                 for line in lines:
                     print(f'drift: {line}')
                 code = 1 if lines else 0
@@ -726,6 +727,7 @@ def main(argv=None) -> int:
             code = tick(config, root / 'dry-run' if args.dry_run else root)
             wtcap.run(config, root, args.dry_run)       # finished workspaces go on every tick, on both machines
             sync.run(config, args.dry_run)              # #578: ~/AGENTS.md and the skills reach every machine
+            install.run(config, args.dry_run)           # #596: the same hooks, extensions and repo setup on every machine
             if not args.dry_run:
                 try:
                     if wiki.run(config, root):          # #562: GOD's memory wiki is linted by a worker once a week
