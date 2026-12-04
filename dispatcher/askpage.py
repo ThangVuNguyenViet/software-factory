@@ -24,7 +24,7 @@ from . import focus
 
 LONG_WAIT = 3600            # an ask opened and not answered after this long is listed as over an hour
 REOPEN_EVERY = 24 * 3600    # the waiting list opens itself again this often while anything waits
-RENEW = ('Send back', 'Start', 'Close')      # answers after which the same key may be asked again (the task stopped again)
+HELD = ('Hold',)      # the one answer after which the same key is not asked again until the task changes
 _LOCK = threading.Lock()
 
 
@@ -69,15 +69,15 @@ def create(state, key: str, kind: str, question: str, options: list, context: st
            links: Optional[list] = None, recommended: int = 0, free_text: bool = False, extra: Optional[dict] = None,
            now: Optional[float] = None) -> Optional[dict]:
     """Write one ask. Returns it, or None when this key already has one open, or its newest answer was not one that lets it be asked again
-    (a Hold stays held until the task changes)."""
+    (a Hold stays held; any other answer lets it be asked again, a second prototype round or a second stop)."""
     with _LOCK:
         mine = sorted((a for a in all_asks(state) if a.get('key') == key), key=lambda a: a.get('created', 0))
         if mine:
             last = mine[-1]
-            if not last.get('answered') or (last['answered'].get('label') not in RENEW):
+            if not last.get('answered') or (last['answered'].get('label') in HELD):
                 return None
         now = now or time.time()
-        ask = {'id': f'{_slug(key)}-{int(now)}', 'key': key, 'kind': kind, 'task': task, 'title': title, 'question': question, 'context': context,
+        ask = {'id': f'{_slug(key)}-{int(now)}-{secrets.token_hex(3)}', 'key': key, 'kind': kind, 'task': task, 'title': title, 'question': question, 'context': context,
                'options': options, 'recommended': recommended, 'free_text': free_text, 'links': links or [], 'created': now,
                'opened': None, 'answered': None, **(extra or {})}
         _save(state, ask)
@@ -95,6 +95,22 @@ def options_of(labels: list) -> list:
 
 def open_asks(state) -> list:
     return [a for a in all_asks(state) if not a.get('answered')]
+
+
+CLAIMED = set()     # ask ids whose answer is being carried out (a double click runs it once)
+
+
+def claim(ask_id: str) -> bool:
+    with _LOCK:
+        if ask_id in CLAIMED:
+            return False
+        CLAIMED.add(ask_id)
+        return True
+
+
+def release(ask_id: str) -> None:
+    with _LOCK:
+        CLAIMED.discard(ask_id)
 
 
 def mark_answered(state, ask_id: str, label: str, text: str = '', now: Optional[float] = None) -> Optional[dict]:

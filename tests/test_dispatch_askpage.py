@@ -41,6 +41,20 @@ class Pages(unittest.TestCase):
         askpage.mark_answered(self.state, first['id'], 'Hold')
         self.assertIsNone(self.ask())
 
+    def test_every_answer_but_hold_lets_the_key_be_asked_again(self):
+        for n, label in enumerate(('Change', 'Answered elsewhere', 'Go', 'Text', 'Seen')):
+            made = self.ask(now=1000 + n * 10)
+            self.assertIsNotNone(made, label)
+            askpage.mark_answered(self.state, made['id'], label)
+        self.assertEqual(len({a['id'] for a in askpage.all_asks(self.state)}), 5)       # ids never collide
+
+    def test_an_ask_is_carried_out_once(self):
+        self.assertTrue(askpage.claim('x'))
+        self.assertFalse(askpage.claim('x'))
+        askpage.release('x')
+        self.assertTrue(askpage.claim('x'))
+        askpage.release('x')
+
     def test_a_send_back_may_be_asked_again_when_the_task_stops_again(self):
         first = self.ask(now=1000)
         askpage.mark_answered(self.state, first['id'], 'Send back')

@@ -197,6 +197,9 @@ def close_answered_asks(state: Path, tasks) -> None:
         task = by_id.get(ask.get('task') or '')
         kind = ask.get('kind')
         if kind in ('stopped', 'gate', 'stuck', 'ask'):
+            if kind == 'stuck' and task is not None and not (task.primary and workers.status_or_gone(task.primary).awaiting_agent):
+                askpage.mark_answered(state, ask['id'], 'Answered elsewhere')
+                continue
             if task is None or (kind == 'stopped' and not task.stopped and task.id not in STOPPED_NOW) or (kind == 'gate' and task.step != ask.get('step')) \
                     or (kind == 'ask' and ask.get('ask_id') in task.ask_answers):
                 askpage.mark_answered(state, ask['id'], 'Answered elsewhere')
@@ -747,8 +750,17 @@ def answer_ask(config, state: Path, ask_id: str, label: str, text: str) -> dict:
     """The owner's click on an ask page. The answer is carried out first (a failure is shown on the page and the ask stays open), then
     recorded. No model call."""
     ask = askpage.load(state, ask_id)
-    if ask is None or ask.get('answered'):
+    if ask is None or ask.get('answered') or not askpage.claim(ask_id):
         return {'ok': False, 'error': 'This question is no longer open.'}
+    try:
+        return carry_out_ask(config, state, ask_id, ask, label, text)
+    finally:
+        askpage.release(ask_id)
+
+
+def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text: str) -> dict:
+    if ask['kind'] == 'gate' and label == 'Text':       # free text on the prototype page is a change request
+        label = 'Change'
     kind, answer = ask['kind'], (text.strip() if label == 'Text' else label + (f': {text.strip()}' if text.strip() else ''))
     try:
         task = find_task(config, ask['task']) if ask.get('task') else None
