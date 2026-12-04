@@ -1,6 +1,7 @@
 # Read by bin/dispatch. The step list follows docs/research/red-queen-spike-261204.md; the loader (dispatcher/steps.py) refuses a
 # graph with a dangling name, a gate that is not one of the three owner gates, or a requires name outside the fixed set.
 repos:
+  - ThangVuNguyenViet/god-acceptance   # throwaway repo for acceptance tests of the dispatcher (4 Dec 2026)
   - ThangVuNguyenViet/software-factory
   - ThangVuNguyenViet/baron
   - ThangVuNguyenViet/braise
@@ -13,8 +14,8 @@ machines:
   # run: the dispatcher Run for this machine (run_...), passed to worker-start --run when set; max_workers: parallel workers on it;
   # gate: its spawn gate script (default $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh), run as `sh <gate> <machine>`.
   # wt_cap: repo checkouts on that machine; every tick runs libexec/wt-cap on each (the VM over ssh), so merged worktrees are deleted (sf#521).
-  local:      { run: run_9846c507a3d5, max_workers: 3, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/travel", "~/Workspace/hackathon", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
-  brother-vm: { run: run_9846c507a3d5, max_workers: 6, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/travel", "~/Workspace/hackathon", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
+  local:      { run: run_9846c507a3d5, max_workers: 3, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/travel", "~/Workspace/hackathon", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
+  brother-vm: { run: run_9846c507a3d5, max_workers: 6, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/travel", "~/Workspace/hackathon", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
 # Workers are Pi in Orca (owner, 4 Dec): Sonnet 5.5 at medium effort; a role may override agent, model or effort (worker-start --agent --model --effort).
 worker:
   agent: pi
