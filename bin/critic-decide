@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""critic-decide: the implementor's last step before its review page. It records the implementor's own judgement on whether its PR needs an
+independent critic, and for a big PR it starts that critic (owner, 2026-12-04: "implementor" decides; "What counts as big: use the LLM judgement").
+
+  critic-decide --pr OWNER/REPO#N --decision big|small --why "<size and risk, in a sentence or two>"
+                [--implementor-dispatch ctx_...] [--ticket URL] [--spec-ref REF] [--ui]
+                [--head SHA] [--branch BRANCH] [--item N] [--repo SELECTOR] [--target local|brother-vm] [--from HANDLE] [--json]
+
+The decision is the implementor's, made by reading its own diff: size, and the risk of what it touches (services, APIs, data models, queues,
+workflows, dataflow, auth, money, screens). This script has no threshold and never overrides it; it only records the PR's line and file counts
+next to the decision so a reader can see what the judgement looked at.
+
+  small  records the decision and starts nothing. The review page says "Review: none".
+  big    starts one critic for the PR head: GOD's reviewer spec (review-gate.mjs spec) with sdlc/roles/review.md appended, queued through GOD's
+         queue (queue.mjs enqueue --role reviewer) as Opus at medium effort, in its own new worktree started from origin/<PR branch>
+         (new-child), never in the implementor's worktree. The critic reports to the session in --from (default: this session,
+         $ORCA_AGENT_SESSION_ID), so its worker_done comes back to the implementor, which runs review-gate.mjs verify and fixes any Must-Fix.
+
+Keyed per PR head: the record is state/critic-decisions.json["<pr>@<head>"] in GOD's state, and the queue keys a reviewer by PR and head alone,
+so a second run for the same head (this script again, or GOD's router) starts no second critic. A new head is a new decision.
+
+Env: GOD_HOME (default ~/.orca/bots/god), GOD_STATE_DIR (default $GOD_HOME/state), GH_CLI_COMMAND, ORCA_CLI_COMMAND, NODE.
+Exit 0 when the decision is recorded (and for big, the critic queued, started or already there); 2 on a usage error or a big PR whose branch
+cannot be read; 1 when the queue refused or could not run.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROLE_FILE = Path(__file__).resolve().parent.parent / 'sdlc' / 'roles' / 'review.md'
+PR_RE = re.compile(r'^([\w.-]+/[\w.-]+)#(\d+)$')
+CRITIC_MODEL = ('anthropic/claude-opus-5-5', 'medium')  # owner rule: Opus at medium, never Sonnet
+
+
+def god_home():
+    return Path(os.environ.get('GOD_HOME') or Path.home() / '.orca' / 'bots' / 'god')
+
+
+def state_dir():
+    return Path(os.environ.get('GOD_STATE_DIR') or god_home() / 'state')
+
+
+def run(cmd, **kw):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, check=False, **kw)
+    except OSError as e:
+        return subprocess.CompletedProcess(cmd, 127, '', str(e))
+
+
+def pr_facts(repo, number):
+    gh = os.environ.get('GH_CLI_COMMAND', 'gh')
+    done = run([gh, 'pr', 'view', number, '-R', repo, '--json', 'headRefOid,headRefName,additions,deletions,changedFiles,url'])
+    if done.returncode != 0:
+        return None, (done.stderr or done.stdout).strip()[:300]
+    try:
+        return json.loads(done.stdout), None
+    except ValueError:
+        return None, 'gh pr view printed no JSON'
+
+
+def norm_remote(url):
+    m = re.search(r'github\.com[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?$', url.strip())
+    return m.group(1).lower() if m else None
+
+
+def repo_selector(repo):
+    """The Orca repo whose origin is this GitHub repo; else name:<repo name>."""
+    orca = os.environ.get('ORCA_CLI_COMMAND', 'orca')
+    listed = run([orca, 'repo', 'list'])
+    for line in (listed.stdout or '').splitlines():
+        m = re.match(r'^\s*([0-9a-f-]{36})\s+(\S+)\s+(/.*)$', line)
+        if not m:
+            continue
+        remote = run(['git', '-C', m.group(3).strip(), 'remote', 'get-url', 'origin'])
+        if remote.returncode == 0 and norm_remote(remote.stdout) == repo.lower():
+            return f'name:{m.group(2)}'
+    return f'name:{repo.split("/")[1]}'
+
+
+def load_ledger(path):
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_ledger(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f'.{os.getpid()}.tmp')
+    tmp.write_text(json.dumps(data, indent=2) + '\n')
+    tmp.replace(path)
+
+
+def critic_from_queue(out, key_hint=None):
+    """What the queue did with the reviewer job, from its own printed lines."""
+    job = re.search(r'(?:Enqueued \w+ \(reviewer\) item \S+|EXISTS item \S+) job ([0-9a-f]{12})', out)
+    job = job.group(1) if job else key_hint
+    if re.search(r'^EXISTS item .*', out, re.MULTILINE):
+        ctx = re.search(r'^EXISTS item .*?(ctx_[0-9a-f]{12})', out, re.MULTILINE)
+        return {'status': 'exists', 'dispatch': ctx.group(1) if ctx else None, 'job': job}
+    spawned = re.search(r'SPAWNED reviewer item \S+ job ' + (job or r'\S+') + r'\b', out)
+    if spawned:
+        ctx = re.search(r'ctx_[0-9a-f]{12}', out[spawned.start() :])
+        return {'status': 'started', 'dispatch': ctx.group(0) if ctx else None, 'job': job}
+    refused = re.search(r'^REFUSED item .*', out, re.MULTILINE)
+    if refused:
+        return {'status': 'refused', 'dispatch': None, 'job': job, 'why': refused.group(0)[:300]}
+    uncertain = re.search(r'^UNCERTAIN item .*', out, re.MULTILINE)
+    if uncertain:  # moved out of the queue for a human to check: not a critic that exists, so a later run may start one
+        return {'status': 'uncertain', 'dispatch': None, 'job': job, 'why': uncertain.group(0)[:300]}
+    held = re.search(r'^(?:HOLD|FAILED) item .*|Queue is locked.*', out, re.MULTILINE)
+    return {'status': 'queued', 'dispatch': None, 'job': job, **({'why': held.group(0)[:300]} if held else {})}
+
+
+def start_critic(a, repo, number, head, branch, facts):
+    home = god_home()
+    node = os.environ.get('NODE', 'node')
+    sha7 = head[:7]
+    specs = home / 'specs'
+    specs.mkdir(parents=True, exist_ok=True)
+    gate_out = specs / f'critic-{repo.split("/")[1]}-{number}-{sha7}.gate.md'
+    spec_file = specs / f'critic-{repo.split("/")[1]}-{number}-{sha7}.md'
+    cmd = [
+        node,
+        str(home / 'bin' / 'review-gate.mjs'),
+        'spec',
+        '--pr',
+        a.pr,
+        '--head',
+        head,
+        '--implementor-dispatch',
+        a.implementor_dispatch or 'ctx_unknown',
+    ]
+    cmd += ['--ticket', a.ticket or (facts or {}).get('url') or f'https://github.com/{repo}/pull/{number}', '--out', str(gate_out)]
+    if a.spec_ref:
+        cmd += ['--spec-ref', a.spec_ref]
+    if a.ui:
+        cmd.append('--ui')
+    spec = run(cmd)
+    if spec.returncode != 0 or not gate_out.exists():
+        return {
+            'status': 'refused',
+            'dispatch': None,
+            'job': None,
+            'why': f'review-gate.mjs spec failed: {(spec.stderr or spec.stdout).strip()[:300]}',
+        }
+    # `Role: S3 review` lets bin/cost-ledger file the critic's spend under S3; the role text follows GOD's reviewer spec.
+    role = ROLE_FILE.read_text() if ROLE_FILE.exists() else ''
+    spec_file.write_text(f'Role: S3 review\n{gate_out.read_text().rstrip()}\n\n---\n\n{role}')
+    model, effort = CRITIC_MODEL
+    enq = [
+        node,
+        str(home / 'bin' / 'queue.mjs'),
+        'enqueue',
+        '--role',
+        'reviewer',
+        '--pr',
+        a.pr,
+        '--head',
+        head,
+        '--spec-file',
+        str(spec_file),
+    ]
+    enq += [
+        '--worktree',
+        'new-child',
+        '--repo',
+        a.repo or repo_selector(repo),
+        '--base-branch',
+        f'origin/{branch}',
+        '--name',
+        f'critic-{number}-{sha7}',
+    ]
+    enq += ['--agent', 'pi', '--model', model, '--effort', effort, '--target', a.target]
+    if a.item:
+        enq += ['--item', str(a.item)]
+    if a.implementor_dispatch:
+        enq += ['--implementor-dispatch', a.implementor_dispatch]
+    if a.from_:
+        enq += ['--from', a.from_]
+    q = run(enq)
+    out = f'{q.stdout}\n{q.stderr}'
+    print(out.strip())
+    # queue.mjs exits 1 when any job in its drain was refused, this one or another, so the exit code alone says nothing about this
+    # critic: a line naming this job (Enqueued or EXISTS) is trusted first; with none, a non-zero exit means it was not queued.
+    if q.returncode != 0 and not re.search(r'^(?:Enqueued \w+ \(reviewer\)|EXISTS) item ', out, re.MULTILINE):
+        return {'status': 'refused', 'dispatch': None, 'job': None, 'why': out.strip()[:300], 'specFile': str(spec_file)}
+    return {**critic_from_queue(out), 'specFile': str(spec_file)}
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog='critic-decide', description=__doc__.split('\n\n')[0])
+    p.add_argument('--pr', required=True, help='owner/repo#n')
+    p.add_argument('--decision', required=True, choices=['big', 'small'], help='your own judgement of the PR, by size and risk')
+    p.add_argument('--why', required=True, help='what the judgement rests on: size and risk, a sentence or two')
+    p.add_argument('--head', help='the PR head sha (default: the live head from gh)')
+    p.add_argument('--branch', help='the PR branch (default: from gh)')
+    p.add_argument('--implementor-dispatch', help='your own dispatch id (ctx_...), so Must-Fix comes back to you')
+    p.add_argument('--ticket', help='ticket url for the critic (default: the PR)')
+    p.add_argument('--spec-ref', help='spec path or url for the critic')
+    p.add_argument('--ui', action='store_true', help='the diff changes screens: the critic also reviews the app UI')
+    p.add_argument('--item', help='GOD item to link the critic to, if any')
+    p.add_argument('--repo', help='Orca repo selector (default: the Orca repo whose origin is the PR repo)')
+    p.add_argument('--target', default='local', help='machine for the critic: local (default) or brother-vm')
+    p.add_argument('--from', dest='from_', help='coordinator handle the critic reports to (default: this session)')
+    p.add_argument('--json', action='store_true', help='print the recorded decision as JSON')
+    a = p.parse_args(argv)
+    m = PR_RE.match(a.pr)
+    if not m:
+        p.error('--pr must look like owner/repo#n')
+    repo, number = m.group(1), m.group(2)
+    if not a.why.strip():
+        p.error('--why must say what the judgement rests on')
+    if a.from_ is None and os.environ.get('ORCA_AGENT_SESSION_ID'):
+        a.from_ = f'orca_session_id:{os.environ["ORCA_AGENT_SESSION_ID"]}'
+
+    facts, gh_error = pr_facts(repo, number)
+    head = a.head or (facts or {}).get('headRefOid')
+    branch = a.branch or (facts or {}).get('headRefName')
+    if not head:
+        print(f'critic-decide: no head for {a.pr}: pass --head ({gh_error or "gh gave none"})', file=sys.stderr)
+        return 2
+    if facts and a.head and facts.get('headRefOid') and facts['headRefOid'] != a.head:
+        print(f'WARNING: {a.pr} head is now {facts["headRefOid"][:8]}, not {a.head[:8]}; recording the head you named.', file=sys.stderr)
+
+    ledger_path = state_dir() / 'critic-decisions.json'
+    ledger = load_ledger(ledger_path)
+    key = f'{a.pr}@{head}'
+    prior = ledger.get(key) or {}
+    if (prior.get('critic') or {}).get('status') in ('queued', 'started', 'exists'):
+        c = prior['critic']
+        print(
+            f'EXISTS {a.pr} at {head[:8]}: decided {prior.get("decision")} at {prior.get("decidedAt")}; critic {c.get("dispatch") or c.get("status")}. One critic per PR head; nothing started.'
+        )
+        if a.decision == 'small':
+            print(
+                'WARNING: you now judge it small, but its critic is already running; its findings still come back to you.', file=sys.stderr
+            )
+        if a.json:
+            print(json.dumps(prior, indent=2))
+        return 0
+
+    entry = {
+        'pr': a.pr,
+        'head': head,
+        'branch': branch,
+        'decision': a.decision,
+        'why': a.why.strip(),
+        'facts': {k: facts.get(k) for k in ('additions', 'deletions', 'changedFiles')} if facts else None,
+        'implementorDispatch': a.implementor_dispatch,
+        'decidedAt': datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
+        'critic': None,
+    }
+    if a.decision == 'small':
+        ledger[key] = entry
+        save_ledger(ledger_path, ledger)
+        print(f'SMALL {a.pr} at {head[:8]}: no critic. The review page says "Review: none". ({entry["why"]})')
+    else:
+        if not branch:
+            print(f'critic-decide: no branch for {a.pr}: pass --branch ({gh_error or "gh gave none"})', file=sys.stderr)
+            return 2
+        if not a.ticket:
+            print(
+                'WARNING: no --ticket: the critic gets the PR as its ticket and has no spec to check the change against.', file=sys.stderr
+            )
+        if not a.implementor_dispatch:
+            print(
+                'WARNING: no --implementor-dispatch: Must-Fix cannot be sent back to your session by review-gate.mjs verify.',
+                file=sys.stderr,
+            )
+        entry['critic'] = start_critic(a, repo, number, head, branch, facts)
+        ledger = load_ledger(ledger_path)  # the queue ran meanwhile; re-read before the one write
+        kept = (ledger.get(key) or {}).get('critic') or {}
+        if kept.get('status') == 'started' and entry['critic']['status'] == 'exists':
+            entry = ledger[key]  # a run beside this one recorded the start; keep its dispatch
+        ledger[key] = entry
+        save_ledger(ledger_path, ledger)
+        c = entry['critic']
+        print(
+            f'BIG {a.pr} at {head[:8]}: critic {c["status"]}{" " + c["dispatch"] if c.get("dispatch") else ""} from origin/{branch}. ({entry["why"]})'
+        )
+        if c['status'] == 'refused':
+            print(f'critic-decide: the critic did not start: {c.get("why")}', file=sys.stderr)
+            if a.json:
+                print(json.dumps(entry, indent=2))
+            return 1
+    if a.json:
+        print(json.dumps(entry, indent=2))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

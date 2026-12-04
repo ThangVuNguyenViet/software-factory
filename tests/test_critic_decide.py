@@ -1,0 +1,316 @@
+"""bin/critic-decide: the implementor's own big/small judgement on its PR, recorded per PR head; a big one starts one critic from the PR branch.
+
+Two layers. CriticDecide runs the script against a fake GOD home (stub review-gate.mjs and queue.mjs that log their arguments) and stub gh and
+orca. Drill runs it end to end against GOD's real queue.mjs and review-gate.mjs (~/.orca/bots/god/bin, not in git; skipped when absent) with a
+temporary state dir, an always-allow spawn gate and a stub orca whose worker-start prints a worker id: one small PR and one big PR.
+"""
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DECIDE = ROOT / 'bin' / 'critic-decide'
+REAL_GOD = Path(os.environ.get('GOD_HOME_REAL') or Path.home() / '.orca' / 'bots' / 'god')
+SMALL_HEAD = '1' * 40
+BIG_HEAD = '2' * 40
+NEW_HEAD = '3' * 40
+
+# gh pr view: PR 11 is a two-line copy fix, PR 12 a new queue across services. Heads can be swapped with PR_<n>_HEAD.
+GH = r"""#!/bin/sh
+echo "gh $*" >> "$STUB_LOG"
+case "$*" in
+  *"pr view 11 "*) echo '{"headRefOid":"'"${PR_11_HEAD}"'","headRefName":"fix/copy","additions":2,"deletions":1,"changedFiles":1,"url":"https://github.com/o/app/pull/11"}' ;;
+  *"pr view 12 "*) echo '{"headRefOid":"'"${PR_12_HEAD}"'","headRefName":"feat/queue","additions":640,"deletions":90,"changedFiles":14,"url":"https://github.com/o/app/pull/12"}' ;;
+  *) echo "no such pr" >&2; exit 1 ;;
+esac
+"""
+
+# orca: worker-start prints a new worker id; worker-show says it is running; nothing else matters here.
+ORCA = r"""#!/bin/sh
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "orchestration worker-start") n=$(grep -c 'worker-start' "$STUB_LOG"); printf 'Started worker dispatch ctx_%012d\n' "$n" ;;
+  "orchestration worker-show") echo '{"result":{"state":"running","liveness":"'"${WORKER_LIVENESS:-alive}"'","terminal":false}}' ;;
+  "automations list") echo '{"result":{"automations":[]}}' ;;
+  "repo list") echo "6e3215f4-6a48-4b42-a45f-f2240658cfb5  app  /nonexistent/app" ;;
+esac
+exit 0
+"""
+
+FAKE_REVIEW_GATE = r"""
+import fs from 'node:fs';
+const a = process.argv.slice(2);
+fs.appendFileSync(process.env.STUB_LOG, 'review-gate ' + a.join(' ') + '\n');
+const out = a[a.indexOf('--out') + 1];
+fs.writeFileSync(out, '<!-- god-review-spec v1 -->\nIndependent review of PR ' + a[a.indexOf('--pr') + 1] + '\n');
+"""
+
+FAKE_QUEUE = r"""
+import fs from 'node:fs';
+const a = process.argv.slice(2);
+fs.appendFileSync(process.env.STUB_LOG, 'queue ' + JSON.stringify(a) + '\n');
+console.log(process.env.FAKE_QUEUE_OUT || 'Enqueued enqueue (reviewer) item null job abcdef012345 effort=medium (queue length: 1).\nSPAWNED reviewer item null job abcdef012345 model=m effort=medium (ALLOW):\nStarted worker dispatch ctx_00000000beef');
+process.exit(Number(process.env.FAKE_QUEUE_CODE || 0));
+"""
+
+
+def write_exe(path, text):
+    path.write_text(text)
+    path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.log = self.tmp / 'calls.log'
+        self.log.write_text('')
+        stubs = self.tmp / 'stubs'
+        stubs.mkdir()
+        write_exe(stubs / 'gh', GH)
+        write_exe(stubs / 'orca', ORCA)
+        self.state = self.tmp / 'state'
+        self.env = {
+            **os.environ,
+            'STUB_LOG': str(self.log),
+            'GH_CLI_COMMAND': str(stubs / 'gh'),
+            'ORCA_CLI_COMMAND': str(stubs / 'orca'),
+            'GOD_STATE_DIR': str(self.state),
+            'PR_11_HEAD': SMALL_HEAD,
+            'PR_12_HEAD': BIG_HEAD,
+            'ORCA_AGENT_SESSION_ID': 'impl-session',
+        }
+
+    def decide(self, *args, **env):
+        done = subprocess.run([str(DECIDE), *args], capture_output=True, text=True, env={**self.env, **env}, check=False)
+        return done.returncode, done.stdout, done.stderr
+
+    def ledger(self):
+        return json.loads((self.state / 'critic-decisions.json').read_text())
+
+    def calls(self, prefix):
+        return [line for line in self.log.read_text().splitlines() if line.startswith(prefix)]
+
+
+class CriticDecide(Base):
+    def setUp(self):
+        super().setUp()
+        self.god = self.tmp / 'god'
+        (self.god / 'bin').mkdir(parents=True)
+        (self.god / 'bin' / 'review-gate.mjs').write_text(FAKE_REVIEW_GATE)
+        (self.god / 'bin' / 'queue.mjs').write_text(FAKE_QUEUE)
+        self.env['GOD_HOME'] = str(self.god)
+
+    def enqueue_args(self):
+        return [json.loads(line[len('queue ') :]) for line in self.calls('queue ')]
+
+    def test_small_is_recorded_with_its_reason_and_starts_nothing(self):
+        code, out, err = self.decide('--pr', 'o/app#11', '--decision', 'small', '--why', 'two-line copy fix, no logic')
+        self.assertEqual(code, 0, err)
+        self.assertIn('SMALL o/app#11 at 11111111: no critic', out)
+        self.assertIn('Review: none', out)
+        entry = self.ledger()[f'o/app#11@{SMALL_HEAD}']
+        self.assertEqual((entry['decision'], entry['why'], entry['critic']), ('small', 'two-line copy fix, no logic', None))
+        self.assertEqual(entry['facts'], {'additions': 2, 'deletions': 1, 'changedFiles': 1})
+        self.assertEqual(self.calls('queue '), [])
+        self.assertEqual(self.calls('review-gate '), [])
+
+    def test_big_starts_one_critic_from_the_pr_branch_keyed_to_the_head(self):
+        code, out, err = self.decide(
+            '--pr',
+            'o/app#12',
+            '--decision',
+            'big',
+            '--why',
+            'new queue and a schema change',
+            '--implementor-dispatch',
+            'ctx_111111111111',
+            '--ui',
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn('BIG o/app#12 at 22222222: critic started ctx_00000000beef from origin/feat/queue', out)
+        [enq] = self.enqueue_args()
+        at = lambda flag: enq[enq.index(flag) + 1]
+        self.assertEqual(enq[0], 'enqueue')
+        self.assertEqual(
+            (at('--role'), at('--pr'), at('--head'), at('--worktree'), at('--base-branch'), at('--name')),
+            ('reviewer', 'o/app#12', BIG_HEAD, 'new-child', 'origin/feat/queue', 'critic-12-2222222'),
+        )
+        self.assertEqual((at('--agent'), at('--model'), at('--effort')), ('pi', 'anthropic/claude-opus-5-5', 'medium'))
+        self.assertEqual(
+            (at('--implementor-dispatch'), at('--from'), at('--repo')), ('ctx_111111111111', 'orca_session_id:impl-session', 'name:app')
+        )
+        self.assertNotIn('--item', enq)
+        [gate] = self.calls('review-gate ')
+        self.assertIn('--ui', gate)
+        self.assertIn('--ticket https://github.com/o/app/pull/12', gate)
+        spec = Path(at('--spec-file')).read_text()
+        self.assertTrue(spec.startswith('Role: S3 review\n<!-- god-review-spec v1 -->\nIndependent review of PR o/app#12'))
+        self.assertIn('# Role: code-reviewer (session S3)', spec)
+        entry = self.ledger()[f'o/app#12@{BIG_HEAD}']
+        self.assertEqual(entry['critic']['status'], 'started')
+        self.assertEqual(entry['critic']['dispatch'], 'ctx_00000000beef')
+
+    def test_the_same_head_again_starts_no_second_critic_and_a_new_head_is_a_new_decision(self):
+        self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'risky')
+        code, out, err = self.decide('--pr', 'o/app#12', '--decision', 'small', '--why', 'changed my mind')
+        self.assertEqual(code, 0, err)
+        self.assertIn('EXISTS o/app#12 at 22222222', out)
+        self.assertIn('already running', err)
+        self.assertEqual(len(self.enqueue_args()), 1)
+        self.assertEqual(self.ledger()[f'o/app#12@{BIG_HEAD}']['decision'], 'big')
+        code, out, _ = self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'fixes moved the head', PR_12_HEAD=NEW_HEAD)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.enqueue_args()), 2)
+        self.assertEqual(set(self.ledger()), {f'o/app#12@{BIG_HEAD}', f'o/app#12@{NEW_HEAD}'})
+
+    def test_a_small_head_can_still_be_judged_big(self):
+        self.decide('--pr', 'o/app#11', '--decision', 'small', '--why', 'looked small')
+        code, out, _ = self.decide('--pr', 'o/app#11', '--decision', 'big', '--why', 'it touches auth after all')
+        self.assertEqual(code, 0)
+        self.assertIn('BIG o/app#11', out)
+        self.assertEqual(self.ledger()[f'o/app#11@{SMALL_HEAD}']['decision'], 'big')
+
+    def test_the_queue_saying_exists_or_hold_is_recorded_as_is(self):
+        code, _out, _ = self.decide(
+            '--pr',
+            'o/app#12',
+            '--decision',
+            'big',
+            '--why',
+            'risky',
+            FAKE_QUEUE_OUT='EXISTS item null job abcdef012345: o/app#12 at 22222222 already has its critic ctx_0000000000aa (one per PR head); not added again.',
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.ledger()[f'o/app#12@{BIG_HEAD}']['critic']['status'], 'exists')
+        self.assertEqual(self.ledger()[f'o/app#12@{BIG_HEAD}']['critic']['dispatch'], 'ctx_0000000000aa')
+        code, _out, _ = self.decide(
+            '--pr',
+            'o/app#12',
+            '--decision',
+            'big',
+            '--why',
+            'risky',
+            PR_12_HEAD=NEW_HEAD,
+            FAKE_QUEUE_OUT='Enqueued enqueue (reviewer) item null job 0123456789ab effort=medium (queue length: 1).\nHOLD item null job 0123456789ab: HOLD target=local mem_used=17.5GB',
+        )
+        self.assertEqual(code, 0)
+        critic = self.ledger()[f'o/app#12@{NEW_HEAD}']['critic']
+        self.assertEqual((critic['status'], critic['job']), ('queued', '0123456789ab'))
+        self.assertIn('HOLD', critic['why'])
+
+    def test_a_drain_that_refused_another_job_still_records_this_critic_as_started(self):
+        code, _out, err = self.decide(
+            '--pr',
+            'o/app#12',
+            '--decision',
+            'big',
+            '--why',
+            'risky',
+            FAKE_QUEUE_CODE='1',
+            FAKE_QUEUE_OUT='Enqueued enqueue (reviewer) item null job abcdef012345 effort=medium (queue length: 2).\n'
+            'REFUSED item 9 job 999999999999: stacked ticket has no PR yet\n'
+            'SPAWNED reviewer item null job abcdef012345 model=m effort=medium (ALLOW):\nStarted worker dispatch ctx_00000000beef',
+        )
+        self.assertEqual(code, 0, err)
+        critic = self.ledger()[f'o/app#12@{BIG_HEAD}']['critic']
+        self.assertEqual((critic['status'], critic['dispatch']), ('started', 'ctx_00000000beef'))
+
+    def test_an_uncertain_launch_is_not_a_critic_that_exists(self):
+        self.decide(
+            '--pr',
+            'o/app#12',
+            '--decision',
+            'big',
+            '--why',
+            'risky',
+            FAKE_QUEUE_CODE='1',
+            FAKE_QUEUE_OUT='Enqueued enqueue (reviewer) item null job abcdef012345 effort=medium (queue length: 1).\nUNCERTAIN item null job abcdef012345: check orca',
+        )
+        self.assertEqual(self.ledger()[f'o/app#12@{BIG_HEAD}']['critic']['status'], 'uncertain')
+        _code, out, _ = self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'again')
+        self.assertIn('critic started', out)
+        self.assertEqual(len(self.enqueue_args()), 2)
+
+    def test_a_refused_queue_exits_1_and_a_bad_pr_exits_2(self):
+        code, _, err = self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'x', FAKE_QUEUE_CODE='1', FAKE_QUEUE_OUT='boom')
+        self.assertEqual(code, 1)
+        self.assertIn('did not start', err)
+        self.assertEqual(self.ledger()[f'o/app#12@{BIG_HEAD}']['critic']['status'], 'refused')
+        code, _, _ = self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'again')
+        self.assertEqual(code, 0, 'a refused critic does not block a retry')
+        self.assertEqual(self.decide('--pr', 'app#12', '--decision', 'big', '--why', 'x')[0], 2)
+        self.assertEqual(self.decide('--pr', 'o/app#99', '--decision', 'big', '--why', 'x')[0], 2, 'no head: gh knows no such PR')
+
+
+@unittest.skipUnless((REAL_GOD / 'bin' / 'queue.mjs').exists() and shutil.which('node'), f'no GOD queue at {REAL_GOD}/bin/queue.mjs')
+class Drill(Base):
+    """One small and one big PR through GOD's real queue and reviewer spec, with stub gh and orca."""
+
+    def setUp(self):
+        super().setUp()
+        god = self.tmp / 'god'
+        god.mkdir()
+        (god / 'bin').symlink_to(REAL_GOD / 'bin')
+        (god / 'templates').symlink_to(REAL_GOD / 'templates')
+        gate = self.tmp / 'stubs' / 'spawn-gate.sh'
+        write_exe(gate, '#!/bin/sh\necho "ALLOW target=$1"\n')
+        self.env.update(
+            GOD_HOME=str(god), GOD_SPAWN_GATE=str(gate), GOD_AUTOMATIONS_DISABLE='1', GOD_LEASES_FILE='', GOD_LOCK_WAIT_MS='5000'
+        )
+        self.state.mkdir()
+
+    def starts(self):
+        return [line for line in self.calls('orca ') if 'worker-start' in line]
+
+    def test_one_small_and_one_big_pr(self):
+        code, out, err = self.decide('--pr', 'o/app#11', '--decision', 'small', '--why', 'two-line copy fix')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.starts(), [], 'the small PR starts no critic')
+
+        code, out, err = self.decide(
+            '--pr', 'o/app#12', '--decision', 'big', '--why', 'new queue', '--implementor-dispatch', 'ctx_111111111111'
+        )
+        self.assertEqual(code, 0, err + out)
+        [start] = self.starts()
+        for part in (
+            '--worktree new-child',
+            '--repo name:app',
+            '--base-branch origin/feat/queue',
+            '--name critic-12-2222222',
+            '--from orca_session_id:impl-session',
+            '--model anthropic/claude-opus-5-5',
+            '--effort medium',
+        ):
+            self.assertIn(part, start)
+        self.assertNotIn('--item', start)
+        critic = self.ledger()[f'o/app#12@{BIG_HEAD}']['critic']
+        self.assertEqual(critic['status'], 'started')
+        self.assertRegex(critic['dispatch'], r'^ctx_\d{12}$')
+        reviews = json.loads((self.state / 'reviews.json').read_text())
+        self.assertEqual([(r['pr'], r['head'], r['reviewerDispatch']) for r in reviews], [('o/app#12', BIG_HEAD, critic['dispatch'])])
+        self.assertTrue(Path(critic['specFile']).read_text().startswith('Role: S3 review\n<!-- god-review-spec v1 pr=o/app#12'))
+
+        # The same head again, caught by the queue alone (as when GOD's router enqueues it): one critic per PR head, while the critic runs
+        # and after it has finished.
+        for liveness, said in (
+            ('alive', f'already running as {critic["dispatch"]}'),
+            ('exited', f'already has its critic {critic["dispatch"]}'),
+        ):
+            (self.state / 'critic-decisions.json').unlink()
+            code, out, err = self.decide('--pr', 'o/app#12', '--decision', 'big', '--why', 'again', WORKER_LIVENESS=liveness)
+            self.assertEqual(code, 0, err)
+            self.assertIn(said, out)
+            self.assertEqual(self.ledger()[f'o/app#12@{BIG_HEAD}']['critic']['status'], 'exists')
+            self.assertEqual(len(self.starts()), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

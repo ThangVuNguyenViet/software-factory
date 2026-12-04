@@ -21,7 +21,7 @@ The PR's implementor builds the page as the last step of its job, for the PR's h
 
 ## Evidence comes from the independent reviewer, when one ran
 
-A PR may get one fresh independent reviewer at a frozen head; the coordinator decides per PR, and a quick task gets none (`sdlc/WORKFLOW.md`, step 7). When one ran, the page shows that review and does not redo it. Why: the author of the page must not be the one who decides what the evidence is, and two captures of the same screen disagree.
+A PR may get one fresh independent reviewer at a frozen head; the implementor decides by its own judgement of size and risk with `bin/critic-decide`, and a PR it judges small gets none (`sdlc/WORKFLOW.md`, step 7). When one ran, the page shows that review and does not redo it. Why: the author of the page must not be the one who decides what the evidence is, and two captures of the same screen disagree.
 
 - The reviewer owns: the verdict (Must-Fix first, or Approve), its model and effort, the reviewed base and head SHAs, the checks it ran, and the sha256 of every evidence file.
 - For UI changes the reviewer captures before (base) and after (head) screenshots per scenario and named viewport, and reviews the affected screen flow. Where the repo has a saved screen map (`docs/ui/journeys.json`) with a generator (baron: `pnpm ui:graph`), the screen-flow graph is that script's output.
