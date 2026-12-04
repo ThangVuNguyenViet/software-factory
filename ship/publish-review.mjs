@@ -6,7 +6,7 @@
 //   bin/ship publish --pr N --commit SHA --page FILE [--link URL] [--report DIR] [--repo OWNER/NAME] [--dry-run]
 //   bin/ship publish --record --pr N --commit SHA --link URL [--report DIR] [--repo OWNER/NAME] [--dry-run]
 //
-// With --page: warns about a page that does not name SHA, is too wordy or lacks a diagram, or a PR whose head is not SHA (advisory since
+// With --page: warns about a page that does not name SHA, or a PR whose head is not SHA (advisory since
 // 2026-12-03, owner: "let's, for now, remove any kind of checks & restriction": it links the page anyway); the link is --link, else the
 // page's file:// URL. A missing page file still stops it: there is nothing to link.
 // With --record: no page check, --link is required.
@@ -19,10 +19,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { proseProblems } from '../review/review-page.mjs';
-import { isMain, repoSlug, shipConfig } from './config.mjs';
+import { isMain, repoSlug } from './config.mjs';
 import { gateLine, pageBlock, withPageBlock } from './review-link.mjs';
-import { factoryCheckout, shipCommandProblem, terminalCommand } from './terminal-command.mjs';
+import { factoryCheckout, terminalCommand } from './terminal-command.mjs';
 
 export { factoryCheckout };
 
@@ -60,31 +59,14 @@ function localRecord(repo, commit) {
 }
 
 /**
- * Why `page` cannot be published as the review of `commit`, or null. A page with `pr` must show the terminal command for it.
- * A ship review page is few words, mostly visual (owner, 2026-11-15): review/review-page.mjs's prose rule, with `budget` from
- * ship.json, applies to every page published here.
+ * Why `page` cannot be published as the review of `commit`, or null. The page has two parts, screens and the system graph, and no
+ * words or command of its own (owner, 2026-12-04), so it only has to exist and name the head it shows.
  */
-export function pageProblem(page, commit, pr, budget = {}, root = gitTop()) {
+export function pageProblem(page, commit) {
   if (!/^[0-9a-f]{40}$/.test(String(commit))) return `--commit must be the full 40-character sha, not ${commit}`;
   if (!page || !existsSync(page)) return `the page ${page} is missing`;
-  const html = readFileSync(page, 'utf8');
-  if (!html.includes(commit)) return `the page ${page} does not name ${commit}: build it again for this commit`;
-  const prose = proseProblems(page, html, budget);
-  if (prose.length) return prose.join('\n');
-  // sf#206: in a repository that keeps a brief ledger, the page shows the Brief coverage block (bin/sdlc brief-ledger coverage).
-  if (pr && root && existsSync(join(root, 'requirements')) && !html.includes('data-brief-coverage')) {
-    return `the page has no Brief coverage block, and this repository keeps a brief ledger: build it again with bin/ship review-page build --pr ${pr} (--covers <rows>)`;
-  }
-  return pr ? shipCommandProblem(html, pr, commit) : null;
-}
-
-/** The checkout's top folder, or null outside one. */
-function gitTop() {
-  try {
-    return git(['rev-parse', '--show-toplevel']);
-  } catch {
-    return null;
-  }
+  if (!readFileSync(page, 'utf8').includes(commit)) return `the page ${page} does not name ${commit}: build it again for this commit`;
+  return null;
 }
 
 /** Writes the block for `link` into PR `pr` of `repo`. Returns {recorded, body}. */
@@ -104,7 +86,6 @@ export function main(argv, { env = process.env, call = gh, root } = {}) {
   const commit = value('--commit');
   if (!/^\d+$/.test(String(pr)) || !commit) throw new Error('usage: bin/ship publish --pr N --commit SHA (--page FILE [--link URL] | --record --link URL) [--report DIR] [--repo OWNER/NAME]');
   const top = root ?? git(['rev-parse', '--show-toplevel']);
-  const config = shipConfig(top);
   const repo = value('--repo') ?? repoSlug(git(['-C', top, 'remote', 'get-url', 'origin']));
   if (!repo) throw new Error('name the repository with --repo OWNER/NAME: the origin remote is not on GitHub.');
   const page = value('--page') ? resolve(value('--page')) : null;
@@ -116,7 +97,7 @@ export function main(argv, { env = process.env, call = gh, root } = {}) {
   if (argv.includes('--record')) {
     if (!link || link === '<link>') throw new Error('--record needs --link URL, the link of the page open in Pane');
   } else {
-    const problem = pageProblem(page, commit, pr, { proseWords: config.proseWords, leadWords: config.leadWords });
+    const problem = pageProblem(page, commit);
     if (problem && (!page || !existsSync(page))) throw new Error(problem);
     if (problem) console.error(`ship-publish: warning (advisory, linked anyway): ${problem}`);
     link ??= pathToFileURL(page).href;

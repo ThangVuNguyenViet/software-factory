@@ -4,7 +4,7 @@ no GitHub REST or GraphQL call. `libexec/ship-local` is the old name: run direct
 
   ship --pr N --page FILE [--summary TEXT] [--base BRANCH] [--no-gate]
 
-Run in the PR's worktree, with the review page FILE built (bin/ship review-page build) and everything committed. It:
+Run in the PR's worktree, with the review page FILE built (bin/ship review-page review) and everything committed. It:
   1. writes the local Merge link for HEAD (bin/ship merge-button's link: the ledger records that the page shows HEAD), and
      a signed receipt (ship-local-receipt/1, below) with the gate not yet started (state queued: waiting for the gate);
   2. stamps FILE (ship/stamp.mjs) with the head sha, the PR link, the Merge link and the gate's state, and posts it to the worker's
@@ -184,7 +184,7 @@ def main(argv=None, prog=None):
         sys.exit('ship-local: the origin remote is not on GitHub, so there is no PR to name.')
     page = Path(args.page).resolve()
     if not page.exists():
-        sys.exit(f'ship-local: {page} is missing; build it with bin/ship review-page build first.')
+        sys.exit(f'ship-local: {page} is missing; build it with bin/ship review-page review first.')
     report = Path(args.report or Path(git('rev-parse', '--absolute-git-dir')) / 'ship-report-files')
     report.mkdir(parents=True, exist_ok=True)
     head = git('rev-parse', 'HEAD')

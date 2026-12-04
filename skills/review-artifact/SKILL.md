@@ -1,11 +1,18 @@
 ---
 name: review-artifact
-description: "Create the visual review page for a pull request so the owner can decide Merge / Send back / Hold in seconds by looking, not reading. The page is built by one script (bin/ship review-page review) from two short files the model writes, review.md and system.md: Archify graphs on the left, and a click on a node shows that node's diff on the right; every non-UI hunk of the PR is reachable from a node, and UI changes are shown only through the reviewer's before/after screens. It lives in ~/review-staging/<repo>-pr-<n>/, never in the repo or on GitHub. The PR's implementor builds it as the last step of its job and names its path in worker_done. The page reuses the reviewer's verified verdict and evidence when a reviewer ran, and says \"Review: none\" when none did. Use this skill whenever the user asks for a \"review artifact\", \"review page\", \"PR review page\", \"visual PR summary\", \"ship review\", a handoff page, or a structured summary to review a PR before merging, and whenever a PR needs its review page, even if the user only says \"open the PR\"."
+description: "Create the visual review page for a pull request so the owner can decide Merge / Send back / Hold in seconds by looking, not reading. The page has two parts and nothing else (owner, 2026-12-04): Screens (the UI diff, before/after with a slider and the screen-flow graph, only when the PR changes UI) and System (the workflow / dataflow / architecture graph, a click on a node shows that node's diff). It is built by one script (bin/ship review-page review) from system.md and screens.json, and lives in ~/review-staging/<repo>-pr-<n>/, never in the repo or on GitHub. The PR's implementor builds it as the last step of its job and names its path in worker_done. Use this skill whenever the user asks for a \"review artifact\", \"review page\", \"PR review page\", \"visual PR summary\", \"ship review\", a handoff page, or a structured summary to review a PR before merging, and whenever a PR needs its review page, even if the user only says \"open the PR\"."
 ---
 
 # Review Artifact
 
-The owner reviews by looking. Every section that explains a change is a graph or a screen, and words only label and caption them. You write two small Markdown files; the script draws the page, reads the diff and counts the coverage, with no model turn (owner, 2026-12-04, item 196).
+The owner reviews by looking, and the page has exactly two parts (owner, 2026-12-04: "the review artifact should only have 2 parts: UI diff and the system / workflow / dataflow diff graph. That's all."):
+
+1. **Screens**, only when the PR changes UI: before/after screenshots per scenario and viewport with a draggable slider, then the screen-flow graph (entry, navigation, states, exits). The caption "N UI hunks, see the screens" stays. UI code is never on the page: UI is reviewed in the UI itself.
+2. **System**: the Archify graph(s) of the change (workflow, dataflow, architecture, sequence, lifecycle), a click on a node shows its diff on the right, the Other changes node, and one coverage caption (non-UI hunks, claimed, in Other changes, UI hunks).
+
+A part with nothing to show is not drawn. A docs-only or tiny PR still shows System: when system.md draws no graph the builder draws one node, "N files changed", claiming every non-UI file.
+
+The page carries one small title line (PR number, title, short head SHA) and an invisible `<meta name="pr-head">` the gate reads. It has **no** verdict banner, "Review: none", merge command or Copy button, checks or stats tables, steps, intro or summary prose, "what changed" text or reviewer prose. That information goes elsewhere: the verdict line, the merge command, the head SHA and the review state go on the Needs-you card and in `worker_done`.
 
 ## What never counts as visual
 
@@ -21,21 +28,16 @@ The PR's implementor builds the page as the last step of its job, for the PR's h
 
 ## Evidence comes from the independent reviewer, when one ran
 
-A PR may get one fresh independent reviewer at a frozen head; the implementor decides by its own judgement of size and risk with `bin/critic-decide`, and a PR it judges small gets none (`sdlc/WORKFLOW.md`, step 7). When one ran, the page shows that review and does not redo it. Why: the author of the page must not be the one who decides what the evidence is, and two captures of the same screen disagree.
+A PR may get one fresh independent reviewer at a frozen head; the implementor decides with `bin/critic-decide`, and a PR it judges small gets none (`sdlc/WORKFLOW.md`, step 7). When one ran, the page reuses its captures and graphs and does not redo them: the author of the page must not decide what the evidence is, and two captures of the same screen disagree.
 
-- The reviewer owns: the verdict (Must-Fix first, or Approve), its model and effort, the reviewed base and head SHAs, the checks it ran, and the sha256 of every evidence file.
-- For UI changes the reviewer captures before (base) and after (head) screenshots per scenario and named viewport, and reviews the affected screen flow. Where the repo has a saved screen map (`docs/ui/journeys.json`) with a generator (baron: `pnpm ui:graph`), the screen-flow graph is that script's output.
-- For a change to services, APIs, data models, queues, workflows or dataflow the reviewer also draws the before and after graphs and reports design Must-Fix items; you reuse those graphs and that verdict.
-- You **reuse** those files. When a reviewer ran, never take screenshots or re-run the reviewer's checks to fill a gap. Existing screenshots in the PR are claims, not evidence.
-- Stale evidence (the fixes moved the head), missing or unverified evidence is a warning line in review.md next to the reviewed head and the current head. It never starts a second review, and the page is still built.
+- For UI changes the reviewer captures before (base) and after (head) screenshots per scenario and named viewport, and the affected screen flow. Where the repo has a saved screen map (`docs/ui/journeys.json`) with a generator (baron: `pnpm ui:graph`), the screen-flow graph is that script's output.
+- For a change to services, APIs, data models, queues, workflows or dataflow the reviewer also draws the before and after graphs; you reuse them in system.md.
+- When a reviewer ran, never take screenshots to fill a gap. With none, the implementor captures before and after itself. Existing screenshots in the PR are claims, not evidence.
+- The reviewer's verdict, its checks and its stale-evidence warnings go in `worker_done` and on the Needs-you card, never on the page.
 
-**No reviewer ran.** Build the page anyway. review.md says "Review: none" and shows the implementor's own report and test output, labelled as the author's. For a screen change, the implementor captures before (base) and after (head) screenshots itself and labels each one "author capture, not independently reviewed".
+## What you write: system.md and screens.json
 
-## What you write: review.md and system.md
-
-Both go in `~/review-staging/<repo>-pr-<n>/`, with `base.txt` (the reviewed base SHA) and `request.json` (`{"commit": "<head sha>", "pr": "<n>"}`), or pass `--base` and `--head`.
-
-**review.md**, under 150 words: the verdict line (the reviewer's, or "Review: none"), Blocking, Owner decisions, Rejected, the checks with exact counts (name a failure that also fails on main, with the main SHA), and the reviewer's before/after screenshots as `![before](shots/x.before.png)` pictures (the script embeds them).
+Both go in `~/review-staging/<repo>-pr-<n>/`, with `base.txt` (the reviewed base SHA) and `request.json` (`{"commit": "<head sha>", "pr": "<n>"}`), or pass `--base`, `--head` and `--pr`.
 
 **system.md**: one `#` heading per graph, one caption line, a ```` ```mermaid ```` flowchart (`:::changed` for what the PR changes, `:::context` for what it only touches), and right after it a ```` ```nodes ```` block saying which files and lines each node covers:
 
@@ -59,21 +61,34 @@ gone: tenants/kfc/**
 
 One line per node: `<node id>: <path or glob>[:from-to], ...`. No range claims every hunk of the file; a range claims the hunks whose changed lines overlap it, in the head's lines (the base's for a deleted file). A node may claim what another claims. A node id must be one of the graph's nodes; a node that changes nothing needs no line. Write it from `git diff --stat <base>..<head>`, not from memory: whole files and globs first, ranges only where one file feeds two nodes.
 
-You do not count coverage and you do not list leftovers: every non-UI hunk no node claims goes into the page's automatic **Other changes** node. If Other changes holds something the owner should see in a graph, add a node or a line to a `nodes` block and build again.
+You do not count coverage and you do not list leftovers: every non-UI hunk no node claims goes into the automatic **Other changes** node. If Other changes holds something the owner should see in a graph, add a node or a line to a `nodes` block and build again.
 
-**UI code stays off the page.** The owner reviews UI through the UI itself (before/after screens and the flow), never through UI code: files that the project's ship.json `ui` globs mark as UI (`ui/references.mjs` `uiGlob`, the same definition `bin/ship ui-references` and `ui-audit` use; tests are exempt) are left out of the panel, and the page only says "N UI hunks, see the screens". The before/after pictures go in review.md.
+**screens.json**, only when the PR changes UI (omit it otherwise, and the Screens part is not drawn):
+
+```json
+{
+  "pairs": [{ "scenario": "Checkout", "viewport": "mobile", "before": "shots/checkout.mobile.before.png", "after": "shots/checkout.mobile.after.png" }],
+  "flow": "flowchart LR\n  cart[\"Cart\"] --> pay[\"Payment\"]\n  pay --> done[\"Receipt\"]"
+}
+```
+
+`pairs` is one entry per scenario and viewport (paths relative to the folder, embedded in the page); `flow` is the Mermaid source of the screen-flow graph. Either may be missing.
+
+**UI code stays off the page.** Files that the project's ship.json `ui` globs mark as UI (`ui/references.mjs` `uiGlob`, tests exempt) are left out of the panel, and the page only says "N UI hunks, see the screens".
+
+There is no review.md: nothing the page used to say in prose is rendered any more.
 
 ## Build it
 
 ```sh
-bin/ship review-page review --dir ~/review-staging/<repo>-pr-<n> --git <checkout of the repo> --pr <n> --repo <owner/repo>
+bin/ship review-page review --dir ~/review-staging/<repo>-pr-<n> --git <checkout of the repo> --pr <n>
 ```
 
-(`node <software-factory>/review/review-page.mjs review ...` from another repository.) It reads the diff `base..head` from the checkout (read-only), draws each Mermaid graph with Archify (`libexec/archify_graph.py`, whose `finalize` validates layout, routes and both themes), and writes `index.html` in the folder. The page: review.md, the coverage numbers (hunks, claimed by a node, in Other changes, UI hunks), then the graphs on the left and the diff panel on the right (stacked on a narrow screen). A click on a node, or on its chip under the graph, shows its hunks file by file with their line ranges; a second click clears the panel. It works from `file://` with no network, in light and dark.
+(`node <software-factory>/review/review-page.mjs review ...` from another repository.) It reads the diff `base..head` from the checkout (read-only), draws each Mermaid graph with Archify (`libexec/archify_graph.py`, whose `finalize` validates layout, routes and both themes), and writes `index.html` in the folder. A click on a node, or on its chip under the graph, shows its hunks file by file with their line ranges; a second click clears the panel. It works from `file://` with no network, in light and dark.
 
 It prints the coverage line and warnings (a `nodes` line naming a node not in the graph, a claim that matches no hunk, a graph Archify could not draw, which keeps its Mermaid box). Nothing refuses; fix what the warnings name and build again.
 
-Where GOD's gate exists (`~/.orca/bots/god/bin/review-gate.mjs`), write the evidence placeholders in review.md (`{{review:block}}`, `![before]({{evidence:<scenario>.before}})`) and run `assemble --draft <the page>` on the script's page; without the gate, print each embedded file's sha256 next to its picture in review.md.
+Where GOD's gate exists (`~/.orca/bots/god/bin/review-gate.mjs`), it verifies the reviewer's manifest, not the page.
 
 ## Check it before handing it over (receipts, not pictures)
 
@@ -89,6 +104,6 @@ Report the receipts, the size and the path, not how the page looks.
 
 The decision happens in Orca. Name the page's path (`~/review-staging/<repo>-pr-<n>/index.html`) in `worker_done`; the coordinator opens it for the owner as a rendered tab (`orca tab create --url file://<path> --split right --focus`). The page carries no decision UI; the owner gate carries the options Merge / Send back / Hold. Never publish it with `orca artifacts share` (a link outside this Mac) unless the owner explicitly allowed it for this PR.
 
-**Nothing goes to GitHub.** Do not commit the page or its pictures, do not link or embed them in the PR body, and never upload them to a public host. The PR body carries the merge command and the review verdict line as text. Never put private URLs, tokens or customer data in the page.
+**Nothing goes to GitHub.** Do not commit the page or its pictures, do not link or embed them in the PR body, and never upload them to a public host. Never put private URLs, tokens or customer data in the page.
 
-In `worker_done`, report the PR head SHA, the approval path (or "Review: none"), the page's path and size, and the coverage line.
+In `worker_done`, report the PR head SHA, the review verdict line (or "Review: none"), the merge command, the page's path and size, and the coverage line: this is where the information the page no longer carries lives.

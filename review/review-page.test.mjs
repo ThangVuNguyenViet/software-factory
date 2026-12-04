@@ -5,9 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { main as publishMain } from '../ship/publish-review.mjs'
-import { pageCommands, shipCommandProblem, terminalCommand } from '../ship/terminal-command.mjs'
-import { SHARED_CSS, THEME_JS, build, check, coloursIn, isShipPage, proseOf, proseProblems, restyle, restyleMermaid } from './review-page.mjs'
+import { SHARED_CSS, THEME_JS, build, check, coloursIn } from './review-page.mjs'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
 const fixture = (name) => readFileSync(join(HERE, 'fixtures', name), 'utf8')
@@ -68,36 +66,23 @@ test('Mermaid is themed from the variables, redrawn on a scheme change, and neve
   assert.match(SHARED_CSS, /foreignObject\{overflow:visible\}/)
 })
 
-test('restyle turns Mermaid style lines into the shared classes by hue', () => {
-  const source = ['flowchart TD', '  A --> B', '  style A fill:#fdecea,stroke:#b3261e', '  style B fill:#e6f4ea,stroke:#1b6e20', '  style C fill:#fff6dd,stroke:#9a6700', '  style D fill:#f2f2f2,stroke:#999', '  linkStyle 0 stroke:#2b8a3e,stroke-width:2px'].join('\n')
-  const out = restyleMermaid(source)
-  assert.match(out, /class A bad/)
-  assert.match(out, /class B good/)
-  assert.match(out, /class C warn/)
-  assert.match(out, /class D context/)
-  assert.match(out, /linkStyle 0 stroke-width:2px/)
-  assert.deepEqual(coloursIn(out), [])
-})
-
-test('restyle rebuilds a hand-written page so it passes, keeping its words and diagrams', () => {
-  const page = restyle(fixture('light-only.html'))
-  assert.deepEqual(check('page.html', page), [])
-  assert.match(page, /<h1>What changes<\/h1>/)
-  assert.match(page, /<pre class="mermaid">\nflowchart LR\n {2}A --> B\n {2}class B good\n<\/pre>/)
-  assert.doesNotMatch(page, /startOnLoad: true|mermaid@11\/dist/)
-})
-
-test('build warns, and still writes the page, when the body brings its own colour', () => {
+test('check warns about a page whose body brings its own colour, and exits 0', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-page-'))
   try {
-    writeFileSync(join(dir, 'body.html'), '<p style="color:#b3261e">Before</p>')
-    const run = cli('build', '--title', 'T', '--body', join(dir, 'body.html'), '--no-ship-command', '--out', join(dir, 'page.html'))
+    writeFileSync(join(dir, 'page.html'), build({ title: 'T', body: '<p style="color:#b3261e">Before</p>' }))
+    const run = cli('check', join(dir, 'page.html'))
     assert.equal(run.status, 0)
     assert.match(run.stderr, /a style attribute writes a colour down \(#b3261e\)/)
-    assert.equal(existsSync(join(dir, 'page.html')), true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('a built page stamps the head in an invisible meta tag and carries no command box, copy button or verdict', () => {
+  const sha = 'c9680064cd8f84f56f6db1860331d127ce10891a'
+  const page = build({ title: 'T', body: '<p>x</p>', head: sha })
+  assert.match(page, new RegExp(`<meta name="pr-head" content="${sha}">`))
+  assert.doesNotMatch(page, /shipcmd|data-copy|ship from a terminal|Review: none/i)
 })
 
 test('PR 76 description fixture: Mermaid cannot parse its sequence diagram', async () => {
@@ -134,14 +119,12 @@ test('diagrams are found in Markdown fences, .mmd files and pages, not in the sh
   assert.match(found[0].source, /A --> B/)
 })
 
-test('build warns, and still writes the page, when a diagram does not parse', () => {
+test('mermaid warns about a page whose diagram does not parse, and exits 0', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-page-'))
   try {
-    writeFileSync(join(dir, 'body.html'), '<pre class="mermaid">\nstateDiagram-v2\n  A --> B: done; next\n</pre>')
-    const run = cli('build', '--title', 'T', '--body', join(dir, 'body.html'), '--no-ship-command', '--out', join(dir, 'page.html'))
-    assert.equal(run.status, 0)
-    assert.match(run.stderr, /stray states/)
-    assert.equal(existsSync(join(dir, 'page.html')), true)
+    writeFileSync(join(dir, 'page.html'), build({ title: 'T', body: '<pre class="mermaid">\nstateDiagram-v2\n  A --> B: done; next\n</pre>' }))
+    const run = cli('mermaid', join(dir, 'page.html'))
+    assert.match(run.stderr + run.stdout, /stray states/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -150,166 +133,4 @@ test('build warns, and still writes the page, when a diagram does not parse', ()
 test('every diagram in this repository parses', () => {
   const run = cli('mermaid')
   assert.equal(run.status, 0, run.stderr)
-})
-
-const SHA = 'c9680064cd8f84f56f6db1860331d127ce10891a'
-
-test('a page built the old way, with no terminal command, warns on check --pr --commit; a page built with --pr passes', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'review-page-ship-'))
-  try {
-    execFileSync('git', ['init', '-q'], { cwd: dir })
-    writeFileSync(join(dir, 'body.html'), `<p>Shows ${SHA}</p>`)
-    writeFileSync(join(dir, 'old.html'), build({ title: 'T', body: `<p>Shows ${SHA}</p>` }))
-    const old = cli('check', '--pr', '7', '--commit', SHA, join(dir, 'old.html'))
-    assert.equal(old.status, 0)
-    assert.match(old.stderr, /shows no terminal merge command/)
-
-    const built = spawnSync(process.execPath, [join(HERE, 'review-page.mjs'), 'build', '--title', 'T', '--body', join(dir, 'body.html'), '--pr', '7', '--commit', SHA, '--repo', 'acme/widgets', '--out', join(dir, 'new.html')], { cwd: dir, encoding: 'utf8' })
-    assert.equal(built.status, 0, built.stderr)
-    const good = cli('check', '--pr', '7', '--commit', SHA, join(dir, 'new.html'))
-    assert.equal(good.status, 0, good.stderr)
-
-    // The command on the page is the one ship-publish records, from the one shared derivation, at the top and at the foot.
-    const command = terminalCommand({ top: realpathSync(dir), pr: '7', commit: SHA, repo: 'acme/widgets' })
-    const page = readFileSync(join(dir, 'new.html'), 'utf8')
-    assert.deepEqual(pageCommands(page), [command, command])
-    assert.ok(page.indexOf('class="command"') < page.indexOf('Shows '), 'the command comes before the body')
-    assert.match(page, /<button type="button" data-copy>Copy<\/button>/)
-    assert.equal(publishMain(['--pr', '7', '--commit', SHA, '--repo', 'acme/widgets', '--record', '--link', 'file:///x', '--dry-run'], { root: dir, call: () => JSON.stringify({ head: { sha: SHA }, body: '' }) }).merge_command, command)
-
-    // The same page for another PR or another head is not the review of this one.
-    assert.match(cli('check', '--pr', '8', '--commit', SHA, join(dir, 'new.html')).stderr, /does not name PR 8/)
-    assert.match(cli('check', '--pr', '7', '--commit', 'a'.repeat(40), join(dir, 'new.html')).stderr, /names another commit/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('build without --pr stops, naming the flag, unless the page is not a PR review', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'review-page-ship-'))
-  try {
-    writeFileSync(join(dir, 'body.html'), '<p>x</p>')
-    const run = cli('build', '--title', 'T', '--body', join(dir, 'body.html'), '--out', join(dir, 'page.html'))
-    assert.equal(run.status, 2)
-    assert.match(run.stderr, /--pr N/)
-    assert.equal(existsSync(join(dir, 'page.html')), false)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('a built page with the command still passes the colour check, and its copy script writes no colour', () => {
-  const page = build({ title: 'T', body: '<p>x</p>', command: { pr: '7', commit: SHA, command: 'bin/ship merge 7 --commit ' + SHA } })
-  assert.deepEqual(check('page.html', page), [])
-  assert.equal(shipCommandProblem(page, '7', SHA), null)
-})
-
-test('a ship page with the terminal command: the command box is not prose', () => {
-  const plain = build({ title: 'T', body: fixture('ship-visual-body.html'), ship: true })
-  const page = build({ title: 'T', body: fixture('ship-visual-body.html'), ship: true, command: { pr: '7', commit: SHA, command: 'bin/ship merge 7 --commit ' + SHA } })
-  assert.deepEqual(check('page.html', page), [])
-  assert.deepEqual([proseOf(page).words, proseOf(page).lead], [proseOf(plain).words, proseOf(plain).lead])
-})
-
-// A ship review page is few words, mostly visual (owner, 2026-11-15).
-const shipPage = (name, ship = true) => build({ title: name, body: fixture(name), ship })
-
-test('a ship page that leads with diagrams, a picture and a table passes', () => {
-  const page = shipPage('ship-visual-body.html')
-  assert.ok(isShipPage(page))
-  assert.deepEqual(check('page.html', page), [])
-  // The head line, the table, the caption, the Mermaid source and the ship block are not prose.
-  const { words, lead } = proseOf(page)
-  assert.equal(lead, 7)
-  assert.equal(words, 25)
-})
-
-test('baron PR 26: its summary comes before its first diagram, so it fails the lead', () => {
-  const problems = check('baron.html', shipPage('baron-pr-26-body.html')).join('\n')
-  assert.match(problems, /baron\.html:\d+: 96 words of prose come before the first diagram or picture, more than 60 \(ship\.json review\.leadWords\): put the diagram of what changed first/)
-  assert.doesNotMatch(problems, /over the budget/)
-})
-
-test('baron PR 26 without its diagrams has no visual at all', () => {
-  const body = fixture('baron-pr-26-body.html').replace(/<pre class="mermaid">[\s\S]*?<\/pre>/g, '')
-  const problems = check('prose.html', build({ title: 'T', body, ship: true })).join('\n')
-  assert.match(problems, /prose\.html:1: a ship review page shows, it does not tell, and this one has no diagram or picture: lead with an archify graph of what changed/)
-})
-
-test('a wall of text fails the word budget and names its longest paragraphs', () => {
-  const problems = check('wordy.html', shipPage('ship-wordy-body.html')).join('\n')
-  assert.match(problems, /wordy\.html:1: \d+ words of prose, over the budget of 300 \(ship\.json review\.proseWords\): keep captions and a short summary, cut at least \d+ words, put numbers in a table/)
-  assert.match(problems, /the longest are <p> at line \d+ \(129 words\)/)
-  assert.doesNotMatch(problems, /before the first diagram/)
-})
-
-test('the budget comes from ship.json', () => {
-  const page = shipPage('ship-wordy-body.html')
-  assert.deepEqual(proseProblems('wordy.html', page, { proseWords: 1000, leadWords: 60 }), [])
-  assert.equal(proseProblems('v.html', shipPage('ship-visual-body.html'), { proseWords: 10, leadWords: 60 }).length, 1)
-})
-
-test('pages that are not ship reviews (notes, explainers, status pages) are not held to the budget', () => {
-  assert.deepEqual(check('note.html', shipPage('ship-wordy-body.html', false)), [])
-  assert.deepEqual(check('note.html', build({ title: 'T', body: '<p>Only words.</p>' })), [])
-  assert.equal(isShipPage('<meta name="ship-review" content="commit=abc sig=def">'), true)
-  assert.equal(isShipPage('<section data-ship-facts><p>x</p></section>'), true)
-})
-
-test('build --ship warns about a prose-only page and writes it; markdown --ship does the same', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'review-page-'))
-  try {
-    writeFileSync(join(dir, 'body.html'), '<p>Only words, no picture.</p>')
-    const run = cli('build', '--ship', '--no-ship-command', '--title', 'T', '--body', join(dir, 'body.html'), '--out', join(dir, 'page.html'))
-    assert.equal(run.status, 0)
-    assert.match(run.stderr, /no diagram or picture/)
-    assert.equal(existsSync(join(dir, 'page.html')), true)
-    const plain = cli('build', '--no-ship-command', '--title', 'T', '--body', join(dir, 'body.html'), '--out', join(dir, 'page.html'))
-    assert.equal(plain.status, 0, plain.stderr)
-    writeFileSync(join(dir, 'note.md'), '# T\n\nOnly words, no picture.\n')
-    const md = spawnSync(process.execPath, [join(HERE, 'review-page.mjs'), 'markdown', '--ship', '--in', join(dir, 'note.md'), '--out', join(dir, 'md.html')], { encoding: 'utf8' })
-    assert.equal(md.status, 0)
-    assert.match(md.stderr, /no diagram or picture/)
-    assert.equal(existsSync(join(dir, 'md.html')), true)
-    writeFileSync(join(dir, 'note.md'), '# T\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\nOne caption.\n')
-    const good = spawnSync(process.execPath, [join(HERE, 'review-page.mjs'), 'markdown', '--ship', '--in', join(dir, 'note.md'), '--out', join(dir, 'md.html')], { encoding: 'utf8' })
-    assert.equal(good.status, 0, good.stderr)
-    assert.match(readFileSync(join(dir, 'md.html'), 'utf8'), /<meta name="review-page" content="ship review">/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('in a repository with a brief ledger the page shows Brief coverage under the command, with every STUB in red (sf#206)', () => {
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'review-coverage-')))
-  try {
-    const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim()
-    git('init', '-q', '-b', 'main')
-    git('remote', 'add', 'origin', 'https://github.com/Braise-Lab/nestle-vn.git')
-    execFileSync('mkdir', ['-p', join(repo, 'requirements')])
-    const lines = [
-      { id: 'SALES-1.L01', quote: 'ranks next best moves by ROI', status: 'built', tickets: [] },
-      { id: 'SALES-1.L02', quote: 'across Traffic, CR and AOV', status: 'part', tickets: [] },
-      { id: 'SALES-1.L09', quote: 'Generative AI', status: 'not', tickets: [] },
-    ]
-    writeFileSync(join(repo, 'requirements', 'SALES-1.json'), JSON.stringify({ case: 'SALES-1', lines }))
-    writeFileSync(join(repo, 'agent.ts'), '// STUB(SALES-1.L09): replies composed in code, #104\nexport const reply = () => "hi"\n')
-    writeFileSync(join(repo, 'body.html'), '<p>The moves rank across Traffic, CR and AOV.</p>')
-    git('add', '.')
-    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'x')
-    const sha = git('rev-parse', 'HEAD')
-    const out = join(repo, 'page.html')
-    const done = spawnSync(process.execPath, [join(HERE, 'review-page.mjs'), 'build', '--title', 'T', '--body', join(repo, 'body.html'), '--pr', '5',
-      '--commit', sha, '--repo', 'Braise-Lab/nestle-vn', '--covers', 'SALES-1.L02', '--out', out], { encoding: 'utf8', cwd: repo })
-    assert.equal(done.status, 0, done.stderr)
-    const html = readFileSync(out, 'utf8')
-    assert.ok(html.indexOf('data-brief-coverage') > html.indexOf('code class="command"'), 'the block sits under the ship command')
-    assert.ok(html.indexOf('data-brief-coverage') < html.indexOf('The moves rank'), 'and above the body')
-    assert.match(html, /SALES-1: 1 of 3 built/)
-    assert.match(html, /<code>SALES-1\.L02<\/code><\/td><td>across Traffic, CR and AOV<\/td><td><span class="tag warn">part/)
-    assert.match(html, /<p class="bad" data-stub="SALES-1\.L09"><b>STUB SALES-1\.L09<\/b>: replies composed in code, #104 <code>agent\.ts:1<\/code>/)
-    assert.equal(check('page.html', html).length, 0, 'the block uses only the shared classes')
-  } finally {
-    rmSync(repo, { recursive: true, force: true })
-  }
 })

@@ -80,7 +80,7 @@ class ReviewMode(unittest.TestCase):
                 '/review-artifact',
                 '~/review-staging/<repo>-pr-<n>/',
                 'worker_done',
-                'Review: none',
+                'Needs-you card',
                 'nothing blocks a merge',
                 'orca orchestration gate-create',
                 '["Merge","Send back","Hold"]',

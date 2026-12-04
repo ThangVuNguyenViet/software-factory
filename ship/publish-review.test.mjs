@@ -54,23 +54,6 @@ test('a page is linked by its file URL and the step changes only the PR descript
   assert.equal(edits.length, 1);
 });
 
-test('a page that shows no terminal command for its PR is warned about, and still linked', () => {
-  writeFileSync(page, `<html><meta name="ship-review" content="commit=${commit} inputs=ab"><body><pre class="mermaid">flowchart LR\n  A --> B</pre><p>Review</p> ${commit}</body></html>`);
-  let run = warned(() => main(args('--page', page), { env: bare, call: fakeGh(), root }));
-  assert.equal(run.result.recorded, true);
-  assert.match(run.said, /shows no terminal merge command/);
-  writeFileSync(page, `<html><body><pre class="mermaid">flowchart LR\n  A --> B</pre><code class="command">node merge.mjs 8 --repo acme/widgets</code> ${commit}</body></html>`);
-  run = warned(() => main(args('--page', page), { env: bare, call: fakeGh(), root }));
-  assert.match(run.said, /does not name PR 7/);
-});
-
-test('warns about a page that is all words and no picture (owner, 2026-11-15), and links it anyway', () => {
-  writeFileSync(page, `<html><body><p>Review of ${commit}, told in words only.</p></body></html>`);
-  const run = warned(() => main(args('--page', page), { env: bare, call: fakeGh(), root }));
-  assert.equal(run.result.recorded, true);
-  assert.match(run.said, /warning \(advisory, linked anyway\).*no diagram or picture: lead with an archify graph of what changed/s);
-});
-
 test('warns about a page for another commit and a PR that moved on; a short sha, a record without a link and a missing page still stop', () => {
   writeFileSync(page, '<html>another commit</html>');
   assert.match(warned(() => main(args('--page', page), { env: bare, call: fakeGh(), root })).said, /does not name c9680064c/);
@@ -99,24 +82,6 @@ test('the default terminal command names the repository, so it runs from any fol
   assert.match(out.merge_command, /\/bin\/ship merge 7 --repo acme\/widgets --commit /);
   assert.doesNotMatch(out.merge_command, /gh pr merge/);
 });
-
-test('a page for a repository with a brief ledger needs the Brief coverage block (sf#206)', async () => {
-  const { pageProblem } = await import('./publish-review.mjs');
-  const repo = mkdtempSync(join(tmpdir(), 'publish-coverage-'));
-  try {
-    const file = join(repo, 'page.html');
-    const visual = '<pre class="mermaid">graph LR\n  a --> b</pre><img src="x.png" alt="after">';
-    writeFileSync(file, `${visual}<p>${commit}</p><code class="command">bin/ship merge 5 --commit ${commit}</code>`);
-    assert.equal(pageProblem(file, commit, '5', {}, repo), null, 'no ledger, no block needed');
-    mkdirSync(join(repo, 'requirements'));
-    assert.match(pageProblem(file, commit, '5', {}, repo), /no Brief coverage block/);
-    writeFileSync(file, `${visual}<section data-brief-coverage></section><p>${commit}</p><code class="command">bin/ship merge 5 --commit ${commit}</code>`);
-    assert.equal(pageProblem(file, commit, '5', {}, repo), null);
-  } finally {
-    rmSync(repo, { recursive: true, force: true });
-  }
-});
-
 
 test('the gate line reads the train gate: a waiting head and a train pass (sf#239)', () => {
   const train = { commit: 'd0fe6e4bea5e173349a1822f2b09f2cb8ac39ac2', main: 'b'.repeat(40), base: 'main', prs: [220, 240] };
