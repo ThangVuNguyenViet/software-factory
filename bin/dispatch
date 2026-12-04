@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from dispatcher import cards, ledger, steps, workers  # noqa: E402
+from dispatcher import cards, ledger, place, steps, workers  # noqa: E402
 
 
 def say(task, action, **info):
@@ -27,16 +27,17 @@ def say(task, action, **info):
 
 def tick(config, state: Path) -> int:
     code = 0
-    for task in ledger.load(config.repos):
+    tasks = ledger.load(config.repos)
+    for task in tasks:
         try:
-            code |= tick_task(task, config, state)
+            code |= tick_task(task, config, state, tasks)
         except (ledger.GhError, workers.OrcaError, cards.CardError) as err:
             say(task, 'error', why=str(err))
             code = 1
     return code
 
 
-def tick_task(task, config, state) -> int:
+def tick_task(task, config, state, tasks=()) -> int:
     if len(task.step_labels) > 1:
         say(task, 'wait', why=f'{len(task.step_labels)} step labels: {", ".join(task.step_labels)}')
         return 0
@@ -54,9 +55,18 @@ def tick_task(task, config, state) -> int:
             say(task, 'post-card', gate=act.gate, file=str(cards.path_for(state / 'outbox', task)), written=wrote)
             return 0
         elif isinstance(act, steps.StartWorker):
-            ref = workers.start(task, act.role, act.step, config.agent, 'local', config.runs.get('local'), state)
-            ledger.record_worker(task, ref)
-            say(task, 'start-worker', role=act.role, dispatch=ref.dispatch)
+            where = place.place(task, place.read(config, tasks))
+            if where == place.HOLD:
+                say(task, 'wait', why='held: no machine open (gate or max_workers); starts on the next tick with room')
+                return 0
+            ref = workers.start(task, act.role, act.step, config.agent, where, config.runs.get(where), state)
+            if act.step == 'build' and not task.machine:
+                task = ledger.set_machine(task, where)
+            task = ledger.record_worker(task, ref)
+            for i, t in enumerate(tasks):
+                if t.id == task.id:
+                    tasks[i] = task
+            say(task, 'start-worker', role=act.role, machine=where, dispatch=ref.dispatch)
             return 0
         else:
             say(task, 'wait', why=act.reason)
