@@ -52,10 +52,11 @@ export const SKIP_DIRS = new Set([
 ])
 const SKIP_FILE = [
   /\.log$/, /(^|\/)\.DS_Store$/, /\.(sqlite3?|db)(-wal|-shm)?$/, /-(wal|shm)$/, /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|pubspec\.lock|poetry\.lock)$/,
-  /\.(zip|gz|tgz|tar|7z|rar|dmg|iso|exe|dll|so|dylib|o|a|class|jar|wasm|pdf|mp3|mp4|mov|webm|woff2?|ttf|otf|eot|psd|sketch|fig|bin|dump|pyc)$/i,
+  /\.(zip|gz|tgz|tar|7z|rar|dmg|iso|exe|dll|so|dylib|o|a|class|jar|wasm|pdf|mp3|mp4|mov|webm|woff2?|ttf|otf|eot|psd|sketch|fig|bin|dump|pyc|png|jpe?g|gif|webp|bmp|avif|ico)$/i, // images are shown when an agent views them (hook), not snapshotted: they would fill the disk
+  
   /(^|\/)[^/]*\.pre-[^/]*-2026[^/]*$/
 ]
-const MAX_TEXT_BYTES = 512 * 1024
+const MAX_TEXT_BYTES = 256 * 1024
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024
 export const MAX_FILES_PER_FLUSH = 60
 const MAX_PATCH_CHARS = 200_000
