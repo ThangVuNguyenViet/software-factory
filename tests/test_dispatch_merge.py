@@ -144,13 +144,13 @@ class MergeGate(Dispatch):
                   prs={'12': pr()})
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['post-card'], done.stderr)
-        rsync = self.calls('rsync')
+        rsync = [c for c in self.calls('rsync') if c[1] == '-a']      # the page copy; the tick's sync of rules is -ac (#578)
         mac = str(self.root / 'review-staging' / 'app-pr-12')
         self.assertEqual(rsync, [['rsync', '-a', 'brother-vm:/home/azuraith/review-staging/app-pr-12/', mac + '/']])
         card = json.loads(next((self.home / 'outbox').glob('*.json')).read_text())
         self.assertIn(mac, card['refs'])
         self.run_cli('tick')
-        self.assertEqual(len(self.calls('rsync')), 1)
+        self.assertEqual(len([c for c in self.calls('rsync') if c[1] == '-a']), 1)
 
     def test_worker_done_from_the_vm_records_the_page_and_its_machine(self):
         self.seed(issue(step='merge-gate', labels=['approved:grill'], comments=[block([worker('build', 'build')], {'pr': '12'})]),

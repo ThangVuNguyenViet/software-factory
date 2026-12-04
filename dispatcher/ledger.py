@@ -67,6 +67,7 @@ class Task:
     patch: Optional[str] = None
     critic: Optional[str] = None          # 'big' | 'small' from bin/critic-decide
     docs_only: bool = False
+    sdlc: bool = False              # the PR changes sdlc/merge-checks.json: after the merge every repo gets the new block (#578)
     machine: Optional[str] = None   # label on:<machine>, written at the first build start (ADR 0008)
     states: Tuple[dict, ...] = ()   # state comments, oldest first: {at, text} (ADR 0023)
     pinned: bool = False            # label pin: the Mac only
