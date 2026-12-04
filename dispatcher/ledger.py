@@ -63,6 +63,7 @@ class Task:
     docs_only: bool = False
     machine: Optional[str] = None   # label on:<machine>, written at the first build start (ADR 0008)
     pinned: bool = False            # label pin: the Mac only
+    fix: bool = False               # label fix: a failure issue (#560); a failure inside its run files nothing
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
 
     @property
@@ -114,7 +115,7 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     comments = issue.get('comments', [])
     task = Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
                 body=issue.get('body') or '', step=steps[0], ui='ui' in labels, step_labels=steps,
-                machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels,
+                machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, fix='fix' in labels,
                 approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
     try:
         workers, artifacts, cid = parse_block(comments)

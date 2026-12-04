@@ -29,7 +29,12 @@
                                                                what a button does: merge records approved:merge and merges at that head (a moved head is refused),
                                                                send-back sends the note to the primary thread, hold records it
   dispatch review-reply <owner/repo#n> --text T [--to ID]      the primary thread's reply to a comment on the review page; the page shows it
+                                                               a known failure (escalation mail: network, no worker_done, worker-start refused, setup) is handled too: #560
   dispatch doctor [--config F]                                 validate dispatcher.yaml
+
+A failed run becomes one issue labelled `fix` (dispatcher/fixes.py, #560): from escalation mail, a stuck worker or a tick error, deduped by
+signature; a transient failure resumes its thread once first; a failure inside a fix run files nothing; a cause in the factory also gets
+step:grill so the normal flow and the owner's merge run on it.
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
 a step label set by hand past an unapproved gate is put back at the gate on the next tick. The tracker is the truth: delete the state
@@ -45,7 +50,7 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from dispatcher import adopt as adoptmod, cards, dryrun, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, reviewserve, status, steps, workers, wtcap  # noqa: E402
+from dispatcher import adopt as adoptmod, cards, dryrun, fixes, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, reviewserve, status, steps, workers, wtcap  # noqa: E402
 
 
 def say(task, action, **info):
@@ -80,7 +85,42 @@ def tick(config, state: Path) -> int:
         except (ledger.GhError, workers.OrcaError, cards.CardError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             say(task, 'error', why=str(err))
             code = 1
+            if not isinstance(err, (ledger.GhError, ledger.GateRefused)):     # a refusal is the guard working; gh is what filing needs
+                got = fixes.classify(str(err))
+                failed(task, got if got and got.transient else fixes.tick_error(str(err)), str(err), None, config, state, quiet=True)
     return code
+
+
+def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> None:
+    """#560: a failed run becomes one `fix` issue. A failure inside a fix run files and starts nothing. A transient failure is noted and
+    its thread resumed once (the note is in the task's block); only a repeat files. Never raises: a failure here is said, not chained."""
+    def say(task, action, **info):      # quiet: the stuck path keeps its one stdout line
+        if quiet:
+            print(json.dumps({'task': task.id, 'action': action, **info}), file=sys.stderr, flush=True)
+        else:
+            globals()['say'](task, action, **info)
+    try:
+        if task is not None and task.fix:
+            say(task, 'fix-ignored', signature=failure.signature, why='a failure inside a fix run files nothing')
+            return
+        note = f'resumed-{failure.digest}'
+        if failure.transient and task is not None and not task.artifacts.get(note):
+            task = ledger.record_artifacts(task, {note: 'yes'})
+            if ref is not None:
+                body = Path(state) / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-{failure.digest}-resume.md'
+                body.parent.mkdir(parents=True, exist_ok=True)
+                body.write_text(f'Your run stopped with a {failure.summary}. Continue where you left off.\n\n{fixes.tail(log)}\n')
+                workers.send(ref, f'Resume: {failure.summary}'[:140], body)
+            say(task, 'fix-resume', signature=failure.signature, resumed=ref is not None)
+            return
+        number, filed = fixes.file(config.repos[0], failure, log, task.id if task is not None else None)
+        info = {'signature': failure.signature, 'issue': number}
+        if task is not None:
+            say(task, 'fix-filed' if filed else 'fix-known', **info)
+        else:
+            print(json.dumps({'action': 'fix-filed' if filed else 'fix-known', **info}), flush=True)
+    except (ledger.GhError, workers.OrcaError, OSError) as err:
+        print(json.dumps({'action': 'fix-failed', 'why': str(err)[:300]}), flush=True)
 
 
 def start_pending(task, role, step, machine, config, state, patch_id=None):
@@ -256,6 +296,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             return 0
         wrote = cards.write(state / 'outbox', task, cards.stuck_card(task, primary, primary.machine, prompt), config.format, kind='stuck')
         say(task, 'stuck', role=primary.role, machine=primary.machine, written=wrote)
+        failed(task, fixes.stuck(primary.role, primary.machine), prompt, primary, config, state, quiet=True)
         return 0
     for _ in range(len(config.steps) + 1):
         task = read_pr(task)
@@ -335,6 +376,13 @@ def event(config, state: Path, text: str) -> int:
     """Router -> dispatcher, no model: worker_done is recorded (role done, PR, review page) then a tick runs; a heartbeat or nudge only
     ticks. Anything else (ask, escalation, decision_gate, an unknown worker) is handled:false, so the router lets GOD's chat see it."""
     mail = frontdesk.parse_mail(text)
+    if mail['type'] == 'escalation':
+        task, ref = frontdesk.owning(ledger.load(config.repos, config), mail['dispatch'])
+        failure = fixes.classify(text, ref.role if ref else '')
+        if failure is not None:                     # a known failure is handled here; anything else stays GOD's judgement
+            failed(task, failure, text, ref, config, state)
+            print(json.dumps({'action': 'event', 'type': 'escalation', 'handled': True, 'signature': failure.signature}))
+            return 0
     if mail['type'] not in ('worker_done', 'heartbeat', 'nudge'):
         print(json.dumps({'action': 'event', 'type': mail['type'], 'handled': False}))
         return 0
