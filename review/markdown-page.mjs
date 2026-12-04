@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 // Markdown and images in, one page out: the shared page builder for review pages, notes and the pictures in an agent's reply.
 //
-//   node review/markdown-page.mjs --in note.md --out page.html [--title T] [--ship] [--pr N [--commit SHA] [--repo OWNER/NAME]]
-//       --ship makes it a ship review page, held to review-page.mjs's prose budget: few words, mostly visual.
-//       --pr puts the terminal merge command for PR N at the top and foot, as `bin/ship review-page build` does.
+//   node review/markdown-page.mjs --in note.md --out page.html [--title T] [--archify]
 //       --archify draws each Mermaid diagram with archify (libexec/archify_graph.py) in a frame; pane/readable.py passes it when
 //       archify is installed, so a page opened for the person shows no Mermaid box then.
 //
@@ -12,12 +10,12 @@
 // pans with a drag and fits again on a double-click, and opens every picture at full size on a tap.
 // Local pictures (![alt](shot.png), relative to the note) are copied beside the page in <page>-files/, so the page works on its own
 // wherever it is served from, an artifact folder included. A picture that does not exist is left out and named on stderr.
-// Like `bin/ship review-page build`, the CLI writes no page whose colours are its own or whose diagrams Mermaid cannot parse.
+// The CLI prints the colour and diagram problems it finds (advisory) and writes the page anyway.
 //
 // From JavaScript (no dependencies, so a Pi extension can import it from a checkout without node_modules):
 //   import { markdownPage, renderMarkdown, writeMarkdownPage } from '<software-factory>/review/markdown-page.mjs'
-//   markdownPage({ markdown, title, ship, command }) -> the page's HTML
-//   writeMarkdownPage({ markdown, out, base, ship, command }) -> { out, title, images, missing }: the page written, its pictures copied
+//   markdownPage({ markdown, title }) -> the page's HTML
+//   writeMarkdownPage({ markdown, out, base }) -> { out, title, images, missing }: the page written, its pictures copied
 
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
@@ -190,9 +188,9 @@ export function drawWithArchify(body, drawer = DRAWER) {
 }
 
 /** The page for a Markdown note: its title is `title`, else the note's first level-one heading, else "Notes". */
-export function markdownPage({ markdown, title, ship = false, command = null }) {
+export function markdownPage({ markdown, title }) {
   const rendered = renderMarkdown(markdown)
-  return build({ title: title || rendered.title || 'Notes', body: rendered.body, ship, command })
+  return build({ title: title || rendered.title || 'Notes', body: rendered.body })
 }
 
 const isLocal = (src) => !/^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(src)
@@ -202,7 +200,7 @@ const unescapeAttr = (value) => value.replaceAll('&quot;', '"').replaceAll('&lt;
  * Writes the page for `markdown` to `out` and copies its local pictures (relative to `base`, or absolute) into `<out stem>-files/`.
  * A picture that does not exist is dropped from the page and listed in `missing`.
  */
-export function writeMarkdownPage({ markdown, out, base = process.cwd(), title, ship = false, command = null, archify = false }) {
+export function writeMarkdownPage({ markdown, out, base = process.cwd(), title, archify = false }) {
   const rendered = renderMarkdown(markdown)
   if (archify) rendered.body = drawWithArchify(rendered.body)
   const folderName = `${basename(out, extname(out))}-files`
@@ -231,7 +229,7 @@ export function writeMarkdownPage({ markdown, out, base = process.cwd(), title, 
   })
   // A paragraph left with only the break between two pictures that were dropped.
   body = body.replace(/<p>(?:\s|<br>)*<\/p>\n?/g, '')
-  const html = build({ title: title || rendered.title || 'Notes', body, ship, command })
+  const html = build({ title: title || rendered.title || 'Notes', body })
   mkdirSync(dirname(resolve(out)), { recursive: true })
   writeFileSync(out, html)
   return { out, title: title || rendered.title || 'Notes', html, images, missing }
@@ -246,7 +244,7 @@ export async function main(args) {
   const input = option(args, '--in')
   const out = option(args, '--out')
   if (!input || !out) {
-    console.error('Usage: markdown-page.mjs --in NOTE.md --out PAGE.html [--title TITLE] [--ship] [--archify] [--pr N [--commit SHA] [--repo OWNER/NAME]]')
+    console.error('Usage: markdown-page.mjs --in NOTE.md --out PAGE.html [--title TITLE] [--archify]')
     return 2
   }
   if (!existsSync(input)) {
@@ -254,17 +252,14 @@ export async function main(args) {
     return 2
   }
   const markdown = readFileSync(input, 'utf8')
-  const { check, proseBudget, shipFromArgs } = await import('./review-page.mjs')
-  const ship = args.includes('--ship')
-  // A note is not always the review of a PR: the terminal command goes on it only when it names --pr N.
-  const command = args.includes('--pr') ? shipFromArgs(args) : null
+  const { check } = await import('./review-page.mjs')
   const archify = args.includes('--archify')
-  const html = markdownPage({ markdown, title: option(args, '--title'), ship, command })
+  const html = markdownPage({ markdown, title: option(args, '--title') })
   const { checkText } = await import('./mermaid-check.mjs')
-  const problems = [...check(out, html, proseBudget()), ...(await checkText(out, html))]
+  const problems = [...check(out, html), ...(await checkText(out, html))]
   // Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): the problems are printed, the page is written.
   if (problems.length) console.error(`${problems.join('\n')}\n\nwarning (advisory): the page is written anyway.`)
-  const written = writeMarkdownPage({ markdown, out, base: dirname(resolve(input)), title: option(args, '--title'), ship, command, archify })
+  const written = writeMarkdownPage({ markdown, out, base: dirname(resolve(input)), title: option(args, '--title'), archify })
   for (const src of written.missing) console.error(`${input}: picture ${src} does not exist; the page leaves it out`)
   console.log(`${out}: ${written.title}${written.images.length ? `, ${written.images.length} picture${written.images.length === 1 ? '' : 's'} in ${basename(out, extname(out))}-files/` : ''}`)
   return 0

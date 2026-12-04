@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 
 import { drawWithArchify, markdownPage, renderMarkdown, writeMarkdownPage } from './markdown-page.mjs'
 import { inside, inspectPage, withBrowser } from './page-browser.mjs'
-import { check } from './review-page.mjs'
+import { build, check } from './review-page.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '..')
@@ -173,11 +173,9 @@ test('the wheel zooms, a drag pans, a double-click fits again, and a tap opens a
   assert.deepEqual(seen.errors, [])
 })
 
-test('bin/ship review-page build pages get the same zoomable diagrams', async () => {
-  const body = join(dir, 'body.html')
-  writeFileSync(body, `<h1>Review</h1>\n<pre class="mermaid">${STATES}</pre>\n`)
+test('the review page builder gives its pages the same zoomable diagrams', async () => {
   const out = join(dir, 'review.html')
-  execFileSync(join(ROOT, 'libexec', 'review-page'), ['build', '--title', 'Review', '--body', body, '--no-ship-command', '--out', out])
+  writeFileSync(out, build({ title: 'Review', body: `<h1>Review</h1>\n<pre class="mermaid">${STATES}</pre>\n` }))
   const seen = await inspectPage(out, { browser })
   assert.deepEqual(seen.errors, [])
   assert.equal(seen.claudeMeta, 0)

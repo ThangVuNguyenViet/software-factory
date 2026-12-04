@@ -1,4 +1,4 @@
-// The PR review page (review/pr-page.mjs) from review.md, system.md and a real git diff: the ```nodes block is read and hidden, the coverage
+// The PR review page (review/pr-page.mjs) from system.md, screens.json and a real git diff: the ```nodes block is read and hidden, the coverage
 // numbers come from the diff, and in headless Chrome, with every network request refused, clicking a graph node shows its hunks in the
 // panel (an archify node inside its iframe, else the Mermaid box's node). Checked by the DOM, never by a picture of the graph.
 
@@ -32,7 +32,6 @@ pin: recsys.json
 fetch: scripts/fetch.mjs:1-3
 \`\`\`
 `
-const REVIEW = '# Review of the pin\n\nReview: none.\n'
 
 let dir
 let repo
@@ -64,7 +63,6 @@ before(() => {
   git('commit', '-qm', 'head')
   head = git('rev-parse', 'HEAD')
   mkdirSync(join(dir, 'review'))
-  writeFileSync(join(dir, 'review', 'review.md'), REVIEW)
   writeFileSync(join(dir, 'review', 'system.md'), SYSTEM)
 })
 
@@ -80,8 +78,8 @@ test('the nodes block is read with its graph and taken out of the page text', ()
   assert.match(markdown, /```mermaid/)
 })
 
-test('without a diff the page is the plain Markdown page, as before', () => {
-  const { html, counts } = reviewPage({ review: REVIEW, system: SYSTEM, draw: () => null })
+test('without a diff the page has no panel, only the graphs as drawn', () => {
+  const { html, counts } = reviewPage({ system: SYSTEM, draw: () => null })
   assert.equal(counts, null)
   assert.doesNotMatch(html, /id="nd-panel"|```nodes|pin: recsys/)
   assert.match(html, /<pre class="mermaid">/)
@@ -150,7 +148,7 @@ const chrome = (() => {
 const archify = spawnSync('python3', ['-c', 'import sys; sys.path.insert(0, sys.argv[1]); import archify_graph; sys.exit(0 if archify_graph.find() else 1)', join(HERE, '..', 'libexec')]).status === 0
 
 test('clicking an archify node shows its hunks on the right, offline, in light and dark', { skip: !chrome ? 'no Chrome' : !archify ? 'archify is not installed' : false, timeout: 600_000 }, async () => {
-  const { html } = reviewPage({ review: REVIEW, system: SYSTEM, diff: execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' }), isUi: (p) => p.startsWith('web/'), draw: drawGraph })
+  const { html } = reviewPage({ system: SYSTEM, diff: execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' }), isUi: (p) => p.startsWith('web/'), draw: drawGraph })
   const page = join(dir, 'archify.html')
   writeFileSync(page, html)
   assert.match(html, /<iframe data-nd-frame/)
@@ -170,7 +168,7 @@ test('clicking an archify node shows its hunks on the right, offline, in light a
 })
 
 test('without archify, a node of the Mermaid box clicks the same way', { skip: !chrome ? 'no Chrome' : !existsSync(MERMAID_LOCAL) ? 'review/node_modules is not installed' : false, timeout: 120_000 }, async () => {
-  const { html } = reviewPage({ review: REVIEW, system: SYSTEM, diff: execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' }), isUi: (p) => p.startsWith('web/'), draw: () => null })
+  const { html } = reviewPage({ system: SYSTEM, diff: execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' }), isUi: (p) => p.startsWith('web/'), draw: () => null })
   const page = join(dir, 'mermaid.html')
   writeFileSync(page, html)
   const clickIn = async (tab, node) => {
@@ -209,7 +207,7 @@ test('a sequence diagram maps its participants to nodes', () => {
 })
 
 test('clicking a participant of an archify sequence shows its hunks', { skip: !chrome ? 'no Chrome' : !archify ? 'archify is not installed' : false, timeout: 600_000 }, async () => {
-  const { html, warnings } = reviewPage({ review: REVIEW, system: SEQUENCE, diff: execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' }), isUi: (p) => p.startsWith('web/'), draw: drawGraph })
+  const { html, warnings } = reviewPage({ system: SEQUENCE, diff: execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' }), isUi: (p) => p.startsWith('web/'), draw: drawGraph })
   assert.deepEqual(warnings, [])
   const page = join(dir, 'archify-sequence.html')
   writeFileSync(page, html)
@@ -228,7 +226,7 @@ test('clicking a participant of an archify sequence shows its hunks', { skip: !c
 })
 
 test('without archify, a participant of the Mermaid sequence clicks the same way', { skip: !chrome ? 'no Chrome' : !existsSync(MERMAID_LOCAL) ? 'review/node_modules is not installed' : false, timeout: 120_000 }, async () => {
-  const { html } = reviewPage({ review: REVIEW, system: SEQUENCE, diff: execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' }), isUi: (p) => p.startsWith('web/'), draw: () => null })
+  const { html } = reviewPage({ system: SEQUENCE, diff: execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' }), isUi: (p) => p.startsWith('web/'), draw: () => null })
   const page = join(dir, 'mermaid-sequence.html')
   writeFileSync(page, html)
   const clickIn = async (tab, node) => {
@@ -240,5 +238,70 @@ test('without archify, a participant of the Mermaid sequence clicks the same way
   await withBrowser(async (browser) => {
     const light = await clickNode(browser, page, 'light', clickIn)
     assert.deepEqual(light.errors, [])
+  })
+})
+
+// The two parts and nothing else (owner, 2026-12-04).
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
+const diffOf = () => execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' })
+const REMOVED = /ship from a terminal|data-copy|class="shipcmd"|Review: none|data-ship-facts|verdict|Approve|Must-Fix|<table|nd-stat/i
+const withScreens = () => {
+  const shots = join(dir, 'review', 'shots')
+  mkdirSync(shots, { recursive: true })
+  writeFileSync(join(shots, 'home.before.png'), PNG)
+  writeFileSync(join(shots, 'home.after.png'), PNG)
+  return { pairs: [{ scenario: 'Home', viewport: 'desktop', before: 'shots/home.before.png', after: 'shots/home.after.png' }], flow: 'flowchart LR\n  home["Home"] --> cart["Cart"]' }
+}
+// What a reader sees: the page without its stylesheet, theme script and data.
+const visible = (html) => html.replace(/<(style|script)\b[\s\S]*?<\/\1>/g, '').replace(/<meta[^>]*>/g, '')
+const parts = (html) => [...html.matchAll(/data-part="(\w+)"/g)].map((m) => m[1])
+
+test('no screen captures: the page has the System part only, a title line and the invisible head stamp', () => {
+  const { html } = reviewPage({ title: 'Pin the module', pr: '12', head: head, system: SYSTEM, diff: diffOf(), isUi: (p) => p.startsWith('web/'), draw: () => null })
+  assert.deepEqual(parts(html), ['system'])
+  assert.match(html, new RegExp(`<h1 class="rp-title">#12 Pin the module <code class="sha">${head.slice(0, 9)}</code></h1>`))
+  assert.match(html, new RegExp(`<meta name="pr-head" content="${head}">`))
+  assert.doesNotMatch(visible(html), REMOVED)
+  assert.equal((html.match(/data-nd-coverage/g) ?? []).length, 1, 'one coverage caption')
+  assert.match(html, /3 non-UI hunks, 2 claimed by a node, 1 in Other changes, 1 UI hunks, see the screens/)
+})
+
+test('with screen captures: Screens comes first, with a slider per scenario and viewport, the UI caption and the flow graph', () => {
+  const { html, warnings } = reviewPage({ title: 'T', pr: '12', head, system: SYSTEM, screens: withScreens(), diff: diffOf(), isUi: (p) => p.startsWith('web/'), draw: () => null, dir: join(dir, 'review') })
+  assert.deepEqual(parts(html), ['screens', 'system'])
+  assert.match(html, /<figure class="rp-compare" data-scenario="Home" data-viewport="desktop">/)
+  assert.match(html, /<input type="range"[^>]*aria-label="Drag to compare before and after: Home · desktop"/)
+  assert.equal((html.match(/<img src="data:image\/png;base64,[^"]*" class="rp-(?:before|after)"/g) ?? []).length, 2, 'both pictures are inlined')
+  assert.match(html, /<p class="nd-coverage small">1 UI hunks, see the screens<\/p>/)
+  assert.match(html, /data-screen-flow/)
+  assert.doesNotMatch(visible(html), REMOVED)
+  assert.deepEqual(warnings.filter((w) => /picture/.test(w)), [])
+})
+
+test('a screens.json with no pairs and no flow draws no Screens part', () => {
+  const { html } = reviewPage({ title: 'T', system: SYSTEM, screens: { pairs: [], flow: '' }, diff: diffOf(), draw: () => null })
+  assert.deepEqual(parts(html), ['system'])
+})
+
+test('a change with no graph in system.md still shows a one-node System graph that claims every non-UI file', () => {
+  const { html, counts } = reviewPage({ title: 'T', system: '', diff: diffOf(), isUi: (p) => p.startsWith('web/'), draw: () => null })
+  assert.deepEqual(parts(html), ['system'])
+  assert.match(html, /3 files changed/)
+  assert.deepEqual({ nonUi: counts.nonUi, claimed: counts.claimed, other: counts.other }, { nonUi: 3, claimed: 3, other: 0 })
+  assert.match(html, /data-nd-node="g0:all"/)
+})
+
+test('the System part has a clickable node and the slider moves, in the browser', { skip: !chrome ? 'no Chrome' : false }, async () => {
+  const { html } = reviewPage({ title: 'T', head, system: SYSTEM, screens: withScreens(), diff: diffOf(), isUi: (p) => p.startsWith('web/'), draw: () => null, dir: join(dir, 'review') })
+  const file = join(dir, 'two-parts.html')
+  writeFileSync(file, html)
+  await withBrowser(async (browser) => {
+    const tab = await (await browser.newContext()).newPage()
+    await tab.goto(pathToFileURL(file).href)
+    await tab.locator('[data-nd-node="g0:pin"]').click()
+    assert.match(await tab.locator('#nd-panel').innerText(), /recsys\.json/)
+    await tab.locator('.rp-slider input[type=range]').evaluate((el) => { el.value = '20'; el.dispatchEvent(new Event('input', { bubbles: true })) })
+    assert.equal(await tab.locator('.rp-slider').evaluate((el) => el.style.getPropertyValue('--rp-pos')), '20%')
+    assert.doesNotMatch(await tab.locator('body').innerText(), /ship from a terminal|Copy/)
   })
 })

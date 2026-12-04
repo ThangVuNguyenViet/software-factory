@@ -71,7 +71,7 @@ th{background:var(--rp-muted);color:var(--rp-fg);font-weight:600}
 .pair,.grid,.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 @media (max-width:700px){.pair,.grid,.grid2,.grid3{grid-template-columns:minmax(0,1fr)}}
-.pair>div,.card,.pane,.ship,.ask{background:var(--rp-card);color:var(--rp-card-fg);border:1px solid var(--rp-rule-strong);
+.pair>div,.card,.pane,.ask{background:var(--rp-card);color:var(--rp-card-fg);border:1px solid var(--rp-rule-strong);
   border-radius:var(--rp-radius);padding:10px 12px;min-width:0}
 .ask{border-left:4px solid var(--rp-warn)}
 .card.rec{border:2px solid var(--rp-good)}
@@ -85,8 +85,6 @@ td.ok,td.bad,td.warn{font-weight:600}
 .tag.good{background:var(--rp-good-wash);color:var(--rp-good)}
 .tag.bad{background:var(--rp-bad-wash);color:var(--rp-bad)}
 .tag.mid,.tag.warn{background:var(--rp-warn-wash);color:var(--rp-warn)}
-.num{font-size:26px;font-weight:700}
-.stat{color:var(--rp-muted-fg);font-size:13px}
 /* Diagrams: no panel of their own, the card or page shows through. review-theme.js swaps each <pre class="mermaid"> for a .rp-diagram. */
 .rp-diagram,pre.mermaid{background:transparent;border:0;padding:4px 0;margin:0;overflow-x:auto;min-height:60px;color:var(--rp-fg)}
 .rp-diagram svg{display:block;max-width:100%;height:auto;margin:0 auto;background:transparent!important;overflow:visible}
@@ -105,23 +103,24 @@ img.rp-enlarge{cursor:zoom-in}
 .rp-lightbox img{max-width:96vw;max-height:96vh;width:auto;height:auto;cursor:zoom-out;border:0}
 .rp-diagram-source{font-size:12px}
 .rp-failed::before{content:"Diagram source:";display:block;font-size:12px;color:var(--rp-muted-fg);margin-bottom:4px}
-.gate{font:13px/1.45 var(--rp-mono)}
-.shots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-@media (max-width:700px){.shots{grid-template-columns:minmax(0,1fr)}}
 blockquote{margin:6px 0;padding:2px 12px;border-left:3px solid var(--rp-rule-strong);color:var(--rp-muted-fg)}
 hr{border:0;border-top:1px solid var(--rp-rule-strong);margin:16px 0}
 figure{margin:0}
 figcaption{font-size:13px;color:var(--rp-muted-fg);margin:4px 0}
-.shipcmd{background:var(--rp-card);color:var(--rp-card-fg);border:1px solid var(--rp-rule-strong);border-left:4px solid var(--rp-good);
-  border-radius:var(--rp-radius);padding:10px 12px;margin:10px 0}
-.shipcmd p{margin:4px 0 0}
-code.command{display:inline-block;max-width:100%;padding:3px 6px;font:13px/1.45 var(--rp-mono);overflow-wrap:anywhere;user-select:all}
-.shipcmd button{font:600 13px var(--rp-sans);color:var(--rp-fg);background:var(--rp-muted);border:1px solid var(--rp-rule-strong);
-  border-radius:calc(var(--rp-radius) - 2px);padding:3px 10px;cursor:pointer;vertical-align:middle}
-.shipcmd.end{margin-top:24px}
+.rp-title{font-size:16px;margin:4px 0 10px}
+.rp-part{margin:0 0 22px}
+/* Before/after slider: the after picture is clipped from the left edge to the handle; the range input covers the picture. */
+.rp-compare{margin:10px 0 16px}
+.rp-slider{--rp-pos:50%;position:relative;max-width:100%;border:1px solid var(--rp-rule-strong);border-radius:calc(var(--rp-radius) - 2px);overflow:hidden;line-height:0}
+.rp-slider img{border:0;border-radius:0;width:100%}
+.rp-slider img.rp-after{position:absolute;inset:0;height:100%;object-fit:cover;object-position:top left;clip-path:inset(0 0 0 var(--rp-pos))}
+.rp-slider input[type=range]{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize}
+.rp-slider::after{content:"";position:absolute;top:0;bottom:0;left:var(--rp-pos);width:2px;margin-left:-1px;background:var(--rp-fg);pointer-events:none}
+.rp-end{position:absolute;top:6px;font:600 12px/1.4 var(--rp-sans);color:var(--rp-fg);background:var(--rp-card);border:1px solid var(--rp-rule-strong);border-radius:8px;padding:0 6px;pointer-events:none}
+.rp-end-before{left:6px}
+.rp-end-after{right:6px}
 /* The PR page (review/pr-page.mjs): graphs on the left, the clicked node's diff on the right; one column on a narrow screen. */
-.nd-coverage{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:baseline;margin:12px 0}
-.nd-stat{display:flex;flex-direction:column}
+.nd-coverage{margin:6px 0 12px}
 .nd-split{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:16px;align-items:start}
 @media (max-width:900px){.nd-split{grid-template-columns:minmax(0,1fr)}}
 .nd-graph{margin:8px 0 18px}

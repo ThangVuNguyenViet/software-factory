@@ -1,15 +1,19 @@
 #!/usr/bin/env node
-// The review page of a PR from the two files the model writes (review.md, system.md) and the PR's real diff: the one review-page builder.
+// The review page of a PR from system.md (and screens.json for a change with screens) and the PR's real diff: the one review-page builder.
 //
 //   node review/review-page.mjs review --dir DIR [--git CHECKOUT] [--base REF] [--head REF] [--out PAGE.html] [--title T]
-//        [--pr N [--commit SHA] [--repo OWNER/NAME]] [--no-archify]
+//        [--pr N] [--commit SHA] [--no-archify]
 //
-// DIR holds review.md (the verdict and notes) and system.md (headings, a caption, and ```mermaid graphs, each optionally followed by a
+// DIR holds system.md (headings, a caption, and ```mermaid graphs, each optionally followed by a
 // ```nodes block naming the files and lines each node covers: review/node-diff.mjs). --base and --head default to DIR/base.txt and
 // DIR/request.json's "commit"; --git (default: the current checkout) is the repository they are read from, read-only. --out defaults to
 // DIR/index.html, and nothing else is written.
 //
-// The page: review.md, the coverage numbers, then the graphs on the left and a diff panel on the right (stacked on a narrow screen).
+// The page has two parts and nothing else (owner, 2026-12-04): a title line (PR number, title, short head SHA), then
+//   Screens (only with DIR/screens.json: {"pairs":[{"scenario","viewport","before","after"}],"flow":"<mermaid>"}): before/after pictures
+//   with a draggable slider, and the screen-flow graph; and System: the graphs on the left and a diff panel on the right (stacked on a
+//   narrow screen), with one coverage caption. A change with no graph in system.md gets a one-node graph claiming every non-UI file.
+// The head SHA also goes into <meta name="pr-head">, which the gate (libexec/pr-ready) reads; it is not shown.
 // Clicking a node, or its chip under the graph, shows the hunks it claims, file by file with their line ranges; clicking it again clears
 // the panel. Every non-UI hunk no node claims is in the "Other changes" chip, so every non-UI change is reachable from a node; UI hunks
 // (ui/references.mjs uiGlob, on the project's ship.json `ui` at the head) are only counted: "N UI hunks, see the screens".
@@ -26,7 +30,7 @@ import { fileURLToPath } from 'node:url'
 import { uiConfigOf, uiGlob } from '../ui/references.mjs'
 import { renderMarkdown } from './markdown-page.mjs'
 import { claim, claims, parseDiff, parseNodeMap, prDiff, unitsOf } from './node-diff.mjs'
-import { build, shipFromArgs } from './review-page.mjs'
+import { build } from './review-page.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const DRAWER = join(HERE, '..', 'libexec', 'archify_graph.py')
@@ -201,35 +205,75 @@ window.addEventListener('message',function(e){
 show(null);
 })()`
 
-/** The coverage block: hunks in all, claimed by a node, in Other changes, and the UI hunks left to the screens. */
-function coverageBlock(counts, mapped) {
-  const warn = counts.other ? ' warn' : ' good'
-  return `<section class="nd-coverage" data-nd-coverage><div class="nd-stat"><span class="num">${counts.nonUi}</span><span class="stat">hunks (non-UI)</span></div>` +
-    `<div class="nd-stat"><span class="num">${counts.claimed}</span><span class="stat">claimed by a node</span></div>` +
-    `<div class="nd-stat"><span class="num${warn}">${counts.other}</span><span class="stat">in Other changes</span></div>` +
-    `<div class="nd-stat"><span class="num">${counts.ui}</span><span class="stat">UI hunks, see the screens</span></div>` +
-    `${mapped ? '' : '<p class="small">system.md has no ```nodes block, so every hunk is in Other changes.</p>'}</section>`
+/** The one coverage caption of the System part: hunks in all, claimed by a node, in Other changes, and the UI hunks left to the screens. */
+function coverageCaption(counts) {
+  return `<p class="nd-coverage small" data-nd-coverage>${counts.nonUi} non-UI hunks, ${counts.claimed} claimed by a node, ${counts.other} in Other changes, ${counts.ui} UI hunks, see the screens</p>`
+}
+
+const SLIDER_SCRIPT = `document.addEventListener('input',function(e){var r=e.target;if(!r.matches||!r.matches('.rp-slider input[type=range]'))return;r.parentElement.style.setProperty('--rp-pos',r.value+'%')})`
+
+/**
+ * The Screens part: before/after screenshots per scenario and viewport with a draggable slider, then the screen-flow graph.
+ * `screens` is { pairs: [{ scenario, viewport, before, after }], flow }, or null. Returns '' when there is nothing to show.
+ */
+function screensPart(screens, uiHunks, draw, dir, warnings) {
+  const pairs = (screens?.pairs ?? []).filter((p) => p?.before && p?.after)
+  const flow = typeof screens?.flow === 'string' ? screens.flow.trim() : ''
+  if (!pairs.length && !flow) return ''
+  const figures = pairs.map((p) => {
+    const name = [p.scenario, p.viewport].filter(Boolean).join(' · ')
+    return `<figure class="rp-compare" data-scenario="${escape(p.scenario ?? '')}" data-viewport="${escape(p.viewport ?? '')}"><figcaption>${escape(name)}</figcaption>` +
+      `<div class="rp-slider"><img src="${escape(p.before)}" class="rp-before" alt="Before: ${escape(name)}"><img src="${escape(p.after)}" class="rp-after" alt="After: ${escape(name)}">` +
+      `<input type="range" min="0" max="100" value="50" aria-label="Drag to compare before and after: ${escape(name)}"><span class="rp-end rp-end-before">Before</span><span class="rp-end rp-end-after">After</span></div></figure>`
+  }).join('\n')
+  let flowHtml = ''
+  if (flow) {
+    const drawn = draw('Screen flow', flow)
+    if (!drawn) warnings.push('the screen-flow graph could not be drawn by archify, so it keeps its Mermaid box (drawn from a CDN, so not offline)')
+    flowHtml = `<figure class="nd-graph" data-screen-flow>${drawn ? `<iframe title="Screen flow" srcdoc="${escape(drawn.html)}"></iframe>` : `<pre class="mermaid">${escape(flow)}</pre>`}</figure>`
+  }
+  let body = `${figures}\n${flowHtml}`
+  if (dir) {
+    const missing = []
+    body = inlinePictures(body, dir, missing)
+    for (const src of missing) warnings.push(`picture ${src} is not an image file in ${dir}; the page keeps its address`)
+  }
+  return `<section class="rp-part" data-part="screens"><h2>Screens</h2>\n<p class="nd-coverage small">${uiHunks} UI hunks, see the screens</p>\n${body}\n</section>\n<script data-slider>${SLIDER_SCRIPT}</script>`
+}
+
+/** The graph a change gets when system.md draws none: one node for every non-UI file, so the System part is never empty. */
+function fallbackSystem(units, isUi) {
+  const files = [...new Set(units.filter((u) => !isUi(u.path)).map((u) => u.path))]
+  if (!files.length) return ''
+  const label = `${files.length} file${files.length === 1 ? '' : 's'} changed`
+  return `# This change\n\nOne node: the PR touches ${files.length} file${files.length === 1 ? '' : 's'} and no graph was drawn for them.\n\n\`\`\`mermaid\nflowchart LR\n  all["${label}"]:::changed\n\`\`\`\n\n\`\`\`nodes\nall: **\n\`\`\`\n`
 }
 
 /**
- * The page's HTML and its coverage, from review.md and system.md (text) and the diff (text, or null for a page without the panel).
- * `draw(title, source)` returns { html, ids } or null; `isUi(path)` marks UI files.
+ * The page's HTML and its coverage: a title line, the Screens part (only with screen captures) and the System part (graphs and the
+ * clicked node's diff). `system` is system.md's text, `screens` is screens.json's object, `diff` the PR's diff text (or null for a
+ * page without the panel); `draw(title, source)` returns { html, ids } or null; `isUi(path)` marks UI files.
  */
-export function reviewPage({ title, review = '', system = '', diff = null, isUi = () => false, draw = drawGraph, command = null, dir = null }) {
-  const { markdown, graphs } = splitSystem(system)
-  const reviewHtml = renderMarkdown(review)
-  const systemHtml = renderMarkdown(markdown)
+export function reviewPage({ title, pr = null, head = null, system = '', screens = null, diff = null, isUi = () => false, draw = drawGraph, dir = null }) {
   const warnings = []
+  const parsed = diff === null ? null : unitsOf(parseDiff(diff))
+  if (parsed && !splitSystem(system).graphs.length) system = fallbackSystem(parsed, isUi) || system
+  const { markdown, graphs } = splitSystem(system)
+  const systemHtml = renderMarkdown(markdown)
   if (dir) {
     const missing = []
-    reviewHtml.body = inlinePictures(reviewHtml.body, dir, missing)
     systemHtml.body = inlinePictures(systemHtml.body, dir, missing)
     for (const src of missing) warnings.push(`picture ${src} is not an image file in ${dir}; the page keeps its address`)
   }
-  if (diff === null) {
-    return { html: build({ title: title || reviewHtml.title || 'Review', body: `${reviewHtml.body}\n${systemHtml.body}`, command }), counts: null, warnings }
+  const shortHead = head ? head.slice(0, 9) : ''
+  const parts = [pr ? `#${escape(pr)}` : '', title ? escape(title) : '', shortHead ? `<code class="sha">${escape(shortHead)}</code>` : ''].filter(Boolean)
+  const titleLine = parts.length ? `<h1 class="rp-title">${parts.join(' ')}</h1>` : ''
+  const pageTitle = [pr ? `#${pr}` : '', title || systemHtml.title || 'Review'].filter(Boolean).join(' ')
+  const wrap = (shown, uiHunks) => `${titleLine}\n${screensPart(screens, uiHunks, draw, dir, warnings)}\n${shown}`
+  if (parsed === null) {
+    return { html: build({ title: pageTitle, body: wrap(systemHtml.body ? `<section class="rp-part" data-part="system"><h2>System</h2>\n${systemHtml.body}</section>` : '', 0), head }), counts: null, warnings }
   }
-  const units = unitsOf(parseDiff(diff))
+  const units = parsed
   const maps = []
   const labels = { other: 'Other changes' }
   graphs.forEach((graph, k) => {
@@ -241,24 +285,25 @@ export function reviewPage({ title, review = '', system = '', diff = null, isUi 
       for (const c of list) if (!units.some((u) => claims(c, u))) warnings.push(`graph ${k + 1}: ${node} claims ${c.glob}${c.from === null ? '' : `:${c.from}-${c.to}`}, which matches no hunk`)
     }
   })
+  if (!maps.length) warnings.push('system.md has no ```nodes block, so every hunk is in Other changes')
   const result = claim(units, maps, isUi)
   const ids = []
-  let heading = ''
+  let heading2 = ''
   let k = -1
   const body = systemHtml.body.replace(/<h[1-6]>([\s\S]*?)<\/h[1-6]>|<pre class="mermaid">([\s\S]*?)<\/pre>/g, (whole, text, source) => {
     if (text !== undefined) {
-      heading = text.replace(/<[^>]*>/g, '')
+      heading2 = text.replace(/<[^>]*>/g, '')
       return whole
     }
     k += 1
     const graph = graphs[k]
     const raw = source.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
-    const drawn = draw(heading || 'Graph', raw)
+    const drawn = draw(heading2 || 'Graph', raw)
     ids[k] = drawn ? drawn.ids : {}
-    if (!drawn) warnings.push(`graph ${k + 1} (${heading || 'Graph'}): archify could not draw it, so it keeps its Mermaid box (drawn from a CDN, so not offline)`)
+    if (!drawn) warnings.push(`graph ${k + 1} (${heading2 || 'Graph'}): archify could not draw it, so it keeps its Mermaid box (drawn from a CDN, so not offline)`)
     if (drawn) for (const node of Object.keys(graph.map ?? {})) if (!Object.values(drawn.ids).includes(node)) warnings.push(`graph ${k + 1}: ${node} is not in archify's drawing; its chip still shows its hunks`)
     const picture = drawn
-      ? `<iframe data-nd-frame title="${escape(heading || 'Graph')}" srcdoc="${escape(withFrameScript(drawn.html, k))}"></iframe>`
+      ? `<iframe data-nd-frame title="${escape(heading2 || 'Graph')}" srcdoc="${escape(withFrameScript(drawn.html, k))}"></iframe>`
       : whole
     const chips = Object.keys(graph.map ?? {})
       .map((node) => `<button type="button" class="nd-chip" data-nd-node="g${k}:${escape(node)}" aria-pressed="false">${escape(labels[`g${k}:${node}`])} <span class="nd-count">${result.byNode[`g${k}:${node}`].length}</span></button>`)
@@ -268,17 +313,18 @@ export function reviewPage({ title, review = '', system = '', diff = null, isUi 
   const uiIds = new Set(result.ui)
   const data = { units: panelUnits(units, uiIds), byNode: result.byNode, other: result.other, labels, ids }
   const otherChip = `<div class="nd-chips"><button type="button" class="nd-chip nd-other" data-nd-node="other" aria-pressed="false">Other changes <span class="nd-count">${result.other.length}</span></button></div>`
-  const page = `${reviewHtml.body}
-${coverageBlock(result.counts, maps.length > 0)}
+  const system2 = `<section class="rp-part" data-part="system"><h2>System</h2>
+${coverageCaption(result.counts)}
 <div class="nd-split">
 <div class="nd-graphs">${otherChip}
 ${body}
 </div>
 <aside class="nd-panel" id="nd-panel" aria-live="polite"></aside>
 </div>
+</section>
 <script type="application/json" id="nd-data">${JSON.stringify(data).replaceAll('</', '<\\/')}</script>
 <script data-node-diff>${PANEL_SCRIPT}</script>`
-  return { html: build({ title: title || reviewHtml.title || 'Review', body: page, command }), counts: result.counts, warnings }
+  return { html: build({ title: pageTitle, body: wrap(system2, result.counts.ui), head }), counts: result.counts, warnings }
 }
 
 function option(args, name) {
@@ -308,7 +354,7 @@ const readIf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '')
 export async function main(args) {
   const dir = option(args, '--dir')
   if (!dir || !existsSync(dir)) {
-    console.error('Usage: review-page.mjs review --dir DIR [--git CHECKOUT] [--base REF] [--head REF] [--out PAGE.html] [--title T] [--pr N [--commit SHA] [--repo OWNER/NAME]] [--no-archify]')
+    console.error('Usage: review-page.mjs review --dir DIR [--git CHECKOUT] [--base REF] [--head REF] [--out PAGE.html] [--title T] [--pr N] [--no-archify]')
     return 2
   }
   const gitDir = resolve(option(args, '--git') ?? process.cwd())
@@ -324,17 +370,31 @@ export async function main(args) {
   let diff = null
   if (base && head) diff = prDiff(gitDir, base, head)
   else console.error('review-page: no --base and --head (nor base.txt and request.json), so the page has no diff panel')
+  let headSha = option(args, '--commit') ?? null
+  if (!headSha && head) {
+    try {
+      headSha = execFileSync('git', ['-C', gitDir, 'rev-parse', '--verify', `${head}^{commit}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    } catch {
+      headSha = /^[0-9a-f]{7,40}$/.test(head) ? head : null
+    }
+  }
   const ui = uiConfigOf(uiAtHead(gitDir, head ?? 'HEAD'))
-  const command = args.includes('--pr') ? shipFromArgs([...args, ...(args.includes('--commit') || !head ? [] : ['--commit', head])], { cwd: gitDir }) : null
+  let screens = null
+  try {
+    screens = JSON.parse(readIf(join(dir, 'screens.json')) || 'null')
+  } catch (error) {
+    console.error(`warning (advisory): screens.json is not JSON (${error.message}), so the page has no Screens part`)
+  }
   const draw = args.includes('--no-archify') ? () => null : drawGraph
   const { html, counts, warnings } = reviewPage({
     title: option(args, '--title'),
-    review: readIf(join(dir, 'review.md')),
+    pr: option(args, '--pr') ?? request.pr ?? null,
+    head: headSha,
     system: readIf(join(dir, 'system.md')),
+    screens,
     diff,
     isUi: (path) => Boolean(uiGlob(path, ui)),
     draw,
-    command,
     dir,
   })
   for (const w of warnings) console.error(`warning (advisory): ${w}`)

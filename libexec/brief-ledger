@@ -26,7 +26,7 @@ missing from the brief at `init`) still stops, as there is nothing to act on.
         the review page shows in red and which keeps that row from `built`.
   brief-ledger coverage [--covers ID,...] [--base REF] [--html]
         the Brief coverage block for a review page: each ledger line this change covers (--covers, and every row whose status moved
-        since REF) with its status, the case's whole count, and every STUB in red. review/review-page.mjs build puts it at the top.
+        since REF) with its status, the case's whole count, and every STUB in red (the review page no longer carries it, owner 2026-12-04).
   brief-ledger fit <ID> --file FIT.json | --show | --seen --by WHO --link URL [--dir requirements]
         the brief-fit table, kept in the ledger's `fit` key. --file writes it from {screens_before, screens: [{name, kind: screen|drawer}],
         features: [{name, screen, phrases: [row ids], priority, competitor}]}: every brief phrase -> the screen that serves it, every other

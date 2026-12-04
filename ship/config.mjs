@@ -9,8 +9,7 @@
 //     "effort": "medium",             the code reviewer's effort for this project's one review per head
 //     "merge": "<command>",           the terminal command that merges only the reviewed commit, with {pr}, {commit}, {repo}, {root}
 //                                     (the main checkout) and {factory} (software-factory's), so it runs from any folder; shown on the PR
-//     "proseWords": 300,              the most words of prose a ship review page may carry (review/review-page.mjs)
-//     "leadWords": 60,                the most words of prose before its first diagram or picture
+//     "proseWords", "leadWords"       no longer read (the review page carries no prose, owner 2026-12-04); still accepted in a ship.json
 //   }
 //
 // Every key is optional; the defaults are below. A misspelt key fails, so a setting is never silently ignored.
@@ -27,8 +26,7 @@ export const DEFAULTS = Object.freeze({
   // Pinned to the reviewed head, so a later push cannot slip in, and through the SDLC merge gate and the loop's merge event (sf#165):
   // never a bare `gh pr merge`. A project with its own merge script names it (hackathon: scripts/ship/merge.mjs).
   merge: '{factory}/bin/ship merge {pr} --repo {repo} --commit {commit}',
-  // A ship review page is few words, mostly visual (owner, 2026-11-15): review/review-page.mjs fails a page with more prose than
-  // proseWords outside tables, code, captions and the head/ship block, or more than leadWords before its first visual.
+  // No longer read: the review page has no prose (owner, 2026-12-04). Kept so a project's ship.json that sets them still loads.
   proseWords: 300,
   leadWords: 60,
 });
