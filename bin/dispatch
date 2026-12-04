@@ -11,6 +11,12 @@
   dispatch report <owner/repo#n> --worker CTX --file F [--run R] check a worker's report against the readable format (dispatcher/fmt.py):
                                                                readable -> a card with the first line and the full report attached;
                                                                not readable -> one send back to the worker with the reasons, never a second
+  dispatch event [--file F]                                    one piece of mail or a nudge from the router (text on stdin): worker_done is recorded and a tick runs;
+                                                               prints {"handled": true|false}; false = needs GOD's judgement (ask, escalation, decision_gate, owner text)
+  dispatch post-cards                                          post every new outbox card on the task's Orca item (needs-you ask, options, recommended, files)
+  dispatch reply --item N --answer TEXT [--event E]            the owner's answer on an item: TEXT is mapped to the card's option ("Merge (recommended)" -> Merge);
+                                                               Go/Merge records approved:<gate>; other options only a comment; free text is handled:false (GOD's judgement);
+                                                               --event makes a repeated mail do nothing
   dispatch doctor [--config F]                                 validate dispatcher.yaml
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
@@ -27,7 +33,7 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from dispatcher import cards, fmt, launchd, ledger, merge, pages, place, prs, status, steps, workers  # noqa: E402
+from dispatcher import cards, fmt, frontdesk, launchd, ledger, merge, pages, place, prs, status, steps, workers  # noqa: E402
 
 
 def say(task, action, **info):
@@ -177,6 +183,66 @@ def report(task, config, state: Path, worker: str, run, file: Path) -> int:
     return 0
 
 
+def event(config, state: Path, text: str) -> int:
+    """Router -> dispatcher, no model: worker_done is recorded (role done, PR, review page) then a tick runs; a heartbeat or nudge only
+    ticks. Anything else (ask, escalation, decision_gate, an unknown worker) is handled:false, so the router lets GOD's chat see it."""
+    mail = frontdesk.parse_mail(text)
+    if mail['type'] not in ('worker_done', 'heartbeat', 'nudge'):
+        print(json.dumps({'action': 'event', 'type': mail['type'], 'handled': False}))
+        return 0
+    if mail['type'] == 'worker_done':
+        task, ref = frontdesk.owning(ledger.load(config.repos, config), mail['dispatch'])
+        if task is None:
+            print(json.dumps({'action': 'event', 'type': 'worker_done', 'handled': False, 'why': 'no task has that worker'}))
+            return 0
+        found = {'pr': mail['pr'], 'review-page': mail['review-page'],
+                 'review-page-on': ref.machine if mail['review-page'] and ref.machine != 'local' else None}
+        ledger.record_artifacts(task, {k: v for k, v in found.items() if v}, done_role=ref.role)
+        print(json.dumps({'task': task.id, 'action': 'worker-done', 'role': ref.role, 'handled': True}))
+    else:
+        print(json.dumps({'action': 'event', 'type': mail['type'], 'handled': True}))
+    code = tick(config, state)
+    for task_id, item, tip in frontdesk.post(state):
+        print(json.dumps({'task': task_id, 'action': 'post-item', 'item': item, **({'tip': tip} if tip else {})}))
+    return code
+
+
+def reply(config, state: Path, item: str, answer: str, event) -> int:
+    """The owner's answer on a card's item. The answer is the option's text; Go and Merge record approved:<gate> (the card's gate),
+    Change, Send back and Hold leave the answer on the issue. Free text matches no option: handled:false, nothing recorded."""
+    task_id = frontdesk.task_of_item(state, item)
+    if task_id is None:
+        print(json.dumps({'action': 'reply', 'item': item, 'handled': False, 'why': 'no task has that item'}))
+        return 0
+    marker = state / 'replied' / (event or '')
+    if event and marker.exists():
+        print(json.dumps({'task': task_id, 'action': 'reply-repeat', 'event': event, 'handled': True}))
+        return 0
+    repo, _, _ = task_id.partition('#')
+    task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
+    path = cards.path_for(state / 'outbox', task) if task else None
+    if task is None or not path.exists():
+        print(json.dumps({'task': task_id, 'action': 'reply', 'handled': False, 'why': 'no open card'}))
+        return 0
+    card = json.loads(path.read_text())
+    label = frontdesk.option_for(card, answer)
+    if label is None:
+        print(json.dumps({'task': task.id, 'action': 'reply', 'handled': False, 'why': 'free text'}))
+        return 0
+    gate = card.get('gate')
+    if label in frontdesk.APPROVES and gate in steps.GATES:
+        ledger.record_approval(task, gate, answer, 'owner', config)
+        cards.clear(state / 'outbox', task)
+        print(json.dumps({'task': task.id, 'action': 'approve', 'gate': gate, 'handled': True}))
+    else:
+        ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "{label}".')
+        print(json.dumps({'task': task.id, 'action': 'reply-noted', 'label': label, 'handled': True}))
+    if event:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(label)
+    return tick(config, state)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog='dispatch', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--config')
@@ -199,6 +265,13 @@ def main(argv=None) -> int:
     ap_report.add_argument('--worker', required=True)
     ap_report.add_argument('--run')
     ap_report.add_argument('--file', required=True)
+    ap_event = sub.add_parser('event')
+    ap_event.add_argument('--file')
+    sub.add_parser('post-cards')
+    ap_reply = sub.add_parser('reply')
+    ap_reply.add_argument('--item', required=True)
+    ap_reply.add_argument('--answer', required=True)
+    ap_reply.add_argument('--event')
     ap_approve = sub.add_parser('approve')
     ap_approve.add_argument('task')
     ap_approve.add_argument('gate', choices=steps.GATES)
@@ -221,6 +294,14 @@ def main(argv=None) -> int:
             return 0
         if args.cmd == 'tick':
             return tick(config, Path(args.state))
+        if args.cmd == 'event':
+            return event(config, Path(args.state), Path(args.file).read_text() if args.file else sys.stdin.read())
+        if args.cmd == 'post-cards':
+            for task_id, item, tip in frontdesk.post(Path(args.state)):
+                print(json.dumps({'task': task_id, 'action': 'post-item', 'item': item, **({'tip': tip} if tip else {})}))
+            return 0
+        if args.cmd == 'reply':
+            return reply(config, Path(args.state), args.item, args.answer, args.event)
         repo, _, number = args.task.partition('#')
         task = next((t for t in ledger.load([repo], config) if t.id == args.task), None)
         if task is None:
