@@ -34,11 +34,29 @@ def critic_ledger() -> Path:
     return Path(state) / 'critic-decisions.json'
 
 
-def decision(task_id: str, head: Optional[str]) -> Optional[str]:
-    """'big' or 'small' from bin/critic-decide for this PR: the entry for this head, else the newest one for the PR (a rebase moves the head)."""
+def _remote_ledger(machine: str) -> dict:
+    """bin/critic-decide writes the ledger on the machine the implementor ran on; a VM worker's record is read over ssh
+    (acceptance test, 4 Dec 2026: verify waited for ever on a decision that lived only on brother-vm)."""
+    import subprocess
+    try:
+        done = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', machine,
+                               'cat ~/.orca/bots/god/state/critic-decisions.json'],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=False)
+        return json.loads(done.stdout) if done.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def decision(task_id: str, head: Optional[str], machine: Optional[str] = None) -> Optional[str]:
+    """'big' or 'small' from bin/critic-decide for this PR: the entry for this head, else the newest one for the PR (a rebase moves the head).
+    The Mac's ledger and, for a task placed on another machine, that machine's ledger."""
     try:
         data = json.loads(critic_ledger().read_text())
     except (OSError, ValueError):
+        data = {}
+    if machine and machine != 'local':
+        data = {**data, **_remote_ledger(machine)}
+    if not isinstance(data, dict):
         return None
     mine = [e for e in data.values() if isinstance(e, dict) and e.get('pr') == task_id]
     exact = [e for e in mine if e.get('head') == head]

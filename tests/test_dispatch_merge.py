@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 from dispatcher import ledger, prs, steps  # noqa: E402
-from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
+from test_dispatch_tracer import FAKE_TOOL, REPO, Dispatch  # noqa: E402
 from test_dispatch_tracer import issue as tracer_issue  # noqa: E402
 
 
@@ -66,6 +66,14 @@ class Verify(Dispatch):
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
         self.assertEqual(self.calls('orca'), [])
+
+    def test_a_vm_tasks_decision_is_read_from_the_vm(self):
+        # acceptance test 4 Dec 2026: the VM implementor's critic-decide record exists only on brother-vm
+        record = json.dumps({f'{REPO}#12@{HEAD1}': {'pr': f'{REPO}#12', 'head': HEAD1, 'decision': 'small', 'decidedAt': '2026-12-04T10:00:00'}})
+        (self.bin / 'ssh').write_text(FAKE_TOOL + 'if "critic-decisions.json" in sys.argv[-1]: print(%r)\n' % record)
+        self.seed(issue(step='verify', labels=['approved:grill', 'on:brother-vm'], comments=[block([], {'pr': '12'})]), prs={'12': pr()})
+        done = self.run_cli('tick')
+        self.assertEqual(self.actions(done)[0]['to'], 'merge-gate', done.stderr)
 
     def test_small_decision_skips_verify(self):
         self.decide('small')

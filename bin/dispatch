@@ -181,7 +181,7 @@ def read_pr(task):
     got = prs.facts(task.repo, task.artifacts['pr'])
     head = got.get('headRefOid')
     return replace(task, head=head, docs_only=prs.docs_only(got.get('files', [])), sdlc=sdlcsync.changed(got.get('files', [])), patch=prs.patch_id(task.repo, task.artifacts['pr']),
-                   critic=prs.decision(f'{task.repo}#{task.artifacts["pr"]}', head))
+                   critic=prs.decision(f'{task.repo}#{task.artifacts["pr"]}', head, task.machine))
 
 
 def fetch_page(task):
