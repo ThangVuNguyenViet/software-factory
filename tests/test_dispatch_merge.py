@@ -1,6 +1,7 @@
 """#519: verify, review and merge steps through bin/dispatch with fake gh, orca, rsync and ship (the fakes of test_dispatch_tracer)."""
 
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -176,3 +177,27 @@ class MergeGate(Dispatch):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Rework(Dispatch):
+    """#537: a step reached again after Send back (or a failed verify) is sent to its worker again."""
+    def moved(self, step, to, ref):
+        self.seed(issue(step=step, labels=['approved:grill'], comments=[block([ref], {'pr': '12', 'review-page': '/tmp/page'})]),
+                  prs={'12': pr()})
+        os.environ.update(PATH=f'{self.bin}:{os.environ["PATH"]}', FAKE_STATE=str(self.state_file))
+        task = ledger.parse_task(REPO, self.db()['issues'][0])
+        return ledger.move(task, to, 'sent back', steps.load_config(self.config))
+
+    def test_send_back_to_build_forgets_that_build_was_sent(self):
+        ref = {**worker('build', 'build', done=True), 'sent': ['build', 'verify'], 'finished': ['build']}
+        task = self.moved('merge-gate', 'build', ref)
+        w = task.workers[0]
+        self.assertEqual((w.sent, w.finished, w.done), (('verify',), (), False))
+        saved = json.loads(self.db()['issues'][0]['comments'][-2]['body'].split('```json\n')[1].split('\n```')[0])
+        self.assertEqual(saved['workers'][0]['sent'], ['verify'])
+        self.assertIsInstance(steps.next_action(task, steps.load_config(self.config)), steps.ResumeWorker)
+
+    def test_a_forward_move_keeps_what_was_sent(self):
+        ref = {**worker('verifier', 'verify', done=True), 'sent': ['verify']}
+        task = self.moved('verify', 'merge-gate', ref)
+        self.assertEqual(task.workers[0].sent, ('verify',))
