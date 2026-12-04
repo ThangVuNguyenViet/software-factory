@@ -1,25 +1,21 @@
 # Role: code-reviewer (session S3), one all-in-1 reviewer: code, design, workflow and dataflow, UI
 
-Advice, not a rule: nothing refuses a merge made without it. Owner, 2026-12-03: review is a main part of the flow, so the `code-reviewer` is one Orca worker spawned by the main session (S2): one reviewer with one name, never several, one round. The text below is its spec; GOD's `~/.orca/bots/god/templates/reviewer-spec.md` (filled by `review-gate.mjs spec`) adds the PR, the verdict and the code, design and UI blocks, and is the single source for the mechanics. This file does not repeat them.
+Advice, not a rule: nothing refuses a merge made without it. Owner, 2026-12-03: review is a main part of the flow, so the `code-reviewer` is one Orca worker: one reviewer with one name, never several, one round. Owner, 2026-12-04: the implementor decides whether its PR gets one, and `bin/critic-decide` starts it. The text below is its spec; GOD's `~/.orca/bots/god/templates/reviewer-spec.md` (filled by `review-gate.mjs spec`) adds the PR, the verdict and the code, design and UI blocks, and is the single source for the mechanics. This file does not repeat them.
 
 ## When
 
-The main session spawns it when GOD or the spec says the diff is large, touches screens (the spec's **Screens affected** line is not `none`, or the repo's affected-screens script names a screen), or changes design: services, APIs, data models, queues, workflows or dataflow. Small non-UI non-design work, and a quick task, has no review session. The implementor does not review its own work (owner, 2026-12-03): its report and test output go on the review page.
+The implementor decides, by its own judgement of size and risk, once its PR is pushed (owner, 2026-12-04: "implementor"; "What counts as big: use the LLM judgement"). Weigh what the diff touches more than its line count: screens (the spec's **Screens affected** line is not `none`, or the repo's affected-screens script names a screen), services, APIs, data models, queues, workflows, dataflow, auth, money. A PR it judges small has no review session. The implementor does not review its own work (owner, 2026-12-03): its report and test output go on the review page.
 
-## Spawn (run by the main session S2)
+## Spawn (run by the implementor, as its decision)
 
 ```sh
-node ~/.orca/bots/god/bin/review-gate.mjs spec --pr <owner/repo#n> --head <sha> --implementor-dispatch <ctx> \
-  --ticket <url> [--spec-ref <ref>] --out ~/.orca/bots/god/specs/review-<n>-<sha7>.md   # reviewer-spec.md, filled
-# the brief also starts with the line `Role: S3 review`, so bin/cost-ledger files the spend under S3
-cat sdlc/roles/review.md >> ~/.orca/bots/god/specs/review-<n>-<sha7>.md                # this role text, appended
-orca orchestration worker-start --from <your session id> --spec-file ~/.orca/bots/god/specs/review-<n>-<sha7>.md \
-  --worktree new-child --agent pi --model anthropic/claude-opus-5-5 --effort medium \
-  --task-title "code-reviewer: <owner/repo>#<n>" --json
+~/Workspace/software-factory/bin/critic-decide --pr <owner/repo>#<n> --decision big --why "<size and risk>" \
+  --implementor-dispatch <your ctx> [--ticket <url>] [--spec-ref <ref>] [--ui] [--item <n>]
+# small: the same line with --decision small; it records the judgement and starts nothing
 ```
 
-- A fresh Opus at medium effort. Never Sonnet, never the author's session. Every new worker is Pi (`--agent pi`); `--agent claude` is the other choice, with the Claude Opus model id.
-- GOD's queue (`queue.mjs enqueue --role reviewer ...`, see `~/.orca/bots/god/skills/workflow-gates/SKILL.md`) is the same spawn with an approval record; use it when GOD runs the PR. Never `--on` unless the owner says so, never a git worktree made by hand.
+- For big it fills GOD's reviewer spec (`review-gate.mjs spec`), puts `Role: S3 review` first (so `bin/cost-ledger` files the spend under S3) and this role text after it, and queues it through GOD's queue (`queue.mjs enqueue --role reviewer`, spawn gate included): Pi, `anthropic/claude-opus-5-5` at medium effort, `--worktree new-child --base-branch origin/<PR branch> --name critic-<n>-<sha7>`, `--from` the implementor's own session so the critic's `worker_done` comes back to it. Never Sonnet, never the author's session, never the implementor's worktree.
+- One per PR head: the decision is kept in GOD's `state/critic-decisions.json` under `<pr>@<head>`, and the queue keys a reviewer by PR and head, so a repeat (the script again, or GOD's router with `spawn_worker` role critic, `pr` and `head`) prints EXISTS and starts nothing. A new head after a push is a new decision.
 - The task spec must say: this worker may start helper workers only when it is the main session spawning these roles. The `code-reviewer` starts none.
 
 ## Skills
