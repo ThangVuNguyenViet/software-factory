@@ -36,6 +36,8 @@ class WorkerRef:
     machine: str
     role: str
     step: str
+    patch_id: Optional[str] = None    # the PR patch a verifier was started on (ADR 0005)
+    done: bool = False                # its worker_done arrived
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,11 @@ class Task:
     artifacts: dict = field(default_factory=dict)   # pr, preview-link, review-page
     workers_comment: Optional[int] = None
     step_labels: Tuple[str, ...] = ()
+    # read from the PR by the tick, never stored
+    head: Optional[str] = None
+    patch: Optional[str] = None
+    critic: Optional[str] = None          # 'big' | 'small' from bin/critic-decide
+    docs_only: bool = False
     machine: Optional[str] = None   # label on:<machine>, written at the first build start (ADR 0008)
     pinned: bool = False            # label pin: the Mac only
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
@@ -180,6 +187,32 @@ def write_workers(task: Task, workers: tuple) -> Task:
         cid = re.search(r'issuecomment-(\d+)', out or '')
         return replace(task, workers=workers, workers_comment=int(cid.group(1)) if cid else None)
     return replace(task, workers=workers)
+
+
+def record_artifacts(task: Task, artifacts: dict, done_role: Optional[str] = None) -> Task:
+    """Merge artifacts (pr, review-page, ...) into the block; a None value removes one. done_role marks that role's newest worker done."""
+    merged = {**task.artifacts, **artifacts}
+    workers = list(task.workers)
+    if done_role:
+        for i in range(len(workers) - 1, -1, -1):
+            if workers[i].role == done_role:
+                workers[i] = replace(workers[i], done=True)
+                break
+    task = replace(task, artifacts={k: v for k, v in merged.items() if v is not None})
+    return write_workers(task, tuple(workers))
+
+
+def require_merge_allowed(task: Task, docs_only: bool):
+    """No merge without approved:merge, except a docs-only PR (ADR 0018)."""
+    if not docs_only and 'merge' not in task.approvals:
+        raise GateRefused(f'{task.id}: no merge without approved:merge')
+
+
+def finish(task: Task, note: str) -> Task:
+    """After a merge: label step:done and close the issue. Callers have run require_merge_allowed."""
+    task = _relabel(task, 'done', note)
+    gh('issue', 'close', str(task.number), '-R', task.repo)
+    return task
 
 
 def missing_gate_step(task: Task, config: stepmod.Config) -> Optional[str]:

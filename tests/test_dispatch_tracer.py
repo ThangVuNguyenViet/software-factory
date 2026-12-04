@@ -44,6 +44,15 @@ elif args[:2] == ['issue', 'comment']:
     out = i['comments'][-1]['url'] + '\n'
 elif args[:1] == ['label']:
     pass
+elif args[:2] == ['issue', 'close']:
+    issue(args[2])['closed'] = True
+elif args[:2] == ['pr', 'view']:
+    pr = db['prs'][args[2]]
+    out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']]})
+elif args[:2] == ['pr', 'diff']:
+    out = db['prs'][args[2]]['diff']
+elif args[:2] == ['pr', 'merge']:
+    pass
 elif args[:3] == ['api', '-X', 'PATCH']:
     if db.get('fail_api_patch_and_new_block') and 'ctx_' in args[5]:
         sys.stderr.write('HTTP 502'); sys.exit(1)
@@ -64,6 +73,13 @@ db = json.load(open(state))
 db['calls'].append(['orca'] + sys.argv[1:])
 json.dump(db, open(state, 'w'))
 print(json.dumps({'dispatch': {'id': 'ctx_abc123def456'}, 'run': {'id': 'run_0123456789ab'}}))
+'''
+FAKE_TOOL = r'''#!/usr/bin/env python3
+import json, os, sys
+state = os.environ['FAKE_STATE']
+db = json.load(open(state))
+db['calls'].append([os.path.basename(sys.argv[0])] + sys.argv[1:])
+json.dump(db, open(state, 'w'))
 '''
 
 
@@ -90,7 +106,7 @@ class Dispatch(unittest.TestCase):
         self.root = Path(tmp.name)
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA)):
+        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.state_file = self.root / 'gh.json'
@@ -102,8 +118,8 @@ class Dispatch(unittest.TestCase):
         text = self.config.read_text().replace('ThangVuNguyenViet/software-factory', REPO)
         self.config.write_text(text)
 
-    def seed(self, *issues):
-        self.state_file.write_text(json.dumps({'issues': list(issues), 'calls': []}))
+    def seed(self, *issues, prs=None):
+        self.state_file.write_text(json.dumps({'issues': list(issues), 'calls': [], 'prs': prs or {}}))
 
     def db(self):
         return json.loads(self.state_file.read_text())
@@ -116,6 +132,8 @@ class Dispatch(unittest.TestCase):
 
     def run_cli(self, *args, home=None):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file),
+               'DISPATCH_SHIP': str(self.bin / 'ship'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
+               'REVIEW_STAGING': str(self.root / 'review-staging'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold}
         done = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--config', str(self.config),
                                '--state', str(home or self.home), *args], capture_output=True, text=True, env=env, check=False)
