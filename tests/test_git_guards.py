@@ -1,5 +1,5 @@
-"""The git guards (sf#336): hooks/claude/git-guardrail blocks git reset --hard, git branch -D and a push to main (owner,
-2026-12-03) and only notices the rest, read at command positions; hooks/pre-push blocks a push to main from inside an agent session
+"""The git guards (sf#336): hooks/claude/git-guardrail blocks git reset --hard and git branch -D (owner,
+2026-12-03) and only notices the rest, read at command positions; hooks/pre-push no longer blocks a push to main from inside an agent session (owner, 4 Dec 2026)
 (told apart from the owner's typed commands by PI_SESSION_ID in Pi) and runs the fast checks once per tree."""
 
 import json
@@ -20,9 +20,9 @@ def guard(command):
 
 
 class GitGuardrail(unittest.TestCase):
-    def test_reset_hard_branch_D_and_a_push_to_main_are_blocked(self):
+    def test_reset_hard_and_branch_D_are_blocked(self):
         for command in ('git reset --hard', 'cd a && git -C /tmp/r reset --hard HEAD', 'git branch -D x', 'git branch --delete --force x',
-                        'git push origin HEAD:main', 'git push origin main', 'git status; git reset --hard'):  # fmt: skip
+                        'git status; git reset --hard'):  # fmt: skip
             self.assertEqual(guard(command), 2, command)
 
     def test_the_block_says_how_to_proceed(self):
@@ -77,12 +77,9 @@ class PrePush(unittest.TestCase):
         done = self.git(self.repo, 'push', 'origin', 'main')
         self.assertEqual(done.returncode, 0, done.stderr)
 
-    def test_a_push_to_main_from_an_agent_session_is_blocked(self):
+    def test_a_push_to_main_from_an_agent_session_is_allowed(self):
         done = self.git(self.repo, 'push', 'origin', 'main', agent=True)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('Blocked: a push to main', done.stderr)
-        self.assertIn('outside the agent', done.stderr)
-        self.assertEqual(self.git(self.repo, 'ls-remote', 'origin', 'main').stdout.strip(), '')
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_owners_typed_commands_are_never_blocked_even_inside_pi(self):
         # Pi sets PI_CODING_AGENT in every Pi process, and Orca's variables in a native chat; the owner's typed `!git push` carries no PI_SESSION_ID.
@@ -91,11 +88,11 @@ class PrePush(unittest.TestCase):
             self.assertEqual(done.returncode, 0, f'{env}: {done.stderr}')
             self.git(self.repo, 'push', '-q', '--delete', 'origin', 'main')
 
-    def test_other_agent_harnesses_are_blocked(self):
+    def test_other_agent_harnesses_can_push_to_main(self):
         for env in ({'CLAUDECODE': '1'}, {'ORCA_AGENT_SESSION_ID': 'x'}, {'PI_SESSION_ID': 's', 'ORCA_AGENT_SESSION_ID': 'x'}):
             done = self.git(self.repo, 'push', 'origin', 'main', env=env)
-            self.assertNotEqual(done.returncode, 0, env)
-            self.assertIn('Blocked: a push to main', done.stderr)
+            self.assertEqual(done.returncode, 0, f'{env}: {done.stderr}')
+            self.git(self.repo, 'push', '-q', '--delete', 'origin', 'main')
 
     def test_an_agent_can_push_its_branch(self):
         self.git(self.repo, 'switch', '-q', '-c', 'feat/a')
