@@ -45,14 +45,44 @@ class Machine:
 
 
 @dataclass(frozen=True)
+class Worker:
+    """How a worker is launched: the Orca agent id, the provider model id and the reasoning effort (worker-start --agent --model --effort)."""
+    agent: str = 'pi'
+    model: Optional[str] = 'anthropic/claude-sonnet-5-5'
+    effort: Optional[str] = 'medium'
+
+
+WORKER_KEYS = ('agent', 'model', 'effort')
+
+
+def parse_worker(block, base: Worker, where: str) -> Worker:
+    block = block or {}
+    unknown = set(block) - set(WORKER_KEYS)
+    if unknown:
+        raise ConfigError(f'dispatcher.yaml: {where} has unknown key "{sorted(unknown)[0]}" (use {", ".join(WORKER_KEYS)})')
+    merged = Worker(**{k: block.get(k, getattr(base, k)) for k in WORKER_KEYS})
+    if merged.effort and not merged.model:
+        raise ConfigError(f'dispatcher.yaml: {where} sets effort without a model (worker-start needs --model for --effort)')
+    return merged
+
+
+@dataclass(frozen=True)
 class Config:
     repos: Tuple[str, ...]
     steps: Tuple[Step, ...]
-    agent: str
+    worker: Worker
     machines: dict      # machine name (local | brother-vm) -> Machine
+    roles: dict = None                # role -> Worker, each one the default worker with that role's own keys on top
     warm_minutes: int = 60            # ADR 0014: resume a non-primary worker finished less than this long ago
     small_context_tokens: int = 50000  # ... or whose context is under this
     format: fmt.Limits = fmt.Limits()
+
+    @property
+    def agent(self) -> str:
+        return self.worker.agent
+
+    def worker_for(self, role: str) -> Worker:
+        return (self.roles or {}).get(role, self.worker)
 
     @property
     def runs(self) -> dict:
@@ -115,7 +145,11 @@ def parse(data: dict) -> Config:
     for name in machines:
         if name not in ('local', 'brother-vm'):
             raise ConfigError(f'dispatcher.yaml: machine "{name}" must be local or brother-vm')
-    return Config(repos=tuple(data.get('repos') or ()), steps=tuple(steps), agent=(data.get('worker') or {}).get('agent', 'claude'),
+    block = dict(data.get('worker') or {})
+    per_role = block.pop('roles', None) or {}
+    worker = parse_worker(block, Worker(), 'worker')
+    roles = {role: parse_worker(own, worker, f'worker.roles.{role}') for role, own in per_role.items()}
+    return Config(repos=tuple(data.get('repos') or ()), steps=tuple(steps), worker=worker, roles=roles,
                   machines={m: Machine(run=(v or {}).get('run'), max_workers=(v or {}).get('max_workers', 3), gate=(v or {}).get('gate'),
                                          wt_cap=tuple((v or {}).get('wt_cap') or ()))
                             for m, v in machines.items()},

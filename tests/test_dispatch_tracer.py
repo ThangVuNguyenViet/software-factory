@@ -160,7 +160,10 @@ class Dispatch(unittest.TestCase):
         self.config = self.root / 'dispatcher.yaml'
         shutil.copy(ROOT / 'dispatcher.yaml', self.config)
         text = self.config.read_text().replace('ThangVuNguyenViet/software-factory', REPO)
-        self.config.write_text(text)
+        import yaml
+        data = yaml.safe_load(text)
+        data['repos'] = [REPO]      # the fake gh answers every repo with the same issues
+        self.config.write_text(yaml.safe_dump(data))
 
     def seed(self, *issues, prs=None):
         self.state_file.write_text(json.dumps({'issues': list(issues), 'calls': [], 'prs': prs or {}}))
@@ -602,6 +605,62 @@ class Config(unittest.TestCase):
         data['steps'].append(dict(data['steps'][0]))
         with self.assertRaisesRegex(steps.ConfigError, 'duplicate step "grill".*requires "vibes"'):
             steps.parse(data)
+
+    def test_workers_default_to_pi_sonnet_medium_and_a_role_may_override(self):
+        config = steps.parse(self.good())
+        self.assertEqual((config.worker.agent, config.worker.model, config.worker.effort), ('pi', 'anthropic/claude-sonnet-5-5', 'medium'))
+        self.assertEqual(config.worker_for('build'), config.worker)
+        self.assertEqual(config.worker_for('critic').model, 'anthropic/claude-opus-5-5')
+        self.assertEqual(config.worker_for('critic').agent, 'pi')
+        bare = steps.parse({**self.good(), 'worker': None})
+        self.assertEqual((bare.worker.agent, bare.worker.effort), ('pi', 'medium'))
+
+    def test_effort_without_a_model_and_unknown_worker_keys_are_refused(self):
+        data = self.good()
+        data['worker'] = {'agent': 'pi', 'model': None, 'effort': 'medium'}
+        with self.assertRaisesRegex(steps.ConfigError, 'effort without a model'):
+            steps.parse(data)
+        data['worker'] = {'agent': 'pi', 'modle': 'x'}
+        with self.assertRaisesRegex(steps.ConfigError, 'unknown key "modle"'):
+            steps.parse(data)
+
+    def test_shipped_yaml_lists_every_project_repo_and_both_machines_run(self):
+        config = steps.parse(self.good())
+        for repo in ('ThangVuNguyenViet/baron', 'ThangVuNguyenViet/braise', 'ThangVuNguyenViet/travel', 'Braise-Lab/carehub', 'Braise-Lab/paino',
+                     'Braise-Lab/nestle-vn', 'Braise-Lab/belluni'):
+            self.assertIn(repo, config.repos)
+        self.assertEqual(config.runs, {'local': 'run_9846c507a3d5', 'brother-vm': 'run_9846c507a3d5'})
+        for machine in config.machines.values():
+            self.assertEqual(len(machine.wt_cap), len(config.repos))
+
+
+class WorkerLaunch(Dispatch):
+    def test_worker_start_carries_agent_model_effort_and_run(self):
+        self.seed(issue(labels=['approved:grill']))
+        self.run_cli('tick')
+        call = self.starts()[0]
+        for flag, value in (('--agent', 'pi'), ('--model', 'anthropic/claude-sonnet-5-5'), ('--effort', 'medium'), ('--run', 'run_9846c507a3d5')):
+            self.assertEqual(call[call.index(flag) + 1], value, call)
+
+
+class Doctor(Dispatch):
+    def test_doctor_names_its_interpreter(self):
+        done = self.run_cli('doctor')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f'python: {sys.executable}', done.stdout)
+
+    def test_doctor_fails_when_yaml_cannot_load(self):
+        from dispatcher import doctor
+        import unittest.mock as mock
+        real = doctor.importlib.import_module
+        def broken(name):
+            if name == 'yaml':
+                raise ImportError('no yaml')
+            return real(name)
+        with mock.patch.object(doctor.importlib, 'import_module', broken):
+            code, text = doctor.report()
+        self.assertEqual(code, 1)
+        self.assertIn('cannot load yaml', text)
 
 
 if __name__ == '__main__':

@@ -2,13 +2,26 @@
 # graph with a dangling name, a gate that is not one of the three owner gates, or a requires name outside the fixed set.
 repos:
   - ThangVuNguyenViet/software-factory
+  - ThangVuNguyenViet/baron
+  - ThangVuNguyenViet/braise
+  - ThangVuNguyenViet/travel
+  - Braise-Lab/carehub
+  - Braise-Lab/paino
+  - Braise-Lab/nestle-vn
+  - Braise-Lab/belluni
 machines:
   # run: the dispatcher Run for this machine (run_...), passed to worker-start --run when set; max_workers: parallel workers on it;
   # gate: its spawn gate script (default $GOD_SPAWN_GATE, else ~/.orca/bots/god/bin/spawn-gate.sh), run as `sh <gate> <machine>`.
   # wt_cap: repo checkouts on that machine; every tick runs libexec/wt-cap on each (the VM over ssh), so merged worktrees are deleted (sf#521).
-  local:      { run: null, max_workers: 3, wt_cap: ["~/Workspace/software-factory"] }
-  brother-vm: { run: null, max_workers: 6, wt_cap: ["~/Workspace/software-factory"] }
-worker: { agent: claude }
+  local:      { run: run_9846c507a3d5, max_workers: 3, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/travel", "~/Workspace/carehub", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
+  brother-vm: { run: run_9846c507a3d5, max_workers: 6, wt_cap: ["~/Workspace/software-factory", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/travel", "~/Workspace/carehub", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
+# Workers are Pi in Orca (owner, 4 Dec): Sonnet 5.5 at medium effort; a role may override agent, model or effort (worker-start --agent --model --effort).
+worker:
+  agent: pi
+  model: anthropic/claude-sonnet-5-5
+  effort: medium
+  roles:
+    critic: { model: anthropic/claude-opus-5-5, effort: medium }
 format: { max_paragraph_words: 60, max_card_words: 120, max_bullets: 5 }   # ADR 0016; dispatcher/fmt.py
 steps:
   # label step:<name>. The grill step is its own owner gate: the card is the grill round, the owner's answer is approved:grill.

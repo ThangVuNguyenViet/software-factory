@@ -45,7 +45,13 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from dispatcher import adopt as adoptmod, cards, dryrun, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, reviewserve, status, steps, workers, wtcap  # noqa: E402
+try:
+    from dispatcher import adopt as adoptmod, cards, dryrun, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, reviewserve, status, steps, workers, wtcap  # noqa: E402
+except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
+    from dispatcher import doctor as _doctor    # noqa: E402
+    print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
+    raise SystemExit(1)
+from dispatcher import doctor  # noqa: E402
 
 
 def say(task, action, **info):
@@ -88,7 +94,7 @@ def start_pending(task, role, step, machine, config, state, patch_id=None):
     second start."""
     task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, machine, role, step))
     try:
-        ref = workers.start(task, role, step, config.agent, machine, config.runs.get(machine), state)
+        ref = workers.start(task, role, step, config.worker_for(role), machine, config.runs.get(machine), state)
     except workers.OrcaError:
         ledger.drop_pending(task, role, step)
         raise
@@ -459,8 +465,11 @@ def main(argv=None) -> int:
     try:
         config = steps.load_config(args.config)
         if args.cmd == 'doctor':
-            print(f'ok: {len(config.steps)} steps, {len(config.repos)} repos')
-            return 0
+            code, text = doctor.report()
+            print(text)
+            if not code:
+                print(f'ok: {len(config.steps)} steps, {len(config.repos)} repos')
+            return code
         if args.cmd == 'launchd':
             if args.action == 'install':
                 print(f'installed {launchd.install(args.plist_dir, args.state, args.config, args.dry_run, not args.no_load)}')
