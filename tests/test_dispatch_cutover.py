@@ -246,37 +246,7 @@ class Launchd(Dispatch):
         self.assertEqual(self.calls('launchctl'), [])                                      # --no-load only writes the file
 
 
-class GodInstall(unittest.TestCase):
-    def run_install(self, dest, *args):
-        return subprocess.run([str(ROOT / 'libexec' / 'god-install'), '--dest', str(dest), *args], capture_output=True, text=True, check=False)
-
-    def test_installs_the_router_and_soul_with_pre_cutover_backups_and_restores(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as tmp:
-            dest = Path(tmp)
-            (dest / 'extensions').mkdir()
-            (dest / 'SOUL.md').write_text('old soul')
-            (dest / 'extensions' / 'god-router.ts').write_text('old router')
-            done = self.run_install(dest)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertEqual((dest / 'SOUL.md').read_text(), (ROOT / 'god' / 'SOUL.md').read_text())
-            self.assertEqual((dest / 'extensions' / 'god-router.ts').read_text(), (ROOT / 'god' / 'extensions' / 'god-router.ts').read_text())
-            self.assertTrue((dest / 'router' / 'core.mjs').is_file())                       # the extension imports ../router/core.mjs
-            self.assertEqual((dest / 'SOUL.md.pre-cutover').read_text(), 'old soul')
-            self.assertEqual((dest / 'extensions' / 'god-router.ts.pre-cutover').read_text(), 'old router')
-            self.assertEqual(self.run_install(dest).returncode, 0)                          # a second run keeps the first backup
-            self.assertEqual((dest / 'SOUL.md.pre-cutover').read_text(), 'old soul')
-            back = self.run_install(dest, '--restore')
-            self.assertEqual(back.returncode, 0, back.stderr)
-            self.assertEqual((dest / 'SOUL.md').read_text(), 'old soul')
-            self.assertEqual((dest / 'extensions' / 'god-router.ts').read_text(), 'old router')
-
-    def test_a_fresh_home_gets_the_files_and_no_backup(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(self.run_install(tmp).returncode, 0)
-            self.assertTrue((Path(tmp) / 'SOUL.md').is_file())
-            self.assertEqual(list(Path(tmp).rglob('*.pre-cutover')), [])
+# god-install (the files land in <home>/.pi/, #594) is tested in tests/test_god_install.py.
 
 
 if __name__ == '__main__':

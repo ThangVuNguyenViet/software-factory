@@ -1,27 +1,77 @@
-// GOD's front-desk router (ADR 0006). Worker mail, nudges and the owner's quick replies go to bin/dispatch with no model turn:
-// the Pi `input` event returns "handled" (docs/research/orca-dispatcher-facts-261204.md, question a). Only what needs GOD's
-// judgement (an ask, an escalation, the owner's own words) continues to the model.
+// GOD's front desk (ADR 0006, #594), installed into ~/.orca/bots/god/.pi/extensions by libexec/god-install.
+// 1. The input hook: worker mail, nudges and the owner's quick replies go to bin/dispatch with no model turn: the Pi `input`
+//    event returns "handled" (docs/research/orca-dispatcher-facts-261204.md, question a). Only what needs GOD's judgement
+//    (an ask, an escalation, the owner's own words) continues to the model.
+// 2. The tools the front desk needs (../router/tools.mjs): orca, gh, dispatch, relay_report, wiki, router_log. None starts a
+//    worker: workers start only through the dispatcher. The active tool list is pinned to exactly these.
+// Plain JSON Schema parameters (Pi validates any JSON Schema), so the file imports nothing outside node: and ../router.
 import { spawnSync } from "node:child_process"
-import { appendFileSync, mkdirSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { route } from "../router/core.mjs"
+import { FRONT_DESK_TOOLS, createTools } from "../router/tools.mjs"
 
+// <home>/.pi/extensions/god-router.ts -> <home>
+const HOME = process.env.DISPATCH_STATE ?? join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const SF = process.env.SOFTWARE_FACTORY ?? join(homedir(), "Workspace/software-factory")
-const STATE = process.env.DISPATCH_STATE ?? join(homedir(), ".orca/bots/god")
+const VENV = join(HOME, "venv/bin/python")
+const PYTHON = process.env.DISPATCH_PYTHON ?? (existsSync(VENV) ? VENV : "python3")
 
-function run(args: string[], stdin: string) {
-  const done = spawnSync(join(SF, "bin/dispatch"), ["--state", STATE, ...args], { input: stdin, encoding: "utf8" })
+function dispatchSync(args: string[], stdin: string) {
+  const done = spawnSync(PYTHON, [join(SF, "bin/dispatch"), "--state", HOME, ...args], { input: stdin, encoding: "utf8", cwd: HOME })
   return { code: done.status ?? 1, stdout: done.stdout ?? "" }
 }
 
+const str = (description: string) => ({ type: "string", description })
+const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false })
+const args = (what: string) => ({ type: "array", items: { type: "string" }, description: what })
+
+const SCHEMAS: Record<string, [string, unknown]> = {
+  orca: ["Run the Orca CLI with an argument list (no shell): bot item/reply/connectors, linear, slack, automations, orchestration check/reply/send/worker-show/worker-read, repo list, host list... Multiline text: pass files [{flag:'--text-file', content}]. Not available: terminal, agent, computer, worktree create, orchestration worker-start (workers start only through the dispatcher).",
+    obj({ args: args("Arguments after `orca`"), files: { type: "array", items: obj({ flag: { type: "string" }, content: { type: "string" } }, ["flag", "content"]) } }, ["args"])],
+  gh: ["Run the GitHub CLI with an argument list (no shell): issue, pr, run verbs. File a request as `issue create --label step:grill`. gh api is not available.",
+    obj({ args: args("Arguments after `gh`") }, ["args"])],
+  dispatch: ["Run the dispatcher (bin/dispatch, plain code) on GOD's state: status (every task, its step, machine and what it waits on), reply --item N --answer TEXT [--event E], adopt <item> [...], state <owner/repo#n> --at GATE --decided T --done T --next T, post-cards, event (text in stdin). Nothing else; --state and --config are fixed.",
+    obj({ args: args("Verb and its arguments, e.g. [\"status\"]"), stdin: str("Text for `event` (one mail)") }, ["args"])],
+  relay_report: ["Post a worker's last report or question to the owner BYTE FOR BYTE (never re-type, summarise or shorten it). You choose only the dispatch and where it goes: item:<n> (item comment), reply (the thread or chat that woke you), or ask:<n> (Needs you: the worker's question as an ask line with quick-reply options, the recommended one first). A question with no options comes back needs_options and is not posted.",
+    obj({ dispatch: str("ctx_... of the worker that reported"), target: str("item:<n>, reply, or ask:<n>"), message_id: str("msg_... of the exact mail, if you have it") }, ["dispatch", "target"])],
+  wiki: ["GOD's memory, a dated wiki (~/.orca/bots/god/wiki). read: index.md (default) or a page by name; read index first. add: one dated claim to a page (supersedes eNN when it replaces an older claim). Never write MEMORY.md.",
+    obj({ action: { type: "string", enum: ["read", "add"] }, page: str("Page name without .md, default index"), text: str("add: the claim"), supersedes: str("add: the id it replaces, e.g. e012") })],
+  router_log: ["The last lines of router.log: what the router did with mail it handled without you (worker_done, nudges, card answers).",
+    obj({ lines: { type: "number", description: "How many lines, default 40" } })],
+}
+
 export default function (pi: any) {
+  const run = async (cmd: string, argv: string[], opts: { cwd?: string; stdin?: string } = {}) => {
+    if (opts.stdin) {
+      const done = spawnSync(cmd, argv, { input: opts.stdin, encoding: "utf8", cwd: opts.cwd ?? HOME, timeout: 180_000 })
+      return { code: done.status ?? 1, stdout: done.stdout ?? "", stderr: done.stderr ?? "" }
+    }
+    const r = await pi.exec(cmd, argv, { timeout: 180_000, cwd: opts.cwd ?? HOME })
+    return { code: r.code, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }
+  }
+  const tools: Record<string, (p: any) => Promise<unknown>> = createTools({ home: HOME, sf: SF, python: PYTHON, run })
+  for (const name of FRONT_DESK_TOOLS) {
+    const [description, parameters] = SCHEMAS[name]
+    pi.registerTool({
+      name, label: name, description, parameters,
+      async execute(_id: string, params: any) {
+        return { content: [{ type: "text", text: JSON.stringify(await tools[name](params ?? {}), null, 2) }], details: {} }
+      },
+    })
+  }
+  const pin = () => pi.setActiveTools([...FRONT_DESK_TOOLS])
+  pi.on("session_start", async () => { pin() })
+  pi.on("before_agent_start", async () => { pin() })
+
   pi.on("input", async (event: { text: string }) => {
-    const result = route(event.text, run)
+    const result = route(event.text ?? "", dispatchSync)
     if (!result.handled) return { action: "continue" }
-    // a handled mail leaves no model note: GOD answers "what happened" from this file
-    mkdirSync(STATE, { recursive: true })
-    appendFileSync(join(STATE, "router.log"), `${new Date().toISOString()} ${result.log}`)
+    // a handled mail leaves no model note: GOD answers "what happened" from this file (router_log)
+    mkdirSync(HOME, { recursive: true })
+    appendFileSync(join(HOME, "router.log"), `${new Date().toISOString()} ${result.log}`)
     return { action: "handled" }
   })
 }
