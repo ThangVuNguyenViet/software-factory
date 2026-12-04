@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -315,3 +316,10 @@ def open_thread(ref: WorkerRef) -> None:
     if not st.terminal:
         raise OrcaError('The worker has no open terminal.')
     _orca(['terminal', 'switch', '--terminal', st.terminal, *_env(ref.machine)])
+    bring_orca_forward()
+
+
+def bring_orca_forward() -> None:
+    """Orca has no deep link to a terminal (#604): `terminal switch` picks the tab, `open -a Orca` raises the window. Never fatal."""
+    if sys.platform == 'darwin':
+        subprocess.run(['open', '-a', 'Orca'], capture_output=True, check=False)
