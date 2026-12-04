@@ -18,7 +18,7 @@ be lost, so no agent turn follows a merge.
 
 It fast-forwards this checkout to origin/main, logs the event to this checkout's events.jsonl and runs the loop, which writes the
 tasks that have room to dispatch.json. GOD's router reads them (list_warm_workers -> ticket_starts) and starts each through its queue,
-which counts the running ticket workers against `autostart.max_running`. It posts nothing on GitHub (owner, 2026-11-14): what can start is written
+which holds each launch on its spawn gate (memory, CPU, disk; no worker count since 2026-12-04). It posts nothing on GitHub (owner, 2026-11-14): what can start is written
 to dispatch.json, and the after-merge notes (reviewed commit, worktree) go to the printed outcome
 and the merge-events log. `--event done` is a worker session that ended, so room and blockers are read again. Nothing here asks GitHub on
 a schedule. One event runs at a time: two repositories can merge at once.
