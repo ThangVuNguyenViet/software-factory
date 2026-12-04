@@ -10,17 +10,25 @@ export const FRONT_DESK_TOOLS = ['orca', 'gh', 'dispatch', 'relay_report', 'wiki
 // Deny-lists (owner, 3 Dec: block only what runs arbitrary commands or starts workers outside the dispatcher).
 const START = 'workers start only through the dispatcher: file the request as an issue labelled step:grill (gh issue create) and the next tick starts it.'
 export function deniedOrca(args) {
-  const w = args.filter((a) => !String(a).startsWith('-'))
-  if (['terminal', 'agent', 'computer'].includes(w[0])) return `orca ${w[0]} is not available to the front desk: ${START}`
-  if (w[0] === 'worktree' && w[1] === 'create') return `orca worktree create is not available to the front desk: ${START}`
-  if (w[0] === 'orchestration' && w[1] === 'worker-start') return `orca orchestration worker-start is not available to the front desk: ${START}`
+  // words without flags; a flag's value may sit among them, so verbs are matched as neighbours anywhere, not by position
+  const w = args.filter((a) => !String(a).startsWith('-')).map(String)
+  const pair = (a, bs) => w.some((x, i) => x === a && bs.includes(w[i + 1]))
+  const lead = w.slice(0, 2).find((x) => ['terminal', 'agent', 'computer'].includes(x))
+  if (lead) return `orca ${lead} is not available to the front desk: ${START}`
+  if (pair('worktree', ['create'])) return `orca worktree create is not available to the front desk: ${START}`
+  if (pair('orchestration', ['worker-start', 'dispatch'])) return `orca orchestration worker-start and dispatch are not available to the front desk: ${START}`
+  if (pair('automations', ['create', 'run', 'edit', 'update'])) return `orca automations create, run and edit are not available to the front desk (they start agents): ${START}`
   return null
 }
 export function deniedGh(args) {
-  const w = args.filter((a) => !String(a).startsWith('-'))
-  if (w[0] === 'api') return 'gh api is not available to the front desk: use a gh verb (issue, pr, run, ...).'
+  const w = args.filter((a) => !String(a).startsWith('-')).map(String)
+  const pair = (a, bs) => w.some((x, i) => x === a && bs.includes(w[i + 1]))
+  if (w.includes('api')) return 'gh api is not available to the front desk: use a gh verb (issue, pr, run, ...).'
+  if (pair('pr', ['merge'])) return 'gh pr merge is not available to the front desk: merges belong to the dispatcher and the Merge button on the review page.'
+  if (pair('repo', ['delete', 'edit', 'rename', 'archive'])) return 'gh repo delete, edit, rename and archive are not available to the front desk.'
   return null
 }
+
 // bin/dispatch verbs the front desk may run. Gates, merges and ticks belong to the dispatcher and the owner's buttons; the state
 // directory and config are fixed to GOD's home so a call can never point the dispatcher somewhere else.
 export const DISPATCH_VERBS = ['status', 'reply', 'adopt', 'state', 'post-cards', 'event']
@@ -168,7 +176,8 @@ export function createTools({ home, sf, python, run, now = () => Date.now(), env
     }
     if (action === 'add') {
       if (!text) return { status: 'error', error: 'add needs text' }
-      const args = [join(sf, 'libexec', 'god-wiki'), '--wiki', WIKI, 'add', page, text, ...(supersedes ? ['--supersedes', supersedes] : [])]
+      // options first, then `--`, so a claim that starts with '-' stays text
+      const args = [join(sf, 'libexec', 'god-wiki'), '--wiki', WIKI, 'add', ...(supersedes ? ['--supersedes', supersedes] : []), '--', page, text]
       return out(await run(python, args, { cwd: home }))
     }
     return { status: 'error', error: 'action is read or add' }

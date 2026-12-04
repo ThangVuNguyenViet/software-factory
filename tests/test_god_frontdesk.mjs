@@ -121,6 +121,9 @@ test('the dispatch tool runs only the front-desk verbs, with the bot home as sta
     assert.equal(r.status, 'denied', `${bad.join(' ')} must be denied`)
   }
   assert.equal(f.read().length, 1)
+  const ev = await run({ args: ['event'], stdin: 'From: w (worker_done)' })
+  assert.equal(ev.code, 0)
+  assert.equal(f.read()[1].stdin, 'From: w (worker_done)')
 })
 
 test('the orca and gh tools keep their deny-lists: no worker starts outside the dispatcher', async () => {

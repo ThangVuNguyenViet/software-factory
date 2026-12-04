@@ -31,6 +31,11 @@ test('deny-lists: worker starts, shells and gh api are refused; reads and mail p
   for (const ok of [['bot', 'item', 'list'], ['worktree', 'ps'], ['orchestration', 'send'], ['orchestration', 'check']]) assert.equal(deniedOrca(ok), null)
   assert.ok(deniedGh(['api', 'repos/x']))
   assert.equal(deniedGh(['issue', 'create', '--label', 'step:grill']), null)
+  // critic, sf#595: agent starts through automations or dispatch, a flag value before the verb, and merges
+  for (const bad of [['automations', 'create', '--provider', 'pi'], ['automations', 'run', 'a1'], ['orchestration', 'dispatch'], ['--environment', 'x', 'orchestration', 'worker-start']]) assert.ok(deniedOrca(bad), bad.join(' '))
+  assert.equal(deniedOrca(['automations', 'list']), null)
+  for (const bad of [['pr', 'merge', '595'], ['-R', 'o/r', 'pr', 'merge', '1'], ['repo', 'delete', 'o/r']]) assert.ok(deniedGh(bad), bad.join(' '))
+  assert.equal(deniedGh(['pr', 'view', '1']), null)
 })
 
 test('deniedDispatch allows status, reply, adopt, state, post-cards and event, nothing else, and no --state or --config', () => {
@@ -111,4 +116,10 @@ test('option helpers keep their behaviour', () => {
   assert.deepEqual(askOptions('Which one?\n- Keep it\n- Remove it (recommended)\n', []), { options: ['Remove it', 'Keep it'], recommended: 1 })
   assert.deepEqual(markRecommended(['bot', 'item', 'comment', '1', '--text', 'x (recommended)']), ['bot', 'item', 'comment', '1', '--text', 'x (recommended)'])
   assert.equal(relayPost('abc', 'R:', 100).inline, 'R:\n\nabc')
+})
+
+test('wiki add keeps a claim that starts with "-" as text', async () => {
+  const s = setup()
+  await s.t.wiki({ action: 'add', page: 'deploys', text: '-1 day of freeze', supersedes: 'e003' })
+  assert.deepEqual(s.calls[0].args.slice(1), ['--wiki', join(s.home, 'wiki'), 'add', '--supersedes', 'e003', '--', 'deploys', '-1 day of freeze'])
 })

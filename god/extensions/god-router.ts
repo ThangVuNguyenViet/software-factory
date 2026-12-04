@@ -5,7 +5,7 @@
 // 2. The tools the front desk needs (../router/tools.mjs): orca, gh, dispatch, relay_report, wiki, router_log. None starts a
 //    worker: workers start only through the dispatcher. The active tool list is pinned to exactly these.
 // Plain JSON Schema parameters (Pi validates any JSON Schema), so the file imports nothing outside node: and ../router.
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
@@ -22,6 +22,19 @@ const PYTHON = process.env.DISPATCH_PYTHON ?? (existsSync(VENV) ? VENV : "python
 function dispatchSync(args: string[], stdin: string) {
   const done = spawnSync(PYTHON, [join(SF, "bin/dispatch"), "--state", HOME, ...args], { input: stdin, encoding: "utf8", cwd: HOME })
   return { code: done.status ?? 1, stdout: done.stdout ?? "" }
+}
+
+// pi.exec takes no stdin; this runs a command with stdin without blocking Pi's event loop (dispatch event runs a tick)
+function withStdin(cmd: string, argv: string[], cwd: string, stdin: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((done) => {
+    const child = spawn(cmd, argv, { cwd, timeout: 180_000 })
+    let stdout = "", stderr = ""
+    child.stdout.on("data", (d) => { stdout += d })
+    child.stderr.on("data", (d) => { stderr += d })
+    child.on("error", (e) => done({ code: 1, stdout, stderr: stderr + String(e) }))
+    child.on("close", (code) => done({ code: code ?? 1, stdout, stderr }))
+    child.stdin.end(stdin)
+  })
 }
 
 const str = (description: string) => ({ type: "string", description })
@@ -45,10 +58,7 @@ const SCHEMAS: Record<string, [string, unknown]> = {
 
 export default function (pi: any) {
   const run = async (cmd: string, argv: string[], opts: { cwd?: string; stdin?: string } = {}) => {
-    if (opts.stdin) {
-      const done = spawnSync(cmd, argv, { input: opts.stdin, encoding: "utf8", cwd: opts.cwd ?? HOME, timeout: 180_000 })
-      return { code: done.status ?? 1, stdout: done.stdout ?? "", stderr: done.stderr ?? "" }
-    }
+    if (opts.stdin) return withStdin(cmd, argv, opts.cwd ?? HOME, opts.stdin)
     const r = await pi.exec(cmd, argv, { timeout: 180_000, cwd: opts.cwd ?? HOME })
     return { code: r.code, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }
   }
