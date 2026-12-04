@@ -14,7 +14,7 @@ REMOTE_SF = '~/Workspace/software-factory'
 
 
 def command(machine: str, repo: str, dry_run: bool) -> list:
-    tail = ['--orca'] + (['--dry-run'] if dry_run else [])    # --orca: the Orca session goes with the worktree, right after the merge
+    tail = ['--orca', '--save-leftovers', '~/.orca/bots/god/leftovers'] + (['--dry-run'] if dry_run else [])    # --orca: the Orca session goes with the worktree, right after the merge
     if machine == 'local':
         return [os.environ.get('DISPATCH_WT_CAP') or str(ROOT / 'libexec' / 'wt-cap'), '--repo', os.path.expanduser(repo), *tail]
     # wt-cap lives in the software-factory checkout on that machine (REMOTE_SF), not in the repo it cleans; the remote shell expands ~

@@ -7,6 +7,9 @@ A worktree is deleted only when ALL hold: its branch's PR is merged on GitHub, `
 (a branch whose upstream was deleted after the merge counts as pushed when its HEAD is already in the default branch).
 Anything else is refused with the reason on its own line, never deleted: uncommitted files, unpushed commits, no merged PR, no
 upstream and not in the default branch. The main worktree and the one you run it from are never touched.
+--save-leftovers DIR: a worktree whose PR has merged but which still has uncommitted files (a worker's leftovers) is deleted too,
+after its changes are saved to DIR/<branch>-<time>.patch (git diff HEAD, untracked files included): the owner's rule is that a
+task's worktree goes as soon as its PR merges (4 Dec 2026), and nothing is lost.
 --dry-run prints `would delete` lines and changes nothing. --cap N (default WT_CAP, else 12) makes it report `over cap` when the
 worktrees left still exceed N; it never deletes an unmerged worktree to get under the cap.
 WT_CAP_GH replaces the gh binary (tests). Exit 0 always except 2 when DIR is not a git repository.
@@ -59,7 +62,7 @@ def judge(repo, path, branch, base):
     if not branch:
         return 'detached HEAD'
     if git(path, 'status', '--porcelain').stdout.strip():
-        return 'uncommitted files'
+        return 'uncommitted files, PR merged' if pr_merged(repo, branch) else 'uncommitted files'
     if git(path, 'rev-parse', '--verify', '-q', '@{u}').returncode == 0:
         if git(path, 'log', '@{u}..').stdout.strip():
             return 'unpushed commits'
@@ -70,6 +73,18 @@ def judge(repo, path, branch, base):
     return None
 
 
+def save_leftovers(path, branch, folder):
+    """Write the worktree's uncommitted changes, untracked files included, as one patch; return its path."""
+    import time
+    folder = os.path.expanduser(folder)
+    os.makedirs(folder, exist_ok=True)
+    out = os.path.join(folder, f'{branch.replace("/", "__")}-{time.strftime("%Y%m%d-%H%M%S")}.patch')
+    git(path, 'add', '-A', '--intent-to-add')
+    with open(out, 'w') as f:
+        f.write(git(path, 'diff', 'HEAD', '--binary').stdout)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--repo', default='.')
@@ -77,6 +92,7 @@ def main():
     ap.add_argument('-n', '--dry-run', action='store_true')
     ap.add_argument('--orca', action='store_true', help='remove through `orca worktree rm`, which also stops the worktree\'s Orca sessions; '
                     'falls back to git when Orca refuses')
+    ap.add_argument('--save-leftovers', metavar='DIR', help='delete a merged worktree with uncommitted files after saving them to DIR')
     args = ap.parse_args()
     top = git(args.repo, 'rev-parse', '--show-toplevel')
     if top.returncode:
@@ -91,6 +107,13 @@ def main():
             print(f'keep {path}: current worktree')
             continue
         why = judge(args.repo, path, branch, base)
+        force = why == 'uncommitted files, PR merged' and bool(args.save_leftovers)
+        if force and not args.dry_run:
+            saved = save_leftovers(path, branch, args.save_leftovers)
+            print(f'saved {path} leftovers to {saved}')
+            why = None
+        elif force:
+            why = None
         if why:
             print(f'refuse {path} ({branch}): {why}')
         elif args.dry_run:
@@ -99,13 +122,14 @@ def main():
         else:
             done = None
             if args.orca:    # the session goes with the worktree (owner, 4 Dec: clean both as soon as the work is merged)
-                orca = subprocess.run([os.environ.get('WT_CAP_ORCA', 'orca'), 'worktree', 'rm', '--worktree', f'path:{path}'],
+                orca = subprocess.run([os.environ.get('WT_CAP_ORCA', 'orca'), 'worktree', 'rm', '--worktree', f'path:{path}',
+                                       *(['--force'] if force else [])],
                                       capture_output=True, text=True, check=False)
                 if orca.returncode == 0 and not os.path.exists(path):
                     print(f'deleted {path} ({branch}) and its Orca session')
                     left -= 1
                     continue
-            done = git(args.repo, 'worktree', 'remove', path)  # no --force: git itself also refuses a dirty tree
+            done = git(args.repo, 'worktree', 'remove', *(['--force'] if force else []), path)  # a dirty tree only after its leftovers are saved
             if done.returncode:
                 print(f'refuse {path} ({branch}): {done.stderr.strip()}')
             else:

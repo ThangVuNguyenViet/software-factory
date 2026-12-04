@@ -58,7 +58,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, cards, dryrun, fixes, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, retro, reviewserve, sdlcsync, status, steps, sync, wiki, workers, wtcap  # noqa: E402
+    from dispatcher import adopt as adoptmod, cards, dryrun, fixes, fmt, focus, frontdesk, host, launchd, ledger, merge, pages, place, prs, retro, reviewserve, sdlcsync, status, steps, sync, wiki, workers, wtcap  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -126,7 +126,7 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
                 workers.send(ref, f'Resume: {failure.summary}'[:140], body)
             say(task, 'fix-resume', signature=failure.signature, resumed=ref is not None)
             return
-        number, filed = fixes.file(config.repos[0], failure, log, task.id if task is not None else None)
+        number, filed = fixes.file(config.home_repo, failure, log, task.id if task is not None else None)
         info = {'signature': failure.signature, 'issue': number}
         if task is not None:
             say(task, 'fix-filed' if filed else 'fix-known', **info)
@@ -577,6 +577,10 @@ def main(argv=None) -> int:
     ap.add_argument('--config')
     ap.add_argument('--state', default=os.environ.get('DISPATCH_STATE') or str(Path.home() / '.orca/bots/god'))
     sub = ap.add_subparsers(dest='cmd', required=True)
+    ap_loop = sub.add_parser('loop')        # inside an Orca terminal: bind the Runs and tick every 10 minutes (dispatcher/host.py)
+    ap_loop.add_argument('--every', type=int, default=600)
+    ap_loop.add_argument('--rounds', type=int, default=0)
+    sub.add_parser('ensure-loop')           # launchd: open the loop's Orca terminal when its heartbeat is stale
     ap_tick = sub.add_parser('tick')
     ap_tick.add_argument('--dry-run', action='store_true')
     ap_adopt = sub.add_parser('adopt')
@@ -671,10 +675,16 @@ def main(argv=None) -> int:
         if args.cmd == 'adopt':
             if args.dry_run:
                 dryrun.enable(Path(args.state) / 'dry-run.log')
-            repo = args.repo or config.repos[0]
+            repo = args.repo or config.home_repo
             out = adoptmod.adopt(config, repo, args.item, adoptmod.read_item(args.item, args.file), args.step, args.ui, args.answer,
                                  args.pr, args.dry_run, hold=args.hold)
             print(json.dumps(out))
+            return 0
+        if args.cmd == 'loop':
+            return host.loop(config, Path(args.state), tick, args.every, args.rounds)
+        if args.cmd == 'ensure-loop':
+            prefix = [sys.executable, str(Path(__file__).resolve()), *(['--config', args.config] if args.config else []), '--state', str(args.state)]
+            print(json.dumps(host.ensure(Path(args.state), prefix)))
             return 0
         if args.cmd == 'tick':
             root = Path(args.state)

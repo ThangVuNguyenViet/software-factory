@@ -35,7 +35,7 @@ def run(config, state: Path, now: float = None) -> bool:
         return False
     briefs = state / 'briefs'
     briefs.mkdir(parents=True, exist_ok=True)
-    repo = config.repos[0]
+    repo = config.home_repo
     name = f'{repo.split("/")[1]}-wiki-lint'
     file = briefs / f'{name}.md'
     file.write_text(brief(wiki))

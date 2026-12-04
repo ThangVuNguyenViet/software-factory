@@ -135,6 +135,9 @@ elif cmd == ['terminal', 'switch']:
 elif cmd == ['terminal', 'read']:
     save()
     print(o['screens'].get(flag('--terminal'), ''))
+elif cmd == ['terminal', 'create']:
+    save()
+    print(json.dumps({'ok': True, 'result': {'terminal': {'handle': 'term_loop'}}}))
 else:
     save()
     sys.stderr.write('fake orca: unhandled ' + ' '.join(args)); sys.exit(1)

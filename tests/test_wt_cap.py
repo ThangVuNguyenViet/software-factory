@@ -55,6 +55,32 @@ class WtCap(unittest.TestCase):
         self.assertIn('deleted', out)
         self.assertFalse(p.exists())
 
+    def test_merged_worktree_with_leftovers_is_saved_then_deleted(self):
+        # owner 4 Dec 2026: a task's worktree goes as soon as its PR merges; a worker's leftover edits are kept as a patch
+        p = self.worktree('done')
+        (p / 'a').write_text('changed')
+        (p / 'new.txt').write_text('untracked')
+        keep = Path(self.tmp.name) / 'leftovers'
+        out = self.run_cap('--save-leftovers', str(keep), merged='done')
+        self.assertIn('deleted', out)
+        self.assertFalse(p.exists())
+        patch = next(keep.glob('done-*.patch')).read_text()
+        self.assertIn('changed', patch)
+        self.assertIn('untracked', patch)
+
+    def test_unmerged_worktree_with_leftovers_is_kept_even_with_save_leftovers(self):
+        p = self.worktree('wip')
+        (p / 'a').write_text('changed')
+        out = self.run_cap('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'))
+        self.assertIn('refuse', out)
+        self.assertTrue(p.exists())
+
+    def test_merged_worktree_with_leftovers_is_kept_without_the_flag(self):
+        p = self.worktree('done')
+        (p / 'a').write_text('changed')
+        self.assertIn('uncommitted files', self.run_cap(merged='done'))
+        self.assertTrue(p.exists())
+
     def test_orca_removes_the_worktree_and_its_session(self):
         p = self.worktree('done')
         orca = Path(self.tmp.name) / 'orca'

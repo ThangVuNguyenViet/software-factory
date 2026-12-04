@@ -28,7 +28,8 @@ def build(state=None, config=None, dry_run=False) -> dict:
     if state:
         args += ['--state', str(state)]
     log = Path(state or Path.home() / '.orca/bots/god') / ('tick-dry.log' if dry_run else 'tick.log')
-    return {'Label': label(dry_run), 'ProgramArguments': args + ['tick'] + (['--dry-run'] if dry_run else []), 'RunAtLoad': True, 'StartInterval': INTERVAL,
+    # the live agent keeps the loop's Orca terminal alive (dispatcher/host.py); only the dry-run agent still ticks itself
+    return {'Label': label(dry_run), 'ProgramArguments': args + (['tick', '--dry-run'] if dry_run else ['ensure-loop']), 'RunAtLoad': True, 'StartInterval': INTERVAL,
             'WorkingDirectory': str(ROOT), 'StandardOutPath': str(log), 'StandardErrorPath': str(log),
             'EnvironmentVariables': {'PATH': os.environ.get('PATH', '/usr/bin:/bin')}}
 

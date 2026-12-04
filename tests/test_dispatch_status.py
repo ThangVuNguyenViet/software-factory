@@ -32,7 +32,7 @@ class StatusAndTimer(Dispatch):
         self.assertTrue(p['RunAtLoad'])
         self.assertEqual(p['StartInterval'], 600)
         self.assertEqual(Path(p['ProgramArguments'][1]).name, 'dispatch')
-        self.assertEqual(p['ProgramArguments'][-1], 'tick')
+        self.assertEqual(p['ProgramArguments'][-1], 'ensure-loop')    # it keeps the Orca terminal loop alive (dispatcher/host.py)
         self.assertEqual(self.calls('launchctl', 'bootstrap')[0][3], str(self.agents / 'com.software-factory.dispatch.plist'))
 
     def test_install_twice_leaves_one_plist(self):

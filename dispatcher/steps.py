@@ -78,6 +78,12 @@ class Config:
     format: fmt.Limits = fmt.Limits()
     retro_sample: int = 0             # #561: one merged task in this many gets a retro (0 = none); friction always does
     sync: Tuple[str, ...] = ()        # #578: paths the Mac copies to every other machine on each tick (dispatcher/sync.py)
+
+    @property
+    def home_repo(self) -> str:
+        """The factory's own repo: fix tasks, the wiki lint and adopted items go there, whatever order dispatcher.yaml lists repos in
+        (acceptance test, 4 Dec 2026: a test repo listed first got the fix task and the wiki-lint worker)."""
+        return next((r for r in self.repos if r.endswith('/software-factory')), self.repos[0] if self.repos else '')
     max_rework: int = 3               # returns to a step (failed verify, Send back) before the task stops for the owner (#559)
 
     @property
