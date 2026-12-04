@@ -160,3 +160,17 @@ test('skip rules and default roots', () => {
   assert.deepEqual(names, ['/h/Workspace', '/h/orca/workspaces', '/h/.orca/bots', '/h/.pi/agent', '/h/.agents/skills', '/h/AGENTS.md', '/h/tmp'])
   assert.equal(defaultRoots('/h').find((r) => r.path === '/h/tmp')?.scratch, true)
 })
+
+test('a broken worktree (its .git file points at a git dir that is gone) is walked as a plain folder', async () => {
+  const s = setup((b) => [{ path: join(b, 'w') }])
+  mkdirSync(join(s.base, 'w/dead/src/deep'), { recursive: true })
+  writeFileSync(join(s.base, 'w/dead/.git'), 'gitdir: /nonexistent/gone\n')
+  writeFileSync(join(s.base, 'w/dead/src/deep/a.ts'), 'a\n')
+  const w = s.make()
+  await w.ready
+  writeFileSync(join(s.base, 'w/dead/src/deep/a.ts'), 'b\n')
+  await sleep(400)
+  await w.flush()
+  await w.stop()
+  assert.deepEqual(s.got.map((c) => rel(c, s.base)), ['w/dead/src/deep/a.ts'])
+})

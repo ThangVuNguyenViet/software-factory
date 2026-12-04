@@ -202,10 +202,10 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; flush: ()
   }
 
   /** Files under a folder (relative to the unit), skipping what never shows and, in repos, what git ignores. */
-  async function listFiles(u: Unit, relDir: string): Promise<string[]> {
+  async function listFiles(u: Unit, relDir: string, plain = false): Promise<string[]> {
     const out: string[] = []
     const dir = join(u.workTree, relDir)
-    const inRepo = relDir === '.' ? repoOf(u, '.') : repoOf(u, relDir)
+    const inRepo = plain ? null : repoOf(u, relDir)
     if (inRepo !== null && existsSync(join(u.workTree, inRepo, '.git'))) {
       const repoAbs = join(u.workTree, inRepo)
       try {
@@ -218,7 +218,9 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; flush: ()
         }
         return out
       } catch (err) {
-        log(`ls-files ${relDir}: ${(err as Error).message.split('\n')[0]}`)
+        // a broken worktree (its git dir is gone): walk it as a plain folder, below it too
+        plain = true
+        log(`ls-files ${relDir}: ${(err as Error).message.split('\n').slice(1, 2).join(' ')}`)
       }
     }
     let entries: import('node:fs').Dirent[] = []
@@ -231,7 +233,7 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; flush: ()
       const rel = relDir === '.' ? e.name : join(relDir, e.name)
       if (SKIP_DIRS.has(e.name) || e.isSymbolicLink()) continue
       if (e.isDirectory()) {
-        if (!skipRel(rel + '/x', join(u.workTree, rel, 'x'), u.root)) out.push(...(await listFiles(u, rel)))
+        if (!skipRel(rel + '/x', join(u.workTree, rel, 'x'), u.root)) out.push(...(await listFiles(u, rel, plain)))
       } else if (e.isFile() && eligibleRel(u, rel)) out.push(rel)
     }
     return out
