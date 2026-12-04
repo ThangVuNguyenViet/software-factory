@@ -83,7 +83,7 @@ class ReviewMode(unittest.TestCase):
                 'Needs-you card',
                 'nothing blocks a merge',
                 'orca orchestration gate-create',
-                '["Merge","Send back","Hold"]',
+                'Merge, Send back or Hold',
                 "person's Merge",
                 'for that head',
                 'local/gate',
