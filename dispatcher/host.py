@@ -11,8 +11,12 @@ import sys
 import time
 from pathlib import Path
 
-EVERY = 600                  # seconds between ticks
-STALE = 3 * EVERY            # a heartbeat older than this means the loop is gone or stuck
+EVERY = 60                   # seconds between fast ticks: read the open task issues and act (owner, 4 Dec 2026: tick every minute)
+HOUSEKEEPING_EVERY = 600     # seconds between housekeeping rounds: wt-cap on both machines, the rules sync, wiki lint, doctor
+STALE = 30 * 60              # a heartbeat older than this means the loop is gone or stuck
+RAISES = 3                   # ticks that raise in a row before the owner gets a page
+RESTARTS = 3                 # ensure-loop restarts within RESTART_WINDOW before the owner gets a page
+RESTART_WINDOW = 3600
 WORKSPACE = 'folder:015bac1d-df1b-44e9-9c82-979fdabe88fc'   # GOD's home folder workspace in Orca (DISPATCH_LOOP_WORKSPACE)
 TITLE = 'GOD dispatcher'
 
@@ -63,25 +67,36 @@ def update_code(root: Path = None) -> bool:
     return bool(before) and _head(root) != before
 
 
-def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=None, restart=None) -> int:
-    """Tick every `every` seconds for ever (rounds=0) or `rounds` times. Each round binds the Runs first, then ticks, then reads the loop's
-    own mail (`mail`: a worker's question is relayed to GOD's chat as a card, #597), then beats."""
+def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=None, housekeeping=None, housekeeping_every: int = HOUSEKEEPING_EVERY,
+         failing=None, clock=time.time, restart=None) -> int:
+    """Fast tick every `every` seconds for ever (rounds=0) or `rounds` times; housekeeping (wt-cap, sync, wiki lint, doctor: minutes, over ssh)
+    every `housekeeping_every` seconds, never inside the fast tick. Each round binds the Runs first, then ticks, then reads the loop's
+    own mail (`mail`: a worker's question becomes a page in Chrome, #597), then beats. `failing(text)` is called once when the tick raised
+    RAISES times in a row (the loop itself failing is a page, #605)."""
+
     if not (os.environ.get('ORCA_TERMINAL_HANDLE') or os.environ.get('ORCA_AGENT_SESSION_ID')):
         print('dispatch loop: not inside an Orca terminal; worker-start would be refused. Use `dispatch ensure-loop`.', file=sys.stderr)
         return 2
     n = 0
+    raised = 0
+    last_housekeeping = None
     while True:
         for err in bind_runs(config):
             print(f'dispatch loop: {err}', file=sys.stderr, flush=True)
         try:
             tick(config, state)
+            raised = 0
         except Exception as err:      # a round that raises is said; the loop goes on
+            raised += 1
             print(f'dispatch loop: tick raised {type(err).__name__}: {err}', file=sys.stderr, flush=True)
+            if raised == RAISES and failing:
+                _guarded('failing', lambda: failing(f'The dispatcher tick raised {RAISES} times in a row. Last error: {type(err).__name__}: {str(err)[:300]}'))
         if mail:
-            try:
-                mail(config, state)
-            except Exception as err:
-                print(f'dispatch loop: mail raised {type(err).__name__}: {err}', file=sys.stderr, flush=True)
+            _guarded('mail', lambda: mail(config, state))
+        now = clock()
+        if housekeeping and (last_housekeeping is None or now - last_housekeeping >= housekeeping_every):
+            last_housekeeping = now
+            _guarded('housekeeping', lambda: housekeeping(config, state))
         beat_file(state).write_text(f'{time.time()} {os.getpid()}\n')
         n += 1
         if rounds and n >= rounds:
@@ -94,6 +109,29 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
 
 def _reexec():
     os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
+def _guarded(name: str, call) -> None:
+    try:
+        call()
+    except Exception as err:
+        print(f'dispatch loop: {name} raised {type(err).__name__}: {err}', file=sys.stderr, flush=True)
+
+
+def restarts(state: Path, now: float = None, record: bool = False) -> int:
+    """ensure-loop restarts in the last hour (a log of epoch seconds); record=True adds this one."""
+    now = now or time.time()
+    log = Path(state) / 'loop-restarts.log'
+    kept = []
+    try:
+        kept = [float(x) for x in log.read_text().split() if now - float(x) < RESTART_WINDOW]
+    except (OSError, ValueError):
+        pass
+    if record:
+        kept.append(now)
+    Path(state).mkdir(parents=True, exist_ok=True)
+    log.write_text(''.join(f'{x}\n' for x in kept))
+    return len(kept)
 
 
 def ensure(state: Path, argv_prefix: list, workspace: str = None) -> dict:
@@ -112,7 +150,7 @@ def ensure(state: Path, argv_prefix: list, workspace: str = None) -> dict:
         handle = json.loads(done.stdout.split('\n{')[0])['result']['terminal']['handle']
     except (ValueError, KeyError, TypeError):
         handle = None
-    return {'action': 'ensure-loop', 'started': True, 'terminal': handle}
+    return {'action': 'ensure-loop', 'started': True, 'terminal': handle, 'restarts': restarts(state, record=True)}
 
 
 def _quote(a: str) -> str:

@@ -68,10 +68,11 @@ def item_for(state: Path, task_id: str, title: str) -> str:
     return items[task_id]
 
 
-def post(state: Path, errors: Optional[list] = None) -> list:
+def post(state: Path, errors: Optional[list] = None, notes_only: bool = False) -> list:
     """Post every outbox card not yet posted, word for word. Returns [(task, item, tip)]; a card is marked posted by its hash.
     With `errors`, a card Orca refuses ("Only a bot writes items") is appended there as (task, why) and stays unposted for the next
-    call; without it the error is raised."""
+    call; without it the error is raised. notes_only: a card that asks something or names a gate stays in the outbox as the dispatcher's own
+    record and is never posted (#605: every owner decision is a Chrome page, never a Needs-you card)."""
     posted = state / 'posted'
     posted.mkdir(parents=True, exist_ok=True)
     done = []
@@ -82,6 +83,8 @@ def post(state: Path, errors: Optional[list] = None) -> list:
         if mark.exists() and mark.read_text() == digest:
             continue
         card = json.loads(raw)
+        if notes_only and (card.get('asks') or card.get('gate')):
+            continue
         try:
             item = item_for(state, card['task'], card['title'])
             out = _put(card, item)

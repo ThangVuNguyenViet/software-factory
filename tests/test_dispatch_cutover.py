@@ -43,6 +43,8 @@ class Replay(Dispatch):
 
     def test_only_a_bot_writes_items_leaves_the_card_for_the_next_post(self):
         self.use_orca(BOT_ONLY)
+        os.environ['DISPATCH_POST_CARDS'] = '1'      # the card path itself (#605)
+        self.addCleanup(os.environ.pop, 'DISPATCH_POST_CARDS', None)
         self.seed(issue())
         self.run_cli('tick')
         self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/?t=x', '--session', self.grill_session())

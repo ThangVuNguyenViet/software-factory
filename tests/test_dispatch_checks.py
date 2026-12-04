@@ -142,7 +142,7 @@ class TickAtOnce(Dispatch):
 
 
 class Relay(Dispatch):
-    def test_a_question_to_the_loop_becomes_a_card(self):
+    def test_a_question_to_the_loop_becomes_a_page(self):
         self.seed(issue(step='build', labels=['approved:grill'], comments=[block([worker('build', 'build')])]))
         cfg = __import__('dispatcher.steps', fromlist=['x']).load_config(str(self.config))
         import os
@@ -150,9 +150,9 @@ class Relay(Dispatch):
         os.environ['PATH'] = f'{self.bin}:{os.environ["PATH"]}'
         wrote = askrelay.relay(cfg, self.home, mail=[{'id': 'm1', 'type': 'ask', 'from': 'ctx_aaaaaaaaaaaa', 'body': 'Skip the grill for this one?'}])
         self.assertEqual(wrote[0][0], f'{REPO}#7')
-        card = json.loads(next((self.home / 'outbox').glob('*ask-m1.json')).read_text())
-        self.assertIn('Skip the grill', card['context'])
-        self.assertIn('Answer on the grill or review page', card['context'])
+        ask = __import__('dispatcher.askpage', fromlist=['x']).open_asks(self.home)[0]
+        self.assertIn('Skip the grill', ask['question'])
+        self.assertTrue(ask['free_text'])
 
     def test_the_loop_reads_its_mail_each_round(self):
         seen = []

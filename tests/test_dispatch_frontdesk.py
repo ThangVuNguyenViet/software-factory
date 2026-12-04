@@ -1,6 +1,7 @@
 """#518: the front desk through bin/dispatch with fake gh and orca: worker mail reaches `dispatch event` with no model, an outbox card
 becomes an item with its options, and the owner's quick reply becomes approved:<gate>."""
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -30,6 +31,8 @@ class FrontDesk(Dispatch):
     def setUp(self):
         super().setUp()
         (self.bin / 'orca').write_text(ORCA_WITH_ITEMS)
+        os.environ['DISPATCH_POST_CARDS'] = '1'      # these tests cover the card path itself; by default no card is posted (#605)
+        self.addCleanup(os.environ.pop, 'DISPATCH_POST_CARDS', None)
 
     def run_stdin(self, text, *args):
         import os, subprocess
