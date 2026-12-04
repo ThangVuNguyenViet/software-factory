@@ -190,6 +190,20 @@ class Dispatch(unittest.TestCase):
         data['repos'] = [REPO]      # the fake gh answers every repo with the same issues
         self.config.write_text(yaml.safe_dump(data))
 
+    def grill_session(self) -> str:
+        """A grill-with-ui session whose last round asks Approve spec (the check of #597 reads its state.json)."""
+        folder = self.root / 'grill-session'
+        folder.mkdir(exist_ok=True)
+        (folder / 'state.json').write_text(json.dumps({'questions': [{'id': 'q1', 'round': 1, 'title': 'Approve spec / Change / Hold'}]}))
+        return str(folder)
+
+    def built_page(self) -> str:
+        """A review page as bin/ship review-page writes it (the check of #597 reads its generator mark)."""
+        page = self.root / 'built-page'
+        page.mkdir(exist_ok=True)
+        (page / 'index.html').write_text('<html><head><meta name="generator" content="software-factory review/review-page.mjs"></head></html>')
+        return str(page)
+
     def seed(self, *issues, prs=None):
         self.state_file.write_text(json.dumps({'issues': list(issues), 'calls': [], 'prs': prs or {}}))
 
@@ -232,7 +246,7 @@ class GateRefusal(Dispatch):
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'wait'])    # no card until the page is up (#517)
-        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/?t=x')
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/?t=x', '--session', self.grill_session())
         self.run_cli('tick')
         card = json.loads(next((self.home / 'outbox').glob('*.json')).read_text())
         self.assertEqual(card['task'], f'{REPO}#7')
@@ -475,9 +489,11 @@ class Resume(Dispatch):
     def test_a_tick_writing_its_old_copy_keeps_what_worker_done_recorded(self):
         # acceptance test 4 Dec 2026: the tick read the issue, the worker ran `dispatch worker-done` (PR and page), then the tick wrote
         # its copy of the block back and the PR and page were gone
-        self.seed(issue(step='build', labels=['approved:grill'], extra=[worker_block((self.PRIMARY, 'build', 'build'))]))
+        self.seed(issue(step='build', labels=['approved:grill'], extra=[worker_block((self.PRIMARY, 'build', 'build'))]),
+                  prs={'2': {'head': 'a' * 40, 'files': ['a.py'], 'diff': ''}})
         old = ledger.parse_task(REPO, self.db()['issues'][0])
-        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', '/tmp/p/index.html')
+        page = self.built_page()
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', page)
         self.assertEqual(done.returncode, 0, done.stderr)
         env = {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': 'chat-1'}
         saved = {k: os.environ.get(k) for k in env}
@@ -489,14 +505,15 @@ class Resume(Dispatch):
                 os.environ.pop(k) if v is None else os.environ.__setitem__(k, v)
         now = ledger.parse_task(REPO, self.db()['issues'][0])
         self.assertEqual(now.artifacts.get('pr'), '2')
-        self.assertEqual(now.artifacts.get('review-page'), '/tmp/p/index.html')
+        self.assertEqual(now.artifacts.get('review-page'), page)
         self.assertTrue(now.workers[0].done)
         self.assertIn('merge-gate', now.workers[0].sent)
 
     def test_worker_done_without_machine_takes_the_tasks_machine(self):
         self.seed(issue(step='build', labels=['approved:grill', 'on:brother-vm'],
-                        extra=[worker_block((self.PRIMARY, 'build', 'build'), machine='brother-vm')]))
-        self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', '/tmp/p/index.html')
+                        extra=[worker_block((self.PRIMARY, 'build', 'build'), machine='brother-vm')]),
+                  prs={'2': {'head': 'a' * 40, 'files': ['a.py'], 'diff': ''}})
+        self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', self.built_page())
         self.assertEqual(ledger.parse_task(REPO, self.db()['issues'][0]).artifacts.get('review-page-on'), 'brother-vm')
 
     def test_every_brief_and_message_names_the_task_never_a_placeholder(self):

@@ -56,7 +56,7 @@ class FrontDesk(Dispatch):
 
     def test_the_grill_ready_card_is_one_needs_you_item_with_the_link_and_no_ask(self):
         self.started()
-        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/?t=x')
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/?t=x', '--session', self.grill_session())
         self.run_cli('tick')
         done = self.run_cli('post-cards')
         self.assertEqual(done.returncode, 0, done.stderr)

@@ -39,8 +39,9 @@ def bind_runs(config) -> list:
     return errors
 
 
-def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0) -> int:
-    """Tick every `every` seconds for ever (rounds=0) or `rounds` times. Each round binds the Runs first, then ticks, then beats."""
+def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=None) -> int:
+    """Tick every `every` seconds for ever (rounds=0) or `rounds` times. Each round binds the Runs first, then ticks, then reads the loop's
+    own mail (`mail`: a worker's question is relayed to GOD's chat as a card, #597), then beats."""
     if not (os.environ.get('ORCA_TERMINAL_HANDLE') or os.environ.get('ORCA_AGENT_SESSION_ID')):
         print('dispatch loop: not inside an Orca terminal; worker-start would be refused. Use `dispatch ensure-loop`.', file=sys.stderr)
         return 2
@@ -52,6 +53,11 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0) -> int:
             tick(config, state)
         except Exception as err:      # a round that raises is said; the loop goes on
             print(f'dispatch loop: tick raised {type(err).__name__}: {err}', file=sys.stderr, flush=True)
+        if mail:
+            try:
+                mail(config, state)
+            except Exception as err:
+                print(f'dispatch loop: mail raised {type(err).__name__}: {err}', file=sys.stderr, flush=True)
         beat_file(state).write_text(f'{time.time()} {os.getpid()}\n')
         n += 1
         if rounds and n >= rounds:
