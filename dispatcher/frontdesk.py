@@ -88,6 +88,8 @@ def post(state: Path) -> list:
             opts = [x for o in ask['options'] for x in ('--option', f'{o["label"]} | {o["detail"]}')]
             out = orca('bot', 'item', 'set', item, '--status', 'needs-you', '--comment', context, '--ask', ask['question'], *opts,
                        '--recommended', str(ask.get('recommended', 0) + 1), *files)
+        elif card.get('gate'):      # a gate card with no questions ("Grill ready": one line and the page link, ADR 0020)
+            out = orca('bot', 'item', 'set', item, '--status', 'needs-you', '--comment', context, *files)
         else:
             out = orca('bot', 'item', 'comment', item, '--comment', context, *files)
         mark.write_text(digest)
