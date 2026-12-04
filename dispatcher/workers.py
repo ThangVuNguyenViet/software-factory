@@ -127,6 +127,18 @@ def _env(machine: str) -> list:
     return [] if machine == 'local' else ['--environment', machine]
 
 
+def _send(machine: str, run, args: list) -> None:
+    """Bind the Run, then send (ADR 0004). On the Mac that is run-use + send. A VM worker is reached with `send --on <machine>`, which
+    runs on the VM's Orca under the VM's caller: run-use --environment is refused there (session_caller_host_boundary) and
+    send --environment is refused as agent_server_route_refused (acceptance test, 4 Dec 2026), so the Run goes with --run."""
+    if machine == 'local':
+        if run:
+            _orca(['orchestration', 'run-use', '--id', run])
+        _orca(['orchestration', 'send', *args, *(['--run', run] if run else [])])
+    else:
+        _orca(['orchestration', 'send', '--on', machine, *args, *(['--run', run] if run else [])])
+
+
 def start(task: Task, role: str, step: str, worker, machine: str, run, state: Path, cold: bool = False, why: str = '') -> WorkerRef:
     briefs = Path(state) / 'briefs'
     briefs.mkdir(parents=True, exist_ok=True)
@@ -231,9 +243,8 @@ def resume(task: Task, ref: WorkerRef, step: str, role: str, st: Status, state: 
     msgs.mkdir(parents=True, exist_ok=True)
     file = msgs / f'{task.repo.replace("/", "__")}-{task.number}-{ref.role}-{step}-message.md'
     file.write_text(message(task, step, role))
-    _orca(['orchestration', 'run-use', '--id', run, *_env(ref.machine)])
-    _orca(['orchestration', 'send', '--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
-           '--body-file', str(file), '--type', 'dispatch', '--run', run, *_env(ref.machine)])
+    _send(ref.machine, run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
+                             '--body-file', str(file), '--type', 'dispatch'])
 
 
 PROMPTS = re.compile(r'trust|sign[ -]?in|log[ -]?in|authenticat|permission|allow|approve|\(y/n\)|\[y/n\]|press enter|'
@@ -251,12 +262,7 @@ def stuck_prompt(ref: WorkerRef, st: Status) -> Optional[str]:
 
 def send(ref: WorkerRef, subject: str, body_file: Path) -> None:
     """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004)."""
-    if ref.run:
-        _orca(['orchestration', 'run-use', '--id', ref.run, *_env(ref.machine)])
-    cmd = ['orchestration', 'send', '--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file), *_env(ref.machine)]
-    if ref.run:
-        cmd += ['--run', ref.run]
-    _orca(cmd)
+    _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file)])
 
 
 def open_thread(ref: WorkerRef) -> None:

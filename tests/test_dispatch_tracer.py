@@ -104,12 +104,18 @@ elif cmd == ['orchestration', 'worker-show']:
         sys.stderr.write('worker not found: ' + flag('--dispatch')); sys.exit(1)
     print(json.dumps({'ok': True, 'result': o['workers'].get(flag('--dispatch'), {'liveness': 'live', 'stage': 'input_accepted', 'terminal': 'term_x'})}))
 elif cmd == ['orchestration', 'run-use']:
+    if flag('--environment'):
+        save()
+        sys.stderr.write('session_caller_host_boundary: Run the command on that host.'); sys.exit(1)
     o['bound'][caller] = flag('--id')
     save()
     print('ok')
 elif cmd == ['orchestration', 'send']:
     ctx = flag('--to').split(':', 1)[1]
-    if ctx in o['workers'] and o['bound'].get(caller) != o['workers'][ctx]['runId']:
+    if flag('--environment'):
+        save()
+        sys.stderr.write('agent_server_route_refused: use --on'); sys.exit(1)
+    if ctx in o['workers'] and not flag('--on') and o['bound'].get(caller) != o['workers'][ctx]['runId']:
         save()
         sys.stderr.write('consumer_fenced: This caller coordinates Run %s, not %s' % (o['bound'].get(caller), o['workers'][ctx]['runId']))
         sys.exit(1)
@@ -419,8 +425,8 @@ class Recovery(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(again)], ['wait'])
         self.assertEqual(len(self.starts()), 1)
 
-def worker_block(*workers):
-    refs = [{'dispatch': d, 'run': 'run_0123456789ab', 'machine': 'local', 'role': r, 'step': st, 'sent': [st]} for d, r, st in workers]
+def worker_block(*workers, machine='local'):
+    refs = [{'dispatch': d, 'run': 'run_0123456789ab', 'machine': machine, 'role': r, 'step': st, 'sent': [st]} for d, r, st in workers]
     body = ledger.WORKERS_MARK + '\n```json\n' + json.dumps({'workers': refs, 'artifacts': {'pr': 'https://x/pull/9'}}) + '\n```'
     return {'body': body, 'url': 'https://x/issues/7#issuecomment-55'}
 
@@ -454,6 +460,23 @@ class Resume(Dispatch):
         self.assertEqual(run_use[run_use.index('--id') + 1], 'run_0123456789ab')
         send = self.calls('orca', 'orchestration', 'send')[0]
         self.assertIn(f'dispatch:{self.PRIMARY}', send)
+
+    def test_a_vm_worker_is_reached_with_send_on_and_no_run_use(self):
+        # acceptance test 4 Dec 2026: run-use --environment and send --environment are both refused for a VM worker
+        self.seed(issue(step='build', labels=['approved:grill', 'on:brother-vm'],
+                        extra=[worker_block((self.PRIMARY, 'grill', 'grill'), machine='brother-vm')]))
+        db = self.db()
+        db['orca'] = {'bound': {}, 'screens': {}, 'workers': {self.PRIMARY: {
+            'state': 'ready', 'stage': 'input_accepted', 'runId': 'run_0123456789ab', 'terminal': 'term_1',
+            'dispatchId': self.PRIMARY, 'liveness': 'live'}}}
+        self.state_file.write_text(json.dumps(db))
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['resume-worker'], done.stderr)
+        self.assertEqual(self.calls('orca', 'orchestration', 'run-use'), [])
+        send = self.calls('orca', 'orchestration', 'send')[0]
+        self.assertEqual(send[send.index('--on') + 1], 'brother-vm')
+        self.assertEqual(send[send.index('--run') + 1], 'run_0123456789ab')
+        self.assertNotIn('--environment', send)
 
     def test_a_new_chat_still_reaches_the_worker_in_the_dispatcher_run(self):
         self.threads(step='build', labels=['approved:grill'])
