@@ -38,11 +38,16 @@ elif args[:2] == ['issue', 'edit']:
     i['labels'] = [{'name': n} for n in dict.fromkeys(names)]
 elif args[:2] == ['issue', 'comment']:
     i = issue(args[2])
+    if db.get('fail_api_patch_and_new_block') and 'ctx_' in (flag('--body') or ''):
+        sys.stderr.write('HTTP 502'); sys.exit(1)
     cid = len(i['comments']) + 100
     i['comments'].append({'body': flag('--body'), 'url': f'https://x/issues/{i["number"]}#issuecomment-{cid}'})
+    out = i['comments'][-1]['url'] + '\n'
 elif args[:1] == ['label']:
     pass
 elif args[:3] == ['api', '-X', 'PATCH']:
+    if db.get('fail_api_patch_and_new_block') and 'ctx_' in args[5]:
+        sys.stderr.write('HTTP 502'); sys.exit(1)
     cid = int(args[3].rsplit('/', 1)[1])
     for i in db['issues']:
         for c in i['comments']:
@@ -97,9 +102,16 @@ else:
 '''
 
 
-def issue(number=7, step='grill', labels=(), title='Add the export button', body='Export the table as CSV.', comments=()):
+def issue(number=7, step='grill', labels=(), title='Add the export button', body='Export the table as CSV.', comments=(),
+          answers=True, extra=()):
+    """An issue; each approved:<gate> label gets its answer comment (as bin/dispatch approve writes it) unless answers=False
+    or the comments are given."""
     names = [f'step:{step}', *labels]
-    return {'number': number, 'title': title, 'body': body, 'labels': [{'name': n} for n in names], 'comments': list(comments)}
+    if answers and not comments:
+        comments = [{'body': f'Approved {l[9:]} by owner on 2026-12-04:\n\n> Go', 'url': f'https://x/issues/{number}#issuecomment-{k}'}
+                    for k, l in enumerate(labels) if l.startswith('approved:')]
+    return {'number': number, 'title': title, 'body': body, 'labels': [{'name': n} for n in names],
+            'comments': [*comments, *extra]}
 
 
 class Dispatch(unittest.TestCase):
@@ -275,7 +287,7 @@ class Resume(Dispatch):
     def threads(self, primary=None, child=None, step='verify', labels=('approved:grill',)):
         """A task at `step` with a primary thread (the grill) and a verifier worker, both known to the fake Orca."""
         self.seed(issue(step=step, labels=labels,
-                        comments=[worker_block((self.PRIMARY, 'grill', 'grill'), (self.CHILD, 'verifier', 'x'))]))
+                        extra=[worker_block((self.PRIMARY, 'grill', 'grill'), (self.CHILD, 'verifier', 'x'))]))
         db = self.db()
         base = {'state': 'ready', 'stage': 'input_accepted', 'runId': 'run_0123456789ab', 'terminal': 'term_1'}
         db['orca'] = {'bound': {}, 'screens': {}, 'workers': {
@@ -351,7 +363,7 @@ class StuckPrompt(Dispatch):
     TRUST = 'Trust project folder?\n  /home/pi/work/app\n  1. Yes, trust\n  2. No, exit\n'
 
     def stuck(self, screen):
-        self.seed(issue(labels=['approved:grill'], comments=[worker_block(('ctx_abc123def456', 'grill', 'grill'))]))
+        self.seed(issue(labels=['approved:grill'], extra=[worker_block(('ctx_abc123def456', 'grill', 'grill'))]))
         db = self.db()
         db['orca'] = {'bound': {}, 'screens': {'term_1': screen}, 'workers': {'ctx_abc123def456': {
             'dispatchId': 'ctx_abc123def456', 'runId': 'run_0123456789ab', 'state': 'starting', 'stage': 'awaiting_agent',
@@ -380,6 +392,53 @@ class StuckPrompt(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
         self.assertFalse((self.home / 'outbox').exists())
         self.assertEqual(self.starts(), [])
+
+
+class CriticHoles(Dispatch):
+    """Critic of #529: ways past a gate, or a second worker, that the tracer tests above do not cover."""
+
+    def test_an_approved_label_without_the_answer_comment_does_not_pass_the_gate(self):
+        # any agent or a crash between approve's label and its comment leaves the label alone
+        self.seed(issue(labels=['approved:grill'], answers=False))
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'post-card'], done.stdout)
+        self.assertEqual(self.labels(), {'step:grill', 'approved:grill'})
+        self.assertEqual(self.started_names(), ['app-7-grill'])     # the grill thread only; no build
+
+    def test_an_approval_from_before_the_task_reached_the_gate_does_not_pass_it(self):
+        # round 1 was approved; the task came back to the gate (rework, a hand edit): the old approval is not this round's
+        old = {'body': 'Approved grill by owner on 2026-12-01:\n\n> Go', 'url': 'https://x/issues/7#issuecomment-1'}
+        back = {'body': 'dispatch: build -> grill: sent back', 'url': 'https://x/issues/7#issuecomment-2'}
+        self.seed(issue(labels=['approved:grill'], comments=[old, back]))
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'post-card'], done.stdout)
+        self.assertEqual(self.started_names(), ['app-7-grill'])     # the grill thread only; no build
+
+    def test_approve_then_tick_still_passes(self):
+        self.seed(issue())
+        self.run_cli('tick')
+        self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Go')
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'resume-worker'], done.stdout + done.stderr)
+
+    def test_a_failed_ledger_write_after_worker_start_does_not_start_a_second_worker(self):
+        # orca started the worker, then gh failed to record it: the next tick must not run worker-start again
+        self.seed(issue(step='build', labels=['approved:grill']))
+        db = self.db()
+        db['fail_api_patch_and_new_block'] = True
+        self.state_file.write_text(json.dumps(db))
+        self.run_cli('tick')
+        db = self.db()
+        db.pop('fail_api_patch_and_new_block')
+        self.state_file.write_text(json.dumps(db))
+        self.run_cli('tick')
+        self.assertLessEqual(len(self.calls('orca', 'orchestration', 'worker-start')), 1)
+
+    def test_a_bad_workers_block_on_one_issue_does_not_stop_the_others(self):
+        bad = {'body': ledger.WORKERS_MARK + '\n```json\n{not json\n```', 'url': 'https://x/issues/8#issuecomment-9'}
+        self.seed(issue(number=8, comments=[bad]), issue(number=9))
+        done = self.run_cli('tick')
+        self.assertIn(f'{REPO}#9', [a['task'] for a in self.actions(done)], done.stderr[-400:])
 
 
 class Config(unittest.TestCase):

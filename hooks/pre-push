@@ -1,9 +1,6 @@
 #!/bin/sh
-# git pre-push hook (sf#336), for every agent whatever its harness. Two things:
-#  - a push to main from inside an agent session is blocked, exit 1 (owner, 2026-12-03). Agent session means: the model's own bash tool
-#    in Pi (Pi puts PI_SESSION_ID in that tool's environment only, never in the owner's typed `!cmd`, and sets PI_CODING_AGENT in every
-#    Pi process, so PI_CODING_AGENT says nothing); Claude Code (CLAUDECODE); or another Orca agent (ORCA_AGENT_SESSION_ID, when the
-#    harness is not Pi). The owner's own terminal, and his typed `!` commands in Pi, set none of these, so he pushes to main as before.
+# git pre-push hook (sf#336), for every agent whatever its harness. It blocks nothing: a push to main from an agent session is
+# allowed again (owner, 4 Dec 2026: "remove this guard. I never wanted this").
 #  - the repo's fast checks (libexec/fast-checks) run on the commit being pushed, unless that commit's tree already passed them.
 #    Advisory since 2026-12-03 (owner): a failing check is printed as a warning and the push goes ahead.
 # Install per clone with a one-line .git/hooks/pre-push that runs this file with "$@" and stdin.
@@ -12,16 +9,7 @@ sf="${SOFTWARE_FACTORY:-$(cd "$(dirname "$0")/.." && pwd)}"
 head_sha=$(git rev-parse HEAD 2>/dev/null)
 check=0
 
-in_agent=0
-if [ -n "${PI_SESSION_ID:-}${CLAUDECODE:-}" ]; then in_agent=1
-elif [ -z "${PI_CODING_AGENT:-}" ] && [ -n "${ORCA_AGENT_SESSION_ID:-}" ]; then in_agent=1
-fi
-
 while read -r local_ref local_sha remote_ref remote_sha; do
-  if [ "$in_agent" = 1 ] && [ "$remote_ref" = refs/heads/main ]; then
-    echo "Blocked: a push to main. If the owner wants it, ask them to run it themselves outside the agent." >&2
-    exit 1
-  fi
   [ "$local_sha" = "$head_sha" ] && check=1
 done
 

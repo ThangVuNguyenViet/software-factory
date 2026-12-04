@@ -190,6 +190,8 @@ def next_action(task, config: Config, now: float = 0.0):
         return PostCard(step.gate)
     if missing:
         return Wait(f'{step.name} needs {", ".join(missing)}')
+    if any(w.dispatch == 'pending' for w in task.workers):
+        return Wait('a worker-start was not confirmed; check Orca and fix the workers block by hand')
     if not task.workers:
         return StartWorker(step.role, step.name)
     # a non-primary worker of this role gets the message (warm rule, ADR 0014); everything else goes to the primary thread (ADR 0019)

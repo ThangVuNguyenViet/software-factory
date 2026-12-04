@@ -11,6 +11,7 @@ a step label set by hand past an unapproved gate is put back at the gate on the 
 directory (outbox, briefs) and a tick gives the same actions. State defaults to ~/.orca/bots/god, or $DISPATCH_STATE.
 """
 import argparse
+import fcntl
 import json
 import os
 import sys
@@ -26,8 +27,15 @@ def say(task, action, **info):
 
 
 def tick(config, state: Path) -> int:
+    state.mkdir(parents=True, exist_ok=True)
+    lock = open(state / 'tick.lock', 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)   # launchd and the router may tick at once; one runs, one waits for next time
+    except BlockingIOError:
+        print(json.dumps({'action': 'wait', 'why': 'another tick is running'}), flush=True)
+        return 0
     code = 0
-    for task in ledger.load(config.repos):
+    for task in ledger.load(config.repos, config):
         try:
             code |= tick_task(task, config, state)
         except (ledger.GhError, workers.OrcaError, cards.CardError) as err:
@@ -36,7 +44,21 @@ def tick(config, state: Path) -> int:
     return code
 
 
+def start_pending(task, role, step, machine, config, state):
+    """Pending first: a crash or a failed gh write after worker-start leaves "pending", never a second start."""
+    task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, machine, role, step))
+    try:
+        ref = workers.start(task, role, step, config.agent, machine, config.runs.get(machine), state)
+    except workers.OrcaError:
+        ledger.drop_pending(task, role, step)
+        raise
+    return ledger.record_worker(task, ref), ref
+
+
 def tick_task(task, config, state) -> int:
+    if task.error:
+        say(task, 'error', why=task.error)
+        return 1
     if len(task.step_labels) > 1:
         say(task, 'wait', why=f'{len(task.step_labels)} step labels: {", ".join(task.step_labels)}')
         return 0
@@ -44,7 +66,7 @@ def tick_task(task, config, state) -> int:
     if back:
         task = ledger.revert(task, back, f'{task.step} set without approval; back at the gate')
         say(task, 'revert', to=back)
-    primary = task.primary
+    primary = task.primary if task.primary and task.primary.dispatch != ledger.PENDING else None
     primary_status = workers.status(primary) if primary else None
     if primary_status and primary_status.awaiting_agent:
         # not ready: read its screen before anything else, and never retry into the same prompt (owner, 4 Dec)
@@ -65,8 +87,7 @@ def tick_task(task, config, state) -> int:
             say(task, 'post-card', gate=act.gate, file=str(cards.path_for(state / 'outbox', task)), written=wrote)
             return 0
         elif isinstance(act, steps.StartWorker):
-            ref = workers.start(task, act.role, act.step, config.agent, 'local', config.runs.get('local'), state)
-            task = ledger.record_worker(task, ref)
+            task, ref = start_pending(task, act.role, act.step, 'local', config, state)
             say(task, 'start-worker', role=act.role, dispatch=ref.dispatch)
             if config.step(task.step).kind == 'owner-gate':
                 continue                    # the grill thread is up; its first round card follows in this tick
@@ -74,8 +95,7 @@ def tick_task(task, config, state) -> int:
         elif isinstance(act, steps.ResumeWorker):
             st = primary_status if act.ref == primary else workers.status(act.ref)
             if workers.choose(task, act.ref, st, time.time(), config.warm_minutes, config.small_context_tokens) == 'fresh':
-                ref = workers.start(task, act.role, act.step, config.agent, act.ref.machine, config.runs.get(act.ref.machine), state)
-                task = ledger.record_worker(task, ref)
+                task, ref = start_pending(task, act.role, act.step, act.ref.machine, config, state)
                 say(task, 'start-worker', role=act.role, dispatch=ref.dispatch, why='cold')
             else:
                 workers.resume(task, act.ref, act.step, act.role, st, state)
@@ -109,7 +129,7 @@ def main(argv=None) -> int:
         if args.cmd == 'tick':
             return tick(config, Path(args.state))
         repo, _, number = args.task.partition('#')
-        task = next((t for t in ledger.load([repo]) if t.id == args.task), None)
+        task = next((t for t in ledger.load([repo], config) if t.id == args.task), None)
         if task is None:
             print(f'dispatch: {args.task} has no step label or is not open', file=sys.stderr)
             return 2

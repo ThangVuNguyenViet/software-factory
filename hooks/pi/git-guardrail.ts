@@ -1,5 +1,5 @@
 // Pi extension: the git guardrail for Pi agent sessions (owner, 2026-12-03). The Pi twin of hooks/claude/git-guardrail, which only
-// Claude Code runs. It blocks exactly three things and nothing else: `git reset --hard`, `git branch -D` and a push to main. Every
+// Claude Code runs. It blocks exactly two things and nothing else: `git reset --hard` and `git branch -D` (the push-to-main block was removed on the owner's order, 4 Dec 2026: "remove this guard. I never wanted this"). Every
 // other command passes, and the other git checks (clean -f, checkout ., push --force) stay advisory, so they are not here.
 //
 // Who it blocks: an agent session, never the owner at his own keyboard. Pi runs the owner's `!cmd` / `!!cmd` through `user_bash`, which
@@ -73,9 +73,8 @@ function gitArgs(input: string[]): string[] | null {
   return rest;
 }
 
-const targetsMain = (refspec: string) => ["main", "refs/heads/main"].includes(refspec.replace(/^\++/, "").split(":").pop() ?? "");
 
-/** Why this command is blocked, or null. Only the three blocks: reset --hard, branch -D, a push to main. */
+/** Why this command is blocked, or null. Only the two blocks: reset --hard, branch -D. */
 export function blockReason(command: string): string | null {
   for (const words of commands(command)) {
     const args = gitArgs(words);
@@ -84,7 +83,6 @@ export function blockReason(command: string): string | null {
     const shorts = rest.filter((w) => w.startsWith("-") && !w.startsWith("--")).map((w) => w.slice(1)).join("");
     if (verb === "reset" && rest.includes("--hard")) return "git reset --hard throws away uncommitted work";
     if (verb === "branch" && (shorts.includes("D") || (rest.includes("--delete") && rest.includes("--force")))) return "git branch -D deletes a branch with unmerged commits";
-    if (verb === "push" && rest.some((w) => !w.startsWith("-") && targetsMain(w))) return "a push to main";
   }
   return null;
 }
