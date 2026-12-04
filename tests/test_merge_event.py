@@ -45,7 +45,7 @@ class MergeEvent(unittest.TestCase):
 
     def test_the_real_sources_cover_every_project_repository(self):
         found = {r.lower() for r in merge_event.repos(env={})}
-        for repo in ('thangvunguyenviet/hackathon', 'braise-lab/nestle-vn', 'thangvunguyenviet/braise', 'thangvunguyenviet/paino'):
+        for repo in ('braise-lab/carehub', 'braise-lab/recsys', 'braise-lab/kfc', 'braise-lab/nestle-vn', 'thangvunguyenviet/braise', 'thangvunguyenviet/paino'):
             self.assertIn(repo, found)
 
     def test_fire_runs_on_githubs_merge_event_detached_or_waiting(self):
@@ -83,9 +83,19 @@ class MergeEvent(unittest.TestCase):
         self.assertIsNone(merge_event.on_merge('ThangVuNguyenViet/braise', sources_path=sources, popen=lambda *a, **k: started.append(a)))
         self.assertEqual(len(started), 1, 'a repository that names no release step starts nothing')
 
-    def test_the_real_sources_send_hackathons_merges_to_the_carehub_release(self):
-        sources = json.loads((ROOT / 'loop' / 'ticket-sources.json').read_text())
-        self.assertEqual(sources['hackathon']['on_merge'], 'tenants/carehub/deploy/release/send.sh')
+    def test_the_real_sources_send_carehubs_merges_to_the_carehub_release(self):
+        # item 159: hackathon moved to Braise-Lab/carehub; a merge there, the slug bin/ship and the merge event now carry, starts send.sh.
+        started = []
+        sources = ROOT / 'loop' / 'ticket-sources.json'
+        merge_event.on_merge('Braise-Lab/carehub', sources_path=sources, popen=lambda cmd, **kw: started.append(cmd))
+        self.assertEqual(len(started), 1, 'a Braise-Lab/carehub merge starts the CareHub release')
+        self.assertTrue(started[0][1].endswith('tenants/carehub/deploy/release/send.sh'))
+
+    def test_the_real_sources_read_the_carved_repositories(self):
+        found = merge_event.repos(env={}, sources_path=ROOT / 'loop' / 'ticket-sources.json')
+        for slug in ('Braise-Lab/carehub', 'Braise-Lab/recsys', 'Braise-Lab/kfc'):
+            self.assertIn(slug, found)
+        self.assertNotIn('ThangVuNguyenViet/hackathon', found)
 
     def test_a_second_merge_event_for_one_merge_only_acknowledges(self):
         import on_github

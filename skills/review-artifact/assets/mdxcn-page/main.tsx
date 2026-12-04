@@ -13,7 +13,7 @@ import data from "./diffdata.json"
 import coverage from "./coverage.result.json"
 
 const PR = 1060
-const REPO = "ThangVuNguyenViet/hackathon"
+const REPO = "Braise-Lab/carehub"
 const BRANCH = "ThangVuNguyenViet/715-order-note-staff-task"
 const CODE_HEAD = "2ee6f8062"
 const MAIN = "97b2d8f90"

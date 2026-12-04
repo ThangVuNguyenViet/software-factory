@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CHECK = ROOT / 'libexec' / 'sdlc-check'
 FAKE = ROOT / 'tests' / 'fixtures' / 'sdlc' / 'fake_gh.py'
-REPO = 'ThangVuNguyenViet/hackathon'
+REPO = 'Braise-Lab/carehub'
 SF = 'ThangVuNguyenViet/software-factory'
 HEAD = 'a' * 40
 

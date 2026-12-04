@@ -68,7 +68,7 @@ def repos(env=os.environ, sources_path=SOURCES, root=ROOT):
 
 
 def on_merge(repo, sources_path=SOURCES, popen=subprocess.Popen):
-    """A repository's own release step after a merge to main (sf#174): the `on_merge` command its ticket source names (hackathon:
+    """A repository's own release step after a merge to main (sf#174): the `on_merge` command its ticket source names (carehub:
     tenants/carehub/deploy/release/send.sh), run with bash in its checkout, detached, its output appended to the ledger folder's
     on-merge.log. Returns what was started, or None when the repository names none."""
     try:
