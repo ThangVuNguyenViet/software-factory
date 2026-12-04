@@ -73,6 +73,25 @@ class Check(unittest.TestCase):
         self.assertIn('raw spec text', ' '.join(fmt.check_card({**card, 'title': '<!-- god-review-spec --> Spec'})))
 
 
+class Item159(unittest.TestCase):
+    """The real comments on item 159 (3-4 Dec 2026), copied from the owner's Mac: tests/fixtures/item159-comments.json."""
+    comments = json.loads((ROOT / 'tests' / 'fixtures' / 'item159-comments.json').read_text())
+
+    def test_every_long_relayed_report_fails(self):
+        long = [c for c in self.comments if len(c['text'].split()) > 60]
+        self.assertGreaterEqual(len(long), 15)
+        for c in long:
+            self.assertTrue(fmt.check(c['text']), c['text'][:80])
+
+    def test_the_wall_comments_fail_for_the_reasons_the_owner_named(self):
+        reasons = ' | '.join(r for c in self.comments for r in fmt.check(c['text']))
+        for want in ('paragraph of', 'inline (1) (2) list', '"Deep dive"', 'outside the last Refs'):
+            self.assertIn(want, reasons)
+
+    def test_a_well_formed_card_passes(self):
+        self.assertEqual(fmt.check(GOOD), [])
+
+
 class Bounce(Dispatch):
     def report(self, text, home=None):
         path = self.root / 'report.md'
