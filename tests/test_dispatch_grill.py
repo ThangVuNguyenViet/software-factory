@@ -15,6 +15,34 @@ def skill(path):
     return (ROOT / path).read_text()
 
 
+class ResearchAndRealPrototype(unittest.TestCase):
+    """#576: research is on the grill page, and the prototype is built as if real with the design skills."""
+
+    def test_fixture_grill_page_has_a_research_panel_with_reference_screens(self):
+        page = skill('tests/fixtures/grill/page.html')
+        self.assertIn('id="research"', page)
+        self.assertIn('<img', page)
+        self.assertRegex(page, r'data-informs="q\d+"')
+        self.assertRegex(page, r'data-research="[^"]+"')
+
+    def test_browser_mode_shows_research_before_round_one(self):
+        text = skill('skills/batch-grill-me/SKILL.md')
+        for word in ('research panel', 'references.json', 'docs/research/', 'ui-research', 'cites'):
+            self.assertIn(word, text)
+
+    def test_visualize_names_the_design_skills_and_the_ui_gate(self):
+        text = skill('skills/batch-grill-me/SKILL.md')
+        for word in ('design-os', 'design-os-designer', 'impeccable', 'ui-ux-pro-max', 'frontend-design', 'taste-skill',
+                     'cue-animations', 'shadcn-ui', 'ui gate', 'three-width', 'inside the real app'):
+            self.assertIn(word, text)
+
+    def test_workflow_and_managed_block_say_the_same(self):
+        for path in ('sdlc/WORKFLOW.md', 'sdlc/merge-checks.json', 'AGENTS.md'):
+            text = skill(path)
+            self.assertIn('research panel', text, path)
+            self.assertIn('ui gate', text, path)
+
+
 class GrillCard(Dispatch):
     def card(self):
         return json.loads(next((self.home / 'outbox').glob('*.json')).read_text())
