@@ -1,0 +1,15 @@
+# Read by bin/dispatch. The step list follows docs/research/red-queen-spike-261204.md; the loader (dispatcher/steps.py) refuses a
+# graph with a dangling name, a gate that is not one of the three owner gates, or a requires name outside the fixed set.
+repos:
+  - ThangVuNguyenViet/software-factory
+machines:
+  local: { run: null }            # the dispatcher Run for this machine (run_...), passed to worker-start --run when set
+worker: { agent: claude }
+steps:
+  # label step:<name>. The grill step is its own owner gate: the card is the grill round, the owner's answer is approved:grill.
+  - { name: grill,          kind: owner-gate, gate: grill,      next: prototype }
+  - { name: prototype,      kind: worker, role: prototype, when: ui, requires: [issue-spec], next: prototype-gate }
+  - { name: prototype-gate, kind: owner-gate, gate: prototype,  when: ui, requires: [preview-link], next: build, rework: prototype }
+  - { name: build,          kind: worker, role: build, requires: [issue-spec], next: verify }
+  - { name: verify,         kind: worker, role: verifier, requires: [pr], on_fail: build, max_rounds: 3, escalate_to: merge-gate, next: merge-gate }
+  - { name: merge-gate,     kind: owner-gate, gate: merge, requires: [pr, review-page], next: done, rework: build }

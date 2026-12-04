@@ -1,0 +1,184 @@
+"""The step machine: the graph from dispatcher.yaml, load-time validation, and next_action (a pure function of a Task)."""
+from __future__ import annotations
+
+import difflib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional, Tuple
+
+import yaml
+
+GATES = ('grill', 'prototype', 'merge')          # the three owner gates (ADR 0001)
+REQUIRES = ('issue-spec', 'pr', 'preview-link', 'review-page')
+KINDS = ('worker', 'owner-gate')
+KEYS = {'name', 'kind', 'role', 'gate', 'when', 'requires', 'next', 'rework', 'on_fail', 'max_rounds', 'escalate_to'}
+DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / 'dispatcher.yaml'
+
+
+class ConfigError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Step:
+    name: str
+    kind: str
+    next: str
+    role: Optional[str] = None
+    gate: Optional[str] = None
+    when: Optional[str] = None
+    requires: Tuple[str, ...] = ()
+    rework: Optional[str] = None
+    on_fail: Optional[str] = None
+    max_rounds: Optional[int] = None
+    escalate_to: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Config:
+    repos: Tuple[str, ...]
+    steps: Tuple[Step, ...]
+    agent: str
+    runs: dict          # machine -> Run id or None
+
+    def step(self, name: str) -> Optional[Step]:
+        return next((s for s in self.steps if s.name == name), None)
+
+
+def _did_you_mean(name, names):
+    close = difflib.get_close_matches(str(name), names, n=1)
+    return f' (did you mean "{close[0]}"?)' if close else ''
+
+
+def parse(data: dict) -> Config:
+    raw = data.get('steps') or []
+    if not raw:
+        raise ConfigError('dispatcher.yaml has no steps')
+    steps, errors = [], []
+    names = [s.get('name') for s in raw]
+    for name in {n for n in names if names.count(n) > 1}:
+        errors.append(f'duplicate step "{name}"')
+    for s in raw:
+        name = s.get('name')
+        for key in set(s) - KEYS:
+            errors.append(f'step "{name}": unknown key "{key}"')
+        kind = s.get('kind')
+        if kind not in KINDS:
+            errors.append(f'step "{name}": kind must be one of {", ".join(KINDS)}')
+        if kind == 'worker' and not s.get('role'):
+            errors.append(f'step "{name}": a worker step needs a role')
+        if kind == 'owner-gate':
+            if s.get('gate') not in GATES:
+                errors.append(f'step "{name}": an owner-gate needs a gate from {", ".join(GATES)}')
+            if s.get('role'):
+                errors.append(f'step "{name}": an owner-gate runs no worker, so it has no role')
+        if s.get('when') not in (None, 'ui'):
+            errors.append(f'step "{name}": when must be ui')
+        for req in s.get('requires') or []:
+            if req not in REQUIRES:
+                errors.append(f'step "{name}": requires "{req}" is not one of {", ".join(REQUIRES)}')
+        if not s.get('next'):
+            errors.append(f'step "{name}": no next')
+        for key in ('next', 'rework', 'on_fail', 'escalate_to'):
+            target = s.get(key)
+            if target and target != 'done' and target not in names:
+                errors.append(f'step "{name}": {key} "{target}" is not a step{_did_you_mean(target, names)}')
+        if s.get('max_rounds') is not None and not s.get('on_fail'):
+            errors.append(f'step "{name}": max_rounds needs on_fail')
+        if not errors:
+            steps.append(Step(name=name, kind=kind, next=s['next'], role=s.get('role'), gate=s.get('gate'), when=s.get('when'),
+                              requires=tuple(s.get('requires') or ()), rework=s.get('rework'), on_fail=s.get('on_fail'),
+                              max_rounds=s.get('max_rounds'), escalate_to=s.get('escalate_to')))
+    gates = [s.get('gate') for s in raw if s.get('kind') == 'owner-gate']
+    for gate in {g for g in gates if gates.count(g) > 1}:
+        errors.append(f'gate "{gate}" is on two steps')
+    if errors:
+        raise ConfigError('dispatcher.yaml: ' + '; '.join(errors))
+    machines = data.get('machines') or {'local': {}}
+    return Config(repos=tuple(data.get('repos') or ()), steps=tuple(steps), agent=(data.get('worker') or {}).get('agent', 'claude'),
+                  runs={m: (v or {}).get('run') for m, v in machines.items()})
+
+
+def load_config(path=None) -> Config:
+    try:
+        return parse(yaml.safe_load(Path(path or DEFAULT_CONFIG).read_text()) or {})
+    except yaml.YAMLError as err:
+        raise ConfigError(f'dispatcher.yaml is not valid YAML: {err}')
+
+
+def applies(step: Step, ui: bool) -> bool:
+    return step.when != 'ui' or ui
+
+
+def resolve_next(config: Config, step: Step, ui: bool) -> str:
+    """The step after `step`, skipping steps that need the ui label when the task has none."""
+    name = step.next
+    while name != 'done' and not applies(config.step(name), ui):
+        name = config.step(name).next
+    return name
+
+
+def allowed_moves(config: Config, step: Step, ui: bool) -> set:
+    return {resolve_next(config, step, ui)} | {t for t in (step.rework, step.on_fail, step.escalate_to) if t}
+
+
+def gates_before(config: Config, step_name: str, ui: bool) -> list:
+    """Owner gates a task must have passed to be at `step_name` (list order; 'done' needs every applicable gate)."""
+    found = []
+    for s in config.steps:
+        if s.name == step_name:
+            break
+        if s.kind == 'owner-gate' and applies(s, ui):
+            found.append(s)
+    return found
+
+
+# ---- actions -------------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Move:
+    to: str
+    note: str
+
+
+@dataclass(frozen=True)
+class PostCard:
+    gate: str
+
+
+@dataclass(frozen=True)
+class StartWorker:
+    role: str
+    step: str
+
+
+@dataclass(frozen=True)
+class Wait:
+    reason: str
+
+
+def met(task, req: str) -> bool:
+    if req == 'issue-spec':
+        return bool(task.body.strip())
+    return bool(task.artifacts.get(req))
+
+
+def next_action(task, config: Config, now: float = 0.0):
+    """What the dispatcher does for `task` now. A gate step without its approval gives PostCard, never Move."""
+    step = config.step(task.step)
+    if step is None:
+        return Wait(f'unknown step "{task.step}"')
+    missing = [r for r in step.requires if not met(task, r)]
+    if step.kind == 'owner-gate':
+        if step.gate in task.approvals:
+            return Move(resolve_next(config, step, task.ui), f'{step.gate} approved')
+        if missing:
+            return Wait(f'{step.name} needs {", ".join(missing)}')
+        return PostCard(step.gate)
+    if missing:
+        return Wait(f'{step.name} needs {", ".join(missing)}')
+    if any(w.role == step.role and w.dispatch == 'pending' for w in task.workers):
+        return Wait(f'{step.role} worker-start was not confirmed; check Orca and fix the workers block by hand')
+    if any(w.role == step.role for w in task.workers):
+        return Wait(f'{step.role} worker already started')
+    return StartWorker(step.role, step.name)

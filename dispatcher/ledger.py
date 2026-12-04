@@ -1,0 +1,187 @@
+"""The task ledger on GitHub issues (ADR 0002): labels step:<name>, approved:<gate>, ui; workers and artifacts in one comment block.
+The tracker is the truth; nothing here is cached between ticks. The only writer of step labels is move().
+
+A gate counts as approved only with both halves (spec: "each backed by an answer comment"): the approved:<gate> label and an
+"Approved <gate> by" answer comment posted after the task last arrived at the gate step ("dispatch: <from> -> <gate step>:").
+A label alone (an agent's gh call, a crash inside approve) or an answer from an earlier visit to the gate passes nothing."""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import time
+from dataclasses import dataclass, field, replace
+from typing import Optional, Tuple
+
+from . import steps as stepmod
+
+WORKERS_MARK = '<!-- dispatch:workers -->'
+PENDING = 'pending'          # WorkerRef.dispatch while worker-start runs; a tick that finds it starts nothing
+ANSWER = re.compile(r'^Approved (\w+) by ')
+ARRIVAL = re.compile(r'^dispatch: \S+ -> (\S+):')
+
+
+class GateRefused(Exception):
+    """A move that would pass an owner gate without approved:<gate>, or is not an edge of the step graph."""
+
+
+class GhError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class WorkerRef:
+    dispatch: str
+    run: Optional[str]
+    machine: str
+    role: str
+    step: str
+
+
+@dataclass(frozen=True)
+class Task:
+    id: str                       # "<owner>/<repo>#<issue>"
+    repo: str
+    number: int
+    title: str
+    body: str
+    step: str                     # label step:<name>
+    ui: bool
+    approvals: frozenset          # labels approved:<gate>
+    workers: Tuple[WorkerRef, ...] = ()
+    artifacts: dict = field(default_factory=dict)   # pr, preview-link, review-page
+    workers_comment: Optional[int] = None
+    step_labels: Tuple[str, ...] = ()
+    error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
+
+
+def gh(*args) -> str:
+    done = subprocess.run(['gh', *args], capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise GhError(f'gh {" ".join(args)}: {done.stderr.strip()}')
+    return done.stdout
+
+
+def parse_block(comments) -> Tuple[tuple, dict, Optional[int]]:
+    for c in comments:
+        if WORKERS_MARK in c.get('body', ''):
+            m = re.search(r'```json\n(.*?)\n```', c['body'], re.S)
+            data = json.loads(m.group(1)) if m else {}
+            cid = re.search(r'issuecomment-(\d+)', c.get('url', ''))
+            workers = tuple(WorkerRef(**w) for w in data.get('workers', []))
+            return workers, data.get('artifacts', {}), int(cid.group(1)) if cid else None
+    return (), {}, None
+
+
+def answered_gates(comments, config: stepmod.Config) -> set:
+    """Gates with an answer comment newer than the task's last arrival at the gate's step."""
+    arrived, answered = {}, {}
+    for n, c in enumerate(comments):
+        body = c.get('body', '')
+        if ARRIVAL.match(body):
+            arrived[ARRIVAL.match(body).group(1)] = n
+        if ANSWER.match(body):
+            answered[ANSWER.match(body).group(1)] = n
+    gate_step = {s.gate: s.name for s in config.steps if s.kind == 'owner-gate'}
+    return {g for g, n in answered.items() if g in gate_step and n > arrived.get(gate_step[g], -1)}
+
+
+def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) -> Optional[Task]:
+    labels = [l['name'] for l in issue.get('labels', [])]
+    steps = tuple(l[5:] for l in labels if l.startswith('step:'))
+    if not steps:
+        return None
+    config = config or stepmod.load_config()
+    comments = issue.get('comments', [])
+    task = Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
+                body=issue.get('body') or '', step=steps[0], ui='ui' in labels, step_labels=steps,
+                approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
+    try:
+        workers, artifacts, cid = parse_block(comments)
+    except (ValueError, TypeError, AttributeError) as err:
+        return replace(task, error=f'workers block is unreadable ({err}); fix the comment by hand')
+    return replace(task, workers=workers, artifacts=artifacts, workers_comment=cid)
+
+
+def load(repos, config: Optional[stepmod.Config] = None) -> list:
+    tasks = []
+    for repo in repos:
+        out = gh('issue', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', 'number,title,body,labels,comments')
+        tasks += [t for t in (parse_task(repo, i, config) for i in json.loads(out or '[]')) if t]
+    return tasks
+
+
+def ensure_label(repo: str, name: str):
+    gh('label', 'create', name, '-R', repo, '--force')
+
+
+def move(task: Task, to: str, note: str, config: stepmod.Config) -> Task:
+    """Move a task to `to`. Refuses past an owner gate without approved:<gate>, and anything that is not an edge of the graph."""
+    step = config.step(task.step)
+    if step is None:
+        raise GateRefused(f'{task.id} is at unknown step "{task.step}"')
+    if to not in stepmod.allowed_moves(config, step, task.ui):
+        raise GateRefused(f'{task.id}: {task.step} -> {to} is not a step of the graph')
+    if step.kind == 'owner-gate' and to == stepmod.resolve_next(config, step, task.ui) and step.gate not in task.approvals:
+        raise GateRefused(f'{task.id}: {task.step} -> {to} needs approved:{step.gate}')
+    return _relabel(task, to, note)
+
+
+def revert(task: Task, to: str, note: str) -> Task:
+    """Put a task back at an earlier step (a label set outside the dispatcher). Never forward, so it needs no approval."""
+    return _relabel(task, to, note)
+
+
+def _relabel(task: Task, to: str, note: str) -> Task:
+    ensure_label(task.repo, f'step:{to}')
+    args = ['issue', 'edit', str(task.number), '-R', task.repo, '--add-label', f'step:{to}']
+    for old in task.step_labels or (task.step,):
+        if old != to:
+            args += ['--remove-label', f'step:{old}']
+    gh(*args)
+    gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: {task.step} -> {to}: {note}')
+    return replace(task, step=to, step_labels=(to,))
+
+
+def record_approval(task: Task, gate: str, answer: str, by: str, config: stepmod.Config, today: Optional[str] = None) -> Task:
+    step = config.step(task.step)
+    if step is None or step.kind != 'owner-gate' or step.gate != gate:
+        raise GateRefused(f'{task.id} is at {task.step}, not at the {gate} gate')
+    quoted = '\n'.join('> ' + line for line in answer.splitlines() or [''])
+    # the answer first: a crash before the label leaves an answer without a label, which passes nothing
+    gh('issue', 'comment', str(task.number), '-R', task.repo, '--body',
+       f'Approved {gate} by {by} on {today or time.strftime("%Y-%m-%d")}:\n\n{quoted}')
+    ensure_label(task.repo, f'approved:{gate}')
+    gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', f'approved:{gate}')
+    return replace(task, approvals=task.approvals | {gate})
+
+
+def record_worker(task: Task, ref: WorkerRef) -> Task:
+    """Add `ref`, replacing a pending ref for the same role and step (written before worker-start, see bin/dispatch)."""
+    workers = tuple(w for w in task.workers if not (w.dispatch == PENDING and w.role == ref.role and w.step == ref.step)) + (ref,)
+    return write_workers(task, workers)
+
+
+def drop_pending(task: Task, role: str, step: str) -> Task:
+    """worker-start failed: remove the pending ref so the next tick may try again."""
+    return write_workers(task, tuple(w for w in task.workers if not (w.dispatch == PENDING and w.role == role and w.step == step)))
+
+
+def write_workers(task: Task, workers: tuple) -> Task:
+    body = (WORKERS_MARK + '\n```json\n' + json.dumps({'workers': [w.__dict__ for w in workers], 'artifacts': task.artifacts},
+                                                      indent=1) + '\n```')
+    if task.workers_comment:
+        gh('api', '-X', 'PATCH', f'repos/{task.repo}/issues/comments/{task.workers_comment}', '-f', f'body={body}')
+    else:
+        out = gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', body)
+        cid = re.search(r'issuecomment-(\d+)', out or '')
+        return replace(task, workers=workers, workers_comment=int(cid.group(1)) if cid else None)
+    return replace(task, workers=workers)
+
+
+def missing_gate_step(task: Task, config: stepmod.Config) -> Optional[str]:
+    """The earliest owner-gate step whose approval a task past it lacks (a step label set by hand), else None."""
+    for s in stepmod.gates_before(config, task.step, task.ui):
+        if s.gate not in task.approvals:
+            return s.name
+    return None
