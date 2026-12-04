@@ -2,7 +2,7 @@
 # The loop reads tickets, proposes, and writes start tasks; it launches no worker itself. Work runs in Orca workers the coordinator starts from those tasks.
 # Each event writes a ranked proposal and `start` tasks for clearly unblocked, in-scope tickets to plans/reports/loop/, with no model.
 # scripts/on_github.py runs the loop for one GitHub event (merge, ci, ticket); no timer polls GitHub.
-# The loop starts the next unblocked tickets by itself within `autostart.max_running` (autostart.launch: true); the owner's `start <n>`
+# The loop starts every unblocked ticket by itself (autostart.launch: true); each launch waits on GOD's spawn gate (memory, CPU, disk); the owner's `start <n>`
 # (run_loop.py --start <n>) starts one at once. The coordinator hands each start task to an Orca worker.
 # Every start is logged in plans/reports/loop/events.jsonl.
 # Housekeeping is code too (scripts/housekeep.py): an issue whose closing PR merged is closed. Worktrees are Orca's and go with their workspace.
@@ -17,9 +17,11 @@ events:
   thread-done: [housekeep, sweep, dispatch]   # a worker session ended, so room and blockers changed
   accept:      [housekeep, sweep, dispatch]   # the owner pressed Accept on a research, plan or explainer page; with tickets named it runs --start instead
 
-# What the loop may start by itself (owner, 2026-11-12: yes to autostart, at most 4 running). With `launch: false`, everything waits for the owner's `start <n>`.
+# What the loop may start by itself (owner, 2026-11-12: yes to autostart). With `launch: false`, everything waits for the owner's `start <n>`.
+# No count of running work (owner, 2026-12-04: "there's still 2GB of room, use those more"; was max_running: 4): the Mac's room is
+# GOD's spawn gate, which holds a launch only when memory used is over 17 of 18 GB, CPU is busy or the disk is full.
+# `max_running: <n>` here, or LOOP_MAX_ACTIVE, still sets a count when one is wanted.
 autostart:
-  max_running: 4            # the loop's running work at once (a ticket's issue session, or `propose <lane>`); LOOP_MAX_ACTIVE overrides. The Mac's room, not a goal.
   park:                     # out of POC scope (owner, 2026-11-07): never started; eligibility.py proposes to close a ticket that matches. Matched on the title.
     - '(?i)rate.?limit|per-key|key usage|api.?key|usage count|per-visitor model-cost'
   lanes:                    # a workstream, matched on repo, effort and title, and the project its `propose` worker runs in. A lane with nothing startable and nothing running gets one `propose` task.
@@ -28,7 +30,7 @@ autostart:
     carehub: {match: '(?i)carehub|chatbot', project: hackathon}                         # Braise-Lab/carehub; Orca still names its checkout hackathon
     nestle: {match: '(?i)nestl', project: nestle-vn}
     factory: {match: '(?i)^software-factory\b', project: software-factory}
-  launch: true              # owner, 2026-12-03: turned on (was false from 2026-11-15, true from 2026-11-12). The loop now starts the next unblocked tickets itself within max_running; the owner's `start <n>` still starts one at once.
+  launch: true              # owner, 2026-12-03: turned on (was false from 2026-11-15, true from 2026-11-12). The loop now starts the next unblocked tickets itself; the owner's `start <n>` still starts one at once.
 
 # Deterministic steps: a script reads {"state": {...}} on stdin and prints the keys it adds as JSON.
 run:
