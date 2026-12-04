@@ -49,6 +49,7 @@ directory (outbox, briefs) and a tick gives the same actions. State defaults to 
 import argparse
 import fcntl
 import json
+import re
 import os
 import sys
 import time
@@ -241,6 +242,25 @@ def answer_review(config, state: Path, task_id: str, head: str, choice: str, not
         return {'ok': False, 'error': str(err)[:300]}
 
 
+REPLY_MARK = '<!-- dispatch:review-reply'
+
+
+def pull_replies(task_id: str, path: Path) -> None:
+    """Copy the worker's replies that are on the issue but not in the Mac's thread file (a VM worker's review-reply)."""
+    repo, _, number = task_id.partition('#')
+    try:
+        out = ledger.gh('issue', 'view', number, '-R', repo, '--json', 'comments')
+        comments = json.loads(out or '{}').get('comments', [])
+    except (ledger.GhError, ValueError):
+        return
+    have = {(m.get('reply_to') or 0, m['text']) for m in reviewserve.thread_load(path) if m.get('who') == 'worker'}
+    for c in comments:
+        m = re.match(re.escape(REPLY_MARK) + r' to=(\d+) -->\nReply on the review page: (.*)', c.get('body', ''), re.S)
+        if m and (int(m.group(1)), m.group(2)) not in have:
+            reviewserve.thread_add(path, 'worker', m.group(2), '', int(m.group(1)) or None)
+            have.add((int(m.group(1)), m.group(2)))
+
+
 def thread_file(state: Path, task) -> Path:
     return Path(state) / 'review-threads' / f'{task.repo.replace("/", "__")}-{task.number}.json'
 
@@ -291,7 +311,8 @@ def review_serve(config, state: Path, task_id: str, head: str) -> int:
                                       lambda choice, note: answer_review(config, state, task_id, head, choice, note),
                                       thread=thread_file(state, task),
                                       on_comment=lambda anchor, text: comment_on_review(config, state, task_id, anchor, text),
-                                      on_open=lambda: open_worker(config, task_id))
+                                      on_open=lambda: open_worker(config, task_id),
+                                      on_thread=lambda: pull_replies(task_id, thread_file(state, task)))
     reviewserve.announce(state, task, server, head)
     server.run()
     reviewserve.stop(state, task)
@@ -660,6 +681,10 @@ def main(argv=None) -> int:
                 print(json.dumps({'ok': False, 'error': 'unknown task'}))
                 return 1
             msg = reviewserve.thread_add(thread_file(Path(args.state), task), 'worker', args.text, '', args.to)
+            # the page is served on the Mac; a worker on brother-vm writes its own copy of the thread, so the reply also goes on the
+            # issue, where the Mac's page picks it up (acceptance test, 4 Dec 2026) and a later session can read it (ADR 0023)
+            ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body',
+                      f'{REPLY_MARK} to={args.to or 0} -->\nReply on the review page: {args.text}')
             print(json.dumps({'ok': True, 'id': msg['id']}))
             return 0
         if args.cmd == 'post-cards':

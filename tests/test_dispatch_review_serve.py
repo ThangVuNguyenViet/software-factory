@@ -227,6 +227,19 @@ class Open(Dispatch):
         thread = json.loads(urllib.request.urlopen(url + 'thread').read())['thread']
         self.assertEqual([(m['who'], m['text']) for m in thread], [('owner', 'why?'), ('worker', 'because')])
 
+    def test_a_reply_from_a_worker_on_another_machine_shows_on_the_page(self):
+        # acceptance test 4 Dec 2026: the VM worker's review-reply wrote the VM's thread file; the Mac's page never showed it
+        url = self.serve()
+        post(url + 'comment', {'anchor': '', 'text': 'why?'})
+        vm = self.root / 'vm-home'
+        vm.mkdir()
+        done = self.run_cli('review-reply', f'{REPO}#7', '--to', '1', '--text', 'because', home=vm)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        thread = json.loads(urllib.request.urlopen(url + 'thread').read())['thread']
+        self.assertEqual([(m['who'], m['text'], m.get('reply_to')) for m in thread], [('owner', 'why?', None), ('worker', 'because', 1)])
+        again = json.loads(urllib.request.urlopen(url + 'thread').read())['thread']
+        self.assertEqual(len(again), 2)
+
     def test_the_worker_link_switches_to_its_terminal(self):
         url = self.serve()
         out = post(url + 'open-worker', {})[1]

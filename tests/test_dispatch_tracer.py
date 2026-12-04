@@ -48,6 +48,8 @@ elif args[:2] == ['issue', 'comment']:
     cid = len(i['comments']) + 100
     i['comments'].append({'body': flag('--body'), 'url': f'https://x/issues/{i["number"]}#issuecomment-{cid}'})
     out = i['comments'][-1]['url'] + '\n'
+elif args[:2] == ['issue', 'view']:
+    out = json.dumps({'comments': issue(args[2])['comments']})
 elif args[:1] == ['label']:
     pass
 elif args[:2] == ['issue', 'close']:
@@ -493,6 +495,15 @@ class Resume(Dispatch):
                         extra=[worker_block((self.PRIMARY, 'build', 'build'), machine='brother-vm')]))
         self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', '/tmp/p/index.html')
         self.assertEqual(ledger.parse_task(REPO, self.db()['issues'][0]).artifacts.get('review-page-on'), 'brother-vm')
+
+    def test_every_brief_and_message_names_the_task_never_a_placeholder(self):
+        # acceptance test 4 Dec 2026: given `<task>`, a worker ran worker-done with the PR number (#2) as the task
+        from dispatcher import workers
+        task = ledger.parse_task(REPO, issue(step='build', labels=['approved:grill']))
+        for text in (workers.brief(task, 'grill', 'grill'), workers.brief(task, 'build', 'build', cold=True), workers.message(task, 'build', 'build')):
+            self.assertNotIn('<task>', text)
+            self.assertNotIn('<owner/repo', text)
+            self.assertIn(f'bin/dispatch worker-done {REPO}#7 --role build', text)
 
     def test_a_vm_worker_is_reached_with_send_on_and_no_run_use(self):
         # acceptance test 4 Dec 2026: run-use --environment and send --environment are both refused for a VM worker

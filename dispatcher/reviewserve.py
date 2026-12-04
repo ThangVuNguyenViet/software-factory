@@ -60,6 +60,7 @@ def with_buttons(html: str) -> str:
 
 
 _LOCK = threading.Lock()
+PULL_SECONDS = 10
 
 
 def thread_load(path) -> list:
@@ -84,10 +85,12 @@ def thread_add(path, who: str, text: str, anchor: str = '', reply_to: Optional[i
 class ReviewServer:
     def __init__(self, page: Path, on_answer: Callable[[str, str], dict], token: Optional[str] = None, port: int = 0,
                  thread: Optional[Path] = None, on_comment: Optional[Callable[[str, str], dict]] = None,
+                 on_thread: Optional[Callable[[], None]] = None,
                  on_open: Optional[Callable[[], dict]] = None):
         self.page = Path(page).resolve()
         self.on_answer = on_answer
         self.thread, self.on_comment, self.on_open = thread, on_comment, on_open
+        self.on_thread, self._pulled = on_thread, 0.0     # pull replies from elsewhere (the issue) at most every PULL_SECONDS
         self.token = token or secrets.token_urlsafe(16)
         self.answered = False
         server = self
@@ -114,6 +117,12 @@ class ReviewServer:
                 if rel is None:
                     return self._send(404, b'not found')
                 if rel == 'thread':
+                    if outer().on_thread and time.monotonic() - outer()._pulled > PULL_SECONDS:
+                        outer()._pulled = time.monotonic()
+                        try:
+                            outer().on_thread()
+                        except Exception:   # a failed pull leaves the thread as it is
+                            pass
                     msgs = thread_load(outer().thread) if outer().thread else []
                     return self._send(200, json.dumps({'thread': msgs}).encode(), 'application/json')
                 target = (outer().page / (rel or 'index.html')).resolve()

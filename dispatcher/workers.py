@@ -92,10 +92,19 @@ def verifier_line(role: str) -> str:
     return VERIFY_BRIEF if role == 'verifier' else ''
 
 
+def with_task_id(task: Task, text: str) -> str:
+    """Every `bin/dispatch` command in a brief names this task. A worker given `<task>` twice ran worker-done with the PR number
+    as the task (#2 for issue #1) and its report was lost (acceptance test, 4 Dec 2026)."""
+    for slot in ('<owner/repo>#<n>', '<owner/repo#n>', '<task>'):
+        text = text.replace(slot, task.id)
+    return text + (f'The task id for every `bin/dispatch` command is {task.id} (the issue, never the PR number). When the PR is up: '
+                   f'`bin/dispatch worker-done {task.id} --role build --pr <PR number> --review-page <page path>`.\n')
+
+
 def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False) -> str:
     if role == 'retro':
         return retro_brief(task, answers)
-    return (f'{PRIMARY_BRIEF + cold_brief(task, step) if cold else ""}'
+    return with_task_id(task, f'{PRIMARY_BRIEF + cold_brief(task, step) if cold else ""}'
             f'{STATE_BRIEF}{verifier_line(role)}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
@@ -108,11 +117,15 @@ STATE_BRIEF = ('At every owner gate and at worker_done, write the state comment 
                '[--notes "<what a new session must know>"]`. Nothing a later step needs may live only in this session.\n')
 
 
-def message(task: Task, step: str, role: str) -> str:
+def _message(task: Task, step: str, role: str) -> str:
     return (f'Task {task.id}: the task is now at step {step} (role {role}).\n'
             f'Read the issue for the owner\'s answers first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
             f'{STATE_BRIEF}{verifier_line(role)}')
+
+
+def message(task: Task, step: str, role: str) -> str:
+    return with_task_id(task, _message(task, step, role))
 
 
 def _orca(cmd, machine: str = 'local') -> str:
