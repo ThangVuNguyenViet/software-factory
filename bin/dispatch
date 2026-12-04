@@ -34,7 +34,7 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from dispatcher import cards, fmt, frontdesk, launchd, ledger, merge, pages, place, prs, status, steps, workers  # noqa: E402
+from dispatcher import cards, fmt, focus, frontdesk, launchd, ledger, merge, pages, place, prs, status, steps, workers  # noqa: E402
 
 
 def say(task, action, **info):
@@ -54,7 +54,7 @@ def tick(config, state: Path) -> int:
     for task in tasks:
         try:
             code |= tick_task(task, config, state, tasks)
-        except (ledger.GhError, workers.OrcaError, cards.CardError, ledger.GateRefused, merge.MergeError, pages.PageError) as err:
+        except (ledger.GhError, workers.OrcaError, cards.CardError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             say(task, 'error', why=str(err))
             code = 1
     return code
@@ -91,6 +91,21 @@ def fetch_page(task):
     return ledger.record_artifacts(task, {'review-page': mac, 'review-page-on': None})
 
 
+def open_for_owner(task, gate, state: Path):
+    """ADR 0021: the page is ready, so it opens on the Mac at once, once per url. A failed open is said and tried again next tick."""
+    page = task.artifacts.get('grill-page') if gate == 'grill' else task.artifacts.get('review-page') if gate == 'merge' else None
+    if not page:
+        return
+    try:
+        url = focus.page_url(page) if gate == 'merge' else page
+        opened = focus.focus(state, task, gate, url, task.machine if gate == 'grill' else None)
+    except focus.FocusError as err:
+        say(task, 'focus-failed', gate=gate, why=str(err))
+        return
+    if opened:
+        print(json.dumps({'task': task.id, 'action': 'open-page', 'gate': gate, 'url': opened}), file=sys.stderr, flush=True)
+
+
 def tick_task(task, config, state, tasks=()) -> int:
     if task.error:
         say(task, 'error', why=task.error)
@@ -123,12 +138,14 @@ def tick_task(task, config, state, tasks=()) -> int:
             ledger.require_merge_allowed(task, task.docs_only)
             merge.run(task.repo, task.artifacts['pr'], task.head, task.docs_only)
             task = ledger.finish(task, act.reason)
+            focus.close(state, task)
             say(task, 'merge', head=task.head, via=merge.command(task.repo, task.artifacts['pr'], task.head, task.docs_only)[1])
             return 0
         elif isinstance(act, steps.PostCard):
             task = fetch_page(task)
             wrote = cards.write(state / 'outbox', task, cards.gate_card(task, act.gate), config.format)
             say(task, 'post-card', gate=act.gate, file=str(cards.path_for(state / 'outbox', task)), written=wrote)
+            open_for_owner(task, act.gate, state)
             return 0
         elif isinstance(act, steps.StartWorker):
             where = place.place(task, place.read(config, tasks))
@@ -234,6 +251,8 @@ def reply(config, state: Path, item: str, answer: str, event) -> int:
     if label in frontdesk.APPROVES and gate in steps.GATES:
         ledger.record_approval(task, gate, answer, 'owner', config)
         cards.clear(state / 'outbox', task)
+        if gate == 'grill':
+            focus.close(state, task)
         print(json.dumps({'task': task.id, 'action': 'approve', 'gate': gate, 'handled': True}))
     else:
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "{label}".')
@@ -325,6 +344,8 @@ def main(argv=None) -> int:
             return report(task, config, Path(args.state), args.worker, args.run, Path(args.file))
         ledger.record_approval(task, args.gate, args.answer, args.by, config)
         cards.clear(Path(args.state) / 'outbox', task)
+        if args.gate == 'grill':
+            focus.close(Path(args.state), task)      # the design session is over: its tunnel goes
         print(json.dumps({'task': task.id, 'action': 'approve', 'gate': args.gate}))
         return 0
     except (steps.ConfigError, ledger.GateRefused, ledger.GhError, workers.OrcaError, cards.CardError) as err:
