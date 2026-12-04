@@ -11,6 +11,10 @@
 //   node review/review-page.mjs restyle <old-page.html> --pr N [--out page.html]   (the same --pr, --commit, --repo)
 //       Rebuilds a hand-written page with the shared stylesheet: drops its <style> and Mermaid set-up, turns Mermaid
 //       `style X fill:#...` lines into the shared good/bad/warn/context classes, and keeps the body as it was.
+//   node review/review-page.mjs review --dir DIR [--git CHECKOUT] [--base REF] [--head REF] [--out PAGE.html] [--pr N ...]
+//       THE review page of a PR (review/pr-page.mjs): review.md and system.md from DIR, the graphs on the left and, on a click on a
+//       node, the hunks it covers on the right; every non-UI hunk of base..head is reachable from a node (```nodes blocks in
+//       system.md, review/node-diff.mjs), the rest in "Other changes"; UI hunks are only counted.
 //   node review/review-page.mjs markdown --in note.md --out page.html [--title T] [--ship]
 //       The same page from Markdown and pictures (review/markdown-page.mjs): ```mermaid fences become zoomable diagrams.
 //   node review/review-page.mjs mermaid [FILE ...]
@@ -416,6 +420,10 @@ async function run(argv) {
     }
     return write(restyle(readFileSync(input, 'utf8'), shipFromArgs(args)))
   }
+  if (command === 'review') {
+    const { main: reviewMain } = await import('./pr-page.mjs')
+    return reviewMain(args)
+  }
   if (command === 'markdown') {
     const { main: markdownMain } = await import('./markdown-page.mjs')
     return markdownMain(args)
@@ -459,7 +467,7 @@ async function run(argv) {
     console.log(`review pages: ${files.length === 1 ? 'the file takes its' : `all ${files.length} files take their`} colours from the theme, and every diagram parses`)
     return 0
   }
-  console.error('Usage: review-page.mjs build|markdown|restyle|check|mermaid|pr ... (see the top of review/review-page.mjs)')
+  console.error('Usage: review-page.mjs review|build|markdown|restyle|check|mermaid|pr ... (see the top of review/review-page.mjs)')
   return 2
 }
 

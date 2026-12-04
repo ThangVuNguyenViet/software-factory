@@ -1,0 +1,244 @@
+// The PR review page (review/pr-page.mjs) from review.md, system.md and a real git diff: the ```nodes block is read and hidden, the coverage
+// numbers come from the diff, and in headless Chrome, with every network request refused, clicking a graph node shows its hunks in the
+// panel (an archify node inside its iframe, else the Mermaid box's node). Checked by the DOM, never by a picture of the graph.
+
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { after, before, test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { chromePath, withBrowser } from './page-browser.mjs'
+import { drawGraph, main, reviewPage, splitSystem } from './pr-page.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const MERMAID_CDN = 'https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/'
+const MERMAID_LOCAL = join(HERE, 'node_modules', 'mermaid', 'dist')
+
+const SYSTEM = `# Where the pin is read
+
+The pin moves into recsys.json.
+
+\`\`\`mermaid
+flowchart LR
+  pin["recsys.json pins the release"]:::changed --> fetch["fetch script"]:::changed
+  fetch --> build["build"]:::context
+\`\`\`
+
+\`\`\`nodes
+pin: recsys.json
+fetch: scripts/fetch.mjs:1-3
+\`\`\`
+`
+const REVIEW = '# Review of the pin\n\nReview: none.\n'
+
+let dir
+let repo
+let base
+let head
+const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim()
+const put = (file, text) => {
+  mkdirSync(dirname(join(repo, file)), { recursive: true })
+  writeFileSync(join(repo, file), text)
+}
+
+before(() => {
+  dir = mkdtempSync(join(tmpdir(), 'pr-page-'))
+  repo = join(dir, 'repo')
+  mkdirSync(repo)
+  git('init', '-q', '-b', 'main')
+  put('scripts/fetch.mjs', 'one\ntwo\nthree\n')
+  put('notes.txt', 'old note\n')
+  put('web/src/App.tsx', 'export const A = 1\n')
+  put('ship.json', JSON.stringify({ ui: { globs: ['web/src/**/*.tsx'] } }))
+  git('add', '-A')
+  git('commit', '-qm', 'base')
+  base = git('rev-parse', 'HEAD')
+  put('recsys.json', '{"tag": "v0.1.0"}\n')
+  put('scripts/fetch.mjs', 'one\nTWO\nthree\n')
+  put('notes.txt', 'new note\n')
+  put('web/src/App.tsx', 'export const A = 2\n')
+  git('add', '-A')
+  git('commit', '-qm', 'head')
+  head = git('rev-parse', 'HEAD')
+  mkdirSync(join(dir, 'review'))
+  writeFileSync(join(dir, 'review', 'review.md'), REVIEW)
+  writeFileSync(join(dir, 'review', 'system.md'), SYSTEM)
+})
+
+after(() => rmSync(dir, { recursive: true, force: true }))
+
+test('the nodes block is read with its graph and taken out of the page text', () => {
+  const { markdown, graphs } = splitSystem(SYSTEM)
+  assert.equal(graphs.length, 1)
+  assert.deepEqual(Object.keys(graphs[0].map), ['pin', 'fetch'])
+  assert.deepEqual(graphs[0].map.fetch, [{ glob: 'scripts/fetch.mjs', from: 1, to: 3 }])
+  assert.equal(graphs[0].nodes.pin, 'recsys.json pins the release')
+  assert.doesNotMatch(markdown, /```nodes/)
+  assert.match(markdown, /```mermaid/)
+})
+
+test('without a diff the page is the plain Markdown page, as before', () => {
+  const { html, counts } = reviewPage({ review: REVIEW, system: SYSTEM, draw: () => null })
+  assert.equal(counts, null)
+  assert.doesNotMatch(html, /id="nd-panel"|```nodes|pin: recsys/)
+  assert.match(html, /<pre class="mermaid">/)
+})
+
+test('the CLI prints the coverage: the UI hunk counted apart, the unclaimed hunk in Other changes', async () => {
+  const out = join(dir, 'plain.html')
+  const logged = []
+  const log = console.log
+  console.log = (line) => logged.push(line)
+  try {
+    assert.equal(await main(['--dir', join(dir, 'review'), '--git', repo, '--base', base, '--head', head, '--out', out, '--no-archify']), 0)
+  } finally {
+    console.log = log
+  }
+  assert.match(logged.join('\n'), /coverage: 3 non-UI hunks, 2 claimed by a node, 1 in Other changes; 1 UI hunks, see the screens \(4 in all\)/)
+  const html = readFileSync(out, 'utf8')
+  const data = JSON.parse(html.match(/<script type="application\/json" id="nd-data">([\s\S]*?)<\/script>/)[1].replaceAll('<\\/', '</'))
+  assert.ok(!Object.values(data.units).some((u) => u.path.startsWith('web/')), 'no UI hunk is carried to the panel')
+  assert.deepEqual(data.other.map((id) => data.units[id].path), ['notes.txt'])
+})
+
+// The click, in headless Chrome with the network refused (Mermaid's CDN served from review/node_modules for the fallback page only).
+async function clickNode(browser, page, colorScheme, clickIn) {
+  const context = await browser.newContext({ colorScheme, viewport: { width: 1280, height: 900 } })
+  const refused = []
+  await context.route(/^https?:/, (route) => {
+    const url = route.request().url()
+    if (url.startsWith(MERMAID_CDN)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: readFileSync(join(MERMAID_LOCAL, url.slice(MERMAID_CDN.length))) })
+    refused.push(url)
+    return route.abort()
+  })
+  const tab = await context.newPage()
+  const errors = []
+  tab.on('pageerror', (error) => errors.push(error.message))
+  await tab.goto(pathToFileURL(page).href)
+  const panel = tab.locator('#nd-panel')
+  assert.match(await panel.innerText(), /Click a node/)
+  await clickIn(tab, 'pin')
+  await tab.waitForFunction(() => document.getElementById('nd-panel').dataset.ndShown === 'g0:pin')
+  const pin = await panel.innerText()
+  assert.match(pin, /recsys\.json pins the release · 1 hunk/)
+  assert.match(pin, /added\s+recsys\.json\s+lines 1-1/)
+  assert.match(pin, /\+\{"tag": "v0\.1\.0"\}/)
+  await clickIn(tab, 'fetch')
+  await tab.waitForFunction(() => document.getElementById('nd-panel').dataset.ndShown === 'g0:fetch')
+  assert.match(await panel.innerText(), /scripts\/fetch\.mjs\s+lines 2-2[\s\S]*-two[\s\S]*\+TWO/)
+  await clickIn(tab, 'fetch')
+  await tab.waitForFunction(() => !document.getElementById('nd-panel').dataset.ndShown)
+  await tab.locator('[data-nd-node="other"]').click()
+  assert.match(await panel.innerText(), /Other changes · 1 hunk[\s\S]*notes\.txt/)
+  assert.doesNotMatch(await tab.locator('body').innerText(), /App\.tsx/)
+  assert.match(await tab.locator('[data-nd-coverage]').innerText(), /1\s+UI hunks, see the screens/)
+  const background = await tab.evaluate(() => getComputedStyle(document.body).backgroundColor)
+  await context.close()
+  return { background, errors, refused }
+}
+
+const chrome = (() => {
+  try {
+    return chromePath()
+  } catch {
+    return null
+  }
+})()
+const archify = spawnSync('python3', ['-c', 'import sys; sys.path.insert(0, sys.argv[1]); import archify_graph; sys.exit(0 if archify_graph.find() else 1)', join(HERE, '..', 'libexec')]).status === 0
+
+test('clicking an archify node shows its hunks on the right, offline, in light and dark', { skip: !chrome ? 'no Chrome' : !archify ? 'archify is not installed' : false, timeout: 600_000 }, async () => {
+  const { html } = reviewPage({ review: REVIEW, system: SYSTEM, diff: execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' }), isUi: (p) => p.startsWith('web/'), draw: drawGraph })
+  const page = join(dir, 'archify.html')
+  writeFileSync(page, html)
+  assert.match(html, /<iframe data-nd-frame/)
+  const clickIn = async (tab, node) => {
+    const frame = tab.frameLocator('iframe[data-nd-frame]').first()
+    await frame.locator(`svg g[data-node-id]`).first().waitFor()
+    const id = await tab.evaluate((wanted) => Object.entries(JSON.parse(document.getElementById('nd-data').textContent).ids[0]).find(([, m]) => m === wanted)[0], node)
+    await frame.locator(`svg g[data-node-id="${id}"]`).click()
+  }
+  await withBrowser(async (browser) => {
+    const light = await clickNode(browser, page, 'light', clickIn)
+    const dark = await clickNode(browser, page, 'dark', clickIn)
+    assert.notEqual(light.background, dark.background)
+    assert.deepEqual([...light.errors, ...dark.errors], [])
+    assert.deepEqual([...light.refused, ...dark.refused], [], 'the page asks the network for nothing')
+  })
+})
+
+test('without archify, a node of the Mermaid box clicks the same way', { skip: !chrome ? 'no Chrome' : !existsSync(MERMAID_LOCAL) ? 'review/node_modules is not installed' : false, timeout: 120_000 }, async () => {
+  const { html } = reviewPage({ review: REVIEW, system: SYSTEM, diff: execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' }), isUi: (p) => p.startsWith('web/'), draw: () => null })
+  const page = join(dir, 'mermaid.html')
+  writeFileSync(page, html)
+  const clickIn = async (tab, node) => {
+    const target = tab.locator(`.nd-graph g.node[id*="-${node}-"]`)
+    await target.first().waitFor()
+    await target.first().click()
+  }
+  await withBrowser(async (browser) => {
+    const light = await clickNode(browser, page, 'light', clickIn)
+    assert.deepEqual(light.errors, [])
+  })
+})
+
+// A sequence diagram: its participants are the nodes, named in the nodes block like a flowchart's.
+const SEQUENCE = `# Who builds the page
+
+The fetch script reads the pin.
+
+\`\`\`mermaid
+sequenceDiagram
+  participant fetch as fetch script
+  participant pin as recsys.json pins the release
+  fetch->>pin: read the tag
+  pin-->>fetch: v0.1.0
+\`\`\`
+
+\`\`\`nodes
+pin: recsys.json
+fetch: scripts/fetch.mjs:1-3
+\`\`\`
+`
+
+test('a sequence diagram maps its participants to nodes', () => {
+  const { graphs } = splitSystem(SEQUENCE)
+  assert.deepEqual(graphs[0].nodes, { fetch: 'fetch script', pin: 'recsys.json pins the release' })
+})
+
+test('clicking a participant of an archify sequence shows its hunks', { skip: !chrome ? 'no Chrome' : !archify ? 'archify is not installed' : false, timeout: 600_000 }, async () => {
+  const { html, warnings } = reviewPage({ review: REVIEW, system: SEQUENCE, diff: execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' }), isUi: (p) => p.startsWith('web/'), draw: drawGraph })
+  assert.deepEqual(warnings, [])
+  const page = join(dir, 'archify-sequence.html')
+  writeFileSync(page, html)
+  const clickIn = async (tab, node) => {
+    const frame = tab.frameLocator('iframe[data-nd-frame]').first()
+    await frame.locator(`svg g[data-node-id]`).first().waitFor()
+    const id = await tab.evaluate((wanted) => Object.entries(JSON.parse(document.getElementById('nd-data').textContent).ids[0]).find(([, m]) => m === wanted)[0], node)
+    assert.match(id, /^p\d+$/)
+    await frame.locator(`svg g[data-node-id="${id}"]`).click()
+  }
+  await withBrowser(async (browser) => {
+    const light = await clickNode(browser, page, 'light', clickIn)
+    assert.deepEqual(light.errors, [])
+    assert.deepEqual(light.refused, [])
+  })
+})
+
+test('without archify, a participant of the Mermaid sequence clicks the same way', { skip: !chrome ? 'no Chrome' : !existsSync(MERMAID_LOCAL) ? 'review/node_modules is not installed' : false, timeout: 120_000 }, async () => {
+  const { html } = reviewPage({ review: REVIEW, system: SEQUENCE, diff: execFileSync('git', ['-C', repo, 'diff', '-M', '-U3', `${base}..${head}`], { encoding: 'utf8' }), isUi: (p) => p.startsWith('web/'), draw: () => null })
+  const page = join(dir, 'mermaid-sequence.html')
+  writeFileSync(page, html)
+  const clickIn = async (tab, node) => {
+    // The label is what a reader hits: it lies over the participant's box.
+    const target = tab.locator(`.nd-graph g:has(> rect.actor-top[name="${node}"]) > text`)
+    await target.waitFor()
+    await target.click()
+  }
+  await withBrowser(async (browser) => {
+    const light = await clickNode(browser, page, 'light', clickIn)
+    assert.deepEqual(light.errors, [])
+  })
+})
