@@ -129,14 +129,22 @@ STATE_BRIEF = ('At every owner gate and at worker_done, write the state comment 
 CRITIC_NUDGE = ('Verify waits on your critic decision and none is recorded for your PR. Judge your own diff by size and risk, then run '
                 '~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --decision big|small --why "<size and risk>".\n')
 
+CRITIC_CHILD = ('Your critic decision was big, so the PR gets one independent review, and you run it (ADR 0019: one primary thread per '
+                'task; no separate verify session). Start the critic as your child: a fresh subagent or child worker with no history of '
+                'this work, on the frozen head of PR {repo}#{pr}, using the review skill. Fix every Must-Fix it finds in this same session, '
+                'push, rebuild the review page, then run `bin/dispatch worker-done {repo}#{n} --role verifier`. When the critic finds a '
+                'problem you cannot fix, run `bin/dispatch verify-failed {repo}#{n} --why "<what failed>"`.\n')
+
 ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card: run `bin/dispatch ask <task> --question "<one line ending in ?>" '
              '--options "<recommended> (recommended) | <what it leads to>,<choice> | <what it leads to>" --context "<what is being decided and why now, what you found>" [--visual <html file>] --worker <your dispatch id>` (comma-separated, recommended first). Never ask without context; show it as a picture (a prototype, an archify graph) when one fits, else in words. It opens a page '
              'in his Chrome and his answer comes back to you as a message; end your turn and wait for it. `orca orchestration ask` is for agent-to-agent questions only.\n')
 
 
 def _message(task: Task, step: str, role: str) -> str:
-    if step == 'verify' and role == 'build':
+    if step == 'critic-decide':
         return f'Task {task.id}: ' + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'))
+    if step.startswith('verify:'):
+        return f'Task {task.id}: ' + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number)
     return (f'Task {task.id}: the task is now at step {step} (role {role}).\n'
             f'Read the issue for the owner\'s answers first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
@@ -282,8 +290,11 @@ def warm(st: Status, now: float, warm_minutes: int, small_tokens: int) -> bool:
 
 
 def choose(task: Task, ref: WorkerRef, st: Status, now: float, warm_minutes: int, small_tokens: int) -> str:
-    """'resume' or 'fresh', by the warm rule of ADR 0014 for every worker. A primary thread that is gone is replaced by a session briefed
-    from the issue, its state comments, the PR and git (ADR 0023, which amends ADR 0019)."""
+    """'resume' or 'fresh'. The primary thread is always resumed, warm or cold, and replaced only when Orca says it is gone (ADR 0019;
+    owner, 5 Dec 2026: "a bunch of sessions" per task came from the old 1 h / 50k rule still applied to it). The fresh session is briefed
+    from the issue, its state comments, the PR and git (ADR 0023). Other workers keep the warm rule of ADR 0014."""
+    if ref == task.primary:
+        return 'fresh' if st.stage == 'gone' else 'resume'
     if warm(st, now, warm_minutes, small_tokens):
         return 'resume'
     return 'fresh'

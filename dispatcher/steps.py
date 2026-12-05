@@ -304,17 +304,22 @@ def next_action(task, config: Config, now: float = 0.0):
 
 
 def _verify(task, config: Config, step: Step):
-    """The implementor's critic-decide decides whether verify runs; a verifier runs again only when the patch-id changed (ADR 0005)."""
+    """One primary thread per task (ADR 0019, owner 5 Dec 2026: "a bunch of sessions" per task): verify never starts a session of its own.
+    The implementor's critic-decide decides whether verify runs; for a big PR the primary thread runs the independent critic as its child
+    (a fresh subagent or child worker on the frozen head), fixes the Must-Fix and reports `worker-done --role verifier`, which records the
+    patch it verified. A changed patch is verified again (ADR 0005)."""
+    primary = task.primary if task.workers else None
     if task.critic is None:
-        builder = next((w for w in reversed(task.workers) if w.role == 'build'), None)
-        if builder and 'verify' not in builder.sent:   # acceptance, 4 Dec 2026: PRs sat at verify; tell the implementor once
-            return ResumeWorker(builder, 'verify', 'build')
+        if primary and 'critic-decide' not in primary.sent:   # acceptance, 4 Dec 2026: PRs sat at verify; tell the implementor once
+            return ResumeWorker(primary, 'critic-decide', 'build')
         return Wait('verify waits for critic-decide on the PR')
     if task.critic == 'small':
         return Move(resolve_next(config, step, task.ui), 'critic-decide: small, no verify')
-    same = [w for w in task.workers if w.role == step.role and w.patch_id == task.patch]
-    if any(w.done for w in same):
+    if task.patch and task.artifacts.get('verified-patch') == task.patch:
         return Move(resolve_next(config, step, task.ui), 'verified this patch')
-    if same:
-        return Wait('verifier running on this patch')
-    return StartWorker(step.role, step.name)
+    if primary is None:
+        return StartWorker('build', step.name)     # the thread is gone: a cold primary thread picks the task up from the ledger (ADR 0023)
+    told = f'verify:{(task.patch or "")[:12]}'
+    if told in primary.sent:
+        return Wait('the primary thread is running the critic on this patch')
+    return ResumeWorker(primary, told, 'build')

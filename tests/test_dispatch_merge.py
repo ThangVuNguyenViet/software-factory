@@ -96,37 +96,42 @@ class Verify(Dispatch):
         self.assertEqual(self.actions(done)[0]['to'], 'merge-gate')
         self.assertEqual(self.calls('orca'), [])
 
-    def test_big_decision_starts_one_verifier_on_this_patch(self):
+    def test_big_decision_asks_the_primary_thread_to_run_the_critic_no_new_session(self):
+        # ADR 0019, owner 5 Dec 2026: one primary thread per task; verify never starts a session of its own
         self.decide('big')
-        self.seed(self.verify_issue(), prs={'12': pr()})
+        self.seed(self.verify_issue([worker('build', 'build')]), prs={'12': pr()})
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker'])
-        self.assertEqual(len(self.calls('orca')), 1)
-        recorded = ledger.parse_block(self.db()['issues'][0]['comments'])[0]
-        self.assertEqual(recorded[0].patch_id, self.current_patch_id())
+        self.assertEqual([a['action'] for a in self.actions(done)], ['resume-worker'], done.stderr)
+        self.assertEqual(self.starts(), [])
+        body = next(c for c in self.calls('orca', 'orchestration', 'send'))
+        self.assertIn('as your child', Path(body[body.index('--body-file') + 1]).read_text())
+        again = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(again)], ['wait'])
 
-    def test_a_rebase_with_the_same_patch_id_starts_no_new_verify(self):
+    def test_a_verified_patch_moves_to_the_merge_gate(self):
+        self.decide('big')
+        self.seed(self.verify_issue([worker('build', 'build')]), prs={'12': pr()})
+        self.run_cli('tick')
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'verifier', '--pr', '12')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        tick = self.run_cli('tick')
+        self.assertIn('merge-gate', json.dumps(self.actions(tick)) + json.dumps(self.actions(done)) + str(self.labels()))
+
+    def test_a_rebase_with_the_same_patch_id_is_not_verified_again(self):
         self.decide('big', HEAD2)
-        verifier = worker('verifier', 'verify', patch=self.current_patch_id())
-        self.seed(self.verify_issue([verifier]), prs={'12': pr(head=HEAD2)})   # the head moved, the patch did not
+        self.seed(issue(step='verify', labels=['approved:grill'], comments=[block([worker('build', 'build')],
+                       {'pr': '12', 'verified-patch': self.current_patch_id()})]), prs={'12': pr(head=HEAD2)})
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
+        self.assertEqual(self.actions(done)[0].get('to'), 'merge-gate')
         self.assertEqual(self.starts(), [])
 
-    def test_a_changed_patch_starts_a_new_verify(self):
+    def test_a_changed_patch_is_verified_again_by_the_same_thread(self):
         self.decide('big', HEAD2)
-        verifier = worker('verifier', 'verify', patch=self.current_patch_id(), done=True)
-        self.seed(self.verify_issue([verifier]), prs={'12': pr(head=HEAD2, diff=OTHER)})
+        self.seed(issue(step='verify', labels=['approved:grill'], comments=[block([worker('build', 'build')],
+                       {'pr': '12', 'verified-patch': self.current_patch_id()})]), prs={'12': pr(head=HEAD2, diff=OTHER)})
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker'])
-        self.assertEqual(len(self.starts()), 1)
-
-    def test_a_finished_verify_of_this_patch_moves_to_the_merge_gate(self):
-        self.decide('big')
-        verifier = worker('verifier', 'verify', patch=self.current_patch_id(), done=True)
-        self.seed(self.verify_issue([verifier]), prs={'12': pr()})
-        done = self.run_cli('tick')
-        self.assertEqual(self.actions(done)[0]['to'], 'merge-gate')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['resume-worker'])
+        self.assertEqual(self.starts(), [])
 
 
 class MergeGate(Dispatch):

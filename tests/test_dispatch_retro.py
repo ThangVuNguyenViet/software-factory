@@ -1,5 +1,5 @@
-"""#561: on merge the dispatcher starts a retro worker for a task with friction and for about one in five of the rest; the worker's
-brief names the primary thread's session file and the PR; a retro task gets no retro."""
+"""#561 retro: no merge starts one (owner, 5 Dec 2026: a retro runs only when he asks); the brief for one he asks for names the
+primary thread's session file and the PR; a retro task gets no retro."""
 
 import json
 import sys
@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
-from dispatcher import ledger, retro  # noqa: E402
+from dispatcher import ledger, retro, workers  # noqa: E402
 from test_dispatch_merge import HEAD1, block, issue, pr, worker  # noqa: E402
 from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
 
@@ -28,42 +28,19 @@ class Retro(Dispatch):
     def retro_starts(self):
         return [c for c in self.starts() if 'retro' in c[c.index('--name') + 1]]
 
-    def test_a_clean_task_outside_the_sample_gets_no_retro(self):
-        done = self.merge()
-        self.assertEqual([a['action'] for a in self.actions(done)], ['merge'], done.stderr)
+    def test_no_merge_starts_a_retro(self):
+        # owner, 5 Dec 2026: no automatic retro; a retro runs only when he asks for one
+        for kwargs in ({}, {'extra': [SENT_BACK]}, {'number': SAMPLED}):
+            done = self.merge(**kwargs)
+            self.assertEqual([a['action'] for a in self.actions(done)], ['merge'], done.stderr)
         self.assertEqual(self.retro_starts(), [])
 
-    def test_a_task_that_was_sent_back_gets_a_retro(self):
-        done = self.merge(extra=[SENT_BACK])
-        acts = self.actions(done)
-        self.assertEqual([a['action'] for a in acts], ['merge', 'start-retro'], done.stderr)
-        self.assertIn('sent back', acts[1]['why'])
-        self.assertEqual(self.started_names(), ['app-7-retro'])
-
-    def test_a_clean_task_in_the_sample_gets_one(self):
-        done = self.merge(number=SAMPLED)
-        self.assertEqual([a['action'] for a in self.actions(done)], ['merge', 'start-retro'], done.stderr)
-        self.assertIn('sampled', self.actions(done)[1]['why'])
-
-    def test_a_retro_task_gets_no_retro_even_with_friction(self):
-        done = self.merge(extra=[SENT_BACK], labels=['retro'])
-        self.assertEqual([a['action'] for a in self.actions(done)], ['merge'])
-        self.assertEqual(self.retro_starts(), [])
-
-    def test_sample_zero_turns_the_sample_off_but_friction_still_counts(self):
-        self.config.write_text(self.config.read_text().replace('sample: 5', 'sample: 0'))
-        done = self.merge(number=SAMPLED)
-        self.assertEqual([a['action'] for a in self.actions(done)], ['merge'])
-        done = self.merge(extra=[SENT_BACK])
-        self.assertIn('start-retro', [a['action'] for a in self.actions(done)])
-
-    def test_the_brief_names_the_pr_the_session_and_the_primary_thread(self):
-        self.merge(extra=[SENT_BACK])
-        brief = next((self.home / 'briefs').glob('*-retro.md')).read_text()
+    def test_the_retro_brief_still_names_the_pr_the_session_and_the_primary_thread(self):
+        # retro.brief stays for a retro the owner asks for
+        task = ledger.parse_task(REPO, issue(step='done', comments=[block([worker('grill', 'grill')], {'pr': '12'}), SENT_BACK]))
+        brief = workers.retro_brief(task, 'sent back at the merge gate')
         self.assertIn('gh pr view 12 -R acme/app', brief)
-        self.assertIn('ctx_aaaaaaaaaaaa', brief)               # the primary thread of the task
-        self.assertIn('~/.pi/agent/sessions/', brief)
-        self.assertIn('sent back at the merge gate', brief)
+        self.assertIn('ctx_aaaaaaaaaaaa', brief)
         self.assertIn('no retro is ever run on a retro', brief)
 
 

@@ -75,6 +75,7 @@ class Task:
     machine: Optional[str] = None   # label on:<machine>, written at the first build start (ADR 0008)
     states: Tuple[dict, ...] = ()   # state comments, oldest first: {at, text} (ADR 0023)
     pinned: bool = False            # label pin: the Mac only
+    separate: bool = False          # label separate: the owner keeps it out of an open task's scope (fold.py)
     fix: bool = False               # label fix: a failure issue (#560); a failure inside its run files nothing
     friction: Tuple[str, ...] = ()  # why the task was hard (dispatcher/retro.py); read from the issue
     retro: bool = False             # a retro task: label retro; it gets no retro of its own
@@ -207,7 +208,7 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     task = Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
                 body=issue.get('body') or '', step=steps[0], ui='ui' in labels, step_labels=steps,
                 stopped=STOPPED in labels, returns=returns_of(comments, config),
-                machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, fix='fix' in labels,
+                machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, separate='separate' in labels, fix='fix' in labels,
                 friction=tuple(retromod.friction(comments, labels)), retro='retro' in labels,
                 approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
     try:

@@ -66,7 +66,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, dryrun, fixes, fmt, focus, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, sdlcsync, status, steps, sync, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, dryrun, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, sdlcsync, status, steps, sync, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -172,7 +172,10 @@ def tick(config, state: Path) -> int:
     tasks = ledger.load(config.repos, config)
     WAITING.clear()
     STOPPED_NOW.clear()
+    folded = fold_new(tasks, state)
     for task in tasks:
+        if task.id in folded:
+            continue
         try:
             code |= tick_task(task, config, state, tasks)
         except (ledger.GhError, workers.OrcaError, cards.CardError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
@@ -185,6 +188,41 @@ def tick(config, state: Path) -> int:
         close_answered_asks(state, tasks)
         askpage.write_waiting(state, list(WAITING))
     return code
+
+
+def fold_new(tasks, state: Path) -> set:
+    """Related fixes are one task (owner, 5 Dec 2026): a new issue naming files an open task in the same repo is changing is folded into it
+    (fold.py). Returns the folded ids; a gh failure leaves the issue to run as its own task."""
+    done, known_in = set(), {}
+    pr_files = lambda t: prs.facts(t.repo, t.artifacts['pr']).get('files', []) if t.artifacts.get('pr') else ()
+    for task in [t for t in tasks if fold.is_new(t)]:
+        try:
+            known = known_in.setdefault(task.repo, fold.tracked(task.repo))
+            hit = fold.target(task, [t for t in tasks if t.id not in done], lambda t: [f.get('path', f) if isinstance(f, dict) else f for f in pr_files(t)],
+                              known)
+            if not hit:
+                continue
+            into, files = hit
+            if dryrun.active():
+                say(task, 'fold', into=into.id, files=sorted(files), dry=True)
+                continue
+            ledger.gh('issue', 'comment', str(into.number), '-R', into.repo, '--body', fold.note_for_target(task, files))
+            ledger.gh('issue', 'close', str(task.number), '-R', task.repo, '--comment', fold.note_for_new(into, files))
+            prior = [n for n in str(into.artifacts.get('folded') or '').split(',') if n]
+            into = ledger.record_artifacts(into, {'folded': ','.join(prior + [str(task.number)])})
+            for i, t in enumerate(tasks):
+                if t.id == into.id:
+                    tasks[i] = into
+            if into.primary:
+                msg = Path(state) / 'briefs' / f'{into.repo.replace("/", "__")}-{into.number}-fold-{task.number}.md'
+                msg.parent.mkdir(parents=True, exist_ok=True)
+                msg.write_text(fold.message_for_thread(into, task))
+                workers.send(into.primary, f'{into.id}: scope folded in from #{task.number}'[:140], msg)
+            done.add(task.id)
+            say(task, 'fold', into=into.id, files=sorted(files))
+        except (ledger.GhError, workers.OrcaError) as err:
+            say(task, 'error', why=f'fold: {err}')
+    return done
 
 
 STOPPED_NOW = set()     # tasks this tick stopped itself (the list read at the start of the tick does not show the label yet)
@@ -583,7 +621,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             focus.close(state, task)
             reviewsession.stop(state, task)
             say(task, 'merge', head=task.head, via=merge.command(task.repo, task.artifacts['pr'], task.head, task.docs_only)[1])
-            start_retro(task, config, state, tasks)
+            # no automatic retro (owner, 5 Dec 2026): a retro runs only when he asks for one
             send_sdlc(task, config, state)
             return 0
         elif isinstance(act, steps.StopTask):
@@ -1072,6 +1110,8 @@ def main(argv=None) -> int:
             machine = args.machine or task.machine or 'local'
             found = {'pr': args.pr, 'review-page': args.review_page,
                      'review-page-on': machine if args.review_page and machine != 'local' else None}
+            if args.role == 'verifier' and pr:      # ADR 0019: the primary thread verified this patch; a new patch is verified again
+                found['verified-patch'] = prs.patch_id(task.repo, pr)
             ledger.record_artifacts(task, {k: v for k, v in found.items() if v}, done_role=args.role)
             print(json.dumps({'task': task.id, 'action': 'worker-done', 'role': args.role}))
             tick_now(config, Path(args.state))
