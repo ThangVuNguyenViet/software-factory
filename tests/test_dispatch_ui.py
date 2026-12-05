@@ -20,6 +20,12 @@ class Globs(unittest.TestCase):
         self.assertEqual(ui.ui_files(files, ui.DEFAULT_GLOBS),
                          ['lib/src/presentation/home_screen.dart', 'web/src/App.tsx', 'styles/site.css', 'lib/features/cart/widgets/badge.dart'])
 
+    def test_research_and_review_pages_are_not_screens(self):
+        # the 5 Dec replay: paino#126, #128, #130, #139, #148 changed only docs/research or plans html
+        files = ['docs/research/omr-verdict-2026-11-28.html', 'plans/reports/x/diagrams/journey.html', 'docs/reviews/pr-148.html',
+                 'web/src/App.tsx']
+        self.assertEqual(ui.ui_files(files, ui.DEFAULT_GLOBS), ['web/src/App.tsx'])
+
     def test_a_repo_with_ui_globs_uses_them_and_an_empty_list_means_no_screens(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:

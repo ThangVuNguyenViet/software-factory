@@ -25,6 +25,9 @@ DEFAULT_GLOBS = (
     '**/*.tsx', '**/*.jsx', '**/*.vue', '**/*.svelte', '**/*.astro', '**/*.css', '**/*.scss', '**/*.html',
 )
 TESTS = re.compile(r'(^|/)(test|tests|__tests__|e2e|integration_test|goldens?|fixtures|testdata)/|\.(test|spec|stories)\.\w+$|_test\.dart$')
+# Owner-reading pages, never product screens: research write-ups, review pages, plans and their diagrams (the 5 Dec replay counted
+# paino's docs/research/*.html as UI)
+DOCS = re.compile(r'(^|/)(docs|plans|research|reports|diagrams|adr)/')
 
 
 def _expand(glob: str) -> List[str]:
@@ -67,7 +70,7 @@ def ui_files(paths: Iterable, globs: Iterable[str]) -> List[str]:
     out = []
     for p in paths:
         path = p.get('path', '') if isinstance(p, dict) else str(p)
-        if path and not TESTS.search(path) and matches(path, globs):
+        if path and not TESTS.search(path) and not DOCS.search(path) and matches(path, globs):
             out.append(path)
     return out
 
