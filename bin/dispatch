@@ -81,7 +81,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, classify, dryrun, gate, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, sdlcsync, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, classify, dryrun, gate, reach, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, sdlcsync, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -156,9 +156,10 @@ def loop_failing(state: Path, text: str, key: str) -> None:
 
 def housekeeping(config, root: Path, dry_run: bool = False) -> None:
     """Every 10 minutes (the fast tick reads issues and acts every minute): wt-cap on both machines over ssh, the rules sync, wiki lint, doctor."""
-    wtcap.run(config, root, dry_run)       # finished workspaces go on both machines
-    sync.run(config, dry_run)              # #578: ~/AGENTS.md and the skills reach every machine
-    install.run(config, dry_run)           # #596: the same hooks, extensions and repo setup on every machine
+    off = reach.offline(config)            # a machine whose ssh fails is one line this round and nothing runs against it
+    wtcap.run(config, root, dry_run, off)  # finished workspaces go on both machines
+    sync.run(config, dry_run, off)         # #578: ~/AGENTS.md and the skills reach every machine
+    install.run(config, dry_run, off)      # #596: the same hooks, extensions and repo setup on every machine
     if dry_run:
         return
     try:
@@ -167,7 +168,7 @@ def housekeeping(config, root: Path, dry_run: bool = False) -> None:
     except workers.OrcaError as err:
         print(f'dispatch: wiki-lint: {err}', file=sys.stderr, flush=True)
     code, text = doctor.report()
-    lines = [text] if code else [f'drift: {l}' for l in (sync.drift(config) if config.sync else [])]
+    lines = [text] if code else [f'drift: {l}' for l in (sync.drift(config, off) if config.sync else [])]
     for line in lines:
         print(f'dispatch: doctor: {line}', file=sys.stderr, flush=True)
 
@@ -198,6 +199,7 @@ def tick(config, state: Path) -> int:
     data = {} if dryrun.active() else gate.load(state)
     full = dryrun.active() or gate.full_due(data, now)
     tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache')
+    reach.forget()                         # a machine is probed afresh each tick: one that answers again takes work again
     WAITING.clear()
     STOPPED_NOW.clear()
     TASK_ACTIONS.clear()
@@ -1157,8 +1159,10 @@ def main(argv=None) -> int:
             print(text)
             if not code:
                 print(f'ok: {len(config.steps)} steps, {len(config.repos)} repos')
-                lines = sync.drift(config) if config.sync else []
-                lines += install.check_all(config)      # #596: hooks, extensions and repo setup on every machine
+                off = reach.offline(config, say=False)
+                lines = [f'{m} offline: {why}' for m, why in off.items()]
+                lines += sync.drift(config, off) if config.sync else []
+                lines += install.check_all(config, off)      # #596: hooks, extensions and repo setup on every machine
                 for line in lines:
                     print(f'drift: {line}')
                 code = 1 if lines else 0

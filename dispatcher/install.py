@@ -231,18 +231,18 @@ def _run(cmd) -> Tuple[int, str]:
         return 1, str(err)
 
 
-def check_all(config) -> List[str]:
-    """One line per drift on any machine, prefixed with the machine; an unreachable machine is a line too."""
+def check_all(config, skip=()) -> List[str]:
+    """One line per drift on any machine, prefixed with the machine; an unreachable machine is a line too (an offline one is skipped)."""
     lines = []
-    for machine in config.machines:
+    for machine in [m for m in config.machines if m not in skip]:
         code, text = _run(command(machine, True))
         lines += [f'{machine}: {l}' for l in text.splitlines() if l.startswith(('drift:', 'fixed:'))] or ([f'{machine}: cannot check: {text[:120] or "exit " + str(code)}'] if code else [])
     return lines
 
 
-def run(config, dry_run: bool = False) -> None:
+def run(config, dry_run: bool = False, skip=()) -> None:
     """Every tick: check each machine, fix the drift, say on stderr what is left. Never fails the tick."""
-    for machine in config.machines:
+    for machine in [m for m in config.machines if m not in skip]:
         code, text = _run(command(machine, True))
         if not code:
             continue

@@ -88,6 +88,44 @@ class Unreachable(unittest.TestCase):
             self.assertEqual(err.write.call_count // 2, 2)
 
 
+class Offline(unittest.TestCase):
+    """owner, 5 Dec 2026: my-pc refused ssh and loop.log repeated drift lines for it every round."""
+    def setUp(self):
+        reach.forget()
+        self.addCleanup(reach.forget)
+        self.config = steps.load_config(ROOT / 'dispatcher.yaml')
+
+    def test_a_refused_machine_is_one_offline_line_and_nothing_runs_against_it(self):
+        from dispatcher import install, sync, wtcap
+        ran = []
+
+        def fake(cmd, **kw):
+            ran.append(cmd)
+            if cmd[0] == 'ssh' and 'my-pc' in cmd:
+                return NS(returncode=255, stdout='', stderr='ssh: connect to host 192.168.1.11 port 22: Connection refused')
+            return NS(returncode=0, stdout='', stderr='')
+        with mock.patch('subprocess.run', fake), mock.patch.object(sys, 'stderr') as err:
+            off = reach.offline(self.config)
+            written = ''.join(c.args[0] for c in err.write.call_args_list)
+            self.assertEqual(off, {'my-pc': 'ssh refused'})
+            self.assertEqual(written.count('offline'), 1)
+            self.assertIn('my-pc offline: ssh refused', written)
+            ran.clear()
+            sync.run(self.config, skip=off)
+            install.run(self.config, skip=off)
+            self.assertEqual(sync.drift(self.config, off), [])
+            with tempfile.TemporaryDirectory() as tmp:
+                wtcap.run(self.config, Path(tmp), skip=off)
+        self.assertFalse([c for c in ran if any('my-pc' in str(a) for a in c)])
+
+    def test_it_takes_work_again_once_it_answers(self):
+        answers = iter([255, 0])
+        fake = lambda cmd, **kw: NS(returncode=next(answers) if 'my-pc' in cmd else 0, stdout='', stderr='Connection refused')
+        with mock.patch.object(reach.subprocess, 'run', fake), mock.patch.object(sys, 'stderr'):
+            self.assertIn('my-pc', reach.offline(self.config))
+            self.assertNotIn('my-pc', reach.offline(self.config))
+
+
 class Doctor(unittest.TestCase):
     def run_doctor(self, rc, out):
         config = steps.load_config(ROOT / 'dispatcher.yaml')

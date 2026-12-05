@@ -22,10 +22,12 @@ def command(machine: str, repo: str, dry_run: bool) -> list:
     return ['ssh', machine, f'{sf}/libexec/wt-cap --repo {repo}' + ''.join(f' {t}' for t in tail)]
 
 
-def run(config, state: Path, dry_run: bool = False) -> None:
+def run(config, state: Path, dry_run: bool = False, skip=()) -> None:
     state.mkdir(parents=True, exist_ok=True)
     with (state / 'wt-cap.log').open('a') as log:
         for name, machine in config.machines.items():
+            if name in skip:
+                continue
             for repo in machine.wt_cap:
                 cmd = command(name, repo, dry_run)
                 try:

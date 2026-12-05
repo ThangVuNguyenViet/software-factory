@@ -32,6 +32,31 @@ def forget() -> None:
     _cache.clear()
 
 
+def short(why: str) -> str:
+    low = why.lower()
+    if 'refused' in low:
+        return 'ssh refused'
+    if 'timed out' in low or 'timeout' in low:
+        return 'ssh timed out'
+    if 'could not resolve' in low or 'name or service' in low:
+        return 'host not found'
+    return why.splitlines()[0][:80] if why else 'ssh failed'
+
+
+def offline(config, say: bool = True) -> dict:
+    """The machines in dispatcher.yaml that do not answer ssh this round (probed afresh), {machine: why}. Each is one line on stderr
+    ("my-pc offline: ssh refused"); no drift check, sync, install or wt-cap runs against it and no work is placed there until it answers."""
+    forget()
+    out = {}
+    for name in config.machines:
+        ok, why = probe(name)
+        if not ok:
+            out[name] = short(why)
+            if say:
+                print(f'dispatch: {name} offline: {out[name]}', file=sys.stderr, flush=True)
+    return out
+
+
 def say_once(machine: str, why: str, state: Optional[Path], now: Optional[float] = None) -> bool:
     """Say on stderr that the machine is skipped, at most once an hour (a marker file in <state>/unreachable). True when said."""
     now = time.time() if now is None else now
