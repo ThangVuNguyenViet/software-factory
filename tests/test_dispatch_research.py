@@ -24,6 +24,13 @@ class Research(unittest.TestCase):
         self.assertIn('pi-subagents researcher', brief)                  # the fallback when agy fails
         self.assertNotIn(w.model, workers.brief(task, 'build', 'build'))  # the implementor does no research
 
+    def test_a_session_on_a_machine_without_agy_is_told_to_use_the_researcher(self):
+        task = ledger.parse_task(REPO, issue())
+        brief = workers.brief(task, 'grill', 'grill', machine='brother-vm')
+        self.assertNotIn('--agent antigravity', brief)
+        self.assertIn('runs only on the Mac', brief)
+        self.assertIn('pi-subagents researcher', brief)
+
     def test_doctor_says_one_line_when_agy_fails_and_nothing_when_it_answers(self):
         w = steps.Worker(agent='antigravity', model='gemini-4-hydrogen-high', effort=None, machine='local')
         ok = lambda *a, **k: NS(returncode=0, stdout='ok\n', stderr='')

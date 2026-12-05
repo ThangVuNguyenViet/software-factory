@@ -166,20 +166,27 @@ RESEARCH_BRIEF = ('Research and scouting run as Antigravity sessions on the Mac 
                   'pi-subagents researcher instead, so the design session never stalls.\n')
 
 
-def research_line(config=None) -> str:
+ELSEWHERE_BRIEF = ('Research and scouting: this session runs on {here}, and the Antigravity research agent runs only on {there} (agy is '
+                   'installed there only, and this machine\'s Orca cannot place a worker there). Use the pi-subagents researcher for '
+                   'research and scouting here, and say on the grill page that the research was done without Antigravity.\n')
+
+
+def research_line(config=None, machine: str = 'local') -> str:
     from . import steps as stepmod
     try:
         w = (config or stepmod.load_config()).worker_for('research')
     except (stepmod.ConfigError, OSError):
         w = stepmod.Worker(agent='antigravity', model='gemini-4-hydrogen-high', effort=None, machine='local')
-    on = '' if (w.machine or 'local') == 'local' else f' --on {w.machine}'
-    return RESEARCH_BRIEF.format(agent=w.agent, model=w.model, on=on)
+    there = w.machine or 'local'
+    if machine != there:        # brother-vm's Orca knows no server for the Mac (6 Dec 2026): a VM session cannot start an agy worker
+        return ELSEWHERE_BRIEF.format(here=machine, there='the Mac' if there == 'local' else there)
+    return RESEARCH_BRIEF.format(agent=w.agent, model=w.model, on='')
 
 
-def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False) -> str:
+def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False, machine: str = 'local') -> str:
     if role == 'retro':
         return retro_brief(task, answers)
-    role_brief = PRIMARY_BRIEF.replace('{research}', research_line()) if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
+    role_brief = PRIMARY_BRIEF.replace('{research}', research_line(machine=machine)) if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
         if role in ('build', 'verifier') else ''
     return with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
             f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'
@@ -311,7 +318,7 @@ def start(task: Task, role: str, step: str, worker, machine: str, run, state: Pa
     briefs = Path(state) / 'briefs'
     briefs.mkdir(parents=True, exist_ok=True)
     file = briefs / f'{task.repo.replace("/", "__")}-{task.number}-{role}.md'
-    file.write_text(brief(task, role, step, answers=why, cold=cold))
+    file.write_text(brief(task, role, step, answers=why, cold=cold, machine=machine))
     cmd = ['orchestration', 'worker-start', '--spec-file', str(file), '--agent', worker.agent, '--worktree', 'new-top-level',
            '--name', f'{task.repo.split("/")[1]}-{task.number}-{role}', '--repo', f'name:{task.repo.split("/")[1]}',
            '--task-title', task.title[:80], '--json']
