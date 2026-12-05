@@ -46,5 +46,22 @@ class OneStyle(unittest.TestCase):
         self.assertIn('class="opt rec"', page)
 
 
+class Context(unittest.TestCase):
+    """Every question shows its context on the page, never only a link to it (owner, 5 Dec 2026)."""
+    def test_the_prototype_and_the_issue_are_on_the_page(self):
+        from dispatcher import askpage
+        page = askpage.render_ask({'question': 'Build it?', 'context': 'x', 'options': [{'label': 'Go', 'detail': ''}], 'recommended': 0,
+                                   'visual_url': 'http://127.0.0.1:5190/',
+                                   'about': {'title': 'T', 'step': 'prototype-gate', 'body': '## Scope\n\n- **one** `thing`\n- two'}})
+        self.assertIn('<iframe class="visual" src="http://127.0.0.1:5190/"', page)
+        self.assertIn('<h3>Scope</h3><ul><li><b>one</b> <code>thing</code></li><li>two</li></ul>', page)
+
+    def test_every_owner_gate_ask_carries_the_issue(self):
+        text = (ROOT / 'bin' / 'dispatch').read_text()
+        for key in ("f'gate:prototype:", "f'stopped:", "f'ask:", "f'stuck:"):
+            at = text.index(key)
+            self.assertIn("askpage.about(task)", text[at:at + 900], key)
+
+
 if __name__ == '__main__':
     unittest.main()
