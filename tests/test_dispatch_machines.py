@@ -1,0 +1,115 @@
+"""#606: any number of worker machines. dispatcher.yaml ships three (local, brother-vm, my-pc); placement picks by headroom across all
+of them; a machine ssh cannot reach is skipped and said once an hour, never failing the tick; doctor lists each machine."""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from dispatcher import machines, place, reach, steps  # noqa: E402
+
+
+def cap(running, max_workers, allowed=True, reachable=True):
+    return place.Capacity(allowed, running, max_workers, reachable=reachable)
+
+
+def task(**kw):
+    return NS(**{'pinned': False, 'machine': None, **kw})
+
+
+class ShippedYaml(unittest.TestCase):
+    def test_three_machines_in_the_shipped_yaml(self):
+        config = steps.load_config(ROOT / 'dispatcher.yaml')
+        self.assertEqual(list(config.machines), ['local', 'brother-vm', 'my-pc'])
+        self.assertEqual(config.machines['my-pc'].max_workers, 4)
+        self.assertTrue(config.machines['my-pc'].wt_cap)
+
+    def test_any_ssh_host_name_is_a_machine_and_a_bad_name_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text = (ROOT / 'dispatcher.yaml').read_text().replace('  my-pc:', '  build-box-2:')
+            path = Path(tmp) / 'd.yaml'
+            path.write_text(text)
+            self.assertIn('build-box-2', steps.load_config(path).machines)
+            path.write_text(text.replace('  build-box-2:', '  "bad name;rm":'))
+            with self.assertRaises(steps.ConfigError):
+                steps.load_config(path)
+
+
+class PlacementAcrossThree(unittest.TestCase):
+    def test_most_headroom_wins_across_three(self):
+        readings = {'local': cap(1, 3), 'brother-vm': cap(4, 6), 'my-pc': cap(0, 4)}     # 2, 2, 4
+        self.assertEqual(place.place(task(), readings), 'my-pc')
+
+    def test_a_tie_goes_to_the_mac_then_the_yaml_order(self):
+        self.assertEqual(place.place(task(), {'local': cap(0, 3), 'brother-vm': cap(3, 6), 'my-pc': cap(1, 4)}), 'local')
+        self.assertEqual(place.place(task(), {'local': cap(3, 3), 'brother-vm': cap(3, 6), 'my-pc': cap(0, 3)}), 'brother-vm')
+
+    def test_sticky_label_names_any_machine(self):
+        readings = {'local': cap(0, 3), 'brother-vm': cap(0, 6), 'my-pc': cap(3, 4)}
+        self.assertEqual(place.place(task(machine='my-pc'), readings), 'my-pc')
+        self.assertEqual(place.place(task(machine='my-pc'), {**readings, 'my-pc': cap(4, 4)}), place.HOLD)
+
+    def test_an_unreachable_machine_is_skipped(self):
+        readings = {'local': cap(2, 3), 'brother-vm': cap(5, 6), 'my-pc': cap(0, 4, reachable=False)}
+        self.assertEqual(place.place(task(), readings), 'local')
+        self.assertEqual(place.place(task(machine='my-pc'), readings), place.HOLD)      # a sticky task waits for its machine
+
+
+class Unreachable(unittest.TestCase):
+    def setUp(self):
+        reach.forget()
+        self.addCleanup(reach.forget)
+        self.config = steps.load_config(ROOT / 'dispatcher.yaml')
+
+    def ssh(self, down):
+        def fake(cmd, **kw):
+            return NS(returncode=255 if cmd[-2] in down else 0, stdout='', stderr='ssh: connect to host my-pc: timed out')
+        return fake
+
+    def test_read_marks_the_down_machine_and_asks_no_gate_of_it(self):
+        asked = []
+        with mock.patch.object(reach.subprocess, 'run', self.ssh({'my-pc'})), \
+                mock.patch.object(place.spill, 'ask_gate', lambda gate, name: (asked.append(name) or True, f'ALLOW {name}')):
+            got = place.read(self.config, [])
+        self.assertFalse(got['my-pc'].reachable)
+        self.assertFalse(got['my-pc'].open)
+        self.assertTrue(got['brother-vm'].open)
+        self.assertEqual(asked, ['local', 'brother-vm'])
+
+    def test_said_once_an_hour(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sys, 'stderr') as err:
+            self.assertTrue(reach.say_once('my-pc', 'timed out', Path(tmp), now=1000))
+            self.assertFalse(reach.say_once('my-pc', 'timed out', Path(tmp), now=1000 + 3599))
+            self.assertTrue(reach.say_once('my-pc', 'timed out', Path(tmp), now=1000 + 3601))
+            self.assertEqual(err.write.call_count // 2, 2)
+
+
+class Doctor(unittest.TestCase):
+    def run_doctor(self, rc, out):
+        config = steps.load_config(ROOT / 'dispatcher.yaml')
+        with mock.patch.object(machines.subprocess, 'run', lambda cmd, **kw: NS(returncode=rc, stdout=out, stderr='no route')):
+            return machines.report(config)
+
+    def test_lists_every_machine(self):
+        ok, lines = self.run_doctor(0, '')
+        self.assertTrue(ok)
+        self.assertEqual([l.split(':')[0] for l in lines], ['machine local', 'machine brother-vm', 'machine my-pc'])
+
+    def test_names_what_is_missing(self):
+        ok, lines = self.run_doctor(0, 'missing tool: pnpm\nmissing repo: ~/Workspace/kfc\nmissing auth: gh\n')
+        self.assertFalse(ok)
+        self.assertIn('machine my-pc: reachable, missing tool: pnpm', lines)
+        self.assertIn('machine my-pc: reachable, missing repo: ~/Workspace/kfc', lines)
+
+    def test_unreachable_is_a_line_not_a_crash(self):
+        ok, lines = self.run_doctor(255, '')
+        self.assertFalse(ok)
+        self.assertTrue(any(l.startswith('machine my-pc: unreachable') for l in lines))
+
+
+if __name__ == '__main__':
+    unittest.main()

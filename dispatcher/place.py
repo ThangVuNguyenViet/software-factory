@@ -10,8 +10,9 @@ import importlib.util
 from dataclasses import dataclass
 from pathlib import Path
 
-LOCAL, VM, HOLD = 'local', 'brother-vm', 'hold'
-MACHINES = (LOCAL, VM)
+from dispatcher import reach
+
+LOCAL, HOLD = 'local', 'hold'     # any number of machines: the others are whatever dispatcher.yaml lists (brother-vm, my-pc, ...)
 
 _spec = importlib.util.spec_from_file_location('spill', Path(__file__).resolve().parent.parent / 'libexec' / 'spill.py')
 spill = importlib.util.module_from_spec(_spec)
@@ -24,6 +25,7 @@ class Capacity:
     running: int         # workers of open tasks on this machine
     max_workers: int
     line: str = ''       # the gate's own line, for the log
+    reachable: bool = True   # ssh answered; an unreachable machine is skipped, never an error
 
     @property
     def headroom(self) -> int:
@@ -31,7 +33,7 @@ class Capacity:
 
     @property
     def open(self) -> bool:
-        return self.allowed and self.headroom > 0
+        return self.reachable and self.allowed and self.headroom > 0
 
 
 def place(task, readings: dict) -> str:
@@ -41,17 +43,23 @@ def place(task, readings: dict) -> str:
         return LOCAL if is_open(LOCAL) else HOLD
     if task.machine:
         return task.machine if is_open(task.machine) else HOLD
-    candidates = [m for m in MACHINES if is_open(m)]
+    candidates = [m for m in readings if is_open(m)]       # readings keep the order of dispatcher.yaml
     if not candidates:
         return HOLD
-    return max(candidates, key=lambda m: (readings[m].headroom, m == LOCAL))
+    return max(candidates, key=lambda m: (readings[m].headroom, m == LOCAL, -candidates.index(m)))     # ties: the Mac, then the yaml order
 
 
-def read(config, tasks) -> dict:
-    """Capacity of every configured machine: its gate's answer and the workers open tasks already have there."""
+def read(config, tasks, state=None) -> dict:
+    """Capacity of every configured machine: its gate's answer and the workers open tasks already have there.
+    A machine ssh cannot reach is not asked its gate and is not open; it is said once an hour (state = where the marker lives)."""
     out = {}
     for name, machine in config.machines.items():
         running = sum(1 for t in tasks for w in t.workers if w.machine == name and w.step == t.step)
+        ok, why = reach.probe(name)
+        if not ok:
+            reach.say_once(name, why, state)
+            out[name] = Capacity(False, running, machine.max_workers, f'HOLD target={name} unreachable: {why}', reachable=False)
+            continue
         allowed, line = spill.ask_gate(machine.gate or spill.default_gate(), name)
         out[name] = Capacity(allowed, running, machine.max_workers, line)
     return out

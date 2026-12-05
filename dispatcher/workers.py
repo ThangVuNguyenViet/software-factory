@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -113,7 +114,7 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
     if role == 'retro':
         return retro_brief(task, answers)
     return with_task_id(task, f'{PRIMARY_BRIEF + cold_brief(task, step) if cold else ""}'
-            f'{STATE_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{verifier_line(role)}'
+            f'{STATE_BRIEF}{ASK_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{verifier_line(role)}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
@@ -125,7 +126,17 @@ STATE_BRIEF = ('At every owner gate and at worker_done, write the state comment 
                '[--notes "<what a new session must know>"]`. Nothing a later step needs may live only in this session.\n')
 
 
+CRITIC_NUDGE = ('Verify waits on your critic decision and none is recorded for your PR. Judge your own diff by size and risk, then run '
+                '~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --decision big|small --why "<size and risk>".\n')
+
+ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card: run `bin/dispatch ask <task> --question "<one line ending in ?>" '
+             '--options "<recommended> (recommended) | <what it leads to>,<choice> | <what it leads to>" --context "<what is being decided and why now, what you found>" [--visual <html file>] --worker <your dispatch id>` (comma-separated, recommended first). Never ask without context; show it as a picture (a prototype, an archify graph) when one fits, else in words. It opens a page '
+             'in his Chrome and his answer comes back to you as a message; end your turn and wait for it. `orca orchestration ask` is for agent-to-agent questions only.\n')
+
+
 def _message(task: Task, step: str, role: str) -> str:
+    if step == 'verify' and role == 'build':
+        return f'Task {task.id}: ' + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'))
     return (f'Task {task.id}: the task is now at step {step} (role {role}).\n'
             f'Read the issue for the owner\'s answers first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
@@ -136,7 +147,7 @@ def message(task: Task, step: str, role: str) -> str:
     return with_task_id(task, _message(task, step, role))
 
 
-NEEDS_CALLER = {'send', 'worker-start', 'run-use'}
+NEEDS_CALLER = {'send', 'worker-start', 'run-use', 'reply'}
 
 
 def _caller(cmd) -> list:
@@ -207,6 +218,7 @@ class Status:
     terminal: Optional[str]
     finished_at: Optional[float]      # epoch seconds
     context_tokens: Optional[int]
+    workspace: Optional[str] = None   # '<repo-id>::<path>' or 'folder:<id>'
 
     @property
     def awaiting_agent(self) -> bool:
@@ -243,7 +255,7 @@ def status(ref: WorkerRef) -> Status:
     tokens = d.get('contextTokens')
     return Status(live=d.get('liveness') == 'live', stage=d.get('stage') or '', run=d.get('runId'), terminal=d.get('terminal'),
                   finished_at=_epoch(d.get('finishedAt') or d.get('settledAt')),
-                  context_tokens=tokens if isinstance(tokens, int) else None)
+                  context_tokens=tokens if isinstance(tokens, int) else None, workspace=d.get('workspace'))
 
 
 GONE = re.compile(r'not found|no such|unknown|does not exist|consumer_fenced|fenced|gone', re.I)
@@ -309,9 +321,29 @@ def send(ref: WorkerRef, subject: str, body_file: Path) -> None:
     _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file)])
 
 
+def reply(message_id: str, text: str) -> None:
+    """Answer a worker's `orchestration ask` with the owner's answer (the id of its mail)."""
+    _orca(['orchestration', 'reply', '--id', str(message_id), '--body', text])
+
+
 def open_thread(ref: WorkerRef) -> None:
     """Bring the worker's terminal to the front in Orca (the review page's link to the worker that built the PR)."""
     st = status(ref)
     if not st.terminal:
         raise OrcaError('The worker has no open terminal.')
-    _orca(['terminal', 'switch', '--terminal', st.terminal, *_env(ref.machine)])
+    try:
+        _orca(['terminal', 'switch', '--terminal', st.terminal, *_env(ref.machine)])
+    except OrcaError:
+        # a chat worker (structworker_...) is not a terminal (owner, 5 Dec 2026: Open in Orca did nothing): open its worktree, where its chat is
+        where = st.workspace or ''
+        path = where.split('::', 1)[1] if '::' in where else ''
+        if not path:
+            raise
+        _orca(['worktree', 'activate', '--worktree', f'path:{path}', *_env(ref.machine)])
+    bring_orca_forward()
+
+
+def bring_orca_forward() -> None:
+    """Orca has no deep link to a terminal (#604): `terminal switch` picks the tab, `open -a Orca` raises the window. Never fatal."""
+    if sys.platform == 'darwin':
+        subprocess.run(['open', '-a', 'Orca'], capture_output=True, check=False)

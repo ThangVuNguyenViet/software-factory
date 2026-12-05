@@ -55,17 +55,31 @@ class Verify(Dispatch):
 
     def test_build_worker_done_moves_to_verify_with_the_pr_recorded(self):
         self.seed(issue(step='build', labels=['approved:grill'], comments=[block([worker('build', 'build')])]), prs={'12': pr()})
+        self.critic_decided()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
         self.assertEqual(done.returncode, 0, done.stderr)
         again = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(again)], ['move', 'wait'], again.stderr)
-        self.assertEqual(self.labels(), {'step:verify', 'approved:grill'})
+        # critic-decide said small: build -> verify -> merge-gate in one tick
+        self.assertEqual([a['action'] for a in self.actions(again)], ['move', 'move', 'post-card'], again.stderr)
+        self.assertEqual(self.labels(), {'step:merge-gate', 'approved:grill'})
 
     def test_verify_waits_until_critic_decide_has_run(self):
         self.seed(self.verify_issue(), prs={'12': pr()})
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
         self.assertEqual(self.calls('orca'), [])
+
+    def test_verify_tells_the_implementor_once_to_run_critic_decide(self):
+        # acceptance, 4 Dec 2026: three PRs sat at verify because no implementor had run critic-decide
+        self.seed(self.verify_issue([worker('build', 'build')]), prs={'12': pr()})
+        first = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(first)][:1], ['resume-worker'], first.stderr)
+        body = next(c for c in self.calls('orca', 'orchestration', 'send'))
+        sent = Path(body[body.index('--body-file') + 1]).read_text()
+        self.assertIn('critic-decide --pr', sent)
+        self.assertIn(f'{REPO}#12', sent)
+        again = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(again)], ['wait'], again.stderr)
 
     def test_a_vm_tasks_decision_is_read_from_the_vm(self):
         # acceptance test 4 Dec 2026: the VM implementor's critic-decide record exists only on brother-vm
@@ -171,6 +185,7 @@ class MergeGate(Dispatch):
     def test_worker_done_from_the_vm_records_the_page_and_its_machine(self):
         self.seed(issue(step='merge-gate', labels=['approved:grill'], comments=[block([worker('build', 'build')], {'pr': '12'})]),
                   prs={'12': pr()})
+        self.critic_decided()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--review-page', self.built_page(), '--machine', 'brother-vm')
         self.assertEqual(done.returncode, 0, done.stderr)
         arts = ledger.parse_block(self.db()['issues'][0]['comments'])[1]

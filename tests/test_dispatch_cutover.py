@@ -43,6 +43,8 @@ class Replay(Dispatch):
 
     def test_only_a_bot_writes_items_leaves_the_card_for_the_next_post(self):
         self.use_orca(BOT_ONLY)
+        os.environ['DISPATCH_POST_CARDS'] = '1'      # the card path itself (#605)
+        self.addCleanup(os.environ.pop, 'DISPATCH_POST_CARDS', None)
         self.seed(issue())
         self.run_cli('tick')
         self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/?t=x', '--session', self.grill_session())
@@ -172,6 +174,17 @@ class Adopt(Dispatch):
         self.assertIn('keep the column order', made['body'])
         self.assertIn('<!-- adopted-from: orca-item-187 -->', made['body'])
         self.assertEqual(self.labels(1), {'step:grill'})
+
+    def test_an_item_with_prs_already_is_not_adopted_as_new_work(self):
+        # owner, 5 Dec 2026: 20 of 29 adopted items were done or had PRs open, and he was asked to Start them
+        self.seed()
+        db = self.db()
+        db['all_prs'] = [{'number': 1083, 'state': 'MERGED', 'title': 'Redact buyer text', 'headRefName': 'carehub-item-187-review', 'body': ''}]
+        self.state_file.write_text(json.dumps(db))
+        done = self.run_cli('adopt', '187', '--file', self.item(), '--repo', REPO)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('#1083 merged', done.stderr)
+        self.assertEqual(self.db()['issues'], [])
 
     def test_adopting_twice_makes_one_issue(self):
         self.seed()

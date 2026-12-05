@@ -132,9 +132,9 @@ def create(state: Path, task, page: Path, head: str) -> Path:
     return session
 
 
-def record_terminal(session: Path, terminal: str, environment: str = '') -> None:
-    """The Open in Orca button switches to this terminal (the primary worker's)."""
-    _write(Path(session) / 'orca.json', {'terminal': terminal, 'environment': environment})
+def record_terminal(session: Path, terminal: str, environment: str = '', cwd: str = '') -> None:
+    """The Open in Orca button switches to this terminal (the primary worker's); a chat worker is not a terminal, so cwd names the worktree its chat lives in."""
+    _write(Path(session) / 'orca.json', {'terminal': terminal, 'environment': environment, **({'cwd': cwd} if cwd else {})})
 
 
 def events(session: Path) -> list:

@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import signal
+import sys
 import tempfile
 import unittest
 import urllib.error
@@ -208,6 +209,7 @@ class Answer(Dispatch):
         tick = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(tick)], ['wait'], tick.stderr)   # the note was this round's message
         self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), 1)
+        self.critic_decided()
         self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
         again = self.run_cli('tick')
         self.assertEqual(self.actions(again)[0], {'task': f'{REPO}#7', 'action': 'move', 'to': 'verify'})
@@ -333,6 +335,27 @@ class Open(Dispatch):
         while time.time() < end and not json.loads(urllib.request.urlopen(url + 'state').read()).get('canOpenAgent'):
             time.sleep(0.2)
         self.assertTrue(json.loads(urllib.request.urlopen(url + 'state').read()).get('canOpenAgent'))
+
+    def test_a_chat_worker_opens_its_worktree(self):
+        # owner, 5 Dec 2026: Open in Orca did nothing for a chat worker, which is not a terminal
+        url = self.serve()
+        db = self.db()
+        db['orca'] = {'bound': {}, 'screens': {}, 'workers': {'ctx_aaaaaaaaaaaa': {
+            'liveness': 'live', 'stage': 'input_accepted', 'terminal': 'structworker_1',
+            'workspace': 'repo1::/Users/x/Workspace/app/worktrees/app/app-7-build'}}}
+        self.state_file.write_text(json.dumps(db))
+        out = post(url + 'open-worker', {})[1]
+        self.assertTrue(out['ok'], out)
+        act = self.calls('orca', 'worktree', 'activate')
+        self.assertEqual(len(act), 1)
+        self.assertIn('path:/Users/x/Workspace/app/worktrees/app/app-7-build', act[0])
+
+    def test_the_page_has_an_open_in_orca_button_that_raises_orca(self):
+        url = self.serve()
+        self.assertIn('Open in Orca', urllib.request.urlopen(url).read().decode())
+        post(url + 'open-worker', {})
+        if sys.platform == 'darwin':
+            self.assertEqual(len(self.calls('open', '-a', 'Orca')), 1)
 
 
 if __name__ == '__main__':

@@ -60,7 +60,7 @@ elif args[:2] == ['pr', 'view']:
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2]]['diff']
 elif args[:2] == ['pr', 'list']:
-    out = json.dumps(db.get('open_prs', {}).get(flag('--head'), []))
+    out = json.dumps(db.get('open_prs', {}).get(flag('--head'), []) if flag('--head') else db.get('all_prs', []))
 elif args[:2] == ['pr', 'create']:
     db['prs']['99'] = {'head': 'abc99', 'files': ['AGENTS.md'], 'diff': ''}
     db.setdefault('created', []).append(flag('--head'))
@@ -131,7 +131,12 @@ elif cmd == ['orchestration', 'send']:
     print(json.dumps({'ok': True}))
 elif cmd == ['terminal', 'switch']:
     save()
+    if (flag('--terminal') or '').startswith('structworker_'):
+        sys.stderr.write('terminal_unsupported_for_agent_session'); sys.exit(1)
     print('ok')
+elif cmd == ['worktree', 'activate']:
+    save()
+    print(json.dumps({'ok': True}))
 elif cmd == ['terminal', 'read']:
     save()
     print(o['screens'].get(flag('--terminal'), ''))
@@ -175,20 +180,30 @@ class Dispatch(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL)):
+        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('sf-install', FAKE_TOOL)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.state_file = self.root / 'gh.json'
         (self.root / 'gate.sh').write_text(FAKE_GATE)
         self.hold = ''      # machines the fake spawn gate holds
         self.home = self.root / 'god'
+        self.addCleanup(self.stop_ask_server)
         self.config = self.root / 'dispatcher.yaml'
         shutil.copy(ROOT / 'dispatcher.yaml', self.config)
         text = self.config.read_text().replace('ThangVuNguyenViet/software-factory', REPO)
         import yaml
         data = yaml.safe_load(text)
         data['repos'] = [REPO]      # the fake gh answers every repo with the same issues
+        data['machines'].pop('my-pc', None)     # these tests are about two machines; tests/test_dispatch_machines.py covers three
         self.config.write_text(yaml.safe_dump(data))
+
+    def stop_ask_server(self):
+        """A tick that opens an owner page starts the ask server (a detached process); the test ends it."""
+        for info in self.root.glob('**/ask-server.json'):
+            try:
+                os.kill(int(json.loads(info.read_text())['pid']), 15)
+            except (OSError, ValueError, KeyError):
+                pass
 
     def grill_session(self) -> str:
         """A grill-with-ui session whose last round asks Approve spec (the check of #597 reads its state.json)."""
@@ -210,6 +225,16 @@ class Dispatch(unittest.TestCase):
     def db(self):
         return json.loads(self.state_file.read_text())
 
+    def critic_decided(self, *numbers, decision='small'):
+        """The implementor ran bin/critic-decide for these PRs (worker-done for a build needs it)."""
+        d = self.root / 'godstate'
+        d.mkdir(exist_ok=True)
+        path = d / 'critic-decisions.json'
+        data = json.loads(path.read_text()) if path.exists() else {}
+        for n in numbers or ('2', '12'):
+            data[f'{REPO}#{n}@any'] = {'pr': f'{REPO}#{n}', 'head': 'any', 'decision': decision, 'decidedAt': '2026-12-04T09:00:00'}
+        path.write_text(json.dumps(data))
+
     def labels(self, number=7):
         return {l['name'] for i in self.db()['issues'] if i['number'] == number for l in i['labels']}
 
@@ -218,7 +243,7 @@ class Dispatch(unittest.TestCase):
 
     def run_cli(self, *args, home=None, caller='chat-1'):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
-               'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
+               'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
                'REVIEW_STAGING': str(self.root / 'review-staging'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold}
         done = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--config', str(self.config),
@@ -493,6 +518,7 @@ class Resume(Dispatch):
                   prs={'2': {'head': 'a' * 40, 'files': ['a.py'], 'diff': ''}})
         old = ledger.parse_task(REPO, self.db()['issues'][0])
         page = self.built_page()
+        self.critic_decided()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', page)
         self.assertEqual(done.returncode, 0, done.stderr)
         env = {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': 'chat-1'}
@@ -513,6 +539,7 @@ class Resume(Dispatch):
         self.seed(issue(step='build', labels=['approved:grill', 'on:brother-vm'],
                         extra=[worker_block((self.PRIMARY, 'build', 'build'), machine='brother-vm')]),
                   prs={'2': {'head': 'a' * 40, 'files': ['a.py'], 'diff': ''}})
+        self.critic_decided()
         self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', self.built_page())
         self.assertEqual(ledger.parse_task(REPO, self.db()['issues'][0]).artifacts.get('review-page-on'), 'brother-vm')
 
@@ -760,7 +787,7 @@ class Config(unittest.TestCase):
         for repo in ('ThangVuNguyenViet/baron', 'ThangVuNguyenViet/braise', 'Braise-Lab/carehub', 'Braise-Lab/kfc', 'Braise-Lab/recsys', 'Braise-Lab/paino',
                      'Braise-Lab/nestle-vn', 'Braise-Lab/belluni'):
             self.assertIn(repo, config.repos)
-        self.assertEqual(config.runs, {'local': 'run_9846c507a3d5', 'brother-vm': 'run_9846c507a3d5'})
+        self.assertEqual(config.runs, {'local': 'run_9846c507a3d5', 'brother-vm': 'run_9846c507a3d5', 'my-pc': 'run_9846c507a3d5'})
         for machine in config.machines.values():
             self.assertEqual(len(machine.wt_cap), len(config.repos))
 

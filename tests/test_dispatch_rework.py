@@ -48,6 +48,8 @@ class Stop(__import__('test_dispatch_tracer').Dispatch):
     def setUp(self):
         super().setUp()
         (self.bin / 'orca').write_text(ORCA_WITH_ITEMS)
+        os.environ['DISPATCH_POST_CARDS'] = '1'      # these tests cover the card path itself (#605)
+        self.addCleanup(os.environ.pop, 'DISPATCH_POST_CARDS', None)
 
     def seed_build(self, fails, extra=(), labels=()):
         ref = {**worker('build', 'build'), 'sent': ['build']}
