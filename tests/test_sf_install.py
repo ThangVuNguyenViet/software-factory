@@ -20,6 +20,9 @@ log = os.environ['FAKE_LOG']
 open(log, 'a').write(json.dumps(sys.argv[1:]) + '\n')
 if sys.argv[1:3] == ['project', 'setups']:
     print(open(os.environ['FAKE_SETUPS']).read())
+if sys.argv[1:3] == ['automations', 'list']:
+    made = [json.loads(l) for l in open(log) if '"automations", "create"' in l]
+    print(json.dumps({'result': {'automations': [{'name': m[m.index('--name') + 1]} for m in made]}}))
 '''
 
 
@@ -123,6 +126,18 @@ class Install(unittest.TestCase):
         self.assertEqual(got['subagents']['agentOverrides']['scout'], {'model': 'anthropic/claude-sonnet-5-5', 'thinking': 'low'})
         self.assertEqual(got['subagents']['agentOverrides']['reviewer']['model'], 'anthropic/claude-opus-5-5')
         self.assertNotIn('pi subagent', self.run_install('--check').stdout)
+
+    def test_the_dream_automation_is_made_once_on_the_mac_with_its_precheck(self):
+        (self.home / '.orca' / 'bots' / 'god').mkdir(parents=True)
+        self.assertIn('orca automation GOD dream: missing', self.run_install('--check').stdout)
+        self.assertIn('fixed: orca automation GOD dream', self.run_install().stdout)
+        made = [json.loads(l) for l in self.log.read_text().splitlines() if '"automations", "create"' in l]
+        self.assertEqual(len(made), 1)
+        cmd = made[0]
+        self.assertEqual((cmd[cmd.index('--trigger') + 1], cmd[cmd.index('--time') + 1], cmd[cmd.index('--provider') + 1]), ('daily', '03:00', 'pi'))
+        self.assertTrue(cmd[cmd.index('--precheck') + 1].endswith('dream --pending'))
+        self.assertIn('claude-sonnet-5-5', ' '.join(cmd))
+        self.assertNotIn('GOD dream', self.run_install('--check').stdout)
 
     def test_a_repo_without_a_setup_script_is_drift(self):
         # #615: every repo runs scripts/orca-setup.sh (env files, Pi trust, installs) in each new worktree

@@ -120,7 +120,10 @@ def mark_answered(state, ask_id: str, label: str, text: str = '', now: Optional[
             return None
         ask['answered'] = {'label': label, 'text': text, 'at': now or time.time()}
         _save(state, ask)
-        return ask
+    if text:            # the owner's own words are feedback (dispatcher/feedback.py); a bare option pick is not
+        from . import feedback
+        feedback.record(state, f'ask:{ask.get("kind") or "ask"}', f'{label}: {text}', task=ask.get('task'), now=now)
+    return ask
 
 
 def mark_opened(state, ask: dict, now: Optional[float] = None) -> None:

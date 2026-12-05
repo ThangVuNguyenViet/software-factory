@@ -52,6 +52,8 @@
   dispatch session-open <id> --url URL                         the session's page opens in the owner's Chrome
   dispatch file-change "<what>" --repo R --from <session|ctx> [--file F]   a change out of a session becomes a step:grill issue (prints its url);
                                                                the product repos' pre-push hook (libexec/push-guard) refuses any other push
+  dispatch dream [--pending|--brief|--done]                    the nightly "GOD dream" automation: --pending is its precheck (exit 0 only on new owner
+                                                               feedback), --brief its prompt, --done stamps the run (dispatcher/feedback.py)
   dispatch stats [--since 24h]                                 ticks, quiet ticks, wake-ups and sessions per task, classifier calls (dispatcher/gate.py)
 
 The tick's change gate (dispatcher/gate.py): a task whose fingerprint (issue, PR head, its workers' Orca state) is the same as at a quiet
@@ -59,7 +61,7 @@ tick is skipped; a full pass every 15 minutes ignores it. Where code cannot deci
 a cheap model is asked once per issue (dispatcher/classify.py) and its answer kept in the task's artifacts; facts override it.
 Whether a task has screens is decided by code (dispatcher/ui.py), never by the `ui` label.
 
-  (tick also starts the weekly wiki-lint worker, dispatcher/wiki.py: libexec/god-wiki lint on <state>/wiki, #562)
+  (housekeeping runs libexec/god-wiki lint on <state>/wiki once a week as plain code, dispatcher/wiki.py, #562)
 
 A failed run becomes one issue labelled `fix` (dispatcher/fixes.py, #560): from escalation mail, a stuck worker or a tick error, deduped by
 signature; a transient failure resumes its thread once first; a failure inside a fix run files nothing; a cause in the factory also gets
@@ -81,7 +83,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, classify, dryrun, gate, reach, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, sdlcsync, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, classify, dryrun, feedback, gate, reach, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, sdlcsync, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -163,7 +165,7 @@ def housekeeping(config, root: Path, dry_run: bool = False) -> None:
     if dry_run:
         return
     try:
-        if wiki.run(config, root):          # #562: GOD's memory wiki is linted by a worker once a week
+        if wiki.run(config, root):          # #562: GOD's memory wiki is linted once a week, as code
             print(json.dumps({'action': 'wiki-lint'}))
     except workers.OrcaError as err:
         print(f'dispatch: wiki-lint: {err}', file=sys.stderr, flush=True)
@@ -532,6 +534,8 @@ def served_url(task, page, state: Path, config_path=None) -> str:
 
 def answer_review(config, state: Path, task_id: str, head: str, choice: str, note: str) -> dict:
     """A button on the review page. Merge is pinned to the head the owner saw; no model call."""
+    if note:
+        feedback.record(state, f'review:{choice}', note, task=task_id)
     repo, _, _ = task_id.partition('#')
     task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
     if task is None or task.step != 'merge-gate':
@@ -619,6 +623,7 @@ def primary_ref(task):
 
 def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str) -> dict:
     """A comment on the review page goes to the primary thread (orchestration send); its reply comes back by `review-reply`."""
+    feedback.record(state, 'review:comment', f'{anchor}: {text}' if anchor else text, task=task_id)
     repo, _, _ = task_id.partition('#')
     task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
     ref = primary_ref(task) if task else None
@@ -1135,6 +1140,10 @@ def main(argv=None) -> int:
     ap_ses.add_argument('--repo', help='the repo it is about (default: software-factory)')
     ap_ses.add_argument('--machine', default='local')
     ap_ses.add_argument('--dry-run', action='store_true')
+    ap_dream = sub.add_parser('dream')
+    ap_dream.add_argument('--pending', action='store_true', help='exit 0 only when there is owner feedback since the last dream (the precheck)')
+    ap_dream.add_argument('--brief', action='store_true', help='print the dream session\'s brief: the notes and how to ingest them')
+    ap_dream.add_argument('--done', action='store_true', help='stamp the run, so these notes are not read again')
     ap_so = sub.add_parser('session-open')
     ap_so.add_argument('session_id')
     ap_so.add_argument('--url', required=True)
@@ -1296,6 +1305,14 @@ def main(argv=None) -> int:
             out = sessions.start(config, Path(args.state), args.request, args.repo or config.home_repo, args.machine, args.dry_run)
             print(json.dumps(out))
             return 0 if out.get('ok') else 1
+        if args.cmd == 'dream':
+            if args.pending:
+                return 0 if feedback.pending(Path(args.state)) else 1
+            if args.done:
+                feedback.mark_dreamt(Path(args.state))
+                return 0
+            print(feedback.dream_brief(Path(args.state)))
+            return 0
         if args.cmd == 'session-open':
             out = sessions.open_page(Path(args.state), args.session_id, args.url)
             print(json.dumps(out))

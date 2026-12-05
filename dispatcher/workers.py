@@ -14,6 +14,8 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+from . import feedback  # noqa: E402
 from typing import Optional
 
 from .ledger import Task, WorkerRef
@@ -108,7 +110,7 @@ def retro_brief(task: Task, why: str = '') -> str:
             f'Why this task: {why or "picked for a retro"}.\n'
             f'Issue: gh issue view {task.number} -R {task.repo}\n'
             f'PR: #{pr}: gh pr view {pr} -R {task.repo} --comments\n'
-            f'{session_hint(task)}{RETRO_BRIEF.format(root=ROOT, task=task.id)}')
+            f'{session_hint(task)}{feedback.pointers(task.repo)}{RETRO_BRIEF.format(root=ROOT, task=task.id)}')
 
 
 def cold_brief(task: Task, step: str) -> str:
@@ -161,7 +163,7 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
-            f'{role_brief if not cold else ""}{answers}')
+            f'{role_brief if not cold else ""}{feedback.pointers(task.repo)}{answers}')
 
 
 WAIT_BRIEF = ('Before you end a turn to wait on a long run (a test suite or build in bg_run), send one status first: `orca orchestration send '

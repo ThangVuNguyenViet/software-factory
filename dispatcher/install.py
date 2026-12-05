@@ -120,6 +120,46 @@ def subagent_items() -> List[Item]:
     return [('pi subagent models', f'{", ".join(wrong)} not pinned in {path}', fix)]
 
 
+DREAM_NAME = 'GOD dream'
+
+
+def dream_command() -> list:
+    """The nightly dream (dispatcher/feedback.py): an Orca automation, Sonnet, daily at 03:00, gated by a code precheck that exits 0
+    only when there is new owner feedback (a quiet night is skipped_precheck and costs no tokens). Not a bot run, so nothing reaches
+    the owner's chat; it works in a worktree of software-factory and opens no PR."""
+    god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
+    sf = sf_dir()
+    py = god / 'venv' / 'bin' / 'python'
+    dispatch = f'{py if py.exists() else "python3"} {sf}/bin/dispatch --state {god}'
+    return ['orca', 'automations', 'create', '--name', DREAM_NAME, '--trigger', 'daily', '--time', '03:00', '--provider', 'pi',
+            '--repo', f'path:{sf}', '--setup', 'skip', '--extra-agent-args=--model anthropic/claude-sonnet-5-5',
+            '--precheck', f'{dispatch} dream --pending',
+            '--prompt', f'Run `{dispatch} dream --brief` and do exactly what it prints. Open no PR.', '--enabled', '--json']
+
+
+def automation_items() -> List[Item]:
+    """On the Mac only (GOD's home is there): the nightly dream automation exists, once."""
+    god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
+    if not god.is_dir():
+        return []
+    done = subprocess.run(['orca', 'automations', 'list', '--json'], capture_output=True, text=True, check=False)
+    try:
+        listed = json.loads(done.stdout).get('result', {}).get('automations', [])
+    except (ValueError, AttributeError):
+        return [('orca automation GOD dream', f'cannot list automations ({(done.stderr or done.stdout).strip()[:120]})', None)]
+    named = [a for a in listed if a.get('name') == DREAM_NAME]
+    if len(named) == 1:
+        return []
+    if len(named) > 1:
+        return [('orca automation GOD dream', f'{len(named)} automations carry the name; keep one (orca automations remove --id <id>)', None)]
+
+    def fix():
+        made = subprocess.run(dream_command(), capture_output=True, text=True, check=False)
+        if made.returncode:
+            raise RuntimeError((made.stderr or made.stdout).strip()[-300:])
+    return [('orca automation GOD dream', 'missing (nightly feedback into GOD\'s wiki)', fix)]
+
+
 def rules_items() -> List[Item]:
     items: List[Item] = []
     for path in ('~/AGENTS.md', '~/.agents/skills'):
@@ -251,7 +291,7 @@ def has_setup(repo: Path) -> bool:
 
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
-    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *node_items(sf), *grill_css_items(sf)]
+    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *automation_items(), *node_items(sf), *grill_css_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:
         items += repo_items(slug, setups, error)
