@@ -51,12 +51,16 @@ def _head(root: Path) -> str:
     return done.stdout.strip()
 
 
+LOADED = {}     # checkout -> the HEAD whose code this process runs (set at the first update_code)
+
+
 def update_code(root: Path = None) -> bool:
     """Pull main into the checkout the loop runs from (only on main, only fast-forward, only when clean). True when the code moved.
     The loop is one long-lived process: without this, merged dispatcher changes and dispatcher.yaml edits never took effect
     (4 Dec 2026). A pull that fails is said and the loop goes on with the code it has."""
     root = root or Path(os.environ.get('DISPATCH_CODE_ROOT') or ROOT)
-    before = _head(root)
+    before = LOADED.setdefault(str(root), _head(root))     # what this process loaded, not the head before this pull: someone else's
+    # pull in the same checkout (the coordinator works there) left the loop on old code for an hour (5 Dec 2026)
     branch = subprocess.run(['git', '-C', str(root), 'branch', '--show-current'], capture_output=True, text=True, check=False).stdout.strip()
     dirty = subprocess.run(['git', '-C', str(root), 'status', '--porcelain', '--untracked-files=no'], capture_output=True, text=True,
                            check=False).stdout.strip()
@@ -77,6 +81,8 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
     if not (os.environ.get('ORCA_TERMINAL_HANDLE') or os.environ.get('ORCA_AGENT_SESSION_ID')):
         print('dispatch loop: not inside an Orca terminal; worker-start would be refused. Use `dispatch ensure-loop`.', file=sys.stderr)
         return 2
+    code_root = Path(os.environ.get('DISPATCH_CODE_ROOT') or ROOT)
+    LOADED.setdefault(str(code_root), _head(code_root))
     n = 0
     raised = 0
     last_housekeeping = None
