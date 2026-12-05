@@ -36,5 +36,13 @@ class Research(unittest.TestCase):
         self.assertEqual(doctor.research_check(steps.Worker(agent='pi'), banned), [])
 
 
+class Renamed(unittest.TestCase):
+    def test_a_repo_github_renamed_is_one_line_naming_both(self):
+        names = {'a/belluni': 'a/braise-ai', 'a/braise-ai': 'a/braise-ai', 'a/x': 'a/x'}
+        got = doctor.renamed_repos(['a/belluni', 'a/braise-ai', 'a/x'], gh=names.get)
+        self.assertEqual(got, ['repo a/belluni is now a/braise-ai on GitHub and it is listed under both names: list it once, as '
+                               'a/braise-ai, in dispatcher.yaml'])
+
+
 if __name__ == '__main__':
     unittest.main()

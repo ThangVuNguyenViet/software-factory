@@ -841,7 +841,7 @@ class Config(unittest.TestCase):
     def test_shipped_yaml_lists_every_project_repo_and_both_machines_run(self):
         config = steps.parse(self.good())
         for repo in ('ThangVuNguyenViet/baron', 'ThangVuNguyenViet/braise', 'Braise-Lab/carehub', 'Braise-Lab/kfc', 'Braise-Lab/recsys', 'Braise-Lab/paino',
-                     'Braise-Lab/nestle-vn', 'Braise-Lab/belluni'):
+                     'Braise-Lab/nestle-vn', 'Braise-Lab/braise-ai'):
             self.assertIn(repo, config.repos)
         self.assertEqual(config.runs, {'local': 'run_9846c507a3d5', 'brother-vm': 'run_9846c507a3d5', 'my-pc': 'run_9846c507a3d5'})
         for machine in config.machines.values():

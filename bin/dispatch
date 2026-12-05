@@ -1431,6 +1431,9 @@ def main(argv=None) -> int:
                     print(f'drift: {line}')
                 for line in doctor.research_check((config.roles or {}).get('research')):    # 6 Dec 2026: agy research sessions
                     print(line)
+                for line in doctor.renamed_repos(config.repos):
+                    print(f'drift: {line}')
+                    code = 1
                 code = 1 if lines else 0
                 good, rows = machinecheck.report(config)
                 for row in rows:
