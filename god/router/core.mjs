@@ -34,7 +34,7 @@ function jsonLines(stdout) {
 
 // Returns { handled, log } . handled true => the model is skipped for this input.
 export function route(text, run, orca = null) {
-  if (text.trim() === NEEDS_YOU_NUDGE) {
+  if (text.length < 600 && text.includes(NEEDS_YOU_NUDGE)) {     // Orca may wrap an automation's prompt in its own header lines
     const results = orca ? syncNeedsYou(run, orca) : []
     return { handled: true, log: JSON.stringify({ action: 'needs-you-sync', ops: results.length, failed: results.filter((r) => !r.ok).length }) + '\n' }
   }
