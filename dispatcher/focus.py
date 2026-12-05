@@ -79,9 +79,11 @@ def page_url(page: str) -> str:
 
 
 def open_in_chrome(url: str) -> None:
-    """Chrome comes to the front with the page (owner, 2026-12-04); plain `open` when Chrome is missing."""
+    """Chrome comes to the front with the page (owner, 2026-12-04), in the tab already showing that host:port when there is one (owner, 6 Dec
+    2026: one page per port, never a second tab); plain `open` when Chrome is missing."""
+    one_tab = Path(__file__).resolve().parent.parent / 'libexec' / 'chrome-open'     # one tab per page: reuses a tab on the same host:port
     try:
-        _run(['open', '-a', 'Google Chrome', url])
+        _run([str(one_tab), url] if one_tab.exists() else ['open', '-a', 'Google Chrome', url])
     except FocusError:
         _run(['open', url])
 
