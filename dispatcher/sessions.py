@@ -28,7 +28,9 @@ This is a live session with him, not a task: no issue, no steps, no gates, and n
   dispatcher runs it through its own thread. The product repos' pre-push hook refuses a push from a branch that is not a task's.
   Before you file one, read `{sf}/bin/dispatch sessions --open --repo <owner/repo>`: when an open design session is about the same
   thing, add the idea there instead (`{sf}/bin/dispatch route "<the idea>" --repo <owner/repo> --to <its issue> --why "<one line>"
-  --from {id}`); it becomes a new round on that session's page (ADR 0026).
+  --from {id}`); it becomes a new round on that session's page (ADR 0026). When you already settled the change with the owner here,
+  file it with `--settled --decided "<his decisions, in his words>"`: it arrives grilled and goes to an implementor, and nobody asks him
+  again; when it is not settled yet, grill it here first.
 - Before you wait on a long run, send one status (`orca orchestration send --type status --subject "Waiting: <what>"`); when you are done,
   send worker_done with what came out and the issues you filed.
 '''
@@ -106,7 +108,7 @@ def open_page(state: Path, session_id: str, url: str) -> dict:
     return {'ok': True, 'opened': bool(opened), 'url': url}
 
 
-def file_change(state: Path, repo: str, change: str, origin: str, files=(), parent=None) -> dict:
+def file_change(state: Path, repo: str, change: str, origin: str, files=(), parent=None, route=None) -> dict:
     """`dispatch file-change`: a change that came out of a session becomes a step:grill issue in the owner's words, linked to where it came
     from, with the notes or screenshots named. The dispatcher starts it on its own (owner, 5 Dec 2026: every product change goes through
     an issue, the dispatcher and the task's primary thread)."""
@@ -124,6 +126,7 @@ def file_change(state: Path, repo: str, change: str, origin: str, files=(), pare
         return {'ok': False, 'error': f'not found: {", ".join(missing)}'}
     body = (f'{change}\n\nFrom: {where}.' + (f'\n\nAttached on {socket.gethostname()}:\n' + ''.join(f'- `{f}`\n' for f in attached) if attached else '')
             + (f'\n\nParent #{parent}: approved in its design session (ADR 0026); the design doc and decisions are on #{parent}.' if parent else '')
+            + (f'\n\nRoute: {route if route.startswith("route_") else "route_" + route}.' if route else '')
             + '\n\nFiled with `dispatch file-change`; the dispatcher starts it with a design session.')
     try:
         ensure_label(repo, 'step:grill')

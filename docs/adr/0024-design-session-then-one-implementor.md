@@ -9,7 +9,7 @@ supersedes: ADR 0019 for the build part ("the same thread builds")
 
 A task has two sessions of its own, one after the other:
 
-1. **Design session** (roles `grill` and `prototype`). It grills, researches, prototypes, approves the spec and, for big work, runs `/to-tickets`. It ends when it has filed the approved issue, or each ticket, with a state comment: the spec, the design doc link and the owner's decisions in his words (ADR 0023).
+1. **Design session** (roles `grill` and `prototype`). It grills, researches, prototypes, approves the spec and, for big work, runs `/to-tickets`. It files the approved issue, or each ticket, with a state comment: the spec, the design doc link and the owner's decisions in his words (ADR 0023). Amended by ADR 0026 (owner, 6 Dec 2026): it then stays open while the idea evolves, files later approvals as new tickets that arrive already approved, and ends only when the owner closes it or every ticket it filed is merged or closed. No restart for size; its cost shows in `dispatch stats`.
 2. **Implementor** (role `build`). Exactly one per ticket, started fresh at the build step. Its brief comes only from the issue: the spec, the design doc link, the state comments and, later, the PR. Every later message for the ticket goes to this implementor, resumed warm or cold: fixes, Send backs, CI failures, folded scope and verify. A new implementor starts only when Orca says the old one is gone; it is briefed from the ledger (ADR 0023) and takes the old one's place.
 
 Two more pieces belong to the implementor:

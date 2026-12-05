@@ -51,7 +51,7 @@ elif args[:2] == ['issue', 'comment']:
     i['comments'].append({'body': flag('--body'), 'url': f'https://x/issues/{i["number"]}#issuecomment-{cid}'})
     out = i['comments'][-1]['url'] + '\n'
 elif args[:2] == ['issue', 'view']:
-    out = json.dumps({'comments': issue(args[2])['comments'], 'body': issue(args[2]).get('body', '')})
+    out = json.dumps({**issue(args[2]), 'body': issue(args[2]).get('body', '')})
 elif args[:1] == ['label']:
     pass
 elif args[:2] == ['issue', 'close']:
@@ -193,6 +193,17 @@ def issue(number=7, step='grill', labels=(), title='Add the export button', body
             'comments': [*comments, *extra]}
 
 
+def stop_servers(root) -> None:
+    """End every process whose command line names `root` (a temp folder only tests use): grill and review servers they started."""
+    for name in {str(root), str(root).replace('/private/var/', '/var/')}:     # macOS: the same folder under both names
+        for pid in subprocess.run(['pgrep', '-f', name], capture_output=True, text=True, check=False).stdout.split():
+            if int(pid) != os.getpid():
+                try:
+                    os.kill(int(pid), 15)
+                except OSError:
+                    pass
+
+
 class Dispatch(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -218,12 +229,14 @@ class Dispatch(unittest.TestCase):
         self.config.write_text(yaml.safe_dump(data))
 
     def stop_ask_server(self):
-        """A tick that opens an owner page starts the ask server (a detached process); the test ends it."""
+        """A tick that opens an owner page starts the ask server and review servers (detached processes); the test ends every process
+        started on this test's folder (audit C7, owner 6 Dec 2026: tests stop what they start)."""
         for info in self.root.glob('**/ask-server.json'):
             try:
                 os.kill(int(json.loads(info.read_text())['pid']), 15)
             except (OSError, ValueError, KeyError):
                 pass
+        stop_servers(self.root)
 
     def grill_session(self, today=None, prototype=0) -> str:
         """A grill-with-ui session whose last round asks Approve spec (the check of #597 reads its state.json); `today` 'screens' and a

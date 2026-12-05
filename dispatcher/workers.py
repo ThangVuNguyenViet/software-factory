@@ -39,7 +39,7 @@ PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you gril
                  'owner\'s decisions in his words. Then stay open: the idea keeps evolving, the owner may chat with you directly and the '
                  'dispatcher sends you related ideas as new rounds. File each later approved addition as a new child ticket with '
                  '`bin/dispatch file-change "<the ticket>" --repo <repo> --from <your dispatch id> --parent <this issue>`, with its state '
-                 'comment and the design doc link. You end when the owner closes you or every ticket is merged or closed. You never build: '
+                 'comment and the design doc link; it arrives approved (no second grill) and its implementor starts. You end when the owner closes you or every ticket is merged or closed. You never build: '
                  'the build starts each ticket\'s implementor, a fresh session briefed only from its issue.\n'
                  'The design session is batch-grill-me\'s browser mode (ADR 0020, 0021, 0022): grill on a grill-with-ui page in wait '
                  'mode (this harness has no Monitor), then Visualize, then a last round that shows the design doc and asks Approve '
@@ -70,6 +70,8 @@ RETRO_BRIEF = ('You are the retro for this merged task (ADR 0025, the chief-of-s
                'in {root}/god/wiki/README.md). A claim that replaces an older one uses --supersedes eNN.\n'
                '2. The cause behind any friction: file it with `{root}/bin/dispatch file-change "<the cause and the fix>" --repo <the repo the '
                'cause lives in> --from retro:{task}`; it becomes a step:grill issue. Never fix it here.\n'
+               '3. Look wider (owner, 6 Dec 2026): for each friction cause, search the code and the briefs for the same pattern elsewhere '
+               'and put every place you find in that one issue.\n'
                'Then worker_done: first line says what happened, at most 5 bullets, ids and paths on a last Refs: line. No retro is ever '
                'run on a retro.\n')
 
@@ -159,7 +161,8 @@ def with_task_id(task: Task, text: str) -> str:
 RESEARCH_BRIEF = ('Research and scouting run as Antigravity sessions on the Mac (owner, 6 Dec 2026), never separate tasks: for each question '
                   'run `orca orchestration worker-start --agent {agent} --model {model}{on} --spec-file <spec>`, with a spec that names the '
                   'question, the markdown file the answer goes to, and that it ends with worker_done. Several questions may run in parallel; '
-                  'you judge what comes back. When `agy` fails (a banned account, no quota: `dispatch doctor` says so), use the '
+                  'you judge what comes back. A follow-up on the same question goes to that research worker while it is live '
+                  '(`orca orchestration send --to dispatch:<its id>`), not a new one. When `agy` fails (a banned account, no quota: `dispatch doctor` says so), use the '
                   'pi-subagents researcher instead, so the design session never stalls.\n')
 
 

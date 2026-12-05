@@ -19,3 +19,7 @@ The retro is one short Sonnet session on the Mac, where GOD's wiki is. It reads 
 2. **The cause of any friction.** It is filed with `bin/dispatch file-change`, which makes a step:grill issue. The retro never fixes it itself.
 
 **Replaces:** the morning of 5 Dec 2026's "a retro runs only when he asks for one", and #561's retro that opened a PR against software-factory.
+
+## Look wider (owner, 6 Dec 2026)
+
+Every retro with friction also searches the code and the briefs for the same pattern elsewhere ("whenever we find an issue, look wider") and files what it finds as one issue, with each place named.

@@ -34,7 +34,9 @@ class Route(Dispatch):
         self.seeded()
         done = self.run_cli('sessions', '--open', '--repo', REPO)
         self.assertEqual(done.returncode, 0, done.stderr)
-        rows = json.loads(done.stdout)
+        got = json.loads(done.stdout)
+        rows = got['design']
+        self.assertEqual(got['deep_dives'], [])
         self.assertEqual([r['issue'] for r in rows], [20])
         row = rows[0]
         self.assertEqual((row['topic'], row['step'], row['session'], row['design_doc']),
@@ -42,6 +44,15 @@ class Route(Dispatch):
         self.assertEqual(row['tickets'], [{'issue': 21, 'title': 'Scout reads the site', 'step': 'build', 'files': ['src/scout.ts']}])
         self.assertIn('warm', row)
         self.assertIn('last_activity', row)
+
+    def test_sessions_open_lists_a_live_deep_dive_with_how_to_resume_it(self):
+        self.seeded()
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / 'sessions.jsonl').write_text(json.dumps({'id': 's1', 'request': 'Walk me through the scout', 'repo': REPO,
+                                                              'machine': 'local', 'dispatch': 'ctx_cccccccccccc', 'run': 'run_x', 'at': 'now'}) + '\n')
+        dives = json.loads(self.run_cli('sessions', '--open', '--repo', REPO).stdout)['deep_dives']
+        self.assertEqual([(d['session'], d['topic']) for d in dives], [('ctx_cccccccccccc', 'Walk me through the scout')])
+        self.assertIn('orchestration send --to dispatch:ctx_cccccccccccc', dives[0]['resume'])
 
     def test_a_routed_idea_arrives_at_the_open_session_as_a_round_and_is_recorded(self):
         self.seeded()
@@ -71,11 +82,58 @@ class Route(Dispatch):
         self.assertEqual(rows[-1]['redirect_of'], first['route'])
         self.assertEqual(route.stats(self.home), {'routed_to_open_session': 1, 'new_session': 1, 'redirected_by_owner': 1})
 
+    def test_the_replay_asks_each_decision_again_and_the_owners_redirect_is_the_right_answer(self):
+        self.seeded()
+        first = json.loads(self.run_cli('route', 'Dark mode', '--repo', REPO, '--to', '20', '--why', 'looks related',
+                                        '--from', 'GOD chat').stdout)
+        self.run_cli('route', 'Dark mode', '--repo', REPO, '--to', 'new', '--why', 'owner: a new session', '--from', 'GOD chat',
+                     '--redirect-of', first['route'])
+        db = self.db()
+        db['classifier_answer'] = '{"to": "new", "why": "x"}'
+        (self.root / 'gh.json').write_text(json.dumps(db))
+        got = json.loads(self.run_cli('replay-routes').stdout)
+        self.assertEqual(got['new'], {'cases': 1, 'right': 1, 'misses': []})
+
     def test_routing_to_a_task_with_no_open_design_session_is_refused(self):
         self.seeded()
         done = self.run_cli('route', 'x', '--repo', REPO, '--to', '30', '--why', 'y', '--from', 'GOD chat')
         self.assertEqual(done.returncode, 1)
         self.assertIn('no open design session', done.stdout)
+
+
+class Intake(Dispatch):
+    """Audit A4: an issue filed by code (a retro cause, a failure) gets the same check GOD does, with the same facts and guidance."""
+    def seeded(self, answer):
+        self.seed(issue(**TRACKER, extra=[own(block([worker('grill', 'grill')]), 20)]),
+                  issue(**CHILD, extra=[own(block([{**worker('build', 'build'), 'dispatch': 'ctx_bbbbbbbbbbbb'}]), 21)]),
+                  issue(number=40, title='Scout misses the shop logo', body='From: retro:acme/app#21\nThe scout skips <img> in the header.'))
+        db = self.db()
+        db['classifier_answer'] = answer
+        (self.root / 'gh.json').write_text(json.dumps(db))
+
+    def test_a_code_filed_issue_goes_to_the_open_session_the_model_names_with_its_reason(self):
+        self.seeded('{"to": 20, "why": "the scout is part of the onboarding design"}')
+        done = self.run_cli('tick')
+        prompts = [c[1] for c in self.db()['calls'] if c[0] == 'classifier']
+        self.assertTrue(any(p.startswith(route.GUIDANCE[:150]) for p in prompts), prompts)      # the same guidance GOD reads
+        self.assertTrue(next(i for i in self.db()['issues'] if i['number'] == 40).get('closed'), done.stdout)
+        self.assertEqual([c for c in self.starts() if 'app-40-' in ' '.join(c)], [])
+        self.assertTrue(any('dispatch:ctx_aaaaaaaaaaaa' in c for c in self.calls('orca', 'orchestration', 'send')))
+        self.assertEqual([(r['to'], r['why']) for r in route.load(self.home)], [(20, 'the scout is part of the onboarding design')])
+
+    def test_new_starts_its_own_design_session_and_is_recorded(self):
+        self.seeded('{"to": "new", "why": "billing, not onboarding"}')
+        self.run_cli('tick')
+        self.assertFalse(next(i for i in self.db()['issues'] if i['number'] == 40).get('closed'))
+        self.assertEqual([r['to'] for r in route.load(self.home)], ['new'])
+        self.run_cli('tick')
+        self.assertEqual(len([c for c in self.db()['calls'] if c[0] == 'classifier' and c[1].startswith(route.GUIDANCE[:100])]), 1)   # asked once
+
+    def test_god_filed_and_settled_issues_skip_the_check(self):
+        self.seeded('{"to": 20, "why": "x"}')
+        self.run_cli('file-change', 'Dark mode', '--repo', REPO, '--from', 'GOD chat', '--route', 'route_abc')
+        self.run_cli('tick')
+        self.assertEqual(len([r for r in route.load(self.home)]), 1)        # only #40 was checked
 
 
 class StaysOpen(Dispatch):
@@ -106,6 +164,26 @@ class StaysOpen(Dispatch):
         self.assertIn('Parent #20', child['body'])
         tracker = next(i for i in issues if i['number'] == 20)
         self.assertIn(f'- #{child["number"]} Skip the scout', tracker['body'])
+        names = [l['name'] for l in child['labels']]
+        self.assertIn('approved:grill', names)          # approved in the open design session: nobody grills him again
+        self.assertTrue(any('"dispatch": "ctx_aaaaaaaaaaaa"' in c['body'] for c in child['comments']))   # its design session
+
+    def test_a_change_settled_with_the_owner_arrives_grilled_and_starts_an_implementor_not_a_design_session(self):
+        self.seed()
+        done = self.run_cli('file-change', 'Export as PDF from the score menu', '--repo', REPO, '--from', 'ctx_aaaaaaaaaaaa', '--settled',
+                            '--decided', 'PDF only for now; MusicXML later (owner, in the deep dive)')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        child = max(self.db()['issues'], key=lambda i: i['number'])
+        self.assertIn('approved:grill', [l['name'] for l in child['labels']])
+        self.assertTrue(any('PDF only for now' in c['body'] and 'State at grill' in c['body'] for c in child['comments']))
+        self.run_cli('tick')
+        roles = [c[c.index('--name') + 1] for c in self.starts()]
+        self.assertEqual(roles, [f'app-{child["number"]}-build'])      # an implementor, never a second design session
+
+    def test_settled_needs_the_owners_words(self):
+        self.seed()
+        done = self.run_cli('file-change', 'x', '--repo', REPO, '--from', 'ctx_aaaaaaaaaaaa', '--settled')
+        self.assertEqual(done.returncode, 2)
 
 
 if __name__ == '__main__':
