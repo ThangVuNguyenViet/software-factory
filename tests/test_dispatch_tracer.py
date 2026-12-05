@@ -189,6 +189,7 @@ class Dispatch(unittest.TestCase):
         import yaml
         data = yaml.safe_load(text)
         data['repos'] = [REPO]      # the fake gh answers every repo with the same issues
+        data['machines'].pop('my-pc', None)     # these tests are about two machines; tests/test_dispatch_machines.py covers three
         self.config.write_text(yaml.safe_dump(data))
 
     def stop_ask_server(self):
@@ -781,7 +782,7 @@ class Config(unittest.TestCase):
         for repo in ('ThangVuNguyenViet/baron', 'ThangVuNguyenViet/braise', 'Braise-Lab/carehub', 'Braise-Lab/kfc', 'Braise-Lab/recsys', 'Braise-Lab/paino',
                      'Braise-Lab/nestle-vn', 'Braise-Lab/belluni'):
             self.assertIn(repo, config.repos)
-        self.assertEqual(config.runs, {'local': 'run_9846c507a3d5', 'brother-vm': 'run_9846c507a3d5'})
+        self.assertEqual(config.runs, {'local': 'run_9846c507a3d5', 'brother-vm': 'run_9846c507a3d5', 'my-pc': 'run_9846c507a3d5'})
         for machine in config.machines.values():
             self.assertEqual(len(machine.wt_cap), len(config.repos))
 

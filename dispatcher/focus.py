@@ -59,8 +59,9 @@ def tunnel(state: Path, task, url: str, host: str = VM_HOST) -> bool:
     return True
 
 
-def close(state: Path, task, host: str = VM_HOST) -> bool:
-    """End the task's tunnel (the design session is over). False when there was none."""
+def close(state: Path, task, host: Optional[str] = None) -> bool:
+    """End the task's tunnel (the design session is over). False when there was none. The host is the machine the task ran on."""
+    host = host or getattr(task, 'machine', None) or VM_HOST
     sock = _socket(state, task)
     if not sock.exists():
         return False
