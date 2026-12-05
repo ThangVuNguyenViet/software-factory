@@ -45,7 +45,7 @@
 *{box-sizing:border-box}
 html{background:var(--rp-bg);color:var(--rp-fg)}
 body{margin:0;background:var(--rp-bg);color:var(--rp-fg);font:15px/1.55 var(--rp-sans);-webkit-font-smoothing:antialiased}
-main{max-width:1100px;margin:0 auto;padding:4px 0 24px}
+main{max-width:none;margin:0;padding:4px 12px 24px}   /* full width: no side gutters (owner, 5 Dec 2026) */
 h1,h2,h3,h4{color:var(--rp-fg);line-height:1.25;text-wrap:balance}
 h1{font-size:22px;margin:4px 0 6px}
 h2{font-size:17px;margin:28px 0 10px;padding-bottom:4px;border-bottom:1px solid var(--rp-rule-strong)}
@@ -121,10 +121,10 @@ figcaption{font-size:13px;color:var(--rp-muted-fg);margin:4px 0}
 .rp-end-after{right:6px}
 /* The PR page (review/pr-page.mjs): graphs on the left, the clicked node's diff on the right; one column on a narrow screen. */
 .nd-coverage{margin:6px 0 12px}
-.nd-split{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:16px;align-items:start}
+.nd-split{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(300px,1fr);gap:16px;align-items:start}   /* graph and text first; the diff panel is the narrow side */
 @media (max-width:900px){.nd-split{grid-template-columns:minmax(0,1fr)}}
 .nd-graph{margin:8px 0 18px}
-.nd-graph iframe{display:block;width:100%;height:520px;border:1px solid var(--rp-rule);border-radius:calc(var(--rp-radius) - 2px);background:var(--rp-card)}
+.nd-graph iframe{display:block;width:100%;height:min(78vh,820px);border:1px solid var(--rp-rule);border-radius:calc(var(--rp-radius) - 2px);background:var(--rp-card)}
 @media (max-width:900px){.nd-graph iframe{height:420px}}
 .nd-chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
 .nd-chip{font:500 13px var(--rp-sans);color:var(--rp-fg);background:var(--rp-muted);border:1px solid var(--rp-rule-strong);border-radius:999px;padding:2px 10px;cursor:pointer}
