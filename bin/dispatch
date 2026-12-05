@@ -183,6 +183,8 @@ def tick_now(config, state: Path) -> None:
         tick(config, Path(state))
         post_all(Path(state))
     except Exception as err:
+        if 'worker_cannot_coordinate_own_run' in str(err):
+            return      # a worker's own command cannot coordinate its Run; the loop ticks next (#623)
         print(f'dispatch: tick after recording failed: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
 
 
