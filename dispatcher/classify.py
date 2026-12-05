@@ -41,9 +41,19 @@ def ask(state: Path, task_id: str, kind: str, prompt: str) -> Optional[dict]:
         return None
 
 
+UI_WORDS = re.compile(r'\b(screens?|pages?|buttons?|UI|views?|layouts?|forms?|dialogs?|modals?|tabs?|menus?|widgets?|styl(?:e|es|ing)|CSS|'
+                      r'prototypes?|onboarding flow|settings (?:list|screen|page)|status line|copy)\b', re.I)
+
+
+def has_ui_words(task) -> bool:
+    """Code first: an issue that names no screen word is not UI, and the model is never asked (coordinator, 5 Dec 2026)."""
+    return bool(UI_WORDS.search(f'{task.title}\n{task.body}'))
+
+
 def ui_prompt(task) -> str:
-    return ('Does this issue change what a user sees (a screen, page, widget, layout, styling or visible copy)? A change to the backend, '
-            'data, tooling or docs only is not. Answer {"ui": true|false, "why": "<one short sentence>"}.\n\n'
+    return ('UI = screens a person sees in the product. Does this issue add or change such a screen (its layout, controls, styling or '
+            'visible copy) as its main work? A change to the backend, data, models, APIs, MCP or tool servers, scripts, tooling or docs is '
+            'not, even when a screen will later show its result. Answer {"ui": true|false, "why": "<one short sentence>"}.\n\n'
             f'Repo: {task.repo}\nTitle: {task.title}\n\n{task.body[:4000]}')
 
 

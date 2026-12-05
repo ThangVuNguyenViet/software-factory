@@ -13,6 +13,8 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
+import shlex
+import subprocess
 from pathlib import Path
 from typing import Iterable, List, Optional
 
@@ -70,13 +72,25 @@ def ui_files(paths: Iterable, globs: Iterable[str]) -> List[str]:
     return out
 
 
-def session_facts(session) -> dict:
-    """What a grill-with-ui session showed: {'ui-session': 'screens'|'prototype', 'prototype-shown': '<version>'}; empty when neither."""
+def _read_state(session, machine: Optional[str]) -> Optional[dict]:
+    path = Path(session).expanduser() / 'state.json'
+    try:
+        if path.exists() or not machine or machine == 'local':
+            return json.loads(path.read_text())
+        done = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', machine, f'cat {shlex.quote(str(path))}'],
+                              capture_output=True, text=True, check=False, timeout=30)
+        return json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def session_facts(session, machine: Optional[str] = None) -> dict:
+    """What a grill-with-ui session showed: {'ui-session': 'screens'|'prototype', 'prototype-shown': '<version>'}; empty when neither.
+    The session may live on another machine (a VM worker's design session): its state.json is read over ssh."""
     if not session:
         return {}
-    try:
-        state = json.loads((Path(session).expanduser() / 'state.json').read_text())
-    except (OSError, ValueError):
+    state = _read_state(session, machine)
+    if not isinstance(state, dict):
         return {}
     out = {}
     visual = state.get('visual') if isinstance(state.get('visual'), dict) else {}

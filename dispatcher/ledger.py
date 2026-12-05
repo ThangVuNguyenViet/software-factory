@@ -107,14 +107,41 @@ def gh(*args) -> str:
 
 
 def parse_block(comments) -> Tuple[tuple, dict, Optional[int]]:
+    """The task's workers block. An issue that got two (a write from a stale copy of the task, carehub#1162, 5 Dec 2026) reads as one:
+    the workers of every block in order, each dispatch once, and the artifacts merged; the first comment stays the one written."""
+    workers, artifacts, first = [], {}, None
     for c in comments:
         if WORKERS_MARK in c.get('body', ''):
             m = re.search(r'```json\n(.*?)\n```', c['body'], re.S)
             data = json.loads(m.group(1)) if m else {}
             cid = re.search(r'issuecomment-(\d+)', c.get('url', ''))
-            workers = tuple(WorkerRef(**{**w, 'sent': tuple(w.get('sent', ())), 'finished': tuple(w.get('finished', ()))}) for w in data.get('workers', []))
-            return workers, data.get('artifacts', {}), int(cid.group(1)) if cid else None
-    return (), {}, None
+            if first is None:
+                first = int(cid.group(1)) if cid else None
+            seen = {w.dispatch for w in workers}
+            workers += [WorkerRef(**{**w, 'sent': tuple(w.get('sent', ())), 'finished': tuple(w.get('finished', ()))})
+                        for w in data.get('workers', []) if w.get('dispatch') not in seen]
+            artifacts.update(data.get('artifacts', {}))
+    return tuple(workers), artifacts, first
+
+
+PARENT = re.compile(r'\bparent\s+#(\d+)\b', re.I)
+
+
+def parent_of(task) -> Optional[int]:
+    """The parent issue a /to-tickets child names ("parent #1153")."""
+    m = PARENT.search(f'{task.title}\n{task.body}')
+    return int(m.group(1)) if m else None
+
+
+def trackers(tasks) -> set:
+    """Ids of /to-tickets parents: an issue whose body lists child issues that name it as their parent is a tracker, not a task
+    (carehub#1153, 5 Dec 2026). The children run; the parent stays off the queue."""
+    out = set()
+    for t in tasks:
+        listed = {int(n) for n in re.findall(r'#(\d+)', t.body or '')}
+        if any(c.repo == t.repo and c.number in listed and parent_of(c) == t.number for c in tasks):
+            out.add(t.id)
+    return out
 
 
 def parse_asks(comments) -> Tuple[tuple, frozenset]:
@@ -321,6 +348,11 @@ def _relabel(task: Task, to: str, note: str) -> Task:
     gh(*args)
     gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: {task.step} -> {to}: {note}')
     return replace(task, step=to, step_labels=(to,))
+
+
+def approve_from_parent(task: Task, parent: str, today: Optional[str] = None) -> Task:
+    """The prototype approval a child inherits from the parent's design session, where the owner saw the prototype and approved the spec."""
+    return _approve(task, 'prototype', f'Approved with the spec in the design session of {parent}, which drew the prototype', 'owner', today)
 
 
 def record_approval(task: Task, gate: str, answer: str, by: str, config: stepmod.Config, today: Optional[str] = None) -> Task:

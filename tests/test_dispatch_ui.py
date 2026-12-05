@@ -136,3 +136,53 @@ class UiPr(Dispatch):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OnboardingRegression(Dispatch):
+    """carehub#1153-1162, 5 Dec 2026: children of a design session that drew the prototypes were sent to a second prototype, a
+    backend task was guessed UI, a second prototype session started, and the parent sat in the queue as a task."""
+
+    def parent(self, session):
+        block = {'body': ledger.WORKERS_MARK + '\n```json\n' + json.dumps({'workers': [], 'artifacts': {'grill-session': str(session)}})
+                 + '\n```', 'url': 'https://x/issues/3#issuecomment-31'}
+        return issue(number=3, title='Onboarding v1 (design session)', body='Tickets: #7 scout pipeline, #8 batch move', extra=[block])
+
+    def child(self, number=7, title='Scout pipeline', body='Build the scout. parent #3', step='grill'):
+        return issue(number=number, step=step, labels=['approved:grill'], title=title, body=body)
+
+    def session(self, kind='prototype'):
+        d = self.root / 'session'
+        d.mkdir(exist_ok=True)
+        (d / 'state.json').write_text(json.dumps({'visual': {'kind': kind, 'version': 1}}))
+        return d
+
+    def test_the_parent_sessions_prototype_covers_the_child_and_it_goes_to_build_with_one_session(self):
+        self.seed(self.parent(self.session()), self.child())
+        for _ in range(3):
+            done = self.run_cli('tick')
+        self.assertIn('approved:prototype', self.labels(7))
+        self.assertIn('step:build', self.labels(7), done.stdout)
+        self.assertEqual(len(self.starts()), 1, self.started_names())          # one session for the task, never a prototype of its own
+        self.assertNotIn('prototype', ' '.join(self.started_names()))
+        self.assertFalse([c for c in self.db()['calls'] if c[0] == 'classifier'])
+
+    def test_the_parent_is_a_tracker_and_never_runs(self):
+        self.seed(self.parent(self.session()), self.child())
+        self.run_cli('tick')
+        self.assertFalse([a for a in self.actions(self.run_cli('tick')) if a.get('task', '').endswith('#3')])
+        self.assertNotIn('3', ' '.join(self.started_names()).replace('-7-', ''))
+
+    def test_a_backend_task_with_no_screen_word_is_not_ui_and_the_model_is_not_asked(self):
+        self.seed(self.child(title='Offline model work moves to the Batch API', body='Submit and collect batches for the nightly loop.'))
+        self.run_cli('tick')
+        self.assertFalse([c for c in self.db()['calls'] if c[0] == 'classifier'])
+        self.assertIn('step:build', self.labels(7))
+
+    def test_two_workers_blocks_read_as_one_and_no_second_session_starts(self):
+        first = {'body': ledger.WORKERS_MARK + '\n```json\n' + json.dumps({'workers': [], 'artifacts': {'fold-guess': 'none'}}) + '\n```',
+                 'url': 'https://x/issues/7#issuecomment-41'}
+        second = worker_block((PRIMARY, 'prototype', 'prototype'))
+        task = ledger.parse_task(REPO, issue(step='prototype', labels=['approved:grill'], extra=[first, second]))
+        self.assertEqual([w.dispatch for w in task.workers], [PRIMARY])
+        self.assertEqual(task.workers_comment, 41)
+        self.assertEqual(task.artifacts.get('fold-guess'), 'none')

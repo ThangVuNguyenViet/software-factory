@@ -206,9 +206,10 @@ def tick(config, state: Path) -> int:
     rows = gate.orca_rows(config)
     heads = gate.pr_heads(sorted({t.repo for t in tasks if t.artifacts.get('pr')})) if rows is not None else {}
     folded = fold_new(tasks, state, config)
+    parents = ledger.trackers(tasks)      # a /to-tickets parent whose children are filed is a tracker, not a task
     kept, counts = {}, {'checked': 0, 'changed': 0, 'skipped': 0}
     for task in tasks:
-        if task.id in folded:
+        if task.id in folded or task.id in parents:
             continue
         fp = gate.fingerprint(task, heads, rows) if rows is not None else None
         before = (data.get('tasks') or {}).get(task.id) or {}
@@ -253,7 +254,10 @@ def fold_new(tasks, state: Path, config=None) -> set:
             hit = fold.target(task, [t for t in tasks if t.id not in done], lambda t: [f.get('path', f) if isinstance(f, dict) else f for f in pr_files(t)],
                               known)
             if not hit:
-                hit = guess_fold(task, [t for t in tasks if t.id not in done], known, state)
+                hit, task = guess_fold(task, [t for t in tasks if t.id not in done], known, state)
+                for i, t in enumerate(tasks):     # the block it wrote: a stale copy wrote a second one (carehub#1162, 5 Dec 2026)
+                    if t.id == task.id:
+                        tasks[i] = task
             if not hit:
                 continue
             into, files = hit
@@ -283,15 +287,15 @@ def guess_fold(task, tasks, known, state: Path):
     """An issue that names no file of the repo: code cannot tell whether it belongs to an open task, so the cheap model is asked once
     (fold-guess, kept on the issue), and only when there is an open task it could join."""
     if dryrun.active() or 'fold-guess' in task.artifacts or any(known(p) for p in fold.paths(f'{task.title}\n{task.body}')):
-        return None
+        return None, task
     candidates = fold.candidates(task, tasks)
     if not candidates:
-        return None
+        return None, task
     got = classify.ask(state, task.id, 'fold', classify.fold_prompt(task, candidates)) or {}
     pick = next((t for t in candidates if str(t.number) == str(got.get('task'))), None)
-    ledger.record_artifacts(task, {'fold-guess': f'#{pick.number}' if pick else 'none', 'fold-guess-why': str(got.get('why') or 'no answer')[:300]})
+    task = ledger.record_artifacts(task, {'fold-guess': f'#{pick.number}' if pick else 'none', 'fold-guess-why': str(got.get('why') or 'no answer')[:300]})
     said(task, 'classify', what='fold', answer=pick.id if pick else 'none')
-    return (pick, {f'the same change ({cards.clip(str(got.get("why") or ""), 120)})'}) if pick else None
+    return ((pick, {f'the same change ({cards.clip(str(got.get("why") or ""), 120)})'}) if pick else None), task
 
 
 STOPPED_NOW = set()     # tasks this tick stopped itself (the list read at the start of the tick does not show the label yet)
@@ -423,12 +427,44 @@ def note_ui_files(task, files):
     return replace(task, ui=ui.from_artifacts(task.artifacts))
 
 
+def parent_session(task, tasks):
+    """A /to-tickets child approved in its parent's design session: what that session showed (screens, the prototype the owner saw),
+    read from the parent's grill-with-ui state.json on the parent's machine. Empty when the child has a session of its own or none is
+    found."""
+    if 'grill' not in task.approvals or 'ui-session' in task.artifacts:
+        return {}
+    number = ledger.parent_of(task)
+    parent = next((t for t in tasks if t.repo == task.repo and t.number == number), None) if number else None
+    if parent is None or not parent.artifacts.get('grill-session'):
+        return {}
+    return {**ui.session_facts(parent.artifacts['grill-session'], parent.machine), 'design-session-of': f'#{number}'}
+
+
+def inherit_design(task, tasks, config):
+    """The parent's design session drew the prototype and the owner approved the spec there (batch-grill-me, ADR 0021): the child's
+    approved:grill covers the prototype too, so it goes straight to build; no second prototype is asked for (carehub#1154-1162,
+    5 Dec 2026)."""
+    if dryrun.active():
+        return task
+    facts = parent_session(task, tasks)
+    if not facts.get('ui-session'):
+        return task
+    task = ledger.record_artifacts(task, facts)
+    if facts.get('prototype-shown') and 'prototype' not in task.approvals:
+        task = ledger.approve_from_parent(task, facts['design-session-of'])
+    say(task, 'inherit-design', parent=facts['design-session-of'], showed=facts['ui-session'])
+    return replace(task, ui=ui.from_artifacts(task.artifacts))
+
+
 def guess_ui(task, config, state: Path):
     """The grill is approved and no fact says whether the task has screens (no design-session fact, no PR): the cheap model is asked
     once and its answer kept (ui-guess); the PR's files override it later. Anything code can decide never reaches the model."""
     if task.step != 'grill' or 'grill' not in task.approvals or dryrun.active() \
             or any(k in task.artifacts for k in ('ui-session', 'ui-files', 'ui-guess', 'pr')):
         return task
+    if not classify.has_ui_words(task):
+        task = ledger.record_artifacts(task, {'ui-guess': 'no', 'ui-guess-why': 'no screen named in the issue (code)'})
+        return replace(task, ui=ui.from_artifacts(task.artifacts))
     got = classify.ask(state, task.id, 'ui', classify.ui_prompt(task)) or {}
     yes = got.get('ui') is True
     task = ledger.record_artifacts(task, {'ui-guess': 'yes' if yes else 'no', 'ui-guess-why': str(got.get('why') or 'no answer')[:300]})
@@ -711,6 +747,7 @@ def tick_task(task, config, state, tasks=()) -> int:
     if len(task.step_labels) > 1:
         say(task, 'wait', why=f'{len(task.step_labels)} step labels: {", ".join(task.step_labels)}')
         return 0
+    task = inherit_design(task, tasks, config)
     task = guess_ui(task, config, state)
     task, back = back_to_gate(task, config, f'{task.step} set without approval; back at the gate')
     if back:
