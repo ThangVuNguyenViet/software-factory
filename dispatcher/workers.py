@@ -271,6 +271,8 @@ def start(task: Task, role: str, step: str, worker, machine: str, run, state: Pa
         cmd += ['--on', machine]    # the VM's own Orca; never --item, which is a Mac item number (ADR 0002)
     if run:
         cmd += ['--run', run]
+    if run and machine == 'local':
+        _orca(['orchestration', 'run-use', '--id', run])    # the Run first, every time (ADR 0004): else consumer_fenced (#618)
     out = _orca(cmd)
     ctx = re.search(r'ctx_[0-9a-f]+', out)
     if not ctx:

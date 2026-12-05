@@ -8,7 +8,7 @@
     { "name": "UI audit tests", "run": "cd ui && pnpm install --frozen-lockfile --silent && node --test", "static": true },
     { "name": "ruff format", "run": "uvx ruff@0.17.4 format --check .", "static": true },
     { "name": "design diff", "run": "cd design && pnpm install --frozen-lockfile --silent && node --test", "static": true },
-    { "name": "tests", "run": "python3 -m unittest discover -s tests -p 'test_*.py'" },
+    { "name": "tests", "run": "python3 tests/run_all.py" },
     { "name": "ticket loop", "run": "cd loop/scripts && uv run -q --no-project --with pyyaml python -m unittest test_loop test_loop_text test_after_merge test_eligibility" },
     { "name": "GOD spawn gate", "run": "node --test tests/spawn-gate.test.mjs", "paths": ["tests/spawn-gate.test.mjs"] },
     { "name": "Pi git guardrail", "run": "node --test hooks/pi/git-guardrail.test.mjs", "paths": ["hooks/"] },

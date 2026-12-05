@@ -50,7 +50,10 @@ class NoActions(unittest.TestCase):
             self.assertEqual(local_ci.main(['no-actions', '--root', folder]), 0)  # advisory since 2026-12-03 (owner)
 
     def test_this_repository_has_none(self):
-        self.assertEqual(local_ci.workflows_in(ROOT), [])
+        # sync-main.yml is the one workflow, and it runs on this Mac's own runner (owner, 2026-12-03), never on GitHub's.
+        found = local_ci.workflows_in(ROOT)
+        self.assertEqual(found, ['.github/workflows/sync-main.yml'])
+        self.assertIn('self-hosted', (ROOT / found[0]).read_text())
 
 
 class OnAPullRequest(unittest.TestCase):

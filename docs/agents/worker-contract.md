@@ -13,7 +13,7 @@ pointing here and does not repeat these rules.
 - One task is one PR (`gh pr create`, ready, never a draft). Never merge it: the person merges.
 - Build on the existing code. Name the base files you extend in the PR and show Reuse: lines kept against lines new, measured.
 - Before you open the PR, rebase on origin/main (other workers touch nearby code) and run the tests
-  (`python3 -m unittest discover -s tests` here). Name any failure that also fails on main.
+  (`python3 tests/run_all.py` here). Name any failure that also fails on main.
 
 ## Your PR's review page
 
