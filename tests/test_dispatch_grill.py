@@ -76,8 +76,8 @@ class GrillCard(Dispatch):
         data = json.loads(path.read_text())
         data['full_at'] = 0                                             # the full pass ticks it and still leaves the card alone
         path.write_text(json.dumps(data))
-        again = self.actions(self.run_cli('tick'))
-        self.assertEqual(again[0]['written'], False)
+        self.assertNotIn('post-card', [a['action'] for a in self.actions(self.run_cli('tick'))])   # an unchanged card is not logged
+        self.assertTrue(self.home.joinpath('outbox').exists())
 
     def test_grill_card_function_has_no_asks_even_without_a_page(self):
         task = ledger.parse_task(REPO, issue())

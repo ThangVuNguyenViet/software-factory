@@ -769,7 +769,8 @@ def tick_task(task, config, state, tasks=()) -> int:
         elif isinstance(act, steps.PostCard):
             task = fetch_page(task)
             wrote = cards.write(state / 'outbox', task, cards.gate_card(task, act.gate), config.format)
-            say(task, 'post-card', gate=act.gate, file=str(cards.path_for(state / 'outbox', task)), written=wrote)
+            if wrote:                          # an unchanged card is no news: the loop log says only what moved
+                say(task, 'post-card', gate=act.gate, file=str(cards.path_for(state / 'outbox', task)), written=wrote)
             url = open_for_owner(task, act.gate, state)
             if act.gate == 'prototype' and not dryrun.active():
                 prototype_ask(task, state)

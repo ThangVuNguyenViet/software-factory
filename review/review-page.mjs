@@ -45,7 +45,7 @@ export function defaultFiles(root = ROOT) {
   try {
     pages = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '*.html', '*.htm'], { cwd: root, encoding: 'utf8' }).split('\n')
   } catch (err) {
-    // never silent: a missing import here once made the check read only the templates for weeks (#614)
+    // never silent: a missing import here once made the check read only the templates for weeks (sf issue 614)
     console.error(`review-page check: could not list the repository's pages (${err.message}); checking the templates only`)
     pages = []
   }
