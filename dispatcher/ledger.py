@@ -152,9 +152,15 @@ def trackers(tasks) -> set:
     out = set()
     for t in tasks:
         listed = {int(n) for n in re.findall(r'#(\d+)', t.body or '')}
-        if any(c.repo == t.repo and c.number in listed and parent_of(c) == t.number for c in tasks):
-            out.add(t.id)
+        if t.artifacts.get('tracker') or any(c.repo == t.repo and c.number in listed and parent_of(c) == t.number for c in tasks):
+            out.add(t.id)       # once a tracker, always (its block says so): its last ticket merging must not make it a task again
     return out
+
+
+def finished_trackers(tasks) -> list:
+    """Trackers whose every ticket is merged or closed (no open child left): their design session ends (ADR 0026)."""
+    open_kids = {(c.repo, parent_of(c)) for c in tasks if parent_of(c)}
+    return [t for t in tasks if t.id in trackers(tasks) and t.artifacts.get('tracker') and (t.repo, t.number) not in open_kids]
 
 
 def parse_asks(comments) -> Tuple[tuple, frozenset]:

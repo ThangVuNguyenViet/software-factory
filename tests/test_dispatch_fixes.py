@@ -65,9 +65,10 @@ class Fixes(FrontDesk):
         self.escalate(ENOTFOUND)
         self.assertEqual(len(self.fixes()), 1)
         self.assertNotIn('step:grill', [l['name'] for l in self.fixes()[0]['labels']])   # outside the factory: a log ticket
+        self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), 2)     # audit A3: the repeat goes back to the task's session
         self.escalate(ENOTFOUND)
         self.assertEqual(len(self.fixes()), 1)
-        self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), 1)
+        self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), 2)
 
     def test_a_failure_inside_a_fix_run_files_and_starts_nothing(self):
         self.fix_task()

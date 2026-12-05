@@ -38,6 +38,8 @@ elif args[:2] == ['issue', 'create']:
     out = f'https://github.com/x/issues/{n}\n'
 elif args[:2] == ['issue', 'edit']:
     i = issue(args[2])
+    if flag('--body') is not None:
+        i['body'] = flag('--body')
     names = [l['name'] for l in i['labels']]
     names = [n for n in names if n not in flags('--remove-label')] + flags('--add-label')
     i['labels'] = [{'name': n} for n in dict.fromkeys(names)]
@@ -49,7 +51,7 @@ elif args[:2] == ['issue', 'comment']:
     i['comments'].append({'body': flag('--body'), 'url': f'https://x/issues/{i["number"]}#issuecomment-{cid}'})
     out = i['comments'][-1]['url'] + '\n'
 elif args[:2] == ['issue', 'view']:
-    out = json.dumps({'comments': issue(args[2])['comments']})
+    out = json.dumps({'comments': issue(args[2])['comments'], 'body': issue(args[2]).get('body', '')})
 elif args[:1] == ['label']:
     pass
 elif args[:2] == ['issue', 'close']:
@@ -135,6 +137,8 @@ elif cmd == ['orchestration', 'worker-list']:
         sys.stderr.write('worker-list unavailable'); sys.exit(1)
     print(json.dumps({'ok': True, 'result': {'workers': [{'dispatchId': k, 'state': v.get('state'), 'liveness': v.get('liveness'),
                                                           'stage': v.get('stage')} for k, v in o['workers'].items()]}}))
+elif cmd == ['orchestration', 'worker-stop']:
+    save()
 elif cmd == ['terminal', 'switch']:
     save()
     if (flag('--terminal') or '').startswith('structworker_'):

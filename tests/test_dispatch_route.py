@@ -1,0 +1,112 @@
+"""GOD decides where an idea goes (owner, 6 Dec 2026; ADR 0026): code gives the facts (`dispatch sessions --open`), carries the decision out
+(`dispatch route`: a new round for the open design session) and records it with GOD's reason; an owner redirect is recorded against the
+decision. A design session stays open after filing its tickets, files later approvals as children, and ends when every ticket is done.
+No test here pins which session an idea must go to."""
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'tests'))
+from dispatcher import route  # noqa: E402
+from test_dispatch_merge import block, pr, worker  # noqa: E402
+from test_dispatch_tracer import REPO, Dispatch, issue  # noqa: E402
+
+
+def own(b, n):
+    return {**b, 'url': f'https://x/issues/{n}#issuecomment-{n}55'}    # each issue's block has its own comment url
+
+TRACKER = dict(number=20, step='grill', labels=['approved:grill'], title='Onboarding: the whole flow', body='Design doc.\n- #21 Scout\n')
+CHILD = dict(number=21, step='build', labels=['approved:grill'], title='Scout reads the site', body='Parent #20: approved in its design session.')
+
+
+class Route(Dispatch):
+    def seeded(self):
+        self.seed(issue(**TRACKER, extra=[block([worker('grill', 'grill')], {'grill-page': 'http://127.0.0.1:5/'})]),
+                  issue(**CHILD, extra=[block([{**worker('build', 'build'), 'dispatch': 'ctx_bbbbbbbbbbbb'}], {'pr': '12'})]),
+                  issue(number=30, step='build', labels=['approved:grill'], title='Fix the header', extra=[block([worker('build', 'build')])]),
+                  prs={'12': pr(files=('src/scout.ts',))})
+
+    def test_sessions_open_lists_the_tracker_with_its_tickets_and_files_and_not_a_task_at_build(self):
+        self.seeded()
+        done = self.run_cli('sessions', '--open', '--repo', REPO)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        rows = json.loads(done.stdout)
+        self.assertEqual([r['issue'] for r in rows], [20])
+        row = rows[0]
+        self.assertEqual((row['topic'], row['step'], row['session'], row['design_doc']),
+                         ('Onboarding: the whole flow', 'tickets filed', 'ctx_aaaaaaaaaaaa', 'http://127.0.0.1:5/'))
+        self.assertEqual(row['tickets'], [{'issue': 21, 'title': 'Scout reads the site', 'step': 'build', 'files': ['src/scout.ts']}])
+        self.assertIn('warm', row)
+        self.assertIn('last_activity', row)
+
+    def test_a_routed_idea_arrives_at_the_open_session_as_a_round_and_is_recorded(self):
+        self.seeded()
+        done = self.run_cli('route', 'Let the seller skip the scout', '--repo', REPO, '--to', '20', '--why', 'same onboarding flow',
+                            '--from', 'GOD chat')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out = json.loads(done.stdout)
+        self.assertIn('Sent to the design session of', out['line'])
+        sends = [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
+        self.assertEqual(len(sends), 1)
+        body = Path(sends[0][sends[0].index('--body-file') + 1]).read_text()
+        self.assertIn('new round', body)
+        self.assertIn('--parent 20', body)
+        twenty = next(i for i in self.db()['issues'] if i['number'] == 20)
+        self.assertTrue(any('Let the seller skip the scout' in c['body'] for c in twenty['comments']))
+        rows = route.load(self.home)
+        self.assertEqual([(r['to'], r['why']) for r in rows], [(20, 'same onboarding flow')])
+
+    def test_a_redirect_is_recorded_against_the_decision_it_corrects(self):
+        self.seeded()
+        first = json.loads(self.run_cli('route', 'Dark mode', '--repo', REPO, '--to', '20', '--why', 'looks related',
+                                        '--from', 'GOD chat').stdout)
+        again = self.run_cli('route', 'Dark mode', '--repo', REPO, '--to', 'new', '--why', 'owner: a new session',
+                             '--from', 'GOD chat', '--redirect-of', first['route'])
+        self.assertEqual(again.returncode, 0, again.stderr)
+        rows = route.load(self.home)
+        self.assertEqual(rows[-1]['redirect_of'], first['route'])
+        self.assertEqual(route.stats(self.home), {'routed_to_open_session': 1, 'new_session': 1, 'redirected_by_owner': 1})
+
+    def test_routing_to_a_task_with_no_open_design_session_is_refused(self):
+        self.seeded()
+        done = self.run_cli('route', 'x', '--repo', REPO, '--to', '30', '--why', 'y', '--from', 'GOD chat')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('no open design session', done.stdout)
+
+
+class StaysOpen(Dispatch):
+    def test_the_tracker_is_marked_and_its_session_ends_when_every_ticket_is_done(self):
+        self.seed(issue(**TRACKER, extra=[own(block([worker('grill', 'grill')]), 20)]),
+                  issue(**CHILD, extra=[own(block([{**worker('build', 'build'), 'dispatch': 'ctx_bbbbbbbbbbbb'}]), 21)]))
+        self.run_cli('tick')
+        twenty = next(i for i in self.db()['issues'] if i['number'] == 20)
+        self.assertFalse(twenty.get('closed'))
+        self.assertTrue(any('"tracker": "yes"' in c['body'] for c in twenty['comments']))
+        self.assertEqual(self.calls('orca', 'orchestration', 'worker-stop'), [])
+        db = self.db()
+        db['issues'] = [i for i in db['issues'] if i['number'] != 21]      # its last ticket merged: off the open list
+        next(i for i in db['issues'] if i['number'] == 20)['updatedAt'] = '2026-12-06T10:00:00Z'     # GitHub moves it on the block edit
+        (self.root / 'gh.json').write_text(json.dumps(db))
+        done = self.run_cli('tick')
+        self.assertTrue(next(i for i in self.db()['issues'] if i['number'] == 20).get('closed'), done.stderr)
+        self.assertEqual(len(self.calls('orca', 'orchestration', 'worker-stop')), 1, done.stdout)
+        self.assertEqual([c for c in self.starts() if '-20-' in ' '.join(c)], [])     # the tracker never became a task again
+
+    def test_a_later_approval_is_filed_as_a_child_listed_on_the_tracker(self):
+        self.seed(issue(**TRACKER, extra=[block([worker('grill', 'grill')])]))
+        done = self.run_cli('file-change', 'Skip the scout for a seller with no site', '--repo', REPO, '--from', 'ctx_aaaaaaaaaaaa',
+                            '--parent', '20')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        issues = self.db()['issues']
+        child = max(issues, key=lambda i: i['number'])
+        self.assertIn('Parent #20', child['body'])
+        tracker = next(i for i in issues if i['number'] == 20)
+        self.assertIn(f'- #{child["number"]} Skip the scout', tracker['body'])
+
+
+if __name__ == '__main__':
+    unittest.main()

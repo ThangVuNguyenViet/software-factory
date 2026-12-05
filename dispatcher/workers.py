@@ -34,10 +34,13 @@ def _wake(kind: str, task_id, **row) -> None:
         gate.log(LOG_STATE, kind, task=task_id, **row)
 
 
-PRIMARY_BRIEF = ('You are this task\'s design session (ADR 0024): you grill, research, prototype, approve the spec and, for big work, run '
-                 '/to-tickets. You end when the approved issue (or each ticket) is filed with its state comment: the spec, the design doc '
-                 'link and the owner\'s decisions in his words. You never build: the build starts the ticket\'s implementor, a fresh '
-                 'session briefed only from the issue. The owner may open this session any time.\n'
+PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you grill, research, prototype, approve the spec and, for big work, run '
+                 '/to-tickets. File the approved issue (or each ticket) with its state comment: the spec, the design doc link and the '
+                 'owner\'s decisions in his words. Then stay open: the idea keeps evolving, the owner may chat with you directly and the '
+                 'dispatcher sends you related ideas as new rounds. File each later approved addition as a new child ticket with '
+                 '`bin/dispatch file-change "<the ticket>" --repo <repo> --from <your dispatch id> --parent <this issue>`, with its state '
+                 'comment and the design doc link. You end when the owner closes you or every ticket is merged or closed. You never build: '
+                 'the build starts each ticket\'s implementor, a fresh session briefed only from its issue.\n'
                  'The design session is batch-grill-me\'s browser mode (ADR 0020, 0021, 0022): grill on a grill-with-ui page in wait '
                  'mode (this harness has no Monitor), then Visualize, then a last round that shows the design doc and asks Approve '
                  'spec / Change / Hold. Every task is grilled (ADR 0013): a small one is one round, and you never ask whether to skip the grill. '
@@ -443,6 +446,11 @@ def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> None:
     """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004)."""
     _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file)])
     _wake('send', task_id, why=subject[:200])
+
+
+def stop(ref: WorkerRef) -> None:
+    """End a worker: a design session whose tickets are all merged or closed (ADR 0026)."""
+    _orca(['orchestration', 'worker-stop', '--dispatch', ref.dispatch])
 
 
 def reply(message_id: str, text: str) -> None:
