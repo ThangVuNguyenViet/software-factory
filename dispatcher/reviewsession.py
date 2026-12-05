@@ -259,7 +259,8 @@ def run(session: Path, thread_file, on_answer, on_comment, on_pull: Optional[Cal
 def start_server(session: Path) -> dict:
     """`server.mjs serve --detach`: prints the ready line with the page's url; reuses a server already up for this session."""
     done = subprocess.run([node(), str(grill_home() / 'server.mjs'), 'serve', '--session', str(session), '--detach'],
-                          capture_output=True, text=True, check=False, env={**os.environ, 'GRILL_HOME': str(Path(session).parent)})
+                          capture_output=True, text=True, check=False, env={**{k: v for k, v in os.environ.items() if k not in ('ORCA_TERMINAL_HANDLE', 'ORCA_ENVIRONMENT')},
+                                'GRILL_HOME': str(Path(session).parent)})   # the server would record this process's terminal over the worker's
     for line in done.stdout.splitlines():
         try:
             got = json.loads(line)

@@ -256,6 +256,7 @@ class Open(Dispatch):
 
     def run_cli(self, *args, **kw):
         os.environ['GRILL_WITH_UI'] = str(reviewsession.grill_home())
+        os.environ['ORCA_CLI_COMMAND'] = str(self.bin / 'orca')     # the server's Open in Orca runs the fake, never the real orca
         return super().run_cli(*args, **kw)
 
     def serve(self, workers=True, page_name='index.html'):
@@ -338,22 +339,28 @@ class Open(Dispatch):
 
     def test_a_chat_worker_opens_its_worktree(self):
         # owner, 5 Dec 2026: Open in Orca did nothing for a chat worker, which is not a terminal
-        url = self.serve()
+        page = self.root / 'page'
+        page.mkdir()
+        (page / 'index.html').write_text('<html><body>x</body></html>')
+        self.seed(issue(step='merge-gate', labels=['approved:grill'],
+                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': str(page)})]), prs={'12': pr()})
         db = self.db()
         db['orca'] = {'bound': {}, 'screens': {}, 'workers': {'ctx_aaaaaaaaaaaa': {
             'liveness': 'live', 'stage': 'input_accepted', 'terminal': 'structworker_1',
             'workspace': 'repo1::/Users/x/Workspace/app/worktrees/app/app-7-build'}}}
         self.state_file.write_text(json.dumps(db))
-        out = post(url + 'open-worker', {})[1]
-        self.assertTrue(out['ok'], out)
+        self.run_cli('tick')
+        url = self.calls('open')[0][-1]
+        code, out = post(url + 'open-agent', {})
+        self.assertEqual(code, 200, out)
         act = self.calls('orca', 'worktree', 'activate')
         self.assertEqual(len(act), 1)
         self.assertIn('path:/Users/x/Workspace/app/worktrees/app/app-7-build', act[0])
 
     def test_the_page_has_an_open_in_orca_button_that_raises_orca(self):
         url = self.serve()
-        self.assertIn('Open in Orca', urllib.request.urlopen(url).read().decode())
-        post(url + 'open-worker', {})
+        self.assertIn('open-agent', urllib.request.urlopen(url).read().decode())
+        self.assertTrue(post(url + 'open-agent', {})[1]['ok'])
         if sys.platform == 'darwin':
             self.assertEqual(len(self.calls('open', '-a', 'Orca')), 1)
 
