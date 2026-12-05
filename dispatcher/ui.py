@@ -3,7 +3,7 @@ the repo's ship.json `ui.globs` (default globs when a repo has none) matched aga
 (grill-with-ui state.json: `today.kind == "screens"` or a prototype visual). The `ui` label is written for people to see; nothing reads it.
 
 Artifacts in the task's workers block (written by code only):
-  ui-session       'screens' | 'prototype'   the design session showed screens or drew a prototype (grill-ready, approve)
+  ui-session       'prototype'   the design session drew a prototype the owner saw (grill-ready, approve); Today screens never count
   prototype-shown  '<version>'               the session's prototype the owner saw before Approve spec (covers the prototype gate)
   ui-files         'a.tsx,b.css' | ''        UI files the PR changes, '' for none (the tick reads the PR; the PR's files decide)
   ui-guess         'yes' | 'no'              the cheap model's answer before any fact (dispatcher/classify.py), with ui-guess-why
@@ -88,7 +88,7 @@ def _read_state(session, machine: Optional[str]) -> Optional[dict]:
 
 
 def session_facts(session, machine: Optional[str] = None) -> dict:
-    """What a grill-with-ui session showed: {'ui-session': 'screens'|'prototype', 'prototype-shown': '<version>'}; empty when neither.
+    """What a grill-with-ui session showed: {'ui-session': 'prototype', 'prototype-shown': '<version>'}; empty when it drew none.
     The session may live on another machine (a VM worker's design session): its state.json is read over ssh."""
     if not session:
         return {}
@@ -101,8 +101,8 @@ def session_facts(session, machine: Optional[str] = None) -> dict:
     if visual.get('kind') == 'prototype' and int(visual.get('version') or 0) >= 1:
         out['ui-session'] = 'prototype'
         out['prototype-shown'] = str(visual.get('version'))
-    elif today.get('kind') == 'screens':
-        out['ui-session'] = 'screens'
+    # The Today view's current screens are context every page shows (AGENTS.md), never evidence the task changes a screen: paino#144, a
+    # research survey, went to the prototype step on 6 Dec 2026 because its page showed today's app. Only a drawn prototype counts.
     return out
 
 

@@ -43,7 +43,7 @@ class Globs(unittest.TestCase):
             (Path(d) / 'state.json').write_text(json.dumps({'today': {'kind': 'graph'}}))
             self.assertEqual(ui.session_facts(d), {})
             (Path(d) / 'state.json').write_text(json.dumps({'today': {'kind': 'screens'}}))
-            self.assertEqual(ui.session_facts(d), {'ui-session': 'screens'})
+            self.assertEqual(ui.session_facts(d), {})      # today's screens are context, not a UI change (paino#144, 6 Dec 2026)
             (Path(d) / 'state.json').write_text(json.dumps({'visual': {'kind': 'prototype', 'version': 3}}))
             self.assertEqual(ui.session_facts(d), {'ui-session': 'prototype', 'prototype-shown': '3'})
             (Path(d) / 'state.json').write_text(json.dumps({'visual': {'kind': 'diagram', 'version': 3}}))
@@ -128,7 +128,7 @@ class UiPr(Dispatch):
         self.assertIn('contrast', checks.design_check(folder)['problem'])
 
     def test_the_prototype_step_needs_a_preview_and_its_gate_opens_it(self):
-        self.at('prototype', [], artifacts={'ui-session': 'screens'})
+        self.at('prototype', [], artifacts={'ui-guess': 'yes'})
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'prototype')
         self.assertEqual(done.returncode, 2)
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'prototype', '--preview', 'http://localhost:4400/?t=p')
