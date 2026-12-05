@@ -71,6 +71,11 @@ class GrillCard(Dispatch):
         self.run_cli('tick')
         self.run_cli('grill-ready', f'{REPO}#7', '--url', URL, '--session', self.grill_session())
         self.run_cli('tick')
+        self.assertEqual(self.actions(self.run_cli('tick')), [])       # nothing changed: the change gate skips the task
+        path = self.home / 'state' / 'fingerprints.json'
+        data = json.loads(path.read_text())
+        data['full_at'] = 0                                             # the full pass ticks it and still leaves the card alone
+        path.write_text(json.dumps(data))
         again = self.actions(self.run_cli('tick'))
         self.assertEqual(again[0]['written'], False)
 

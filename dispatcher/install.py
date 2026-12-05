@@ -148,7 +148,11 @@ def repo_items(slug: str, setups: list, setups_error: str) -> List[Item]:
         found = next((s for s in setups if os.path.realpath(s.get('path', '')) == os.path.realpath(repo)), None)
         if found is None:
             items.append((f'{name} Orca worktree base', 'not an Orca project on this machine', None))
-        elif found.get('worktreeBasePath') != base:
+        elif ((found.get('hookSettings') or {}).get('commandSourcePolicy') == 'local-only'
+              and ((found.get('hookSettings') or {}).get('scripts') or {}).get('setup')):
+            items.append((f'{name} Orca setup command', f'Orca runs its own "{found["hookSettings"]["scripts"]["setup"]}" instead of orca.yaml '
+                          'scripts.setup (#615: env files and Pi trust are skipped); set the project to use the repo\'s orca.yaml in Orca', None))
+        if found is not None and found.get('worktreeBasePath') != base:
             def fix_base(sid=found['id']):
                 done = subprocess.run(['orca', 'project', 'setup-update', '--setup', sid, '--worktree-base-path', base],
                                       capture_output=True, text=True, check=False, timeout=60)

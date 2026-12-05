@@ -100,6 +100,11 @@ class Install(unittest.TestCase):
         (self.repo / 'orca.yaml').write_text('scripts:\n  archive: rm -rf x\n')
         self.assertIn('app orca.yaml scripts.setup: missing', self.run_install('--check').stdout)
 
+    def test_an_orca_setup_command_that_overrides_orca_yaml_is_drift(self):
+        self.setups.write_text(json.dumps({'result': {'setups': [{'id': 's1', 'path': str(self.repo), 'worktreeBasePath': str(self.repo / 'worktrees'),
+                                                                 'hookSettings': {'commandSourcePolicy': 'local-only', 'scripts': {'setup': 'pnpm install'}}}]}}))
+        self.assertIn('app Orca setup command: Orca runs its own "pnpm install" instead of orca.yaml', self.run_install('--check').stdout)
+
     def test_a_pre_push_hook_of_the_clones_own_is_left_alone(self):
         hook = self.repo / '.git' / 'hooks' / 'pre-push'
         hook.write_text('#!/bin/sh\necho mine\n')
