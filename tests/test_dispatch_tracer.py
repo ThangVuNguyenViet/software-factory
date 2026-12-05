@@ -211,6 +211,8 @@ class Dispatch(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.bin = self.root / 'bin'
         self.bin.mkdir()
+        (self.bin / 'osascript').write_text('#!/bin/sh\necho none\n')
+        (self.bin / 'osascript').chmod(0o755)
         for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('sf-install', FAKE_TOOL), ('classifier', FAKE_CLASSIFIER)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
@@ -288,7 +290,10 @@ class Dispatch(unittest.TestCase):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
                'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
                'REVIEW_STAGING': str(self.root / 'review-staging'), 'DISPATCH_CLASSIFIER': str(self.bin / 'classifier'),
-               'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold}
+               'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold,
+               # libexec/chrome-open: a fake osascript (no tab found), so a test never reads the owner's Chrome and every machine takes
+               # the Chrome path (brother-vm has no Chrome.app)
+               'CHROME_OPEN_OSASCRIPT': str(self.bin / 'osascript'), 'CHROME_OPEN_OPEN': str(self.bin / 'open')}
         done = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--config', str(self.config),
                                '--state', str(home or self.home), *args], capture_output=True, text=True, env=env, check=False)
         return done
