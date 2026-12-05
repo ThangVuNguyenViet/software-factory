@@ -73,3 +73,35 @@ def grill_open_problem(session: Optional[str]) -> Optional[str]:
     if not _questions(state):
         return f'{path} has no questions yet: put round 1 on the page, then run grill-ready'
     return None
+
+
+DESIGNER = '~/.agents/skills/design-os-designer'    # $DESIGN_OS_DESIGNER overrides (tests)
+
+
+def design_check(evidence: str, repo_dir: str = '.') -> dict:
+    """A UI PR's design check, from files (owner, 5 Dec 2026: decided by code): the design-os-designer evidence folder (its build.mjs
+    manifest), the three-width look sheet look.mjs wrote, and validate.mjs (the ui gate) passing on that folder now. The repo's DESIGN.md
+    is named when it has one. Returns {'record': ...} or {'problem': ...}."""
+    import os
+    import subprocess
+    folder = Path(evidence).expanduser().resolve()
+    try:
+        manifest = json.loads((folder / 'manifest.json').read_text())
+    except (OSError, ValueError):
+        return {'problem': f'{folder} has no manifest.json: build the evidence folder with design-os-designer build.mjs --target <page>'}
+    if manifest.get('skill') != 'design-os-designer':
+        return {'problem': f'{folder}/manifest.json was not written by design-os-designer build.mjs'}
+    sheet = folder / 'look-sheet.png'
+    if not sheet.is_file() or sheet.stat().st_size == 0:
+        return {'problem': f'{sheet} is missing: run design-os-designer look.mjs --evidence {folder} (375, 768 and 1440 px)'}
+    skill = Path(os.environ.get('DESIGN_OS_DESIGNER') or DESIGNER).expanduser()
+    try:
+        done = subprocess.run([os.environ.get('NODE', 'node'), str(skill / 'validate.mjs'), '--evidence', str(folder)],
+                              capture_output=True, text=True, check=False, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return {'problem': f'validate.mjs could not run: {err}'}
+    if done.returncode != 0:
+        lines = (done.stdout + done.stderr).strip().splitlines()
+        return {'problem': f'validate.mjs (the ui gate) exit {done.returncode}: ' + ' | '.join(lines[:6])}
+    design_md = next((str(p) for p in (Path(repo_dir).expanduser().resolve() / 'DESIGN.md',) if p.is_file()), 'none')
+    return {'record': f'{folder};sheet={sheet.name};validate=ok;design-md={design_md}', 'evidence': str(folder), 'design_md': design_md}

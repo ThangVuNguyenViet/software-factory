@@ -66,7 +66,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, dryrun, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, sdlcsync, status, steps, sync, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, dryrun, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, sdlcsync, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -327,6 +327,7 @@ def read_pr(task):
         return replace(task, **hit[2])
     got = prs.facts(task.repo, task.artifacts['pr'])
     head = got.get('headRefOid')
+    task = note_ui_files(task, got.get('files', []))
     read = dict(head=head, docs_only=prs.docs_only(got.get('files', [])), sdlc=sdlcsync.changed(got.get('files', [])), patch=prs.patch_id(task.repo, task.artifacts['pr']),
                 critic=prs.decision(f'{task.repo}#{task.artifacts["pr"]}', head, task.machine))
     if read['critic'] is not None or task.step == 'merge-gate':     # verify waits for critic-decide: never cache that wait
@@ -335,6 +336,49 @@ def read_pr(task):
 
 
 PR_CACHE = {}       # task id -> (what was read for, when, the fields read from the PR)
+
+
+def note_ui_files(task, files):
+    """Record the UI files the PR changes (ship.json ui.globs, else the default globs; dispatcher/ui.py) and write the `ui` label for
+    people to see. Nothing reads the label: task.ui comes from this artifact and the design session."""
+    found = ui.ui_files(files, ui.globs_for(task.repo))
+    joined = ','.join(sorted(found))[:1500]
+    if joined == (task.artifacts.get('ui-files') or ''):
+        return task
+    if dryrun.active():
+        return replace(task, artifacts={**task.artifacts, 'ui-files': joined}, ui=bool(joined) or ui.from_artifacts({**task.artifacts, 'ui-files': ''}))
+    task = ledger.record_artifacts(task, {'ui-files': joined or None})
+    if joined:
+        ledger.ensure_label(task.repo, 'ui')
+        ledger.gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', 'ui')
+    return replace(task, ui=ui.from_artifacts(task.artifacts))
+
+
+def note_session(task, session):
+    """Record what the design session showed (screens, a prototype the owner saw); read from its state.json on the worker's machine."""
+    facts = ui.session_facts(session)
+    if not facts or all(task.artifacts.get(k) == v for k, v in facts.items()):
+        return task
+    task = ledger.record_artifacts(task, facts)
+    ledger.ensure_label(task.repo, 'ui')
+    ledger.gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', 'ui')
+    return replace(task, ui=True)
+
+
+def back_to_gate(task, config, why: str):
+    """A task past an owner gate it has no approval for goes back: to the gate, or to the worker step before it when the gate's page is
+    not made yet (a PR that changes UI files without approved:prototype goes back to the prototype step). Returns (task, step or None)."""
+    back = ledger.missing_gate_step(task, config)
+    if not back:
+        return task, None
+    gate = config.step(back)
+    to = gate.rework if gate.rework and not all(steps.met(task, r) for r in gate.requires) else back
+    past_build = [s.name for s in config.steps].index(task.step) > [s.name for s in config.steps].index('build') \
+        if task.step in [s.name for s in config.steps] and config.step('build') else False
+    task = ledger.revert(task, to, why, config)
+    if past_build:      # the build is done again after the prototype is approved
+        task = ledger.reset_for_rework(task, config.step('build'))
+    return task, to
 PR_TTL = 300
 
 
@@ -523,12 +567,13 @@ def review_serve(config, state: Path, task_id: str, head: str) -> int:
 def open_for_owner(task, gate, state: Path):
     """ADR 0021: the page is ready, so it opens on the Mac at once, once per url. A failed open is said and tried again next tick.
     Returns the page's url (opened now or before), for the waiting list."""
-    page = task.artifacts.get('grill-page') if gate == 'grill' else task.artifacts.get('review-page') if gate == 'merge' else None
+    page = {'grill': task.artifacts.get('grill-page'), 'merge': task.artifacts.get('review-page'),
+            'prototype': task.artifacts.get('preview-link')}.get(gate)
     if not page:
         return None
     try:
-        url = served_url(task, page, state) if gate == 'merge' else page
-        opened = focus.focus(state, task, gate, url, task.machine if gate == 'grill' else None)
+        url = served_url(task, page, state) if gate == 'merge' else focus.page_url(page) if gate == 'prototype' else page
+        opened = focus.focus(state, task, gate, url, task.machine if gate in ('grill', 'prototype') else None)
     except focus.FocusError as err:
         say(task, 'focus-failed', gate=gate, why=str(err))
         return None
@@ -584,9 +629,8 @@ def tick_task(task, config, state, tasks=()) -> int:
     if len(task.step_labels) > 1:
         say(task, 'wait', why=f'{len(task.step_labels)} step labels: {", ".join(task.step_labels)}')
         return 0
-    back = ledger.missing_gate_step(task, config)
+    task, back = back_to_gate(task, config, f'{task.step} set without approval; back at the gate')
     if back:
-        task = ledger.revert(task, back, f'{task.step} set without approval; back at the gate', config)
         say(task, 'revert', to=back)
     if not dryrun.active():
         owner_asks(task, state)
@@ -609,6 +653,13 @@ def tick_task(task, config, state, tasks=()) -> int:
         return 0
     for _ in range(len(config.steps) + 1):
         task = read_pr(task)
+        if task.ui and 'prototype' not in task.approvals:     # the PR changes UI files and no prototype was approved
+            task, back = back_to_gate(task, config, f'the PR changes UI files ({cards.clip(task.artifacts.get("ui-files") or "", 200)}) '
+                                                    'and has no approved prototype; the prototype comes first')
+            if back:
+                PR_CACHE.pop(task.id, None)
+                say(task, 'revert', to=back, why='ui-files without approved:prototype')
+                return 0
         act = steps.next_action(task, config, time.time())
         if isinstance(act, steps.Move):
             task = ledger.move(task, act.to, act.note, config)
@@ -704,6 +755,14 @@ def event(config, state: Path, text: str) -> int:
     """Router -> dispatcher, no model: worker_done is recorded (role done, PR, review page) then a tick runs; a heartbeat or nudge only
     ticks. Anything else (ask, escalation, decision_gate, an unknown worker) is handled:false, so the router lets GOD's chat see it."""
     mail = frontdesk.parse_mail(text)
+    if mail['type'] == 'status':      # "Waiting: <what>" before a worker ends its turn on a long run; never a page or a fix task
+        subject = re.search(r'(?im)^subject:\s*(.*)$', text)
+        noted = askrelay.note_status(state, mail['dispatch'], subject.group(1) if subject else text.strip().splitlines()[-1] if text.strip() else '')
+        print(json.dumps({'action': 'event', 'type': 'status', 'handled': True, 'waiting': noted}))
+        return 0
+    if mail['type'] == 'escalation' and askrelay.quiet_stop(state, mail['dispatch'], text):
+        print(json.dumps({'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True, 'why': 'the worker said it is waiting'}))
+        return 0
     if mail['type'] == 'escalation':
         task, ref = frontdesk.owning(ledger.load(config.repos, config), mail['dispatch'])
         if askrelay.waits_for_owner(task, config):    # #605: the task already waits on an owner page; a stopped worker is no news
@@ -936,6 +995,19 @@ def main(argv=None) -> int:
     ap_done.add_argument('--pr')
     ap_done.add_argument('--review-page')
     ap_done.add_argument('--machine', default=None)
+    ap_done.add_argument('--preview', help='prototype step: the url of the page that shows the prototype')
+    ap_dc = sub.add_parser('design-check')
+    ap_dc.add_argument('task')
+    ap_dc.add_argument('--evidence', required=True, help='the design-os-designer evidence folder (build.mjs) with look-sheet.png (look.mjs)')
+    ap_dc.add_argument('--repo-dir', default='.', help='the worktree, for its DESIGN.md (default: here)')
+    ap_ses = sub.add_parser('session')
+    ap_ses.add_argument('request', help="the owner's request, in his words")
+    ap_ses.add_argument('--repo', help='the repo it is about (default: software-factory)')
+    ap_ses.add_argument('--machine', default='local')
+    ap_ses.add_argument('--dry-run', action='store_true')
+    ap_so = sub.add_parser('session-open')
+    ap_so.add_argument('session_id')
+    ap_so.add_argument('--url', required=True)
     sub.add_parser('status')
     ap_launchd = sub.add_parser('launchd')
     ap_launchd.add_argument('action', choices=('install', 'uninstall'))
@@ -1080,6 +1152,14 @@ def main(argv=None) -> int:
                       f'{REPLY_MARK} to={args.to or 0} -->\nReply on the review page: {args.text}')
             print(json.dumps({'ok': True, 'id': msg['id']}))
             return 0
+        if args.cmd == 'session':
+            out = sessions.start(config, Path(args.state), args.request, args.repo or config.home_repo, args.machine, args.dry_run)
+            print(json.dumps(out))
+            return 0 if out.get('ok') else 1
+        if args.cmd == 'session-open':
+            out = sessions.open_page(Path(args.state), args.session_id, args.url)
+            print(json.dumps(out))
+            return 0 if out.get('ok') else 1
         if args.cmd == 'post-cards':
             post_all(Path(args.state))
             return 0
@@ -1095,7 +1175,20 @@ def main(argv=None) -> int:
                               args.context, args.visual)
         if args.cmd == 'worker-done':
             pr = args.pr or task.artifacts.get('pr')
-            if args.role == 'build' and pr and not prs.docs_only(prs.facts(task.repo, pr).get('files', [])):
+            pr_files = prs.facts(task.repo, pr).get('files', []) if pr and args.role in ('build', 'verifier') else []
+            if pr_files:
+                task = note_ui_files(task, pr_files)
+            if args.role == 'prototype' and not (args.preview or task.artifacts.get('preview-link')):
+                print('dispatch: worker-done refused: the prototype step needs --preview <url of the page that shows the prototype> '
+                      '(the grill-with-ui page after its Visualize step); the owner gets it with a Go / Change page', file=sys.stderr)
+                return 2
+            if args.role == 'build' and pr and task.artifacts.get('ui-files') and not task.artifacts.get('design-check'):
+                print('dispatch: worker-done refused: the PR changes UI files (' + cards.clip(task.artifacts['ui-files'], 200) + ') and no '
+                      'design check is recorded. Load the repo\'s DESIGN.md (when it has one) and the impeccable skill, prove the screens with '
+                      'design-os-designer (build.mjs, validate.mjs, look.mjs at three widths), then run `bin/dispatch design-check '
+                      f'{task.id} --evidence <evidence folder>`', file=sys.stderr)
+                return 2
+            if args.role == 'build' and pr and not prs.docs_only(pr_files):
                 problem = checks.review_page_problem(args.review_page or task.artifacts.get('review-page'))
                 if problem:     # #597: a README that said "Review: none" once reached the Merge card
                     print(f'dispatch: worker-done refused: {problem}', file=sys.stderr)
@@ -1109,12 +1202,20 @@ def main(argv=None) -> int:
             # a VM worker that leaves out --machine still has its page fetched: the task's on:<machine> label says where it ran
             machine = args.machine or task.machine or 'local'
             found = {'pr': args.pr, 'review-page': args.review_page,
-                     'review-page-on': machine if args.review_page and machine != 'local' else None}
+                     'review-page-on': machine if args.review_page and machine != 'local' else None, 'preview-link': args.preview}
             if args.role == 'verifier' and pr:      # ADR 0019: the primary thread verified this patch; a new patch is verified again
                 found['verified-patch'] = prs.patch_id(task.repo, pr)
             ledger.record_artifacts(task, {k: v for k, v in found.items() if v}, done_role=args.role)
             print(json.dumps({'task': task.id, 'action': 'worker-done', 'role': args.role}))
             tick_now(config, Path(args.state))
+            return 0
+        if args.cmd == 'design-check':
+            got = checks.design_check(args.evidence, args.repo_dir)
+            if got.get('problem'):
+                print(f'dispatch: design-check refused: {got["problem"]}', file=sys.stderr)
+                return 2
+            ledger.record_artifacts(task, {'design-check': got['record']})
+            print(json.dumps({'task': task.id, 'action': 'design-check', **got}))
             return 0
         if args.cmd == 'state':
             ledger.write_state(task, args.at, args.decided, args.done, args.next_, args.notes)
@@ -1127,7 +1228,8 @@ def main(argv=None) -> int:
             if problem:     # the page opens for the owner at round 1; the Approve spec round is checked at approve (ADR 0013)
                 print(f'dispatch: grill-ready refused: {problem}', file=sys.stderr)
                 return 2
-            ledger.record_artifacts(task, {'grill-page': args.url, 'grill-session': str(Path(args.session).expanduser())})
+            task = ledger.record_artifacts(task, {'grill-page': args.url, 'grill-session': str(Path(args.session).expanduser())})
+            note_session(task, args.session)
             print(json.dumps({'task': task.id, 'action': 'grill-ready'}))
             tick_now(config, Path(args.state))
             return 0
@@ -1140,6 +1242,7 @@ def main(argv=None) -> int:
             if problem:     # #597, ADR 0013: a task is never skipped; the grill ends with an Approve spec round the owner answered
                 print(f'dispatch: approve refused: {problem}', file=sys.stderr)
                 return 2
+            task = note_session(task, session)      # screens and the prototype he saw are read from the session, never from a label
         ledger.record_approval(task, args.gate, args.answer, args.by, config)
         cards.clear(Path(args.state) / 'outbox', task)
         if args.gate == 'grill':

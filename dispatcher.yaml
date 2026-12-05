@@ -35,6 +35,13 @@ steps:
   - { name: build,          kind: worker, role: build, requires: [issue-spec], next: verify }
   - { name: verify,         kind: worker, role: verifier, requires: [pr], on_fail: build, max_rounds: 3, escalate_to: merge-gate, next: merge-gate }
   - { name: merge-gate,     kind: owner-gate, gate: merge, requires: [pr, review-page], next: done, rework: build }
+critic:   # bin/critic-decide refuses --decision small for a PR at or over this size, or one that touches a risky path (owner, 5 Dec 2026)
+  small_max_lines: 150       # additions + deletions
+  small_max_files: 4         # changed files
+  risky: ['**/migrations/**', '**/migration/**', '**/*.sql', '**/schema.*', '**/*schema*.{json,yaml,yml,prisma,graphql,dart,ts,py}', '**/*.prisma',
+          '**/auth/**', '**/*auth*.{py,ts,tsx,js,dart,go}', '**/*oauth*', '**/payment*/**', '**/*payment*', '**/billing/**', '**/*billing*',
+          '.github/workflows/**', 'infra/**', '**/terraform/**', '**/*.tf', '**/Dockerfile', '**/docker-compose*.yml', '**/k8s/**',
+          '**/openapi*.{json,yaml,yml}', '**/*.proto', '**/*.graphql', '**/api-contract*/**']
 max_rework: 3   # returns to a step (failed verify, Send back) before the task stops with needs:owner and a card (#559)
 resume: { warm_minutes: 60, small_context_tokens: 50000 }   # ADR 0014, for non-primary workers; the primary thread always resumes (ADR 0019)
 sync:   # git checkouts (software-factory itself) are never synced: each machine pulls them, and rsync -L turned their symlinks into folders. #578: the Mac is the source; each tick copies these to every other machine (rsync, by content), doctor reports what differs

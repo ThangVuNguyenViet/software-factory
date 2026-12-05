@@ -1,4 +1,6 @@
-"""The task ledger on GitHub issues (ADR 0002): labels step:<name>, approved:<gate>, ui; workers and artifacts in one comment block.
+"""The task ledger on GitHub issues (ADR 0002): labels step:<name>, approved:<gate>; workers and artifacts in one comment block.
+Labels read as triggers are only those in TRIGGER_LABELS (tests/test_dispatch_labels.py fails on any other): whether a task has screens is
+read from facts (dispatcher/ui.py), never from the `ui` label, which is written for people to see.
 The tracker is the truth; nothing here is cached between ticks. The only writer of step labels is move().
 
 A gate counts as approved only with both halves (spec: "each backed by an answer comment"): the approved:<gate> label and an
@@ -13,7 +15,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Optional, Tuple
 
-from . import retro as retromod, steps as stepmod
+from . import retro as retromod, steps as stepmod, ui as uimod
 
 WORKERS_MARK = '<!-- dispatch:workers -->'
 STATE_MARK = '<!-- dispatch:state -->'   # a state comment (ADR 0023)
@@ -27,6 +29,7 @@ RESET = 'Rework count reset by owner.'
 STOPPED = 'needs:owner'
 ASK_MARK = '<!-- dispatch:ask id='
 ASK_ANSWER_MARK = '<!-- dispatch:ask-answer id='
+TRIGGER_LABELS = ('step:', 'on:', 'approved:', 'pin', 'fix', 'separate', STOPPED)   # prefixes and names parse_task may read
 
 
 class GateRefused(Exception):
@@ -58,7 +61,7 @@ class Task:
     title: str
     body: str
     step: str                     # label step:<name>
-    ui: bool
+    ui: bool                      # decided by code (dispatcher/ui.py): the design session or the PR's files, never a label
     approvals: frozenset          # labels approved:<gate>
     workers: Tuple[WorkerRef, ...] = ()
     artifacts: dict = field(default_factory=dict)   # pr, preview-link, review-page
@@ -206,10 +209,10 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     config = config or stepmod.load_config()
     comments = issue.get('comments', [])
     task = Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
-                body=issue.get('body') or '', step=steps[0], ui='ui' in labels, step_labels=steps,
+                body=issue.get('body') or '', step=steps[0], ui=False, step_labels=steps,
                 stopped=STOPPED in labels, returns=returns_of(comments, config),
                 machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, separate='separate' in labels, fix='fix' in labels,
-                friction=tuple(retromod.friction(comments, labels)), retro='retro' in labels,
+                friction=tuple(retromod.friction(comments)),
                 approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
     try:
         workers, artifacts, cid = parse_block(comments)
@@ -217,6 +220,7 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
         return replace(task, error=f'workers block is unreadable ({err}); fix the comment by hand')
     asks, answered = parse_asks(comments)
     return replace(task, workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
+                   ui=uimod.from_artifacts(artifacts),
                    states=parse_states(comments), asks=asks, ask_answers=answered)
 
 
@@ -278,12 +282,14 @@ def _relabel(task: Task, to: str, note: str) -> Task:
 
 
 def record_approval(task: Task, gate: str, answer: str, by: str, config: stepmod.Config, today: Optional[str] = None) -> Task:
-    """Record the owner's answer. The design session's one approval (ADR 0021) also covers the prototype of a task with screens."""
+    """Record the owner's answer. The design session's one approval (ADR 0021) also covers the prototype gate when the session drew a
+    prototype the owner saw (artifact prototype-shown, read from the session by code); a task with screens and no prototype goes
+    through the prototype step and its Go page."""
     step = config.step(task.step)
     if step is None or step.kind != 'owner-gate' or step.gate != gate:
         raise GateRefused(f'{task.id} is at {task.step}, not at the {gate} gate')
     task = _approve(task, gate, answer, by, today)
-    return _approve(task, 'prototype', answer, by, today) if gate == 'grill' and task.ui else task
+    return _approve(task, 'prototype', answer, by, today) if gate == 'grill' and task.artifacts.get('prototype-shown') else task
 
 
 def _approve(task: Task, gate: str, answer: str, by: str, today: Optional[str]) -> Task:

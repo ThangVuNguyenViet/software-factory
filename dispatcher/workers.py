@@ -97,6 +97,13 @@ def verifier_line(role: str) -> str:
     return VERIFY_BRIEF if role == 'verifier' else ''
 
 
+DESIGN_BRIEF = ('Screens: when the PR changes UI files (ship.json ui.globs, else the default globs in dispatcher/ui.py; the dispatcher reads '
+                'the PR, not a label), load the repo\'s DESIGN.md when it has one and the impeccable skill, prove the screens with the '
+                'design-os-designer skill (build.mjs, validate.mjs = the ui gate, look.mjs at 375, 768 and 1440 px), then run '
+                '`bin/dispatch design-check <task> --evidence <evidence folder>`; worker-done refuses a UI PR without it, and a UI PR '
+                'with no approved prototype goes back to the prototype step.\n')
+
+
 REVIEW_PAGE_BRIEF = ('The review page is always built (the review-artifact skill, `bin/ship review-page review`) for a PR that is not '
                      'docs-only; `bin/dispatch worker-done` refuses a build without it. "Review: none" means no critic, never no page.\n')
 
@@ -114,16 +121,27 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
     if role == 'retro':
         return retro_brief(task, answers)
     return with_task_id(task, f'{PRIMARY_BRIEF + cold_brief(task, step) if cold else ""}'
-            f'{STATE_BRIEF}{ASK_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{verifier_line(role)}'
+            f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
             f'{PRIMARY_BRIEF if role == "grill" and not cold else ""}{answers}')
 
 
+WAIT_BRIEF = ('Before you end a turn to wait on a long run (a test suite or build in bg_run), send one status first: `orca orchestration send '
+              '--type status --subject "Waiting: <what runs>" --body "<what you do when it ends>"`; then end your turn. Without it the '
+              'dispatcher reads the ended turn as a stopped worker.\n')
+
+
 STATE_BRIEF = ('At every owner gate and at worker_done, write the state comment on the issue (ADR 0023): `bin/dispatch state <task> --at '
                '<gate or worker-done> --decided "<the owner\'s words>" --done "<PR, head, page>" --next "<what happens next>" '
                '[--notes "<what a new session must know>"]`. Nothing a later step needs may live only in this session.\n')
+
+
+PROTOTYPE_MSG = ('the task has screens and no approved prototype, so the prototype comes before the build. Build it as if real in the app '
+                 '(impeccable, the repo\'s DESIGN.md), show it on a grill-with-ui page (its Visualize step), then run `bin/dispatch '
+                 'worker-done <task> --role prototype --preview <that page url>`. The owner gets it in Chrome with Go / Change; the build '
+                 'step comes to you after Go.\n')
 
 
 CRITIC_NUDGE = ('Verify waits on your critic decision and none is recorded for your PR. Judge your own diff by size and risk, then run '
@@ -143,6 +161,8 @@ ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card:
 def _message(task: Task, step: str, role: str) -> str:
     if step == 'critic-decide':
         return f'Task {task.id}: ' + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'))
+    if step == 'prototype':
+        return f'Task {task.id}: ' + PROTOTYPE_MSG
     if step.startswith('verify:'):
         return f'Task {task.id}: ' + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number)
     return (f'Task {task.id}: the task is now at step {step} (role {role}).\n'

@@ -1,0 +1,102 @@
+"""`dispatch session "<owner request>"`: GOD's walkthroughs, deep dives and research (owner, 5 Dec 2026: "one main workflow"; anything that
+is not a product change is a free, steerable session). One worker in GOD's own chat Run (worker-start without --run: the caller's Run),
+briefed in the owner's words, opened for him in Orca at once; its grill-with-ui page opens in his Chrome with `dispatch session-open`.
+No issue, no steps, no gates. Every session is a line in <state>/sessions.jsonl. Plain code, no model call."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+from . import focus, workers
+from .ledger import WorkerRef
+
+BRIEF = '''The owner asked GOD for this, in his words:
+
+> {request}
+
+This is a live session with him, not a task: no issue, no steps, no gates, and nothing here merges on its own.
+- Work with him while he watches. For a walkthrough, a deep dive or research, put a grill-with-ui page up (its topic is his request,
+  round 1 as soon as you have something to show) and run `{sf}/bin/dispatch session-open {id} --url <page url>`: it opens in his
+  Chrome. A plain question is answered in this chat.
+- Show how it works today first, as a picture when one fits (an archify graph, the current screens).
+- An idea or change that comes out of it becomes a product task: `gh issue create -R <owner/repo> --label step:grill --title ... --body
+  "<what he decided, in his words>\\n\\nFrom GOD session {id}."` The dispatcher starts it on its own. Never build it here.
+- Before you wait on a long run, send one status (`orca orchestration send --type status --subject "Waiting: <what>"`); when you are done,
+  send worker_done with what came out and the issues you filed.
+'''
+
+
+def log_path(state: Path) -> Path:
+    return Path(state) / 'sessions.jsonl'
+
+
+def find(state: Path, session_id: str):
+    try:
+        lines = log_path(state).read_text().splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get('id') == session_id:
+            return row
+    return None
+
+
+def start(config, state: Path, request: str, repo: str, machine: str = 'local', dry_run: bool = False) -> dict:
+    request = request.strip()
+    if not request:
+        return {'ok': False, 'error': 'say what the owner asked for'}
+    sid = 's' + hashlib.sha1(f'{request}{time.time()}'.encode()).hexdigest()[:8]
+    folder = Path(state) / 'sessions'
+    folder.mkdir(parents=True, exist_ok=True)
+    brief = folder / f'{sid}.md'
+    sf = str(Path(__file__).resolve().parent.parent) if machine == 'local' else '~/Workspace/software-factory'
+    brief.write_text(BRIEF.format(request=request.replace('\n', '\n> '), id=sid, sf=sf))
+    name = repo.split('/')[-1]
+    title = re.sub(r'\s+', ' ', request)[:80]
+    worker = config.worker_for('session')
+    cmd = ['orchestration', 'worker-start', '--spec-file', str(brief), '--agent', worker.agent, '--worktree', 'new-top-level',
+           '--name', f'session-{sid}', '--repo', f'name:{name}', '--task-title', title, '--json']
+    if worker.model:
+        cmd += ['--model', worker.model] + (['--effort', worker.effort] if worker.effort else [])
+    if machine != 'local':
+        cmd += ['--on', machine]
+    row = {'id': sid, 'at': time.strftime('%Y-%m-%dT%H:%M:%S'), 'request': request, 'repo': repo, 'machine': machine}
+    if dry_run:
+        return {'ok': True, 'dry_run': True, 'cmd': ['orca', *cmd], **row}
+    out = workers._orca(cmd)        # no --run: the worker joins the caller's Run, GOD's chat Run, never the dispatcher's
+    ctx = re.search(r'ctx_[0-9a-f]+', out)
+    run = re.search(r'run_[0-9a-f]+', out)
+    row.update(dispatch=ctx.group(0) if ctx else None, run=run.group(0) if run else None)
+    with log_path(state).open('a') as f:
+        f.write(json.dumps(row) + '\n')
+    opened = False
+    if ctx:
+        try:        # the owner sees the session at once (it takes his focus)
+            workers.open_thread(WorkerRef(ctx.group(0), row['run'], machine, 'session', 'session'))
+            opened = True
+        except workers.OrcaError:
+            pass
+    return {'ok': bool(ctx), 'opened': opened, **row}
+
+
+def open_page(state: Path, session_id: str, url: str) -> dict:
+    """The session's page opens in the owner's Chrome (through a tunnel when the worker is on another machine)."""
+    row = find(state, session_id)
+    if row is None:
+        return {'ok': False, 'error': f'no session {session_id} in {log_path(state)}'}
+    who = SimpleNamespace(repo=f'session/{session_id}', number=0, machine=row.get('machine', 'local'))
+    try:
+        opened = focus.focus(state, who, 'session', url, row.get('machine'))
+    except focus.FocusError as err:
+        return {'ok': False, 'error': str(err)[:300]}
+    with log_path(state).open('a') as f:
+        f.write(json.dumps({**row, 'page': url, 'at': time.strftime('%Y-%m-%dT%H:%M:%S')}) + '\n')
+    return {'ok': True, 'opened': bool(opened), 'url': url}

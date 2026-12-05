@@ -27,6 +27,9 @@ echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   *"pr view 11 "*) echo '{"headRefOid":"'"${PR_11_HEAD}"'","headRefName":"fix/copy","additions":2,"deletions":1,"changedFiles":1,"url":"https://github.com/o/app/pull/11"}' ;;
   *"pr view 12 "*) echo '{"headRefOid":"'"${PR_12_HEAD}"'","headRefName":"feat/queue","additions":640,"deletions":90,"changedFiles":14,"url":"https://github.com/o/app/pull/12"}' ;;
+  *"pr view 13 "*) echo '{"headRefOid":"'"${PR_11_HEAD}"'","headRefName":"ci","additions":3,"deletions":1,"changedFiles":1,"files":[{"path":".github/workflows/ci.yml"}],"url":"u"}' ;;
+  *"pr view 14 "*) echo '{"headRefOid":"'"${PR_11_HEAD}"'","headRefName":"feat/x","additions":300,"deletions":1,"changedFiles":5,"files":[{"path":"a.py"}],"closingIssuesReferences":[{"number":5}],"url":"u"}' ;;
+  *"issue view 5 "*) echo '{"labels":[{"name":"step:build"}]}' ;;
   *) echo "no such pr" >&2; exit 1 ;;
 esac
 """
@@ -170,6 +173,23 @@ class CriticDecide(Base):
         self.assertEqual(code, 0)
         self.assertEqual(len(self.enqueue_args()), 2)
         self.assertEqual(set(self.ledger()), {f'o/app#12@{BIG_HEAD}', f'o/app#12@{NEW_HEAD}'})
+
+    def test_small_is_refused_over_the_floor_or_on_a_risky_path(self):
+        code, _out, err = self.decide('--pr', 'o/app#12', '--decision', 'small', '--why', 'looks small to me')
+        self.assertEqual(code, 2)
+        self.assertIn('730 changed lines', err)
+        self.assertIn('14 files', err)
+        code, _out, err = self.decide('--pr', 'o/app#13', '--decision', 'small', '--why', 'a one-line CI tweak')
+        self.assertEqual(code, 2)
+        self.assertIn('.github/workflows/ci.yml', err)
+        self.assertFalse((self.state / 'critic-decisions.json').exists())
+
+    def test_big_on_a_dispatcher_task_starts_no_critic_of_its_own(self):
+        code, out, err = self.decide('--pr', 'o/app#14', '--decision', 'big', '--why', 'new module')
+        self.assertEqual(code, 0, err)
+        self.assertIn('your own child', out)
+        self.assertEqual(self.enqueue_args(), [])
+        self.assertEqual(self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']['status'], 'child')
 
     def test_a_small_head_can_still_be_judged_big(self):
         self.decide('--pr', 'o/app#11', '--decision', 'small', '--why', 'looked small')

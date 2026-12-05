@@ -47,11 +47,10 @@ class Retro(Dispatch):
 class Friction(unittest.TestCase):
     def test_reasons_come_from_the_issue(self):
         c = lambda t: [{'body': t}]
-        self.assertEqual(retro.friction(c('dispatch: merge-gate -> build: x'), []), ['sent back at the merge gate'])
-        self.assertEqual(retro.friction(c('dispatch: verify -> build: x'), []), ['failed verify'])
-        self.assertEqual(retro.friction(c('Critic: Must-Fix 1'), []), ['critic Must-Fix'])
-        self.assertEqual(retro.friction([], ['friction']), ['friction label'])
-        self.assertEqual(retro.friction(c('dispatch: build -> verify: ok'), []), [])
+        self.assertEqual(retro.friction(c('dispatch: merge-gate -> build: x')), ['sent back at the merge gate'])
+        self.assertEqual(retro.friction(c('dispatch: verify -> build: x')), ['failed verify'])
+        self.assertEqual(retro.friction(c('Critic: Must-Fix 1')), ['critic Must-Fix'])
+        self.assertEqual(retro.friction(c('dispatch: build -> verify: ok')), [])
 
     def test_the_pick_is_stable(self):
         self.assertEqual(retro.sampled('acme/app#3', 5), retro.sampled('acme/app#3', 5))

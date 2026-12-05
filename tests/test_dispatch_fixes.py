@@ -41,6 +41,21 @@ class Fixes(FrontDesk):
         self.escalate(NO_DONE)
         self.assertEqual(len(self.fixes()), 1)
 
+    def test_a_worker_that_said_it_is_waiting_on_a_long_run_is_not_a_stop(self):
+        # owner, 5 Dec 2026: "Worker stopped without reporting" noise from workers waiting on a test run
+        self.started()
+        done = self.run_stdin(mail('status', CTX, 'Subject: Waiting: the full suite on brother-vm (bg_run)'))
+        self.assertEqual(self.actions(done)[-1], {'action': 'event', 'type': 'status', 'handled': True, 'waiting': True})
+        done = self.escalate('Worker stopped without reporting. Last output: started bg1')
+        self.assertTrue(self.actions(done)[-1].get('dropped'), done.stdout)
+        self.assertEqual(self.fixes(), [])
+
+    def test_a_stop_without_a_waiting_status_is_still_a_failure(self):
+        self.started()
+        self.escalate('Worker stopped without reporting. Last output: done')
+        self.escalate('Worker ended without worker_done. Last output: done')
+        self.assertEqual(len(self.fixes()), 1)
+
     def test_enotfound_is_resumed_once_then_a_repeat_files_one_issue(self):
         self.started()
         first = self.escalate(ENOTFOUND)

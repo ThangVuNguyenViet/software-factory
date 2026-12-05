@@ -205,11 +205,17 @@ class Dispatch(unittest.TestCase):
             except (OSError, ValueError, KeyError):
                 pass
 
-    def grill_session(self) -> str:
-        """A grill-with-ui session whose last round asks Approve spec (the check of #597 reads its state.json)."""
+    def grill_session(self, today=None, prototype=0) -> str:
+        """A grill-with-ui session whose last round asks Approve spec (the check of #597 reads its state.json); `today` 'screens' and a
+        prototype visual of version `prototype` make it a session with screens (dispatcher/ui.py)."""
         folder = self.root / 'grill-session'
         folder.mkdir(exist_ok=True)
-        (folder / 'state.json').write_text(json.dumps({'questions': [{'id': 'q1', 'round': 1, 'title': 'Approve spec / Change / Hold'}]}))
+        state = {'questions': [{'id': 'q1', 'round': 1, 'title': 'Approve spec / Change / Hold'}]}
+        if today:
+            state['today'] = {'kind': today}
+        if prototype:
+            state['visual'] = {'kind': 'prototype', 'version': prototype}
+        (folder / 'state.json').write_text(json.dumps(state))
         return str(folder)
 
     def built_page(self) -> str:
@@ -286,11 +292,11 @@ class GateRefusal(Dispatch):
         self.assertEqual(self.labels(), {'step:grill', 'on:brother-vm'})
         self.assertEqual(self.started_names(), ['app-7-grill'])
 
-    def test_ui_task_at_build_without_prototype_approval_goes_back_to_the_first_unapproved_gate(self):
-        self.seed(issue(step='build', labels=['ui', 'approved:grill']))
+    def test_ui_task_at_build_without_prototype_approval_goes_back_to_the_prototype_step(self):
+        self.seed(issue(step='build', labels=['approved:grill'], extra=[ui_block()]))
         done = self.run_cli('tick')
-        self.assertEqual(self.actions(done)[0]['to'], 'prototype-gate')
-        self.assertEqual(self.starts(), [])
+        self.assertEqual(self.actions(done)[0]['to'], 'prototype')      # no prototype to show yet: the step that makes it
+        self.assertEqual(self.started_names(), ['app-7-prototype'])      # nothing builds before the prototype is approved
 
     def test_two_step_labels_wait(self):
         self.seed(issue(labels=['step:build']))
@@ -349,7 +355,7 @@ class Approve(Dispatch):
         self.assertNotIn('approved:merge', self.labels())
 
     def test_ui_task_goes_through_the_prototype_steps_a_plain_one_skips(self):
-        self.seed(issue(labels=['ui', 'approved:grill']))
+        self.seed(issue(labels=['approved:grill'], extra=[ui_block()]))
         done = self.run_cli('tick')
         self.assertEqual([(a['action'], a.get('role') or a.get('to')) for a in self.actions(done)],
                          [('move', 'prototype'), ('start-worker', 'prototype')])
@@ -475,9 +481,16 @@ class Recovery(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(again)], ['wait'])
         self.assertEqual(len(self.starts()), 1)
 
-def worker_block(*workers, machine='local'):
+def ui_block(session='screens'):
+    """The workers block as code writes it for a task whose design session showed screens (dispatcher/ui.py); no label involved."""
+    return {'body': ledger.WORKERS_MARK + '\n```json\n' + json.dumps({'workers': [], 'artifacts': {'ui-session': session}}) + '\n```',
+            'url': 'https://x/issues/7#issuecomment-54'}
+
+
+def worker_block(*workers, machine='local', ui=False):
     refs = [{'dispatch': d, 'run': 'run_0123456789ab', 'machine': machine, 'role': r, 'step': st, 'sent': [st]} for d, r, st in workers]
-    body = ledger.WORKERS_MARK + '\n```json\n' + json.dumps({'workers': refs, 'artifacts': {'pr': 'https://x/pull/9'}}) + '\n```'
+    artifacts = {'pr': 'https://x/pull/9', **({'ui-session': 'screens'} if ui else {})}
+    body = ledger.WORKERS_MARK + '\n```json\n' + json.dumps({'workers': refs, 'artifacts': artifacts}) + '\n```'
     return {'body': body, 'url': 'https://x/issues/7#issuecomment-55'}
 
 
@@ -488,7 +501,7 @@ class Resume(Dispatch):
     def threads(self, primary=None, child=None, step='prototype', labels=('approved:grill', 'ui')):
         """A task at `step` with a primary thread (the grill) and a verifier worker, both known to the fake Orca."""
         self.seed(issue(step=step, labels=labels,
-                        extra=[worker_block((self.PRIMARY, 'grill', 'grill'), (self.CHILD, 'prototype', 'x'))]))
+                        extra=[worker_block((self.PRIMARY, 'grill', 'grill'), (self.CHILD, 'prototype', 'x'), ui='ui' in labels)]))
         db = self.db()
         base = {'state': 'ready', 'stage': 'input_accepted', 'runId': 'run_0123456789ab', 'terminal': 'term_1'}
         db['orca'] = {'bound': {}, 'screens': {}, 'workers': {
@@ -637,8 +650,12 @@ class Resume(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(done)], ['resume-worker'])
         self.assertEqual(self.starts(), [])
 
-    def test_a_cold_primary_thread_gets_a_fresh_session_that_replaces_it(self):
+    def test_a_primary_thread_orca_no_longer_knows_gets_a_fresh_session_that_replaces_it(self):
+        # ADR 0019 (owner, 5 Dec 2026): a cold primary thread is resumed; only one Orca says is gone is replaced
         self.threads(step='build', labels=['approved:grill'], primary={'liveness': 'gone', 'finishedAt': time.time() - 9 * 3600, 'contextTokens': 159000})
+        db = self.db()
+        db['orca']['deleted'] = [self.PRIMARY]
+        self.state_file.write_text(json.dumps(db))
         done = self.run_cli('tick')
         self.assertEqual([(a['action'], a.get('why')) for a in self.actions(done)], [('start-worker', 'cold')])
         self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])

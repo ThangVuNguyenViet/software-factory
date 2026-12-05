@@ -7,11 +7,13 @@ independent critic, and for a big PR it starts that critic (owner, 2026-12-04: "
                 [--head SHA] [--branch BRANCH] [--item N] [--repo SELECTOR] [--target local|<machine in dispatcher.yaml>] [--from HANDLE] [--json]
 
 The decision is the implementor's, made by reading its own diff: size, and the risk of what it touches (services, APIs, data models, queues,
-workflows, dataflow, auth, money, screens). This script has no threshold and never overrides it; it only records the PR's line and file counts
-next to the decision so a reader can see what the judgement looked at.
+workflows, dataflow, auth, money, screens). It has a floor (owner, 5 Dec 2026: decided by code): `small` is refused for a PR at or over
+dispatcher.yaml critic.small_max_lines changed lines or critic.small_max_files files, or one that touches a critic.risky path (migrations and
+schema, auth, payments, .github/workflows, infra, public API contracts). Above the floor the judgement is the implementor's.
 
   small  records the decision and starts nothing. The review page says "Review: none".
-  big    starts one critic for the PR head: GOD's reviewer spec (review-gate.mjs spec) with sdlc/roles/review.md appended, queued through GOD's
+  big    on a dispatcher task (the PR closes an issue with a step: label) starts nothing here: the dispatcher tells the task's primary
+         thread to run the critic as its own child (ADR 0019, one thread per task). On any other PR it starts one critic for the PR head: GOD's reviewer spec (review-gate.mjs spec) with sdlc/roles/review.md appended, queued through GOD's
          queue (queue.mjs enqueue --role reviewer) as Opus at medium effort, in its own new worktree started from origin/<PR branch>
          (new-child), never in the implementor's worktree. The critic reports to the session in --from (default: this session,
          $ORCA_AGENT_SESSION_ID), so its worker_done comes back to the implementor, which runs review-gate.mjs verify and fixes any Must-Fix.
@@ -34,6 +36,9 @@ import sys
 from pathlib import Path
 
 ROLE_FILE = Path(__file__).resolve().parent.parent / 'sdlc' / 'roles' / 'review.md'
+CONFIG = Path(__file__).resolve().parent.parent / 'dispatcher.yaml'
+FLOOR = {'small_max_lines': 150, 'small_max_files': 4, 'risky': ['**/migrations/**', '**/*.sql', '**/auth/**', '**/*payment*', '.github/workflows/**',
+                                                                 'infra/**', '**/*.tf', '**/openapi*', '**/*.proto', '**/*.graphql']}
 PR_RE = re.compile(r'^([\w.-]+/[\w.-]+)#(\d+)$')
 CRITIC_MODEL = ('anthropic/claude-opus-5-5', 'medium')  # owner rule: Opus at medium, never Sonnet
 
@@ -55,13 +60,66 @@ def run(cmd, **kw):
 
 def pr_facts(repo, number):
     gh = os.environ.get('GH_CLI_COMMAND', 'gh')
-    done = run([gh, 'pr', 'view', number, '-R', repo, '--json', 'headRefOid,headRefName,additions,deletions,changedFiles,url'])
+    done = run([gh, 'pr', 'view', number, '-R', repo, '--json', 'headRefOid,headRefName,additions,deletions,changedFiles,url,files,closingIssuesReferences'])
     if done.returncode != 0:
         return None, (done.stderr or done.stdout).strip()[:300]
     try:
         return json.loads(done.stdout), None
     except ValueError:
         return None, 'gh pr view printed no JSON'
+
+
+def floor():
+    """dispatcher.yaml critic: (the small floor); the defaults when the file or yaml is missing."""
+    try:
+        import yaml
+        found = (yaml.safe_load(Path(os.environ.get('CRITIC_CONFIG') or CONFIG).read_text()) or {}).get('critic') or {}
+    except Exception:
+        found = {}
+    return {**FLOOR, **{k: v for k, v in found.items() if k in FLOOR}}
+
+
+def _expand(glob):
+    m = re.search(r'\{([^{}]*)\}', glob)
+    return [glob] if not m else [g for c in m.group(1).split(',') for g in _expand(glob[:m.start()] + c + glob[m.end():])]
+
+
+def risky_paths(paths, globs):
+    import fnmatch
+    return [p for p in paths if any(fnmatch.fnmatchcase(p, g) or fnmatch.fnmatchcase(p, g.replace('**/', ''))
+                                     for glob in globs for g in _expand(glob))]
+
+
+def small_refused(facts, rules=None):
+    """Why `small` is not allowed for this PR, or None."""
+    rules = rules or floor()
+    lines = (facts.get('additions') or 0) + (facts.get('deletions') or 0)
+    files = [f.get('path', '') if isinstance(f, dict) else str(f) for f in facts.get('files') or []]
+    count = facts.get('changedFiles') or len(files)
+    why = []
+    if lines >= rules['small_max_lines']:
+        why.append(f'{lines} changed lines (floor {rules["small_max_lines"]})')
+    if count >= rules['small_max_files']:
+        why.append(f'{count} files (floor {rules["small_max_files"]})')
+    hit = risky_paths(files, rules['risky'])
+    if hit:
+        why.append('risky paths: ' + ', '.join(hit[:5]))
+    return '; '.join(why) or None
+
+
+def dispatcher_task(repo, facts):
+    """The issue this PR closes that the dispatcher runs (a step: label), or None."""
+    gh = os.environ.get('GH_CLI_COMMAND', 'gh')
+    for ref in (facts or {}).get('closingIssuesReferences') or []:
+        n = ref.get('number')
+        done = run([gh, 'issue', 'view', str(n), '-R', repo, '--json', 'labels'])
+        try:
+            names = [l['name'] for l in json.loads(done.stdout).get('labels', [])]
+        except (ValueError, AttributeError):
+            continue
+        if any(x.startswith('step:') for x in names):
+            return f'{repo}#{n}'
+    return None
 
 
 def norm_remote(url):
@@ -234,7 +292,7 @@ def main(argv=None):
     ledger = load_ledger(ledger_path)
     key = f'{a.pr}@{head}'
     prior = ledger.get(key) or {}
-    if (prior.get('critic') or {}).get('status') in ('queued', 'started', 'exists'):
+    if (prior.get('critic') or {}).get('status') in ('queued', 'started', 'exists', 'child'):
         c = prior['critic']
         print(
             f'EXISTS {a.pr} at {head[:8]}: decided {prior.get("decision")} at {prior.get("decidedAt")}; critic {c.get("dispatch") or c.get("status")}. One critic per PR head; nothing started.'
@@ -247,6 +305,12 @@ def main(argv=None):
             print(json.dumps(prior, indent=2))
         return 0
 
+    if a.decision == 'small' and facts:
+        refused = small_refused(facts)
+        if refused:
+            print(f'critic-decide: small refused for {a.pr}: {refused}. Record --decision big; the critic runs as your child.', file=sys.stderr)
+            return 2
+
     entry = {
         'pr': a.pr,
         'head': head,
@@ -254,6 +318,7 @@ def main(argv=None):
         'decision': a.decision,
         'why': a.why.strip(),
         'facts': {k: facts.get(k) for k in ('additions', 'deletions', 'changedFiles')} if facts else None,
+        'floor': (small_refused(facts) or 'under') if facts else None,
         'implementorDispatch': a.implementor_dispatch,
         'decidedAt': datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
         'critic': None,
@@ -275,7 +340,9 @@ def main(argv=None):
                 'WARNING: no --implementor-dispatch: Must-Fix cannot be sent back to your session by review-gate.mjs verify.',
                 file=sys.stderr,
             )
-        entry['critic'] = start_critic(a, repo, number, head, branch, facts)
+        owned = dispatcher_task(repo, facts)
+        entry['critic'] = ({'status': 'child', 'dispatch': None, 'job': None, 'task': owned} if owned
+                           else start_critic(a, repo, number, head, branch, facts))
         ledger = load_ledger(ledger_path)  # the queue ran meanwhile; re-read before the one write
         kept = (ledger.get(key) or {}).get('critic') or {}
         if kept.get('status') == 'started' and entry['critic']['status'] == 'exists':
@@ -283,9 +350,11 @@ def main(argv=None):
         ledger[key] = entry
         save_ledger(ledger_path, ledger)
         c = entry['critic']
-        print(
-            f'BIG {a.pr} at {head[:8]}: critic {c["status"]}{" " + c["dispatch"] if c.get("dispatch") else ""} from origin/{branch}. ({entry["why"]})'
-        )
+        if c['status'] == 'child':
+            print(f'BIG {a.pr} at {head[:8]}: {c["task"]} is a dispatcher task, so you run the critic as your own child (a fresh subagent or '
+                  'child worker on this head); the dispatcher sends you the verify step. ({entry["why"]})')
+        else:
+            print(f'BIG {a.pr} at {head[:8]}: critic {c["status"]}{" " + c["dispatch"] if c.get("dispatch") else ""} from origin/{branch}. ({entry["why"]})')
         if c['status'] == 'refused':
             print(f'critic-decide: the critic did not start: {c.get("why")}', file=sys.stderr)
             if a.json:

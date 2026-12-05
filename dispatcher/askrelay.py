@@ -6,12 +6,44 @@ import hashlib
 import json
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Optional
 
 from . import askpage, frontdesk, ledger
 
-TYPES = 'ask,escalation,decision_gate'     # mail that needs a person; worker_done and heartbeats are the router's
+TYPES = 'ask,escalation,decision_gate,status'     # mail that needs a person, and a worker's "Waiting:" status; worker_done is the router's
+WAITING = re.compile(r'^\s*waiting\b', re.I)
+WAIT_HOURS = 6
+STOPPED = re.compile(r'stopped without reporting|exited without reporting', re.I)
+
+
+def _wait_file(state: Path, dispatch: str) -> Path:
+    return Path(state) / 'waiting-workers' / f'{dispatch}.json'
+
+
+def note_status(state: Path, dispatch: Optional[str], subject: str) -> bool:
+    """A worker said it waits on a long run ("Waiting: <what>"): kept, so its turn ending is not reported as a stop."""
+    if not dispatch or not WAITING.match(subject or ''):
+        return False
+    path = _wait_file(state, dispatch)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'at': time.time(), 'what': subject[:200]}))
+    return True
+
+
+def waiting(state: Path, dispatch: Optional[str], now: Optional[float] = None) -> bool:
+    """The worker sent a Waiting status in the last WAIT_HOURS: a stop of its turn is the wait, not a failure."""
+    try:
+        at = json.loads(_wait_file(state, dispatch or '').read_text())['at']
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return (now or time.time()) - at < WAIT_HOURS * 3600
+
+
+def quiet_stop(state: Path, dispatch: Optional[str], text: str) -> bool:
+    """An Orca "Worker stopped without reporting" for a worker that said it is waiting on a long run: no news, dropped."""
+    return bool(STOPPED.search(text or '')) and waiting(state, dispatch)
 
 
 def read_mail() -> list:
@@ -59,7 +91,12 @@ def relay(config, state: Path, mail: Optional[list] = None, argv: Optional[list]
         text = _text(msg)
         ctx = frontdesk.DISPATCH.search(json.dumps(msg))
         task, ref = frontdesk.owning(tasks, ctx.group(0) if ctx else None)
+        if str(msg.get('type') or '') == 'status':
+            note_status(state, ctx.group(0) if ctx else None, str(msg.get('subject') or ''))
+            continue
         if str(msg.get('type') or '') == 'escalation':
+            if quiet_stop(state, ctx.group(0) if ctx else None, text):
+                continue
             if on_escalation and not waits_for_owner(task, config):
                 on_escalation(task, ref, text)
             continue

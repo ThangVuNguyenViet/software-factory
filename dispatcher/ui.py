@@ -1,0 +1,93 @@
+"""Whether a task has screens is decided by code from facts, never by a label someone has to remember (owner, 5 Dec 2026):
+the repo's ship.json `ui.globs` (default globs when a repo has none) matched against the PR's real files, and the design session
+(grill-with-ui state.json: `today.kind == "screens"` or a prototype visual). The `ui` label is written for people to see; nothing reads it.
+
+Artifacts in the task's workers block (written by code only):
+  ui-session       'screens' | 'prototype'   the design session showed screens or drew a prototype (grill-ready, approve)
+  prototype-shown  '<version>'               the session's prototype the owner saw before Approve spec (covers the prototype gate)
+  ui-files         'a.tsx,b.css'             UI files the PR changes (the tick reads the PR)
+  design-check     '<evidence folder>'       `dispatch design-check` passed for a UI PR (design-os-designer evidence)"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import re
+from pathlib import Path
+from typing import Iterable, List, Optional
+
+# Used only when a repo's ship.json has no ui.globs key (an explicit empty list means the repo has no screens).
+DEFAULT_GLOBS = (
+    'lib/**/widgets/**', 'lib/**/screens/**', 'lib/**/pages/**', 'lib/**/presentation/**', 'lib/**/views/**',
+    'lib/**/*_screen.dart', 'lib/**/*_page.dart', 'lib/**/*_widget.dart', 'lib/**/*_view.dart',
+    '**/*.tsx', '**/*.jsx', '**/*.vue', '**/*.svelte', '**/*.astro', '**/*.css', '**/*.scss', '**/*.html',
+)
+TESTS = re.compile(r'(^|/)(test|tests|__tests__|e2e|integration_test|goldens?|fixtures|testdata)/|\.(test|spec|stories)\.\w+$|_test\.dart$')
+
+
+def _expand(glob: str) -> List[str]:
+    m = re.search(r'\{([^{}]*)\}', glob)
+    if not m:
+        return [glob]
+    return [g for choice in m.group(1).split(',') for g in _expand(glob[:m.start()] + choice + glob[m.end():])]
+
+
+def matches(path: str, globs: Iterable[str]) -> bool:
+    """fnmatch (its * crosses /) over each brace alternative; `**/` also matches no folder (libexec/carry.py ui_path)."""
+    for glob in globs or ():
+        for one in _expand(glob):
+            if fnmatch.fnmatchcase(path, one) or fnmatch.fnmatchcase(path, one.replace('**/', '')):
+                return True
+    return False
+
+
+def checkout(repo: str) -> Path:
+    return Path('~/Workspace').expanduser() / repo.split('/')[-1]
+
+
+def repo_globs(repo: str, root: Optional[Path] = None) -> Optional[tuple]:
+    """ship.json ui.globs of the repo's checkout on this machine; None when the repo sets none (no ship.json, or no ui.globs key)."""
+    try:
+        data = json.loads(((root or checkout(repo)) / 'ship.json').read_text())
+    except (OSError, ValueError):
+        return None
+    globs = (data.get('ui') or {}).get('globs') if isinstance(data, dict) else None
+    return tuple(globs) if isinstance(globs, list) else None
+
+
+def globs_for(repo: str, root: Optional[Path] = None) -> tuple:
+    found = repo_globs(repo, root)
+    return DEFAULT_GLOBS if found is None else found
+
+
+def ui_files(paths: Iterable, globs: Iterable[str]) -> List[str]:
+    """The UI files among `paths` (dicts with path, or strings); test files never count."""
+    out = []
+    for p in paths:
+        path = p.get('path', '') if isinstance(p, dict) else str(p)
+        if path and not TESTS.search(path) and matches(path, globs):
+            out.append(path)
+    return out
+
+
+def session_facts(session) -> dict:
+    """What a grill-with-ui session showed: {'ui-session': 'screens'|'prototype', 'prototype-shown': '<version>'}; empty when neither."""
+    if not session:
+        return {}
+    try:
+        state = json.loads((Path(session).expanduser() / 'state.json').read_text())
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    visual = state.get('visual') if isinstance(state.get('visual'), dict) else {}
+    today = state.get('today') if isinstance(state.get('today'), dict) else {}
+    if visual.get('kind') == 'prototype' and int(visual.get('version') or 0) >= 1:
+        out['ui-session'] = 'prototype'
+        out['prototype-shown'] = str(visual.get('version'))
+    elif today.get('kind') == 'screens':
+        out['ui-session'] = 'screens'
+    return out
+
+
+def from_artifacts(artifacts: dict) -> bool:
+    """task.ui: the session showed screens or a prototype, or the PR changes UI files."""
+    return bool(artifacts.get('ui-session') or artifacts.get('ui-files'))

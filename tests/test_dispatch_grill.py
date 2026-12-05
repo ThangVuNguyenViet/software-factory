@@ -5,7 +5,7 @@ import json
 import re
 import unittest
 
-from tests.test_dispatch_tracer import REPO, ROOT, Dispatch, issue
+from tests.test_dispatch_tracer import REPO, ROOT, Dispatch, issue, ui_block
 from dispatcher import cards, fmt, workers, ledger
 
 URL = 'http://localhost:4317/?t=abc'
@@ -80,17 +80,34 @@ class GrillCard(Dispatch):
 
 
 class OneApproval(Dispatch):
-    def test_approving_a_ui_design_session_records_the_prototype_approval_too(self):
-        self.seed(issue(labels=['ui']))
+    def test_approving_a_design_session_that_drew_a_prototype_records_the_prototype_approval_too(self):
+        self.seed(issue())
         self.run_cli('tick')
-        done = self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
+        done = self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec', '--session', self.grill_session('screens', prototype=2))
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.labels(), {'step:grill', 'ui', 'approved:grill', 'approved:prototype', 'on:brother-vm'})
+        self.assertEqual(self.labels(), {'step:grill', 'ui', 'approved:grill', 'approved:prototype', 'on:brother-vm'})   # ui: written, never read
 
-    def test_the_next_tick_goes_straight_to_the_build(self):
+    def test_a_session_with_screens_but_no_prototype_goes_through_the_prototype_step(self):
+        self.seed(issue())
+        self.run_cli('tick')
+        self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec', '--session', self.grill_session('screens'))
+        self.assertNotIn('approved:prototype', self.labels())
+        done = self.run_cli('tick')
+        self.assertEqual([(a['action'], a.get('to') or a.get('role')) for a in self.actions(done)][:2],
+                         [('move', 'prototype'), ('resume-worker', 'prototype')], done.stderr)
+
+    def test_a_ui_label_set_by_hand_changes_nothing(self):
         self.seed(issue(labels=['ui']))
         self.run_cli('tick')
         self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
+        self.assertNotIn('approved:prototype', self.labels())
+        done = self.run_cli('tick')
+        self.assertIn(('move', 'build'), [(a['action'], a.get('to')) for a in self.actions(done)], done.stderr)
+
+    def test_the_next_tick_goes_straight_to_the_build(self):
+        self.seed(issue())
+        self.run_cli('tick')
+        self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec', '--session', self.grill_session('screens', prototype=1))
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'move', 'move', 'resume-worker'], done.stderr)
         self.assertEqual(self.labels() & {'step:build'}, {'step:build'})
