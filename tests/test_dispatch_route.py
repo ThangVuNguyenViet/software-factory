@@ -129,6 +129,13 @@ class Intake(Dispatch):
         self.run_cli('tick')
         self.assertEqual(len([c for c in self.db()['calls'] if c[0] == 'classifier' and c[1].startswith(route.GUIDANCE[:100])]), 1)   # asked once
 
+    def test_a_change_a_session_filed_as_its_own_ticket_is_not_sent_back_to_a_session(self):
+        # carehub#1182, 6 Dec 2026: the onboarding session filed a CI fix as its own ticket; intake sent it back to that session
+        self.seeded('{"to": 20, "why": "x"}')
+        self.run_cli('file-change', 'Make the CI registry key push-only', '--repo', REPO, '--from', 'onboarding-design-session')
+        self.run_cli('tick')
+        self.assertEqual([r['from'] for r in route.load(self.home)], ['intake of #40'])     # only the retro-filed #40 is checked
+
     def test_god_filed_and_settled_issues_skip_the_check(self):
         self.seeded('{"to": 20, "why": "x"}')
         self.run_cli('file-change', 'Dark mode', '--repo', REPO, '--from', 'GOD chat', '--route', 'route_abc')
