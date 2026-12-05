@@ -117,6 +117,22 @@ class OneApproval(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'move', 'move', 'resume-worker'], done.stderr)
         self.assertEqual(self.labels() & {'step:build'}, {'step:build'})
         self.assertEqual(len(self.starts()), 1)          # no prototype worker
+        path = self.home / 'state' / 'fingerprints.json'
+        path.unlink()                                     # the next tick reads everything again
+        again = self.run_cli('tick')
+        self.assertNotIn('revert', [a['action'] for a in self.actions(again)], again.stdout)   # acceptance 5 Dec: it went back to the prototype
+        self.assertIn('step:build', self.labels())
+
+    def test_a_change_on_the_prototype_gate_voids_the_design_session_approval(self):
+        from dispatcher import ledger, steps
+        config = steps.load_config(self.config)
+        approved = [{'body': 'Approved prototype by owner on 2026-12-05:\n\n> Approve spec'},
+                    {'body': 'dispatch: prototype -> prototype-gate: prototype approved in the design session (ADR 0021)'}]
+        self.assertEqual(ledger.answered_gates(approved, config), {'prototype'})
+        back = approved + [{'body': 'dispatch: prototype-gate -> prototype: owner Change: bigger buttons'}]
+        self.assertEqual(ledger.answered_gates(back, config), set())
+        guard = approved + [{'body': 'dispatch: build -> prototype: build set without approval; back at the gate'}]
+        self.assertEqual(ledger.answered_gates(guard, config), {'prototype'})
 
     def test_a_task_without_screens_records_only_the_grill_approval(self):
         self.seed(issue())

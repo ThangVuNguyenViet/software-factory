@@ -169,17 +169,27 @@ def promote(task: Task, ref: WorkerRef, old: WorkerRef) -> Task:
     return write_workers(task, (new,) + rest)
 
 
+GUARD_NOTES = ('set without approval', 'has no approved prototype')   # the dispatcher's own reverts: never an owner decision
+
+
 def answered_gates(comments, config: stepmod.Config) -> set:
-    """Gates with an answer comment newer than the task's last arrival at the gate's step."""
-    arrived, answered = {}, {}
+    """Gates whose newest answer comment still stands: no return to the gate's step or an earlier one came after it (a Send back, a
+    Change, a failed verify). An answer from an earlier visit to the gate passes nothing; an answer given ahead of the gate (the design
+    session approves the prototype too, ADR 0021) stands when the task arrives there. Acceptance, 5 Dec 2026: the arrival rule threw
+    that design-session approval away one tick after the task passed the prototype gate, and the build went back to the prototype."""
+    order = {s.name: i for i, s in enumerate(config.steps)}
+    gate_step = {s.gate: s.name for s in config.steps if s.kind == 'owner-gate'}
+    answered, backs = {}, []
     for n, c in enumerate(comments):
         body = c.get('body', '')
-        if ARRIVAL.match(body):
-            arrived[ARRIVAL.match(body).group(1)] = n
         if ANSWER.match(body):
             answered[ANSWER.match(body).group(1)] = n
-    gate_step = {s.gate: s.name for s in config.steps if s.kind == 'owner-gate'}
-    return {g for g, n in answered.items() if g in gate_step and n > arrived.get(gate_step[g], -1)}
+        moved = RETURN.match(body)
+        if moved and moved.group(1) in order and moved.group(2) in order and order[moved.group(2)] < order[moved.group(1)] \
+                and not any(g in moved.group(3) for g in GUARD_NOTES):
+            backs.append((n, order[moved.group(2)]))
+    return {g for g, n in answered.items() if g in gate_step
+            and not any(m > n and to <= order.get(gate_step[g], -1) for m, to in backs)}
 
 
 def returns_of(comments, config: stepmod.Config) -> tuple:
