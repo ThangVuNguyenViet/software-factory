@@ -147,8 +147,7 @@ class WtCap(Dispatch):
         (self.bin / 'ssh').write_text('#!/bin/sh\necho "ssh: connect to host brother-vm: Connection refused" >&2\nexit 255\n')
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0)
-        self.assertIn('wt-cap brother-vm', done.stderr)
-        self.assertIn('Connection refused', done.stderr)
+        self.assertEqual(done.stderr.count('brother-vm offline: ssh refused'), 1)     # one line, no wt-cap or sync tried against it
         self.assertEqual(len(self.calls('wt-cap')), self.checkouts())
 
 
