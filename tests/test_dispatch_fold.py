@@ -3,6 +3,7 @@ files. Decided by code from the issues and PRs, whoever filed the issue."""
 
 import sys
 import unittest
+from types import SimpleNamespace as NS
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -80,3 +81,14 @@ class Paths(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Wording(unittest.TestCase):
+    """Acceptance, 5 Dec 2026: a guessed fold said 'it already changes the same change (...)'."""
+    def test_files_and_a_guessed_reason_read_as_sentences(self):
+        from dispatcher import fold as f
+        into, new = NS(number=10), NS(number=11, title='t', body='b')
+        self.assertIn('(it changes the same files: src/a.mjs)', f.note_for_new(into, {'src/a.mjs'}))
+        got = f.note_for_new(into, {'the same change (both touch the history list)'})
+        self.assertIn('(it is the same change: both touch the history list)', got)
+        self.assertIn('(it is the same change: both touch', f.note_for_target(new, {'the same change (both touch the history list)'}))
