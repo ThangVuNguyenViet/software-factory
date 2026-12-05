@@ -190,7 +190,7 @@ class CommentKept(Dispatch):
         self.seed(issue(step='merge-gate', labels=['approved:grill'], comments=[block([worker('build', 'build')], {'pr': '12'})]))
         calls = []
 
-        def boom(ref, subject, body):
+        def boom(ref, subject, body, **kw):
             calls.append(1)
             raise mod.workers.OrcaError('send failed')
         mod.workers.send = boom

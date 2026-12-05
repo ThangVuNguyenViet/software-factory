@@ -223,7 +223,8 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     asks, answered = parse_asks(comments)
     moves = [RETURN.match(c.get('body', '')) for c in comments]
     moves = [m for m in moves if m]
-    seen = json.dumps([issue.get('updatedAt') or '', sorted(labels), len(comments), (comments[-1].get('url') or '') if comments else ''])
+    seen = json.dumps([issue.get('updatedAt') or '', sorted(labels), len(comments), (comments[-1].get('url') or '') if comments else '',
+                       [w.__dict__ for w in workers], artifacts], default=str)     # the workers block is edited in place
     return replace(task, seen=seen, last_move=(moves[-1].group(1), moves[-1].group(2), moves[-1].group(3).strip()[:300]) if moves else (), workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
                    ui=uimod.from_artifacts(artifacts),
                    states=parse_states(comments), asks=asks, ask_answers=answered)

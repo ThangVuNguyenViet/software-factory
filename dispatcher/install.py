@@ -155,6 +155,9 @@ def repo_items(slug: str, setups: list, setups_error: str) -> List[Item]:
                 if done.returncode:
                     raise RuntimeError((done.stderr or done.stdout).strip()[:120])
             items.append((f'{name} Orca worktree base', f'is {found.get("worktreeBasePath")}, not {base}', fix_base))
+    if not has_setup(repo):          # #615: every repo runs a setup script in each new worktree (env files, Pi trust, installs)
+        items.append((f'{name} orca.yaml scripts.setup', 'missing: add `scripts: { setup: bash scripts/orca-setup.sh }` '
+                       '(copy sdlc/orca-setup/orca-setup.sh to scripts/)', None))
     try:
         problem = _sdlc_sync().check(repo)
     except (OSError, SystemExit, KeyError) as err:
@@ -162,6 +165,16 @@ def repo_items(slug: str, setups: list, setups_error: str) -> List[Item]:
     if problem:
         items.append((f'{name} AGENTS.md SDLC block', 'differs (the sdlc-sync PR fixes it)', None))
     return items
+
+
+def has_setup(repo: Path) -> bool:
+    """orca.yaml has a scripts.setup entry (read as text: this runs on Pythons with no yaml)."""
+    try:
+        text = (repo / 'orca.yaml').read_text()
+    except OSError:
+        return False
+    block = re.search(r'^scripts:[ \t]*(?:#.*)?\n((?:(?:[ \t]+.*|[ \t]*)\n?)*)', text, re.M)
+    return bool(block and re.search(r'^[ \t]+setup:\s*\S', block.group(1), re.M))
 
 
 # ---- this machine

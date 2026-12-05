@@ -171,10 +171,11 @@ def changed(task: Task, step: str) -> str:
     """The one thing that changed, named for a warm thread (owner, 5 Dec 2026: a wake-up carries only what changed)."""
     pr = task.artifacts.get('pr')
     if step == 'critic-decide':
-        return f'PR #{pr} is up at head {(task.head or "?")[:8]} and no critic decision is recorded for it'
+        return f'PR #{pr} is up at head {(getattr(task, "head", None) or "?")[:8]} and no critic decision is recorded for it'
     if step.startswith('verify:'):
-        return f'PR #{pr} head is {(task.head or "?")[:8]} (patch {step[7:]}), not verified yet, and your critic decision was big'
-    src, to, note = (task.last_move + ('', '', ''))[:3] if task.last_move else ('', '', '')
+        return f'PR #{pr} head is {(getattr(task, "head", None) or "?")[:8]} (patch {step[7:]}), not verified yet, and your critic decision was big'
+    move = getattr(task, 'last_move', ())
+    src, to, note = (tuple(move) + ('', '', ''))[:3] if move else ('', '', '')
     if to == step and src in ('verify',) and note:
         return f'verify sent it back to {step}: {note}'
     if to == step and src == 'merge-gate':
@@ -209,7 +210,7 @@ def _message(task: Task, step: str, role: str) -> str:
 
 
 def _told(task: Task) -> tuple:
-    return tuple(s for w in task.workers for s in w.sent)
+    return tuple(s for w in getattr(task, 'workers', ()) for s in w.sent)
 
 
 def message(task: Task, step: str, role: str) -> str:

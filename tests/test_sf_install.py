@@ -92,6 +92,14 @@ class Install(unittest.TestCase):
         self.assertIn('pi extension sync-main-on-start.ts: links to /old/', done.stdout)
         self.assertIn('fixed: pi extension', self.run_install().stdout)
 
+    def test_a_repo_without_a_setup_script_is_drift(self):
+        # #615: every repo runs scripts/orca-setup.sh (env files, Pi trust, installs) in each new worktree
+        self.assertIn('app orca.yaml scripts.setup: missing', self.run_install('--check').stdout)
+        (self.repo / 'orca.yaml').write_text('# x\nscripts:\n  # comment\n  setup: |\n    bash scripts/orca-setup.sh\n')
+        self.assertNotIn('scripts.setup', self.run_install('--check').stdout)
+        (self.repo / 'orca.yaml').write_text('scripts:\n  archive: rm -rf x\n')
+        self.assertIn('app orca.yaml scripts.setup: missing', self.run_install('--check').stdout)
+
     def test_a_pre_push_hook_of_the_clones_own_is_left_alone(self):
         hook = self.repo / '.git' / 'hooks' / 'pre-push'
         hook.write_text('#!/bin/sh\necho mine\n')
