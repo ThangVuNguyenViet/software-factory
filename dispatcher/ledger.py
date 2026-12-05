@@ -18,6 +18,7 @@ from typing import Optional, Tuple
 from . import retro as retromod, steps as stepmod, ui as uimod
 
 WORKERS_MARK = '<!-- dispatch:workers -->'
+DESIGN_ROLES = stepmod.DESIGN_ROLES
 STATE_MARK = '<!-- dispatch:state -->'   # a state comment (ADR 0023)
 STATE_AT = re.compile(r'^State at ([\w-]+)')
 PENDING = 'pending'          # WorkerRef.dispatch while worker-start runs; a tick that finds it starts nothing
@@ -29,7 +30,7 @@ RESET = 'Rework count reset by owner.'
 STOPPED = 'needs:owner'
 ASK_MARK = '<!-- dispatch:ask id='
 ASK_ANSWER_MARK = '<!-- dispatch:ask-answer id='
-TRIGGER_LABELS = ('step:', 'on:', 'approved:', 'pin', 'fix', 'separate', STOPPED)   # prefixes and names parse_task may read
+TRIGGER_LABELS = ('step:', 'on:', 'approved:', 'pin', 'fix', 'separate', 'friction', 'retro', STOPPED)   # friction, retro: ADR 0025   # prefixes and names parse_task may read
 
 
 class GateRefused(Exception):
@@ -91,9 +92,21 @@ class Task:
     last_move: Tuple[str, ...] = ()   # (from, to, note) of the newest "dispatch: a -> b: note" comment: what changed, for a worker message
 
     @property
+    def design(self) -> Optional[WorkerRef]:
+        """The design session (ADR 0024): grill, research, prototype, spec, /to-tickets. It ends when the approved issue is filed."""
+        return next((w for w in self.workers if w.role in DESIGN_ROLES), None)
+
+    @property
+    def implementor(self) -> Optional[WorkerRef]:
+        """The ticket's one implementor (ADR 0024), started fresh at build; every later message for the ticket goes to it."""
+        # a task in flight from before ADR 0024: the design session that was told to build stays its implementor (no second session)
+        return next((w for w in self.workers if w.role == 'build'), None) \
+            or next((w for w in self.workers if w.role in DESIGN_ROLES and ('build' in w.sent or 'build' in w.finished)), None)
+
+    @property
     def primary(self) -> Optional[WorkerRef]:
-        """The task's primary thread (ADR 0019): the first worker, started at the grill and kept for the whole task."""
-        return self.workers[0] if self.workers else None
+        """Who the task's messages go to now: the implementor once the build started, before that the design session (ADR 0024)."""
+        return self.implementor or self.design or (self.workers[0] if self.workers else None)
 
     def session_name(self, ref: WorkerRef) -> str:
         return f'{self.repo.split("/")[1]}-{self.number}-{ref.role}'
@@ -178,6 +191,10 @@ def write_state(task: Task, at: str, decided: str, done: str, next_: str, notes:
     lines = [f'State at {at}, {today or time.strftime("%Y-%m-%d")}.', f'Decided: {decided}', f'Done: {done}', f'Next: {next_}']
     if notes:
         lines.append(f'Notes: {notes}')
+    sessions = [f'{name} {ref.dispatch} on {ref.machine}' for name, ref in (('design', task.design), ('implementor', task.implementor))
+                if ref and ref.dispatch != PENDING]
+    if sessions:        # ADR 0024: the owner's deep dive into either session starts from this line (Orca's worker list, or the review page's Open in Orca)
+        lines.append(f'Sessions: {", ".join(sessions)}.')
     gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', STATE_MARK + '\n' + '\n'.join(lines))
     return replace(task, states=task.states + ({'at': at, 'text': '\n'.join(lines)},))
 
@@ -190,10 +207,16 @@ def gates_without_state(task: Task) -> list:
 
 
 def promote(task: Task, ref: WorkerRef, old: WorkerRef) -> Task:
-    """A fresh session replaces the primary thread that is gone (ADR 0023): it goes first and keeps what the old one reported done."""
+    """A fresh session replaces a design session or implementor that Orca says is gone (ADR 0023, 0024): it takes the old one's place
+    in the block and keeps what the old one reported done."""
     new = replace(ref, finished=old.finished)
-    rest = tuple(w for w in task.workers if w.dispatch not in (old.dispatch, ref.dispatch))
-    return write_workers(task, (new,) + rest)
+    out = []
+    for w in task.workers:
+        if w.dispatch == old.dispatch:
+            out.append(new)
+        elif w.dispatch != ref.dispatch:
+            out.append(w)
+    return write_workers(task, tuple(out))
 
 
 GUARD_NOTES = ('set without approval', 'has no approved prototype')   # the dispatcher's own reverts: never an owner decision
@@ -251,7 +274,8 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
                 body=issue.get('body') or '', step=steps[0], ui=False, step_labels=steps,
                 stopped=STOPPED in labels, returns=returns_of(comments, config),
                 machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, separate='separate' in labels, fix='fix' in labels,
-                friction=tuple(retromod.friction(comments)),
+                friction=tuple(retromod.friction(comments, labelled='friction' in labels)),
+                retro='retro' in labels or bool(re.search(r'^From: retro\b', issue.get('body') or '', re.M)),
                 approvals=frozenset(l[9:] for l in labels if l.startswith('approved:')) & answered_gates(comments, config))
     try:
         workers, artifacts, cid = parse_block(comments)
@@ -449,9 +473,11 @@ def record_artifacts(task: Task, artifacts: dict, done_role: Optional[str] = Non
             if workers[i].role == done_role:
                 workers[i] = replace(workers[i], done=True)
                 break
-        else:                       # the primary thread served this role's step (ADR 0019)
-            if workers and done_role not in workers[0].finished:
-                workers[0] = replace(workers[0], finished=workers[0].finished + (done_role,))
+        else:                       # the design session or the implementor served this role's step (ADR 0024)
+            owner = task.design if done_role in DESIGN_ROLES else task.primary
+            at = next((i for i, w in enumerate(workers) if owner and w.dispatch == owner.dispatch), 0 if workers else None)
+            if at is not None and done_role not in workers[at].finished:
+                workers[at] = replace(workers[at], finished=workers[at].finished + (done_role,))
     task = replace(task, artifacts={k: v for k, v in merged.items() if v is not None})
     return write_workers(task, tuple(workers))
 

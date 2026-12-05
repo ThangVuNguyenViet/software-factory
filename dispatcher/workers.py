@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
 from typing import Optional
 
 from .ledger import Task, WorkerRef
@@ -30,8 +32,10 @@ def _wake(kind: str, task_id, **row) -> None:
         gate.log(LOG_STATE, kind, task=task_id, **row)
 
 
-PRIMARY_BRIEF = ('You are this task\'s primary thread (ADR 0019): you run the design session, the build, the fixes and the review '
-                 'page, in that order, and the owner may open this session any time.\n'
+PRIMARY_BRIEF = ('You are this task\'s design session (ADR 0024): you grill, research, prototype, approve the spec and, for big work, run '
+                 '/to-tickets. You end when the approved issue (or each ticket) is filed with its state comment: the spec, the design doc '
+                 'link and the owner\'s decisions in his words. You never build: the build starts the ticket\'s implementor, a fresh '
+                 'session briefed only from the issue. The owner may open this session any time.\n'
                  'The design session is batch-grill-me\'s browser mode (ADR 0020, 0021, 0022): grill on a grill-with-ui page in wait '
                  'mode (this harness has no Monitor), then Visualize, then a last round that shows the design doc and asks Approve '
                  'spec / Change / Hold. Every task is grilled (ADR 0013): a small one is one round, and you never ask whether to skip the grill. '
@@ -40,16 +44,29 @@ PRIMARY_BRIEF = ('You are this task\'s primary thread (ADR 0019): you run the de
                  'When the owner approves the spec on the last round, run `bin/dispatch approve <task> grill --answer "Approve spec"`; it is '
                  'refused until that round is on the page, and it records the grill, prototype and spec approvals at once.\n'
                  'Ask the owner on the page, never by mail: nobody reads the loop terminal\'s mail, and a question sent there reaches the owner late as a card.\n'
-                 'Research and the independent review are your children (a subagent or a child worker), never separate tasks.\n'
-                 'Later steps arrive here as messages from the dispatcher.\n')
+                 'Research is done by your children, the pi-subagents researcher and scout (never Orca workers, never separate tasks).\n'
+                 'The prototype step and its Change answers arrive here as messages from the dispatcher.\n')
 
 
-RETRO_BRIEF = ('You are the retro worker for this merged task (#561). Run the `retro` skill on it: read the issue and its comments, '
-               'the PR and its reviews, the primary thread\'s Pi session and the logs, in that order, and look for what made the work '
-               'slow or wrong.\nThe output is one PR against software-factory\'s own instructions (skills, AGENTS blocks, steps YAML, '
-               'worker brief templates) that fixes the cause. Open it ready, never as a draft, and say "Closes" nothing: the owner merges as '
-               'usual, and a docs-only PR merges by itself (ADR 0018). If nothing in the session calls for a change, say so in worker_done '
-               'and open no PR. You start no helpers, and no retro is ever run on a retro.\n')
+IMPLEMENTOR_BRIEF = ('You are this ticket\'s one implementor (ADR 0024), started fresh at build. Everything you know comes from the issue: '
+                     'the spec, the design doc it links, the state comments (the owner\'s decisions in his words) and, later, the PR. '
+                     'Every later message for this ticket comes to you, warm or cold: fixes, Send backs, CI failures, folded scope, '
+                     'verify. The independent critic is the pi-subagents reviewer on the frozen head, your fresh child (critic-decide decides; one round). You build the review page, '
+                     'then the merge gate opens it for the owner. The owner may open this session any time.\n'
+                     'Read first: gh issue view {n} -R {repo} --comments\n')
+
+
+RETRO_BRIEF = ('You are the retro for this merged task (ADR 0025, the chief-of-staff rule: after friction, fix the cause, not the '
+               'workaround). One short session: read the issue and its comments, the PR and its reviews, then the design session and the '
+               'implementor session files named above, and look for what made the work slow or wrong. You open no PR and start no helpers.\n'
+               'Results go to two places:\n'
+               '1. GOD\'s wiki: each lesson as one dated claim on its topic page with the commit or PR it rests on, through '
+               '`{root}/libexec/god-wiki add <page> "<claim> (<repo>@<sha> or PR #n)" --date <YYYY-MM-DD>` (it refreshes the index; layout '
+               'in {root}/god/wiki/README.md). A claim that replaces an older one uses --supersedes eNN.\n'
+               '2. The cause behind any friction: file it with `{root}/bin/dispatch file-change "<the cause and the fix>" --repo <the repo the '
+               'cause lives in> --from retro:{task}`; it becomes a step:grill issue. Never fix it here.\n'
+               'Then worker_done: first line says what happened, at most 5 bullets, ids and paths on a last Refs: line. No retro is ever '
+               'run on a retro.\n')
 
 
 def session_dir(cwd: str) -> Path:
@@ -58,10 +75,17 @@ def session_dir(cwd: str) -> Path:
 
 
 def session_hint(task: Task) -> str:
-    """Where the primary thread's session is: the newest file when this Mac can see it, else the directory and how to find it."""
-    ref = task.primary
-    if ref is None or ref.dispatch == 'pending':
-        return 'The task has no primary thread; read the issue and the PR only.'
+    """Where the design session and the implementor sessions are (ADR 0024); the issue and the PR only when there is neither."""
+    refs = [(name, ref) for name, ref in (('Design session', task.design), ('Implementor session', task.implementor))
+            if ref is not None and ref.dispatch != 'pending']
+    if not refs and task.primary is not None and task.primary.dispatch != 'pending':
+        refs = [('Primary thread session', task.primary)]
+    if not refs:
+        return 'The task has no session on record; read the issue and the PR only.\n'
+    return ''.join(_one_session(name, ref) for name, ref in refs)
+
+
+def _one_session(name: str, ref) -> str:
     where = f'on {ref.machine}' if ref.machine != 'local' else 'on this Mac'
     try:
         d = json.loads(_orca(['orchestration', 'worker-show', '--dispatch', ref.dispatch, '--json', *_env(ref.machine)]))
@@ -72,8 +96,9 @@ def session_hint(task: Task) -> str:
     if cwd:
         folder = session_dir(cwd)
         newest = max(folder.glob('*.jsonl'), key=lambda f: f.stat().st_mtime, default=None) if ref.machine == 'local' and folder.is_dir() else None
-        return f'Primary thread session ({ref.dispatch}, {where}): {newest or str(folder) + "/ (newest .jsonl)"}\n'
-    return (f'Primary thread session: dispatch {ref.dispatch} {where}; its worktree is in `orca orchestration worker-show --dispatch '
+        remote = '' if ref.machine == 'local' else f' (read it with `ssh {ref.machine} cat <file>`)'
+        return f'{name} ({ref.dispatch}, {where}): {newest or str(folder) + "/ (newest .jsonl)"}{remote}\n'
+    return (f'{name}: dispatch {ref.dispatch} {where}; its worktree is in `orca orchestration worker-show --dispatch '
             f'{ref.dispatch} --json`, and its Pi session is the newest .jsonl in ~/.pi/agent/sessions/--<worktree path, / as ->--/.\n')
 
 
@@ -83,14 +108,14 @@ def retro_brief(task: Task, why: str = '') -> str:
             f'Why this task: {why or "picked for a retro"}.\n'
             f'Issue: gh issue view {task.number} -R {task.repo}\n'
             f'PR: #{pr}: gh pr view {pr} -R {task.repo} --comments\n'
-            f'{session_hint(task)}{RETRO_BRIEF}')
+            f'{session_hint(task)}{RETRO_BRIEF.format(root=ROOT, task=task.id)}')
 
 
 def cold_brief(task: Task, step: str) -> str:
     """ADR 0023: the previous primary thread is gone. Everything this one knows comes from the issue, its state comments, the PR and git."""
     last = task.states[-1]['text'] if task.states else 'none was written; read the issue comments for the owner\'s answers.'
     pr = task.artifacts.get('pr')
-    return ('The previous primary thread is gone. You replace it and know nothing it knew except what is on the issue, its state '
+    return ('The previous session for this role is gone. You replace it and know nothing it knew except what is on the issue, its state '
             'comments, the PR and git (no session file).\n'
             f'Read first: gh issue view {task.number} -R {task.repo} --comments\n'
             f'The latest state comment:\n{last}\n'
@@ -129,12 +154,14 @@ def with_task_id(task: Task, text: str) -> str:
 def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False) -> str:
     if role == 'retro':
         return retro_brief(task, answers)
-    return with_task_id(task, f'{PRIMARY_BRIEF + cold_brief(task, step) if cold else ""}'
+    role_brief = PRIMARY_BRIEF if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
+        if role in ('build', 'verifier') else ''
+    return with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
             f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
-            f'{PRIMARY_BRIEF if role == "grill" and not cold else ""}{answers}')
+            f'{role_brief if not cold else ""}{answers}')
 
 
 WAIT_BRIEF = ('Before you end a turn to wait on a long run (a test suite or build in bg_run), send one status first: `orca orchestration send '
@@ -156,9 +183,9 @@ PROTOTYPE_MSG = ('The task has screens and no approved prototype, so the prototy
 CRITIC_NUDGE = ('Verify waits on your critic decision and none is recorded for your PR. Judge your own diff by size and risk, then run '
                 '~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --decision big|small --why "<size and risk>".\n')
 
-CRITIC_CHILD = ('Your critic decision was big, so the PR gets one independent review, and you run it (ADR 0019: one primary thread per '
-                'task; no separate verify session). Start the critic as your child: a fresh subagent or child worker with no history of '
-                'this work, on the frozen head of PR {repo}#{pr}, using the review skill. Fix every Must-Fix it finds in this same session, '
+CRITIC_CHILD = ('Your critic decision was big, so the PR gets one independent review, and you run it (ADR 0024: one implementor per '
+                'ticket; no separate verify session). Use the pi-subagents reviewer on the frozen head of PR {repo}#{pr}: a fresh child '
+                'with no history of this work (its model is pinned in ~/.pi/agent/settings.json), never an Orca worker. Fix every Must-Fix it finds in this same session, '
                 'push, rebuild the review page, then run `bin/dispatch worker-done {repo}#{n} --role verifier`. When the critic finds a '
                 'problem you cannot fix, run `bin/dispatch verify-failed {repo}#{n} --why "<what failed>"`.\n')
 
@@ -358,7 +385,7 @@ def choose(task: Task, ref: WorkerRef, st: Status, now: float, warm_minutes: int
     """'resume' or 'fresh'. The primary thread is always resumed, warm or cold, and replaced only when Orca says it is gone (ADR 0019;
     owner, 5 Dec 2026: "a bunch of sessions" per task came from the old 1 h / 50k rule still applied to it). The fresh session is briefed
     from the issue, its state comments, the PR and git (ADR 0023). Other workers keep the warm rule of ADR 0014."""
-    if ref == task.primary:
+    if ref in (task.primary, task.design, task.implementor):
         return 'fresh' if st.stage == 'gone' else 'resume'
     if warm(st, now, warm_minutes, small_tokens):
         return 'resume'

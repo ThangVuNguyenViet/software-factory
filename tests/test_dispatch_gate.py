@@ -13,7 +13,7 @@ PRIMARY = 'ctx_abc123def456'
 
 class Gate(Dispatch):
     def thread_at(self, step, labels):
-        block = worker_block((PRIMARY, 'grill', step))
+        block = worker_block((PRIMARY, 'grill' if step == 'grill' else 'build', step))      # ADR 0024: the build is the implementor's
         block['body'] = block['body'].replace('{"pr": "https://x/pull/9"}', '{}')       # no PR yet
         self.seed(issue(step=step, labels=labels, extra=[block]))
         db = self.db()
@@ -47,8 +47,8 @@ class Gate(Dispatch):
         self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
         done = self.run_cli('tick')
         self.assertEqual(self.summary(done)['checked'], 1)
-        self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), 1, done.stdout)    # the thread is told about the build
-        self.assertEqual(self.calls('orca', 'orchestration', 'worker-start'), [])
+        self.assertEqual(self.calls('orca', 'orchestration', 'send'), [], done.stdout)
+        self.assertEqual(len(self.calls('orca', 'orchestration', 'worker-start')), 1)    # ADR 0024: the implementor starts, fresh
         classifier = [c for c in self.db()['calls'] if c[0] == 'classifier']
         self.assertEqual(len(classifier), 1)                 # no session fact, no PR: asked once whether it has screens
         self.run_cli('tick')
@@ -80,7 +80,7 @@ class Gate(Dispatch):
         got = json.loads(self.run_cli('stats', '--since', '1h').stdout)
         self.assertEqual(got['ticks'], 3)
         self.assertEqual(got['quiet_ticks'], 2)
-        self.assertEqual(got['per_task'][f'{REPO}#7'], {'wake_ups': 2, 'sessions': 0, 'classifier': 1})
+        self.assertEqual(got['per_task'][f'{REPO}#7'], {'wake_ups': 2, 'sessions': 1, 'classifier': 1})
         self.assertEqual(got['classifier_calls'], 1)
 
 

@@ -11,6 +11,8 @@ import yaml
 
 from . import fmt
 
+DESIGN_ROLES = ('grill', 'prototype')     # the design session's roles (ADR 0024)
+
 GATES = ('grill', 'prototype', 'merge')          # the three owner gates (ADR 0001)
 REQUIRES = ('issue-spec', 'pr', 'preview-link', 'review-page', 'grill-page')
 KINDS = ('worker', 'owner-gate')
@@ -281,7 +283,7 @@ def next_action(task, config: Config, now: float = 0.0):
             return Move(resolve_next(config, step, task.ui), f'{step.gate} approved')
         if missing:
             return Wait(f'{step.name} needs {", ".join(missing)}')
-        if step.gate == 'grill' and not task.workers:
+        if step.gate == 'grill' and task.design is None:
             return StartWorker('grill', step.name)      # the primary thread runs the grill (ADR 0019)
         if step.gate == 'grill' and not met(task, 'grill-page'):
             return Wait('the grill thread has not said its page is up (dispatch grill-ready)')
@@ -292,10 +294,10 @@ def next_action(task, config: Config, now: float = 0.0):
         return Wait('a worker-start was not confirmed; check Orca and fix the workers block by hand')
     if step.role == 'verifier':
         return _verify(task, config, step)
-    if not task.workers:
-        return StartWorker(step.role, step.name)
-    # a non-primary worker of this role gets the message (warm rule, ADR 0014); everything else goes to the primary thread (ADR 0019)
-    ref = next((w for w in reversed(task.workers[1:]) if w.role == step.role), task.primary)
+    # ADR 0024: the design session serves the design steps; the build starts the ticket's one implementor, fresh, briefed from the issue
+    ref = task.design if step.role in DESIGN_ROLES else task.implementor
+    if ref is None:
+        return StartWorker(step.role if step.role in DESIGN_ROLES else 'build', step.name)
     if ref.done or step.role in ref.finished:
         return Move(resolve_next(config, step, task.ui), f'{step.role} done')
     if step.name in ref.sent:
@@ -308,7 +310,7 @@ def _verify(task, config: Config, step: Step):
     The implementor's critic-decide decides whether verify runs; for a big PR the primary thread runs the independent critic as its child
     (a fresh subagent or child worker on the frozen head), fixes the Must-Fix and reports `worker-done --role verifier`, which records the
     patch it verified. A changed patch is verified again (ADR 0005)."""
-    primary = task.primary if task.workers else None
+    primary = task.implementor
     if task.critic is None:
         if primary and 'critic-decide' not in primary.sent:   # acceptance, 4 Dec 2026: PRs sat at verify; tell the implementor once
             return ResumeWorker(primary, 'critic-decide', 'build')
@@ -318,7 +320,7 @@ def _verify(task, config: Config, step: Step):
     if task.patch and task.artifacts.get('verified-patch') == task.patch:
         return Move(resolve_next(config, step, task.ui), 'verified this patch')
     if primary is None:
-        return StartWorker('build', step.name)     # the thread is gone: a cold primary thread picks the task up from the ledger (ADR 0023)
+        return StartWorker('build', step.name)     # no implementor: one starts, briefed from the ledger (ADR 0023, 0024)
     told = f'verify:{(task.patch or "")[:12]}'
     if told in primary.sent:
         return Wait('the primary thread is running the critic on this patch')

@@ -351,9 +351,9 @@ class Approve(Dispatch):
         self.assertFalse((self.home / 'outbox' / f'{REPO.replace("/", "__")}-7.json').exists())   # answered: the card is replaced
 
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'resume-worker'], done.stderr)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'start-worker'], done.stderr)
         self.assertEqual(self.labels(), {'step:build', 'approved:grill', 'on:brother-vm'})   # the machine was fixed at the thread's start
-        self.assertEqual(len(self.starts()), 1)                          # the build goes to the same thread, no second worker
+        self.assertEqual(self.started_names(), ['app-7-grill', 'app-7-build'])   # ADR 0024: the build starts the one implementor
         block = [c['body'] for c in self.db()['issues'][0]['comments'] if ledger.WORKERS_MARK in c['body']]
         self.assertIn('ctx_abc123def456', block[0])
         self.assertIn('"build"', block[0])
@@ -433,13 +433,14 @@ class Placement(Dispatch):
 
     def test_a_full_vm_sends_new_work_to_the_mac_and_a_tie_goes_to_the_mac(self):
         refs = [worker('brother-vm', n=i) for i in range(4)]       # VM 4 of 6 -> headroom 2; Mac 0 of 3 -> headroom 3
+        answer = {'body': 'Approved grill by owner on 2026-12-04:\n\n> Go', 'url': 'https://x/issues/8#issuecomment-1'}
         self.seed(issue(7, labels=['approved:grill']),
-                  issue(8, step='build', labels=['approved:grill', 'on:brother-vm'], comments=[workers_comment(*refs)]))
+                  issue(8, step='build', labels=['approved:grill', 'on:brother-vm'], comments=[answer, workers_comment(*refs)]))
         self.run_cli('tick')
         self.assertEqual(self.orca_machine(), 'local')
         refs = [worker('brother-vm', n=i) for i in range(3)]       # VM 3 of 6 -> 3; Mac 3 -> tie
         self.seed(issue(7, labels=['approved:grill']),
-                  issue(8, step='build', labels=['approved:grill', 'on:brother-vm'], comments=[workers_comment(*refs)]))
+                  issue(8, step='build', labels=['approved:grill', 'on:brother-vm'], comments=[answer, workers_comment(*refs)]))
         self.run_cli('tick')
         self.assertEqual(self.orca_machine(), 'local')
 
@@ -520,7 +521,8 @@ class Resume(Dispatch):
     def threads(self, primary=None, child=None, step='prototype', labels=('approved:grill', 'ui')):
         """A task at `step` with a primary thread (the grill) and a verifier worker, both known to the fake Orca."""
         self.seed(issue(step=step, labels=labels,
-                        extra=[worker_block((self.PRIMARY, 'grill', 'grill'), (self.CHILD, 'prototype', 'x'), ui='ui' in labels)]))
+                        extra=[worker_block((self.PRIMARY, 'grill' if step in ('grill', 'prototype', 'prototype-gate') else 'build', 'grill'),
+                                            (self.CHILD, 'prototype', 'x'), ui='ui' in labels)]))     # ADR 0024: from build on, the implementor
         db = self.db()
         base = {'state': 'ready', 'stage': 'input_accepted', 'runId': 'run_0123456789ab', 'terminal': 'term_1'}
         db['orca'] = {'bound': {}, 'screens': {}, 'workers': {
@@ -620,7 +622,7 @@ class Resume(Dispatch):
     def test_a_vm_worker_is_reached_with_send_on_and_no_run_use(self):
         # acceptance test 4 Dec 2026: run-use --environment and send --environment are both refused for a VM worker
         self.seed(issue(step='build', labels=['approved:grill', 'on:brother-vm'],
-                        extra=[worker_block((self.PRIMARY, 'grill', 'grill'), machine='brother-vm')]))
+                        extra=[worker_block((self.PRIMARY, 'build', 'grill'), machine='brother-vm')]))
         db = self.db()
         db['orca'] = {'bound': {}, 'screens': {}, 'workers': {self.PRIMARY: {
             'state': 'ready', 'stage': 'input_accepted', 'runId': 'run_0123456789ab', 'terminal': 'term_1',
@@ -652,16 +654,16 @@ class Resume(Dispatch):
     def test_a_warm_worker_is_resumed(self):
         self.threads(child={'liveness': 'gone', 'finishedAt': time.time() - 10 * 60, 'contextTokens': 159000})
         done = self.run_cli('tick')
-        self.assertEqual([(a['action'], a['dispatch']) for a in self.actions(done)], [('resume-worker', self.CHILD)])
+        # ADR 0024: the prototype step is the design session's; a stray prototype worker of the old flow gets nothing
+        self.assertEqual([(a['action'], a['dispatch']) for a in self.actions(done)], [('resume-worker', self.PRIMARY)])
         self.assertEqual(self.starts(), [])
 
-    def test_a_cold_big_worker_gets_a_fresh_session(self):
-        self.threads(child={'liveness': 'gone', 'finishedAt': time.time() - 3 * 3600, 'contextTokens': 159000})
+    def test_a_cold_design_session_is_resumed_not_replaced(self):
+        # ADR 0024: the design session is resumed warm or cold; only one Orca says is gone is replaced
+        self.threads(primary={'liveness': 'unverifiable', 'stage': 'settled', 'finishedAt': time.time() - 3 * 3600, 'contextTokens': 159000})
         done = self.run_cli('tick')
-        acts = self.actions(done)
-        self.assertEqual([(a['action'], a['role'], a.get('why')) for a in acts], [('start-worker', 'prototype', 'cold')])
-        self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
-        self.assertEqual(self.started_names(), ['app-7-prototype'])
+        self.assertEqual([(a['action'], a['dispatch']) for a in self.actions(done)], [('resume-worker', self.PRIMARY)])
+        self.assertEqual(self.starts(), [])
 
     def test_a_cold_small_worker_is_resumed(self):
         self.threads(child={'liveness': 'gone', 'finishedAt': time.time() - 3 * 3600, 'contextTokens': 20000})
@@ -750,7 +752,7 @@ class CriticHoles(Dispatch):
         self.run_cli('tick')
         self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Go')
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'resume-worker'], done.stdout + done.stderr)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'start-worker'], done.stdout + done.stderr)   # ADR 0024
 
     def test_a_failed_ledger_write_after_worker_start_does_not_start_a_second_worker(self):
         # orca started the worker, then gh failed to record it: the next tick must not run worker-start again
@@ -800,12 +802,13 @@ class Config(unittest.TestCase):
         with self.assertRaisesRegex(steps.ConfigError, 'duplicate step "grill".*requires "vibes"'):
             steps.parse(data)
 
-    def test_workers_default_to_pi_sonnet_medium_and_a_role_may_override(self):
-        config = steps.parse(self.good())
-        self.assertEqual((config.worker.agent, config.worker.model, config.worker.effort), ('pi', 'anthropic/claude-sonnet-5-5', 'medium'))
+    def test_design_and_implementor_run_opus_medium_and_the_retro_sonnet(self):
+        config = steps.parse(self.good())        # owner, 5 Dec 2026 (ADR 0024)
+        self.assertEqual((config.worker.agent, config.worker.model, config.worker.effort), ('pi', 'anthropic/claude-opus-5-5', 'medium'))
         self.assertEqual(config.worker_for('build'), config.worker)
-        self.assertEqual(config.worker_for('critic').model, 'anthropic/claude-opus-5-5')
-        self.assertEqual(config.worker_for('critic').agent, 'pi')
+        self.assertEqual(config.worker_for('grill'), config.worker)
+        self.assertEqual(config.worker_for('retro').model, 'anthropic/claude-sonnet-5-5')
+        self.assertEqual(config.worker_for('retro').agent, 'pi')
         bare = steps.parse({**self.good(), 'worker': None})
         self.assertEqual((bare.worker.agent, bare.worker.effort), ('pi', 'medium'))
 
@@ -833,7 +836,7 @@ class WorkerLaunch(Dispatch):
         self.seed(issue(labels=['approved:grill']))
         self.run_cli('tick')
         call = self.starts()[0]
-        for flag, value in (('--agent', 'pi'), ('--model', 'anthropic/claude-sonnet-5-5'), ('--effort', 'medium'), ('--run', 'run_9846c507a3d5')):
+        for flag, value in (('--agent', 'pi'), ('--model', 'anthropic/claude-opus-5-5'), ('--effort', 'medium'), ('--run', 'run_9846c507a3d5')):
             self.assertEqual(call[call.index(flag) + 1], value, call)
 
 

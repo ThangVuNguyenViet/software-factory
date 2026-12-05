@@ -91,6 +91,35 @@ def claude_items(sf: Path) -> List[Item]:
     return [('claude git-guardrail hook', f'not in {settings}', fix)]
 
 
+SUBAGENT_OVERRIDES = {          # owner, 5 Dec 2026 (ADR 0024): children are pi-subagents builtin agents, their models pinned here
+    'researcher': {'model': 'anthropic/claude-sonnet-5-5'},
+    'scout': {'model': 'anthropic/claude-sonnet-5-5'},
+    'reviewer': {'model': 'anthropic/claude-opus-5-5'},
+}
+
+
+def subagent_items() -> List[Item]:
+    """~/.pi/agent/settings.json subagents.agentOverrides carries SUBAGENT_OVERRIDES on every machine; other keys are kept."""
+    path = Path(os.environ.get('PI_SETTINGS') or '~/.pi/agent/settings.json').expanduser()
+    try:            # Pi runs every worker on every machine, so the file is expected everywhere
+        data = json.loads(path.read_text() or '{}') if path.exists() else {}
+    except ValueError as err:
+        return [('pi subagent models', f'{path} is not JSON ({err})', None)]
+    have = (data.get('subagents') or {}).get('agentOverrides') or {}
+    wrong = [name for name, want in SUBAGENT_OVERRIDES.items() if any((have.get(name) or {}).get(k) != v for k, v in want.items())]
+    if not wrong:
+        return []
+
+    def fix():
+        d = json.loads(path.read_text() or '{}') if path.exists() else {}
+        overrides = d.setdefault('subagents', {}).setdefault('agentOverrides', {})
+        for name, want in SUBAGENT_OVERRIDES.items():
+            overrides[name] = {**(overrides.get(name) or {}), **want}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(d, indent=2) + '\n')
+    return [('pi subagent models', f'{", ".join(wrong)} not pinned in {path}', fix)]
+
+
 def rules_items() -> List[Item]:
     items: List[Item] = []
     for path in ('~/AGENTS.md', '~/.agents/skills'):
@@ -222,7 +251,7 @@ def has_setup(repo: Path) -> bool:
 
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
-    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *node_items(sf), *grill_css_items(sf)]
+    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *node_items(sf), *grill_css_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:
         items += repo_items(slug, setups, error)

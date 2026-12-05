@@ -114,9 +114,9 @@ class OneApproval(Dispatch):
         self.run_cli('tick')
         self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec', '--session', self.grill_session('screens', prototype=1))
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'move', 'move', 'resume-worker'], done.stderr)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'move', 'move', 'start-worker'], done.stderr)
         self.assertEqual(self.labels() & {'step:build'}, {'step:build'})
-        self.assertEqual(len(self.starts()), 1)          # no prototype worker
+        self.assertEqual(self.started_names(), ['app-7-grill', 'app-7-build'])   # no prototype worker; the implementor starts (ADR 0024)
         path = self.home / 'state' / 'fingerprints.json'
         path.unlink()                                     # the next tick reads everything again
         again = self.run_cli('tick')

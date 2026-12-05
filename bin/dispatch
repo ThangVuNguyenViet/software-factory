@@ -375,16 +375,17 @@ def send_sdlc(task, config, state: Path) -> None:
 
 
 def start_retro(task, config, state, tasks):
-    """#561: on merge, a retro worker for the tasks with friction and for a sample of the rest. It runs where the task ran (its session
-    lives there). No retro when no machine is open: the next merge is the next chance, nothing is queued."""
+    """#561, ADR 0025: on merge, one short retro session for the tasks with friction and for a sample of the rest. It runs on the Mac,
+    where GOD's wiki is, and reads the task's design and implementor sessions wherever they ran."""
     wanted, why = retro.decide(task, config.retro_sample)
     if not wanted:
         return
-    where = place.place(task, place.read(config, tasks, state))
-    if where == place.HOLD:
-        say(task, 'retro-skipped', why='no machine open')
+    if dryrun.active():
+        say(task, 'start-retro', machine='local', dry=True, why=why)
         return
-    ref = workers.start(task, 'retro', 'retro', config.worker_for('retro'), where, config.runs.get(where), state, why=why)
+    # on the Mac: GOD's wiki lives here; a session file on another machine is read over ssh (the brief says how)
+    ref = workers.start(task, 'retro', 'retro', config.worker_for('retro'), 'local', config.runs.get('local'), state, why=why)
+    where = 'local'
     say(task, 'start-retro', machine=where, dispatch=ref.dispatch, why=why)
 
 
@@ -793,7 +794,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             focus.close(state, task)
             reviewsession.stop(state, task)
             say(task, 'merge', head=task.head, via=merge.command(task.repo, task.artifacts['pr'], task.head, task.docs_only)[1])
-            # no automatic retro (owner, 5 Dec 2026): a retro runs only when he asks for one
+            start_retro(task, config, state, tasks)   # ADR 0025 (owner, 5 Dec 2026): friction always, about one in five of the rest
             send_sdlc(task, config, state)
             return 0
         elif isinstance(act, steps.StopTask):

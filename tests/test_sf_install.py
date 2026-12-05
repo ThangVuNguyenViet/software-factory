@@ -112,6 +112,18 @@ class Install(unittest.TestCase):
         (grill / 'grill.css').write_text(':root{}')
         self.assertNotIn('grill.css', self.run_install('--check').stdout)
 
+    def test_pi_subagent_models_are_pinned_and_other_settings_kept(self):
+        settings = self.home / '.pi' / 'agent' / 'settings.json'
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({'theme': 'dark', 'subagents': {'agentOverrides': {'scout': {'model': 'x', 'thinking': 'low'}}}}))
+        self.assertIn('pi subagent models: researcher, scout, reviewer not pinned', self.run_install('--check').stdout)
+        self.assertIn('fixed: pi subagent models', self.run_install().stdout)
+        got = json.loads(settings.read_text())
+        self.assertEqual(got['theme'], 'dark')
+        self.assertEqual(got['subagents']['agentOverrides']['scout'], {'model': 'anthropic/claude-sonnet-5-5', 'thinking': 'low'})
+        self.assertEqual(got['subagents']['agentOverrides']['reviewer']['model'], 'anthropic/claude-opus-5-5')
+        self.assertNotIn('pi subagent', self.run_install('--check').stdout)
+
     def test_a_repo_without_a_setup_script_is_drift(self):
         # #615: every repo runs scripts/orca-setup.sh (env files, Pi trust, installs) in each new worktree
         self.assertIn('app orca.yaml scripts.setup: missing', self.run_install('--check').stdout)

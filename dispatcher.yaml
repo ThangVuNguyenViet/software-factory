@@ -19,13 +19,15 @@ machines:
   local:      { run: run_9846c507a3d5, max_workers: 3, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
   brother-vm: { run: run_9846c507a3d5, max_workers: 6, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
   my-pc:      { run: run_9846c507a3d5, max_workers: 4, wt_cap: ["~/Workspace/software-factory", "~/Workspace/god-acceptance", "~/Workspace/baron", "~/Workspace/braise", "~/Workspace/carehub", "~/Workspace/kfc", "~/Workspace/recsys", "~/Workspace/paino", "~/Workspace/nestle-vn", "~/Workspace/belluni"] }
-# Workers are Pi in Orca (owner, 4 Dec): Sonnet 5.5 at medium effort; a role may override agent, model or effort (worker-start --agent --model --effort).
+# Workers are Pi in Orca. The design session and the implementor run on Opus 5.5 at medium effort (owner, 5 Dec 2026: one-shot builds);
+# the retro on Sonnet (ADR 0024, 0025). A role may override agent, model or effort (worker-start --agent --model --effort). Children are
+# pi-subagents builtin agents (researcher, scout, reviewer), pinned in ~/.pi/agent/settings.json subagents.agentOverrides (bin/sf-install).
 worker:
   agent: pi
-  model: anthropic/claude-sonnet-5-5
+  model: anthropic/claude-opus-5-5
   effort: medium
   roles:
-    critic: { model: anthropic/claude-opus-5-5, effort: medium }
+    retro: { model: anthropic/claude-sonnet-5-5, effort: medium }
 format: { max_paragraph_words: 60, max_card_words: 120, max_bullets: 5 }   # ADR 0016; dispatcher/fmt.py
 steps:
   # label step:<name>. The grill step is its own owner gate: the card is the grill round, the owner's answer is approved:grill.
