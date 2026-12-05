@@ -46,7 +46,7 @@ PRIMARY_BRIEF = ('You are this task\'s design session (ADR 0024): you grill, res
                  'When the owner approves the spec on the last round, run `bin/dispatch approve <task> grill --answer "Approve spec"`; it is '
                  'refused until that round is on the page, and it records the grill, prototype and spec approvals at once.\n'
                  'Ask the owner on the page, never by mail: nobody reads the loop terminal\'s mail, and a question sent there reaches the owner late as a card.\n'
-                 'Research is done by your children, the pi-subagents researcher and scout (never Orca workers, never separate tasks).\n'
+                 '{research}'
                  'The prototype step and its Change answers arrive here as messages from the dispatcher.\n')
 
 
@@ -153,10 +153,27 @@ def with_task_id(task: Task, text: str) -> str:
                    f'`bin/dispatch worker-done {task.id} --role build --pr <PR number> --review-page <page path>`.\n')
 
 
+RESEARCH_BRIEF = ('Research and scouting run as Antigravity sessions on the Mac (owner, 6 Dec 2026), never separate tasks: for each question '
+                  'run `orca orchestration worker-start --agent {agent} --model {model}{on} --spec-file <spec>`, with a spec that names the '
+                  'question, the markdown file the answer goes to, and that it ends with worker_done. Several questions may run in parallel; '
+                  'you judge what comes back. When `agy` fails (a banned account, no quota: `dispatch doctor` says so), use the '
+                  'pi-subagents researcher instead, so the design session never stalls.\n')
+
+
+def research_line(config=None) -> str:
+    from . import steps as stepmod
+    try:
+        w = (config or stepmod.load_config()).worker_for('research')
+    except (stepmod.ConfigError, OSError):
+        w = stepmod.Worker(agent='antigravity', model='gemini-4-hydrogen-high', effort=None, machine='local')
+    on = '' if (w.machine or 'local') == 'local' else f' --on {w.machine}'
+    return RESEARCH_BRIEF.format(agent=w.agent, model=w.model, on=on)
+
+
 def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False) -> str:
     if role == 'retro':
         return retro_brief(task, answers)
-    role_brief = PRIMARY_BRIEF if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
+    role_brief = PRIMARY_BRIEF.replace('{research}', research_line()) if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
         if role in ('build', 'verifier') else ''
     return with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
             f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'

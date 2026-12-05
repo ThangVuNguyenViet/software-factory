@@ -60,9 +60,10 @@ class Worker:
     agent: str = 'pi'
     model: Optional[str] = 'anthropic/claude-sonnet-5-5'
     effort: Optional[str] = 'medium'
+    machine: Optional[str] = None     # where the role must run (research: the Mac, the only machine with agy); None = placement decides
 
 
-WORKER_KEYS = ('agent', 'model', 'effort')
+WORKER_KEYS = ('agent', 'model', 'effort', 'machine')
 
 
 def parse_worker(block, base: Worker, where: str) -> Worker:

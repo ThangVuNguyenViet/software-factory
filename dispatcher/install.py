@@ -91,10 +91,8 @@ def claude_items(sf: Path) -> List[Item]:
     return [('claude git-guardrail hook', f'not in {settings}', fix)]
 
 
-SUBAGENT_OVERRIDES = {          # owner, 5 Dec 2026 (ADR 0024): children are pi-subagents builtin agents, their models pinned here
-    'researcher': {'model': 'anthropic/claude-sonnet-5-5'},
-    'scout': {'model': 'anthropic/claude-sonnet-5-5'},
-    'reviewer': {'model': 'anthropic/claude-opus-5-5'},
+SUBAGENT_OVERRIDES = {          # owner, 5-6 Dec 2026 (ADR 0024): the critic is the pi-subagents reviewer on Opus; research and scouting are
+    'reviewer': {'model': 'anthropic/claude-opus-5-5'},     # Antigravity Orca workers (dispatcher.yaml roles.research), not pinned here
 }
 
 

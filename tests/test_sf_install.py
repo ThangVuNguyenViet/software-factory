@@ -119,11 +119,11 @@ class Install(unittest.TestCase):
         settings = self.home / '.pi' / 'agent' / 'settings.json'
         settings.parent.mkdir(parents=True, exist_ok=True)
         settings.write_text(json.dumps({'theme': 'dark', 'subagents': {'agentOverrides': {'scout': {'model': 'x', 'thinking': 'low'}}}}))
-        self.assertIn('pi subagent models: researcher, scout, reviewer not pinned', self.run_install('--check').stdout)
+        self.assertIn('pi subagent models: reviewer not pinned', self.run_install('--check').stdout)
         self.assertIn('fixed: pi subagent models', self.run_install().stdout)
         got = json.loads(settings.read_text())
         self.assertEqual(got['theme'], 'dark')
-        self.assertEqual(got['subagents']['agentOverrides']['scout'], {'model': 'anthropic/claude-sonnet-5-5', 'thinking': 'low'})
+        self.assertEqual(got['subagents']['agentOverrides']['scout'], {'model': 'x', 'thinking': 'low'})   # research is agy now: left alone
         self.assertEqual(got['subagents']['agentOverrides']['reviewer']['model'], 'anthropic/claude-opus-5-5')
         self.assertNotIn('pi subagent', self.run_install('--check').stdout)
 

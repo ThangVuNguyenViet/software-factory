@@ -26,10 +26,10 @@ The issue's state comments name both sessions (a `Sessions:` line written by `bi
 | Design session | Orca worker (dispatcher) | Opus 5.5, medium effort |
 | Implementor | Orca worker (dispatcher) | Opus 5.5, medium effort (owner: one-shot builds, so the fresh reviewer stays optional) |
 | Retro (ADR 0025) | Orca worker (dispatcher) | Sonnet 5.5, medium effort |
-| researcher, scout | pi-subagents builtin agents, children of the design session | Sonnet 5.5 |
+| Research and scouting (owner, 6 Dec 2026) | Antigravity Orca workers the design session starts on the Mac (agy is there only), `dispatcher.yaml` `roles.research` | Gemini 4 Hydrogen high; the pi-subagents researcher on Sonnet when agy fails (`dispatch doctor` says so) |
 | reviewer (the optional critic) | pi-subagents builtin agent, child of the implementor, on the frozen head | Opus 5.5 |
 
-`dispatcher.yaml` `worker:` sets Opus for every Orca worker and `roles.retro` sets Sonnet. The children are pi-subagents builtin agents, not Orca workers and not a role system of our own; their models are pinned in `~/.pi/agent/settings.json` `subagents.agentOverrides`, kept the same on every machine by `bin/sf-install` (`dispatcher/install.py` `SUBAGENT_OVERRIDES`).
+`dispatcher.yaml` `worker:` sets Opus for every Orca worker, `roles.retro` sets Sonnet and `roles.research` sets the Antigravity agent, model and machine the design brief names. The critic is the pi-subagents `reviewer`, not an Orca worker and not a role system of our own; its model is pinned in `~/.pi/agent/settings.json` `subagents.agentOverrides`, kept the same on every machine by `bin/sf-install` (`dispatcher/install.py` `SUBAGENT_OVERRIDES`).
 
 ## In code
 
