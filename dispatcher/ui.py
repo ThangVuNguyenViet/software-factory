@@ -5,7 +5,8 @@ the repo's ship.json `ui.globs` (default globs when a repo has none) matched aga
 Artifacts in the task's workers block (written by code only):
   ui-session       'screens' | 'prototype'   the design session showed screens or drew a prototype (grill-ready, approve)
   prototype-shown  '<version>'               the session's prototype the owner saw before Approve spec (covers the prototype gate)
-  ui-files         'a.tsx,b.css'             UI files the PR changes (the tick reads the PR)
+  ui-files         'a.tsx,b.css' | ''        UI files the PR changes, '' for none (the tick reads the PR; the PR's files decide)
+  ui-guess         'yes' | 'no'              the cheap model's answer before any fact (dispatcher/classify.py), with ui-guess-why
   design-check     '<evidence folder>'       `dispatch design-check` passed for a UI PR (design-os-designer evidence)"""
 from __future__ import annotations
 
@@ -89,5 +90,8 @@ def session_facts(session) -> dict:
 
 
 def from_artifacts(artifacts: dict) -> bool:
-    """task.ui: the session showed screens or a prototype, or the PR changes UI files."""
-    return bool(artifacts.get('ui-session') or artifacts.get('ui-files'))
+    """task.ui. Facts beat the guess: once the PR is read its files decide (ui-files, '' for none); before that the design session
+    (screens or a prototype); with neither, the cheap model's one answer (ui-guess, dispatcher/classify.py)."""
+    if 'ui-files' in artifacts:
+        return bool(artifacts['ui-files'])
+    return bool(artifacts.get('ui-session')) or artifacts.get('ui-guess') == 'yes'

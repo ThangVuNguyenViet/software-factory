@@ -34,6 +34,29 @@ class Session(Dispatch):
         self.assertTrue(any('localhost:4317' in ' '.join(c) for c in self.calls('open')))
         self.assertEqual(self.run_cli('session-open', 'snope', '--url', 'http://x').returncode, 1)
 
+    def test_file_change_files_a_step_grill_issue_linked_to_the_session(self):
+        self.seed()
+        sid = json.loads(self.run_cli('session', 'Deep dive on the checkout flow').stdout)['id']
+        shot = self.root / 'shot.png'
+        shot.write_bytes(b'png')
+        done = self.run_cli('file-change', 'Make the Pay button sticky on mobile', '--repo', 'acme/app', '--from', sid, '--file', str(shot))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(done.stdout.strip().startswith('https://'))
+        [made] = self.db()['issues']
+        self.assertEqual([l['name'] for l in made['labels']], ['step:grill'])
+        self.assertIn('Make the Pay button sticky on mobile', made['body'])
+        self.assertIn(f'GOD session {sid} ("Deep dive on the checkout flow")', made['body'])
+        self.assertIn(str(shot.resolve()), made['body'])
+
+    def test_the_session_brief_says_changes_go_through_file_change(self):
+        self.seed()
+        self.run_cli('session', 'Explain the sync')
+        [start] = self.starts()
+        from pathlib import Path
+        brief = Path(start[start.index('--spec-file') + 1]).read_text()
+        self.assertIn('bin/dispatch file-change', brief)
+        self.assertIn('never an edit you push', brief)
+
 
 if __name__ == '__main__':
     unittest.main()

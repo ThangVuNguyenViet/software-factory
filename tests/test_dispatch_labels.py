@@ -25,7 +25,7 @@ def label_reads(fn) -> list:
             arg = node.args[0]
             found.append(arg.value if isinstance(arg, ast.Constant) else f'<{ast.unparse(arg)}>')
         if isinstance(node, ast.Call) and any(isinstance(a, ast.Name) and a.id == 'labels' for a in node.args) \
-                and not (isinstance(node.func, ast.Name) and node.func.id in ('tuple', 'list', 'frozenset', 'set', 'len')):
+                and not (isinstance(node.func, ast.Name) and node.func.id in ('tuple', 'list', 'frozenset', 'set', 'len', 'sorted')):
             found.append(f'<labels passed to {ast.unparse(node.func)}>')
     return found
 

@@ -1,0 +1,54 @@
+"""The cheap-model step between code and a worker (owner, 5 Dec 2026: "code, then a cheap model, then a worker"). Asked only where code
+cannot decide, once per issue, and the answer and its reason are kept in the task's artifacts so it is never asked again:
+  - ui-guess: does an issue change screens, when no design-session fact and no PR exists yet (the PR's real files override it);
+  - fold-guess: does an issue that names no files belong to an open task in the same repo.
+A Haiku-class model through `pi -p` (no tools, no session); $DISPATCH_CLASSIFIER replaces the command (tests). Every call is logged."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import subprocess
+from pathlib import Path
+from typing import Optional
+
+from . import gate
+
+MODEL = 'anthropic/claude-haiku-4-5'
+SYSTEM = 'You classify software issues for a dispatcher. Reply with one JSON object only, no prose.'
+
+
+def _command() -> list:
+    override = os.environ.get('DISPATCH_CLASSIFIER')
+    if override:
+        return shlex.split(override)
+    return ['pi', '-p', '--no-session', '--no-tools', '--no-extensions', '--no-skills', '--no-mcp', '--no-prompt-templates',
+            '--model', MODEL, '--thinking', 'off', '--system-prompt', SYSTEM]
+
+
+def ask(state: Path, task_id: str, kind: str, prompt: str) -> Optional[dict]:
+    """One call; the parsed JSON object, or None when the model gave none (the caller then does what code alone would do)."""
+    gate.log(state, 'classify', task=task_id, why=kind)
+    try:
+        done = subprocess.run(_command(), input=prompt, capture_output=True, text=True, check=False, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r'\{.*\}', done.stdout or '', re.S)
+    try:
+        return json.loads(m.group(0)) if m else None
+    except ValueError:
+        return None
+
+
+def ui_prompt(task) -> str:
+    return ('Does this issue change what a user sees (a screen, page, widget, layout, styling or visible copy)? A change to the backend, '
+            'data, tooling or docs only is not. Answer {"ui": true|false, "why": "<one short sentence>"}.\n\n'
+            f'Repo: {task.repo}\nTitle: {task.title}\n\n{task.body[:4000]}')
+
+
+def fold_prompt(task, candidates) -> str:
+    listed = '\n'.join(f'- #{t.number}: {t.title} :: {t.body[:300].replace(chr(10), " ")}' for t in candidates)
+    return ('A new issue was filed. Is it the same change as one of these open tasks in the same repo, so that it belongs in that task '
+            'and its PR? Only when it is clearly the same work. Answer {"task": <number or null>, "why": "<one short sentence>"}.\n\n'
+            f'New issue #{task.number}: {task.title}\n{task.body[:3000]}\n\nOpen tasks:\n{listed}')

@@ -125,6 +125,13 @@ def target(task, tasks, pr_files=lambda t: (), known=lambda p: True) -> Optional
     return best
 
 
+def candidates(task, tasks) -> list:
+    """The open tasks in the same repo that could take this one's scope (the filters of target, without the shared files)."""
+    parents = {int(n) for n in re.findall(r'#(\d+)', f'{task.title}\n{task.body}')}
+    return [t for t in tasks if t.id != task.id and t.repo == task.repo and t.number not in parents and not t.stopped and t.workers
+            and t.step in OPEN_STEPS and folds(t) < MAX_FOLDS]
+
+
 def note_for_target(task, files) -> str:
     return (f'Folded in from #{task.number} (it changes the same files: {", ".join(sorted(files)[:6])}). One task, one PR '
             f'(owner, 5 Dec 2026).\n\n**{task.title}**\n\n{task.body}')

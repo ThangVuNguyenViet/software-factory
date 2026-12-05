@@ -30,8 +30,8 @@ def clone_url(repo: str) -> str:
     return (os.environ.get('DISPATCH_CLONE_BASE') or 'https://github.com').rstrip('/') + f'/{repo}.git'
 
 
-def _git(cwd, *args) -> str:
-    done = subprocess.run(['git', '-C', str(cwd), *args], capture_output=True, text=True, check=False)
+def _git(cwd, *args, env=None) -> str:
+    done = subprocess.run(['git', '-C', str(cwd), *args], capture_output=True, text=True, check=False, env=env)
     if done.returncode:
         raise SdlcSyncError(f'git {" ".join(args)}: {(done.stderr or done.stdout).strip()[:300]}')
     return done.stdout
@@ -62,7 +62,7 @@ def sync_repo(repo: str, work: Path) -> dict:
         return {'repo': repo, 'result': 'current'}
     _git(dest, 'add', '-A')
     _git(dest, 'commit', '--quiet', '-m', 'Update the managed SDLC block from software-factory')
-    _git(dest, 'push', '--quiet', 'origin', branch)
+    _git(dest, 'push', '--quiet', 'origin', branch, env={**os.environ, 'DISPATCH_PUSH_OK': 'sdlc-sync'})   # the dispatcher's own PR (libexec/push-guard)
     url = gh('pr', 'create', '-R', repo, '--base', base, '--head', branch, '--title', 'Update the managed SDLC block',
              '--body', 'Written by `sdlc-sync write` after a software-factory change to sdlc/merge-checks.json. Docs only (ADR 0018).').strip()
     number = url.rstrip('/').rsplit('/', 1)[-1]

@@ -23,8 +23,9 @@ This is a live session with him, not a task: no issue, no steps, no gates, and n
   round 1 as soon as you have something to show) and run `{sf}/bin/dispatch session-open {id} --url <page url>`: it opens in his
   Chrome. A plain question is answered in this chat.
 - Show how it works today first, as a picture when one fits (an archify graph, the current screens).
-- An idea or change that comes out of it becomes a product task: `gh issue create -R <owner/repo> --label step:grill --title ... --body
-  "<what he decided, in his words>\\n\\nFrom GOD session {id}."` The dispatcher starts it on its own. Never build it here.
+- Explore, prototype and explain freely. Any change to a product goes through `{sf}/bin/dispatch file-change "<what to change, in his
+  words>" --repo <owner/repo> --from {id} [--file <notes or screenshot>]`, never an edit you push: it files a step:grill issue and the
+  dispatcher runs it through its own thread. The product repos' pre-push hook refuses a push from a branch that is not a task's.
 - Before you wait on a long run, send one status (`orca orchestration send --type status --subject "Waiting: <what>"`); when you are done,
   send worker_done with what came out and the issues you filed.
 '''
@@ -44,7 +45,7 @@ def find(state: Path, session_id: str):
             row = json.loads(line)
         except ValueError:
             continue
-        if row.get('id') == session_id:
+        if row.get('id') == session_id and row.get('request'):
             return row
     return None
 
@@ -100,3 +101,31 @@ def open_page(state: Path, session_id: str, url: str) -> dict:
     with log_path(state).open('a') as f:
         f.write(json.dumps({**row, 'page': url, 'at': time.strftime('%Y-%m-%dT%H:%M:%S')}) + '\n')
     return {'ok': True, 'opened': bool(opened), 'url': url}
+
+
+def file_change(state: Path, repo: str, change: str, origin: str, files=()) -> dict:
+    """`dispatch file-change`: a change that came out of a session becomes a step:grill issue in the owner's words, linked to where it came
+    from, with the notes or screenshots named. The dispatcher starts it on its own (owner, 5 Dec 2026: every product change goes through
+    an issue, the dispatcher and the task's primary thread)."""
+    import socket
+    from .ledger import ensure_label, gh, GhError
+    change = change.strip()
+    if not change:
+        return {'ok': False, 'error': 'say what to change'}
+    title = re.sub(r'\s+', ' ', change.splitlines()[0])[:90]
+    row = find(state, origin)
+    where = f'GOD session {origin} ("{row["request"][:120]}")' if row else origin
+    attached = [str(Path(f).expanduser().resolve()) for f in files or ()]
+    missing = [f for f in attached if not Path(f).exists()]
+    if missing:
+        return {'ok': False, 'error': f'not found: {", ".join(missing)}'}
+    body = (f'{change}\n\nFrom: {where}.' + (f'\n\nAttached on {socket.gethostname()}:\n' + ''.join(f'- `{f}`\n' for f in attached) if attached else '')
+            + '\n\nFiled with `dispatch file-change`; the dispatcher starts it with a design session.')
+    try:
+        ensure_label(repo, 'step:grill')
+        url = gh('issue', 'create', '-R', repo, '--title', title, '--body', body, '--label', 'step:grill').strip().splitlines()[-1]
+    except GhError as err:
+        return {'ok': False, 'error': str(err)[:300]}
+    with log_path(state).open('a') as f:
+        f.write(json.dumps({'id': origin, 'filed': url, 'repo': repo, 'at': time.strftime('%Y-%m-%dT%H:%M:%S')}) + '\n')
+    return {'ok': True, 'url': url}

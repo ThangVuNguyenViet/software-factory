@@ -87,6 +87,8 @@ class Task:
     asks: Tuple[dict, ...] = ()     # questions a worker put on the issue with `dispatch ask` (a comment with the ask marker), oldest first
     ask_answers: frozenset = frozenset()   # ids of those asks the owner has answered (an ask-answer comment)
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
+    seen: str = ''                # what the tick read of the issue (updatedAt, labels, comment count, newest comment), for the change gate
+    last_move: Tuple[str, ...] = ()   # (from, to, note) of the newest "dispatch: a -> b: note" comment: what changed, for a worker message
 
     @property
     def primary(self) -> Optional[WorkerRef]:
@@ -219,16 +221,45 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     except (ValueError, TypeError, AttributeError) as err:
         return replace(task, error=f'workers block is unreadable ({err}); fix the comment by hand')
     asks, answered = parse_asks(comments)
-    return replace(task, workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
+    moves = [RETURN.match(c.get('body', '')) for c in comments]
+    moves = [m for m in moves if m]
+    seen = json.dumps([issue.get('updatedAt') or '', sorted(labels), len(comments), (comments[-1].get('url') or '') if comments else ''])
+    return replace(task, seen=seen, last_move=(moves[-1].group(1), moves[-1].group(2), moves[-1].group(3).strip()[:300]) if moves else (), workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
                    ui=uimod.from_artifacts(artifacts),
                    states=parse_states(comments), asks=asks, ask_answers=answered)
 
 
-def load(repos, config: Optional[stepmod.Config] = None) -> list:
+FIELDS = 'number,title,body,labels,comments,updatedAt'
+
+
+def _issues(repo: str, cache=None) -> list:
+    """The open issues of `repo`. With a cache folder, a light list (number, updatedAt) first: when nothing changed since the last full
+    read, the cached full read is used (owner, 5 Dec 2026: cheaper GitHub reads); any change reads everything again."""
+    if cache is None:
+        return json.loads(gh('issue', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', FIELDS) or '[]')
+    from pathlib import Path
+    path = Path(cache) / f'{repo.replace("/", "__")}.json'
+    light = json.loads(gh('issue', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', 'number,updatedAt') or '[]')
+    stamp = sorted((i['number'], i.get('updatedAt') or '') for i in light)
+    try:
+        kept = json.loads(path.read_text())
+        if kept.get('stamp') == [list(x) for x in stamp] and all(i.get('updatedAt') for i in light):
+            return kept['issues']
+    except (OSError, ValueError, AttributeError):
+        pass
+    issues = json.loads(gh('issue', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', FIELDS) or '[]')
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'stamp': sorted([i['number'], i.get('updatedAt') or ''] for i in issues), 'issues': issues}))
+    except OSError:
+        pass
+    return issues
+
+
+def load(repos, config: Optional[stepmod.Config] = None, cache=None) -> list:
     tasks = []
     for repo in repos:
-        out = gh('issue', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', 'number,title,body,labels,comments')
-        tasks += [t for t in (parse_task(repo, i, config) for i in json.loads(out or '[]')) if t]
+        tasks += [t for t in (parse_task(repo, i, config) for i in _issues(repo, cache)) if t]
     return tasks
 
 

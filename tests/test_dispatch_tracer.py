@@ -129,6 +129,12 @@ elif cmd == ['orchestration', 'send']:
         sys.exit(1)
     save()
     print(json.dumps({'ok': True}))
+elif cmd == ['orchestration', 'worker-list']:
+    save()
+    if o.get('list_fails'):
+        sys.stderr.write('worker-list unavailable'); sys.exit(1)
+    print(json.dumps({'ok': True, 'result': {'workers': [{'dispatchId': k, 'state': v.get('state'), 'liveness': v.get('liveness'),
+                                                          'stage': v.get('stage')} for k, v in o['workers'].items()]}}))
 elif cmd == ['terminal', 'switch']:
     save()
     if (flag('--terminal') or '').startswith('structworker_'):
@@ -156,6 +162,16 @@ json.dump(db, open(state, 'w'))
 '''
 
 
+FAKE_CLASSIFIER = r'''#!/usr/bin/env python3
+import json, os, sys
+state = os.environ['FAKE_STATE']
+db = json.load(open(state))
+db['calls'].append(['classifier', sys.stdin.read()[:200]])
+json.dump(db, open(state, 'w'))
+print(db.get('classifier_answer') or '{"ui": false, "task": null, "why": "fake"}')
+'''
+
+
 FAKE_GATE = '''if case " $HOLD_TARGETS " in *" $1 "*) true;; *) false;; esac; then echo "HOLD target=$1"; exit 1; fi
 echo "ALLOW target=$1"
 '''
@@ -180,7 +196,7 @@ class Dispatch(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('sf-install', FAKE_TOOL)):
+        for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('sf-install', FAKE_TOOL), ('classifier', FAKE_CLASSIFIER)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         self.state_file = self.root / 'gh.json'
@@ -245,12 +261,14 @@ class Dispatch(unittest.TestCase):
         return {l['name'] for i in self.db()['issues'] if i['number'] == number for l in i['labels']}
 
     def calls(self, tool, *prefix):
-        return [c for c in self.db()['calls'] if c[0] == tool and c[1:1 + len(prefix)] == list(prefix)]
+        """Calls of `tool` starting with `prefix`. The change gate's read-only worker-list is left out unless asked for."""
+        return [c for c in self.db()['calls'] if c[0] == tool and c[1:1 + len(prefix)] == list(prefix)
+                and (c[1:3] != ['orchestration', 'worker-list'] or prefix[:2] == ('orchestration', 'worker-list'))]
 
     def run_cli(self, *args, home=None, caller='chat-1'):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
                'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
-               'REVIEW_STAGING': str(self.root / 'review-staging'),
+               'REVIEW_STAGING': str(self.root / 'review-staging'), 'DISPATCH_CLASSIFIER': str(self.bin / 'classifier'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold}
         done = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--config', str(self.config),
                                '--state', str(home or self.home), *args], capture_output=True, text=True, env=env, check=False)
@@ -456,7 +474,8 @@ class Placement(Dispatch):
         self.seed(issue(labels=['approved:grill']))
         self.run_cli('tick')
         db = self.db()
-        ref = json.loads(db['issues'][0]['comments'][-1]['body'].split('```json\n')[1].split('\n```')[0])['workers'][0]
+        block = next(c['body'] for c in db['issues'][0]['comments'] if ledger.WORKERS_MARK in c['body'])
+        ref = json.loads(block.split('```json\n')[1].split('\n```')[0])['workers'][0]
         self.assertEqual(ref['machine'], 'brother-vm')
 
 

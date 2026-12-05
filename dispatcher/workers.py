@@ -21,6 +21,15 @@ class OrcaError(Exception):
     pass
 
 
+LOG_STATE = None        # the dispatcher's state dir (bin/dispatch sets it): every wake-up is logged there (dispatcher/gate.py)
+
+
+def _wake(kind: str, task_id, **row) -> None:
+    if LOG_STATE is not None:
+        from . import gate
+        gate.log(LOG_STATE, kind, task=task_id, **row)
+
+
 PRIMARY_BRIEF = ('You are this task\'s primary thread (ADR 0019): you run the design session, the build, the fixes and the review '
                  'page, in that order, and the owner may open this session any time.\n'
                  'The design session is batch-grill-me\'s browser mode (ADR 0020, 0021, 0022): grill on a grill-with-ui page in wait '
@@ -138,7 +147,7 @@ STATE_BRIEF = ('At every owner gate and at worker_done, write the state comment 
                '[--notes "<what a new session must know>"]`. Nothing a later step needs may live only in this session.\n')
 
 
-PROTOTYPE_MSG = ('the task has screens and no approved prototype, so the prototype comes before the build. Build it as if real in the app '
+PROTOTYPE_MSG = ('The task has screens and no approved prototype, so the prototype comes before the build. Build it as if real in the app '
                  '(impeccable, the repo\'s DESIGN.md), show it on a grill-with-ui page (its Visualize step), then run `bin/dispatch '
                  'worker-done <task> --role prototype --preview <that page url>`. The owner gets it in Chrome with Go / Change; the build '
                  'step comes to you after Go.\n')
@@ -158,17 +167,49 @@ ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card:
              'in his Chrome and his answer comes back to you as a message; end your turn and wait for it. `orca orchestration ask` is for agent-to-agent questions only.\n')
 
 
-def _message(task: Task, step: str, role: str) -> str:
+def changed(task: Task, step: str) -> str:
+    """The one thing that changed, named for a warm thread (owner, 5 Dec 2026: a wake-up carries only what changed)."""
+    pr = task.artifacts.get('pr')
     if step == 'critic-decide':
-        return f'Task {task.id}: ' + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'))
-    if step == 'prototype':
-        return f'Task {task.id}: ' + PROTOTYPE_MSG
+        return f'PR #{pr} is up at head {(task.head or "?")[:8]} and no critic decision is recorded for it'
     if step.startswith('verify:'):
-        return f'Task {task.id}: ' + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number)
-    return (f'Task {task.id}: the task is now at step {step} (role {role}).\n'
-            f'Read the issue for the owner\'s answers first: gh issue view {task.number} -R {task.repo}\n'
-            f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
-            f'{STATE_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{verifier_line(role)}')
+        return f'PR #{pr} head is {(task.head or "?")[:8]} (patch {step[7:]}), not verified yet, and your critic decision was big'
+    src, to, note = (task.last_move + ('', '', ''))[:3] if task.last_move else ('', '', '')
+    if to == step and src in ('verify',) and note:
+        return f'verify sent it back to {step}: {note}'
+    if to == step and src == 'merge-gate':
+        return f'the owner sent it back from the review page: {note or "see the issue"}'
+    if to == step and note.startswith('the PR changes UI files'):
+        return note
+    if step == 'build':
+        got = [g for g in ('grill', 'prototype') if g in task.approvals]
+        return f'the owner approved the {" and the ".join("spec" if g == "grill" else g for g in got) or "spec"}'
+    if to == step and note:
+        return f'{src} -> {step}: {note}'
+    return f'the task reached step {step}'
+
+
+STEP_TODO = {
+    'build': 'Build the approved spec into one PR on this thread (`/implement`, `/tdd` where it can), then run critic-decide and build the review page.',
+    'prototype': None,
+}
+
+
+def _message(task: Task, step: str, role: str) -> str:
+    """A warm thread gets what changed and what to do, never the whole brief again (only a cold thread gets the ledger brief)."""
+    head = f'Task {task.id}: {changed(task, step)}.\n'
+    if step == 'critic-decide':
+        return head + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'))
+    if step == 'prototype':
+        return head + PROTOTYPE_MSG
+    if step.startswith('verify:'):
+        return head + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number)
+    todo = STEP_TODO.get(step) or f'Do the {role} step; the owner\'s answers are on the issue (gh issue view {task.number} -R {task.repo}).'
+    return head + todo + '\n' + (REVIEW_PAGE_BRIEF + DESIGN_BRIEF if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
+
+
+def _told(task: Task) -> tuple:
+    return tuple(s for w in task.workers for s in w.sent)
 
 
 def message(task: Task, step: str, role: str) -> str:
@@ -233,6 +274,7 @@ def start(task: Task, role: str, step: str, worker, machine: str, run, state: Pa
     ctx = re.search(r'ctx_[0-9a-f]+', out)
     if not ctx:
         raise OrcaError(f'worker-start printed no dispatch id: {out.strip()[:200]}')
+    _wake('start', task.id, role=role, step=step, why='cold' if cold else (why or 'new'))
     run_id = re.search(r'run_[0-9a-f]+', out)
     return WorkerRef(dispatch=ctx.group(0), run=run_id.group(0) if run_id else run, machine=machine, role=role, step=step, sent=(step,))
 
@@ -332,6 +374,7 @@ def resume(task: Task, ref: WorkerRef, step: str, role: str, st: Status, state: 
     file.write_text(message(task, step, role))
     _send(ref.machine, run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
                              '--body-file', str(file), '--type', 'dispatch'])
+    _wake('resume', task.id, role=role, step=step, why=changed(task, step)[:200])
 
 
 PROMPTS = re.compile(r'trust|sign[ -]?in|log[ -]?in|authenticat|permission|allow|approve|\(y/n\)|\[y/n\]|press enter|'
@@ -347,9 +390,10 @@ def stuck_prompt(ref: WorkerRef, st: Status) -> Optional[str]:
     return '\n'.join(lines[-8:]) if PROMPTS.search(out) else None
 
 
-def send(ref: WorkerRef, subject: str, body_file: Path) -> None:
+def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> None:
     """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004)."""
     _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file)])
+    _wake('send', task_id, why=subject[:200])
 
 
 def reply(message_id: str, text: str) -> None:

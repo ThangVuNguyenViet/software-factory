@@ -44,6 +44,21 @@
   dispatch review-reply <owner/repo#n> --text T [--to ID]      the primary thread's reply to a comment on the review page; the page shows it
                                                                a known failure (escalation mail: network, no worker_done, worker-start refused, setup) is handled too: #560
   dispatch doctor [--config F]                                 validate dispatcher.yaml; report `sync:` paths, sf-install drift and, per machine, reachable / tools / auth / repos (exit 1)
+  dispatch worker-done <task> --role prototype --preview URL  the prototype step's page; the owner gets it in Chrome with Go / Change
+  dispatch design-check <task> --evidence DIR [--repo-dir D]   a UI PR's design check: design-os-designer's evidence folder (manifest, look-sheet.png
+                                                               at three widths), validate.mjs (the ui gate) run now; worker-done refuses a UI PR without it
+  dispatch session "<owner request>" [--repo R] [--machine M]   GOD's walkthroughs, deep dives and research: one worker in the caller's (GOD's chat) Run,
+                                                               briefed in his words, opened for him in Orca; no issue, steps or gates (sessions.jsonl)
+  dispatch session-open <id> --url URL                         the session's page opens in the owner's Chrome
+  dispatch file-change "<what>" --repo R --from <session|ctx> [--file F]   a change out of a session becomes a step:grill issue (prints its url);
+                                                               the product repos' pre-push hook (libexec/push-guard) refuses any other push
+  dispatch stats [--since 24h]                                 ticks, quiet ticks, wake-ups and sessions per task, classifier calls (dispatcher/gate.py)
+
+The tick's change gate (dispatcher/gate.py): a task whose fingerprint (issue, PR head, its workers' Orca state) is the same as at a quiet
+tick is skipped; a full pass every 15 minutes ignores it. Where code cannot decide (screens before any fact, an issue naming no files),
+a cheap model is asked once per issue (dispatcher/classify.py) and its answer kept in the task's artifacts; facts override it.
+Whether a task has screens is decided by code (dispatcher/ui.py), never by the `ui` label.
+
   (tick also starts the weekly wiki-lint worker, dispatcher/wiki.py: libexec/god-wiki lint on <state>/wiki, #562)
 
 A failed run becomes one issue labelled `fix` (dispatcher/fixes.py, #560): from escalation mail, a stuck worker or a tick error, deduped by
@@ -66,7 +81,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, dryrun, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, sdlcsync, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, classify, dryrun, gate, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, sdlcsync, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -74,7 +89,17 @@ except Exception as import_error:   # a python without yaml or with a broken pye
 from dispatcher import doctor  # noqa: E402
 
 
+TASK_ACTIONS = {}    # task id -> [(action, why)] said this tick, for the change gate
+
+
+def said(task, action, **info):
+    """An action kept off stdout (stderr, the loop log): the classifier's answer is a wake-up, not a step of the task."""
+    TASK_ACTIONS.setdefault(task.id, []).append((action, ''))
+    print(json.dumps({'task': task.id, 'action': action, **info}), file=sys.stderr, flush=True)
+
+
 def say(task, action, **info):
+    TASK_ACTIONS.setdefault(task.id, []).append((action, str(info.get('why') or '')))
     if dryrun.active():
         info['dry_run'] = True
         dryrun.write(task=task.id, action=action, **info)
@@ -169,28 +194,53 @@ def tick(config, state: Path) -> int:
         print(json.dumps({'action': 'wait', 'why': 'another tick is running'}), flush=True)
         return 0
     code = 0
-    tasks = ledger.load(config.repos, config)
+    now = time.time()
+    data = {} if dryrun.active() else gate.load(state)
+    full = dryrun.active() or gate.full_due(data, now)
+    tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache')
     WAITING.clear()
     STOPPED_NOW.clear()
-    folded = fold_new(tasks, state)
+    TASK_ACTIONS.clear()
+    rows = gate.orca_rows(config)
+    heads = gate.pr_heads(sorted({t.repo for t in tasks if t.artifacts.get('pr')})) if rows is not None else {}
+    folded = fold_new(tasks, state, config)
+    kept, counts = {}, {'checked': 0, 'changed': 0, 'skipped': 0}
     for task in tasks:
         if task.id in folded:
             continue
+        fp = gate.fingerprint(task, heads, rows) if rows is not None else None
+        before = (data.get('tasks') or {}).get(task.id) or {}
+        if fp and not full and gate.skip(data, task.id, fp):
+            counts['skipped'] += 1
+            kept[task.id] = before
+            WAITING.extend(before.get('waiting') or [])        # its gate page still waits on the owner
+            continue
+        counts['checked'] += 1
+        counts['changed'] += before.get('fp') != fp
+        waiting_before = len(WAITING)
         try:
             code |= tick_task(task, config, state, tasks)
+            said = TASK_ACTIONS.get(task.id, [])
+            # a wait on something outside the task (a machine to free up, a critic decision in a file) is never quiet
+            quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits')) for a, w in said)
+            kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
         except (ledger.GhError, workers.OrcaError, cards.CardError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             say(task, 'error', why=str(err))
             code = 1
             if not isinstance(err, (ledger.GhError, ledger.GateRefused)):     # a refusal is the guard working; gh is what filing needs
                 got = fixes.classify(str(err))
                 failed(task, got if got and got.transient else fixes.tick_error(str(err)), str(err), None, config, state, quiet=True)
+    woke = any(a not in gate.QUIET for said in TASK_ACTIONS.values() for a, _ in said)
+    print(json.dumps({'action': 'tick', **counts, 'full': full, 'woke': woke}), file=sys.stderr, flush=True)    # one line per tick
     if not dryrun.active():
+        gate.save(state, {'tasks': kept, 'full_at': now if full else data.get('full_at', 0)})
+        gate.log(state, 'tick', **counts, full=full, woke=woke)
         close_answered_asks(state, tasks)
         askpage.write_waiting(state, list(WAITING))
     return code
 
 
-def fold_new(tasks, state: Path) -> set:
+def fold_new(tasks, state: Path, config=None) -> set:
     """Related fixes are one task (owner, 5 Dec 2026): a new issue naming files an open task in the same repo is changing is folded into it
     (fold.py). Returns the folded ids; a gh failure leaves the issue to run as its own task."""
     done, known_in = set(), {}
@@ -200,6 +250,8 @@ def fold_new(tasks, state: Path) -> set:
             known = known_in.setdefault(task.repo, fold.tracked(task.repo))
             hit = fold.target(task, [t for t in tasks if t.id not in done], lambda t: [f.get('path', f) if isinstance(f, dict) else f for f in pr_files(t)],
                               known)
+            if not hit:
+                hit = guess_fold(task, [t for t in tasks if t.id not in done], known, state)
             if not hit:
                 continue
             into, files = hit
@@ -217,12 +269,27 @@ def fold_new(tasks, state: Path) -> set:
                 msg = Path(state) / 'briefs' / f'{into.repo.replace("/", "__")}-{into.number}-fold-{task.number}.md'
                 msg.parent.mkdir(parents=True, exist_ok=True)
                 msg.write_text(fold.message_for_thread(into, task))
-                workers.send(into.primary, f'{into.id}: scope folded in from #{task.number}'[:140], msg)
+                workers.send(into.primary, f'{into.id}: scope folded in from #{task.number}'[:140], msg, task_id=into.id)
             done.add(task.id)
             say(task, 'fold', into=into.id, files=sorted(files))
         except (ledger.GhError, workers.OrcaError) as err:
             say(task, 'error', why=f'fold: {err}')
     return done
+
+
+def guess_fold(task, tasks, known, state: Path):
+    """An issue that names no file of the repo: code cannot tell whether it belongs to an open task, so the cheap model is asked once
+    (fold-guess, kept on the issue), and only when there is an open task it could join."""
+    if dryrun.active() or 'fold-guess' in task.artifacts or any(known(p) for p in fold.paths(f'{task.title}\n{task.body}')):
+        return None
+    candidates = fold.candidates(task, tasks)
+    if not candidates:
+        return None
+    got = classify.ask(state, task.id, 'fold', classify.fold_prompt(task, candidates)) or {}
+    pick = next((t for t in candidates if str(t.number) == str(got.get('task'))), None)
+    ledger.record_artifacts(task, {'fold-guess': f'#{pick.number}' if pick else 'none', 'fold-guess-why': str(got.get('why') or 'no answer')[:300]})
+    said(task, 'classify', what='fold', answer=pick.id if pick else 'none')
+    return (pick, {f'the same change ({cards.clip(str(got.get("why") or ""), 120)})'}) if pick else None
 
 
 STOPPED_NOW = set()     # tasks this tick stopped itself (the list read at the start of the tick does not show the label yet)
@@ -263,7 +330,7 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
                 body = Path(state) / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-{failure.digest}-resume.md'
                 body.parent.mkdir(parents=True, exist_ok=True)
                 body.write_text(f'Your run stopped with a {failure.summary}. Continue where you left off.\n\n{fixes.tail(log)}\n')
-                workers.send(ref, f'Resume: {failure.summary}'[:140], body)
+                workers.send(ref, f'Resume: {failure.summary}'[:140], body, task_id=task.id)
             say(task, 'fix-resume', signature=failure.signature, resumed=ref is not None)
             return
         number, filed = fixes.file(config.home_repo, failure, log, task.id if task is not None else None)
@@ -343,14 +410,27 @@ def note_ui_files(task, files):
     people to see. Nothing reads the label: task.ui comes from this artifact and the design session."""
     found = ui.ui_files(files, ui.globs_for(task.repo))
     joined = ','.join(sorted(found))[:1500]
-    if joined == (task.artifacts.get('ui-files') or ''):
+    if 'ui-files' in task.artifacts and joined == task.artifacts['ui-files']:
         return task
     if dryrun.active():
-        return replace(task, artifacts={**task.artifacts, 'ui-files': joined}, ui=bool(joined) or ui.from_artifacts({**task.artifacts, 'ui-files': ''}))
-    task = ledger.record_artifacts(task, {'ui-files': joined or None})
+        return replace(task, artifacts={**task.artifacts, 'ui-files': joined}, ui=bool(joined))
+    task = ledger.record_artifacts(task, {'ui-files': joined})
     if joined:
         ledger.ensure_label(task.repo, 'ui')
         ledger.gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', 'ui')
+    return replace(task, ui=ui.from_artifacts(task.artifacts))
+
+
+def guess_ui(task, config, state: Path):
+    """The grill is approved and no fact says whether the task has screens (no design-session fact, no PR): the cheap model is asked
+    once and its answer kept (ui-guess); the PR's files override it later. Anything code can decide never reaches the model."""
+    if task.step != 'grill' or 'grill' not in task.approvals or dryrun.active() \
+            or any(k in task.artifacts for k in ('ui-session', 'ui-files', 'ui-guess', 'pr')):
+        return task
+    got = classify.ask(state, task.id, 'ui', classify.ui_prompt(task)) or {}
+    yes = got.get('ui') is True
+    task = ledger.record_artifacts(task, {'ui-guess': 'yes' if yes else 'no', 'ui-guess-why': str(got.get('why') or 'no answer')[:300]})
+    said(task, 'classify', what='ui', answer='yes' if yes else 'no')
     return replace(task, ui=ui.from_artifacts(task.artifacts))
 
 
@@ -474,7 +554,7 @@ def send_back(config, state: Path, task, note: str):
     body.parent.mkdir(parents=True, exist_ok=True)
     body.write_text(note.strip() + '\n\n' + workers.with_task_id(task, 'Fix it on the same PR, rebuild the review page for the new head, '
                                                                     'then run worker-done again.\n'))
-    workers.send(ref, f'Sent back: {task.title}'[:140], body)
+    workers.send(ref, f'Sent back: {task.title}'[:140], body, task_id=task.id)
     ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "Send back":\n\n> {note.strip()}')
     cards.clear(state / 'outbox', task)
     sent = thread_file(state, task)     # the comments went with this note; the next head's page starts a fresh thread
@@ -513,7 +593,7 @@ def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str)
                     f'{" at " + anchor if anchor else ""}:\n\n{text}\n\n'
                     f'Answer it with: bin/dispatch review-reply {task.id} --to {msg_id} --text "<your reply>"\n')
     try:
-        workers.send(ref, f'Review comment on {task.title}'[:140], body)
+        workers.send(ref, f'Review comment on {task.title}'[:140], body, task_id=task.id)
     except workers.OrcaError as err:
         return {'ok': False, 'error': str(err)[:300]}
     reviewsession.thread_add(thread, 'owner', text, anchor)       # kept only once the send worked (#597): a failed send is not in the thread
@@ -629,6 +709,7 @@ def tick_task(task, config, state, tasks=()) -> int:
     if len(task.step_labels) > 1:
         say(task, 'wait', why=f'{len(task.step_labels)} step labels: {", ".join(task.step_labels)}')
         return 0
+    task = guess_ui(task, config, state)
     task, back = back_to_gate(task, config, f'{task.step} set without approval; back at the gate')
     if back:
         say(task, 'revert', to=back)
@@ -745,7 +826,7 @@ def report(task, config, state: Path, worker: str, run, file: Path) -> int:
     body.write_text('Your report is not in the readable format (ADR 0016). Rewrite it and send it again:\n\n'
                     + ''.join(f'- {r}\n' for r in reasons)
                     + '\nFirst line: what happened or what is needed. At most 5 bullets. Ids, hashes and paths on a last Refs: line.\n')
-    workers.send(ledger.WorkerRef(dispatch=worker, run=run, machine='local', role='', step=''), f'Report not readable: {task.title}'[:140], body)
+    workers.send(ledger.WorkerRef(dispatch=worker, run=run, machine='local', role='', step=''), f'Report not readable: {task.title}'[:140], body, task_id=task.id)
     marker.write_text(json.dumps({'reasons': reasons}))
     say(task, 'bounce', worker=worker, reasons=reasons)
     return 0
@@ -849,7 +930,7 @@ def answer_rework(config, state: Path, task, label: str) -> int:
             body.parent.mkdir(parents=True, exist_ok=True)
             body.write_text('The owner sent this back after repeated failures. The count starts again. What failed:\n\n'
                             + ''.join(f'- {r.splitlines()[0]}\n' for r in reasons[-3:]))
-            workers.send(ref, f'Sent back: {task.title}'[:140], body)
+            workers.send(ref, f'Sent back: {task.title}'[:140], body, task_id=task.id)
     elif label == 'Close':
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Close".')
         ledger.gh('issue', 'close', str(task.number), '-R', task.repo)
@@ -894,7 +975,7 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
                 body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-ask-{ask["ask_id"]}.md'
                 body.parent.mkdir(parents=True, exist_ok=True)
                 body.write_text(f'The owner answered your question ({ask["question"]}):\n\n{answer}\n')
-                workers.send(ref, f'Answer: {ask["question"]}'[:140], body)
+                workers.send(ref, f'Answer: {ask["question"]}'[:140], body, task_id=task.id)
         elif kind == 'stopped' and task is not None:
             answer_rework(config, state, task, 'Send back' if label == 'Start' else label)
         elif kind == 'gate' and task is not None and ask.get('step') == task.step:
@@ -996,6 +1077,13 @@ def main(argv=None) -> int:
     ap_done.add_argument('--review-page')
     ap_done.add_argument('--machine', default=None)
     ap_done.add_argument('--preview', help='prototype step: the url of the page that shows the prototype')
+    ap_stats = sub.add_parser('stats')
+    ap_stats.add_argument('--since', default='24h', help='how far back: 30m, 24h, 7d')
+    ap_fc = sub.add_parser('file-change')
+    ap_fc.add_argument('change', help="what to change, in the owner's words")
+    ap_fc.add_argument('--repo', required=True)
+    ap_fc.add_argument('--from', dest='origin', required=True, help='the session or worker it came from (session id, ctx_..., or a note)')
+    ap_fc.add_argument('--file', action='append', default=[], help='notes or a screenshot to attach (a path; repeat for more)')
     ap_dc = sub.add_parser('design-check')
     ap_dc.add_argument('task')
     ap_dc.add_argument('--evidence', required=True, help='the design-os-designer evidence folder (build.mjs) with look-sheet.png (look.mjs)')
@@ -1061,6 +1149,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     global CONFIG_PATH
     CONFIG_PATH = args.config
+    workers.LOG_STATE = Path(args.state)       # every start, resume and send is a line for `dispatch stats`
     try:
         config = steps.load_config(args.config)
         if args.cmd == 'doctor':
@@ -1152,6 +1241,13 @@ def main(argv=None) -> int:
                       f'{REPLY_MARK} to={args.to or 0} -->\nReply on the review page: {args.text}')
             print(json.dumps({'ok': True, 'id': msg['id']}))
             return 0
+        if args.cmd == 'stats':
+            print(json.dumps(gate.stats(Path(args.state), gate.parse_since(args.since)), indent=1))
+            return 0
+        if args.cmd == 'file-change':
+            out = sessions.file_change(Path(args.state), args.repo, args.change, args.origin, args.file)
+            print(out['url'] if out.get('ok') else json.dumps(out))
+            return 0 if out.get('ok') else 1
         if args.cmd == 'session':
             out = sessions.start(config, Path(args.state), args.request, args.repo or config.home_repo, args.machine, args.dry_run)
             print(json.dumps(out))
