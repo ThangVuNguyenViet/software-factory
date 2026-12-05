@@ -172,11 +172,11 @@ def waiting(state, now: Optional[float] = None) -> dict:
 # One style for every owner page (owner, 5 Dec 2026): grill-with-ui's grill.css (the repo's copy, review/grill.css), plus layout only.
 GRILL_CSS = (Path(__file__).resolve().parent.parent / 'review' / 'grill.css').read_text()
 STYLE = ('<meta name="viewport" content="width=device-width,initial-scale=1"><style>' + GRILL_CSS +
-         '.grill-base body{max-width:760px;margin:40px auto;padding:0 20px}.card h2{margin:0 0 12px}.opts{display:grid;gap:8px;margin:18px 0}'
+         '.grill-base body{max-width:1200px;margin:32px auto;padding:0 20px}.card h2{margin:0 0 12px}.opts{display:grid;gap:8px;margin:18px 0}'
          '.opt{width:100%;text-align:left;font:inherit;color:inherit}.ctx{white-space:pre-wrap}.said{margin-top:12px;font-weight:600}'
          '.old{color:var(--careful)}li{margin:8px 0}textarea{width:100%;font:inherit;color:var(--ink);background:var(--panel);'
          'border:1px solid var(--rule);border-radius:8px;padding:8px}.about{margin:16px 0}.about summary{font-weight:600;cursor:pointer}'
-         '.visual{width:100%;height:70vh;border:1px solid var(--rule);border-radius:8px;margin:12px 0;background:var(--panel)}</style>')
+         '.visual{width:100%;height:78vh;border:1px solid var(--rule);border-radius:8px;margin:12px 0;background:var(--panel)}</style>')
 
 OPEN_ORCA = '''<p><button class="grill-btn" id="orca">Open in Orca</button> <span id="orca-said"></span></p>
 <script>document.getElementById('orca').onclick=function(){fetch(location.pathname+'/open-worker',{method:'POST'}).then(function(r){return r.json()}).then(function(j){
@@ -193,7 +193,38 @@ var fs=document.getElementById('free-send');if(fs)fs.onclick=function(){var t=do
 def about(task) -> dict:
     """What the task is, from the issue's own words, shown on every ask (owner, 5 Dec 2026: never a question with no context)."""
     text = re.sub(r'<!--.*?-->', '', task.body or '', flags=re.S).strip()
-    return {'title': task.title, 'step': task.step, 'body': text[:1500] + ('…' if len(text) > 1500 else '')}
+    return {'title': task.title, 'step': task.step, 'body': text[:6000] + ('…' if len(text) > 6000 else '')}
+
+
+def _inline(text: str) -> str:
+    t = html.escape(text)
+    t = re.sub(r'`([^`]+)`', r'<code>\1</code>', t)
+    t = re.sub(r'\*\*([^*]+)\*\*', r'<b>\1</b>', t)
+    return re.sub(r'\[([^\]]+)\]\((https?://[^)\s]+)\)', r'<a href="\2" target="_blank">\1</a>', t)
+
+
+def _md(body: str) -> str:
+    """The issue's markdown as readable HTML: headings, lists, bold, code, links (the page shows the content, never only a link)."""
+    out, items = [], []
+    def flush():
+        if items:
+            out.append('<ul>' + ''.join(f'<li>{_inline(i)}</li>' for i in items) + '</ul>')
+            items.clear()
+    for block in re.split(r'\n\s*\n', body.strip()):
+        for line in block.split('\n'):
+            m = re.match(r'\s*(?:[-*]|\d+[.)])\s+(.*)', line)
+            if m:
+                items.append(m.group(1)); continue
+            if items and line.startswith('  '):
+                items[-1] += ' ' + line.strip(); continue
+            flush()
+            h = re.match(r'(#{1,6})\s+(.*)', line)
+            if h:
+                out.append(f'<h3>{_inline(h.group(2))}</h3>')
+            elif line.strip():
+                out.append(f'<p>{_inline(line.strip())}</p>')
+        flush()
+    return ''.join(out)
 
 
 def _about_html(ask: dict) -> str:
@@ -201,12 +232,15 @@ def _about_html(ask: dict) -> str:
     if not a.get('body'):
         return ''
     e = html.escape
-    paras = ''.join(f'<p>{e(p.strip())}</p>' for p in a['body'].split('\n\n') if p.strip())
+    paras = _md(a['body'])
     return (f'<details class="about" open><summary>What this task is: {e(a.get("title", ""))} (now at {e(a.get("step") or "?")})</summary>'
             f'{paras}</details>')
 
 
 def _visual_html(ask: dict) -> str:
+    if ask.get('visual_url'):         # a served prototype or page: shown on the page itself, not behind a link
+        u = html.escape(ask['visual_url'], quote=True)
+        return f'<iframe class="visual" src="{u}"></iframe><p class="small"><a href="{u}" target="_blank">Open it full screen</a></p>'
     if not ask.get('visual'):
         return ''
     return f'<iframe class="visual" sandbox="allow-scripts" srcdoc="{html.escape(ask["visual"], quote=True)}"></iframe>'
@@ -333,7 +367,7 @@ class AskServer:
 
     def announce(self) -> None:
         tmp = info_file(self.state).with_suffix('.tmp')
-        tmp.write_text(json.dumps({'url': self.url, 'pid': os.getpid()}))
+        tmp.write_text(json.dumps({'url': self.url, 'pid': os.getpid(), 'code': _code_stamp()}))
         tmp.replace(info_file(self.state))
 
     def run(self) -> None:
@@ -341,13 +375,24 @@ class AskServer:
         self.httpd.serve_forever(poll_interval=0.5)
 
 
+def _code_stamp() -> str:
+    """The page code's version: askpage.py and grill.css, so a server started before a change is replaced."""
+    here = Path(__file__).resolve()
+    return f'{int(here.stat().st_mtime)}:{int((here.parent.parent / "review" / "grill.css").stat().st_mtime)}'
+
+
 def ensure_server(state, argv: list, wait: float = 10.0) -> str:
     """The base url of the ask server for this state dir; starts `argv` (the dispatcher's ask-serve) when none is alive."""
     info = info_file(state)
     if info.exists():
         got = json.loads(info.read_text() or '{}')
-        if _alive(got.get('pid')):
+        if _alive(got.get('pid')) and got.get('code') == _code_stamp():
             return got['url']
+        if _alive(got.get('pid')):      # it runs older page code (owner, 5 Dec 2026: an old-look page after the style change): replace it
+            try:
+                os.kill(int(got['pid']), 15)
+            except OSError:
+                pass
         info.unlink(missing_ok=True)
     Path(state).mkdir(parents=True, exist_ok=True)
     subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)

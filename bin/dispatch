@@ -734,10 +734,11 @@ def owner_asks(task, state: Path) -> None:
 
 def prototype_ask(task, state: Path) -> None:
     """The prototype gate (UI tasks): the preview link and one question; Go approves the gate, Change sends it back."""
-    links = ([{'label': 'The prototype', 'url': task.artifacts['preview-link']}] if task.artifacts.get('preview-link') else []) + issue_links(task)
     askpage.create(state, f'gate:prototype:{task.id}', 'gate', f'Build "{cards.clip(task.title, 90)}" from this prototype?',
                    askpage.options_of(['Go | the prototype is right, build it', 'Change | send the prototype back (say what to change below)', 'Hold | not now']),
-                   f'Prototype ready for {task.title}.', task.id, task.title, links, 0, True, extra={'step': task.step})
+                   f'The prototype for "{task.title}" is below, with what the task is. Go builds it as shown; Change sends it back with your note.',
+                   task.id, task.title, issue_links(task), 0, True,
+                   extra={'step': task.step, 'about': askpage.about(task), 'visual_url': task.artifacts.get('preview-link')})
 
 
 def tick_task(task, config, state, tasks=()) -> int:
@@ -767,7 +768,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             askpage.create(state, f'stuck:{task.id}:{primary.dispatch}', 'stuck', f'A worker is waiting on a prompt: {task.title}'[:200],
                            askpage.options_of(['Open session | answer the prompt there', 'Hold | not now']),
                            f'The {primary.role} worker on {primary.machine} shows:\n{cards.scrub(prompt)}', task.id, task.title,
-                           issue_links(task), extra={'step': task.step})
+                           issue_links(task), extra={'step': task.step, 'about': askpage.about(task)})
         say(task, 'stuck', role=primary.role, machine=primary.machine, written=wrote)
         failed(task, fixes.stuck(primary.role, primary.machine), prompt, primary, config, state, quiet=True)
         return 0
