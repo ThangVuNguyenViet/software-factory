@@ -66,7 +66,7 @@ class Pages(unittest.TestCase):
 
     def test_the_page_shows_the_recommended_option_first_and_a_text_box_for_questions(self):
         page = askpage.render_ask(self.ask(free_text=True, task='a/b#1'))
-        self.assertIn('Yes (recommended)', page)
+        self.assertRegex(page, r'class="opt rec"[^>]*><span class="k">A</span><span><div class=tag>Recommended</div><b>Yes</b>')   # grill's card (one style)
         self.assertIn('id="free"', page)
         self.assertIn('Open in Orca', page)
         self.assertLess(page.index('Yes'), page.index('No'))

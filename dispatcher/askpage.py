@@ -169,15 +169,16 @@ def waiting(state, now: Optional[float] = None) -> dict:
 
 # ---- pages -----------------------------------------------------------------------------------------------------------------------
 
-STYLE = '''<style>body{font:16px/1.5 system-ui,sans-serif;max-width:680px;margin:40px auto;padding:0 16px;color:#111}
-h1{font-size:22px;line-height:1.3}.ctx{white-space:pre-wrap;color:#333}.opt{display:block;width:100%;text-align:left;margin:8px 0;padding:12px 14px;
-border:1px solid #bbb;border-radius:8px;background:#fff;font:inherit;cursor:pointer}.opt.rec{border-color:#2a7;border-width:2px}.opt small{display:block;color:#555}
-textarea{width:100%;font:inherit;padding:8px;box-sizing:border-box}a{color:#06c}.said{margin-top:12px;font-weight:600}.old{color:#a40}li{margin:8px 0}
-.go{padding:8px 14px;border:1px solid #bbb;border-radius:8px;background:#fff;font:inherit;cursor:pointer}
-.about{margin:16px 0;padding:10px 14px;border:1px solid #ddd;border-radius:8px;background:#fafafa}.about summary{font-weight:600;cursor:pointer}
-.visual{width:100%;height:70vh;border:1px solid #ddd;border-radius:8px;margin:12px 0}</style>'''
+# One style for every owner page (owner, 5 Dec 2026): grill-with-ui's grill.css (the repo's copy, review/grill.css), plus layout only.
+GRILL_CSS = (Path(__file__).resolve().parent.parent / 'review' / 'grill.css').read_text()
+STYLE = ('<meta name="viewport" content="width=device-width,initial-scale=1"><style>' + GRILL_CSS +
+         '.grill-base body{max-width:760px;margin:40px auto;padding:0 20px}.card h2{margin:0 0 12px}.opts{display:grid;gap:8px;margin:18px 0}'
+         '.opt{width:100%;text-align:left;font:inherit;color:inherit}.ctx{white-space:pre-wrap}.said{margin-top:12px;font-weight:600}'
+         '.old{color:var(--careful)}li{margin:8px 0}textarea{width:100%;font:inherit;color:var(--ink);background:var(--panel);'
+         'border:1px solid var(--rule);border-radius:8px;padding:8px}.about{margin:16px 0}.about summary{font-weight:600;cursor:pointer}'
+         '.visual{width:100%;height:70vh;border:1px solid var(--rule);border-radius:8px;margin:12px 0;background:var(--panel)}</style>')
 
-OPEN_ORCA = '''<p><button class="go" id="orca">Open in Orca</button> <span id="orca-said"></span></p>
+OPEN_ORCA = '''<p><button class="grill-btn" id="orca">Open in Orca</button> <span id="orca-said"></span></p>
 <script>document.getElementById('orca').onclick=function(){fetch(location.pathname+'/open-worker',{method:'POST'}).then(function(r){return r.json()}).then(function(j){
 document.getElementById('orca-said').textContent=j.message||j.error})}</script>'''
 
@@ -216,15 +217,17 @@ def render_ask(ask: dict) -> str:
     if ask.get('answered'):
         body = f'<p class="said">Answered: {e(ask["answered"]["label"])}.</p>'
     else:
-        opts = ''.join(f'<button class="opt{" rec" if i == ask.get("recommended", 0) else ""}" data-label="{e(o["label"])}">'
-                       f'{e(o["label"])}{" (recommended)" if i == ask.get("recommended", 0) else ""}'
-                       f'{"<small>" + e(o["detail"]) + "</small>" if o.get("detail") else ""}</button>' for i, o in enumerate(ask['options']))
-        free = '<p><textarea id="free" rows="4" placeholder="Or write your answer"></textarea><button class="go" id="free-send">Send answer</button></p>' if ask.get('free_text') else ''
-        body = opts + free + '<div class="said" id="said"></div>' + ANSWER_JS
+        rec = ask.get('recommended', 0)
+        opts = ''.join(f'<button class="opt{" rec" if i == rec else ""}" data-label="{e(o["label"])}"><span class="k">{chr(65 + i)}</span><span>'
+                       f'{"<div class=tag>Recommended</div>" if i == rec else ""}<b>{e(o["label"])}</b>'
+                       f'{"<div class=pick-if>" + ("" if i == rec else "<b>Pick this if:</b> ") + e(o["detail"]) + "</div>" if o.get("detail") else ""}</span></button>'
+                       for i, o in enumerate(ask['options']))
+        free = '<p><textarea id="free" rows="4" placeholder="Or write your answer"></textarea><button class="grill-btn" id="free-send">Send answer</button></p>' if ask.get('free_text') else ''
+        body = '<div class="opts">' + opts + '</div>' + free + '<div class="said" id="said"></div>' + ANSWER_JS
     links = ''.join(f'<li><a href="{e(l["url"])}" target="_blank">{e(l["label"])}</a></li>' for l in ask.get('links', []))
-    return (f'<!doctype html><meta charset="utf-8"><title>{e(ask["question"])}</title>{STYLE}<h1>{e(ask["question"])}</h1>'
-            f'<div class="ctx">{e(ask.get("context", ""))}</div>{_visual_html(ask)}{_about_html(ask)}{"<ul>" + links + "</ul>" if links else ""}'
-            f'{OPEN_ORCA if ask.get("task") else ""}{body}<p><a href="../">Everything waiting on you</a></p>')
+    return (f'<!doctype html><html class="grill-base"><meta charset="utf-8"><title>{e(ask["question"])}</title>{STYLE}<div class="card"><h2>{e(ask["question"])}</h2>'
+            f'<div class="ctx body">{e(ask.get("context", ""))}</div>{_visual_html(ask)}{_about_html(ask)}{"<ul>" + links + "</ul>" if links else ""}'
+            f'{OPEN_ORCA if ask.get("task") else ""}{body}</div><p class="small"><a href="../">Everything waiting on you</a></p>')
 
 
 def render_list(data: dict, now: Optional[float] = None) -> str:
@@ -238,7 +241,7 @@ def render_list(data: dict, now: Optional[float] = None) -> str:
         return f'<li><a href="{e(link)}">{e(i["title"])}</a>: {e(i["what"])} <small>(waiting {wait})</small></li>'
     long_keys = {i['key'] for i in data['long']}
     fresh = [i for i in data['items'] if i['key'] not in long_keys]
-    out = f'<!doctype html><meta charset="utf-8"><title>Waiting on you</title>{STYLE}<h1>Waiting on you</h1>'
+    out = f'<!doctype html><html class="grill-base"><meta charset="utf-8"><title>Waiting on you</title>{STYLE}<h1>Waiting on you</h1>'
     if not data['items']:
         return out + '<p>Nothing is waiting on you.</p>'
     if data['long']:

@@ -30,7 +30,7 @@ import { fileURLToPath } from 'node:url'
 import { uiConfigOf, uiGlob } from '../ui/references.mjs'
 import { renderMarkdown } from './markdown-page.mjs'
 import { claim, claims, parseDiff, parseNodeMap, prDiff, unitsOf } from './node-diff.mjs'
-import { build } from './review-page.mjs'
+import { GRILL_CSS, build } from './review-page.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const DRAWER = join(HERE, '..', 'libexec', 'archify_graph.py')
@@ -116,7 +116,25 @@ const frameScript = (graph) =>
 
 // archify's relationship lens opens over the drawing on a node click and covers the next node in an embedded frame; the panel beside the
 // graph does its job here, so the embed hides it.
-const FRAME_STYLE = '<style data-node-diff>#focus-chip,.relationship-lens{display:none!important}</style>'
+// The archify drawing takes grill's palette (owner, 5 Dec 2026: one style for every owner page). grill's tokens come in renamed to --g-*
+// (archify has its own --bg and --panel), then archify's variables point at them in both of its themes.
+const GRILL_TOKENS = (GRILL_CSS.match(/:root\s*\{[\s\S]*?\n\}/) || [''])[0].replace(/--([a-z])/g, '--g-$1')
+const ARCHIFY_MAP = {
+  bg: 'bg', panel: 'panel', 'panel-border': 'rule', text: 'ink', 'text-muted': 'ink-2', 'text-dim': 'ink-3', 'text-faint': 'ink-3',
+  'lane-fill': 'panel', 'lane-stroke': 'rule', arrow: 'ink-3', 'arrow-emphasis': 'accent', grid: 'rule', mask: 'bg', 'canvas-dot': 'rule',
+  'toolbar-bg': 'panel', 'toolbar-border': 'rule', 'toolbar-menu-bg': 'panel', 'toolbar-text': 'ink', 'toolbar-hover': 'hover',
+  'frontend-fill': 'panel', 'frontend-stroke': 'taste', 'backend-fill': 'panel', 'backend-stroke': 'ok', 'database-fill': 'panel', 'database-stroke': 'stage',
+  'cloud-fill': 'panel', 'cloud-stroke': 'ink-2', 'security-fill': 'panel', 'security-stroke': 'careful', 'messagebus-fill': 'panel',
+  'messagebus-stroke': 'taste', 'external-fill': 'panel', 'external-stroke': 'ink-3',
+}
+const ARCHIFY_THEME = GRILL_TOKENS.replace(':root', ':root,:root[data-theme]') +
+  `:root[data-theme="dark"]{color-scheme:dark}:root[data-theme="light"]{color-scheme:light}` +
+  `:root,:root[data-theme],[data-theme] body{${Object.entries(ARCHIFY_MAP).map(([a, g]) => `--${a}:var(--g-${g})!important`).join(';')}}` +
+  `html,body{background:var(--g-bg)!important;font-family:var(--g-sans)}` +
+  `html[data-preset] body{background-image:none!important}` +
+  `html[data-preset] .diagram-container,html[data-preset] .card{background:var(--g-panel)!important;box-shadow:none!important;border-color:var(--g-rule)!important}` +
+  `html[data-preset] .diagram-container::before{display:none!important}`
+const FRAME_STYLE = `<style data-node-diff>#focus-chip,.relationship-lens{display:none!important}${ARCHIFY_THEME}</style>`
 
 const withFrameScript = (html, graph) => (/<\/body>/i.test(html) ? html.replace(/<\/body>(?![\s\S]*<\/body>)/i, `${FRAME_STYLE}${frameScript(graph)}</body>`) : html + FRAME_STYLE + frameScript(graph))
 
@@ -130,7 +148,7 @@ export function uiAtHead(gitDir, head) {
 }
 
 /** What the panel shows of each non-UI unit, cut to PER_HUNK lines a hunk and PAGE_LINES a page. */
-function panelUnits(units, uiIds) {
+function panelUnits(units, uiIds, highlight = null) {
   let budget = PAGE_LINES
   const out = {}
   for (const u of units) {
@@ -139,8 +157,46 @@ function panelUnits(units, uiIds) {
     const lines = u.lines.slice(0, room)
     budget -= lines.length
     out[u.id] = { path: u.path, oldPath: u.oldPath, status: u.status, kind: u.kind, label: u.label, header: u.header, lines, more: u.lines.length - lines.length, why: u.why ?? null }
+    if (highlight && lines.length) {
+      const hl = highlight(u.path, lines)
+      if (hl) out[u.id].hl = hl
+    }
   }
   return out
+}
+
+const LANG = { mjs: 'js', cjs: 'js', yml: 'yaml', sh: 'bash', zsh: 'bash', ps1: 'powershell', h: 'c', kt: 'kotlin', rb: 'ruby', md: 'markdown', mdx: 'mdx' }
+const NAMES = { Dockerfile: 'docker', Makefile: 'make', dispatch: 'python', ship: 'python', heavy: 'bash' }
+
+/** Shiki (the VS Code grammars) with GitHub's light and dark themes, the standard colours per file type (owner, 5 Dec 2026).
+ *  Returns highlight(path, lines) -> one token list per diff line, [text, light colour index, dark colour index]; palette holds the
+ *  colours. No shiki installed (npm ci in review/) means plain lines and one warning. */
+export async function makeHighlighter(diff) {
+  let shiki
+  try { shiki = await import('shiki') } catch { console.error('warning (advisory): shiki is not installed in review/ (npm ci), so the diff has no syntax colours'); return null }
+  const langOf = (path) => {
+    const base = path.split('/').pop()
+    const ext = base.includes('.') ? base.split('.').pop().toLowerCase() : ''
+    const id = NAMES[base] ?? LANG[ext] ?? ext
+    return id && shiki.bundledLanguages[id] ? id : null
+  }
+  const paths = [...new Set((diff || '').split('\n').filter((l) => l.startsWith('+++ b/')).map((l) => l.slice(6)))]
+  const langs = [...new Set(paths.map(langOf).filter(Boolean))]
+  const hl = await shiki.createHighlighter({ themes: ['github-light', 'github-dark'], langs })
+  const palette = []
+  const index = new Map()
+  const colour = (c) => { if (!c) return -1; if (!index.has(c)) { index.set(c, palette.length); palette.push(c) } return index.get(c) }
+  const highlight = (path, lines) => {
+    const lang = langOf(path)
+    if (!lang) return null
+    const code = lines.map((l) => (l[0] === '+' || l[0] === '-' || l[0] === ' ' ? l.slice(1) : l)).join('\n')
+    try {
+      const { tokens } = hl.codeToTokens(code, { lang, themes: { light: 'github-light', dark: 'github-dark' }, defaultColor: false })
+      return tokens.map((row) => row.map((t) => [t.content, colour(t.htmlStyle?.['--shiki-light']), colour(t.htmlStyle?.['--shiki-dark'])]))
+    } catch { return null }
+  }
+  highlight.palette = palette
+  return highlight
 }
 
 const PANEL_SCRIPT = `(function(){
@@ -155,7 +211,7 @@ function show(key){
   if(!key){panel.appendChild(el('p','nd-empty','Click a node to see the changes it covers.'));panel.removeAttribute('data-nd-shown');return}
   panel.setAttribute('data-nd-shown',key);
   var ids=key==='other'?data.other:(data.byNode[key]||[]);
-  panel.appendChild(el('h3','nd-title',(data.labels[key]||key)+' \\u00b7 '+ids.length+' hunk'+(ids.length===1?'':'s')));
+  panel.appendChild(el('h3','nd-title',String(data.labels[key]||key).replace(/\\\\n/g,' \\u00b7 ')+' \\u00b7 '+ids.length+' hunk'+(ids.length===1?'':'s')));
   if(!ids.length){panel.appendChild(el('p','nd-empty',key==='other'?'Every change is claimed by a node.':'This node claims no hunk of the diff.'));return}
   var byFile=[];var seen={};
   ids.forEach(function(id){var u=data.units[id];if(!u)return;if(!seen[u.path]){seen[u.path]={path:u.path,oldPath:u.oldPath,status:u.status,units:[]};byFile.push(seen[u.path])}seen[u.path].units.push(u)});
@@ -170,7 +226,12 @@ function show(key){
       if(u.kind==='file'){box.appendChild(el('p','nd-note',u.why+': no lines to show'));return}
       box.appendChild(el('div','nd-hunk-head',u.header));
       var pre=el('pre','nd-hunk');
-      u.lines.forEach(function(line){var c=line[0]==='+'?'nd-add':line[0]==='-'?'nd-del':'nd-ctx';pre.appendChild(el('span',c,line||' '))});
+      if(u.hl)pre.setAttribute('data-shiki','');
+      u.lines.forEach(function(line,i){var c=line[0]==='+'?'nd-add':line[0]==='-'?'nd-del':'nd-ctx';var row=el('span',c);var toks=u.hl&&u.hl[i];
+        if(!toks){row.textContent=line||' ';pre.appendChild(row);return}
+        row.appendChild(el('span','nd-mark',line[0]||' '));
+        toks.forEach(function(t){var s=el('span',null,t[0]);var l=data.pal[t[1]],d=data.pal[t[2]];if(l)s.style.setProperty('--shiki-light',l);if(d)s.style.setProperty('--shiki-dark',d);row.appendChild(s)});
+        if(!toks.length)row.appendChild(document.createTextNode(' '));pre.appendChild(row)});
       if(u.more>0)pre.appendChild(el('span','nd-more','\\u2026 '+u.more+' more lines'));
       if(!u.lines.length&&u.more>0)pre.firstChild.textContent='page budget reached: '+u.more+' lines not embedded';
       box.appendChild(pre);
@@ -254,7 +315,7 @@ function fallbackSystem(units, isUi) {
  * clicked node's diff). `system` is system.md's text, `screens` is screens.json's object, `diff` the PR's diff text (or null for a
  * page without the panel); `draw(title, source)` returns { html, ids } or null; `isUi(path)` marks UI files.
  */
-export function reviewPage({ title, pr = null, head = null, system = '', screens = null, diff = null, isUi = () => false, draw = drawGraph, dir = null }) {
+export function reviewPage({ title, pr = null, head = null, system = '', screens = null, diff = null, isUi = () => false, draw = drawGraph, dir = null, highlight = null }) {
   const warnings = []
   const parsed = diff === null ? null : unitsOf(parseDiff(diff))
   if (parsed && !splitSystem(system).graphs.length) system = fallbackSystem(parsed, isUi) || system
@@ -280,7 +341,7 @@ export function reviewPage({ title, pr = null, head = null, system = '', screens
     for (const [node, list] of Object.entries(graph.map ?? {})) {
       const key = `g${k}:${node}`
       maps.push({ key, claims: list })
-      labels[key] = graph.nodes[node] ?? node
+      labels[key] = String(graph.nodes[node] ?? node).replace(/\\n|\n/g, ' · ')   // a Mermaid line break is not a label
       if (!(node in graph.nodes)) warnings.push(`graph ${k + 1}: the nodes block names ${node}, which is not a node of the graph`)
       for (const c of list) if (!units.some((u) => claims(c, u))) warnings.push(`graph ${k + 1}: ${node} claims ${c.glob}${c.from === null ? '' : `:${c.from}-${c.to}`}, which matches no hunk`)
     }
@@ -311,7 +372,7 @@ export function reviewPage({ title, pr = null, head = null, system = '', screens
     return `<figure class="nd-graph" data-nd-graph="${k}">${picture}${chips ? `<div class="nd-chips">${chips}</div>` : ''}</figure>`
   })
   const uiIds = new Set(result.ui)
-  const data = { units: panelUnits(units, uiIds), byNode: result.byNode, other: result.other, labels, ids }
+  const data = { units: panelUnits(units, uiIds, highlight), byNode: result.byNode, other: result.other, labels, ids, pal: highlight?.palette ?? [] }
   const otherChip = `<div class="nd-chips"><button type="button" class="nd-chip nd-other" data-nd-node="other" aria-pressed="false">Other changes <span class="nd-count">${result.other.length}</span></button></div>`
   const system2 = `<section class="rp-part" data-part="system"><h2>System</h2>
 ${coverageCaption(result.counts)}
@@ -386,6 +447,7 @@ export async function main(args) {
     console.error(`warning (advisory): screens.json is not JSON (${error.message}), so the page has no Screens part`)
   }
   const draw = args.includes('--no-archify') ? () => null : drawGraph
+  const highlight = await makeHighlighter(diff)
   const { html, counts, warnings } = reviewPage({
     title: option(args, '--title'),
     pr: option(args, '--pr') ?? request.pr ?? null,
@@ -396,6 +458,7 @@ export async function main(args) {
     isUi: (path) => Boolean(uiGlob(path, ui)),
     draw,
     dir,
+    highlight,
   })
   for (const w of warnings) console.error(`warning (advisory): ${w}`)
   mkdirSync(dirname(resolve(out)), { recursive: true })

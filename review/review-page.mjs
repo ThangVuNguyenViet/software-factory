@@ -28,7 +28,10 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(HERE, '..')
-export const SHARED_CSS = readFileSync(join(HERE, 'review-page.css'), 'utf8')
+// grill.css is grill-with-ui's stylesheet, the one style of every owner page (owner, 5 Dec 2026). review/grill.css is the copy this
+// repo carries; tests/test_one_style.py fails when it differs from the skill's. review-page.css adds layout only.
+export const GRILL_CSS = readFileSync(join(HERE, 'grill.css'), 'utf8')
+export const SHARED_CSS = GRILL_CSS.trim() + '\n' + readFileSync(join(HERE, 'review-page.css'), 'utf8')
 export const THEME_JS = readFileSync(join(HERE, 'review-theme.js'), 'utf8')
 
 // The repository's review page templates that `check` reads with no arguments. review-page.css and review-theme.js are the shared
@@ -151,7 +154,7 @@ const escape = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<',
  */
 export function build({ title, body, head = null }) {
   return `<!doctype html>
-<html lang="en">
+<html lang="en" class="grill-base">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
