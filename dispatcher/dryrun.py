@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import focus, ledger, merge, pages, prs, reviewserve, workers
+from . import focus, ledger, merge, pages, prs, reviewsession, workers
 
 LOG: Optional[Path] = None
 READS = {('issue', 'list'), ('issue', 'view'), ('pr', 'view'), ('pr', 'diff'), ('pr', 'list'), ('pr', 'checks')}
@@ -55,5 +55,5 @@ def enable(log: Path) -> None:
     pages.fetch = lambda repo, number, remote, host=pages.VM_HOST: (would(f'rsync {host}:{remote}') or str(pages.mac_path(repo, number)))
     focus.focus = lambda state, task, kind, url, remote=None: (would(f'open {url}') or None)
     focus.close = lambda state, task, host=focus.VM_HOST: (would(f'close tunnel for {task.id}') or False)
-    reviewserve.ensure = lambda state, task, page, head, argv, wait=10.0: (would(f'serve {page}') or 'http://localhost:0/')
-    reviewserve.stop = lambda state, task: (would(f'stop review server for {task.id}') or False)
+    reviewsession.ensure = lambda state, task, page, head, argv, wait=10.0: (would(f'serve {page}') or 'http://localhost:0/')
+    reviewsession.stop = lambda state, task: (would(f'stop review server for {task.id}') or False)

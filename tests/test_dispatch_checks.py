@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from dispatcher import askrelay, checks, host, reviewserve, workers
+from dispatcher import askrelay, checks, host, reviewsession, workers
 from tests.test_dispatch_merge import block, issue, pr, worker
 from tests.test_dispatch_tracer import REPO, Dispatch
 
@@ -199,7 +199,7 @@ class CommentKept(Dispatch):
         os.environ['PATH'] = f'{self.bin}:{os.environ["PATH"]}'
         out = mod.comment_on_review(cfg, self.home, f'{REPO}#7', '', 'hello')
         self.assertFalse(out['ok'])
-        self.assertEqual(reviewserve.thread_load(self.home / 'review-threads' / f'{REPO.replace("/", "__")}-7.json'), [])
+        self.assertEqual(reviewsession.thread_load(self.home / 'review-threads' / f'{REPO.replace("/", "__")}-7.json'), [])
 
 
 if __name__ == '__main__':

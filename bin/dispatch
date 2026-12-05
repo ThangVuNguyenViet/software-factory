@@ -66,7 +66,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, dryrun, fixes, fmt, focus, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewserve, sdlcsync, status, steps, sync, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, dryrun, fixes, fmt, focus, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, sdlcsync, status, steps, sync, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -326,7 +326,7 @@ def served_url(task, page, state: Path, config_path=None) -> str:
     argv = [sys.executable, str(Path(__file__).resolve()), '--state', str(state)]
     if config_path or CONFIG_PATH:
         argv += ['--config', config_path or CONFIG_PATH]
-    return reviewserve.ensure(state, task, root, task.head, argv + ['review-serve', task.id, '--head', task.head])
+    return reviewsession.ensure(state, task, root, task.head, argv + ['review-serve', task.id, '--head', task.head])
 
 
 def answer_review(config, state: Path, task_id: str, head: str, choice: str, note: str) -> dict:
@@ -364,11 +364,11 @@ def pull_replies(task_id: str, path: Path) -> None:
         comments = json.loads(out or '{}').get('comments', [])
     except (ledger.GhError, ValueError):
         return
-    have = {(m.get('reply_to') or 0, m['text']) for m in reviewserve.thread_load(path) if m.get('who') == 'worker'}
+    have = {(m.get('reply_to') or 0, m['text']) for m in reviewsession.thread_load(path) if m.get('who') == 'worker'}
     for c in comments:
         m = re.match(re.escape(REPLY_MARK) + r' to=(\d+) -->\nReply on the review page: (.*)', c.get('body', ''), re.S)
         if m and (int(m.group(1)), m.group(2)) not in have:
-            reviewserve.thread_add(path, 'worker', m.group(2), '', int(m.group(1)) or None)
+            reviewsession.thread_add(path, 'worker', m.group(2), '', int(m.group(1)) or None)
             have.add((int(m.group(1)), m.group(2)))
 
 
@@ -381,7 +381,7 @@ def send_back(config, state: Path, task, note: str):
     and a new page (acceptance test, 4 Dec 2026: a Send back left the task at merge-gate, and the reworked head was never picked up).
     Returns an error string, or None."""
     ref = primary_ref(task)
-    owner = [m for m in reviewserve.thread_load(thread_file(state, task)) if m['who'] == 'owner']
+    owner = [m for m in reviewsession.thread_load(thread_file(state, task)) if m['who'] == 'owner']
     if owner:
         note = (note.strip() + '\n\n' if note.strip() else '') + 'Comments on the page:\n' + '\n'.join(
             f'- {"[" + m["anchor"] + "] " if m["anchor"] else ""}{m["text"]}' for m in owner)
@@ -395,6 +395,9 @@ def send_back(config, state: Path, task, note: str):
     workers.send(ref, f'Sent back: {task.title}'[:140], body)
     ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "Send back":\n\n> {note.strip()}')
     cards.clear(state / 'outbox', task)
+    sent = thread_file(state, task)     # the comments went with this note; the next head's page starts a fresh thread
+    if sent.exists():
+        sent.replace(sent.with_suffix(f'.sent-{int(time.time())}.json'))
     PR_CACHE.pop(task.id, None)
     if step is not None and step.rework:
         task = ledger.record_artifacts(task, {'review-page': None, 'review-page-on': None})
@@ -421,7 +424,7 @@ def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str)
     if ref is None:
         return {'ok': False, 'error': 'No worker to send this to.'}
     thread = thread_file(state, task)
-    msg_id = len(reviewserve.thread_load(thread)) + 1
+    msg_id = len(reviewsession.thread_load(thread)) + 1
     body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-comment-{msg_id}.md'
     body.parent.mkdir(parents=True, exist_ok=True)
     body.write_text(f'Owner comment {msg_id} on the review page of {task.id}'
@@ -431,7 +434,7 @@ def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str)
         workers.send(ref, f'Review comment on {task.title}'[:140], body)
     except workers.OrcaError as err:
         return {'ok': False, 'error': str(err)[:300]}
-    reviewserve.thread_add(thread, 'owner', text, anchor)       # kept only once the send worked (#597): a failed send is not in the thread
+    reviewsession.thread_add(thread, 'owner', text, anchor)       # kept only once the send worked (#597): a failed send is not in the thread
     return {'ok': True}
 
 
@@ -449,19 +452,33 @@ def open_worker(config, task_id: str) -> dict:
 
 
 def review_serve(config, state: Path, task_id: str, head: str) -> int:
+    """The review page's listener: a grill-with-ui session in review mode (#610). It starts grill-with-ui's server on the session, then
+    reads the page's events (plain code, no model call) until the owner's answer is accepted."""
     repo, _, _ = task_id.partition('#')
     task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
     if task is None or not task.artifacts.get('review-page'):
         return 2
-    server = reviewserve.ReviewServer(page_root(task.artifacts['review-page']),
-                                      lambda choice, note: answer_review(config, state, task_id, head, choice, note),
-                                      thread=thread_file(state, task),
-                                      on_comment=lambda anchor, text: comment_on_review(config, state, task_id, anchor, text),
-                                      on_open=lambda: open_worker(config, task_id),
-                                      on_thread=lambda: pull_replies(task_id, thread_file(state, task)))
-    reviewserve.announce(state, task, server, head)
-    server.run()
-    reviewserve.stop(state, task)
+    page = page_root(task.artifacts['review-page'])
+    session = reviewsession.create(state, task, page, head)
+    ref = primary_ref(task)
+    if ref is not None:         # the Open in Orca button switches to the worker that built the PR
+        try:
+            st = workers.status(ref)
+            where = st.workspace or ''
+            if st.terminal:
+                reviewsession.record_terminal(session, st.terminal, '' if ref.machine == 'local' else ref.machine,
+                                              where.split('::', 1)[1] if '::' in where else '')
+        except workers.OrcaError:
+            pass
+    served = reviewsession.start_server(session)
+    reviewsession.announce(state, task, served['url'], head, page, session)
+    thread = thread_file(state, task)
+    reviewsession.run(session, thread,
+                      lambda choice, note: answer_review(config, state, task_id, head, choice, note),
+                      lambda anchor, text: comment_on_review(config, state, task_id, anchor, text),
+                      on_pull=lambda: pull_replies(task_id, thread))
+    reviewsession.kill_server(session)
+    reviewsession.stop(state, task)
     return 0
 
 
@@ -564,7 +581,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             merge.run(task.repo, task.artifacts['pr'], task.head, task.docs_only)
             task = ledger.finish(task, act.reason)
             focus.close(state, task)
-            reviewserve.stop(state, task)
+            reviewsession.stop(state, task)
             say(task, 'merge', head=task.head, via=merge.command(task.repo, task.artifacts['pr'], task.head, task.docs_only)[1])
             start_retro(task, config, state, tasks)
             send_sdlc(task, config, state)
@@ -908,7 +925,7 @@ def main(argv=None) -> int:
     ap_ans = sub.add_parser('review-answer')
     ap_ans.add_argument('task')
     ap_ans.add_argument('--head', required=True)
-    ap_ans.add_argument('--choice', required=True, choices=reviewserve.CHOICES)
+    ap_ans.add_argument('--choice', required=True, choices=reviewsession.CHOICES)
     ap_ans.add_argument('--note', default='')
     ap_rr = sub.add_parser('review-reply')
     ap_rr.add_argument('task')
@@ -1018,7 +1035,7 @@ def main(argv=None) -> int:
             if task is None:
                 print(json.dumps({'ok': False, 'error': 'unknown task'}))
                 return 1
-            msg = reviewserve.thread_add(thread_file(Path(args.state), task), 'worker', args.text, '', args.to)
+            msg = reviewsession.thread_add(thread_file(Path(args.state), task), 'worker', args.text, '', args.to)
             # the page is served on the Mac; a worker on brother-vm writes its own copy of the thread, so the reply also goes on the
             # issue, where the Mac's page picks it up (acceptance test, 4 Dec 2026) and a later session can read it (ADR 0023)
             ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body',
