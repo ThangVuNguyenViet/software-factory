@@ -138,11 +138,11 @@ class MergeGuard(unittest.TestCase):
             new = f'{guard.ROOT}/bin/harness merge-guard claude-hook'
             self.assertEqual(commands, [('Bash', new), (guard.MCP_MATCHER, new)])
 
-    def test_the_repository_settings_run_the_hook_for_cloud_sessions(self):
+    def test_the_repository_settings_run_the_git_guardrail_for_cloud_sessions(self):
+        # The merge guard is advisory since 2026-12-03 and left the repository settings; the git guardrail is the block that stays.
         settings = json.loads((ROOT / '.claude' / 'settings.json').read_text())
         commands = [(e['matcher'], h['command']) for e in settings['hooks']['PreToolUse'] for h in e['hooks']]
-        self.assertIn(('Bash', '"$CLAUDE_PROJECT_DIR"/bin/harness merge-guard claude-hook'), commands)
-        self.assertIn((guard.MCP_MATCHER, '"$CLAUDE_PROJECT_DIR"/bin/harness merge-guard claude-hook'), commands)
+        self.assertIn(('Bash', '"$CLAUDE_PROJECT_DIR"/hooks/claude/git-guardrail'), commands)
 
 
 if __name__ == '__main__':

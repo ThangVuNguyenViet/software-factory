@@ -8,6 +8,7 @@
 // measurement works offline and draws exactly what the parse check accepted.
 // Chrome: $CHROME_PATH, else Google Chrome or Chromium where the system installs them, else Playwright's Chromium.
 
+import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -16,6 +17,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CDN = 'https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/'
 const LOCAL = join(HERE, 'node_modules', 'mermaid', 'dist')
+
+/** On Linux, the shared libraries a Chrome binary needs and this machine lacks (a Playwright Chromium without its apt packages dies on launch); null when none or not Linux. */
+function missingLibraries(path) {
+  if (process.platform !== 'linux') return null
+  const listed = spawnSync('ldd', [path], { encoding: 'utf8' })
+  const missing = (listed.stdout ?? '').split('\n').filter((line) => line.includes('not found'))
+  return missing.length ? missing.map((line) => line.trim().split(' ')[0]).join(', ') : null
+}
 
 export function chromePath() {
   const candidates = [
@@ -38,7 +47,7 @@ export function chromePath() {
       )
     }
   }
-  const found = candidates.find((path) => path && existsSync(path))
+  const found = candidates.find((path) => path && existsSync(path) && !missingLibraries(path))
   if (!found) throw new Error('No Chrome or Chromium found; set CHROME_PATH to one')
   return found
 }

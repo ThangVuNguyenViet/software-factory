@@ -21,6 +21,7 @@
 // <style data-review-shared> and <script data-review-theme>, which `check` accepts only when they match those files exactly.
 // `check` also runs each diagram on the page through Mermaid's parser.
 
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -35,15 +36,17 @@ export const THEME_JS = readFileSync(join(HERE, 'review-theme.js'), 'utf8')
 // review-theme.js redraws those classes in the page's theme.
 export const TEMPLATES = ['explainer/explainer.css', 'explainer/render-explainer.mjs', 'review/review-page.mjs', 'review/markdown-page.mjs']
 
-/** The templates, and every HTML page committed to the repository except the fixtures that show what the check fails and the reference examples a skill ships (a skill's references folder). */
+/** The templates, and every HTML page committed to the repository except the dated handoffs and reviews in docs/, test fixtures, plugin panels, the fixtures that show what the check fails and the reference examples a skill ships (a skill's references folder). */
 export function defaultFiles(root = ROOT) {
   let pages = []
   try {
     pages = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '*.html', '*.htm'], { cwd: root, encoding: 'utf8' }).split('\n')
-  } catch {
+  } catch (err) {
+    // never silent: a missing import here once made the check read only the templates for weeks (#614)
+    console.error(`review-page check: could not list the repository's pages (${err.message}); checking the templates only`)
     pages = []
   }
-  return [...TEMPLATES, ...pages.filter((file) => file && !file.startsWith('review/fixtures/') && !file.includes('/references/') && file !== 'explainer/panel.html')].map((file) => join(root, file))
+  return [...TEMPLATES, ...pages.filter((file) => file && !file.startsWith('review/fixtures/') && !file.includes('/references/') && !['docs/', 'tests/fixtures/', 'plugins/'].some((folder) => file.startsWith(folder)) && file !== 'explainer/panel.html')].map((file) => join(root, file))
 }
 
 const NAMED = [
