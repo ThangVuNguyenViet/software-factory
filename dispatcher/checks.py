@@ -58,3 +58,18 @@ def grill_page_problem(session: Optional[str]) -> Optional[str]:
         return (f'{path} has no final "Approve spec" round: add the last round (Approve spec / Change / Hold) before grill-ready; a small '
                 'task is one round, and a task is never skipped (ADR 0013)')
     return None
+
+
+def grill_open_problem(session: Optional[str]) -> Optional[str]:
+    """None when the session has a round up for the owner. The page opens for him at round 1 (owner, 5 Dec 2026: a VM grill sat unseen,
+    because grill-ready used to wait for the last round); the Approve spec round is checked when the grill is approved."""
+    if not session:
+        return 'give the grill-with-ui session folder: grill-ready --session <folder>'
+    path = Path(session).expanduser() / 'state.json'
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError) as err:
+        return f'{path} cannot be read as the grill state: {err}'
+    if not _questions(state):
+        return f'{path} has no questions yet: put round 1 on the page, then run grill-ready'
+    return None
