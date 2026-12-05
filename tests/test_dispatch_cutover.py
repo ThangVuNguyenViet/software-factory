@@ -175,6 +175,17 @@ class Adopt(Dispatch):
         self.assertIn('<!-- adopted-from: orca-item-187 -->', made['body'])
         self.assertEqual(self.labels(1), {'step:grill'})
 
+    def test_an_item_with_prs_already_is_not_adopted_as_new_work(self):
+        # owner, 5 Dec 2026: 20 of 29 adopted items were done or had PRs open, and he was asked to Start them
+        self.seed()
+        db = self.db()
+        db['all_prs'] = [{'number': 1083, 'state': 'MERGED', 'title': 'Redact buyer text', 'headRefName': 'carehub-item-187-review', 'body': ''}]
+        self.state_file.write_text(json.dumps(db))
+        done = self.run_cli('adopt', '187', '--file', self.item(), '--repo', REPO)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('#1083 merged', done.stderr)
+        self.assertEqual(self.db()['issues'], [])
+
     def test_adopting_twice_makes_one_issue(self):
         self.seed()
         self.run_cli('adopt', '187', '--file', self.item(), '--repo', REPO)

@@ -130,7 +130,7 @@ CRITIC_NUDGE = ('Verify waits on your critic decision and none is recorded for y
                 '~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --decision big|small --why "<size and risk>".\n')
 
 ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card: run `bin/dispatch ask <task> --question "<one line ending in ?>" '
-             '--options "<recommended> (recommended),<choice>,<choice>" --worker <your dispatch id>` (comma-separated, recommended first). It opens a page '
+             '--options "<recommended> (recommended) | <what it leads to>,<choice> | <what it leads to>" --context "<what is being decided and why now, what you found>" [--visual <html file>] --worker <your dispatch id>` (comma-separated, recommended first). Never ask without context; show it as a picture (a prototype, an archify graph) when one fits, else in words. It opens a page '
              'in his Chrome and his answer comes back to you as a message; end your turn and wait for it. `orca orchestration ask` is for agent-to-agent questions only.\n')
 
 
@@ -218,6 +218,7 @@ class Status:
     terminal: Optional[str]
     finished_at: Optional[float]      # epoch seconds
     context_tokens: Optional[int]
+    workspace: Optional[str] = None   # '<repo-id>::<path>' or 'folder:<id>'
 
     @property
     def awaiting_agent(self) -> bool:
@@ -254,7 +255,7 @@ def status(ref: WorkerRef) -> Status:
     tokens = d.get('contextTokens')
     return Status(live=d.get('liveness') == 'live', stage=d.get('stage') or '', run=d.get('runId'), terminal=d.get('terminal'),
                   finished_at=_epoch(d.get('finishedAt') or d.get('settledAt')),
-                  context_tokens=tokens if isinstance(tokens, int) else None)
+                  context_tokens=tokens if isinstance(tokens, int) else None, workspace=d.get('workspace'))
 
 
 GONE = re.compile(r'not found|no such|unknown|does not exist|consumer_fenced|fenced|gone', re.I)
@@ -330,7 +331,15 @@ def open_thread(ref: WorkerRef) -> None:
     st = status(ref)
     if not st.terminal:
         raise OrcaError('The worker has no open terminal.')
-    _orca(['terminal', 'switch', '--terminal', st.terminal, *_env(ref.machine)])
+    try:
+        _orca(['terminal', 'switch', '--terminal', st.terminal, *_env(ref.machine)])
+    except OrcaError:
+        # a chat worker (structworker_...) is not a terminal (owner, 5 Dec 2026: Open in Orca did nothing): open its worktree, where its chat is
+        where = st.workspace or ''
+        path = where.split('::', 1)[1] if '::' in where else ''
+        if not path:
+            raise
+        _orca(['worktree', 'activate', '--worktree', f'path:{path}', *_env(ref.machine)])
     bring_orca_forward()
 
 

@@ -497,16 +497,21 @@ def owner_asks(task, state: Path) -> None:
             shown = ''.join(f'\n- {cards.clip(cards.scrub(r.splitlines()[0]), 120)}' for r in task.returns[-3:])
             askpage.create(state, f'stopped:{task.id}', 'stopped', f'Send back or close "{cards.clip(task.title, 90)}"?',
                            askpage.options_of(['Send back | the count starts again', 'Hold | leave it stopped', 'Close | drop the task']),
-                           f'Stopped after {len(task.returns)} tries. What failed:{shown}', task.id, task.title, issue_links(task))
-        else:
-            askpage.create(state, f'stopped:{task.id}', 'stopped', f'Start "{cards.clip(task.title, 90)}"?',
-                           askpage.options_of(['Start | the dispatcher takes it from here', 'Hold | leave it waiting', 'Close | drop the task']),
-                           'This item waits for you (needs:owner).', task.id, task.title, issue_links(task))
+                           f'Stopped after {len(task.returns)} tries. What failed:{shown}', task.id, task.title, issue_links(task),
+                           extra={'about': askpage.about(task)})
+        else:   # an adopted item held for the owner starts on its own (owner, 5 Dec 2026: "auto start for me"); its design session is his touchpoint
+            ledger.gh('issue', 'edit', str(task.number), '-R', task.repo, '--remove-label', ledger.STOPPED)
+            ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body',
+                      'dispatch: started on its own; the design session asks the owner what it needs (owner, 5 Dec 2026: no "Start?" questions).')
+            askpage.resolve_for(state, f'stopped:{task.id}', 'Started on its own')
+            say(task, 'auto-start')
+            return
     for ask in task.asks:
         if ask['id'] not in task.ask_answers:
             askpage.create(state, f'ask:{task.id}:{ask["id"]}', 'ask', str(ask.get('question', ''))[:300],
-                           askpage.options_of(ask.get('options') or []), f'Question from the worker on {task.title}.', task.id, task.title,
-                           issue_links(task), 0, True, extra={'ask_id': ask['id'], 'worker': ask.get('worker')})
+                           askpage.options_of(ask.get('options') or []), str(ask.get('context') or f'Question from the worker on {task.title}.'),
+                           task.id, task.title, issue_links(task), 0, True,
+                           extra={'ask_id': ask['id'], 'worker': ask.get('worker'), 'about': askpage.about(task), 'visual': ask.get('visual')})
 
 
 def prototype_ask(task, state: Path) -> None:
@@ -797,12 +802,31 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
     return {'ok': True, 'message': 'Sent.'}
 
 
-def worker_ask(config, state: Path, task, question: str, options: list, worker) -> int:
+ASK_CONTEXT_MIN = 120
+
+
+def worker_ask(config, state: Path, task, question: str, options: list, worker, context: str = '', visual=None) -> int:
     """`dispatch ask`: a worker's question for the owner goes on the issue (the tracker is the truth, and a VM worker reaches the Mac's tick this way);
     the Mac's next tick opens its page. The answer comes back to the worker as a message."""
     import hashlib
+    if len((context or '').strip()) < ASK_CONTEXT_MIN:     # owner, 5 Dec 2026: never a question with no context
+        print(f'dispatch: ask refused: give --context (at least {ASK_CONTEXT_MIN} characters): what is being decided and why now, what you '
+              'found, and what each option leads to. Add --visual <html file> when a picture says it better (a prototype, an archify graph).',
+              file=sys.stderr)
+        return 2
+    if not any('(recommended)' in o for o in options) or not any('|' in o for o in options):
+        print('dispatch: ask refused: --options needs the recommended one first, marked "(recommended)", and each option as '
+              '"<label> | <what happens if he picks it>"', file=sys.stderr)
+        return 2
+    page = None
+    if visual:
+        src = Path(visual).expanduser()
+        if not src.is_file():
+            print(f'dispatch: ask refused: --visual {visual} is not a file', file=sys.stderr)
+            return 2
+        page = src.read_text(errors='replace')[:400_000]
     ask_id = hashlib.sha1(f'{question}{time.time()}'.encode()).hexdigest()[:10]
-    body = json.dumps({'question': question, 'options': options, 'worker': worker})
+    body = json.dumps({'question': question, 'options': options, 'worker': worker, 'context': context.strip(), 'visual': page})
     ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'{ledger.ASK_MARK}{ask_id} -->\n{body}')
     print(json.dumps({'task': task.id, 'action': 'ask', 'ask': ask_id}))
     tick_now(config, Path(state))
@@ -849,6 +873,8 @@ def main(argv=None) -> int:
     ap_ask.add_argument('--question', required=True)
     ap_ask.add_argument('--options', default='', help='comma-separated, recommended first')
     ap_ask.add_argument('--worker', help='your dispatch id (ctx_...): the answer comes back to you as a message')
+    ap_ask.add_argument('--context', default='', help='required: what is being decided and why, what you found, what each option leads to')
+    ap_ask.add_argument('--visual', help='an HTML file shown on the page (a prototype, an archify graph); visual when it fits, text otherwise')
     ap_done = sub.add_parser('worker-done')
     ap_done.add_argument('task')
     ap_done.add_argument('--role', required=True)
@@ -1009,7 +1035,8 @@ def main(argv=None) -> int:
             print(f'dispatch: {args.task} has no step label or is not open', file=sys.stderr)
             return 2
         if args.cmd == 'ask':
-            return worker_ask(config, Path(args.state), task, args.question, [o.strip() for o in args.options.split(',') if o.strip()], args.worker)
+            return worker_ask(config, Path(args.state), task, args.question, [o.strip() for o in args.options.split(',') if o.strip()], args.worker,
+                              args.context, args.visual)
         if args.cmd == 'worker-done':
             pr = args.pr or task.artifacts.get('pr')
             if args.role == 'build' and pr and not prs.docs_only(prs.facts(task.repo, pr).get('files', [])):

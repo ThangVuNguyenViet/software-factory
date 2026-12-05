@@ -51,6 +51,15 @@ def existing(repo: str, item: str) -> Optional[int]:
     return next((i['number'] for i in json.loads(out or '[]') if marker(item) in (i.get('body') or '')), None)
 
 
+def prior_work(repo: str, item: str) -> list:
+    """PRs (any state) that name this Orca item in their branch, title or body. Adopting without this check turned shipped work into
+    "Start?" asks (owner, 5 Dec 2026: 20 of 29 adopted items were done, superseded or had PRs open)."""
+    pat = re.compile(rf'(item[-_ ]?#?{re.escape(str(item))}\b|item-{re.escape(str(item))}-|orca-item-{re.escape(str(item))}\b)', re.I)
+    out = ledger.gh('pr', 'list', '-R', repo, '--state', 'all', '--limit', '500', '--json', 'number,state,title,headRefName,body')
+    return [f"#{p['number']} {p['state'].lower()}" for p in json.loads(out or '[]')
+            if pat.search(f"{p.get('headRefName', '')} {p.get('title', '')} {p.get('body') or ''}")]
+
+
 def adopt(config, repo: str, item: str, data: dict, step: str, ui: bool, answer: Optional[str], pr: Optional[str], dry_run: bool,
           hold: bool = False) -> dict:
     if config.step(step) is None:
@@ -64,6 +73,11 @@ def adopt(config, repo: str, item: str, data: dict, step: str, ui: bool, answer:
     found = existing(repo, item)
     if found:
         return {'action': 'adopt-exists', 'item': item, 'issue': f'{repo}#{found}'}
+    if not pr:
+        hits = prior_work(repo, item)
+        if hits:
+            raise ledger.GateRefused(f'adopt: item {item} already has work: {", ".join(hits)}. If it is done, do not adopt it; if a PR is still '
+                                     'open, adopt at that PR\'s step with --pr <n>; never as a fresh task.')
     ledger.ensure_label(repo, f'step:{step}')
     # --hold: the issue waits for the owner (needs:owner), so adopting a backlog starts no worker until he picks it
     labels = [f'step:{step}'] + (['ui'] if ui else []) + ([ledger.STOPPED] if hold else [])

@@ -275,6 +275,20 @@ class Open(Dispatch):
         self.assertTrue(out['ok'], out)
         self.assertEqual(len(self.calls('orca', 'terminal', 'switch')), 1)
 
+    def test_a_chat_worker_opens_its_worktree(self):
+        # owner, 5 Dec 2026: Open in Orca did nothing for a chat worker, which is not a terminal
+        url = self.serve()
+        db = self.db()
+        db['orca'] = {'bound': {}, 'screens': {}, 'workers': {'ctx_aaaaaaaaaaaa': {
+            'liveness': 'live', 'stage': 'input_accepted', 'terminal': 'structworker_1',
+            'workspace': 'repo1::/Users/x/Workspace/app/worktrees/app/app-7-build'}}}
+        self.state_file.write_text(json.dumps(db))
+        out = post(url + 'open-worker', {})[1]
+        self.assertTrue(out['ok'], out)
+        act = self.calls('orca', 'worktree', 'activate')
+        self.assertEqual(len(act), 1)
+        self.assertIn('path:/Users/x/Workspace/app/worktrees/app/app-7-build', act[0])
+
     def test_the_page_has_an_open_in_orca_button_that_raises_orca(self):
         url = self.serve()
         self.assertIn('Open in Orca', urllib.request.urlopen(url).read().decode())

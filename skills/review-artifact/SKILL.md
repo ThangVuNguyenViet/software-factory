@@ -10,6 +10,8 @@ The owner reviews by looking, and the page has exactly two parts (owner, 2026-12
 1. **Screens**, only when the PR changes UI: before/after screenshots per scenario and viewport with a draggable slider, then the screen-flow graph (entry, navigation, states, exits). The caption "N UI hunks, see the screens" stays. UI code is never on the page: UI is reviewed in the UI itself.
 2. **System**: the Archify graph(s) of the change (workflow, dataflow, architecture, sequence, lifecycle), a click on a node shows its diff on the right, the Other changes node, and one coverage caption (non-UI hunks, claimed, in Other changes, UI hunks).
 
+Both parts show the change **in place, against how it works today** (owner, 5 Dec 2026: current screens, flows and graphs as context on every page): the screen-flow graph covers the whole flow of the area the PR touches, with the changed screens marked, not only the changed screens; each System graph draws enough of today's workflow or data flow as `:::context` nodes (callers, inputs, where the output goes) that a changed node is read where it sits.
+
 A part with nothing to show is not drawn. A docs-only or tiny PR still shows System: when system.md draws no graph the builder draws one node, "N files changed", claiming every non-UI file.
 
 The page carries one small title line (PR number, title, short head SHA) and an invisible `<meta name="pr-head">` the gate reads. It has **no** verdict banner, "Review: none", merge command or Copy button, checks or stats tables, steps, intro or summary prose, "what changed" text or reviewer prose. That information goes elsewhere: the verdict line, the merge command, the head SHA and the review state go on the Needs-you card and in `worker_done`.

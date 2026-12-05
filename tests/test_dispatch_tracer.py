@@ -60,7 +60,7 @@ elif args[:2] == ['pr', 'view']:
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2]]['diff']
 elif args[:2] == ['pr', 'list']:
-    out = json.dumps(db.get('open_prs', {}).get(flag('--head'), []))
+    out = json.dumps(db.get('open_prs', {}).get(flag('--head'), []) if flag('--head') else db.get('all_prs', []))
 elif args[:2] == ['pr', 'create']:
     db['prs']['99'] = {'head': 'abc99', 'files': ['AGENTS.md'], 'diff': ''}
     db.setdefault('created', []).append(flag('--head'))
@@ -131,7 +131,12 @@ elif cmd == ['orchestration', 'send']:
     print(json.dumps({'ok': True}))
 elif cmd == ['terminal', 'switch']:
     save()
+    if (flag('--terminal') or '').startswith('structworker_'):
+        sys.stderr.write('terminal_unsupported_for_agent_session'); sys.exit(1)
     print('ok')
+elif cmd == ['worktree', 'activate']:
+    save()
+    print(json.dumps({'ok': True}))
 elif cmd == ['terminal', 'read']:
     save()
     print(o['screens'].get(flag('--terminal'), ''))

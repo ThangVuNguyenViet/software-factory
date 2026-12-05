@@ -173,7 +173,9 @@ STYLE = '''<style>body{font:16px/1.5 system-ui,sans-serif;max-width:680px;margin
 h1{font-size:22px;line-height:1.3}.ctx{white-space:pre-wrap;color:#333}.opt{display:block;width:100%;text-align:left;margin:8px 0;padding:12px 14px;
 border:1px solid #bbb;border-radius:8px;background:#fff;font:inherit;cursor:pointer}.opt.rec{border-color:#2a7;border-width:2px}.opt small{display:block;color:#555}
 textarea{width:100%;font:inherit;padding:8px;box-sizing:border-box}a{color:#06c}.said{margin-top:12px;font-weight:600}.old{color:#a40}li{margin:8px 0}
-.go{padding:8px 14px;border:1px solid #bbb;border-radius:8px;background:#fff;font:inherit;cursor:pointer}</style>'''
+.go{padding:8px 14px;border:1px solid #bbb;border-radius:8px;background:#fff;font:inherit;cursor:pointer}
+.about{margin:16px 0;padding:10px 14px;border:1px solid #ddd;border-radius:8px;background:#fafafa}.about summary{font-weight:600;cursor:pointer}
+.visual{width:100%;height:70vh;border:1px solid #ddd;border-radius:8px;margin:12px 0}</style>'''
 
 OPEN_ORCA = '''<p><button class="go" id="orca">Open in Orca</button> <span id="orca-said"></span></p>
 <script>document.getElementById('orca').onclick=function(){fetch(location.pathname+'/open-worker',{method:'POST'}).then(function(r){return r.json()}).then(function(j){
@@ -185,6 +187,28 @@ fetch(location.pathname+'/answer',{method:'POST',headers:{'content-type':'applic
 .catch(function(e){s.textContent='Not sent: '+e})}
 document.querySelectorAll('button.opt').forEach(function(b){b.onclick=function(){send(b.dataset.label,document.getElementById('free')?document.getElementById('free').value:'')}});
 var fs=document.getElementById('free-send');if(fs)fs.onclick=function(){var t=document.getElementById('free').value;if(t.trim())send('Text',t)}</script>'''
+
+
+def about(task) -> dict:
+    """What the task is, from the issue's own words, shown on every ask (owner, 5 Dec 2026: never a question with no context)."""
+    text = re.sub(r'<!--.*?-->', '', task.body or '', flags=re.S).strip()
+    return {'title': task.title, 'step': task.step, 'body': text[:1500] + ('…' if len(text) > 1500 else '')}
+
+
+def _about_html(ask: dict) -> str:
+    a = ask.get('about') or {}
+    if not a.get('body'):
+        return ''
+    e = html.escape
+    paras = ''.join(f'<p>{e(p.strip())}</p>' for p in a['body'].split('\n\n') if p.strip())
+    return (f'<details class="about" open><summary>What this task is: {e(a.get("title", ""))} (now at {e(a.get("step") or "?")})</summary>'
+            f'{paras}</details>')
+
+
+def _visual_html(ask: dict) -> str:
+    if not ask.get('visual'):
+        return ''
+    return f'<iframe class="visual" sandbox="allow-scripts" srcdoc="{html.escape(ask["visual"], quote=True)}"></iframe>'
 
 
 def render_ask(ask: dict) -> str:
@@ -199,7 +223,7 @@ def render_ask(ask: dict) -> str:
         body = opts + free + '<div class="said" id="said"></div>' + ANSWER_JS
     links = ''.join(f'<li><a href="{e(l["url"])}" target="_blank">{e(l["label"])}</a></li>' for l in ask.get('links', []))
     return (f'<!doctype html><meta charset="utf-8"><title>{e(ask["question"])}</title>{STYLE}<h1>{e(ask["question"])}</h1>'
-            f'<div class="ctx">{e(ask.get("context", ""))}</div>{"<ul>" + links + "</ul>" if links else ""}'
+            f'<div class="ctx">{e(ask.get("context", ""))}</div>{_visual_html(ask)}{_about_html(ask)}{"<ul>" + links + "</ul>" if links else ""}'
             f'{OPEN_ORCA if ask.get("task") else ""}{body}<p><a href="../">Everything waiting on you</a></p>')
 
 

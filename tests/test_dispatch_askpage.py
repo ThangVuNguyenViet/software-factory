@@ -20,6 +20,10 @@ from test_dispatch_tracer import Dispatch, REPO  # noqa: E402
 import tempfile  # noqa: E402
 
 
+CONTEXT = ('The header uses the brand colour today; the new export button sits in it. Blue keeps the header calm and matches the logo; red '
+           'draws the eye to export, which few people use.')
+
+
 class Pages(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -195,12 +199,20 @@ class Cli(Dispatch):
         self.assertEqual(self.calls('orca', 'bot', 'item', 'set'), [])       # nothing reaches Orca's Needs-you
         self.assertTrue(any('ask/' in ' '.join(c) for c in self.calls('open')))      # the page opened in Chrome
 
-    def test_an_adopted_item_held_for_the_owner_asks_to_start(self):
+    def test_an_adopted_item_held_for_the_owner_starts_on_its_own(self):
+        # owner, 5 Dec 2026: "these asking for start: auto start for me"
         self.seed(issue(step='grill', labels=['needs:owner']))
         self.run_cli('tick')
-        ask = self.asks()[0]
-        self.assertEqual(ask['question'][:6], 'Start ')
-        self.assertEqual(ask['options'][0]['label'], 'Start')
+        self.assertEqual([a for a in self.asks() if not a.get('answered')], [])
+        self.assertNotIn('needs:owner', self.labels())
+        self.assertTrue(any('started on its own' in c['body'] for c in self.db()['issues'][0]['comments']))
+
+    def test_a_stopped_task_page_shows_what_the_task_is(self):
+        ref = {**worker('build', 'build'), 'sent': ['build']}
+        self.seed(issue(step='build', labels=['approved:grill'], comments=[block([ref], {'pr': '12'}), *[fail(n) for n in range(3)]]), prs={'12': pr()})
+        self.run_cli('tick')
+        page = askpage.render_ask(self.asks()[0])
+        self.assertIn('What this task is', page)
 
     def test_a_worker_question_on_the_issue_opens_a_page_and_the_answer_comes_back(self):
         marker = f'{ledger.ASK_MARK}abc123 -->\n' + json.dumps({'question': 'Use port 80?', 'options': ['Yes (recommended)', 'No'], 'worker': 'ctx_abc123def456'})
@@ -212,10 +224,31 @@ class Cli(Dispatch):
 
     def test_the_ask_command_puts_the_question_on_the_issue(self):
         self.seed(issue(step='grill'))
-        done = self.run_cli('ask', f'{REPO}#7', '--question', 'Which colour?', '--options', 'Blue (recommended),Red', '--worker', 'ctx_abc123def456')
+        done = self.run_cli('ask', f'{REPO}#7', '--question', 'Which colour?', '--options', 'Blue (recommended) | matches the logo,Red | louder',
+                            '--context', CONTEXT, '--worker', 'ctx_abc123def456')
         self.assertEqual(done.returncode, 0, done.stderr)
         body = [c for c in self.db()['issues'][0]['comments'] if c['body'].startswith(ledger.ASK_MARK)][0]['body']
         self.assertIn('Which colour?', body)
+
+    def test_an_ask_without_context_is_refused(self):
+        # owner, 5 Dec 2026: a question with no context must not happen again
+        self.seed(issue(step='grill'))
+        done = self.run_cli('ask', f'{REPO}#7', '--question', 'Which colour?', '--options', 'Blue (recommended) | logo,Red | louder', '--worker', 'ctx_abc123def456')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('--context', done.stderr)
+        self.assertEqual([c for c in self.db()['issues'][0]['comments'] if c['body'].startswith(ledger.ASK_MARK)], [])
+
+    def test_an_ask_shows_its_context_visual_and_the_task(self):
+        self.seed(issue(step='grill'))
+        vis = self.root / 'v.html'
+        vis.write_text('<html><body><svg id="graph"></svg></body></html>')
+        self.run_cli('ask', f'{REPO}#7', '--question', 'Which colour?', '--options', 'Blue (recommended) | logo,Red | louder',
+                     '--context', CONTEXT, '--visual', str(vis), '--worker', 'ctx_abc123def456')
+        self.run_cli('tick')
+        page = askpage.render_ask(next(a for a in self.asks() if a['kind'] == 'ask'))
+        self.assertIn('The header uses the brand colour', page)
+        self.assertIn('class="visual"', page)
+        self.assertIn('What this task is', page)
 
     def test_an_escalation_for_a_task_waiting_on_an_owner_page_is_dropped(self):
         ref = worker('grill', 'grill')
