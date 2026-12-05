@@ -26,6 +26,11 @@ def fetch(repo: str, number, remote_path: str, host: str = VM_HOST) -> str:
         folder = folder.rsplit('/', 1)[0]
     cmd = ['rsync', '-a', f'{host}:{folder}/', f'{dest}/']
     done = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if done.returncode and 'No such file' in done.stderr:
+        # the folder is not on the VM: the page already sits on the Mac (fetched before, or recorded as a Mac path)
+        for have in (dest, Path(folder).expanduser()):
+            if (have / 'index.html').is_file():
+                return str(have)
     if done.returncode:
         raise PageError(f'{" ".join(cmd)}: {done.stderr.strip()[:300]}')
     return str(dest)
