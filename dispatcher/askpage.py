@@ -65,6 +65,9 @@ def _save(state, ask: dict) -> None:
     tmp.replace(p)
 
 
+ELSEWHERE = 'Answered elsewhere'      # the dispatcher's own close, never the owner's answer
+
+
 def create(state, key: str, kind: str, question: str, options: list, context: str = '', task: Optional[str] = None, title: str = '',
            links: Optional[list] = None, recommended: int = 0, free_text: bool = False, extra: Optional[dict] = None,
            now: Optional[float] = None) -> Optional[dict]:
@@ -76,6 +79,12 @@ def create(state, key: str, kind: str, question: str, options: list, context: st
             last = mine[-1]
             if not last.get('answered') or (last['answered'].get('label') in HELD):
                 return None
+            if last['answered'].get('label') == ELSEWHERE:
+                # the dispatcher closed it, not the owner (a stale read, carehub#1158 on 5 Dec 2026): one gate, one ask; the same page
+                # comes back instead of a second one
+                last = {**last, 'answered': None, 'reopened': (last.get('reopened') or 0) + 1}
+                _save(state, last)
+                return last
         now = now or time.time()
         ask = {'id': f'{_slug(key)}-{int(now)}-{secrets.token_hex(3)}', 'key': key, 'kind': kind, 'task': task, 'title': title, 'question': question, 'context': context,
                'options': options, 'recommended': recommended, 'free_text': free_text, 'links': links or [], 'created': now,

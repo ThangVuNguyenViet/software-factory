@@ -77,3 +77,21 @@ test('an items mail with no answer (a status move only) continues', () => {
   assert.equal(route(items(), f.run).handled, false)
   assert.equal(f.calls.length, 0)
 })
+
+test('the needs-you nudge runs the plan with orca as code and records the results', async () => {
+  const { syncNeedsYou, NEEDS_YOU_NUDGE } = await import('../god/router/core.mjs')
+  const calls = []
+  const plan = [{ op: 'open', key: 'grill:a/b#7', task: 'a/b#7', item_key: 'a/b#7', title: 'Add export', line: 'Waiting on you: the design session.', url: 'http://x/', item: null },
+                { op: 'close', key: 'merge:a/b#3', item: '12', task: 'a/b#3' }]
+  const run = (args, stdin) => { calls.push(['dispatch', ...args, stdin]); return { code: 0, stdout: args.includes('--plan') ? JSON.stringify(plan) : '{}' } }
+  const orca = (args) => { calls.push(['orca', ...args]); return { code: 0, stdout: args[2] === 'add' ? '{"ok":true,"result":{"number":44}}' : '{}' } }
+  const got = route(NEEDS_YOU_NUDGE, run, orca)
+  assert.equal(got.handled, true)                                  // no model turn
+  assert.deepEqual(calls.filter((c) => c[0] === 'orca').map((c) => c.slice(1, 5)),
+    [['bot', 'item', 'add', '--title'], ['bot', 'item', 'set', '44'], ['bot', 'item', 'set', '12']])
+  const setOpen = calls.find((c) => c[0] === 'orca' && c[4] === '44')
+  assert.ok(setOpen.includes('needs-you') && setOpen.includes('Open in Chrome: http://x/'))
+  const recorded = JSON.parse(calls.find((c) => c[0] === 'dispatch' && c.includes('--applied')).at(-1))
+  assert.deepEqual(recorded.map((r) => [r.op, r.item, r.ok]), [['open', '44', true], ['close', '12', true]])
+  assert.equal(syncNeedsYou(() => ({ code: 0, stdout: '[]' }), orca).length, 0)
+})

@@ -46,11 +46,20 @@ class Pages(unittest.TestCase):
         self.assertIsNone(self.ask())
 
     def test_every_answer_but_hold_lets_the_key_be_asked_again(self):
-        for n, label in enumerate(('Change', 'Answered elsewhere', 'Go', 'Text', 'Seen')):
+        for n, label in enumerate(('Change', 'Go', 'Text', 'Seen')):
             made = self.ask(now=1000 + n * 10)
             self.assertIsNotNone(made, label)
             askpage.mark_answered(self.state, made['id'], label)
-        self.assertEqual(len({a['id'] for a in askpage.all_asks(self.state)}), 5)       # ids never collide
+        self.assertEqual(len({a['id'] for a in askpage.all_asks(self.state)}), 4)       # ids never collide
+
+    def test_a_gate_the_dispatcher_closed_comes_back_as_the_same_ask(self):
+        # carehub#1158, 5 Dec 2026: the prototype gate was closed "Answered elsewhere" 38 s after it opened and asked again as a second page
+        first = self.ask(now=1000)
+        askpage.mark_answered(self.state, first['id'], 'Answered elsewhere')
+        again = self.ask(now=1150)
+        self.assertEqual(again['id'], first['id'])
+        self.assertEqual([a['id'] for a in askpage.open_asks(self.state)], [first['id']])
+        self.assertEqual(len(askpage.all_asks(self.state)), 1)
 
     def test_an_ask_is_carried_out_once(self):
         self.assertTrue(askpage.claim('x'))

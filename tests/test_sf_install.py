@@ -132,11 +132,15 @@ class Install(unittest.TestCase):
         self.assertIn('orca automation GOD dream: missing', self.run_install('--check').stdout)
         self.assertIn('fixed: orca automation GOD dream', self.run_install().stdout)
         made = [json.loads(l) for l in self.log.read_text().splitlines() if '"automations", "create"' in l]
-        self.assertEqual(len(made), 1)
-        cmd = made[0]
+        self.assertEqual(len(made), 2)
+        cmd = next(c for c in made if 'GOD dream' in c)
         self.assertEqual((cmd[cmd.index('--trigger') + 1], cmd[cmd.index('--time') + 1], cmd[cmd.index('--provider') + 1]), ('daily', '03:00', 'pi'))
         self.assertTrue(cmd[cmd.index('--precheck') + 1].endswith('dream --pending'))
         self.assertIn('claude-sonnet-5-5', ' '.join(cmd))
+        sync = next(c for c in made if 'GOD needs-you sync' in c)      # owner, 6 Dec 2026: the waiting list mirrored to Needs you
+        self.assertEqual((sync[sync.index('--bot') + 1], sync[sync.index('--runs-in') + 1], sync[sync.index('--prompt') + 1]),
+                         ('GOD', 'chat', 'nudge: needs-you sync'))
+        self.assertTrue(sync[sync.index('--precheck') + 1].endswith('needs-you --pending'))
         self.assertNotIn('GOD dream', self.run_install('--check').stdout)
 
     def test_a_repo_without_a_setup_script_is_drift(self):

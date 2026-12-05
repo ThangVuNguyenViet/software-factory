@@ -83,7 +83,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, route as routemod, sdlcsync, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, needsyou, route as routemod, sdlcsync, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -1339,6 +1339,10 @@ def main(argv=None) -> int:
     ap_dc.add_argument('task')
     ap_dc.add_argument('--evidence', required=True, help='the design-os-designer evidence folder (build.mjs) with look-sheet.png (look.mjs)')
     ap_dc.add_argument('--repo-dir', default='.', help='the worktree, for its DESIGN.md (default: here)')
+    ap_ny = sub.add_parser('needs-you', help="the waiting list mirrored to Orca's Needs you (GOD's router runs the plan in GOD's chat)")
+    ap_ny.add_argument('--plan', action='store_true', help='print the item operations to run')
+    ap_ny.add_argument('--pending', action='store_true', help='exit 0 only when there is something to sync (the automation precheck)')
+    ap_ny.add_argument('--applied', action='store_true', help='record the results (JSON list on stdin)')
     ap_sos = sub.add_parser('sessions', help='the open design sessions, for GOD to route an idea (ADR 0026)')
     ap_sos.add_argument('--open', action='store_true', required=True)
     ap_sos.add_argument('--repo')
@@ -1529,6 +1533,14 @@ def main(argv=None) -> int:
             print(out['url'])
             if args.settled or args.parent:
                 return settle(config, args, int(out['url'].rstrip('/').rsplit('/', 1)[-1]))
+            return 0
+        if args.cmd == 'needs-you':
+            if args.pending:
+                return 0 if needsyou.pending(Path(args.state)) else 1
+            if args.applied:
+                print(json.dumps(needsyou.applied(Path(args.state), json.loads(sys.stdin.read() or '[]'))))
+                return 0
+            print(json.dumps(needsyou.plan(Path(args.state))))
             return 0
         if args.cmd == 'sessions':
             tasks = ledger.load([args.repo] if args.repo else config.repos, config)
