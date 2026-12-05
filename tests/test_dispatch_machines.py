@@ -25,7 +25,7 @@ class ShippedYaml(unittest.TestCase):
     def test_three_machines_in_the_shipped_yaml(self):
         config = steps.load_config(ROOT / 'dispatcher.yaml')
         self.assertEqual(list(config.machines), ['local', 'brother-vm', 'my-pc'])
-        self.assertEqual(config.machines['my-pc'].max_workers, 4)
+        self.assertGreaterEqual(config.machines['my-pc'].max_workers, 1)      # lowered for quota at times (owner, 5 Dec)
         self.assertTrue(config.machines['my-pc'].wt_cap)
 
     def test_any_ssh_host_name_is_a_machine_and_a_bad_name_is_refused(self):
