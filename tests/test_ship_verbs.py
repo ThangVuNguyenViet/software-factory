@@ -64,7 +64,9 @@ class ShipVerbs(unittest.TestCase):
 
 class EntryPoints(unittest.TestCase):
     def test_bin_holds_the_four_commands_and_the_old_names_only(self):
-        old = set(steps.OLD_NAMES) | {'ship-local'}
+        # Single-purpose commands added after sf#185; each is its own entry point on purpose.
+        standalone = {'cost-ledger', 'critic-decide', 'dispatch', 'heavy', 'sf-install', 'worktree-tidy'}
+        old = set(steps.OLD_NAMES) | {'ship-local'} | standalone
         # Python's bytecode cache is no entry point: a gate run without PYTHONDONTWRITEBYTECODE writes it when a test loads bin/ship.
         self.assertEqual({p.name for p in (ROOT / 'bin').iterdir()} - old - {'__pycache__'}, set(steps.ENTRIES))
         self.assertFalse(list((ROOT / 'bin').glob('*.plist')))
