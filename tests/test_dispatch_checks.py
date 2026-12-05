@@ -81,20 +81,33 @@ class ReviewPageCheck(Dispatch):
 
 
 class GrillReadyCheck(Dispatch):
-    def test_refused_without_a_final_approve_spec_round(self):
+    def test_round_one_opens_the_page(self):
+        # owner, 5 Dec 2026: a grill on brother-vm sat unseen at round 1, because grill-ready waited for the last round
         self.seed(issue())
         self.run_cli('tick')
         session = grill_session(self.root / 's', final=False)
         done = self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:1/', '--session', str(session))
-        self.assertEqual(done.returncode, 2)
-        self.assertIn('ADR 0013', done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:1/').returncode, 2)
 
-    def test_accepted_with_the_final_round(self):
+    def test_an_empty_session_is_refused(self):
         self.seed(issue())
         self.run_cli('tick')
-        session = grill_session(self.root / 's')
-        done = self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:1/', '--session', str(session))
+        empty = self.root / 'e'
+        empty.mkdir()
+        (empty / 'state.json').write_text(json.dumps({'questions': []}))
+        self.assertEqual(self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:1/', '--session', str(empty)).returncode, 2)
+
+    def test_approve_needs_the_final_approve_spec_round(self):
+        self.seed(issue())
+        self.run_cli('tick')
+        session = grill_session(self.root / 's', final=False)
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:1/', '--session', str(session))
+        done = self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('ADR 0013', done.stderr)
+        grill_session(self.root / 's')      # the last round is added
+        done = self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_approve_question_must_be_in_the_last_round(self):

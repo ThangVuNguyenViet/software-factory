@@ -893,7 +893,7 @@ def main(argv=None) -> int:
     ap_ready = sub.add_parser('grill-ready')
     ap_ready.add_argument('task')
     ap_ready.add_argument('--url', required=True)
-    ap_ready.add_argument('--session', help='the grill-with-ui session folder; its state needs a final Approve spec round')
+    ap_ready.add_argument('--session', help='the grill-with-ui session folder; round 1 on the page is enough')
     ap_report = sub.add_parser('report')
     ap_report.add_argument('task')
     ap_report.add_argument('--worker', required=True)
@@ -930,6 +930,7 @@ def main(argv=None) -> int:
     ap_approve.add_argument('gate', choices=steps.GATES)
     ap_approve.add_argument('--answer', required=True)
     ap_approve.add_argument('--by', default='owner')
+    ap_approve.add_argument('--session', help='the grill-with-ui session folder; for the grill gate its last round must ask Approve spec')
     args = ap.parse_args(argv)
     global CONFIG_PATH
     CONFIG_PATH = args.config
@@ -1065,16 +1066,23 @@ def main(argv=None) -> int:
         if args.cmd == 'verify-failed':
             return verify_failed(config, task, args.why)
         if args.cmd == 'grill-ready':
-            problem = checks.grill_page_problem(args.session)
-            if problem:     # #597: a task is never skipped (ADR 0013); the owner is called only when the last round is on the page
+            problem = checks.grill_open_problem(args.session)
+            if problem:     # the page opens for the owner at round 1; the Approve spec round is checked at approve (ADR 0013)
                 print(f'dispatch: grill-ready refused: {problem}', file=sys.stderr)
                 return 2
-            ledger.record_artifacts(task, {'grill-page': args.url})
+            ledger.record_artifacts(task, {'grill-page': args.url, 'grill-session': str(Path(args.session).expanduser())})
             print(json.dumps({'task': task.id, 'action': 'grill-ready'}))
             tick_now(config, Path(args.state))
             return 0
         if args.cmd == 'report':
             return report(task, config, Path(args.state), args.worker, args.run, Path(args.file))
+        session = getattr(args, 'session', None) or task.artifacts.get('grill-session')
+        # the worker runs approve on its own machine, where the session folder is; from elsewhere the folder is not there to read
+        if args.gate == 'grill' and session and Path(session).expanduser().is_dir():
+            problem = checks.grill_page_problem(session)
+            if problem:     # #597, ADR 0013: a task is never skipped; the grill ends with an Approve spec round the owner answered
+                print(f'dispatch: approve refused: {problem}', file=sys.stderr)
+                return 2
         ledger.record_approval(task, args.gate, args.answer, args.by, config)
         cards.clear(Path(args.state) / 'outbox', task)
         if args.gate == 'grill':
