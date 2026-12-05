@@ -1020,7 +1020,7 @@ def tick_task(task, config, state, tasks=()) -> int:
         elif isinstance(act, steps.StartWorker):
             where = place.place(task, place.read(config, tasks, state))
             if where == place.HOLD:
-                say(task, 'wait', why='held: no machine open (gate or max_workers); starts on the next tick with room')
+                say(task, 'wait', why='held: no machine open (spawn gate: RAM, CPU or disk, or unreachable); starts on the next tick with room')
                 return 0
             task, ref = start_pending(task, act.role, act.step, where, config, state, task.patch if act.role == 'verifier' else None)
             if not task.machine:                # the first worker start fixes the task's machine (the primary thread lives there)
