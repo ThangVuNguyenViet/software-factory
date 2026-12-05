@@ -90,13 +90,12 @@ class MergeEvent(unittest.TestCase):
         self.assertIsNone(merge_event.on_merge('ThangVuNguyenViet/braise', sources_path=sources, popen=lambda *a, **k: started.append(a)))
         self.assertEqual(len(started), 1, 'a repository that names no release step starts nothing')
 
-    def test_the_real_sources_send_carehubs_merges_to_the_carehub_release(self):
-        # item 159: hackathon moved to Braise-Lab/carehub; a merge there, the slug bin/ship and the merge event now carry, starts send.sh.
+    def test_the_real_sources_start_no_release_for_carehub_merges(self):
+        # CareHub releases moved to GitHub Actions and the VM (carehub ADR-0011, PR #1152): a merge there starts nothing on this Mac.
         started = []
         sources = ROOT / 'loop' / 'ticket-sources.json'
         merge_event.on_merge('Braise-Lab/carehub', sources_path=sources, popen=lambda cmd, **kw: started.append(cmd))
-        self.assertEqual(len(started), 1, 'a Braise-Lab/carehub merge starts the CareHub release')
-        self.assertTrue(started[0][1].endswith('tenants/carehub/deploy/release/send.sh'))
+        self.assertEqual(started, [], 'a Braise-Lab/carehub merge starts no local release')
 
     def test_the_real_sources_read_the_carved_repositories(self):
         found = merge_event.repos(env={}, sources_path=ROOT / 'loop' / 'ticket-sources.json')

@@ -9,7 +9,6 @@
     "project": "carehub",
     "checkout": "~/Workspace/hackathon",
     "remote": "https://github.com/Braise-Lab/carehub",
-    "on_merge": "tenants/carehub/deploy/release/send.sh",
     "trackers": [
       "docs/wayfinder",
       ".scratch"
