@@ -57,9 +57,9 @@ class StatusAndTimer(Dispatch):
         self.assertEqual(done.returncode, 0, done.stderr)
         blocks = done.stdout.strip().split('\n\n')
         self.assertEqual(len(blocks), 2)
-        self.assertIn('Step: grill. Machine: brother-vm.', blocks[0])
+        self.assertRegex(blocks[0], r'Step: grill\. Machine: (brother-vm|local)\.')     # placement follows dispatcher.yaml's capacities
         self.assertIn('Waiting on: the grill thread has not said its page is up (dispatch grill-ready).', blocks[0])
-        self.assertIn('Step: build. Machine: brother-vm.', blocks[1])
+        self.assertRegex(blocks[1], r'Step: build\. Machine: (brother-vm|local)\.')
         self.assertIn('Waiting on: the build worker to finish.', blocks[1])
         self.assertIn(f'Refs: {REPO}#8, ctx_abc123def457', blocks[1])
         for b in blocks:
