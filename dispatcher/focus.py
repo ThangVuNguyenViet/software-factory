@@ -1,4 +1,4 @@
-"""Owner gates take the owner's focus at once (ADR 0020, 0021): `open -a 'Google Chrome' <url>` on the Mac (plain `open` without Chrome), no queue. A grill page served on brother-vm
+"""Owner gates open at once in Chrome, in the background (ADR 0020, 0021; owner 6 Dec 2026: never take his focus): `libexec/chrome-open <url>` on the Mac (plain `open` without Chrome), no queue. A grill page served on brother-vm
 is reached through an SSH tunnel held while the design session lasts. Each page opens once per url (a marker in <state>/opened)."""
 from __future__ import annotations
 
@@ -83,9 +83,9 @@ def open_in_chrome(url: str) -> None:
     2026: one page per port, never a second tab); plain `open` when Chrome is missing."""
     one_tab = Path(__file__).resolve().parent.parent / 'libexec' / 'chrome-open'     # one tab per page: reuses a tab on the same host:port
     try:
-        _run([str(one_tab), url] if one_tab.exists() else ['open', '-a', 'Google Chrome', url])
+        _run([str(one_tab), url] if one_tab.exists() else ['open', '-g', '-a', 'Google Chrome', url])
     except FocusError:
-        _run(['open', url])
+        _run(['open', '-g', url])
 
 
 def focus(state: Path, task, kind: str, url: str, remote: Optional[str] = None) -> Optional[str]:

@@ -29,15 +29,15 @@ class ChromeOpen(unittest.TestCase):
         self.assertEqual(self.run_with('http://127.0.0.1:52530/?t=new', ['http://127.0.0.1:52530/?t=old']), 'osa http://127.0.0.1:52530/?t=new')
 
     def test_a_new_port_opens_a_tab(self):
-        self.assertEqual(self.run_with('http://127.0.0.1:52531/', ['http://127.0.0.1:52530/']), "open -a Google Chrome http://127.0.0.1:52531/")
+        self.assertEqual(self.run_with('http://127.0.0.1:52531/', ['http://127.0.0.1:52530/']), "open -g -a Google Chrome http://127.0.0.1:52531/")
 
     def test_each_ask_page_on_the_shared_ask_server_keeps_its_own_tab(self):
         out = self.run_with('http://localhost:54279/k/ask/gate-2', ['http://localhost:54279/k/ask/gate-1'])
-        self.assertTrue(out.startswith('open -a'))
+        self.assertTrue(out.startswith('open -g -a'))
 
     def test_a_longer_port_with_the_same_prefix_is_not_the_same_page(self):
         out = self.run_with('http://127.0.0.1:4173/', ['http://127.0.0.1:41730/'])
-        self.assertTrue(out.startswith('open -a'))
+        self.assertTrue(out.startswith('open -g -a'))
 
 
 if __name__ == '__main__':
