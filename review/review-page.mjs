@@ -41,7 +41,9 @@ export function defaultFiles(root = ROOT) {
   let pages = []
   try {
     pages = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '*.html', '*.htm'], { cwd: root, encoding: 'utf8' }).split('\n')
-  } catch {
+  } catch (err) {
+    // never silent: a missing import here once made the check read only the templates for weeks (#614)
+    console.error(`review-page check: could not list the repository's pages (${err.message}); checking the templates only`)
     pages = []
   }
   return [...TEMPLATES, ...pages.filter((file) => file && !file.startsWith('review/fixtures/') && !file.includes('/references/') && !['docs/', 'tests/fixtures/', 'plugins/'].some((folder) => file.startsWith(folder)) && file !== 'explainer/panel.html')].map((file) => join(root, file))
