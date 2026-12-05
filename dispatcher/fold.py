@@ -132,13 +132,24 @@ def candidates(task, tasks) -> list:
             and t.step in OPEN_STEPS and folds(t) < MAX_FOLDS]
 
 
+GUESSED = 'the same change ('     # bin/dispatch guess_fold: no file named yet, the cheap model's reason stands in for the files
+
+
+def why(files) -> str:
+    """'it changes the same files: a, b' from code, or 'it is the same change: <reason>' from the classifier."""
+    guessed = [f for f in files if f.startswith(GUESSED)]
+    if guessed:
+        return f'it is the same change: {guessed[0][len(GUESSED):].rstrip(")")}'
+    return f'it changes the same files: {", ".join(sorted(files)[:6])}'
+
+
 def note_for_target(task, files) -> str:
-    return (f'Folded in from #{task.number} (it changes the same files: {", ".join(sorted(files)[:6])}). One task, one PR '
+    return (f'Folded in from #{task.number} ({why(files)}). One task, one PR '
             f'(owner, 5 Dec 2026).\n\n**{task.title}**\n\n{task.body}')
 
 
 def note_for_new(into, files) -> str:
-    return (f'Folded into #{into.number}: it already changes {", ".join(sorted(files)[:6])}, so this is done there, in the same thread '
+    return (f'Folded into #{into.number} ({why(files)}), so this is done there, in the same thread '
             f'and PR. Add the `separate` label and reopen to run it as its own task.')
 
 
