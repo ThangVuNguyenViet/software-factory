@@ -92,6 +92,26 @@ class Install(unittest.TestCase):
         self.assertIn('pi extension sync-main-on-start.ts: links to /old/', done.stdout)
         self.assertIn('fixed: pi extension', self.run_install().stdout)
 
+    def test_review_packages_are_installed_and_a_stale_grill_css_is_named(self):
+        """Coordinator, 5 Dec 2026: shiki colours the review diffs, and review/grill.css is a copy of grill-with-ui's."""
+        review = self.sf / 'review'
+        review.mkdir()
+        (review / 'package.json').write_text('{"dependencies": {"shiki": "4.6.0"}}')
+        (review / 'pnpm-lock.yaml').write_text('')
+        (self.bin / 'pnpm').write_text('#!/bin/sh\nmkdir -p node_modules/shiki && echo {} > node_modules/shiki/package.json\n')
+        (self.bin / 'pnpm').chmod(0o755)
+        (review / 'grill.css').write_text(':root{}')
+        grill = self.home / '.agents' / 'skills' / 'grill-with-ui'
+        grill.mkdir()
+        (grill / 'grill.css').write_text(':root{--bg:x}')
+        self.assertIn('review/node_modules: missing shiki', self.run_install('--check').stdout)
+        done = self.run_install()
+        self.assertIn('fixed: review/node_modules', done.stdout)
+        self.assertTrue((review / 'node_modules' / 'shiki' / 'package.json').exists())
+        self.assertIn('drift: review/grill.css: differs from', done.stdout)
+        (grill / 'grill.css').write_text(':root{}')
+        self.assertNotIn('grill.css', self.run_install('--check').stdout)
+
     def test_a_repo_without_a_setup_script_is_drift(self):
         # #615: every repo runs scripts/orca-setup.sh (env files, Pi trust, installs) in each new worktree
         self.assertIn('app orca.yaml scripts.setup: missing', self.run_install('--check').stdout)

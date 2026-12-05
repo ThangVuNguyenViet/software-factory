@@ -99,6 +99,43 @@ def rules_items() -> List[Item]:
     return items
 
 
+NODE_DIRS = ('review',)          # software-factory's own node packages a page build needs (shiki colours the diffs, owner 5 Dec 2026)
+
+
+def node_items(sf: Path) -> List[Item]:
+    """Each package.json dependency of NODE_DIRS present in its node_modules; the fix installs from the lockfile."""
+    items: List[Item] = []
+    for name in NODE_DIRS:
+        pkg = sf / name / 'package.json'
+        if not pkg.exists():
+            continue
+        deps = json.loads(pkg.read_text()).get('dependencies', {})
+        missing = [d for d in deps if not (sf / name / 'node_modules' / d / 'package.json').exists()]
+        if not missing:
+            continue
+        pnpm = (sf / name / 'pnpm-lock.yaml').exists()
+
+        def fix(where=sf / name, pnpm=pnpm):
+            cmd = ['pnpm', 'install', '--frozen-lockfile', '--prefer-offline'] if pnpm else ['npm', 'ci']
+            done = subprocess.run(cmd, cwd=where, capture_output=True, text=True, check=False, timeout=600)
+            if done.returncode:
+                raise RuntimeError((done.stderr or done.stdout).strip()[-300:])
+        items.append((f'{name}/node_modules', f'missing {", ".join(missing)}', fix))
+    return items
+
+
+def grill_css_items(sf: Path) -> List[Item]:
+    """review/grill.css is a copy of grill-with-ui's grill.css, the one stylesheet of every owner page; a difference is reported, never
+    fixed here (which side is newer is a person's call)."""
+    ours = sf / 'review' / 'grill.css'
+    theirs = Path(os.environ.get('GRILL_WITH_UI') or '~/.agents/skills/grill-with-ui').expanduser() / 'grill.css'
+    if not ours.exists() or not theirs.exists():
+        return [('review/grill.css', f'missing: {ours if not ours.exists() else theirs}', None)] if ours.exists() != theirs.exists() else []
+    if ours.read_bytes() == theirs.read_bytes():
+        return []
+    return [('review/grill.css', f'differs from {theirs}', None)]
+
+
 # ---- per repo
 
 def _sdlc_sync():
@@ -185,7 +222,7 @@ def has_setup(repo: Path) -> bool:
 
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
-    items = [*pi_items(sf), *claude_items(sf), *rules_items()]
+    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *node_items(sf), *grill_css_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:
         items += repo_items(slug, setups, error)
