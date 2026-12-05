@@ -12,9 +12,9 @@ a `python3` on PATH for the children points at it, so the scripts in bin/ use it
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
-import shutil
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -36,7 +36,9 @@ def working_python():
     found = list(filter(None, (shutil.which(c) for c in CANDIDATES)))
     for name in found:
         if works(name, '; import yaml'):
-            return subprocess.run([name, '-c', 'import sys; print(sys.executable)'], capture_output=True, text=True, check=True).stdout.strip()
+            return subprocess.run(
+                [name, '-c', 'import sys; print(sys.executable)'], capture_output=True, text=True, check=True
+            ).stdout.strip()
     for name in found:
         if works(name):
             venv = Path.home() / '.cache' / 'sf-tests-venv'
@@ -51,7 +53,13 @@ def run_file(python, path, timeout, env):
     started = time.time()
     try:
         done = subprocess.run(
-            [python, '-m', 'unittest', f'tests.{path.stem}'], cwd=ROOT, env=env, capture_output=True, text=True, timeout=timeout, check=False
+            [python, '-m', 'unittest', f'tests.{path.stem}'],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
         )
         status, output = ('ok' if done.returncode == 0 else 'FAIL'), done.stdout + done.stderr
     except subprocess.TimeoutExpired as stopped:
