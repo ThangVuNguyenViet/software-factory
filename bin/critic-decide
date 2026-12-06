@@ -18,6 +18,17 @@ schema, auth, payments, .github/workflows, infra, public API contracts). Above t
          (new-child), never in the implementor's worktree. The critic reports to the session in --from (default: this session,
          $ORCA_AGENT_SESSION_ID), so its worker_done comes back to the implementor, which runs review-gate.mjs verify and fixes any Must-Fix.
 
+After a Must-Fix push (owner, 6 Dec 2026, carehub#1190 decision 3: "A second, last critic only when the Must-Fix touched tenant access, money
+or a screen, reading only the fix diff"):
+
+  critic-decide --pr OWNER/REPO#N --fix-of <the head the critic read> [--repo-dir <checkout>] [--implementor-dispatch ctx_...] [--json]
+
+decides by code, from the fix diff's files (<fix-of>..<PR head>, read through gh's compare API), never by judgement. Screens are the repo's
+ship.json ui.globs (dispatcher/ui.py's default globs when it has none); tenant access and money are ship.json critic.tenant and
+critic.money, else dispatcher.yaml critic.second.tenant and .money. Test and docs files never count. A fix that touches any of them gets
+one second critic on the fix head, told to read only the fix diff (on a dispatcher task the implementor runs it as its own child, as for
+the first); any other fix gets none. The second critic is the last: a later --fix-of on the same PR starts nothing.
+
 Keyed per PR head: the record is state/critic-decisions.json["<pr>@<head>"] in GOD's state, and the queue keys a reviewer by PR and head alone,
 so a second run for the same head (this script again, or GOD's router) starts no second critic. A new head is a new decision.
 
@@ -35,10 +46,22 @@ import subprocess
 import sys
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 ROLE_FILE = Path(__file__).resolve().parent.parent / 'sdlc' / 'roles' / 'review.md'
 CONFIG = Path(__file__).resolve().parent.parent / 'dispatcher.yaml'
 FLOOR = {'small_max_lines': 150, 'small_max_files': 4, 'risky': ['**/migrations/**', '**/*.sql', '**/auth/**', '**/*payment*', '.github/workflows/**',
                                                                  'infra/**', '**/*.tf', '**/openapi*', '**/*.proto', '**/*.graphql']}
+# What a Must-Fix push must touch to get a second critic, besides screens (owner, 6 Dec 2026); a repo's ship.json critic.tenant and
+# critic.money replace these, and dispatcher.yaml critic.second replaces them for every repo.
+SECOND = {
+    'tenant': ['**/auth/**', '**/*auth*.{py,ts,tsx,js,mjs,dart,go,rb}', '**/*tenant*', '**/*access*.{py,ts,tsx,js,mjs,dart,go,rb}',
+               '**/*permission*', '**/*polic{y,ies}*', '**/*guard*'],
+    'money': ['**/payment*/**', '**/*payment*', '**/billing/**', '**/*billing*', '**/*invoice*', '**/*pricing*', '**/*price*', '**/*credit*',
+              '**/*checkout*', '**/*subscription*', '**/*wallet*', '**/*refund*', '**/fees/**', '**/*stripe*'],
+}
+KINDS = (('screen', 'ui'), ('tenant access', 'tenant'), ('money', 'money'))
 PR_RE = re.compile(r'^([\w.-]+/[\w.-]+)#(\d+)$')
 CRITIC_MODEL = ('anthropic/claude-opus-5-5', 'medium')  # owner rule: Opus at medium, never Sonnet
 
@@ -88,6 +111,50 @@ def risky_paths(paths, globs):
     import fnmatch
     return [p for p in paths if any(fnmatch.fnmatchcase(p, g) or fnmatch.fnmatchcase(p, g.replace('**/', ''))
                                      for glob in globs for g in _expand(glob))]
+
+
+def second_rules(repo, repo_dir=None):
+    """The globs for each kind a fix can touch: the repo's ship.json first, then dispatcher.yaml critic.second, then SECOND."""
+    from dispatcher import ui
+
+    root = Path(repo_dir) if repo_dir else ui.checkout(repo)
+    try:
+        ship = json.loads((root / 'ship.json').read_text())
+        ship = (ship.get('critic') if isinstance(ship, dict) else None) or {}
+    except (OSError, ValueError):
+        ship = {}
+    try:
+        import yaml
+        conf = ((yaml.safe_load(Path(os.environ.get('CRITIC_CONFIG') or CONFIG).read_text()) or {}).get('critic') or {}).get('second') or {}
+    except Exception:
+        conf = {}
+    ship, conf = (x if isinstance(x, dict) else {} for x in (ship, conf))
+    rules = {k: ship.get(k) if isinstance(ship.get(k), list) else conf.get(k) if isinstance(conf.get(k), list) else SECOND[k] for k in SECOND}
+    return {'ui': ui.globs_for(repo, root), **rules}
+
+
+def fix_touches(paths, rules):
+    """{kind: [files]} for every kind the fix diff touches; test and docs files never count."""
+    from dispatcher import ui
+
+    real = [p for p in paths if p and not ui.TESTS.search(p) and not ui.DOCS.search(p)]
+    found = {name: [p for p in real if ui.matches(p, rules[key])] for name, key in KINDS}
+    return {k: v for k, v in found.items() if v}
+
+
+def fix_files(repo, base, head):
+    """The files the fix diff changes (base..head; the fix head descends from base, so the compare API's three dots read the same)."""
+    gh = os.environ.get('GH_CLI_COMMAND', 'gh')
+    done = run([gh, 'api', f'repos/{repo}/compare/{base}...{head}'])
+    try:
+        return [f['filename'] for f in json.loads(done.stdout).get('files') or []], None
+    except (ValueError, AttributeError, KeyError, TypeError):
+        return None, (done.stderr or done.stdout).strip()[:300] or 'gh api compare printed no JSON'
+
+
+def fix_scope(base, head):
+    return (f'This is the second and last critic of this PR (owner, 6 Dec 2026): the first critic read {base[:8]}, and its Must-Fix was '
+            f'fixed in {head[:8]}. Read only the fix diff, `git diff {base}..{head}`, and judge only what it changes; there is no third critic.')
 
 
 def small_refused(facts, rules=None):
@@ -177,7 +244,7 @@ def critic_from_queue(out, key_hint=None):
     return {'status': 'queued', 'dispatch': None, 'job': job, **({'why': held.group(0)[:300]} if held else {})}
 
 
-def start_critic(a, repo, number, head, branch, facts):
+def start_critic(a, repo, number, head, branch, facts, scope=None):
     home = god_home()
     node = os.environ.get('NODE', 'node')
     sha7 = head[:7]
@@ -211,7 +278,8 @@ def start_critic(a, repo, number, head, branch, facts):
         }
     # `Role: S3 review` lets bin/cost-ledger file the critic's spend under S3; the role text follows GOD's reviewer spec.
     role = ROLE_FILE.read_text() if ROLE_FILE.exists() else ''
-    spec_file.write_text(f'Role: S3 review\n{gate_out.read_text().rstrip()}\n\n---\n\n{role}')
+    scope = f'{scope}\n\n' if scope else ''
+    spec_file.write_text(f'Role: S3 review\n{scope}{gate_out.read_text().rstrip()}\n\n---\n\n{role}')
     model, effort = CRITIC_MODEL
     enq = [
         node,
@@ -253,6 +321,77 @@ def start_critic(a, repo, number, head, branch, facts):
     return {**critic_from_queue(out), 'specFile': str(spec_file)}
 
 
+def second_critic(a, repo, number):
+    """--fix-of: one second and last critic on the fix diff when it touches a screen, tenant access or money; else none."""
+    facts, gh_error = pr_facts(repo, number)
+    head = a.head or (facts or {}).get('headRefOid')
+    branch = a.branch or (facts or {}).get('headRefName')
+    base = a.fix_of
+    if not head or not branch:
+        print(f'critic-decide: no head or branch for {a.pr}: pass --head and --branch ({gh_error or "gh gave none"})', file=sys.stderr)
+        return 2
+    if head == base:
+        print(f'critic-decide: {a.pr} head is still {head[:8]}, the head the critic read: push the fix first.', file=sys.stderr)
+        return 2
+    ledger_path = state_dir() / 'critic-decisions.json'
+    ledger = load_ledger(ledger_path)
+    key = f'{a.pr}@{head}'
+    if (ledger.get(key) or {}).get('fixOf'):
+        prior = ledger[key]
+        print(f'EXISTS {a.pr} at {head[:8]}: the fix of {prior["fixOf"][:8]} was decided at {prior.get("decidedAt")}; nothing started.')
+        if a.json:
+            print(json.dumps(prior, indent=2))
+        return 0
+    files, why = fix_files(repo, base, head)
+    if files is None:
+        print(f'critic-decide: cannot read the fix diff {base[:8]}..{head[:8]} of {a.pr}: {why}', file=sys.stderr)
+        return 2
+    touched = fix_touches(files, second_rules(repo, a.repo_dir))
+    earlier = [e for e in ledger.values() if isinstance(e, dict) and e.get('pr') == a.pr and e.get('fixOf')
+               and (e.get('critic') or {}).get('status') not in (None, 'refused', 'uncertain')]
+    entry = {
+        'pr': a.pr,
+        'head': head,
+        'branch': branch,
+        'decision': 'big',  # a Must-Fix exists only after a critic; the dispatcher keeps the task at verify
+        'why': 'fix of ' + base[:8] + ': ' + ('; '.join(f'{k}: {", ".join(v[:3])}' for k, v in touched.items()) or 'touches no screen, tenant access or money'),
+        'fixOf': base,
+        'second': list(touched),
+        'files': files[:50],
+        'implementorDispatch': a.implementor_dispatch,
+        'decidedAt': datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
+        'critic': None,
+    }
+    kinds = ', '.join(touched)
+    if not touched:
+        print(f'NO SECOND CRITIC {a.pr} at {head[:8]}: the fix of {base[:8]} touches no screen, tenant access or money. '
+              'Rebuild the review page and report.')
+    elif earlier:
+        print(f'LAST {a.pr} at {head[:8]}: the fix touches {kinds}, but {earlier[0]["head"][:8]} already had the second and last critic; '
+              'nothing started.')
+    else:
+        scope = fix_scope(base, head)
+        owned = dispatcher_task(repo, facts)
+        entry['critic'] = ({'status': 'child', 'dispatch': None, 'job': None, 'task': owned} if owned
+                           else start_critic(a, repo, number, head, branch, facts, scope=scope))
+        c = entry['critic']
+        if c['status'] == 'child':
+            print(f'SECOND {a.pr} at {head[:8]}: the fix touches {kinds}. {owned} is a dispatcher task, so you run this second and last '
+                  f'critic as your own child (a fresh subagent on this head), telling it: {scope}')
+        else:
+            print(f'SECOND {a.pr} at {head[:8]}: the fix touches {kinds}; critic {c["status"]}'
+                  f'{" " + c["dispatch"] if c.get("dispatch") else ""} from origin/{branch}, reading only {base[:8]}..{head[:8]}.')
+    ledger = load_ledger(ledger_path)  # the queue may have run meanwhile; re-read before the one write
+    ledger[key] = entry
+    save_ledger(ledger_path, ledger)
+    if a.json:
+        print(json.dumps(entry, indent=2))
+    if (entry['critic'] or {}).get('status') == 'refused':
+        print(f'critic-decide: the second critic did not start: {entry["critic"].get("why")}', file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog='critic-decide', description=__doc__.split('\n\n')[0])
     p.add_argument('--pr', required=True, help='owner/repo#n')
@@ -277,7 +416,7 @@ def main(argv=None):
         p.error('--pr must look like owner/repo#n')
     repo, number = m.group(1), m.group(2)
     if a.fix_of:
-        return 0  # STUB
+        return second_critic(a, repo, number)
     if not a.decision:
         p.error('--decision is required (or --fix-of after a Must-Fix push)')
     if not (a.why or '').strip():

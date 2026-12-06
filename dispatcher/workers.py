@@ -295,8 +295,11 @@ CRITIC_CHILD = ('Your critic decision was big, so the PR gets one independent re
                 'ticket; no separate verify session). Use the pi-subagents reviewer on the frozen head of PR {repo}#{pr}: a fresh child '
                 'with no history of this work (its model is pinned in ~/.pi/agent/settings.json), never an Orca worker. Run `bin/dispatch test-evidence {repo}#{n} '
                 '--pr {pr}` first and give the critic the Tests section of ~/Workspace/software-factory/sdlc/roles/review.md as its rubric, with '
-                'the test-evidence.json it wrote (red check, static flags, mutation facts); the code-review skill on both axes (standards, spec) plus that rubric. Fix every Must-Fix it finds in this same session, '
-                'push, rebuild the review page, then run `bin/dispatch worker-done {repo}#{n} --role verifier`. When the critic finds a '
+                'the test-evidence.json it wrote (red check, static flags, mutation facts); the code-review skill on both axes (standards, spec) plus that rubric. Fix every Must-Fix it finds in this same session '
+                'and push, then run `~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --fix-of <the head the critic read>`: when '
+                'the fix touches a screen, tenant access or money it says SECOND, and you run one second and last critic the same way on the fix '
+                'diff only (owner, 6 Dec 2026), fix its Must-Fix and push with no third; else no second critic. Then rebuild the review page and '
+                'run `bin/dispatch worker-done {repo}#{n} --role verifier`. When the critic finds a '
                 'problem you cannot fix, run `bin/dispatch verify-failed {repo}#{n} --why "<what failed>"`.\n')
 
 ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card: run `bin/dispatch ask <task> --question "<one line ending in ?>" '
