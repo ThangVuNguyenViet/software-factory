@@ -55,12 +55,13 @@ export function watchNeedsYou(log: (line: string) => void, sync = () => syncNeed
       if (again) { again = false; soon() }
     }
   }
-  const soon = () => { if (!timer) timer = setTimeout(go, SETTLE_MS) }
+  const soon = () => { if (!timer) { timer = setTimeout(go, SETTLE_MS); timer.unref?.() } }   // never keeps a process alive on its own
   const WATCHED = new Set(["waiting.json", "owner-pages.json"])
   const watchers = []
   try { watchers.push(watch(HOME, (_e, name) => { if (name && WATCHED.has(String(name))) soon() })) } catch {}
   const asks = join(HOME, "asks")
   try { if (existsSync(asks)) watchers.push(watch(asks, () => soon())) } catch {}
+  for (const w of watchers) w.unref?.()
   const safety = setInterval(soon, SAFETY_MS)
   safety.unref?.()
   soon()
