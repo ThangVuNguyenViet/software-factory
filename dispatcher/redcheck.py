@@ -13,11 +13,17 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 # a red that is only a missing module, name or attribute says nothing about the behaviour (tdd skill: "fail on the behaviour, not on a missing symbol")
 WRONG_REASON = re.compile(r'ImportError|ModuleNotFoundError|NameError|Cannot find module|ERR_MODULE_NOT_FOUND|is not defined|SyntaxError|'
                           r"module '[^']*' has no attribute|Could not find|Undefined name|no tests ran|Ran 0 tests|No tests found|Failed to load", re.I)
+# the check's own setup is missing (the test runner is not installed where the test runs): the slice is "not checked", never a problem (sf#657)
+RUNNER_MISSING = re.compile(r"Cannot find package '(vitest|jest|@playwright/test)'|No module named '?(pytest)|Could not find package \"(test)\"|"
+                            r"(\S+): command not found|(\S+) could not run: \[Errno 2\]", re.I)
+# the file each language's runner reads, which marks a package folder (sf#657)
+MANIFESTS = {'js': ('package.json',), 'dart': ('pubspec.yaml',), 'py': ('pyproject.toml', 'setup.cfg', 'pytest.ini', 'tox.ini')}
+DEPS = ('node_modules', '.venv', '.dart_tool')
 FAILING_LINE = re.compile(r'AssertionError|AssertError|Error|FAIL|not ok|expected|Expected', re.I)
 
 
@@ -74,46 +80,110 @@ def split_test(test: str) -> tuple:
     return file, name
 
 
-def runner_for(root: Path, test: str) -> Optional[list]:
-    """The command that runs one test, read from the repo the way its own tests run; None when no runner can be determined."""
-    file, name = split_test(test)
-    path = root / file
-    leaf = name.split('::')[-1]
+def language(file: str) -> Optional[str]:
     if file.endswith('.py'):
-        text = path.read_text(errors='replace') if path.is_file() else ''
-        if re.search(r'^\s*(import pytest|from pytest)', text, re.M):
-            return [sys.executable, '-m', 'pytest', '-x', '-q', f'{file}::{name}']
-        dotted = '.'.join([file[:-3].replace('/', '.'), *name.split('::')])
-        return [sys.executable, '-m', 'unittest', dotted]
+        return 'py'
     if file.endswith(('.mjs', '.js', '.ts', '.tsx', '.cjs')):
-        pkg = root / 'package.json'
-        if pkg.is_file() and 'vitest' in pkg.read_text(errors='replace'):
-            return ['npx', 'vitest', 'run', file, '-t', leaf]
-        return ['node', '--test', f'--test-name-pattern={re.escape(leaf)}', file]
+        return 'js'
     if file.endswith('_test.dart'):
-        pubspec = root / 'pubspec.yaml'
-        flutter = pubspec.is_file() and 'sdk: flutter' in pubspec.read_text(errors='replace')
-        return ['flutter' if flutter else 'dart', 'test', file, '--plain-name', leaf]
+        return 'dart'
     return None
 
 
-def materialize(repo: str, sha: str, into: Path) -> Path:
-    """The tree at `sha` in a temp folder (git archive: no worktree is created); node_modules and virtualenvs are linked in."""
+def package_folder(root: Path, file: str) -> Path:
+    """The nearest folder at or above `file`, inside `root`, holding its language's manifest; `root` when none."""
+    names = MANIFESTS.get(language(file) or '', ())
+    folder = (root / file).parent
+    while folder != root and root in folder.parents:
+        if any((folder / name).is_file() for name in names):
+            return folder
+        folder = folder.parent
+    return root
+
+
+def runner_for(root: Path, test: str) -> Optional[tuple]:
+    """(argv, cwd): the command that runs one test and the folder it runs from, read from the test's package folder the way its own tests
+    run; paths in argv are relative to cwd. None when no runner can be determined."""
+    file, name = split_test(test)
+    lang = language(file)
+    if lang is None:
+        return None
+    cwd = package_folder(root, file)
+    rel = (root / file).relative_to(cwd).as_posix()
+    leaf = name.split('::')[-1]
+    if lang == 'py':
+        path = root / file
+        text = path.read_text(errors='replace') if path.is_file() else ''
+        if re.search(r'^\s*(import pytest|from pytest)', text, re.M):
+            return [sys.executable, '-m', 'pytest', '-x', '-q', f'{rel}::{name}'], cwd
+        dotted = '.'.join([rel[:-3].replace('/', '.'), *name.split('::')])
+        return [sys.executable, '-m', 'unittest', dotted], cwd
+    if lang == 'js':
+        pkg = cwd / 'package.json'
+        if pkg.is_file() and 'vitest' in pkg.read_text(errors='replace'):
+            return ['npx', 'vitest', 'run', rel, '-t', leaf], cwd
+        return ['node', '--test', f'--test-name-pattern={re.escape(leaf)}', rel], cwd
+    pubspec = cwd / 'pubspec.yaml'
+    flutter = pubspec.is_file() and 'sdk: flutter' in pubspec.read_text(errors='replace')
+    return ['flutter' if flutter else 'dart', 'test', rel, '--plain-name', leaf], cwd
+
+
+def link_deps(repo: str, into: Path, package: str = '') -> None:
+    """Link the live checkout's installed dependencies (node_modules, .venv, .dart_tool) of one folder (repo-relative) into the copy."""
+    live, copy = Path(repo) / package, into / package
+    for name in DEPS:
+        if (live / name).exists() and copy.is_dir() and not (copy / name).exists() and not (copy / name).is_symlink():
+            (copy / name).symlink_to((live / name).resolve())
+
+
+def materialize(repo: str, sha: str, into: Path, packages: Iterable[str] = ()) -> Path:
+    """The tree at `sha` in a temp folder (git archive: no worktree is created); node_modules, .venv and .dart_tool linked in at the root
+    and at each package folder (repo-relative)."""
     packed = subprocess.run(['git', '-C', repo, 'archive', sha], capture_output=True, check=True).stdout
     subprocess.run(['tar', '-x', '-f', '-', '-C', str(into)], input=packed, check=True)
-    for name in ('node_modules', '.venv', '.dart_tool'):
-        if (Path(repo) / name).exists() and not (into / name).exists():
-            (into / name).symlink_to(Path(repo) / name)
+    for package in ('', *packages):
+        link_deps(repo, into, package)
     return into
 
 
+def escaped_forms(name: str) -> list:
+    """The name as shown, then as a quoted string literal writes it ('\\'' for ', and the same for " and `), sf#657."""
+    forms = [name]
+    for quote in ("'", '"', '`'):
+        if quote in name:
+            form = name.replace(quote, '\\' + quote)
+            if form not in forms:
+                forms.append(form)
+    if sum(q in name for q in "'\"`") > 1:
+        form = name
+        for quote in ("'", '"', '`'):
+            form = form.replace(quote, '\\' + quote)
+        if form not in forms:
+            forms.append(form)
+    return forms
+
+
 def adding_commit(repo: str, base: str, head: str, file: str, name: str) -> Optional[str]:
-    """The first commit of base..head that brings the test's name into its file (git pickaxe)."""
+    """The earliest commit of base..head that brings the test's name, or one of its source-escaped forms, into its file (git pickaxe)."""
     leaf = name.split('::')[-1]
-    done = subprocess.run(['git', '-C', repo, 'log', '--reverse', '--format=%H', f'-S{leaf}', f'{base}..{head}', '--', file],
-                          capture_output=True, text=True, check=False)
-    shas = done.stdout.split()
-    return shas[0] if shas else None
+    found = set()
+    for form in escaped_forms(leaf):
+        done = subprocess.run(['git', '-C', repo, 'log', '--format=%H', f'-S{form}', f'{base}..{head}', '--', file],
+                              capture_output=True, text=True, check=False)
+        found.update(done.stdout.split())
+    if not found:
+        return None
+    order = subprocess.run(['git', '-C', repo, 'rev-list', '--reverse', '--topo-order', f'{base}..{head}'], capture_output=True, text=True, check=False).stdout.split()
+    return next((sha for sha in order if sha in found), sorted(found)[0])
+
+
+def runner_missing(output: str, folder: str) -> Optional[str]:
+    """Why the check's own runner could not run here, or None (sf#657)."""
+    hit = RUNNER_MISSING.search(output)
+    if not hit:
+        return None
+    runner = next(g for g in hit.groups() if g)
+    return f'{runner} is not installed in {folder or "the repository root"}'
 
 
 def failing_line(output: str) -> str:
@@ -143,11 +213,19 @@ def check(repo_dir: str, body: str, base: str, head: str, run: Callable = sh) ->
             at, tip = Path(tmp) / 'at', Path(tmp) / 'head'
             at.mkdir(), tip.mkdir()
             materialize(repo_dir, sha, at)
-            argv = runner_for(at, s['test'])
-            if argv is None:
+            found = runner_for(at, s['test'])
+            if found is None:
                 result.notes.append(f'{s["test"]}: no runner can be determined for {file} (checked: pytest/unittest, vitest/node --test, dart/flutter test), so its red was not run')
                 continue
-            code, out = run(argv, str(at))
+            argv, cwd = found
+            package = '' if cwd == at else cwd.relative_to(at).as_posix()
+            link_deps(repo_dir, at, package)
+            code, out = run(argv, str(cwd))
+            missing = runner_missing(out, package) if code else None
+            if missing:
+                record['red'] = f'not checked: {missing}'
+                result.notes.append(f'{s["test"]}: not checked at {sha[:9]}: {missing}, so its red was not run (the critic and the review page see it)')
+                continue
             record['red'] = failing_line(out) if code else ''
             if code == 0:
                 result.problems.append(f'{s["test"]} passes at the commit that added it ({sha[:9]}): it never failed, so it shows nothing; write the test first and commit it before the implementation')
@@ -156,8 +234,14 @@ def check(repo_dir: str, body: str, base: str, head: str, run: Callable = sh) ->
                 result.problems.append(f'{s["test"]} fails at {sha[:9]} for a missing import or symbol, not for the behaviour ({failing_line(out)}): '
                                        'give the behaviour a stub so the test fails on its assertion')
                 continue
-            materialize(repo_dir, head, tip)
-            code, out = run(runner_for(tip, s['test']) or argv, str(tip))
+            materialize(repo_dir, head, tip, [package] if package else [])
+            argv, cwd = runner_for(tip, s['test']) or (argv, tip / package)
+            code, out = run(argv, str(cwd))
+            missing = runner_missing(out, package) if code else None
+            if missing:
+                record['green'] = f'not checked: {missing}'
+                result.notes.append(f'{s["test"]}: not checked at the head: {missing}')
+                continue
             if code:
                 result.problems.append(f'{s["test"]} fails at the head ({failing_line(out)})')
                 continue
