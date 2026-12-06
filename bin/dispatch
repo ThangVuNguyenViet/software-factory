@@ -1485,6 +1485,12 @@ def main(argv=None) -> int:
     ap_adopt.add_argument('--dry-run', action='store_true')
     sub.add_parser('doctor')
     sub.add_parser('ask-serve')
+    ap_page = sub.add_parser('page', help='a grill-with-ui page a session opened for the owner: on the waiting list and in Needs you until it is finished')
+    ap_page.add_argument('--key', required=True)
+    ap_page.add_argument('--title', required=True)
+    ap_page.add_argument('--what', default='your answers')
+    ap_page.add_argument('--url', required=True)
+    ap_page.add_argument('--session', required=True, help='the grill-with-ui session folder')
     ap_ask = sub.add_parser('ask')
     ap_ask.add_argument('task')
     ap_ask.add_argument('--question', required=True)
@@ -1778,6 +1784,12 @@ def main(argv=None) -> int:
             out = sessions.open_page(Path(args.state), args.session_id, args.url)
             print(json.dumps(out))
             return 0 if out.get('ok') else 1
+        if args.cmd == 'page':
+            if not (Path(args.session).expanduser() / 'state.json').is_file():
+                print(f'dispatch: page refused: {args.session} has no state.json (a grill-with-ui session folder)', file=sys.stderr)
+                return 2
+            print(json.dumps({'ok': True, 'page': askpage.add_page(Path(args.state), args.key, args.title, args.what, args.url, args.session)}))
+            return 0
         if args.cmd == 'post-cards':
             post_all(Path(args.state))
             return 0
