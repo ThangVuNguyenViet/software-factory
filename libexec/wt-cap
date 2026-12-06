@@ -93,7 +93,13 @@ def main():
     ap.add_argument('--orca', action='store_true', help='remove through `orca worktree rm`, which also stops the worktree\'s Orca sessions; '
                     'falls back to git when Orca refuses')
     ap.add_argument('--save-leftovers', metavar='DIR', help='delete a merged worktree with uncommitted files after saving them to DIR')
+    ap.add_argument('--hold', action='append', default=[])      # STUB(#701): implemented in the next commit
+    ap.add_argument('--state')
+    ap.add_argument('--open-task')
+    ap.add_argument('--environment')
     args = ap.parse_args()
+    if args.open_task:
+        return 1
     top = git(args.repo, 'rev-parse', '--show-toplevel')
     if top.returncode:
         print(f'wt-cap: {args.repo} is not a git repository', file=sys.stderr)

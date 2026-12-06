@@ -87,6 +87,11 @@ export function blockReason(command: string): string | null {
   return null;
 }
 
+/** STUB(#701): implemented in the next commit. */
+export function workspaceBlock(command: string, cwd: string, env: Record<string, string | undefined> = process.env): string | null {
+  return null;
+}
+
 /** An agent session: Orca's native chat or a worker, or any Pi that is not the interactive TUI. The owner's own terminal is none of those. */
 export function isAgentSession(mode: string | undefined, env: Record<string, string | undefined>): boolean {
   return mode !== "tui" || Boolean(env.ORCA_STRUCTURED_SESSION);

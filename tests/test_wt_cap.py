@@ -1,5 +1,7 @@
-"""libexec/wt-cap: deletes only merged, clean, pushed worktrees (ADR 0011, sf#521). Real git in temp dirs."""
+"""libexec/wt-cap: deletes only merged, clean, pushed worktrees (ADR 0011, sf#521), and a dispatcher task's workspace only once its task is
+closed and no page waits on it (ADR 0030, sf#701). Real git in temp dirs; gh is a fake that answers `pr list` and `issue view`."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -15,7 +17,7 @@ def git(cwd, *a):
     subprocess.run(['git', '-c', 'user.email=t@t', '-c', 'user.name=t', *a], cwd=cwd, check=True, capture_output=True)
 
 
-class WtCap(unittest.TestCase):
+class Fixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.tmp.name = os.path.realpath(self.tmp.name)
@@ -29,26 +31,39 @@ class WtCap(unittest.TestCase):
         git(self.repo, 'commit', '-m', 'init')
         git(self.repo, 'push', '-u', 'origin', 'main')
         self.gh = t / 'gh'
-        self.gh.write_text('#!/bin/sh\ncase "$*" in *"--head $MERGED_BRANCH "*) echo \'[{"number":1}]\';; *) echo "[]";; esac\n')
+        # issue view N: OPEN when N is in $OPEN_ISSUES, an error when in $FAIL_ISSUES, else CLOSED
+        self.gh.write_text('#!/bin/sh\n'
+                           'if [ "$1" = issue ]; then\n'
+                           '  for n in $FAIL_ISSUES; do [ "$n" = "$3" ] && exit 1; done\n'
+                           '  for n in $OPEN_ISSUES; do [ "$n" = "$3" ] && { echo \'{"state":"OPEN"}\'; exit 0; }; done\n'
+                           '  echo \'{"state":"CLOSED"}\'; exit 0\n'
+                           'fi\n'
+                           'case "$*" in *"--head $MERGED_BRANCH "*) echo \'[{"number":1}]\';; *) echo "[]";; esac\n')
         self.gh.chmod(0o755)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def worktree(self, name, push=True):
+    def worktree(self, name, push=True, branch=None):
         path = Path(self.tmp.name) / name
-        git(self.repo, 'worktree', 'add', '-b', name, str(path))
+        git(self.repo, 'worktree', 'add', '-b', branch or name, str(path))
         (path / name).write_text(name)
         git(path, 'add', '.')
         git(path, 'commit', '-m', name)
         if push:
-            git(path, 'push', '-u', 'origin', name)
+            git(path, 'push', '-u', 'origin', branch or name)
         return path
 
-    def run_cap(self, *args, merged=''):
-        env = dict(os.environ, WT_CAP_GH=str(self.gh), MERGED_BRANCH=merged)
-        return subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), *args], capture_output=True, text=True, env=env).stdout
+    def env(self, merged='', open_issues='', fail_issues='', **more):
+        return dict(os.environ, WT_CAP_GH=str(self.gh), MERGED_BRANCH=merged, OPEN_ISSUES=open_issues, FAIL_ISSUES=fail_issues,
+                    DISPATCH_STATE=str(Path(self.tmp.name) / 'no-state'), **more)
 
+    def run_cap(self, *args, merged='', open_issues='', fail_issues=''):
+        return subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), *args], capture_output=True, text=True,
+                              env=self.env(merged, open_issues, fail_issues)).stdout
+
+
+class WtCap(Fixture):
     def test_deletes_merged_clean_worktree(self):
         p = self.worktree('done')
         out = self.run_cap(merged='done')
@@ -140,6 +155,97 @@ class WtCap(unittest.TestCase):
     def test_reports_over_cap(self):
         self.worktree('a1')
         self.assertIn('over cap', self.run_cap('--cap', '1'))
+
+
+
+class TaskWorkspaces(Fixture):
+    """ADR 0030: a dispatcher task's workspace (<repo>-<n>-<role>, the folder Orca names and the branch) lives until its task closes.
+    The fixture's origin is <tmp>/remote.git, so its tasks are <tmp name>/remote#<n>."""
+
+    def task(self, n):
+        return f'{Path(self.tmp.name).name}/remote#{n}'
+
+    def test_an_open_tasks_workspace_is_kept_after_its_pr_merged(self):
+        # sf#656: the design session's workspace went 2 minutes after its design doc PR merged, the task still open
+        p = self.worktree('remote-12-grill')
+        out = self.run_cap(merged='remote-12-grill', open_issues='12')
+        self.assertIn('refuse', out)
+        self.assertIn('task #12 open', out)
+        self.assertTrue(p.exists())
+
+    def test_a_closed_tasks_clean_pushed_workspace_is_deleted_without_a_merged_pr(self):
+        # a cancelled task closes with no merged PR; its workspace goes like a merged one
+        p = self.worktree('remote-13-build')
+        out = self.run_cap()
+        self.assertIn('deleted', out)
+        self.assertFalse(p.exists())
+
+    def test_a_closed_tasks_unpushed_workspace_is_kept(self):
+        p = self.worktree('remote-13-build')
+        (p / 'more').write_text('x')
+        git(p, 'add', '.')
+        git(p, 'commit', '-m', 'more')
+        self.assertIn('unpushed commits', self.run_cap())
+        self.assertTrue(p.exists())
+
+    def test_a_task_whose_state_cannot_be_read_is_kept(self):
+        p = self.worktree('remote-14-build')
+        out = self.run_cap(merged='remote-14-build', fail_issues='14')
+        self.assertIn('refuse', out)
+        self.assertTrue(p.exists())
+
+    def test_the_folders_task_counts_when_the_branch_moved_on(self):
+        # carehub-1054-grill holds the branch carehub-1207-prototype on the Mac: both tasks must be closed
+        p = self.worktree('remote-15-grill', branch='remote-16-prototype')
+        out = self.run_cap(open_issues='15')
+        self.assertIn('task #15 open', out)
+        self.assertTrue(p.exists())
+
+    def test_a_page_waiting_on_a_closed_task_keeps_its_workspace(self):
+        # carehub#1135: an audit closed the issue while the owner's page still waited on it
+        p = self.worktree('remote-17-grill')
+        out = self.run_cap('--hold', self.task(17))
+        self.assertIn('page waits', out)
+        self.assertTrue(p.exists())
+
+    def test_the_dispatchers_waiting_list_holds_a_workspace(self):
+        p = self.worktree('remote-18-build')
+        q = self.worktree('remote-19-grill')
+        state = Path(self.tmp.name) / 'state'
+        state.mkdir()
+        (state / 'waiting.json').write_text(json.dumps({'items': [{'key': f'merge:{self.task(18)}', 'task': self.task(18), 'url': 'x'}]}))
+        session = q / '.grill' / 'session'
+        session.mkdir(parents=True)
+        (session / 'state.json').write_text('{}')
+        (state / 'owner-pages.json').write_text(json.dumps({'items': [{'key': 'page:x', 'url': 'y', 'session': str(session)}]}))
+        out = subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--state', str(state)], capture_output=True, text=True,
+                             env=self.env()).stdout
+        self.assertIn(f'refuse {p} (remote-18-build): page waits', out)
+        self.assertIn(f'refuse {q} (remote-19-grill): page waits', out)
+        self.assertTrue(p.exists() and q.exists())
+
+    def open_task(self, selector, *more, open_issues='', repos=''):
+        return subprocess.run([sys.executable, str(WT_CAP), '--open-task', selector, *more], capture_output=True, text=True,
+                              env=self.env(open_issues=open_issues, WT_CAP_REPOS=repos))
+
+    def test_open_task_names_an_open_tasks_workspace_and_its_checkout(self):
+        p = self.worktree('remote-20-build')
+        done = self.open_task(f'path:{p}', open_issues='20')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.split(), [self.task(20), str(self.repo)])
+
+    def test_open_task_is_silent_for_a_closed_task_and_an_unrelated_folder(self):
+        p = self.worktree('remote-21-build')
+        self.assertEqual(self.open_task(f'path:{p}').returncode, 1)
+        self.assertEqual(self.open_task(str(Path(self.tmp.name)), open_issues='21').returncode, 1)
+
+    def test_open_task_reads_a_folder_on_another_machine_by_its_name(self):
+        # 6 Dec 07:04Z: `orca worktree rm --environment brother-vm` removed carehub#1135's workspace; the Mac has no such folder
+        done = self.open_task('path:/home/u/Workspace/carehub/worktrees/carehub/carehub-1135-grill', '--environment', 'brother-vm',
+                              open_issues='1135', repos='Braise-Lab/carehub,ThangVuNguyenViet/braise')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.split(), ['Braise-Lab/carehub#1135', '~/Workspace/carehub'])
+        self.assertEqual(self.open_task('name:braise-ai-6-grill', open_issues='6', repos='Braise-Lab/carehub').returncode, 1)
 
 
 if __name__ == '__main__':

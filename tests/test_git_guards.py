@@ -43,6 +43,56 @@ class GitGuardrail(unittest.TestCase):
             self.assertEqual(guard(command), 0, command)
 
 
+# A stand-in for `libexec/wt-cap --open-task SELECTOR [--environment E]` (its own tests are in tests/test_wt_cap.py): any selector naming
+# r-5-<role> is the workspace of the open task o/r#5; it logs its arguments.
+FAKE_WT_CAP = """#!/bin/sh
+echo "$@" >> "$FAKE_WT_CAP_LOG"
+case "$2" in *r-5-*) printf 'o/r#5\t~/Workspace/r\n'; exit 0;; esac
+exit 1
+"""
+
+
+class OpenTaskWorkspace(unittest.TestCase):
+    """ADR 0030 (sf#701): a hand removal of an open dispatcher task's workspace is refused, naming the task and the cleanup command."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fake = Path(tmp.name) / 'wt-cap'
+        fake.write_text(FAKE_WT_CAP)
+        fake.chmod(0o755)
+        self.log = Path(tmp.name) / 'log'
+        self.log.write_text('')
+        self.env = dict(os.environ, GUARDRAIL_WT_CAP=str(fake), FAKE_WT_CAP_LOG=str(self.log))
+
+    def run_hook(self, command, cwd='/work'):
+        payload = json.dumps({'tool_input': {'command': command}, 'cwd': cwd})
+        return subprocess.run([str(GUARDRAIL)], input=payload, capture_output=True, text=True, check=False, env=self.env)
+
+    def test_removing_an_open_tasks_workspace_is_refused_with_the_task_and_the_cleanup(self):
+        for command in ('orca worktree rm --worktree path:/w/r-5-build', 'orca worktree rm --environment brother-vm --worktree path:/w/r-5-grill --force',
+                        'orca worktree rm --worktree=name:r-5-build --json', 'git worktree remove /w/r-5-build',
+                        'git -C /repo worktree remove --force r-5-build', 'cd /w && git worktree remove r-5-build',
+                        'ls; /opt/bin/orca worktree rm --worktree path:/w/r-5-build'):  # fmt: skip
+            done = self.run_hook(command)
+            self.assertEqual(done.returncode, 2, command)
+            self.assertIn('workspace of open task o/r#5', done.stderr)
+            self.assertIn('libexec/wt-cap --repo ~/Workspace/r --orca', done.stderr)
+
+    def test_the_check_gets_the_selector_the_machine_and_an_absolute_path(self):
+        self.run_hook('orca worktree rm --environment brother-vm --worktree path:/w/r-5-grill')
+        self.run_hook('git -C /repo worktree remove --force r-5-build')
+        self.run_hook('git worktree remove r-5-build', cwd='/here')
+        self.assertEqual(self.log.read_text().splitlines(), ['--open-task path:/w/r-5-grill --environment brother-vm',
+                                                             '--open-task path:/repo/r-5-build', '--open-task path:/here/r-5-build'])
+
+    def test_a_closed_tasks_workspace_an_unrelated_path_and_mentions_pass(self):
+        for command in ('orca worktree rm --worktree path:/w/r-6-build', 'git worktree remove /tmp/other', 'orca worktree ps',
+                        'git worktree list', 'echo orca worktree rm --worktree path:/w/r-5-build',
+                        'git commit -m "orca worktree rm --worktree path:/w/r-5-build"'):  # fmt: skip
+            self.assertEqual(self.run_hook(command).returncode, 0, command)
+
+
 class PrePush(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
