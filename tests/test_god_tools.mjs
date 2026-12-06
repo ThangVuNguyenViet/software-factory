@@ -38,9 +38,9 @@ test('deny-lists: worker starts, shells and gh api are refused; reads and mail p
   assert.equal(deniedGh(['pr', 'view', '1']), null)
 })
 
-test('deniedDispatch allows status, reply, adopt, state, post-cards and event, nothing else, and no --state or --config', () => {
-  for (const ok of [['status'], ['reply', '--item', '4', '--answer', 'Go'], ['adopt', '45'], ['state', 'o/r#1', '--at', 'build', '--decided', 'x', '--done', 'y', '--next', 'z'], ['post-cards'], ['event']]) assert.equal(deniedDispatch(ok), null, ok.join(' '))
-  for (const bad of [[], ['tick'], ['approve', 'o/r#1', 'merge'], ['review-answer'], ['launchd', 'install'], ['status', '--state', '/x'], ['status', '--config=x'], ['--state', '/x', 'status']]) assert.ok(deniedDispatch(bad), bad.join(' '))
+test('deniedDispatch allows status, adopt, state and event, nothing else, and no --state or --config', () => {
+  for (const ok of [['status'], ['adopt', '45'], ['state', 'o/r#1', '--at', 'build', '--decided', 'x', '--done', 'y', '--next', 'z'], ['event']]) assert.equal(deniedDispatch(ok), null, ok.join(' '))
+  for (const bad of [[], ['tick'], ['reply', '--item', '4', '--answer', 'Go'], ['post-cards'], ['approve', 'o/r#1', 'merge'], ['review-answer'], ['launchd', 'install'], ['status', '--state', '/x'], ['status', '--config=x'], ['--state', '/x', 'status']]) assert.ok(deniedDispatch(bad), bad.join(' '))
 })
 
 test('dispatch runs bin/dispatch with the venv python and the bot home as state', async () => {

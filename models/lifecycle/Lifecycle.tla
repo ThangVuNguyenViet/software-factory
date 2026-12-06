@@ -69,22 +69,22 @@ Init == /\ step = "grill"
         /\ baseMerged = FALSE
         /\ stopped = FALSE
 
-\* handler: dispatcher/ledger.py#record_approval, dispatcher/ledger.py#_approve, bin/dispatch#main, bin/dispatch#reply, bin/dispatch#settle
+\* handler: dispatcher/ledger.py#record_approval, dispatcher/ledger.py#_approve, bin/dispatch#main, bin/dispatch#settle
 ApproveGrill == /\ step = "grill" /\ ~stopped /\ "grill" \notin approvals
                 /\ approvals' = approvals \cup {"grill"} \cup (IF shown /\ ui THEN {"prototype"} ELSE {})
                 /\ UNCHANGED <<step, ui, shown, stacked, docs, returns, built, pr, critic, verified, baseMerged, stopped>>
 
-\* handler: dispatcher/ledger.py#record_approval, bin/dispatch#carry_out_ask, bin/dispatch#reply
+\* handler: dispatcher/ledger.py#record_approval, bin/dispatch#carry_out_ask
 ApprovePrototype == /\ step = "prototype-gate" /\ ~stopped /\ "prototype" \notin approvals
                     /\ approvals' = approvals \cup {"prototype"}
                     /\ UNCHANGED <<step, ui, shown, stacked, docs, returns, built, pr, critic, verified, baseMerged, stopped>>
 
-\* handler: bin/dispatch#answer_review, bin/dispatch#reply
+\* handler: bin/dispatch#answer_review
 ApproveMerge == /\ step = "merge-gate" /\ ~stopped /\ "merge" \notin approvals
                 /\ approvals' = approvals \cup {"merge"}
                 /\ UNCHANGED <<step, ui, shown, stacked, docs, returns, built, pr, critic, verified, baseMerged, stopped>>
 
-\* handler: bin/dispatch#send_back, bin/dispatch#carry_out_ask, bin/dispatch#reply
+\* handler: bin/dispatch#send_back, bin/dispatch#carry_out_ask
 SendBack == /\ step \in {"prototype-gate", "merge-gate"} /\ ~stopped /\ GateOf(step) \notin approvals
             /\ Rework(ReworkOf(step))
             /\ UNCHANGED <<ui, shown, stacked, docs, approvals, pr, baseMerged, stopped>>

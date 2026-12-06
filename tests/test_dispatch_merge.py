@@ -61,7 +61,7 @@ class Verify(Dispatch):
         self.assertEqual(done.returncode, 0, done.stderr)
         again = self.run_cli('tick')
         # critic-decide said small: build -> verify -> merge-gate in one tick
-        self.assertEqual([a['action'] for a in self.actions(again)], ['move', 'move', 'post-card'], again.stderr)
+        self.assertEqual([a['action'] for a in self.actions(again)], ['move', 'move', 'gate-open'], again.stderr)
         self.assertEqual(self.labels(), {'step:merge-gate', 'approved:grill'})
 
     def test_verify_waits_until_critic_decide_has_run(self):
@@ -140,14 +140,13 @@ class MergeGate(Dispatch):
         arts = {'pr': '12', 'review-page': '/tmp/page', **(artifacts or {})}
         return issue(step='merge-gate', labels=list(labels), comments=[block([], arts)])
 
-    def test_without_approved_merge_the_gate_posts_a_card_and_merges_nothing(self):
+    def test_without_approved_merge_the_gate_opens_the_page_and_merges_nothing(self):
         self.seed(self.gate_issue(), prs={'12': pr()})
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['post-card'])
+        self.assertEqual([a['action'] for a in self.actions(done)], ['gate-open'])
         self.assertEqual(self.calls('ship'), [])
         self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
-        card = json.loads(next((self.home / 'outbox').glob('*.json')).read_text())
-        self.assertIn('/tmp/page', card['refs'])
+        self.assertIn('/tmp/page', self.actions(done)[0]['url'])
 
     def test_approved_merge_runs_ship_merge_on_the_head_then_closes_the_task(self):
         self.seed(self.gate_issue(), prs={'12': pr()})
@@ -297,20 +296,19 @@ class MergeGate(Dispatch):
         self.seed(self.gate_issue(artifacts={'review-page': '/home/azuraith/review-staging/app-pr-12/index.html', 'review-page-on': 'brother-vm'}),
                   prs={'12': pr()})
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['post-card'], done.stderr)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['gate-open'], done.stderr)
         rsync = [c for c in self.calls('rsync') if c[1] == '-a']
         self.assertEqual(rsync[0][2], 'brother-vm:/home/azuraith/review-staging/app-pr-12/')
 
-    def test_a_vm_review_page_is_rsynced_once_before_the_card(self):
+    def test_a_vm_review_page_is_rsynced_once_before_it_opens(self):
         self.seed(self.gate_issue(artifacts={'review-page': '/home/azuraith/review-staging/app-pr-12', 'review-page-on': 'brother-vm'}),
                   prs={'12': pr()})
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['post-card'], done.stderr)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['gate-open'], done.stderr)
         rsync = [c for c in self.calls('rsync') if c[1] == '-a']      # the page copy; the tick's sync of rules is -ac (#578)
         mac = str(self.root / 'review-staging' / 'app-pr-12')
         self.assertEqual(rsync, [['rsync', '-a', 'brother-vm:/home/azuraith/review-staging/app-pr-12/', mac + '/']])
-        card = json.loads(next((self.home / 'outbox').glob('*.json')).read_text())
-        self.assertIn(mac, card['refs'])
+        self.assertIn(mac, self.actions(done)[0]['url'])
         self.run_cli('tick')
         self.assertEqual(len([c for c in self.calls('rsync') if c[1] == '-a']), 1)
 
