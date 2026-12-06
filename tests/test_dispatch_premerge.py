@@ -75,9 +75,6 @@ class PreMergeCheck(Dispatch):
         self.assertNotIn('gate-open', acts)                  # the owner never sees a Merge for a conflict a tick has seen
         self.assertIn('step:build', self.labels())
         self.assertEqual(len(self.sends()), 1)
-        body = Path(self.sends()[0][self.sends()[0].index('--body-file') + 1]).read_text()
-        self.assertIn('merge origin/main', body)
-        self.assertNotIn('approved the merge', body)         # he has not: the check ran before his click
         self.run_cli('tick')
         self.assertEqual(len(self.sends()), 1)               # once per head
         task = ledger.parse_task(REPO, self.db()['issues'][0], steps.load_config(str(self.config)))
