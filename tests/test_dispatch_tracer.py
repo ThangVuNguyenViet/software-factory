@@ -634,6 +634,7 @@ class Resume(Dispatch):
         old = ledger.parse_task(REPO, self.db()['issues'][0])
         page = self.built_page()
         self.critic_decided()
+        self.evidenced('2')
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', page)
         self.assertEqual(done.returncode, 0, done.stderr)
         env = {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': 'chat-1'}
@@ -655,6 +656,7 @@ class Resume(Dispatch):
                         extra=[worker_block((self.PRIMARY, 'build', 'build'), machine='brother-vm')]),
                   prs={'2': {'head': 'a' * 40, 'files': ['a.py'], 'diff': ''}})
         self.critic_decided()
+        self.evidenced('2')
         self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '2', '--review-page', self.built_page())
         self.assertEqual(ledger.parse_task(REPO, self.db()['issues'][0]).artifacts.get('review-page-on'), 'brother-vm')
 
