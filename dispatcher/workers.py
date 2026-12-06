@@ -50,7 +50,11 @@ PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you gril
                  'refused until that round is on the page, and it records the grill, prototype and spec approvals at once.\n'
                  'Ask the owner on the page, never by mail: nobody reads the loop terminal\'s mail, and a question sent there reaches the owner late as a card.\n'
                  '{research}'
-                 'The prototype step and its Change answers arrive here as messages from the dispatcher.\n')
+                 'The prototype step and its Change answers arrive here as messages from the dispatcher.\n'
+                 'For each ticket decide, with judgement (no rule), whether it needs a user-level verification run (when it changes a flow the user sees: '
+                 'the repo\'s verify skill, or /create-verification-skill when the repo has none) or a formal model (state machines, concurrency, retries, '
+                 'parsers, where a bug is costly: /create-formal-verification-skill or /statechart), and write which and why in the design doc; the '
+                 'implementor runs what the doc names and the review page shows it.\n')
 
 
 IMPLEMENTOR_BRIEF = ('You are this ticket\'s one implementor (ADR 0024), started fresh at build. Everything you know comes from the issue: '
@@ -196,11 +200,30 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
     role_brief = PRIMARY_BRIEF.replace('{research}', research_line(machine=machine)) if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
         if role in ('build', 'verifier') else ''
     return with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
-            f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'
+            f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{REVIEW_PAGE_BRIEF if role == "build" else ""}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
             f'{role_brief if not cold else ""}{feedback.pointers(task.repo)}{answers}')
+
+
+EVIDENCE_BRIEF = ('Build this one ticket the way /implement-spec\'s implementer steps say, with the evidence rule (ADR 0028, owner, 6 Dec 2026): '
+                  '(1) confirm your branch is based on the base (main, or the stack base) before you start; (2) for a ticket that affects a rendered UI or '
+                  'user flow follow /implement\'s ui-checks before editing; (3) merge the base tip into your branch before worker_done; (4) for every behaviour '
+                  'change choose the evidence and declare it in the PR body. First ask, in this order, and stop at the first yes: is it prompt text, UI copy, '
+                  'config values, styling or layout (kind d: "No test: <which>", the critic judges it); is it a bug fix or logic with an independent oracle (a '
+                  'spec, a worked example, a boundary: kind a, a unit test at a public seam, or an integration test with the real collaborator when the risk is '
+                  'at a boundary); does it only exist when assembled, a user flow (kind b: a verification run with the repo\'s verify skill, created once with '
+                  '/create-verification-skill when the repo has none, kept current with /maintain-verification-skill; the design doc may name it); is a bug '
+                  'costly where tests only sample, a state machine, concurrency, retries or a parser (kind c: a formal check, /statechart or '
+                  '/create-formal-verification-skill, as the design doc names); else write nothing. Prefer no new test over a bad test: a test that restates '
+                  'the code, text-matches a prompt or doc, mocks the system under test, needs a test-only seam, sleeps, or asserts nothing is a Must-Fix for the critic. '
+                  'Kind a is /tdd (pstack\'s scope: bug fixes and independent-oracle logic), one slice at a time: commit the test first with a stub so it fails on its '
+                  'assertion (a missing import or name is not red), quote the failure, then the implementation in a later commit; committed tests are never bent. '
+                  'PR body: a "Red" section with one line per test the PR adds, `path::Class::test_name: <the failing output>`, and/or "Verification run: <what it '
+                  'drove, where the evidence is>", "Formal check: <model and rules>", "No test: <exception>". Before worker_done run `bin/dispatch test-evidence '
+                  '<task> --pr <n> --repo-dir <your checkout>`: it checks each Red test from git (failed at the commit that added it, for the behaviour, passes at '
+                  'the head) and writes red.json for the review page, which also shows a verification or formal run when there is one. When it fails, fix and run it again.\n')
 
 
 WAIT_BRIEF = ('Before you end a turn to wait on a long run (a test suite or build in bg_run), send one status first: `orca orchestration send '
@@ -224,7 +247,9 @@ CRITIC_NUDGE = ('Verify waits on your critic decision and none is recorded for y
 
 CRITIC_CHILD = ('Your critic decision was big, so the PR gets one independent review, and you run it (ADR 0024: one implementor per '
                 'ticket; no separate verify session). Use the pi-subagents reviewer on the frozen head of PR {repo}#{pr}: a fresh child '
-                'with no history of this work (its model is pinned in ~/.pi/agent/settings.json), never an Orca worker. Fix every Must-Fix it finds in this same session, '
+                'with no history of this work (its model is pinned in ~/.pi/agent/settings.json), never an Orca worker. Run `bin/dispatch test-evidence {repo}#{n} '
+                '--pr {pr}` first and give the critic the Tests section of ~/Workspace/software-factory/sdlc/roles/review.md as its rubric, with '
+                'the test-evidence.json it wrote (red check, static flags, mutation facts); the code-review skill on both axes (standards, spec) plus that rubric. Fix every Must-Fix it finds in this same session, '
                 'push, rebuild the review page, then run `bin/dispatch worker-done {repo}#{n} --role verifier`. When the critic finds a '
                 'problem you cannot fix, run `bin/dispatch verify-failed {repo}#{n} --why "<what failed>"`.\n')
 
@@ -257,7 +282,7 @@ def changed(task: Task, step: str) -> str:
 
 
 STEP_TODO = {
-    'build': 'Build the approved spec into one PR on this thread (`/implement`, `/tdd` where it can), then run critic-decide and build the review page.',
+    'build': 'Build the approved spec into one PR on this thread with `/implement` and the evidence rule (the first message has it: Red tests with `bin/dispatch test-evidence`, a verification run, a formal check or a named exception), then run critic-decide and build the review page.',
     'prototype': None,
 }
 
@@ -272,7 +297,7 @@ def _message(task: Task, step: str, role: str) -> str:
     if step.startswith('verify:'):
         return head + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number)
     todo = STEP_TODO.get(step) or f'Do the {role} step; the owner\'s answers are on the issue (gh issue view {task.number} -R {task.repo}).'
-    return head + todo + '\n' + (REVIEW_PAGE_BRIEF + DESIGN_BRIEF if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
+    return head + todo + '\n' + (EVIDENCE_BRIEF + REVIEW_PAGE_BRIEF + DESIGN_BRIEF if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
 
 
 def _told(task: Task) -> tuple:
