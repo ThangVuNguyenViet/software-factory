@@ -45,6 +45,7 @@ critic:   # the size guide: bin/critic-decide notes --decision small at or over 
           '**/auth/**', '**/*auth*.{py,ts,tsx,js,dart,go}', '**/*oauth*', '**/payment*/**', '**/*payment*', '**/billing/**', '**/*billing*',
           '.github/workflows/**', 'infra/**', '**/terraform/**', '**/*.tf', '**/Dockerfile', '**/docker-compose*.yml', '**/k8s/**',
           '**/openapi*.{json,yaml,yml}', '**/*.proto', '**/*.graphql', '**/api-contract*/**']
+  # second: {tenant: [globs], money: [globs]}   # optional: what a Must-Fix push must touch, besides screens, to get a second critic (critic-decide --fix-of; a repo's ship.json critic.tenant/money wins)
 max_rework: 3   # returns to a step (failed verify, Send back) before the task stops with needs:owner and a card (#559)
 resume: { warm_minutes: 60, small_context_tokens: 50000 }   # ADR 0014, for non-primary workers; the primary thread always resumes (ADR 0019)
 sync:   # git checkouts (software-factory itself) are never synced: each machine pulls them, and rsync -L turned their symlinks into folders. #578: the Mac is the source; each tick copies these to every other machine (rsync, by content), doctor reports what differs
