@@ -117,6 +117,14 @@ def file_change(state: Path, repo: str, change: str, origin: str, files=(), pare
     change = change.strip()
     if not change:
         return {'ok': False, 'error': 'say what to change'}
+    from . import stack
+    blocked_by = [stack.full_ref(r, repo) for r in blocked_by or ()]
+    if None in blocked_by:
+        return {'ok': False, 'error': '--blocked-by takes #N or owner/repo#N'}
+    named = [r for r in stack.prose(change, repo, '') if r not in blocked_by]
+    if named and not re.match(r'(retro|outcome|fix)\b', origin):     # ADR 0030: the filing door states its edges
+        flags = ' '.join(f'--blocked-by {stack.short(r, repo)}' for r in named)
+        return {'ok': False, 'error': f'names {", ".join(stack.short(r, repo) for r in named)} as a dependency: add {flags}'}
     title = re.sub(r'\s+', ' ', change.splitlines()[0])[:90]
     row = find(state, origin)
     where = f'GOD session {origin} ("{row["request"][:120]}")' if row else origin
@@ -129,11 +137,16 @@ def file_change(state: Path, repo: str, change: str, origin: str, files=(), pare
             + (f'\n\nRoute: {route if route.startswith("route_") else "route_" + route}.' if route
                else '\n\nRoute: route_by_session.' if not re.match(r'(retro|outcome|fix)\b', origin) and origin != 'GOD chat' else '')
             + '\n\nFiled with `dispatch file-change`; the dispatcher starts it with a design session.')
+    for ref in blocked_by:
+        body = stack.section_body(body, ref, repo)
     try:
         ensure_label(repo, 'step:grill')
         url = gh('issue', 'create', '-R', repo, '--title', title, '--body', body, '--label', 'step:grill').strip().splitlines()[-1]
     except GhError as err:
         return {'ok': False, 'error': str(err)[:300]}
+    number = url.rstrip('/').rsplit('/', 1)[-1]
+    for ref in blocked_by:      # the section is in the body; GitHub's own link too where the API allows it
+        stack.link_native(SimpleNamespace(repo=repo, number=number), ref, gh)
     if parent:      # the tracker lists its tickets: ledger.trackers keeps it off the queue and fold reads its children
         try:
             got = json.loads(gh('issue', 'view', str(parent), '-R', repo, '--json', 'body') or '{}')

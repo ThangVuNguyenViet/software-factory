@@ -98,6 +98,12 @@ def prose_blockers(task, gh=None) -> list:
     return found
 
 
+def full_ref(text: str, repo: str) -> Optional[str]:
+    """'#12', 'owner/repo#12' or an issue url as 'owner/repo#12'; None when it is none of them."""
+    m = re.fullmatch(REF, (text or '').strip())
+    return f'{m.group(1) or m.group(2) or repo}#{m.group(3)}' if m else None
+
+
 def short(ref: str, repo: str) -> str:
     return '#' + ref.split('#')[1] if ref.split('#')[0] == repo else ref
 
