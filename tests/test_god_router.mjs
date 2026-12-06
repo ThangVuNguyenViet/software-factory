@@ -50,3 +50,22 @@ test('an items mail is never sent to dispatch: the answer reaches the model as f
     assert.equal(f.calls.length, 0)
   }
 })
+
+// owner, 6 Dec 2026: the Needs-you sync runs in GOD's process on a file watch; nothing is posted to his chat to trigger it
+test('a leftover needs-you nudge is dropped as code: no dispatch call, no orca call', () => {
+  const f = fake('[]')
+  const got = route('nudge: needs-you sync', f.run)
+  assert.equal(got.handled, true)
+  assert.equal(f.calls.length, 0)
+  assert.match(got.log, /needs-you-nudge-dropped/)
+})
+test('the sync opens an item for a new waiting page and records what it did', async () => {
+  const runs = [], orcas = []
+  const run = async (args, stdin) => { runs.push({ args, stdin }); return { code: 0, stdout: args[1] === '--plan' ? JSON.stringify([{ op: 'open', key: 'page:x', title: 'X', line: 'Waiting on you', url: 'http://127.0.0.1:1/', item: null, item_key: 'page:x' }]) : '{}' } }
+  const orca = async (args) => { orcas.push(args); return { code: 0, stdout: args[2] === 'add' ? '{"result":{"number":7}}' : '' } }
+  const { syncNeedsYou } = await import('../god/router/core.mjs')
+  const results = await syncNeedsYou(run, orca)
+  assert.deepEqual(results.map((r) => [r.op, r.item, r.ok]), [['open', '7', true]])
+  assert.deepEqual(orcas.map((a) => a.slice(0, 3)), [['bot', 'item', 'add'], ['bot', 'item', 'set']])
+  assert.deepEqual(runs.map((r) => r.args), [['needs-you', '--plan'], ['needs-you', '--applied']])
+})

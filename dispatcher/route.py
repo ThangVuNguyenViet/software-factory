@@ -82,7 +82,7 @@ def round_message(into, idea: str, why: str, origin: str) -> str:
     return (f'Task {into.id}: a new idea for this design, sent by GOD (ADR 0026; why here: {why}). From: {origin}.\n\n> '
             + idea.replace('\n', '\n> ') +
             f'\n\nAdd it to your grill page as a new round and grill it like the rest. When the owner approves it, file it with '
-            f'`bin/dispatch file-change "<the ticket>" --repo {into.repo} --from <your dispatch id> --parent {into.number}`, with its '
+            f'`bin/dispatch file-change "<the ticket>" --repo {into.repo} --from <your dispatch id> --parent {into.number} [--blocked-by <#N>]`, with its '
             f'state comment and the design doc link. If it is not about this design, say so on the page; the owner decides.\n')
 
 

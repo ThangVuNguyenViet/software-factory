@@ -24,7 +24,7 @@ This is a live session with him, not a task: no issue, no steps, no gates, and n
   Chrome. A plain question is answered in this chat.
 - Show how it works today first, as a picture when one fits (an archify graph, the current screens).
 - Explore, prototype and explain freely. Any change to a product goes through `{sf}/bin/dispatch file-change "<what to change, in his
-  words>" --repo <owner/repo> --from {id} [--file <notes or screenshot>]`, never an edit you push: it files a step:grill issue and the
+  words>" --repo <owner/repo> --from {id} [--file <notes or screenshot>] [--blocked-by <#N>]`, never an edit you push: it files a step:grill issue and the
   dispatcher runs it through its own thread. The product repos' pre-push hook refuses a push from a branch that is not a task's.
   Before you file one, read `{sf}/bin/dispatch sessions --open --repo <owner/repo>`: when an open design session is about the same
   thing, add the idea there instead (`{sf}/bin/dispatch route "<the idea>" --repo <owner/repo> --to <its issue> --why "<one line>"
@@ -108,7 +108,7 @@ def open_page(state: Path, session_id: str, url: str) -> dict:
     return {'ok': True, 'opened': bool(opened), 'url': url}
 
 
-def file_change(state: Path, repo: str, change: str, origin: str, files=(), parent=None, route=None) -> dict:
+def file_change(state: Path, repo: str, change: str, origin: str, files=(), parent=None, route=None, blocked_by=()) -> dict:
     """`dispatch file-change`: a change that came out of a session becomes a step:grill issue in the owner's words, linked to where it came
     from, with the notes or screenshots named. The dispatcher starts it on its own (owner, 5 Dec 2026: every product change goes through
     an issue, the dispatcher and the task's primary thread)."""
@@ -117,6 +117,14 @@ def file_change(state: Path, repo: str, change: str, origin: str, files=(), pare
     change = change.strip()
     if not change:
         return {'ok': False, 'error': 'say what to change'}
+    from . import stack
+    blocked_by = [stack.full_ref(r, repo) for r in blocked_by or ()]
+    if None in blocked_by:
+        return {'ok': False, 'error': '--blocked-by takes #N or owner/repo#N'}
+    named = [r for r in stack.prose(change, repo, '') if r not in blocked_by]
+    if named and not re.match(r'(retro|outcome|fix)\b', origin):     # ADR 0030: the filing door states its edges
+        flags = ' '.join(f'--blocked-by {stack.short(r, repo)}' for r in named)
+        return {'ok': False, 'error': f'names {", ".join(stack.short(r, repo) for r in named)} as a dependency: add {flags}'}
     title = re.sub(r'\s+', ' ', change.splitlines()[0])[:90]
     row = find(state, origin)
     where = f'GOD session {origin} ("{row["request"][:120]}")' if row else origin
@@ -129,11 +137,16 @@ def file_change(state: Path, repo: str, change: str, origin: str, files=(), pare
             + (f'\n\nRoute: {route if route.startswith("route_") else "route_" + route}.' if route
                else '\n\nRoute: route_by_session.' if not re.match(r'(retro|outcome|fix|metrics)\b', origin) and origin != 'GOD chat' else '')
             + '\n\nFiled with `dispatch file-change`; the dispatcher starts it with a design session.')
+    for ref in blocked_by:
+        body = stack.section_body(body, ref, repo)
     try:
         ensure_label(repo, 'step:grill')
         url = gh('issue', 'create', '-R', repo, '--title', title, '--body', body, '--label', 'step:grill').strip().splitlines()[-1]
     except GhError as err:
         return {'ok': False, 'error': str(err)[:300]}
+    number = url.rstrip('/').rsplit('/', 1)[-1]
+    for ref in blocked_by:      # the section is in the body; GitHub's own link too where the API allows it
+        stack.link_native(SimpleNamespace(repo=repo, number=number), ref, gh)
     if parent:      # the tracker lists its tickets: ledger.trackers keeps it off the queue and fold reads its children
         try:
             got = json.loads(gh('issue', 'view', str(parent), '-R', repo, '--json', 'body') or '{}')

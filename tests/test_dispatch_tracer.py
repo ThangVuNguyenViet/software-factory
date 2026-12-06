@@ -72,6 +72,14 @@ elif args[:2] == ['pr', 'create']:
     out = 'https://github.com/x/pull/99\n'
 elif args[:2] == ['pr', 'merge']:
     pass
+elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_id=') or '/comments/' not in args[1]):
+    # GitHub's issue dependencies API, when a test turns it on: an issue's numeric id, the blocked-by list, a new link
+    if 'POST' in args:
+        db.setdefault('deps', []).append([args[3], args[-1]])
+    elif args[1].endswith('/dependencies/blocked_by'):
+        out = '[]'
+    else:
+        out = json.dumps({'id': 9000 + int(args[1].rsplit('/', 1)[1])})
 elif args[:3] == ['api', '-X', 'PATCH']:
     if db.get('fail_api_patch_and_new_block') and 'ctx_' in args[5]:
         sys.stderr.write('HTTP 502'); sys.exit(1)
