@@ -45,9 +45,9 @@ class Fixture(unittest.TestCase):
         self.tmp.cleanup()
 
     def worktree(self, name, push=True, branch=None):
-        path = Path(self.tmp.name) / name
+        path = Path(self.tmp.name) / name.replace('/', '__')
         git(self.repo, 'worktree', 'add', '-b', branch or name, str(path))
-        (path / name).write_text(name)
+        (path / name.replace('/', '__')).write_text(name)
         git(path, 'add', '.')
         git(path, 'commit', '-m', name)
         if push:
@@ -173,6 +173,19 @@ class TaskWorkspaces(Fixture):
         self.assertIn('refuse', out)
         self.assertIn('task #12 open', out)
         self.assertTrue(p.exists())
+
+    def test_a_merged_design_session_stays_while_its_ticket_is_open(self):
+        # 6 Dec (8cd1312): the design doc PR of paino#165 merged, and wt-cap deleted paino-165-grill and stopped its design session while
+        # the ticket was still being built; ADR 0026 keeps a design session open until its ticket is done. Orca's branch has a prefix.
+        p = self.worktree('o/remote-165-grill')
+        out = self.run_cap(merged='o/remote-165-grill', open_issues='165')
+        self.assertIn('task #165 open', out)
+        self.assertTrue(p.exists())
+
+    def test_a_merged_worktree_goes_once_its_ticket_is_closed(self):
+        p = self.worktree('o/remote-165-build')
+        self.assertIn('deleted', self.run_cap(merged='o/remote-165-build', open_issues='999'))
+        self.assertFalse(p.exists())
 
     def test_a_closed_tasks_clean_pushed_workspace_is_deleted_without_a_merged_pr(self):
         # a cancelled task closes with no merged PR; its workspace goes like a merged one
