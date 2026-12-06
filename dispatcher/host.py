@@ -38,7 +38,7 @@ def bind_runs(config) -> list:
     errors = []
     for run in sorted({m.run for m in config.machines.values() if m.run}):
         done = subprocess.run(['orca', 'orchestration', 'run-use', '--id', run, '--json'], capture_output=True, text=True, check=False)
-        if done.returncode:
+        if done.returncode and 'worker_cannot_coordinate_own_run' not in (done.stderr or done.stdout):    # #623
             errors.append(f'run-use {run}: {(done.stderr or done.stdout).strip()[:200]}')
     return errors
 
