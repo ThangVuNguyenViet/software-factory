@@ -1486,6 +1486,11 @@ def bench_cmd(config, state: Path, args) -> int:
     got['line'] = bench.summary(got)
     if task is not None:
         ledger.record_artifacts(task, {'bench': got['line'], 'bench-head': got['head']['sha']})
+        pr = args.pr or task.artifacts.get('pr')
+        pr_head = prs.facts(task.repo, pr).get('headRefOid') if pr else None
+        if pr_head and pr_head != got['head']['sha']:
+            print(f'dispatch: note: replayed {got["head"]["sha"][:8]}, but PR #{pr} is at {pr_head[:8]}: push first, or run it again '
+                  'after the push, so the result counts for the PR head', file=sys.stderr)
     print(json.dumps(got, indent=1))
     return 0
 
@@ -1612,6 +1617,7 @@ def main(argv=None) -> int:
     ap_bench.add_argument('--base', default='origin/main', help='compare: the commit before the change')
     ap_bench.add_argument('--head', default='HEAD', help='compare: the commit with the change')
     ap_bench.add_argument('--task', help='compare: record the result on this task (owner/repo#n) for its PR head')
+    ap_bench.add_argument('--pr', help='compare --task: the PR number (default: the one recorded for the task); a head other than its head is said')
     ap_bench.add_argument('--repo', action='append', default=[], help='freeze: only these repos (default: every repo in dispatcher.yaml)')
     sub.add_parser('replay-routes', help='ask every recorded routing decision again with the facts it saw and the current guidance')
     ap_rt = sub.add_parser('route', help="GOD's routing decision: send an idea to an open design session, or record a new one (ADR 0026)")
