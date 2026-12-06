@@ -225,7 +225,11 @@ def promote(task: Task, ref: WorkerRef, old: WorkerRef) -> Task:
     return write_workers(task, tuple(out))
 
 
-GUARD_NOTES = ('set without approval', 'has no approved prototype')   # the dispatcher's own reverts: never an owner decision
+CONFLICT_NOTE = 'merge conflict with main'          # #622/#633: merge-gate -> build when the approved PR conflicts with main
+HEAD_MOVED_NOTE = 'the head moved before the merge'  # merge-gate -> verify when the PR moved under the merge
+# the dispatcher's own returns, never an owner decision: the owner's answers stand and they count toward no rework cap (owner, 6 Dec 2026:
+# no cap on conflict hand-backs)
+GUARD_NOTES = ('set without approval', 'has no approved prototype', CONFLICT_NOTE, HEAD_MOVED_NOTE)
 
 
 def answered_gates(comments, config: stepmod.Config) -> set:
@@ -260,6 +264,8 @@ def returns_of(comments, config: stepmod.Config) -> tuple:
         moved, sent = RETURN.match(body), SENDBACK.match(body)
         if moved and moved.group(3).strip() == 'owner Send back':
             continue                    # the owner's Send back comment already counted this return
+        if moved and moved.group(3).strip().startswith((CONFLICT_NOTE, HEAD_MOVED_NOTE)):
+            continue                    # main moved, not the work: never a rework round
         if moved:
             src = config.step(moved.group(1))
             if src and moved.group(2) in (src.rework, src.on_fail):
@@ -292,7 +298,7 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     moves = [m for m in moves if m]
     seen = json.dumps([issue.get('updatedAt') or '', sorted(labels), len(comments), (comments[-1].get('url') or '') if comments else '',
                        [w.__dict__ for w in workers], artifacts], default=str)     # the workers block is edited in place
-    return replace(task, seen=seen, last_move=(moves[-1].group(1), moves[-1].group(2), moves[-1].group(3).strip()[:300]) if moves else (), workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
+    return replace(task, seen=seen, last_move=(moves[-1].group(1), moves[-1].group(2), moves[-1].group(3).strip()[:600]) if moves else (), workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
                    ui=uimod.from_artifacts(artifacts),
                    states=parse_states(comments), asks=asks, ask_answers=answered)
 
@@ -377,7 +383,7 @@ def _relabel(task: Task, to: str, note: str) -> Task:
             args += ['--remove-label', f'step:{old}']
     gh(*args)
     gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: {task.step} -> {to}: {note}')
-    return replace(task, step=to, step_labels=(to,))
+    return replace(task, step=to, step_labels=(to,), last_move=(task.step, to, note.strip()[:600]))
 
 
 def approve_from_parent(task: Task, parent: str, today: Optional[str] = None) -> Task:

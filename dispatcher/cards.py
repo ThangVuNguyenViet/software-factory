@@ -19,6 +19,19 @@ def lint(card: dict, limits: fmt.Limits = fmt.Limits()) -> list:
     return fmt.check_card(card, limits)
 
 
+def name_repo(value, repo: str):
+    """A bare #N in a card (an issue title or a worker's words: "PR #1185") is the task's own repo's number, so the card names it
+    (carehub#1185) instead of refusing and raising the tick (#643: carehub#1190's title)."""
+    name = repo.split('/')[-1]
+    if isinstance(value, str):
+        return fmt.BARE_NUMBER.sub(lambda m: name + m.group(0), value)
+    if isinstance(value, list):
+        return [name_repo(v, repo) for v in value]
+    if isinstance(value, dict):
+        return {k: name_repo(v, repo) for k, v in value.items()}
+    return value
+
+
 def clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
 
@@ -102,6 +115,7 @@ def report_card(task, text: str, report_file: Path) -> dict:
 
 def write(outbox: Path, task, card: dict, limits: fmt.Limits = fmt.Limits(), kind: str = '') -> bool:
     """Write the card; False when the same card is already there. Refuses a card Orca's lint would flag."""
+    card = name_repo(card, task.repo)
     problems = lint(card, limits)
     if problems:
         raise CardError(f'{task.id}: ' + '; '.join(problems))

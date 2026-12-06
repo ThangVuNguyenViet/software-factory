@@ -142,5 +142,21 @@ class Bounce(Dispatch):
         self.assertFalse((self.home / 'outbox').exists() and list((self.home / 'outbox').glob('*.json')))
 
 
+class BareNumberInACard(unittest.TestCase):
+    def test_a_bare_number_in_a_task_title_is_named_with_its_repo_not_refused(self):
+        # #643: carehub#1190's title said "PR #1185" and the card refused, raising the tick
+        import tempfile
+        from types import SimpleNamespace
+        from dispatcher import cards
+        task = SimpleNamespace(id='Braise-Lab/carehub#1190', repo='Braise-Lab/carehub', number=1190,
+                               title='Retro carehub#1181: the Must-Fix on PR #1185 was a route open to other tenants', artifacts={})
+        card = cards.gate_card(task, 'grill')
+        with tempfile.TemporaryDirectory() as d:
+            self.assertTrue(cards.write(Path(d), task, card))
+            text = next(Path(d).glob('*.json')).read_text()
+        self.assertIn('carehub#1185', text)
+        self.assertNotIn(' #1185', text)
+
+
 if __name__ == '__main__':
     unittest.main()

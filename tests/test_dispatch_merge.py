@@ -178,6 +178,97 @@ class MergeGate(Dispatch):
         self.run_cli('tick')
         self.assertEqual(len([c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]), 1)   # once per head
         self.assertIn('approved:merge', self.labels())          # the owner's Merge stands
+        self.assertIn('step:build', self.labels())              # #622: back to build, so the new head is verified again
+        task = ledger.parse_task(REPO, self.db()['issues'][0], steps.load_config(str(self.config)))
+        self.assertIn('merge', task.approvals)
+        self.assertEqual(task.returns, ())                      # no cap on conflict hand-backs (owner, 6 Dec 2026)
+        sent = Path(sends[0][sends[0].index('--body-file') + 1]).read_text()
+        self.assertIn('merge origin/main', sent)
+        self.assertIn('--role build', sent)
+
+    def test_a_conflict_with_no_implementor_starts_a_fresh_build_worker(self):
+        self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
+                        comments=[block([], {'pr': '12', 'review-page': '/tmp/page'})]), prs={'12': pr()})
+        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        acts = self.actions(done)
+        self.assertEqual([a['action'] for a in acts][:2], ['merge-conflict', 'start-worker'], done.stderr)
+        self.assertEqual(acts[1]['role'], 'build')
+        moved = [c['body'] for c in self.db()['issues'][0]['comments'] if c['body'].startswith('dispatch: merge-gate -> build')]
+        self.assertIn('src/schema.ts', moved[0])                # the fresh worker is briefed from the issue
+
+    def test_the_conflict_fix_head_merges_on_the_owners_standing_merge(self):
+        self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
+                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page()})]), prs={'12': pr()})
+        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.run_cli('tick')
+        (self.bin / 'ship').write_text(FAKE_TOOL)
+        db = self.db()
+        db['prs']['12'] = pr(head=HEAD2)
+        self.state_file.write_text(json.dumps(db))
+        self.critic_decided()
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('step:done', self.labels(), done.stdout)               # build -> verify -> merge-gate -> merged, no new owner page
+        self.assertEqual(self.calls('ship')[-1][4], HEAD2)
+
+    def test_the_same_head_conflicting_again_is_not_handed_back_twice(self):
+        # critic, PR #641: a worker that reports done without a new head looped build -> merge-gate for ever
+        self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
+                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page()})]), prs={'12': pr()})
+        (self.bin / 'ship').write_text(FAKE_TOOL + 'sys.stderr.write("Not merged: main conflicts with b in src/schema.ts.\\n")\nsys.exit(1)\n')
+        self.run_cli('tick')
+        self.critic_decided()
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.run_cli('tick')
+        self.assertIn('merge-retry', [a['action'] for a in self.actions(done)], done.stdout)
+        self.assertIn('step:merge-gate', self.labels())
+        self.assertEqual(len([c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]), 1)
+
+    def test_a_branch_policy_refusal_is_no_conflict_and_a_fresh_build_brief_carries_the_conflict(self):
+        from dispatcher import merge, workers
+        self.assertFalse(merge.conflict(merge.MergeError('gh pr merge 12: Pull request #12 is not mergeable: the base branch policy prohibits the merge.')))
+        self.assertTrue(merge.conflict(merge.MergeError('gh pr merge 12: Pull request #12 is not mergeable: the merge commit cannot be cleanly created.')))
+        task = ledger.parse_task(REPO, issue(step='build', labels=['approved:grill', 'approved:merge'], comments=[
+            block([], {'pr': '12'}), {'body': f'dispatch: merge-gate -> build: {ledger.CONFLICT_NOTE}: Not merged: main conflicts with b in src/schema.ts.'}]),
+            steps.load_config(str(self.config)))
+        text = workers.brief(task, 'build', 'build')
+        self.assertIn('src/schema.ts', text)
+        self.assertIn('merge origin/main', text)
+
+    def test_a_moved_head_is_verified_again(self):
+        self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
+                        comments=[block([dict(worker('build', 'build'), sent=['build', 'critic-decide'])], {'pr': '12', 'review-page': '/tmp/page'})]),
+                  prs={'12': pr()})
+        (self.bin / 'ship').write_text('#!/bin/sh\necho "Head branch was modified. Review and try the merge again." >&2\nexit 1\n')
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('merge-head-moved', [a['action'] for a in self.actions(done)])
+        self.assertIn('step:verify', self.labels())
+        self.assertIn('approved:merge', self.labels())
+        task = ledger.parse_task(REPO, self.db()['issues'][0], steps.load_config(str(self.config)))
+        self.assertIn('merge', task.approvals)
+
+    def test_another_merge_failure_retries_and_the_third_asks_the_owner(self):
+        self.seed(self.gate_issue(labels=('approved:grill', 'approved:merge')), prs={'12': pr()})
+        (self.bin / 'ship').write_text(FAKE_TOOL + 'sys.stderr.write("gh: HTTP 502 Bad Gateway\\n")\nsys.exit(1)\n')
+        for n in (1, 2):
+            done = self.run_cli('tick')
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual([a['action'] for a in self.actions(done)], ['merge-retry'], done.stderr)
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['merge-failed'], done.stderr)
+        asks = [json.loads(f.read_text()) for f in (self.home / 'asks').glob('*.json')]
+        self.assertEqual([a['kind'] for a in asks], ['merge-failed'])
+        self.assertIn('502', asks[0]['context'])
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
+        self.assertEqual(len(self.calls('ship')), 3)            # no retry while the owner's page is open
+        self.assertEqual([i for i in self.db()['issues'] if 'fix' in [l['name'] for l in i.get('labels', [])]], [])
 
     def test_the_merge_refuses_without_approval_whatever_the_caller(self):
         task = ledger.parse_task(REPO, self.gate_issue())
@@ -229,6 +320,43 @@ class MergeGate(Dispatch):
         self.assertTrue(prs.docs_only(['docs/a.txt', 'x.md', 'plans/p/q.json']))
         self.assertFalse(prs.docs_only(['docs/a.md', 'bin/dispatch']))
         self.assertFalse(prs.docs_only([]))
+
+
+class OneTaskRaises(Dispatch):
+    def test_a_raise_in_one_task_is_filed_and_the_next_task_still_ticks(self):
+        # #622: one task's unexpected raise stopped the tick for every task after it
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader('dispatch_bin_622', str(ROOT / 'bin' / 'dispatch'))
+        spec = importlib.util.spec_from_loader('dispatch_bin_622', loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        cfg = mod.steps.load_config(str(self.config))
+        self.seed(issue(number=7, step='grill'), issue(number=8, step='grill'))
+        seen, real = [], mod.tick_task
+
+        def tick_task(task, *a, **kw):
+            seen.append(task.number)
+            if task.number == 7:
+                raise KeyError('review-page')
+            return 0
+        mod.tick_task = tick_task
+        old = {k: os.environ.get(k) for k in ('FAKE_STATE', 'PATH', 'GOD_STATE_DIR')}
+        os.environ.update(FAKE_STATE=str(self.state_file), PATH=f'{self.bin}:{os.environ["PATH"]}', GOD_STATE_DIR=str(self.root / 'godstate'))
+        try:
+            code = mod.tick(cfg, self.home)
+            mod.tick(cfg, self.home)        # a tick error is transient once: the second raise files it
+            mod.tick(cfg, self.home)
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertEqual(code, 1)
+        self.assertEqual(seen[:2], [7, 8])
+        fixes = [i for i in self.db()['issues'] if 'Fix: a dispatcher tick raised' in i.get('title', '')]
+        self.assertEqual(len(fixes), 1, [i.get('title') for i in self.db()['issues']])
+        self.assertIn('KeyError', fixes[0]['body'])
 
 
 if __name__ == '__main__':
