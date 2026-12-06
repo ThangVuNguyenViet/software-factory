@@ -27,6 +27,8 @@ ARRIVAL = re.compile(r'^dispatch: \S+ -> (\S+):')
 RETURN = re.compile(r'^dispatch: (\S+) -> (\S+): ?(.*)', re.S)
 SENDBACK = re.compile(r'^Owner answered "Send back"[.:]?\s*(.*)', re.S)
 RESET = 'Rework count reset by owner.'
+LOST_MARK = 'dispatch: resumed:'   # the tick replaced a lost worker (sf#702); each counts toward the rework cap, so a loop stops
+OWNER_ANSWER = re.compile(r'^Owner answered "([^"]+)"')
 STOPPED = 'needs:owner'
 ASK_MARK = '<!-- dispatch:ask id='
 ASK_ANSWER_MARK = '<!-- dispatch:ask-answer id='
@@ -85,6 +87,7 @@ class Task:
     retro: bool = False             # a retro task: label retro; it gets no retro of its own
     returns: Tuple[str, ...] = ()   # why each return to an earlier step happened since the owner last reset the count (#559)
     stopped: bool = False           # label needs:owner: the task hit max_rework and waits for the owner
+    held: bool = False              # the owner's newest answer on one of its pages is Hold: nothing is resumed for it (sf#702)
     asks: Tuple[dict, ...] = ()     # questions a worker put on the issue with `dispatch ask` (a comment with the ask marker), oldest first
     ask_answers: frozenset = frozenset()   # ids of those asks the owner has answered (an ask-answer comment)
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
@@ -273,7 +276,21 @@ def returns_of(comments, config: stepmod.Config) -> tuple:
                 found.append(moved.group(3).strip() or f'{moved.group(1)} sent back to {moved.group(2)}')
         elif sent:
             found.append(re.sub(r'^>\s*', '', sent.group(1).strip().splitlines()[0]) if sent.group(1).strip() else 'sent back by the owner')
+        elif body.startswith(LOST_MARK):
+            found.append(body[len('dispatch: '):].splitlines()[0])
     return tuple(found)
+
+
+def held_of(comments) -> bool:
+    """The owner's newest answer on one of the task's pages (an 'Owner answered "<label>"' comment) is Hold, and he has not reset since."""
+    for c in reversed(comments):
+        body = c.get('body', '').strip()
+        if body == RESET:
+            return False
+        answer = OWNER_ANSWER.match(body)
+        if answer:
+            return answer.group(1) == 'Hold'
+    return False
 
 
 def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) -> Optional[Task]:
@@ -285,7 +302,7 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     comments = issue.get('comments', [])
     task = Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
                 body=issue.get('body') or '', step=steps[0], ui=False, step_labels=steps,
-                stopped=STOPPED in labels, returns=returns_of(comments, config),
+                stopped=STOPPED in labels, held=held_of(comments), returns=returns_of(comments, config),
                 machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, separate='separate' in labels, fix='fix' in labels,
                 friction=tuple(retromod.friction(comments, labelled='friction' in labels)),
                 retro='retro' in labels or bool(re.search(r'^From: retro\b', issue.get('body') or '', re.M)),
