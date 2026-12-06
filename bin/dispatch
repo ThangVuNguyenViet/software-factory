@@ -1275,6 +1275,30 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
 ASK_CONTEXT_MIN = 120
 
 
+def ask_options(text: str) -> list:
+    """The old --options string: split only on a comma that starts a new "<label> | <detail>" choice, so a comma inside a detail stays
+    (owner, 6 Dec 2026: the page showed "messages the PR's build worker with the conflicting files" as an option of its own)."""
+    return [o.strip() for o in re.split(r',(?=[^,|]*\|)', text or '') if o.strip()]
+
+
+SETTLED = re.compile(r'\b(merge conflicts?|conflicts? with main|rebas(e|ing)|lockfile|pnpm-lock|package-lock|flaky|flake|re-?run (the )?ci|'
+                     r'docs-only (merge|pr))\b', re.I)
+
+
+def ask_problem(question: str, context: str, options: list, product_decision: bool = False):
+    """Why an ask is refused, or None. Choices must parse into 2-4 complete "<label> | <detail>" options; a question about something
+    AGENTS.md settles (conflicts, rebases, lockfiles, CI flakes, docs-only merges: the agents' job, owner 6 Dec 2026) is not his."""
+    if SETTLED.search(f'{question}\n{context}') and not product_decision:
+        return ('conflicts, rebases, lockfiles, CI flakes and docs-only merges are yours to handle (AGENTS.md): merge main, resolve, re-run '
+                'the checks and push. Ask only when two of the owner\'s own decisions contradict, with --product-decision and both sides in --context.')
+    if not 2 <= len(options) <= 4:
+        return f'give 2 to 4 choices with repeated --option "<label> | <what it leads to>" (got {len(options)})'
+    broken = [o for o in options if o.count('|') != 1 or not all(part.strip() for part in o.split('|'))]
+    if broken:
+        return f'each choice is "<label> | <what it leads to>"; these are not: {"; ".join(broken)[:300]}'
+    return None
+
+
 def worker_ask(config, state: Path, task, question: str, options: list, worker, context: str = '', visual=None) -> int:
     """`dispatch ask`: a worker's question for the owner goes on the issue (the tracker is the truth, and a VM worker reaches the Mac's tick this way);
     the Mac's next tick opens its page. The answer comes back to the worker as a message."""
@@ -1341,7 +1365,9 @@ def main(argv=None) -> int:
     ap_ask = sub.add_parser('ask')
     ap_ask.add_argument('task')
     ap_ask.add_argument('--question', required=True)
-    ap_ask.add_argument('--options', default='', help='comma-separated, recommended first')
+    ap_ask.add_argument('--option', action='append', default=[], help='one choice, "<label> | <what it leads to>"; repeat 2-4 times, recommended first')
+    ap_ask.add_argument('--options', default='', help='old form: choices separated by commas; prefer --option')
+    ap_ask.add_argument('--product-decision', action='store_true', help='a conflict or rebase that needs the owner because two of his decisions contradict')
     ap_ask.add_argument('--worker', help='your dispatch id (ctx_...): the answer comes back to you as a message')
     ap_ask.add_argument('--context', default='', help='required: what is being decided and why, what you found, what each option leads to')
     ap_ask.add_argument('--visual', help='an HTML file shown on the page (a prototype, an archify graph); visual when it fits, text otherwise')
@@ -1633,8 +1659,12 @@ def main(argv=None) -> int:
             print(f'dispatch: {args.task} has no step label or is not open', file=sys.stderr)
             return 2
         if args.cmd == 'ask':
-            return worker_ask(config, Path(args.state), task, args.question, [o.strip() for o in args.options.split(',') if o.strip()], args.worker,
-                              args.context, args.visual)
+            options = args.option or ask_options(args.options)
+            problem = ask_problem(args.question, args.context, options, args.product_decision)
+            if problem:
+                print(f'dispatch: ask refused: {problem}', file=sys.stderr)
+                return 2
+            return worker_ask(config, Path(args.state), task, args.question, options, args.worker, args.context, args.visual)
         if args.cmd == 'worker-done':
             pr = args.pr or task.artifacts.get('pr')
             pr_files = prs.facts(task.repo, pr).get('files', []) if pr and args.role in ('build', 'verifier') else []

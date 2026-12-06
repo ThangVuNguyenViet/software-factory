@@ -239,6 +239,40 @@ class Cli(Dispatch):
         body = [c for c in self.db()['issues'][0]['comments'] if c['body'].startswith(ledger.ASK_MARK)][0]['body']
         self.assertIn('Which colour?', body)
 
+    def test_choices_with_commas_inside_stay_whole(self):
+        # owner, 6 Dec 2026: the page showed a fragment of a choice as an option of its own
+        self.seed(issue(step='grill'))
+        done = self.run_cli('ask', f'{REPO}#7', '--question', 'Where does it go?',
+                            '--option', 'Route to the worker (recommended) | messages the PR\'s build worker, with the conflicting files',
+                            '--option', 'Hold | nothing moves, the PR waits', '--context', CONTEXT, '--worker', 'ctx_abc123def456')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.run_cli('tick')
+        ask = next(a for a in self.asks() if a['kind'] == 'ask')
+        self.assertEqual([o['label'] for o in ask['options']], ['Route to the worker', 'Hold'])
+        old = self.run_cli('ask', f'{REPO}#7', '--question', 'Which?', '--options', 'A (recommended) | one, two and three,B | four',
+                           '--context', CONTEXT, '--worker', 'ctx_abc123def456')
+        self.assertEqual(old.returncode, 0, old.stderr)
+
+    def test_an_ask_whose_choices_do_not_parse_is_refused(self):
+        self.seed(issue(step='grill'))
+        done = self.run_cli('ask', f'{REPO}#7', '--question', 'Which?', '--option', 'A (recommended) | x', '--context', CONTEXT,
+                            '--worker', 'ctx_abc123def456')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('2 to 4 choices', done.stderr)
+        done = self.run_cli('ask', f'{REPO}#7', '--question', 'Which?', '--option', 'A (recommended) | x', '--option', 'B',
+                            '--context', CONTEXT, '--worker', 'ctx_abc123def456')
+        self.assertIn('not: B', done.stderr)
+
+    def test_a_question_about_a_merge_conflict_is_the_agents_job(self):
+        # owner, 6 Dec 2026: ctx_e16b9e88d623 asked him about a drizzle conflict on carehub PR #1185
+        self.seed(issue(step='grill'))
+        done = self.run_cli('ask', f'{REPO}#7', '--question', 'How should I resolve the merge conflict in schema.ts?',
+                            '--option', 'Take main (recommended) | x', '--option', 'Take mine | y', '--context', CONTEXT,
+                            '--worker', 'ctx_abc123def456')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('yours to handle', done.stderr)
+        self.assertEqual([c for c in self.db()['issues'][0]['comments'] if c['body'].startswith(ledger.ASK_MARK)], [])
+
     def test_an_ask_without_context_is_refused(self):
         # owner, 5 Dec 2026: a question with no context must not happen again
         self.seed(issue(step='grill'))
