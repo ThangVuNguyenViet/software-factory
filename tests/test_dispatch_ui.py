@@ -103,6 +103,7 @@ class UiPr(Dispatch):
     def test_design_check_records_the_evidence_then_worker_done_passes(self):
         self.at('build', ['web/src/Export.tsx'], labels=('approved:grill', 'approved:prototype'))
         self.critic_decided()
+        self.evidenced('2')
         folder, fake = self.evidence()
         os.environ['DESIGN_OS_DESIGNER'] = fake
         self.addCleanup(os.environ.pop, 'DESIGN_OS_DESIGNER', None)

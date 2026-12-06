@@ -278,6 +278,17 @@ class Dispatch(unittest.TestCase):
             data[f'{REPO}#{n}@any'] = {'pr': f'{REPO}#{n}', 'head': 'any', 'decision': decision, 'decidedAt': '2026-12-04T09:00:00'}
         path.write_text(json.dumps(data))
 
+    def evidenced(self, pr_number='12', number=7):
+        """The implementor declared a named exception and ran `dispatch test-evidence` for this PR (worker-done for a build needs it)."""
+        db = self.db()
+        db['prs'][str(pr_number)]['body'] = 'No test: UI copy\n'
+        self.state_file.write_text(json.dumps(db))
+        repo = self.root / 'evidence-repo'
+        repo.mkdir(exist_ok=True)
+        subprocess.run(['git', '-C', str(repo), 'init', '-q', '-b', 'main'], check=True)
+        done = self.run_cli('test-evidence', f'{REPO}#{number}', '--pr', str(pr_number), '--repo-dir', str(repo), '--base', 'HEAD', '--out', str(self.root / 'evidence-out'))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def labels(self, number=7):
         return {l['name'] for i in self.db()['issues'] if i['number'] == number for l in i['labels']}
 

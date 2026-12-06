@@ -41,6 +41,7 @@ class ReviewPageCheck(Dispatch):
         page.mkdir()
         (page / 'index.html').write_text('<html><body>Review: none</body></html>')
         self.critic_decided()
+        self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', str(page))
         self.assertEqual(done.returncode, 2)
         self.assertIn('Review: none', done.stderr)
@@ -58,12 +59,14 @@ class ReviewPageCheck(Dispatch):
         self.seed(self.build_issue(), prs={'12': pr()})
         page = built_page(self.root / 'page')
         self.critic_decided()
+        self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', str(page))
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_a_build_without_critic_decide_is_refused(self):
         self.seed(self.build_issue(), prs={'12': pr()})
         page = built_page(self.root / 'page')
+        self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', str(page))
         self.assertEqual(done.returncode, 2)
         self.assertIn('critic-decide', done.stderr)
@@ -128,6 +131,7 @@ class TickAtOnce(Dispatch):
         beat(self.home)
         page = built_page(self.root / 'page')
         self.critic_decided(decision='big')
+        self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', str(page))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('step:verify', self.labels())
@@ -181,7 +185,7 @@ class Relay(Dispatch):
 
 class CommentKept(Dispatch):
     def test_a_comment_whose_send_failed_is_not_in_the_thread(self):
-        import importlib.machinery, importlib.util, sys
+        import importlib.machinery, importlib.util
         loader = importlib.machinery.SourceFileLoader('dispatch_bin', str(Path(__file__).resolve().parent.parent / 'bin' / 'dispatch'))
         spec = importlib.util.spec_from_loader('dispatch_bin', loader)
         mod = importlib.util.module_from_spec(spec)
