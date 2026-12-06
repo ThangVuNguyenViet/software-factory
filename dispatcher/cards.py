@@ -64,8 +64,10 @@ def rework_card(task, reasons: tuple) -> dict:
     ask = {'question': _fit('Send back or close', task),
            'options': [{'label': 'Send back', 'detail': 'the count starts again'}, {'label': 'Hold', 'detail': 'leave it stopped'},
                        {'label': 'Close', 'detail': 'drop the task'}], 'recommended': 0}
+    head = (f'Stopped, {reasons[-1][len("spend: "):]}' if reasons and reasons[-1].startswith('spend: ')
+            else f'Stopped after {len(reasons)} tries')
     return {'task': task.id, 'title': shown_title(task, 200), 'gate': 'rework',
-            'context': f'Stopped after {len(reasons)} tries: {shown_title(task, 80)}{shown}', 'asks': [ask], 'files': [], 'refs': refs(task)}
+            'context': f'{head}: {shown_title(task, 80)}{shown}', 'asks': [ask], 'files': [], 'refs': refs(task)}
 
 
 def refs(task, first=None) -> list:
