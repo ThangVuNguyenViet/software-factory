@@ -497,7 +497,7 @@ def main(argv=None):
         c = entry['critic']
         if c['status'] == 'child':
             print(f'BIG {a.pr} at {head[:8]}: {c["task"]} is a dispatcher task, so you run the critic as your own child (a fresh subagent or '
-                  'child worker on this head); the dispatcher sends you the verify step. ({entry["why"]})')
+                  f'child worker on this head); the dispatcher sends you the verify step. ({entry["why"]})')
         else:
             print(f'BIG {a.pr} at {head[:8]}: critic {c["status"]}{" " + c["dispatch"] if c.get("dispatch") else ""} from origin/{branch}. ({entry["why"]})')
         if c['status'] == 'refused':
