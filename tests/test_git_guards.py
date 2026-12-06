@@ -86,6 +86,11 @@ class OpenTaskWorkspace(unittest.TestCase):
         self.assertEqual(self.log.read_text().splitlines(), ['--open-task path:/w/r-5-grill --environment brother-vm',
                                                              '--open-task path:/repo/r-5-build', '--open-task path:/here/r-5-build'])
 
+    def test_the_pi_guardrail_tests_pass(self):
+        # hooks/pi/git-guardrail.test.mjs: the Pi twin, and its parity with this hook on every command
+        done = subprocess.run(['node', '--test', str(ROOT / 'hooks' / 'pi' / 'git-guardrail.test.mjs')], capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-2000:])
+
     def test_a_closed_tasks_workspace_an_unrelated_path_and_mentions_pass(self):
         for command in ('orca worktree rm --worktree path:/w/r-6-build', 'git worktree remove /tmp/other', 'orca worktree ps',
                         'git worktree list', 'echo orca worktree rm --worktree path:/w/r-5-build',
