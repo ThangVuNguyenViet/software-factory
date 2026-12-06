@@ -16,6 +16,10 @@ _Avoid_: queue, worker-queue, items list
 Where a task is in the pipeline: grill, prototype (UI only), build, verify, review page, merge.
 _Avoid_: phase, status, stage
 
+**Conflict**:
+The merge refused because main cannot be merged into the PR's branch without a hand-resolved conflict (`bin/ship merge`: "Not merged: main conflicts with ..."; `gh pr merge`: "not mergeable"). Nothing is merged or pushed. The dispatcher sends it to the build worker once per head and merges the head it pushes (owner, 6 Dec 2026, #634; ADR 0028).
+_Avoid_: merge failure, tick error
+
 ## Owner gates
 
 **Owner gate**:
