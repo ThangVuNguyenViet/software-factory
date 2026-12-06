@@ -20,6 +20,24 @@ class OrcaItemError(Exception):
     pass
 
 
+MAIL_START = re.compile(r'^─+\s*From:\s*\S.*\([a-z_]+\)\s*─*\s*$', re.M)     # Orca's header line, one per mail in a delivery
+TRAILER = re.compile(r'^\[Agent mail\.', re.M)                                  # Orca's note after the last mail: not a mail
+
+
+def split_mail(text: str) -> list:
+    """One Orca delivery -> its mails, in order (sf#656): each runs from its header line to the line before the next. Orca's trailing
+    note is dropped; text before the first header stays with the first mail. Text with no header (a nudge, the owner's words) is one piece."""
+    starts = [m.start() for m in MAIL_START.finditer(text)]
+    if not starts:
+        return [text]
+    cuts = [0, *starts[1:], len(text)]
+    pieces = [text[a:b] for a, b in zip(cuts, cuts[1:])]
+    last = TRAILER.search(pieces[-1], starts[-1] - cuts[-2])
+    if last:
+        pieces[-1] = pieces[-1][:last.start()]
+    return pieces
+
+
 def parse_mail(text: str) -> dict:
     """The type from the `──── From: x (<type>) ────` header; nudges have no header. Dispatch id, PR and review page from the body."""
     head = HEADER.search(text)
