@@ -4,6 +4,8 @@ The suite (benchmarks/replay.jsonl) holds fixed past decisions the factory made 
   - route: an idea GOD (in its chat, with the SOUL) or the intake check routed to an open design session or to a new one. The right
     answer is the owner's redirect when he made one, else the decision (dispatch replay-routes reads it the same way). The case keeps
     the facts the decision saw.
+  - fold: the cheap model's fold guess (sf#686): is a new issue that names no file the same code change as an open task. The right
+    answer is the owner's redirect (his reopen with `separate`) when he made one, else the guess.
   - ui: the cheap model's guess whether an issue changes screens. The right answer is whether the merged PR changed UI files; `pin` is
     the PR head the files were read at.
 `dispatch bench freeze` adds the cases the record holds (routes.jsonl, the done tasks' artifacts) and never rewrites one.
@@ -65,6 +67,11 @@ for c in cases:
                 system, model = soul, god_model         # GOD routes in its chat: its SOUL and its model
             else:
                 system, model = classify.SYSTEM, classify.MODEL
+        elif c['kind'] == 'fold':
+            prompt = route.fold_prompt_for(c) if hasattr(route, 'fold_prompt_for') else classify.fold_prompt(
+                types.SimpleNamespace(number=int(c['from'].rsplit('#', 1)[1]), title=c['idea'].partition('\n')[0], body=c['idea'].partition('\n')[2]),
+                [types.SimpleNamespace(**f) for f in c['facts']])
+            system, model = classify.SYSTEM, classify.MODEL
         elif c['kind'] == 'ui':
             prompt = classify.ui_prompt(types.SimpleNamespace(repo=c['repo'], title=c['title'], body=c['body']))
             system, model = classify.SYSTEM, classify.MODEL
@@ -72,7 +79,7 @@ for c in cases:
             raise ValueError(f"unknown kind {c['kind']}")
         out.append({'id': c['id'], 'prompt': prompt, 'system': system, 'model': model})
     except Exception as e:
-        out.append({'id': c['id'], 'error': problems.get('route' if c['kind'] == 'route' else 'classify') or f'{type(e).__name__}: {e}'})
+        out.append({'id': c['id'], 'error': problems.get('route' if c['kind'] in ('route', 'fold') else 'classify') or f'{type(e).__name__}: {e}'})
 print(json.dumps(out))
 '''
 
@@ -160,8 +167,8 @@ def _answers(state: Path) -> dict:
 def score(case: dict, answer: Optional[dict]) -> tuple:
     """(what the model said, right or not), against the case's right answer."""
     answer = answer or {}
-    if case['kind'] == 'route':
-        got = str(answer.get('to') or 'new').lstrip('#')
+    if case['kind'] in ('route', 'fold'):
+        got = str(answer.get('to' if case['kind'] == 'route' else 'task') or 'new').lstrip('#')
         return got, got == str(case['expected'])
     got = answer.get('ui') is True
     return got, got == bool(case['expected'])
@@ -237,13 +244,13 @@ def freeze(state: Path, suite: Path, repos, done_tasks=None) -> int:
     tasks to read ui cases from (default: read from GitHub for each repo)."""
     repos = set(repos or ())
     known = {c['id'] for c in load(suite)}
-    rows = route.load(state)
+    rows = route.load(state, folds=True)
     fixed = {r['redirect_of']: r['to'] for r in rows if r.get('redirect_of')}
     new = []
     for r in rows:
         if r.get('redirect_of') or r.get('facts') is None or r['id'] in known or (repos and r['repo'] not in repos):
             continue
-        new.append({'id': r['id'], 'kind': 'route', 'repo': r['repo'], 'from': r.get('from', ''), 'idea': r['idea'], 'facts': r['facts'],
+        new.append({'id': r['id'], 'kind': r.get('kind') or 'route', 'repo': r['repo'], 'from': r.get('from', ''), 'idea': r['idea'], 'facts': r['facts'],
                     'expected': str(fixed.get(r['id'], r['to'])).lstrip('#'), 'at': r.get('at'),
                     'source': 'routes.jsonl' + (' (owner redirect)' if r['id'] in fixed else '')})
     for t in (done_tasks if done_tasks is not None else _done_tasks(sorted(repos))):

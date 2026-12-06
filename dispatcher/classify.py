@@ -60,6 +60,8 @@ def ui_prompt(task) -> str:
 
 def fold_prompt(task, candidates) -> str:
     listed = '\n'.join(f'- #{t.number}: {t.title} :: {t.body[:300].replace(chr(10), " ")}' for t in candidates)
-    return ('A new issue was filed. Is it the same change as one of these open tasks in the same repo, so that it belongs in that task '
-            'and its PR? Only when it is clearly the same work. Answer {"task": <number or null>, "why": "<one short sentence>"}.\n\n'
+    return ('A new issue was filed. Is it the SAME CODE CHANGE as one of these open tasks in the same repo: the same files, module or PR, '
+            'so that its work would be written in that task\'s PR? A shared topic, customer, platform or feature area is not enough (two '
+            'issues that both mention outbound campaigns can be different changes). Answer null unless the new issue\'s work would be '
+            'written in that task\'s PR. Answer {"task": <number or null>, "why": "<one short sentence>"}.\n\n'
             f'New issue #{task.number}: {task.title}\n{task.body[:3000]}\n\nOpen tasks:\n{listed}')

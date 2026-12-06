@@ -184,6 +184,14 @@ class Model(unittest.TestCase):
             check = fold.is_new if last['action'] == 'Fold' else route.needs_intake
             self.assertFalse(check(kid, tasks), path['covers'])
 
+    @unittest.skipUnless((Path.home() / '.agents/skills/statechart/scripts/statechart').is_file() and shutil.which('node'),
+                         'the statechart skill is not installed on this machine')
+    def test_every_function_that_closes_an_issue_is_in_the_model(self):
+        done = subprocess.run([str(Path.home() / '.agents/skills/statechart/scripts/statechart'), 'handlers',
+                               str(MODEL / 'proposed' / 'model.json'), '--root', str(ROOT), '--writes', "issue', 'close'",
+                               'bin/dispatch', 'dispatcher/'], cwd=ROOT, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     @unittest.skipUnless(Path(os.environ.get('TLA2TOOLS', Path.home() / '.dsh/tools/tla2tools.jar')).is_file() and shutil.which('java'),
                          'TLC is not installed on this machine')
     def test_tlc_holds_with_the_fix_and_breaks_without_it(self):

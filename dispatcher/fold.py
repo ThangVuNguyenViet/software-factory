@@ -98,7 +98,11 @@ def hub_files(root: Path) -> Set[str]:
 
 
 def is_new(task, tasks=()) -> bool:
-    return not task.workers and task.step == 'grill' and not task.stopped and not getattr(task, 'separate', False)
+    """A new issue the fold check reads. The owner's `separate` label and a design issue's planned children (it names its parent, or an
+    open issue lists it on a '- #n' line) are never folded: they run as their own task (sf#686, ADR 0030)."""
+    from .ledger import planned_child
+    return (not task.workers and task.step == 'grill' and not task.stopped and not getattr(task, 'separate', False)
+            and not planned_child(task, tasks))
 
 
 def folds(task) -> int:

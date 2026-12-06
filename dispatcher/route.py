@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -68,11 +69,13 @@ def record(state: Path, idea: str, repo: str, to, why: str, origin: str, redirec
     return row
 
 
-def load(state: Path) -> list:
+def load(state: Path, folds: bool = False) -> list:
+    """The routing decisions; with folds, the fold guesses kept beside them too (sf#686)."""
     try:
-        return [json.loads(x) for x in log_path(state).read_text().splitlines() if x.strip()]
+        rows = [json.loads(x) for x in log_path(state).read_text().splitlines() if x.strip()]
     except (OSError, ValueError):
         return []
+    return rows if folds else [r for r in rows if r.get('kind') != 'fold']
 
 
 def stats(state: Path, since: float = 0) -> dict:
@@ -116,18 +119,28 @@ ROUTE_MARK = 'Route: route_'
 def needs_intake(task, tasks=()) -> bool:
     """A new step:grill issue nobody routed yet (audit A4, 6 Dec 2026): filed by code (a retro, a failure, an outcome) or by hand. GOD's own
     filings carry their route id, a design session's children name their parent, and a settled change is already approved."""
-    from .ledger import parent_of
+    from .ledger import parent_of, planned_child
     # a fix issue is never routed: its signature de-duplicates it, and closing it into a session made the next tick file it again
     # (sf#631, #632 on 6 Dec 2026)
     return (not task.workers and task.step == 'grill' and not task.stopped and not task.approvals and 'intake' not in task.artifacts
             and not getattr(task, 'fix', False)
-            and ROUTE_MARK not in (task.body or '') and parent_of(task) is None)
+            and ROUTE_MARK not in (task.body or '') and parent_of(task) is None
+            # the owner's label and a design issue's planned children are never routed: they run as their own task (sf#686, ADR 0030)
+            and not task.separate and not planned_child(task, tasks))
 
 
 def record_redirect(state: Path, task) -> Optional[dict]:
     """The owner reopened an issue the dispatcher closed and labelled it separate (sf#686): his redirect is recorded once against the
     decision it corrects (the intake's route or the fold guess), so the replay bench counts it as the right answer."""
-    return None     # STUB(sf#686): red first
+    if not getattr(task, 'separate', False):
+        return None
+    rows = load(state, folds=True)
+    corrected = {r['redirect_of'] for r in rows if r.get('redirect_of')}
+    origins = (f'intake of #{task.number}', f'fold guess of #{task.number}')
+    last = next((r for r in reversed(rows) if r.get('repo') == task.repo and not r.get('redirect_of') and r.get('from') in origins), None)
+    if last is None or str(last['to']) == 'new' or last['id'] in corrected or task.artifacts.get('redirect-recorded') == last['id']:
+        return None     # never closed, or already recorded
+    return record(state, last['idea'], task.repo, 'new', 'owner reopened with separate', 'owner', redirect_of=last['id'], kind=last.get('kind'))
 
 
 def open_deep_dives(state: Path, repo: Optional[str] = None, status: Callable = None, warm_minutes: int = 60, now=None) -> list:
@@ -165,20 +178,38 @@ def open_deep_dives(state: Path, repo: Optional[str] = None, status: Callable = 
     return out
 
 
+def fold_facts(candidates) -> list:
+    """The open tasks a fold guess saw, as a routes.jsonl row keeps them."""
+    return [{'number': t.number, 'title': t.title, 'body': (t.body or '')[:300]} for t in candidates]
+
+
+def fold_prompt_for(row: dict) -> str:
+    """The fold question a recorded fold guess (origin 'fold guess of #n') is asked again with."""
+    from types import SimpleNamespace
+    from .classify import fold_prompt
+    title, _, body = row['idea'].partition('\n')
+    number = int(re.search(r'#(\d+)', row.get('from', '')).group(1))
+    return fold_prompt(SimpleNamespace(number=number, title=title, body=body), [SimpleNamespace(**f) for f in row['facts']])
+
+
 def replay(state: Path, ask: Callable[[str], dict]) -> dict:
     """The replay judge for routing (owner, 6 Dec 2026): each recorded decision is asked again with the facts it saw and the current
     guidance. The right answer is the owner's redirect when he made one, else the recorded decision. Per decision type (to an open
-    session, new): how many, how many the model gets right, and the misses."""
-    rows = load(state)
+    session, new, fold: the fold guess): how many, how many the model gets right, and the misses."""
+    rows = load(state, folds=True)
     fixed = {r['redirect_of']: r['to'] for r in rows if r.get('redirect_of')}
     out = {}
     for r in rows:
         if r.get('redirect_of') or r.get('facts') is None:
             continue
         right = fixed.get(r['id'], r['to'])
-        kind = 'new' if right == 'new' else 'open session'
         title, _, body = r['idea'].partition('\n')
-        got = str((ask(prompt(title, body, r['facts'])) or {}).get('to') or 'new').lstrip('#')
+        if r.get('kind') == 'fold':      # the fold guess (sf#686), asked again with the open tasks it saw
+            kind = 'fold'
+            got = str((ask(fold_prompt_for(r)) or {}).get('task') or 'new').lstrip('#')
+        else:
+            kind = 'new' if right == 'new' else 'open session'
+            got = str((ask(prompt(title, body, r['facts'])) or {}).get('to') or 'new').lstrip('#')
         row = out.setdefault(kind, {'cases': 0, 'right': 0, 'misses': []})
         row['cases'] += 1
         if got == str(right):

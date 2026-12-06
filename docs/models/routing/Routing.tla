@@ -7,6 +7,8 @@
 \* outside: bin/dispatch#answer_rework - closes a task the owner ended at its rework cap, past the new-issue step
 \* outside: dispatcher/ledger.py#finish - closes a task that merged or ended, past the new-issue step
 \* outside: dispatcher/workers.py#start - starting the issue's own design session is modelled as StartOwn
+\* Remake today/ and proposed/: statechart Routing.tla --config <today|proposed>.cfg --view view.mjs --out <dir>, then copy model.json,
+\* paths.json, chart.mmd, report.md and chart.lifecycle.json; tests/test_route_separate.py runs TLC and replays them.
 EXTENDS Naturals
 CONSTANT FIXED
 VARIABLES status, separate, planned, reopens, closedWhileSeparate, closedWhilePlanned
