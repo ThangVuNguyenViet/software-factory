@@ -60,6 +60,18 @@ _Avoid_: ticket (a ticket may hold several slices), task
 The fact, read from git, that a test the PR adds failed at the commit that added it for the behaviour (not for a missing import or name) and passes at the head; the PR body's Red section names each test and its failing output.
 _Avoid_: test report, coverage
 
+**Delivery**:
+One batch of Orca mail handed to GOD's chat at once; it can hold several mails from several workers (a status mail never wakes anyone, so it rides along with the next mail that does). The dispatcher reads every mail in a delivery, in order (owner, 6 Dec 2026, sf#656).
+_Avoid_: message (for the whole batch)
+
+**Stop report**:
+Orca's mail "Worker stopped without reporting": a worker's turn ended and no worker_done came. A first stop report with no Waiting note asks the worker once; only a second silent one files a fix issue (owner, 6 Dec 2026, sf#656).
+_Avoid_: crash, failure
+
+**Waiting note**:
+A status mail whose subject starts with "Waiting:", sent by a worker just before it ends a turn to wait on a long run; a stop report for that worker in the next 6 hours is no news.
+_Avoid_: heartbeat
+
 **Verifier**:
 A fresh agent, never the author, that checks a PR's patch on the real app and reports a verdict for that patch.
 _Avoid_: critic, reviewer (when meaning this independent check)
