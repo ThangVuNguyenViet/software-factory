@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import focus
+from . import askgrill, focus
 
 LONG_WAIT = 3600            # an ask opened and not answered after this long is listed as over an hour
 REOPEN_EVERY = 24 * 3600    # the waiting list opens itself again this often while anything waits
@@ -190,90 +190,10 @@ STYLE = ('<meta name="viewport" content="width=device-width,initial-scale=1"><st
          'border:1px solid var(--rule);border-radius:8px;padding:8px}.about{margin:16px 0}.about summary{font-weight:600;cursor:pointer}'
          '.visual{width:100%;height:78vh;border:1px solid var(--rule);border-radius:8px;margin:12px 0;background:var(--panel)}</style>')
 
-OPEN_ORCA = '''<p><button class="grill-btn" id="orca">Open in Orca</button> <span id="orca-said"></span></p>
-<script>document.getElementById('orca').onclick=function(){fetch(location.pathname+'/open-worker',{method:'POST'}).then(function(r){return r.json()}).then(function(j){
-document.getElementById('orca-said').textContent=j.message||j.error})}</script>'''
-
-ANSWER_JS = '''<script>function send(label,text){var s=document.getElementById('said');s.textContent='Sending';
-fetch(location.pathname+'/answer',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({label:label,text:text||''})})
-.then(function(r){return r.json()}).then(function(j){s.textContent=j.message||j.error;if(j.ok)document.querySelectorAll('button.opt,#free-send').forEach(function(b){b.disabled=true})})
-.catch(function(e){s.textContent='Not sent: '+e})}
-document.querySelectorAll('button.opt').forEach(function(b){b.onclick=function(){send(b.dataset.label,document.getElementById('free')?document.getElementById('free').value:'')}});
-var fs=document.getElementById('free-send');if(fs)fs.onclick=function(){var t=document.getElementById('free').value;if(t.trim())send('Text',t)}</script>'''
-
-
 def about(task) -> dict:
     """What the task is, from the issue's own words, shown on every ask (owner, 5 Dec 2026: never a question with no context)."""
     text = re.sub(r'<!--.*?-->', '', task.body or '', flags=re.S).strip()
     return {'title': task.title, 'step': task.step, 'body': text[:6000] + ('…' if len(text) > 6000 else '')}
-
-
-def _inline(text: str) -> str:
-    t = html.escape(text)
-    t = re.sub(r'`([^`]+)`', r'<code>\1</code>', t)
-    t = re.sub(r'\*\*([^*]+)\*\*', r'<b>\1</b>', t)
-    return re.sub(r'\[([^\]]+)\]\((https?://[^)\s]+)\)', r'<a href="\2" target="_blank">\1</a>', t)
-
-
-def _md(body: str) -> str:
-    """The issue's markdown as readable HTML: headings, lists, bold, code, links (the page shows the content, never only a link)."""
-    out, items = [], []
-    def flush():
-        if items:
-            out.append('<ul>' + ''.join(f'<li>{_inline(i)}</li>' for i in items) + '</ul>')
-            items.clear()
-    for block in re.split(r'\n\s*\n', body.strip()):
-        for line in block.split('\n'):
-            m = re.match(r'\s*(?:[-*]|\d+[.)])\s+(.*)', line)
-            if m:
-                items.append(m.group(1)); continue
-            if items and line.startswith('  '):
-                items[-1] += ' ' + line.strip(); continue
-            flush()
-            h = re.match(r'(#{1,6})\s+(.*)', line)
-            if h:
-                out.append(f'<h3>{_inline(h.group(2))}</h3>')
-            elif line.strip():
-                out.append(f'<p>{_inline(line.strip())}</p>')
-        flush()
-    return ''.join(out)
-
-
-def _about_html(ask: dict) -> str:
-    a = ask.get('about') or {}
-    if not a.get('body'):
-        return ''
-    e = html.escape
-    paras = _md(a['body'])
-    return (f'<details class="about" open><summary>What this task is: {e(a.get("title", ""))} (now at {e(a.get("step") or "?")})</summary>'
-            f'{paras}</details>')
-
-
-def _visual_html(ask: dict) -> str:
-    if ask.get('visual_url'):         # a served prototype or page: shown on the page itself, not behind a link
-        u = html.escape(ask['visual_url'], quote=True)
-        return f'<iframe class="visual" src="{u}"></iframe><p class="small"><a href="{u}" target="_blank">Open it full screen</a></p>'
-    if not ask.get('visual'):
-        return ''
-    return f'<iframe class="visual" sandbox="allow-scripts" srcdoc="{html.escape(ask["visual"], quote=True)}"></iframe>'
-
-
-def render_ask(ask: dict) -> str:
-    e = html.escape
-    if ask.get('answered'):
-        body = f'<p class="said">Answered: {e(ask["answered"]["label"])}.</p>'
-    else:
-        rec = ask.get('recommended', 0)
-        opts = ''.join(f'<button class="opt{" rec" if i == rec else ""}" data-label="{e(o["label"])}"><span class="k">{chr(65 + i)}</span><span>'
-                       f'{"<div class=tag>Recommended</div>" if i == rec else ""}<b>{e(o["label"])}</b>'
-                       f'{"<div class=pick-if>" + ("" if i == rec else "<b>Pick this if:</b> ") + e(o["detail"]) + "</div>" if o.get("detail") else ""}</span></button>'
-                       for i, o in enumerate(ask['options']))
-        free = '<p><textarea id="free" rows="4" placeholder="Or write your answer"></textarea><button class="grill-btn" id="free-send">Send answer</button></p>' if ask.get('free_text') else ''
-        body = '<div class="opts">' + opts + '</div>' + free + '<div class="said" id="said"></div>' + ANSWER_JS
-    links = ''.join(f'<li><a href="{e(l["url"])}" target="_blank">{e(l["label"])}</a></li>' for l in ask.get('links', []))
-    return (f'<!doctype html><html class="grill-base"><meta charset="utf-8"><title>{e(ask["question"])}</title>{STYLE}<div class="card"><h2>{e(ask["question"])}</h2>'
-            f'<div class="ctx body">{e(ask.get("context", ""))}</div>{_visual_html(ask)}{_about_html(ask)}{"<ul>" + links + "</ul>" if links else ""}'
-            f'{OPEN_ORCA if ask.get("task") else ""}{body}</div><p class="small"><a href="../">Everything waiting on you</a></p>')
 
 
 def render_list(data: dict, now: Optional[float] = None) -> str:
@@ -344,7 +264,14 @@ class AskServer:
                 ask = load(outer.state, m.group(1)) if m else None
                 if ask is None:
                     return self._send(404, b'not found', 'text/plain')
-                self._send(200, render_ask(ask).encode())
+                try:            # one template: the ask is a one-question grill-with-ui session (owner, 6 Dec 2026)
+                    to = askgrill.url(outer.state, ask)
+                except (RuntimeError, OSError) as err:
+                    return self._send(503, f'The page did not start: {err}'.encode(), 'text/plain; charset=utf-8')
+                self.send_response(302)
+                self.send_header('location', to)
+                self.send_header('content-length', '0')
+                self.end_headers()
 
             def do_POST(self):
                 rel = self._rel() or ''
@@ -382,15 +309,34 @@ class AskServer:
         tmp.write_text(json.dumps({'url': self.url, 'pid': os.getpid(), 'code': _code_stamp()}))
         tmp.replace(info_file(self.state))
 
+    def pump(self) -> None:
+        """Carry the grill pages' answers to the dispatcher; stop a page's server once its ask is answered."""
+        for ask in all_asks(self.state):
+            if not askgrill.session_dir(self.state, ask).exists():
+                continue
+            if ask.get('answered'):
+                askgrill.stop(self.state, ask)
+                continue
+            try:
+                askgrill.pump(self.state, ask, self.on_answer)
+            except (OSError, ValueError, KeyError) as err:     # one broken session never stops the others
+                print(f'dispatch: ask page {ask["id"]}: {err}', flush=True)
+
+    def _pump_forever(self) -> None:
+        while True:
+            self.pump()
+            time.sleep(1)
+
     def run(self) -> None:
         self.announce()
+        threading.Thread(target=self._pump_forever, daemon=True).start()
         self.httpd.serve_forever(poll_interval=0.5)
 
 
 def _code_stamp() -> str:
     """The page code's version: askpage.py and grill.css, so a server started before a change is replaced."""
     here = Path(__file__).resolve()
-    return f'{int(here.stat().st_mtime)}:{int((here.parent.parent / "review" / "grill.css").stat().st_mtime)}'
+    return f'{int(here.stat().st_mtime)}:{int((here.parent / "askgrill.py").stat().st_mtime)}:{int((here.parent.parent / "review" / "grill.css").stat().st_mtime)}'
 
 
 def ensure_server(state, argv: list, wait: float = 10.0) -> str:

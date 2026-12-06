@@ -222,7 +222,7 @@ CRITIC_CHILD = ('Your critic decision was big, so the PR gets one independent re
                 'problem you cannot fix, run `bin/dispatch verify-failed {repo}#{n} --why "<what failed>"`.\n')
 
 ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card: run `bin/dispatch ask <task> --question "<one line ending in ?>" '
-             '--option "<recommended> (recommended) | <what it leads to>" --option "<choice> | <what it leads to>" --context "<what is being decided and why now, what you found>" [--visual <html file>] --worker <your dispatch id>` (2 to 4 --option flags, recommended first). Conflicts, rebases, lockfiles, CI flakes and docs-only merges are never his: handle them yourself. Never ask without context; show it as a picture (a prototype, an archify graph) when one fits, else in words. It opens a page '
+             '--option "<recommended> (recommended) | <what it leads to>" --option "<choice> | <what it leads to>" --context "<what is being decided and why now, what you found>" [--visual <html file>] --worker <your dispatch id>` (2 to 4 --option flags, recommended first). Conflicts, rebases, lockfiles, CI flakes and docs-only merges are never his: handle them yourself. Write the question and context for the owner in product words (what is being decided and what each choice does to the product); file, function and command names go only on a last Refs line, and only this task's context goes on the page. Never ask without context; show it as a picture (a prototype, an archify graph) when one fits, else in words. It opens a page '
              'in his Chrome and his answer comes back to you as a message; end your turn and wait for it. `orca orchestration ask` is for agent-to-agent questions only.\n')
 
 

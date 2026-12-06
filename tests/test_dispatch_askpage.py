@@ -68,17 +68,33 @@ class Pages(unittest.TestCase):
         self.assertTrue(askpage.claim('x'))
         askpage.release('x')
 
+    def test_an_answer_on_the_grill_page_reaches_the_dispatcher_once(self):
+        from dispatcher import askgrill
+        ask = self.ask(task='a/b#1')
+        session = askgrill.create(self.state, ask)
+        got = []
+        send = {'seq': 1, 'type': 'send', 'actions': [{'type': 'thread', 'q': 'q1', 'text': 'why now?'},
+                                                      {'type': 'answer', 'q': 'q1', 'kind': 'option', 'option': 'B'}]}
+        (session / 'events.jsonl').write_text(json.dumps(send) + '\n')
+        on = lambda i, label, text: got.append((i, label)) or {'ok': True, 'message': 'Done: No.'}
+        self.assertTrue(askgrill.pump(self.state, ask, on))
+        self.assertFalse(askgrill.pump(self.state, ask, on))
+        self.assertEqual(got, [(ask['id'], 'No')])
+        st = json.loads((session / 'state.json').read_text())
+        self.assertEqual(st['questions'][0]['status'], 'answered')
+        self.assertEqual([m['text'] for m in st['questions'][0]['thread']], ['why now?', 'Done: No.'])
+
     def test_a_send_back_may_be_asked_again_when_the_task_stops_again(self):
         first = self.ask(now=1000)
         askpage.mark_answered(self.state, first['id'], 'Send back')
         self.assertIsNotNone(self.ask(now=2000))
 
     def test_the_page_shows_the_recommended_option_first_and_a_text_box_for_questions(self):
-        page = askpage.render_ask(self.ask(free_text=True, task='a/b#1'))
-        self.assertRegex(page, r'class="opt rec"[^>]*><span class="k">A</span><span><div class=tag>Recommended</div><b>Yes</b>')   # grill's card (one style)
-        self.assertIn('id="free"', page)
-        self.assertIn('Open in Orca', page)
-        self.assertLess(page.index('Yes'), page.index('No'))
+        from dispatcher import askgrill
+        q = json.loads((askgrill.create(self.state, self.ask(free_text=True, task='a/b#1')) / 'state.json').read_text())['questions'][0]
+        self.assertEqual([o['k'] for o in q['options']], ['A', 'B'])
+        self.assertTrue(q['options'][0]['text'].startswith('**Yes**'))
+        self.assertEqual(q['rec']['option'], 'A')
 
     def test_waiting_list_names_what_has_waited_over_an_hour(self):
         a = self.ask()
@@ -220,8 +236,9 @@ class Cli(Dispatch):
         ref = {**worker('build', 'build'), 'sent': ['build']}
         self.seed(issue(step='build', labels=['approved:grill'], comments=[block([ref], {'pr': '12'}), *[fail(n) for n in range(3)]]), prs={'12': pr()})
         self.run_cli('tick')
-        page = askpage.render_ask(self.asks()[0])
-        self.assertIn('What this task is', page)
+        from dispatcher import askgrill
+        body = json.loads((askgrill.create(self.home, self.asks()[0]) / 'state.json').read_text())['questions'][0]['body']
+        self.assertIn(f'Refs: [{REPO}#7', body)
 
     def test_a_worker_question_on_the_issue_opens_a_page_and_the_answer_comes_back(self):
         marker = f'{ledger.ASK_MARK}abc123 -->\n' + json.dumps({'question': 'Use port 80?', 'options': ['Yes (recommended)', 'No'], 'worker': 'ctx_abc123def456'})
@@ -288,10 +305,10 @@ class Cli(Dispatch):
         self.run_cli('ask', f'{REPO}#7', '--question', 'Which colour?', '--options', 'Blue (recommended) | logo,Red | louder',
                      '--context', CONTEXT, '--visual', str(vis), '--worker', 'ctx_abc123def456')
         self.run_cli('tick')
-        page = askpage.render_ask(next(a for a in self.asks() if a['kind'] == 'ask'))
-        self.assertIn('The header uses the brand colour', page)
-        self.assertIn('class="visual"', page)
-        self.assertIn('What this task is', page)
+        from dispatcher import askgrill
+        session = askgrill.create(self.home, next(a for a in self.asks() if a['kind'] == 'ask'))
+        self.assertIn('The header uses the brand colour', (session / 'state.json').read_text())
+        self.assertIn('<svg id="graph">', (session / 'review' / 'index.html').read_text())
 
     def test_an_escalation_for_a_task_waiting_on_an_owner_page_is_dropped(self):
         ref = worker('grill', 'grill')

@@ -1,6 +1,7 @@
 """One style for every owner page (owner, 5 Dec 2026: "CONSOLIDATE BACK TO ALL 1 style. NO MORE CUSTOM CSS"). Colours and fonts live
 only in grill.css, grill-with-ui's stylesheet; review/grill.css is this repo's copy of it. Every generator of an owner page is scanned."""
 
+import json
 import os
 import re
 import unittest
@@ -37,24 +38,33 @@ class OneStyle(unittest.TestCase):
         self.assertEqual((ROOT / 'review' / 'grill.css').read_text(), skill.read_text(),
                          'review/grill.css differs from grill-with-ui; copy it over (sf-install does)')
 
-    def test_ask_pages_carry_grill_css(self):
-        from dispatcher import askpage
-        page = askpage.render_ask({'question': 'Merge?', 'context': 'x', 'options': [{'label': 'Merge', 'detail': 'ships'},
-                                   {'label': 'Hold', 'detail': 'later'}], 'recommended': 0})
-        self.assertIn('--bg:', page)
-        self.assertIn('Pick this if:', page)
-        self.assertIn('class="opt rec"', page)
+    def test_an_ask_is_a_grill_with_ui_session(self):
+        # owner, 6 Dec 2026: "does it invent its own template?": one template, grill-with-ui's page, not only its stylesheet
+        import tempfile
+        from dispatcher import askgrill, askpage
+        self.assertFalse(hasattr(askpage, 'render_ask'))
+        with tempfile.TemporaryDirectory() as d:
+            ask = {'id': 'a1', 'question': 'Merge?', 'context': 'x', 'task': 'o/r#3', 'about': {'title': 'Login'},
+                   'options': [{'label': 'Merge', 'detail': 'ships'}, {'label': 'Hold', 'detail': 'later'}], 'recommended': 0}
+            st = json.loads((askgrill.create(d, ask) / 'state.json').read_text())
+            q = st['questions'][0]
+            self.assertEqual((q['title'], q['rec']['option'], q['options'][1]['pickIf']), ('Merge?', 'A', 'later'))
+            self.assertIn('Refs: [o/r#3: Login](https://github.com/o/r/issues/3)', q['body'])
 
 
 class Context(unittest.TestCase):
-    """Every question shows its context on the page, never only a link to it (owner, 5 Dec 2026)."""
-    def test_the_prototype_and_the_issue_are_on_the_page(self):
-        from dispatcher import askpage
-        page = askpage.render_ask({'question': 'Build it?', 'context': 'x', 'options': [{'label': 'Go', 'detail': ''}], 'recommended': 0,
-                                   'visual_url': 'http://127.0.0.1:5190/',
-                                   'about': {'title': 'T', 'step': 'prototype-gate', 'body': '## Scope\n\n- **one** `thing`\n- two'}})
-        self.assertIn('<iframe class="visual" src="http://127.0.0.1:5190/"', page)
-        self.assertIn('<h3>Scope</h3><ul><li><b>one</b> <code>thing</code></li><li>two</li></ul>', page)
+    """Every question shows its context on the page (owner, 5 Dec 2026), and only the task it is about (6 Dec 2026)."""
+    def test_the_prototype_is_the_page_body_beside_the_question(self):
+        import tempfile
+        from dispatcher import askgrill
+        with tempfile.TemporaryDirectory() as d:
+            ask = {'id': 'a2', 'question': 'Build it?', 'context': 'x', 'options': [{'label': 'Go', 'detail': ''}, {'label': 'Change', 'detail': 'y'}],
+                   'recommended': 0, 'visual_url': 'http://127.0.0.1:5190/', 'about': {'title': 'T', 'body': '```\ntick log\n```'}}
+            session = askgrill.create(d, ask)
+            self.assertIn('src="http://127.0.0.1:5190/"', (session / 'review' / 'index.html').read_text())
+            st = (session / 'state.json').read_text()
+            self.assertIn('"review"', st)
+            self.assertNotIn('tick log', st)
 
     def test_every_owner_gate_ask_carries_the_issue(self):
         text = (ROOT / 'bin' / 'dispatch').read_text()
