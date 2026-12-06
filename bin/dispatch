@@ -175,11 +175,11 @@ def housekeeping(config, root: Path, dry_run: bool = False) -> None:
         outcomes_and_trust(config, root)    # outcome checks a day and a week after each merge; earned autonomy
     except (ledger.GhError, OSError) as err:
         print(f'dispatch: outcomes: {err}', file=sys.stderr, flush=True)
-    try:
-        if weekly.run(config, root, ask_argv(root), small_max=_critic_small_max()):    # #652: the weekly metrics page and its three problems
+    try:    # sf#652: the weekly metrics page and its three problems, only where the dispatcher's loop runs (the owner's Mac)
+        if host.fresh(root) and weekly.run(config, root, ask_argv(root), small_max=_critic_small_max()):
             print(json.dumps({'action': 'weekly-metrics'}))
-    except (ledger.GhError, OSError) as err:
-        print(f'dispatch: weekly: {err}', file=sys.stderr, flush=True)
+    except Exception as err:        # noqa: BLE001 - the metrics never stop housekeeping
+        print(f'dispatch: weekly: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
     try:
         if wiki.run(config, root):          # #562: GOD's memory wiki is linted once a week, as code
             print(json.dumps({'action': 'wiki-lint'}))

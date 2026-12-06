@@ -237,9 +237,9 @@ def render(data: dict, problems: list) -> str:
     routing = '' if not routed and not cases else (f'<h2>Routing</h2><p>GOD sent {rt.get("routed_to_open_session", 0)} ideas to an open design session and started {rt.get("new_session", 0)} new; '
                f'you redirected {rt.get("redirected_by_owner", 0)}.' + (f' The replay judge agrees with {right} of {cases} past decisions.' if cases else '') + '</p>')
     failed = ''.join(f'<tr><td>{e(k)}</td><td>{v}</td></tr>' for k, v in data['failed'].items())
-    tables = (f'<h2>Per repo</h2><div class="scroll"><table><tr><th>Repo</th><th>Merged</th><th>Autonomy</th><th>Cycle median / p90</th>'
+    tables = ('<h2>Per repo</h2><div class="scroll"><table><tr><th>Repo</th><th>Merged</th><th>Autonomy</th><th>Cycle median / p90</th>'
               + ('<th>Cost per PR (median)</th>' if has_cost else '') +
-              f'<th>Flow efficiency / without your wait</th><th>First-time-right spec / merge / CI</th>'
+              '<th>Flow efficiency / without your wait</th><th>First-time-right spec / merge / CI</th>'
               + ('<th>Outcomes after 1 and 7 days</th>' if has_out else '') + f'</tr>{"".join(rows)}</table></div>'
               f'<h2>Time in each step, median / p90</h2><ol class="flow">{flow}</ol><div class="scroll"><table><tr><th>Repo</th>'
               + ''.join(f'<th>{e(s)}</th>' for s in order) + f'</tr>{"".join(steps_rows)}</table></div>') if rows else ''

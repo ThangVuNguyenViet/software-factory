@@ -27,7 +27,7 @@ import re
 import statistics
 import time
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Iterable, List
 
 SPEND = re.compile(r'^Spend: session (\S+) on (\S+) \(([^)]*)\): ([\d,]+) tokens, \$([\d.]+)', re.M)
 MOVE = re.compile(r'^dispatch: (\S+) -> (\S+):')
