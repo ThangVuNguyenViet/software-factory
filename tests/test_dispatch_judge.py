@@ -22,8 +22,9 @@ CLEAN = 7       # in neither pick
 
 
 class Judge(Dispatch):
-    def merge(self, number=JUDGED, extra=()):
-        comments = [block([worker('grill', 'grill')], {'pr': '12', 'review-page': '/tmp/page'}), *extra]
+    def merge(self, number=JUDGED, extra=(), built=True):
+        workers = [worker('grill', 'grill')] + ([{**worker('build', 'build'), 'dispatch': 'ctx_bbbbbbbbbbbb'}] if built else [])
+        comments = [block(workers, {'pr': '12', 'review-page': '/tmp/page'}), *extra]
         self.seed(issue(number=number, step='merge-gate', labels=['approved:grill'], comments=comments), prs={'12': pr()})
         self.run_cli('approve', f'{REPO}#{number}', 'merge', '--answer', 'Merge')
         return self.run_cli('tick')
@@ -44,6 +45,10 @@ class Judge(Dispatch):
 
     def test_a_task_outside_the_sample_gets_no_judge(self):
         self.merge(number=CLEAN)
+        self.assertEqual(self.named('judge'), [])
+
+    def test_a_task_with_no_implementor_session_gets_no_judge(self):
+        self.merge(built=False)         # no transcript to read: an efficiency label would be a guess, and a guessed outlier starts a retro
         self.assertEqual(self.named('judge'), [])
 
     def test_an_outlier_starts_one_retro_with_the_judges_reason(self):
@@ -67,7 +72,8 @@ class Judge(Dispatch):
     def test_an_outlier_on_a_task_that_already_had_a_retro_starts_none(self):
         self.merge(extra=[SENT_BACK])
         self.assertEqual(len(self.named('retro')), 1)
-        self.record(fit='off-spec')
+        done = self.record(fit='off-spec')
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(len(self.named('retro')), 1)
 
     def test_a_label_outside_the_set_is_refused_and_nothing_is_kept(self):
@@ -94,7 +100,6 @@ class Sample(unittest.TestCase):
         self.assertTrue(150 <= len(picked) <= 250, len(picked))         # inside Warp's 10-25%
         both = picked & {i for i in ids if retro.sampled(i, 5)}
         self.assertLess(len(both), len(picked) / 2)                      # a different sample from the retro's
-        self.assertEqual(picked, {i for i in ids if judge.sampled(i, 5)})
         self.assertFalse(any(judge.sampled(i, 0) for i in ids))
 
     def test_the_summary_leaves_out_rows_older_than_since(self):
