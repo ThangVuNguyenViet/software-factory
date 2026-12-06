@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib
 import os
+import time
+import json
 import sys
 
 NEEDED = ('yaml', 'plistlib')
@@ -44,10 +46,30 @@ def research_check(worker, run=None) -> list:
         why = (done.stderr or done.stdout or '').strip().splitlines()[-1:] if not ok else []
     except (OSError, subprocess.TimeoutExpired) as err:
         ok, why = False, [str(err)]
+    mark = research_down_file()
     if ok:
+        mark.unlink(missing_ok=True)
         return []
-    return [f'research: agy {worker.model} does not answer ({(why[0] if why else "no output")[:120]}); design sessions use the '
-            f'pi-subagents researcher on Sonnet until it does']
+    line = (f'research: agy {worker.model} does not answer ({(why[0] if why else "no output")[:120]}); design sessions use the '
+            f'pi-subagents researcher on Sonnet until it does')
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text(json.dumps({'at': time.time(), 'line': line}))
+    return [line]
+
+
+def research_down_file():
+    from pathlib import Path
+    state = os.environ.get('GOD_STATE_DIR') or Path(os.environ.get('GOD_HOME') or Path.home() / '.orca/bots/god') / 'state'
+    return Path(state) / 'research-down.json'
+
+
+def research_down(max_age: float = 36 * 3600) -> bool:
+    """The last probe found agy failing (both Antigravity accounts banned, 6 Dec 2026): briefs then name only the Sonnet researcher, so no
+    session starts an agy worker that stalls on a 403."""
+    try:
+        return time.time() - json.loads(research_down_file().read_text())['at'] < max_age
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def renamed_repos(repos, gh=None) -> list:

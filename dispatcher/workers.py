@@ -166,6 +166,10 @@ RESEARCH_BRIEF = ('Research and scouting run as Antigravity sessions on the Mac 
                   'pi-subagents researcher instead, so the design session never stalls.\n')
 
 
+SONNET_BRIEF = ('Research and scouting: the Antigravity research agent does not answer right now (`dispatch doctor` says why). Use the '
+                'pi-subagents researcher on Sonnet for each question, several in parallel when they are independent; never start an agy worker.\n')
+
+
 ELSEWHERE_BRIEF = ('Research and scouting: this session runs on {here}, and the Antigravity research agent runs only on {there} (agy is '
                    'installed there only, and this machine\'s Orca cannot place a worker there). Use the pi-subagents researcher for '
                    'research and scouting here, and say on the grill page that the research was done without Antigravity.\n')
@@ -177,6 +181,9 @@ def research_line(config=None, machine: str = 'local') -> str:
         w = (config or stepmod.load_config()).worker_for('research')
     except (stepmod.ConfigError, OSError):
         w = stepmod.Worker(agent='antigravity', model='gemini-4-hydrogen-high', effort=None, machine='local')
+    from . import doctor
+    if w.agent == 'antigravity' and doctor.research_down():
+        return SONNET_BRIEF
     there = w.machine or 'local'
     if machine != there:        # brother-vm's Orca knows no server for the Mac (6 Dec 2026): a VM session cannot start an agy worker
         return ELSEWHERE_BRIEF.format(here=machine, there='the Mac' if there == 'local' else there)
@@ -222,7 +229,7 @@ CRITIC_CHILD = ('Your critic decision was big, so the PR gets one independent re
                 'problem you cannot fix, run `bin/dispatch verify-failed {repo}#{n} --why "<what failed>"`.\n')
 
 ASK_BRIEF = ('A question for the owner is never an Orca ask or a Needs-you card: run `bin/dispatch ask <task> --question "<one line ending in ?>" '
-             '--option "<recommended> (recommended) | <what it leads to>" --option "<choice> | <what it leads to>" --context "<what is being decided and why now, what you found>" [--visual <html file>] --worker <your dispatch id>` (2 to 4 --option flags, recommended first). Conflicts, rebases, lockfiles, CI flakes and docs-only merges are never his: handle them yourself. Write the question and context for the owner in product words (what is being decided and what each choice does to the product); file, function and command names go only on a last Refs line, and only this task's context goes on the page. Never ask without context; show it as a picture (a prototype, an archify graph) when one fits, else in words. It opens a page '
+             '--option "<recommended> (recommended) | <what it leads to>" --option "<choice> | <what it leads to>" --context "<what is being decided and why now, what you found>" [--visual <html file>] --worker <your dispatch id>` (2 to 4 --option flags, recommended first). Conflicts, rebases, lockfiles, CI flakes and docs-only merges are never his: handle them yourself. Write the question and context for the owner in product words (what is being decided and what each choice does to the product); file, function and command names go only on a last Refs line, and only the context of this task goes on the page. Never ask without context; show it as a picture (a prototype, an archify graph) when one fits, else in words. It opens a page '
              'in his Chrome and his answer comes back to you as a message; end your turn and wait for it. `orca orchestration ask` is for agent-to-agent questions only.\n')
 
 
