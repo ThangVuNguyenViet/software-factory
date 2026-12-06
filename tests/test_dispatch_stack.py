@@ -249,5 +249,21 @@ class ProseThroughTheTick(ThroughTheTick):
         self.assertEqual(len(stacked), 1)
         self.assertIn('--base me/b', Path(stacked[0][stacked[0].index('--body-file') + 1]).read_text())
 
+
+class FileChangeStatesItsEdges(Dispatch):
+    CHANGE = "Similar items for the catalogue. Builds on #10's embeddings: start after #10's PR merges."
+
+    def test_prose_without_blocked_by_is_refused_and_the_flag_writes_the_edge(self):
+        self.seed(tracer_issue(number=10, step='build', body='The base.'))
+        refused = self.run_cli('file-change', self.CHANGE, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa')
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('--blocked-by #10', refused.stdout)
+        self.assertEqual(len(self.db()['issues']), 1)
+        filed = self.run_cli('file-change', self.CHANGE, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--blocked-by', '#10')
+        self.assertEqual(filed.returncode, 0, filed.stderr)
+        made = self.db()['issues'][-1]
+        self.assertEqual(stack.from_body(ledger.Task(id='acme/app#11', repo='acme/app', number=11, title='', body=made['body'], step='grill',
+                                                     ui=False, approvals=frozenset())), ['acme/app#10'])
+
 if __name__ == '__main__':
     unittest.main()
