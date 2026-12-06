@@ -13,7 +13,7 @@
 //   Screens (only with DIR/screens.json: {"pairs":[{"scenario","viewport","before","after"}],"flow":"<mermaid>"}): before/after pictures
 //   with a draggable slider, and the screen-flow graph; and System: the graphs on the left and a diff panel on the right (stacked on a
 //   narrow screen), with one coverage caption. A change with no graph in system.md gets a one-node graph claiming every non-UI file.
-// The head SHA also goes into <meta name="pr-head">, which the gate (libexec/pr-ready) reads; it is not shown.
+// The head SHA also goes into <meta name="pr-head">, which the review page reads; it is not shown.
 // Clicking a node, or its chip under the graph, shows the hunks it claims, file by file with their line ranges; clicking it again clears
 // the panel. Every non-UI hunk no node claims is in the "Other changes" chip, so every non-UI change is reachable from a node; UI hunks
 // (ui/references.mjs uiGlob, on the project's ship.json `ui` at the head) are only counted: "N UI hunks, see the screens".

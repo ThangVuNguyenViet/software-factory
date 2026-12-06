@@ -9,6 +9,6 @@ When an open PR already carries this ticket, work on its branch: push your commi
 - An issue (`source: github`): read it with `gh issue view <path> --comments`, then claim it with `gh issue edit <path> --add-assignee @me`. Put `Closes <path>` in the PR's body, so work blocked by this ticket can stack on its branch.
 - A legacy file (`source: file`): never edit it. File an issue titled `<title> (ticket <number>)` in its repository, which carries it from then on, and claim that issue. Name the issue in `Ticket:`.
 
-Build it, then follow the project's worker rules to the owner's review: the visual review page, `bin/ship --pr <N> --page <page>` (it posts the page and its local Merge link to this thread and runs `bin/ship gate`); once its gate passes it starts the one code review of the head. Never merge: the owner merges from the page's local Merge link.
+Build it, then follow the project's worker rules to the owner's review: the visual review page (`bin/ship review-page review`, the review-artifact skill) after `bin/ship gate` passes. Never merge: the owner decides on the review page.
 
 Take every routine step in the routine below yourself: filing and linking issues, keeping statuses true, cleanup. Live proofs on production, production deploys, canaries and `.env` stay with the owner: label such a ticket `ready-for-human` with the exact step and stop. A status change is an issue update, never a commit.

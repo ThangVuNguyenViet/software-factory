@@ -3,8 +3,8 @@
 # bin/* is a glob so a new script needs no edit here; a hand-kept list made every two PRs that added a script conflict (#50, #54).
 # The excluded files are shell scripts and data; a new shell script or data file in bin/ or libexec/ goes in extend-exclude.
 extend-exclude = [
-  "libexec/agent-skills", "libexec/check-explainer", "libexec/gh-agent", "libexec/review-page",
-  "libexec/ship-publish", "libexec/sync-main", "libexec/ui-audit", "libexec/ui-references",
+  "libexec/agent-skills", "libexec/gh-agent", "libexec/review-page",
+  "libexec/sync-main",
 ]
 include = [
   "bin/*",

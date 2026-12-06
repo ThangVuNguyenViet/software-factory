@@ -46,17 +46,10 @@ export const CORE = [
   'ship',
   'loop',
   'bin/ship',
-  'bin/ship-local',
   'bin/ship-merge',
-  'bin/ship-publish',
-  'libexec/ship-local',
   'libexec/ship-merge',
-  'libexec/ship-publish',
-  'libexec/ship_steps.py',
   'libexec/shipgate.py',
-  'ui/audit.mjs',
   'ui/axe.mjs',
-  'libexec/ui-audit',
 ];
 // Files in a CORE folder that still name AO, each with why it stays for now. Anything new is neutral from the start.
 export const NOT_YET_NEUTRAL = {

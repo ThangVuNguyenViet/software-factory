@@ -1,8 +1,0 @@
-#!/usr/bin/env python3
-"""Old name of `bin/ship <pr> --page FILE` (sf#184), kept for one release: runs libexec/ship-local, which says the new form on stderr."""
-
-import os
-import sys
-
-script = os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'libexec', 'ship-local')
-os.execv(sys.executable, [sys.executable, script, *sys.argv[1:]])

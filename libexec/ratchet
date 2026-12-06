@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Reports a linter's findings only when a change adds them, so a new linter can run on a codebase that already has hundreds of them.
+"""Kept for carehub CI (.github/workflows/pr-checks.yml:57 runs this file from a software-factory checkout) until carehub's ticket removes that call.
+
+Reports a linter's findings only when a change adds them, so a new linter can run on a codebase that already has hundreds of them.
 Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): new findings, broken suppressions, a growing
 baseline and a linter that did not run are printed as warnings and the exit code is 0.
 

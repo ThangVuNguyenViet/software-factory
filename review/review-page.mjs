@@ -150,7 +150,7 @@ const escape = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<',
 
 /**
  * A whole page around an HTML body fragment, with the shared stylesheet and Mermaid theme inlined so it works as one file.
- * `head` (a commit sha) is stamped as the invisible <meta name="pr-head">, which libexec/pr-ready reads.
+ * `head` (a commit sha) is stamped as the invisible <meta name="pr-head">, which the review page reads.
  */
 export function build({ title, body, head = null }) {
   return `<!doctype html>

@@ -37,22 +37,20 @@ class Planted(unittest.TestCase):
     def test_ruff_check_warns_on_a_new_finding(self):
         self.plant('tests/lint_probe_unused.py', 'import os\n')
         result = run('ruff check')
-        self.assertEqual(result.returncode, 0)  # the ratchet is advisory (owner, 2026-12-03)
+        self.assertNotEqual(result.returncode, 0)  # the step fails; the gate itself is advisory (owner, 2026-12-03)
         self.assertIn('F401', result.stdout)
-        self.assertIn('warning (advisory)', result.stdout)
 
     def test_a_new_python_script_in_bin_is_checked_without_editing_ruff_toml(self):
         # Every PR that added a script used to append it to ruff.toml's include list, and two such PRs always conflicted (#50, #54).
         self.plant('bin/lint-probe-new-tool', '#!/usr/bin/env python3\nimport os\n')
         result = run('ruff check')
-        self.assertEqual(result.returncode, 0)
         self.assertIn('bin/lint-probe-new-tool', result.stdout + result.stderr)
 
     def test_shell_scripts_and_plists_in_bin_are_not_parsed_as_python(self):
         listed = subprocess.run(
             ['uvx', 'ruff@0.17.4', 'check', '--show-files', '.'], cwd=ROOT, capture_output=True, text=True, check=False
         ).stdout
-        for name in ('libexec/check-explainer', 'libexec/gh-agent', 'libexec/review-page'):
+        for name in ('libexec/gh-agent', 'libexec/review-page'):
             self.assertNotIn(f'/{name}\n', listed, name)
         self.assertIn('/bin/ship\n', listed)
 

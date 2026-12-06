@@ -22,7 +22,7 @@ export function globMatch(file, glob, native = path.matchesGlob) {
 
 /**
  * The UI references a change is designed from, and which files are UI. One schema for the worker gate
- * (worker-gate.mjs, before a UI file is written) and the PR check (bin/ship ui-references, before a UI change ships).
+ * (worker-gate.mjs, before a UI file is written).
  *
  * references.json: { "topic": "...", "references": [{ "url", "screenshot", "takeaway", "avoid" }, ...] }
  * - url: the http(s) page studied; screenshot: an image file, relative to the JSON, that exists;
