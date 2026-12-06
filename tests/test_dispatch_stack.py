@@ -213,5 +213,31 @@ class ThroughTheTick(Dispatch):
         self.assertIn('origin/me/b', start[0][start[0].index('--base-branch') + 1])
 
 
+class ProseThroughTheTick(ThroughTheTick):
+    """recsys#16 through the real loop: its dependency is a comment, and the build must not start before #10 is ready."""
+    def prose_blocked(self, *more):
+        said = {'body': RECSYS16_COMMENT.replace('#15', '#10'), 'url': 'https://x/issues/11#issuecomment-7'}
+        return tracer_issue(number=11, step='build', labels=['approved:grill'], body='Similar items.', extra=[said, *more])
+
+    def told(self):
+        return [c for c in self.db()['calls'] if c[:3] == ['orca', 'orchestration', 'send'] and 'now depends on' in c[c.index('--subject') + 1]]
+
+    def test_a_comment_that_names_a_dependency_holds_the_build_and_writes_the_link(self):
+        self.seed(self.blocker('build'), self.prose_blocked(), prs={'20': {'head': 'a' * 40, 'files': ['a.py'], 'diff': '', 'branch': 'me/b'}})
+        done = self.run_cli('tick')
+        self.assertIn('blocked by acme/app#10', done.stdout)
+        self.assertFalse([c for c in self.starts() if any('-11-' in x for x in c)])
+        body = next(i for i in self.db()['issues'] if i['number'] == 11)['body']
+        self.assertEqual(stack.from_body(task(11, body=body)), [f'{REPO}#10'])
+        self.run_cli('tick')
+        self.assertEqual(len([c for c in self.db()['calls'] if c[:2] == ['gh', 'issue'] and c[2] == 'edit' and c[3] == '11' and '--body' in c]), 1)
+
+    def test_a_running_implementor_is_told_once(self):
+        self.seed(self.blocker('build'), self.prose_blocked(dict(block([{**merge_worker('build', 'build'), 'dispatch': 'ctx_bbbbbbbbbbbb'}]), url='https://x/issues/11#issuecomment-56')),
+                  prs={'20': {'head': 'a' * 40, 'files': ['a.py'], 'diff': '', 'branch': 'me/b'}})
+        self.run_cli('tick')
+        self.run_cli('tick')
+        self.assertEqual(len(self.told()), 1, self.db()['calls'])
+
 if __name__ == '__main__':
     unittest.main()
