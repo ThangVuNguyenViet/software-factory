@@ -110,6 +110,7 @@ def section_body(body: str, ref: str, repo: str) -> str:
     if m:           # the line goes after the section's last one
         head, rest = body[:m.end(1)].rstrip(), body[m.end(1):]
         head = re.sub(r'\n\s*None\b[^\n]*$', '\n', head).rstrip()       # "None (can start immediately)" no longer holds
+        head += '\n' if re.search(r'^#{1,6}\s*Blocked by$', head.rsplit('\n', 1)[-1], flags=re.I) else ''
         return f'{head}\n{line}\n' + (f'\n{rest}'.rstrip() + '\n' if rest else '')
     m = re.search(r'^\*\*Blocked by:?\*\*:?.*$', body, flags=re.M | re.I)
     if m:
