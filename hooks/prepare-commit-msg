@@ -1,2 +1,18 @@
 #!/bin/sh
+# git prepare-commit-msg hook (sf#662): a commit made in an agent session carries an `Agent: <harness> <session>` trailer, so the
+# metrics can tell the owner's own commits from the agents' (Autonomy counts a merged PR with an owner commit as not autonomous;
+# dispatcher/metrics.py owner_commits). A commit made outside an agent session gets no trailer. Never stops a commit.
+# Install per clone with a one-line .git/hooks/prepare-commit-msg that runs this file with "$@" (bin/sf-install does).
+
+msg="$1"
+[ -n "$msg" ] && [ -f "$msg" ] || exit 0
+
+harness="${AI_AGENT:-}"
+[ -z "$harness" ] && [ -n "${CLAUDECODE:-}" ] && harness=claude-code
+[ -z "$harness" ] && [ -n "${PI_CODING_AGENT:-}" ] && harness=pi
+[ -z "$harness" ] && [ -n "${ORCA_AGENT_LAUNCH:-}" ] && harness=orca
+[ -n "$harness" ] || exit 0
+
+session="${CLAUDE_CODE_SESSION_ID:-${PI_SESSION_ID:-${ORCA_AGENT_LAUNCH:-}}}"
+git interpret-trailers --in-place --if-exists addIfDifferent --trailer "Agent: $(printf '%s %s' "$harness" "$session" | sed 's/ *$//')" "$msg" 2>/dev/null || true
 exit 0

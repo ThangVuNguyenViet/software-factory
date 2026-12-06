@@ -1898,7 +1898,7 @@ def main(argv=None) -> int:
         if args.cmd == 'state':
             where = task.primary.machine if task.primary else socket.gethostname()
             ledger.write_state(task, args.at, args.decided, args.done, args.next_, args.notes,
-                               spend=metrics.spend_line(os.environ.get('PI_SESSION_FILE'), where))
+                               spend=metrics.session_spend(os.environ, where))
             print(json.dumps({'task': task.id, 'action': 'state', 'at': args.at}))
             return 0
         if args.cmd == 'verify-failed':

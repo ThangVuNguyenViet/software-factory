@@ -13,13 +13,16 @@ the issue was opened), split three ways:
 Tokens and money come from the Spend line each session adds to its state comments (`spend_line`, Pi's own USD figure from its session
 log): the figure is the session's running total, so each step gets the difference since that session's previous line.
 
-Per repo (`repo_table`), over the tasks merged in a window: Warp Factories' four numbers (autonomy = merged with no Send back and no
-Change; each step's median and p90; cost per merged PR, by size; PRs merged), flow efficiency with and without the owner's wait, and
+Per repo (`repo_table`), over the tasks merged in a window: Warp Factories' four numbers (autonomy = merged with no Send back, no
+Change and no owner commit; each step's median and p90; cost per merged PR, by size; PRs merged), flow efficiency with and without the owner's wait, and
 first-time-right. `biggest` names the largest shares of the week's time or money, by repo, step and part.
-Not counted (no facts yet): Antigravity sessions (no token counters) and commits the owner pushed himself (no author split)."""
+#662: a Claude Code session writes its Spend line from its own transcript (`session_spend`, priced with Pi's table), and autonomy also
+leaves out a merged PR with a commit of the owner's own (`owner_commits`: agent sessions mark theirs with hooks/prepare-commit-msg).
+Not counted (no facts yet): Antigravity sessions (no token counters)."""
 from __future__ import annotations
 
 import calendar
+import json
 import importlib.machinery
 import importlib.util
 import math
@@ -88,14 +91,88 @@ def spend_line(session_file, machine: str) -> str:
             f'{got.get("totalTokens", 0):,} tokens, ${got.get("cost", 0.0):.2f} in this session so far.')
 
 
+# USD per million tokens, from Pi's model table (pi-ai providers/data/anthropic.json, 6 Dec 2026), so a Claude Code session is priced the
+# way Pi prices its own: input, output, cache read, cache write for 5 minutes. A one-hour cache write is twice the input price. Matched
+# by family; a model not here counts its tokens and no money.
+PRICES = {'fable': (10, 50, 1, 12.5), 'opus': (4, 20, 0.2, 5), 'sonnet': (2, 10, 0.1, 2.5), 'haiku': (0.1, 0.5, 0.01, 0.125)}
+AGENT_TRAILER = re.compile(r'^Agent: \S+', re.M)
+CLAUDE_MARK = re.compile(r'^Co-Authored-By: Claude\b.*noreply@anthropic\.com', re.M | re.I)
+
+
+def _price(model: str):
+    return next((p for family, p in PRICES.items() if family in (model or '')), None)
+
+
+def claude_transcripts(session: str, env) -> list:
+    """A Claude Code session's transcript and its subagents' (<config>/projects/<project>/<id>.jsonl and <id>/subagents/*.jsonl), in
+    CLAUDE_CONFIG_DIR and every ~/.claude* folder (Orca and Pi run Claude Code with config folders of their own)."""
+    if not session or '/' in session:
+        return []
+    home = Path(env.get('HOME') or Path.home())
+    roots = [Path(env['CLAUDE_CONFIG_DIR'])] if env.get('CLAUDE_CONFIG_DIR') else []
+    roots += sorted(p for p in home.glob('.claude*') if p.is_dir())
+    found = []
+    for root in dict.fromkeys(r.resolve() for r in roots):
+        found += sorted(root.glob(f'projects/*/{session}.jsonl')) + sorted(root.glob(f'projects/*/{session}/subagents/*.jsonl'))
+    return found
+
+
+def claude_spend_line(session: str, machine: str, env) -> str:
+    """The Spend line of a Claude Code session: its tokens and USD so far from its transcripts, each reply counted once (a reply is
+    logged once per content block, with the same usage). '' with no transcript."""
+    files = claude_transcripts(session, env)
+    if not files:
+        return ''
+    seen, tokens, by_model = set(), 0, {}
+    for path in files:
+        try:
+            lines = path.read_text(errors='replace').splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            m = d.get('message') if isinstance(d, dict) and d.get('type') == 'assistant' else None
+            u = (m or {}).get('usage') or {}
+            if not u or (m.get('id') and m['id'] in seen):
+                continue
+            seen.add(m.get('id'))
+            inp, out, read = u.get('input_tokens') or 0, u.get('output_tokens') or 0, u.get('cache_read_input_tokens') or 0
+            write = u.get('cache_creation_input_tokens') or 0
+            hour = (u.get('cache_creation') or {}).get('ephemeral_1h_input_tokens') or 0
+            if not inp + out + read + write:
+                continue
+            tokens += inp + out + read + write
+            p = _price(m.get('model'))
+            usd = (inp * p[0] + out * p[1] + read * p[2] + (write - hour) * p[3] + hour * 2 * p[0]) / 1e6 if p else 0.0
+            by_model[m.get('model') or 'unknown'] = by_model.get(m.get('model') or 'unknown', 0.0) + usd
+    if not tokens:
+        return ''
+    model = max(by_model, key=lambda k: by_model[k])
+    return (f'Spend: session {session} on {machine} (claude-code {model}): {tokens:,} tokens, '
+            f'${sum(by_model.values()):.2f} in this session so far.')
+
+
 def session_spend(env, machine: str) -> str:
-    """Red: not built yet (#662)."""
+    """The Spend line of the session running this command, whatever its harness: Pi (PI_SESSION_FILE) or Claude Code
+    (CLAUDE_CODE_SESSION_ID). '' when neither has a readable log."""
+    if env.get('PI_SESSION_FILE'):
+        return spend_line(env['PI_SESSION_FILE'], machine)
+    if env.get('CLAUDE_CODE_SESSION_ID'):
+        return claude_spend_line(env['CLAUDE_CODE_SESSION_ID'], machine, env)
     return ''
 
 
 def owner_commits(commits):
-    """Red: not built yet (#662)."""
-    return None
+    """How many of a PR's commits (gh pr view --json commits) are the owner's own: no `Agent:` trailer (hooks/prepare-commit-msg marks
+    every commit an agent session makes) and no Claude co-author line. A merge brings no change of its own and is not counted. None when
+    no commit carries an agent mark: the PR predates the hook, so nothing can be told apart."""
+    marked = lambda c: AGENT_TRAILER.search(c.get('messageBody') or '') or CLAUDE_MARK.search(c.get('messageBody') or '')  # noqa: E731
+    if not any(marked(c) for c in commits or []):
+        return None
+    return sum(1 for c in commits if not marked(c) and not (c.get('messageHeadline') or '').startswith('Merge '))
 
 
 def _union(intervals: Iterable[tuple]) -> List[tuple]:
@@ -240,7 +317,8 @@ def repo_table(facts: list, since: float, until: float) -> dict:
             right['ci'] = sum(1 for x in ci if x) / len(ci)
         out[repo] = {
             'merged': len(done),
-            'autonomy': sum(1 for f in done if not f['send_backs'] and not f['changes']) / len(done),
+            'autonomy': sum(1 for f in done if not f['send_backs'] and not f['changes'] and not f.get('owner_commits')) / len(done),
+            'owner_commits': sum(f.get('owner_commits') or 0 for f in done),
             'steps': {name: {**_spread(v['values']), 'visits': v['visits']} for name, v in per_step.items()},
             'cycle': _spread([f['merged'] - f['created'] for f in done]),
             'cost': cost,

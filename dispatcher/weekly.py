@@ -69,11 +69,19 @@ def pr_size(repo: str, pr: str, small_max: int, gh=None) -> Optional[str]:
     return 'small' if got.get('additions', 0) + got.get('deletions', 0) <= small_max else 'big'
 
 
-def first_push_green(repo: str, pr: str, gh=None) -> Optional[bool]:
+def pr_commits(repo: str, pr: str, gh=None) -> list:
+    gh = gh or _gh()
+    try:
+        return json.loads(gh('pr', 'view', str(pr), '-R', repo, '--json', 'commits') or '{}').get('commits') or []
+    except Exception:       # noqa: BLE001 - an unreadable PR has no commits to judge
+        return []
+
+
+def first_push_green(repo: str, pr: str, gh=None, commits=None) -> Optional[bool]:
     """Whether CI passed on the PR's first pushed commit that has checks; None when no commit has any."""
     gh = gh or _gh()
     try:
-        commits = json.loads(gh('pr', 'view', str(pr), '-R', repo, '--json', 'commits') or '{}').get('commits') or []
+        commits = pr_commits(repo, pr, gh) if commits is None else commits
         for c in commits:
             runs = json.loads(gh('api', f'repos/{repo}/commits/{c["oid"]}/check-runs', '--jq', '[.check_runs[] | .conclusion]') or '[]')
             if runs:
@@ -116,7 +124,9 @@ def gather(config, state, now: float, gh=None, small_max: int = 150, window: flo
             f = metrics.task_facts(issue, gates, [r for r in rows if r.get('task') == f'{repo}#{issue["number"]}'], now=now)
             if f.get('merged') is not None and since <= f['merged'] < now and f.get('pr'):
                 f['size'] = pr_size(repo, f['pr'], small_max, gh)
-                f['ci_first'] = first_push_green(repo, f['pr'], gh)
+                commits = pr_commits(repo, f['pr'], gh)
+                f['ci_first'] = first_push_green(repo, f['pr'], gh, commits)
+                f['owner_commits'] = metrics.owner_commits(commits)     # #662: autonomy leaves out a PR the owner committed to
             facts.append(f)
     # each task's time in the week only: a visit that started before the week counts from the week's start
     week_facts = [dict(f, steps=[_trim(s, since, now) for s in f['steps'] if s['end'] > since]) for f in facts]
