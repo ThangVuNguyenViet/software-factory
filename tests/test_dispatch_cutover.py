@@ -2,7 +2,6 @@
 `tick --dry-run`, wt-cap on every tick on both machines, the dry-run launchd agent and the GOD install script.
 Built from the ticket and docs/research/orca-dispatcher-facts-261204.md; the fakes are those of test_dispatch_tracer."""
 import json
-import os
 import sys
 import unittest
 from pathlib import Path
