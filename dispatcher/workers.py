@@ -536,6 +536,7 @@ class Status:
     finished_at: Optional[float]      # epoch seconds
     context_tokens: Optional[int]
     workspace: Optional[str] = None   # '<repo-id>::<path>' or 'folder:<id>'
+    state: Optional[str] = None       # Orca's task state: ready, succeeded, failed, stopped (someone ended it), ...
 
     @property
     def awaiting_agent(self) -> bool:
@@ -572,9 +573,10 @@ def status(ref: WorkerRef) -> Status:
     tokens = d.get('contextTokens')
     return Status(live=d.get('liveness') == 'live', stage=d.get('stage') or '', run=d.get('runId'), terminal=d.get('terminal'),
                   finished_at=_epoch(d.get('finishedAt') or d.get('settledAt')),
-                  context_tokens=tokens if isinstance(tokens, int) else None, workspace=d.get('workspace'))
+                  context_tokens=tokens if isinstance(tokens, int) else None, workspace=d.get('workspace'), state=d.get('state'))
 
 
+REMOTE_DOWN = re.compile(r'remote_runtime_unavailable|Could not connect to the remote Orca runtime', re.I)    # a machine's Orca is down (#727)
 GONE = re.compile(r'not found|no such|unknown|does not exist|consumer_fenced|fenced|gone', re.I)
 
 
