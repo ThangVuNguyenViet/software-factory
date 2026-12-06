@@ -29,24 +29,25 @@ class WtCap(unittest.TestCase):
         git(self.repo, 'commit', '-m', 'init')
         git(self.repo, 'push', '-u', 'origin', 'main')
         self.gh = t / 'gh'
-        self.gh.write_text('#!/bin/sh\ncase "$*" in *"--head $MERGED_BRANCH "*) echo \'[{"number":1}]\';; *) echo "[]";; esac\n')
+        self.gh.write_text('#!/bin/sh\ncase "$*" in *"--head $MERGED_BRANCH "*) echo \'[{"number":1}]\';; '
+                           '"issue view $OPEN_ISSUE "*) echo OPEN;; "issue view "*) echo CLOSED;; *) echo "[]";; esac\n')
         self.gh.chmod(0o755)
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def worktree(self, name, push=True):
-        path = Path(self.tmp.name) / name
+        path = Path(self.tmp.name) / name.replace('/', '__')
         git(self.repo, 'worktree', 'add', '-b', name, str(path))
-        (path / name).write_text(name)
+        (path / name.replace('/', '__')).write_text(name)
         git(path, 'add', '.')
         git(path, 'commit', '-m', name)
         if push:
             git(path, 'push', '-u', 'origin', name)
         return path
 
-    def run_cap(self, *args, merged=''):
-        env = dict(os.environ, WT_CAP_GH=str(self.gh), MERGED_BRANCH=merged)
+    def run_cap(self, *args, merged='', open_issue='0'):
+        env = dict(os.environ, WT_CAP_GH=str(self.gh), MERGED_BRANCH=merged, OPEN_ISSUE=open_issue)
         return subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), *args], capture_output=True, text=True, env=env).stdout
 
     def test_deletes_merged_clean_worktree(self):
@@ -67,6 +68,19 @@ class WtCap(unittest.TestCase):
         patch = next(keep.glob('done-*.patch')).read_text()
         self.assertIn('changed', patch)
         self.assertIn('untracked', patch)
+
+    def test_a_merged_design_session_stays_while_its_ticket_is_open(self):
+        # 6 Dec: the design doc PR of paino#165 merged, and wt-cap deleted paino-165-grill and stopped its design session while the
+        # ticket was still being built; ADR 0026 keeps a design session open until its ticket is done
+        p = self.worktree('o/paino-165-grill')
+        out = self.run_cap(merged='o/paino-165-grill', open_issue='165')
+        self.assertIn('ticket still open', out)
+        self.assertTrue(p.exists())
+
+    def test_a_merged_worktree_goes_once_its_ticket_is_closed(self):
+        p = self.worktree('o/paino-165-build')
+        self.assertIn('deleted', self.run_cap(merged='o/paino-165-build', open_issue='999'))
+        self.assertFalse(p.exists())
 
     def test_unmerged_worktree_with_leftovers_is_kept_even_with_save_leftovers(self):
         p = self.worktree('wip')
