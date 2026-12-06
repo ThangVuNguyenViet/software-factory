@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Optional, Tuple
 
-from . import retro as retromod, steps as stepmod, ui as uimod
+from . import retro as retromod, shouldfix as shouldfixmod, steps as stepmod, ui as uimod
 
 WORKERS_MARK = '<!-- dispatch:workers -->'
 DESIGN_ROLES = stepmod.DESIGN_ROLES
@@ -91,6 +91,7 @@ class Task:
     seen: str = ''                # what the tick read of the issue (updatedAt, labels, comment count, newest comment), for the change gate
     notes: Tuple[str, ...] = ()     # bodies of the comments a person or a session wrote; the dispatcher's own are left out (ADR 0030)
     last_move: Tuple[str, ...] = ()   # (from, to, note) of the newest "dispatch: a -> b: note" comment: what changed, for a worker message
+    should_fix: Optional[dict] = None   # the critic's Should-Fix list the implementor recorded (dispatcher/shouldfix.py), filed after the merge
 
     @property
     def design(self) -> Optional[WorkerRef]:
@@ -301,7 +302,8 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
                        [w.__dict__ for w in workers], artifacts], default=str)     # the workers block is edited in place
     return replace(task, seen=seen, last_move=(moves[-1].group(1), moves[-1].group(2), moves[-1].group(3).strip()[:600]) if moves else (), workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
                    ui=uimod.from_artifacts(artifacts),
-                   states=parse_states(comments), asks=asks, ask_answers=answered, notes=notes_of(comments))
+                   states=parse_states(comments), asks=asks, ask_answers=answered, notes=notes_of(comments),
+                   should_fix=shouldfixmod.parse(comments))
 
 
 def notes_of(comments) -> tuple:
@@ -362,7 +364,9 @@ def move(task: Task, to: str, note: str, config: stepmod.Config) -> Task:
         raise GateRefused(f'{task.id} is at unknown step "{task.step}"')
     if to not in stepmod.allowed_moves(config, step, task.ui):
         raise GateRefused(f'{task.id}: {task.step} -> {to} is not a step of the graph')
-    if step.kind == 'owner-gate' and to == stepmod.resolve_next(config, step, task.ui) and step.gate not in task.approvals:
+    # a gate that no longer applies (the prototype page of a task found to have no screens) is skipped, not refused (models/lifecycle)
+    if step.kind == 'owner-gate' and stepmod.applies(step, task.ui) and to == stepmod.resolve_next(config, step, task.ui) \
+            and step.gate not in task.approvals:
         raise GateRefused(f'{task.id}: {task.step} -> {to} needs approved:{step.gate}')
     moved = _relabel(task, to, note)
     if to in (step.rework, step.on_fail):

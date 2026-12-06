@@ -1,5 +1,5 @@
 """#513: one issue through the grill gate to a started worker, driven through bin/dispatch with fake `gh` and `orca` on PATH (the
-pattern the old merge-queue tests used). The fakes record every call; tests check labels, cards and command lines."""
+pattern the old merge-queue tests used). The fakes record every call; tests check labels, pages and command lines."""
 
 import json
 import os
@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from dispatcher import ledger, steps  # noqa: E402
+from dispatcher import askpage, ledger, steps  # noqa: E402
 
 REPO = 'acme/app'
 FAKE_GH = r'''#!/usr/bin/env python3
@@ -30,7 +30,8 @@ def issue(n):
     return next(i for i in db['issues'] if i['number'] == int(n))
 out = ''
 if args[:2] == ['issue', 'list']:
-    out = json.dumps(db['issues'])
+    wanted = flag('--state')
+    out = json.dumps([i for i in db['issues'] if wanted in (None, 'all') or bool(i.get('closed')) == (wanted == 'closed')])
 elif args[:2] == ['issue', 'create']:
     n = max([i['number'] for i in db['issues']] + [0]) + 1
     db['issues'].append({'number': n, 'title': flag('--title'), 'body': flag('--body'), 'comments': [],
@@ -59,7 +60,8 @@ elif args[:2] == ['issue', 'close']:
 elif args[:2] == ['pr', 'view']:
     pr = db['prs'][args[2]]
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
-                      'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main')})
+                      'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
+                      'mergeCommit': pr.get('mergeCommit')})
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2]]['diff']
 elif args[:2] == ['pr', 'list']:
@@ -339,16 +341,14 @@ class Dispatch(unittest.TestCase):
 
 
 class GateRefusal(Dispatch):
-    def test_grill_posts_one_card_and_never_reaches_build(self):
+    def test_grill_opens_its_page_and_never_reaches_build(self):
         self.seed(issue())
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'wait'])    # no card until the page is up (#517)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'wait'])    # nothing for the owner until the page is up (#517)
         self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:4317/?t=x', '--session', self.grill_session())
-        self.run_cli('tick')
-        card = json.loads(next((self.home / 'outbox').glob('*.json')).read_text())
-        self.assertEqual(card['task'], f'{REPO}#7')
-        self.assertEqual(card['asks'], [])
+        done = self.run_cli('tick')
+        self.assertEqual([(a['task'], a['action'], a['gate']) for a in self.actions(done)], [(f'{REPO}#7', 'gate-open', 'grill')])
         self.assertEqual(self.labels(), {'step:grill', 'on:brother-vm'})
         self.assertEqual(self.started_names(), ['app-7-grill'])        # the primary thread runs the grill; nothing builds
 
@@ -397,7 +397,6 @@ class Approve(Dispatch):
         self.assertIn('approved:grill', edits[-1])
         self.assertIn('> Go, CSV only', comments[-1][-1])
         self.assertEqual(len(self.starts()), 1)                          # only the grill thread so far
-        self.assertFalse((self.home / 'outbox' / f'{REPO.replace("/", "__")}-7.json').exists())   # answered: the card is replaced
 
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'start-worker'], done.stderr)
@@ -804,27 +803,26 @@ class StuckPrompt(Dispatch):
             'liveness': 'live', 'terminal': 'term_1'}}}
         self.state_file.write_text(json.dumps(db))
 
-    def test_trust_prompt_gives_one_card_and_no_retry(self):
+    def test_trust_prompt_gives_one_ask_page_and_no_retry(self):
         self.stuck(self.TRUST)
         for _ in range(2):
             done = self.run_cli('tick')
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual([a['action'] for a in self.actions(done) if a['task'] == f'{REPO}#7'], ['stuck'])     # #8 is the fix issue (#560)
-        cards = sorted((self.home / 'outbox').glob('*.json'))
-        self.assertEqual(len(cards), 1)
-        card = json.loads(cards[0].read_text())
-        self.assertIn('Trust project folder?', card['context'])
-        self.assertIn('Session to open: app-7-grill', card['context'])
-        self.assertEqual([o['label'] for o in card['asks'][0]['options']][:1], ['Open session'])
+        asks = [a for a in askpage.all_asks(self.home) if a['kind'] == 'stuck']
+        self.assertEqual(len(asks), 1)
+        self.assertIn('Trust project folder?', asks[0]['context'])
+        self.assertEqual([o['label'] for o in asks[0]['options']][:1], ['Open session'])
+        self.assertFalse((self.home / 'outbox').exists())
         self.assertEqual([n for n in self.started_names() if n.startswith('app-7')], [])
         self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
         self.assertEqual(self.labels(), {'step:grill', 'approved:grill'})      # nothing moved on
 
-    def test_not_ready_with_no_prompt_waits_without_a_card(self):
+    def test_not_ready_with_no_prompt_waits_without_an_ask(self):
         self.stuck('starting agent...\n')
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
-        self.assertFalse((self.home / 'outbox').exists())
+        self.assertEqual(askpage.all_asks(self.home), [])
         self.assertEqual(self.starts(), [])
 
 

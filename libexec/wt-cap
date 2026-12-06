@@ -3,7 +3,8 @@
 
   wt-cap [--repo DIR] [--cap N] [--dry-run] [--orca]
 
-A worktree is deleted only when ALL hold: its branch's PR is merged on GitHub, `git status` is empty, and `git log @{u}..` is empty
+A worktree is deleted only when ALL hold: its branch's PR is merged on GitHub, the task's issue is closed (a task branch
+<repo>-<n>-<role>: its design session and later PRs outlive one merged PR, ADR 0026), `git status` is empty, and `git log @{u}..` is empty
 (a branch whose upstream was deleted after the merge counts as pushed when its HEAD is already in the default branch).
 Anything else is refused with the reason on its own line, never deleted: uncommitted files, unpushed commits, no merged PR, no
 upstream and not in the default branch. The main worktree and the one you run it from are never touched.
@@ -16,6 +17,7 @@ WT_CAP_GH replaces the gh binary (tests). Exit 0 always except 2 when DIR is not
 """
 
 import argparse
+import re
 import json
 import os
 import subprocess
@@ -57,12 +59,30 @@ def pr_merged(repo, branch):
         return False
 
 
+TASK_BRANCH = re.compile(r'(?:^|/)[\w.-]+?-(\d+)-[a-z]+$')     # <owner>/<repo>-<n>-<role>: a dispatcher task's worktree
+
+
+def ticket_open(repo, branch):
+    """True when the branch is a dispatcher task's and its issue is still open: a merged PR (the design doc, or one PR of several) does
+    not finish the ticket, and its design session stays open until the ticket is done (ADR 0026). Unknown counts as open."""
+    m = TASK_BRANCH.search(branch)
+    if not m:
+        return False
+    gh = os.environ.get('WT_CAP_GH', 'gh')
+    try:
+        done = subprocess.run([gh, 'issue', 'view', m.group(1), '--json', 'state', '-q', '.state'],
+                              cwd=repo, capture_output=True, text=True, check=False)
+    except OSError:
+        return True
+    return done.returncode != 0 or done.stdout.strip() != 'CLOSED'
+
+
 def judge(repo, path, branch, base):
     """None when the worktree may go, else the one-line reason it stays."""
     if not branch:
         return 'detached HEAD'
     if git(path, 'status', '--porcelain').stdout.strip():
-        return 'uncommitted files, PR merged' if pr_merged(repo, branch) else 'uncommitted files'
+        return 'uncommitted files, PR merged' if pr_merged(repo, branch) and not ticket_open(repo, branch) else 'uncommitted files'
     if git(path, 'rev-parse', '--verify', '-q', '@{u}').returncode == 0:
         if git(path, 'log', '@{u}..').stdout.strip():
             return 'unpushed commits'
@@ -70,6 +90,8 @@ def judge(repo, path, branch, base):
         return 'unpushed commits (no upstream)'
     if not pr_merged(repo, branch):
         return 'PR not merged'
+    if ticket_open(repo, branch):
+        return 'ticket still open'
     return None
 
 
