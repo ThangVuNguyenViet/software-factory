@@ -1,6 +1,6 @@
 # GOD acts on the owner's goal instead of saying "I can't" (#682)
 
-GOD's front desk gets a goal-first paragraph and two worked examples in its SOUL, a system prompt that names its hands (the dispatcher and the workers) instead of "You have no shell", the dispatcher verbs its SOUL already names, denials that say who can act, and a code guard against messages that start workers by accident. A dead waiting page comes back through a new plain-code dispatcher step (`dispatch pages`), run by the tick and by GOD on the owner's word. A new replay bench kind, `act`, plays three of the owner's real requests against GOD's prompt and model and decides whether Haiku stays. Decisions: ADR 0030. Research: `docs/research/god-act-on-goal-261207.md`. Visual: `docs/design/682-god-act-on-goal-visual.html`.
+GOD's front desk gets a goal-first paragraph and two worked examples in its SOUL, a system prompt that names its hands (the dispatcher and the workers) instead of "You have no shell", the dispatcher verbs its SOUL already names, denials that say who can act, and a code guard against messages that start workers by accident. A dead waiting page comes back through a new plain-code dispatcher step (`dispatch pages`), run by the tick and by GOD on the owner's word. A new replay bench kind, `act`, plays three of the owner's real requests against GOD's prompt and model and decides whether Haiku stays. Decisions: ADR 0032. Research: `docs/research/god-act-on-goal-261207.md`. Visual: `docs/design/682-god-act-on-goal-visual.html`.
 
 ## Terms
 
