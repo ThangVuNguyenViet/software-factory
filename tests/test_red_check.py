@@ -105,6 +105,19 @@ class RedCheck(unittest.TestCase):
         self.assertTrue(any('no runner' in n for n in got.notes))
 
 
+    def test_a_verification_run_or_a_formal_check_is_evidence_without_a_red_section(self):
+        self.repo.commit({'calc.py': RIGHT}, 'impl')
+        text = '## Summary\nx\n\nVerification run: drove the calculator flow with the repo verify skill, transcript on the review page\nFormal check: statechart of the retry flow, TLC checked 3 rules\n'
+        got = self.check(text)
+        self.assertEqual(got.problems, [])
+        self.assertEqual([k for k, _ in got.evidence], ['verification', 'formal'])
+
+    def test_an_empty_verification_declaration_is_refused(self):
+        self.repo.commit({'calc.py': RIGHT}, 'impl')
+        got = self.check('## Summary\nx\n\nVerification run:\n')
+        self.assertIn('Red section', got.problems[0])
+
+
 class ParseBody(unittest.TestCase):
     def test_slices_are_the_backticked_test_ids_of_the_red_section_with_their_output(self):
         text = '## Red\n- `a/test_x.py::T::test_one`: AssertionError: 1 != 2\n- `b.test.mjs::does it`\n  expected 1\n## Next\n- `c::ignored`\n'
