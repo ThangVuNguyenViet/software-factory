@@ -9,7 +9,7 @@ import json
 import unittest
 from pathlib import Path
 
-from tests.test_dispatch_tracer import REPO, Dispatch, issue
+from tests.test_dispatch_tracer import Dispatch, issue
 from dispatcher import ledger
 
 OLD = 'ctx_aaaaaaaaa001'
