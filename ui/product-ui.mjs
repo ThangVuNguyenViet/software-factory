@@ -8,7 +8,7 @@
 //
 // Output is axe.mjs's: {"pages": [{"target", "violations": [{"id", "impact", "help", "nodes"}]}], "errors": [...]}. --click opens a state (a tab,
 // a drawer) before the check; the rules run once per state. Exit 0 when every page was checked, 1 when one could not be, 2 bad usage.
-// bin/ship ui-audit runs it as the `product-ui` check, which ship.json ui.audit.checks turns on for a product UI.
+// Run it by hand on a product UI prototype.
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { browserPath, pageUrl } from './axe.mjs';

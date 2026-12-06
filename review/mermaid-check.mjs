@@ -7,8 +7,7 @@
 //
 //   node review/mermaid-check.mjs FILE ...        a .html page, a .md file (a PR description saved to a file) or a .mmd file
 //   node review/mermaid-check.mjs --pr N [--repo OWNER/NAME]
-//                                                 the description of PR N, read with gh (bin/ship report-review runs this before it
-//                                                 reports a review page; a PR is not marked ready while it fails)
+//                                                 the description of PR N, read with gh
 //   node review/mermaid-check.mjs -               Markdown on stdin
 // With no argument it checks every .md, .mmd and .html file in this repository except review/fixtures/.
 // Exit 1 names each failing diagram as FILE:LINE.

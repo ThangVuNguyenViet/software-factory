@@ -47,11 +47,11 @@ Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & r
 
 1. The PR description names the review page's local path (`~/review-staging/<repo>-pr-<n>/`) and the head commit; the page itself never goes to GitHub.
 2. The person's Merge is recorded for that head: a resolved Orca decision gate whose question names the repository, the PR and the head, copied into the ship ledger.
-3. `local/gate` succeeded on the head (`bin/ship gate`, or the train).
+3. `local/gate` succeeded on the head (`bin/ship gate`).
 4. Every bullet under Not done / Still missing and every `STUB(...)` links an open ticket.
 
 software-factory itself needs only 3 and 4 and merges with `gh pr merge <n> --merge --match-head-commit <sha>`, never a push to main. Repositories and their review mode are in the same file; `bin/sdlc sync write <repo>` writes the review block into each repository's AGENTS.md.
 
 ## Where things live
 
-`bin/ship` gate, merge, train, review page · `bin/sdlc` checks, sync, brief-ledger, retro-check · `loop/` proposes tickets on each merge · `ui/`, `review/`, `design/` build the pages and checks · `skills/` and `procedures/` hold the skills this repository owns.
+`bin/ship` gate, merge, review page · `bin/sdlc` checks, sync, brief-ledger, retro-check · `loop/` proposes tickets on each merge · `ui/`, `review/`, `design/` build the pages and checks · `skills/` and `procedures/` hold the skills this repository owns.

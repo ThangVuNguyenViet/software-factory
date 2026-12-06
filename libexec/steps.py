@@ -1,6 +1,6 @@
 """The five commands in bin/ (sf#185: 57 bin/ files were too many) and the steps each runs, every step a script in this folder.
 
-  ship     finish and merge a PR (sf#184; bin/ship has its own subcommands too)
+  ship     merge a PR, build its review page, run its gate (bin/ship runs the gate itself)
   sdlc     the SDLC cycle: its check, page, AGENTS.md block, rule tables and the propose skill's helpers
   loop     the factory's setup and a Pi step's token cost
   harness  adapters per agent harness: AO patches, Pi skills, the agent's gh, the merge guard hook
@@ -20,18 +20,7 @@ HERE = Path(__file__).resolve().parent
 ENTRIES = {
     'ship': {
         'merge': 'ship-merge',
-        'publish': 'ship-publish',
-        'pr-ready': 'pr-ready',
-        'report-review': 'report-review',
         'review-page': 'review-page',
-        'local-ci': 'local-ci',
-        'gate-postgres': 'gate-postgres',
-        'ratchet': 'ratchet',
-        'ui-references': 'ui-references',
-        'ui-audit': 'ui-audit',
-        'check-explainer': 'check-explainer',
-        'train': 'ship-train',
-        'preflight': 'ship-preflight',
     },
     'sdlc': {
         'check': 'sdlc-check',
@@ -58,17 +47,13 @@ ENTRIES = {
 # Steps added after the rename have no old name in bin/.
 NEW_STEPS = {
     'start-context',
-    'gate-postgres',
-    'train',
     'brief-ledger',
     'reference-verdicts',
-    'preflight',
     'pi-cost',
     'retro-check',
 }
-# The old bin/ names still in bin/ (sf#355 deleted the rest): other repositories' ship.json, launchd plists and PR templates still call
-# these. Each goes with the retirement that replaces it.
-KEPT_OLD_NAMES = {'sdlc-sync', 'ratchet'}
+# The old bin/ names still in bin/ (sf#355 deleted the rest): other repositories' launchd plists and PR templates still call these.
+KEPT_OLD_NAMES = {'sdlc-sync'}
 # Old bin/ name -> (entry, verb).
 OLD_NAMES = {
     script: (entry, verb)
@@ -77,7 +62,7 @@ OLD_NAMES = {
     if verb not in NEW_STEPS and script in KEPT_OLD_NAMES
 }
 # The ship steps sf#184 renamed; every other old name was renamed by sf#185. The alias's one line names the ticket.
-RENAMED_IN_184 = set(ENTRIES['ship'].values()) - {'ui-audit'} - NEW_STEPS
+RENAMED_IN_184 = set(ENTRIES['ship'].values()) - NEW_STEPS
 
 
 def command(entry, verb):
