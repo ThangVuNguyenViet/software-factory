@@ -733,6 +733,11 @@ class Resume(Dispatch):
         db['orca']['bound'] = {'chat-2': 'run_other000000'}
         for i in db['issues']:
             i['labels'] = [{'name': n} for n in ('step:prototype', 'approved:grill', 'ui')]
+            for c in i['comments']:      # a UI task is one whose design session drew a prototype (dispatcher/ui.py), not a label
+                if c['body'].startswith(ledger.WORKERS_MARK):
+                    data = json.loads(c['body'].split('```json\n')[1].split('\n```')[0])
+                    data['artifacts']['ui-session'] = 'prototype'
+                    c['body'] = ledger.WORKERS_MARK + '\n```json\n' + json.dumps(data) + '\n```'
         self.state_file.write_text(json.dumps(db))
         second = self.run_cli('tick', caller='chat-2')
         self.assertEqual(second.returncode, 0, second.stderr)
