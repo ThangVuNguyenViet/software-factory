@@ -30,6 +30,12 @@ test('the owner text is not forwarded at all', () => {
   assert.equal(route('file a ticket for the export button', f.run).handled, false)
   assert.equal(f.calls.length, 0)
 })
+test('a delivery whose second mail is a question goes to the model as a whole (sf#656)', () => {
+  const delivery = '──── From: a (worker_done) ────\nctx_aaa\nDone\n──── From: b (ask) ────\nctx_bbb\nWhich port?\n'
+  const f = fake('{"task":"x#1","action":"worker-done","handled":true}\n{"action":"event","type":"ask","handled":false}\n')
+  assert.equal(route(delivery, f.run).handled, false)
+  assert.equal(f.calls.length, 1)
+})
 test('a failing dispatch is not handled', () => {
   assert.equal(route('Orca nudge', fake('', 2).run).handled, false)
 })
