@@ -16,6 +16,22 @@ _Avoid_: queue, worker-queue, items list
 Where a task is in the pipeline: grill, prototype (UI only), build, verify, review page, merge.
 _Avoid_: phase, status, stage
 
+**Separate**:
+The owner's label on an issue: it runs as its own task, never routed into a design session and never folded into another task (owner, 6 Dec 2026, sf#686).
+_Avoid_: standalone, opt-out flag
+
+**Fold**:
+Closing a new issue into an open task in the same repo because it is the same code change (the same files, module or PR), never because it shares a topic (owner, 6 Dec 2026: "a fold needs the same code change, not the same topic").
+_Avoid_: merge, dedupe
+
+**Route**:
+Sending a new idea to an open design session as a new round, closing its issue (ADR 0026).
+_Avoid_: fold, assign
+
+**Planned child**:
+An issue a design session split off on purpose: it names its parent ("parent #n") or an open issue lists it on a list line ("- #n ..."). It is its own task, never routed or folded (ADR 0019, ADR 0030).
+_Avoid_: sub-task, related idea
+
 ## Owner gates
 
 **Owner gate**:
