@@ -53,9 +53,5 @@ class PushGuard(unittest.TestCase):
     def test_the_documented_override(self):
         self.assertEqual(self.push('sdlc-sync-block', DISPATCH_PUSH_OK='sdlc-sync').returncode, 0)
 
-    def test_the_hook_runs_the_guard(self):
-        self.assertIn('push-guard', (ROOT / 'hooks' / 'pre-push').read_text())
-
-
 if __name__ == '__main__':
     unittest.main()

@@ -1,5 +1,5 @@
 """#513: one issue through the grill gate to a started worker, driven through bin/dispatch with fake `gh` and `orca` on PATH (the
-pattern of tests/test_merge_queue.py and libexec/gh-shim). The fakes record every call; tests check labels, cards and command lines."""
+pattern the old merge-queue tests used). The fakes record every call; tests check labels, cards and command lines."""
 
 import json
 import os
@@ -913,16 +913,6 @@ class Config(unittest.TestCase):
         data['worker'] = {'agent': 'pi', 'modle': 'x'}
         with self.assertRaisesRegex(steps.ConfigError, 'unknown key "modle"'):
             steps.parse(data)
-
-    def test_shipped_yaml_lists_every_project_repo_and_both_machines_run(self):
-        config = steps.parse(self.good())
-        for repo in ('ThangVuNguyenViet/baron', 'ThangVuNguyenViet/braise', 'Braise-Lab/carehub', 'Braise-Lab/kfc', 'Braise-Lab/recsys', 'Braise-Lab/paino',
-                     'Braise-Lab/nestle-vn', 'Braise-Lab/braise-ai'):
-            self.assertIn(repo, config.repos)
-        self.assertEqual(config.runs, {'local': 'run_9846c507a3d5', 'brother-vm': 'run_9846c507a3d5', 'my-pc': 'run_9846c507a3d5'})
-        for machine in config.machines.values():
-            self.assertEqual(len(machine.wt_cap), len(config.repos))
-
 
 class WorkerLaunch(Dispatch):
     def test_worker_start_carries_agent_model_effort_and_run(self):

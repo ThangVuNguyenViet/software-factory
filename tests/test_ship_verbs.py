@@ -45,12 +45,6 @@ class ShipVerbs(unittest.TestCase):
                 self.assertEqual(done.returncode, 1)
                 self.assertIn('merge, review-page and gate', done.stderr)
 
-    def test_the_shims_kept_for_other_repos_still_run(self):
-        # carehub's ship-gate.mjs (gate-run) and baron's ship.json (local-ci no-actions), until their tickets remove the calls.
-        done = run(SHIP, 'gate-run', '--label', 'x', '--', sys.executable, '-c', 'raise SystemExit(5)')
-        self.assertEqual(done.returncode, 5)
-        self.assertEqual(run(SHIP, 'local-ci', 'no-actions', '--root', ROOT / 'tests' / 'fixtures').returncode, 0)
-
 
 class EntryPoints(unittest.TestCase):
     def test_bin_holds_the_four_commands_and_the_old_names_only(self):

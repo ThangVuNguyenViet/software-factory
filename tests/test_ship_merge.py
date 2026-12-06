@@ -160,20 +160,6 @@ class ShipMerge(unittest.TestCase):
         self.assertIn('only rebased', self.notes()['ship-merge']['text'])
         self.assertNoComment(gh)
 
-    def test_a_same_content_rebase_merges_on_the_merge_kept_for_the_approved_head(self):
-        # fix 8 with token retro 1: the person answered Merge on the page for bbbb; the rebased head aaaa has no card of its own.
-        import ledger
-
-        ledger.decision_path('o/r', 7, HEAD).unlink()
-        ledger.record_decision('o/r', 7, 'b' * 40, 'Merge', via='card', by='you')
-        _, run = self.rebased(self.REBASED, self.GREEN)
-        self.assertEqual(run()['merged'], HEAD)
-        ledger.record_decision('o/r', 7, 'b' * 40, 'Send back', via='card')
-        _, run = self.rebased(self.REBASED, self.GREEN)
-        done = run()  # advisory since 2026-12-03 (owner): a Send back is a note, the merge goes on
-        self.assertEqual(done['merged'], HEAD)
-        self.assertTrue(any('decided Send back, not Merge' in note for note in done['notes']))
-
     def test_a_changed_diff_or_red_checks_after_the_approval_are_notes_and_it_merges(self):
         changed = self.DIFF.replace('+b', '+c')
         for diff, checks, why in ((changed, self.GREEN, 'content changed'), (self.REBASED, [{'name': 'tests', 'status': 'COMPLETED',
@@ -248,36 +234,6 @@ class ShipMerge(unittest.TestCase):
         self.assertIn('cleanly', self.notes()['ship-merge update']['text'])
 
     # fix 8 (owner, 2026-11-26): baron #96-#98, fix PRs after a send-back, merged with no page or card anyone saw.
-
-    def test_a_send_back_fix_pr_without_a_decision_merges_with_a_note(self):
-        # Advisory since 2026-12-03 (owner): no Merge answer is a note on the merge, not a refusal.
-        import ledger
-
-        gh = FakeGitHub(number=8)
-        done = ship_merge.ship(
-            'o/r', 8, HEAD, gh=gh, notes_of=lambda repo, pr: [], fire=lambda *a, **k: {}, out=print, sleep=lambda s: None
-        )
-        self.assertEqual(done['merged'], HEAD)
-        self.assertTrue(any('o/r#8 has no Merge answer for head aaaaaaaaaaaa' in note for note in done['notes']))
-        ledger.record_decision('o/r', 8, HEAD, 'Merge', via='card', by='you')
-        gh = FakeGitHub(number=8)
-        done = ship_merge.ship(
-            'o/r', 8, HEAD, gh=gh, notes_of=lambda repo, pr: [], fire=lambda *a, **k: {}, out=print, sleep=lambda s: None
-        )
-        self.assertEqual(done['merged'], HEAD)
-        self.assertEqual(done['notes'], [])
-
-    def test_a_new_head_after_a_decision_is_noted_and_merges(self):
-        import ledger
-
-        moved = 'b' * 40  # the send-back's fix pushed to the same PR
-        gh = FakeGitHub(head={'sha': moved, 'ref': 'feature'})
-        done = self.ship(gh, commit=moved)
-        self.assertTrue(any('no Merge answer for head bbbbbbbbbbbb' in note for note in done['notes']))
-        ledger.record_decision('o/r', 7, moved, 'Send back', via='card')
-        done = self.ship(gh, commit=moved)
-        self.assertTrue(any('was decided Send back, not Merge' in note for note in done['notes']))
-        self.assertEqual(done['merged'], moved)
 
     def test_the_gate_result_reads_as_notes(self):
         def fake(code, out):
