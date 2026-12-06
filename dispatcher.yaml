@@ -29,6 +29,8 @@ worker:
     retro: { model: anthropic/claude-sonnet-5-5, effort: medium }
     # research and scouting (owner, 6 Dec 2026): Antigravity sessions the design session starts; agy is on the Mac only
     research: { agent: antigravity, model: gemini-4-hydrogen-high, effort: null, machine: local }
+    # code-heavy animation (owner, 6 Dec 2026, sf#648): the Fable worker a design session or implementor starts; dispatcher/workers.py animation_line
+    animation: { agent: pi, model: anthropic/claude-fable-5-2, effort: null }
 format: { max_paragraph_words: 60, max_card_words: 120, max_bullets: 5 }   # ADR 0016; dispatcher/fmt.py
 steps:
   # label step:<name>. The grill step is its own owner gate: the card is the grill round, the owner's answer is approved:grill.
