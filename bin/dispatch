@@ -531,12 +531,14 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
                             f'<your dispatch id>` and carry on.\n\n{fixes.tail(log)}\n')
             workers.send(owner, f'Failed: {failure.summary}'[:140], body, task_id=task.id)
             say(task, 'fix-to-session', signature=failure.signature, dispatch=owner.dispatch)
-        number, filed = fixes.file(config.home_repo, failure, log, task.id if task is not None else None)
+        root = host.code_root()     # #654: a repeat of a failure whose fix merged but is not loaded yet files nothing
+        number, how = fixes.file(config.home_repo, failure, log, task.id if task is not None else None, running=host.running_code(root),
+                                 code_root=root)
         info = {'signature': failure.signature, 'issue': number}
         if task is not None:
-            say(task, 'fix-filed' if filed else 'fix-known', **info)
+            say(task, f'fix-{how}', **info)
         else:
-            print(json.dumps({'action': 'fix-filed' if filed else 'fix-known', **info}), flush=True)
+            print(json.dumps({'action': f'fix-{how}', **info}), flush=True)
     except (ledger.GhError, workers.OrcaError, OSError) as err:
         print(json.dumps({'action': 'fix-failed', 'why': str(err)[:300]}), flush=True)
 

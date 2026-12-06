@@ -1,9 +1,12 @@
 """#560: a failed run becomes one `fix` issue (deduped by signature), a transient failure is resumed once first, and a failure inside
 a fix run files nothing. Driven through bin/dispatch with fake gh and orca, on the 4 Dec failures."""
 import json
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -13,6 +16,14 @@ from tests.test_dispatch_frontdesk import FrontDesk, mail  # noqa: E402
 CTX = 'ctx_abc123def456'
 ENOTFOUND = 'getaddrinfo ENOTFOUND api.anthropic.com\n    at GetAddrInfoReqWrap.onlookup'
 NO_DONE = 'Worker ended without worker_done. Last output: running tests'
+
+
+def git(root, *args) -> str:
+    return subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+FIX_651 = '8d65d3d3c1a324307dd798827f6da6c13d99a6da'      # PR #651's merge, which closed sf#647 at 07:15:57 UTC on 6 Dec 2026
+ERROR_646 = 'ThangVuNguyenViet/software-factory#646: an id, hash or path is outside the last Refs: line'
 
 
 class Fixes(FrontDesk):
@@ -97,6 +108,100 @@ class Fixes(FrontDesk):
         self.run_cli('tick')
         self.run_cli('tick')
         self.assertEqual(len(self.fixes()), 1)
+
+
+    # #654: a fix issue closes when its fix merges, but the dispatcher runs the code it loaded until it restarts. A repeat of the failure
+    # in that gap is the fixed failure, not a new one: it files nothing. The ancestry check runs on real git.
+
+    def code_checkout(self):
+        """A checkout the dispatcher runs from (DISPATCH_CODE_ROOT) with two commits: before the fix, and the fix."""
+        self.code = self.root / 'code'
+        self.code.mkdir()
+        git(self.code, 'init', '-q')
+        for name in ('before', 'the fix'):
+            git(self.code, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', name)
+        self.fix = git(self.code, 'rev-parse', 'HEAD')
+        self.before = git(self.code, 'rev-parse', 'HEAD~1')
+        env = mock.patch.dict(os.environ, {'DISPATCH_CODE_ROOT': str(self.code)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def running(self, sha):
+        git(self.code, 'checkout', '-q', sha)
+
+    def close(self, number, merge=None):
+        """The fix issue closes: by a PR whose merge is `merge`, or by hand (no PR)."""
+        db = self.db()
+        found = next(i for i in db['issues'] if i['number'] == number)
+        found['closed'] = True
+        found['closedByPullRequestsReferences'] = []
+        if merge:
+            found['closedByPullRequestsReferences'] = [{'number': 651, 'repository': {'name': 'software-factory', 'owner': {'login': 'x'}}}]
+            db['prs']['651'] = {'head': merge, 'files': [], 'state': 'MERGED', 'mergeCommit': {'oid': merge}}
+        self.state_file.write_text(json.dumps(db))
+
+    def filed_once(self):
+        self.started()
+        self.escalate(NO_DONE)
+        self.assertEqual(len(self.fixes()), 1)
+        return self.fixes()[0]['number']
+
+    def test_a_repeat_whose_fix_merged_but_is_not_running_files_nothing(self):
+        self.code_checkout()
+        self.running(self.before)
+        number = self.filed_once()
+        self.close(number, merge=self.fix)
+        done = self.escalate(NO_DONE)
+        self.assertEqual(len(self.fixes()), 1, 'the fixed failure was filed again')
+        self.assertIn({'action': 'fix-not-loaded', 'issue': number}, [{k: a.get(k) for k in ('action', 'issue')} for a in self.actions(done)])
+
+    def test_a_repeat_once_the_fix_is_running_files_a_new_issue(self):
+        self.code_checkout()
+        self.running(self.before)
+        number = self.filed_once()
+        self.close(number, merge=self.fix)
+        self.running(self.fix)
+        done = self.escalate(NO_DONE)
+        self.assertEqual(len(self.fixes()), 2)
+        self.assertIn('fix-filed', [a['action'] for a in self.actions(done)])
+
+    def test_a_repeat_after_a_close_by_hand_files_a_new_issue(self):
+        self.code_checkout()
+        self.running(self.before)
+        number = self.filed_once()
+        self.close(number)
+        self.escalate(NO_DONE)
+        self.assertEqual(len(self.fixes()), 2)
+
+    def test_an_open_issue_is_known_without_reading_closed_ones(self):
+        self.code_checkout()
+        self.running(self.before)
+        self.filed_once()
+        done = self.escalate(NO_DONE)
+        self.assertIn('fix-known', [a['action'] for a in self.actions(done)])
+        self.assertEqual([c for c in self.calls('gh', 'issue', 'list') if 'closed' in c], [])
+
+    def test_replay_6_dec_the_646_error_after_647_closed_files_nothing(self):
+        """The loop ran 8d65d3d's parent when the #646 error repeated at 07:16:05; sf#654 was filed for it at 07:16:07."""
+        if subprocess.run(['git', '-C', str(ROOT), 'cat-file', '-e', f'{FIX_651}^{{commit}}'], capture_output=True).returncode:
+            self.skipTest('this clone lacks PR #651')
+        self.code_checkout()
+        git(self.root, 'clone', '-q', '--shared', '--no-checkout', str(ROOT), 'replay')
+        git(self.root / 'replay', 'update-ref', '--no-deref', 'HEAD', f'{FIX_651}^1')
+        os.environ['DISPATCH_CODE_ROOT'] = str(self.root / 'replay')
+        self.use_orca = None
+        self.seed(issue(step='build', labels=['approved:grill']))
+        db = self.db()
+        db['orca'] = {'bound': {}, 'workers': {}, 'screens': {}}
+        self.state_file.write_text(json.dumps(db))
+        (self.bin / 'orca').write_text(f'#!/bin/sh\necho "{ERROR_646}" >&2\nexit 1\n')
+        for _ in range(3):
+            self.run_cli('tick')
+        self.assertEqual(len(self.fixes()), 1)      # sf#647
+        self.close(self.fixes()[0]['number'], merge=FIX_651)
+        done = self.run_cli('tick')
+        self.assertEqual(len(self.fixes()), 1, 'sf#654 was filed again')
+        self.assertIn('fix-not-loaded', done.stderr)
 
 
 class StuckFix(StuckPrompt):

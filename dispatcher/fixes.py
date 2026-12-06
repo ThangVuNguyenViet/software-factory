@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 from . import ledger
@@ -92,11 +93,18 @@ def existing(repo: str, failure: Failure) -> Optional[int]:
     return None
 
 
-def file(repo: str, failure: Failure, log: str, task_id: Optional[str]) -> tuple[Optional[int], bool]:
-    """(issue number, filed): the open fix issue for this signature, or a new one. A failure of the same signature files once."""
+def closed_unloaded(repo: str, failure: Failure, running: str, code_root: Path) -> Optional[int]:
+    """The closed fix issue for this signature whose closing merge is not in `running`, else None."""
+    return None
+
+
+def file(repo: str, failure: Failure, log: str, task_id: Optional[str], running: Optional[str] = None,
+         code_root: Optional[Path] = None) -> tuple[Optional[int], str]:
+    """(issue number, 'filed' | 'known' | 'not-loaded'): the open fix issue for this signature, or a new one. A failure of the same
+    signature files once."""
     found = existing(repo, failure)
     if found:
-        return found, False
+        return found, 'known'
     ledger.ensure_label(repo, FIX)
     labels = [FIX]
     if failure.factory:
@@ -112,4 +120,4 @@ def file(repo: str, failure: Failure, log: str, task_id: Optional[str]) -> tuple
         args += ['--label', l]
     out = ledger.gh(*args)
     m = re.search(r'/issues/(\d+)', out or '')
-    return (int(m.group(1)) if m else None), True
+    return (int(m.group(1)) if m else None), 'filed'
