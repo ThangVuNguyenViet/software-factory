@@ -45,6 +45,8 @@
                                                                a known failure (escalation mail: network, no worker_done, worker-start refused, setup) is handled too: #560
   dispatch doctor [--config F]                                 validate dispatcher.yaml; report `sync:` paths, sf-install drift and, per machine, reachable / tools / auth / repos (exit 1)
   dispatch worker-done <task> --role prototype --preview URL  the prototype step's page; the owner gets it in Chrome with Go / Change
+  dispatch test-evidence <task> [--repo-dir D] [--base REF]    the PR's declared evidence checked from git: each Red test failed at its own commit for the behaviour and
+                                                               passes at the head, assertion-free tests, static flags and mutation facts for the critic; writes red.json for the page
   dispatch design-check <task> --evidence DIR [--repo-dir D]   a UI PR's design check: design-os-designer's evidence folder (manifest, look-sheet.png
                                                                at three widths), validate.mjs (the ui gate) run now; worker-done refuses a UI PR without it
   dispatch session "<owner request>" [--repo R] [--machine M]   GOD's walkthroughs, deep dives and research: one worker in the caller's (GOD's chat) Run,
@@ -1329,6 +1331,35 @@ def worker_ask(config, state: Path, task, question: str, options: list, worker, 
     return 0
 
 
+def test_evidence(config, task, args) -> int:
+    """The red check from git, the static rules and the mutation facts for the task's PR head (ADR 0028). A failure is a hard problem: at verify the
+    task goes back to the same implementor the way verify-failed does; elsewhere the command refuses and names the reason."""
+    import subprocess
+    from dispatcher import testevidence
+    pr = args.pr or task.artifacts.get('pr')
+    if not pr:
+        print('dispatch: test-evidence needs the PR number: --pr <n>', file=sys.stderr)
+        return 2
+    info = prs.info(task.repo, pr)
+    head = info.get('headRefOid')
+    base = args.base or subprocess.run(['git', '-C', args.repo_dir, 'merge-base', f'origin/{info.get("baseRefName") or "main"}', head],
+                                       capture_output=True, text=True, check=False).stdout.strip() or f'origin/{info.get("baseRefName") or "main"}'
+    facts = testevidence.gather(args.repo_dir, info.get('body') or '', base, head)
+    staging = Path(os.environ.get('REVIEW_STAGING') or Path.home() / 'review-staging')
+    out = Path(args.out) if args.out else staging / f'{task.repo.split("/")[-1]}-pr-{pr}'
+    testevidence.write(out, facts)
+    if facts['problems']:
+        why = '; '.join(facts['problems'])
+        print(f'dispatch: test-evidence failed: {why}', file=sys.stderr)
+        if task.step == 'verify':
+            verify_failed(config, task, 'test evidence: ' + why)
+        return 2
+    ledger.record_artifacts(task, {'test-evidence': head})
+    print(json.dumps({'task': task.id, 'action': 'test-evidence', 'head': head, 'out': str(out), 'flags': len(facts['rules']['flags']),
+                      'mutation': facts['mutation']['note'], 'notes': facts['notes']}))
+    return 0
+
+
 def verify_failed(config, task, why: str) -> int:
     """The verifier found a problem: back to build along the on_fail edge. The move comment is the count's record."""
     step = config.step(task.step)
@@ -1396,6 +1427,12 @@ def main(argv=None) -> int:
     ap_dc.add_argument('task')
     ap_dc.add_argument('--evidence', required=True, help='the design-os-designer evidence folder (build.mjs) with look-sheet.png (look.mjs)')
     ap_dc.add_argument('--repo-dir', default='.', help='the worktree, for its DESIGN.md (default: here)')
+    ap_te = sub.add_parser('test-evidence')
+    ap_te.add_argument('task')
+    ap_te.add_argument('--pr', help='the PR number (default: the one recorded for the task)')
+    ap_te.add_argument('--repo-dir', default='.', help='the PR branch checkout (default: here)')
+    ap_te.add_argument('--base', help='the base commit (default: the merge base with origin/<the PR base branch>)')
+    ap_te.add_argument('--out', help='where red.json and test-evidence.json go (default: $REVIEW_STAGING or ~/review-staging, <repo>-pr-<n>)')
     ap_ny = sub.add_parser('needs-you', help="the waiting list mirrored to Orca's Needs you (GOD's router runs the plan in GOD's chat)")
     ap_ny.add_argument('--plan', action='store_true', help='print the item operations to run')
     ap_ny.add_argument('--pending', action='store_true', help='exit 0 only when there is something to sync (the automation precheck)')
@@ -1683,6 +1720,11 @@ def main(argv=None) -> int:
                       f'{task.id} --evidence <evidence folder>`', file=sys.stderr)
                 return 2
             if args.role == 'build' and pr and not prs.docs_only(pr_files):
+                if task.artifacts.get('test-evidence') != prs.facts(task.repo, pr).get('headRefOid'):
+                    print(f'dispatch: worker-done refused: no test evidence is recorded for this PR head. Declare the evidence in the PR body (Red, '
+                          f'Verification run, Formal check or No test), then run `bin/dispatch test-evidence {task.id} --repo-dir <the PR branch checkout>`; '
+                          'it checks each Red test from git and writes red.json for the review page', file=sys.stderr)
+                    return 2
                 problem = checks.review_page_problem(args.review_page or task.artifacts.get('review-page'))
                 if problem:     # #597: a README that said "Review: none" once reached the Merge card
                     print(f'dispatch: worker-done refused: {problem}', file=sys.stderr)
@@ -1703,6 +1745,8 @@ def main(argv=None) -> int:
             print(json.dumps({'task': task.id, 'action': 'worker-done', 'role': args.role}))
             tick_now(config, Path(args.state))
             return 0
+        if args.cmd == 'test-evidence':
+            return test_evidence(config, task, args)
         if args.cmd == 'design-check':
             got = checks.design_check(args.evidence, args.repo_dir)
             if got.get('problem'):

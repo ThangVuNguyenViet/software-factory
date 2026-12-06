@@ -66,7 +66,7 @@ class WorkerDoneNeedsEvidence(Dispatch):
         self.assertIn('test-evidence', done.stderr)
 
     def test_test_evidence_with_a_declared_exception_records_the_head_and_worker_done_passes(self):
-        got = self.run_cli('test-evidence', f'{REPO}#7', '--repo-dir', str(self.repo), '--base', 'HEAD', '--out', str(self.root / 'out'))
+        got = self.run_cli('test-evidence', f'{REPO}#7', '--pr', '12', '--repo-dir', str(self.repo), '--base', 'HEAD', '--out', str(self.root / 'out'))
         self.assertEqual(got.returncode, 0, got.stderr)
         self.assertTrue((self.root / 'out' / 'test-evidence.json').is_file())
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
@@ -74,7 +74,7 @@ class WorkerDoneNeedsEvidence(Dispatch):
 
     def test_a_body_that_declares_no_evidence_fails_test_evidence_with_the_reason(self):
         self.db_pr_body('## Summary\nnothing\n')
-        got = self.run_cli('test-evidence', f'{REPO}#7', '--repo-dir', str(self.repo), '--base', 'HEAD', '--out', str(self.root / 'out'))
+        got = self.run_cli('test-evidence', f'{REPO}#7', '--pr', '12', '--repo-dir', str(self.repo), '--base', 'HEAD', '--out', str(self.root / 'out'))
         self.assertEqual(got.returncode, 2)
         self.assertIn('declares no evidence', got.stderr)
 
