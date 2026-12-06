@@ -24,7 +24,7 @@ def run(repo: str, number, head: str, docs_only: bool):
     cmd = command(repo, number, head, docs_only)
     done = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if done.returncode:
-        raise MergeError(f'{" ".join(cmd)}: {(done.stderr or done.stdout).strip()[:300]}')
+        raise MergeError(f'{" ".join(cmd)}: {(done.stderr or done.stdout).strip()[:600]}')
 
 
 CONFLICT_WORDS = ('conflicts with', 'CONFLICT', 'not mergeable', 'merge conflict')
@@ -33,3 +33,22 @@ CONFLICT_WORDS = ('conflicts with', 'CONFLICT', 'not mergeable', 'merge conflict
 def conflict(err: Exception) -> bool:
     """A real conflict with main: the PR's implementor resolves it (AGENTS.md: fixing conflicts never needs the owner), never a factory fix."""
     return any(w in str(err) for w in CONFLICT_WORDS)
+
+
+HEAD_MOVED_WORDS = ('Head branch was modified', 'head branch was modified', 'does not match the expected head', 'expected head sha')
+FAILS_BEFORE_OWNER = 3      # any other merge failure retries on the next tick; the third in a row asks the owner (owner, 6 Dec 2026)
+
+
+def head_moved(err: Exception) -> bool:
+    """The PR moved between the tick's read and the merge (gh --match-head-commit): the new head is verified again."""
+    return any(w in str(err) for w in HEAD_MOVED_WORDS)
+
+
+def reason(err: Exception) -> str:
+    """The merge tool's own words, without the command line in front."""
+    text = str(err)
+    for mark in ('Not merged:', 'not mergeable', 'Head branch'):
+        at = text.find(mark)
+        if at >= 0:
+            return text[at:].strip()
+    return text.split(': ', 1)[-1].strip()

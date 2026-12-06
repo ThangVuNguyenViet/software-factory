@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 from . import feedback  # noqa: E402
 from typing import Optional
 
-from .ledger import Task, WorkerRef
+from .ledger import CONFLICT_NOTE, Task, WorkerRef
 
 
 class OrcaError(Exception):
@@ -244,6 +244,8 @@ def changed(task: Task, step: str) -> str:
     src, to, note = (tuple(move) + ('', '', ''))[:3] if move else ('', '', '')
     if to == step and src in ('verify',) and note:
         return f'verify sent it back to {step}: {note}'
+    if to == step and src == 'merge-gate' and note.startswith(CONFLICT_NOTE):
+        return f'the owner approved the merge of PR #{pr}, but it hit a {note}'
     if to == step and src == 'merge-gate':
         return f'the owner sent it back from the review page: {note or "see the issue"}'
     if to == step and note.startswith('the PR changes UI files'):
@@ -262,9 +264,19 @@ STEP_TODO = {
 }
 
 
+CONFLICT_MSG = ('Merge origin/main into your branch, resolve the conflicts (keep both sides\' intent; regenerate generated files such as '
+                'migration snapshots and journals), run the tests and push. Then run critic-decide for the new head and `bin/dispatch '
+                'worker-done {repo}#{n} --role build --pr {pr} --review-page <your review page folder>`; the page needs no rebuild for a '
+                'conflict fix. The owner\'s Merge stands: the new head is verified again and merges with no new owner page. Conflicts are '
+                'never the owner\'s: do not ask him.\n')
+
+
 def _message(task: Task, step: str, role: str) -> str:
     """A warm thread gets what changed and what to do, never the whole brief again (only a cold thread gets the ledger brief)."""
     head = f'Task {task.id}: {changed(task, step)}.\n'
+    move = tuple(getattr(task, 'last_move', ()) or ())
+    if step == 'build' and len(move) == 3 and move[1] == 'build' and move[2].startswith(CONFLICT_NOTE):
+        return head + CONFLICT_MSG.format(repo=task.repo, n=task.number, pr=task.artifacts.get('pr', '<n>'))
     if step == 'critic-decide':
         return head + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'))
     if step == 'prototype':

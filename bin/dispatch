@@ -78,6 +78,7 @@ import re
 import os
 import sys
 import time
+import traceback
 from dataclasses import replace
 from pathlib import Path
 
@@ -243,6 +244,11 @@ def tick(config, state: Path) -> int:
             if not isinstance(err, (ledger.GhError, ledger.GateRefused)):     # a refusal is the guard working; gh is what filing needs
                 got = fixes.classify(str(err))
                 failed(task, got if got and got.transient else fixes.tick_error(str(err)), str(err), None, config, state, quiet=True)
+        except Exception as err:      # noqa: BLE001 -- one task's bug never stops the tick for the others (#622); filed once by signature
+            text = f'{type(err).__name__}: {err}\n' + ''.join(traceback.format_exception(type(err), err, err.__traceback__)[-4:])
+            say(task, 'error', why=text[:600])
+            code = 1
+            failed(task, fixes.tick_error(f'{type(err).__name__}: {err}'), text, None, config, state, quiet=True)
     woke = any(a not in gate.QUIET for said in TASK_ACTIONS.values() for a, _ in said)
     print(json.dumps({'action': 'tick', **counts, 'full': full, 'woke': woke}), file=sys.stderr, flush=True)    # one line per tick
     if not dryrun.active():
@@ -358,27 +364,45 @@ def settle(config, args, number: int) -> int:
     return 0
 
 
-def send_conflict(task, err, state: Path) -> None:
-    """The approved PR conflicts with main (carehub PR #1185, 6 Dec 2026, was filed as a factory fix): its implementor merges main, resolves
-    the conflict, runs the tests and pushes; the owner's Merge stands (approved:merge) and the merge runs again on the new head. Sent once
-    per head."""
-    key = f'conflict-{(task.head or "")[:12]}'
-    if task.artifacts.get(key):
-        say(task, 'wait', why='the implementor is resolving a conflict with main')
-        return
-    ref = task.implementor or task.primary
-    task = ledger.record_artifacts(task, {key: 'sent'})
-    if ref is None:
-        say(task, 'merge-conflict', sent=False, why=str(err)[:300])
-        return
-    body = Path(state) / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-{key}.md'
-    body.parent.mkdir(parents=True, exist_ok=True)
-    body.write_text(f'Task {task.id}: the owner approved the merge of PR #{task.artifacts.get("pr")}, but it conflicts with main:\n\n{err}\n\n'
-                    'Merge origin/main into your branch, resolve the conflicts (keep both sides\' intent; for generated files such as '
-                    'migration snapshots and journals, regenerate them), run the tests, and push. The owner\'s Merge stands: the merge runs '
-                    'again on your new head. No review page rebuild is needed for a conflict fix.\n')
-    workers.send(ref, f'{task.id}: PR conflicts with main, resolve and push'[:140], body, task_id=task.id)
-    say(task, 'merge-conflict', sent=True, dispatch=ref.dispatch)
+def merge_fails_key(task) -> str:
+    return f'merge-fails-{(task.head or "")[:12]}'
+
+
+def merge_failed(task, err, config, state: Path):
+    """The approved merge failed (#622, #633; owner, 6 Dec 2026). Never raises a MergeError out of the tick. A conflict with main goes back
+    to build: the PR's build worker (resumed, else a fresh one on the PR branch, briefed from the issue) merges main, resolves and pushes,
+    and the new head is verified again; the owner's Merge stands and there is no cap on these hand-backs. A head that moved under the merge
+    is verified again. Anything else retries on the next tick; the third failure in a row asks the owner. Returns (task, go on this tick)."""
+    PR_CACHE.pop(task.id, None)
+    why = merge.reason(err)
+    if merge.conflict(err) and not task.docs_only:
+        task = ledger.move(task, 'build', f'{ledger.CONFLICT_NOTE}: {why}', config)
+        say(task, 'merge-conflict', to='build', why=why[:300])
+        return task, True
+    if merge.head_moved(err):
+        task = ledger.revert(task, 'verify', f'{ledger.HEAD_MOVED_NOTE}: {why}', config)
+        ref = task.implementor
+        if ref is not None and 'critic-decide' in ref.sent:    # the new head needs its own critic decision
+            task = ledger.write_workers(task, tuple(replace(w, sent=tuple(x for x in w.sent if x != 'critic-decide'))
+                                                    if w.dispatch == ref.dispatch else w for w in task.workers))
+        say(task, 'merge-head-moved', to='verify', why=why[:300])
+        return task, True
+    key = merge_fails_key(task)
+    count = int(task.artifacts.get(key) or 0) + 1
+    task = ledger.record_artifacts(task, {key: str(count)})
+    if count < merge.FAILS_BEFORE_OWNER:
+        say(task, 'merge-retry', failures=count, why=why[:300])
+        return task, False
+    if not dryrun.active():
+        askpage.create(state, f'merge-failed:{task.id}:{(task.head or "")[:12]}', 'merge-failed',
+                       f'The merge of "{cards.clip(task.title, 80)}" failed three times. Try it again?',
+                       askpage.options_of(['Retry | the merge runs again on the next tick',
+                                           'Send back | the PR goes back to its build worker with the error',
+                                           'Hold | it waits here']),
+                       f'You approved the merge of PR #{task.artifacts.get("pr")}. It failed three times in a row with:\n{cards.scrub(why)[:400]}',
+                       task.id, task.title, issue_links(task), extra={'step': task.step, 'about': askpage.about(task), 'merge_key': key})
+    say(task, 'merge-failed', failures=count, why=why[:300])
+    return task, False
 
 
 def end_trackers(tasks, parents) -> None:
@@ -428,11 +452,11 @@ def close_answered_asks(state: Path, tasks) -> None:
     for ask in askpage.open_asks(state):
         task = by_id.get(ask.get('task') or '')
         kind = ask.get('kind')
-        if kind in ('stopped', 'gate', 'stuck', 'ask'):
+        if kind in ('stopped', 'gate', 'stuck', 'ask', 'merge-failed'):
             if kind == 'stuck' and task is not None and not (task.primary and workers.status_or_gone(task.primary).awaiting_agent):
                 askpage.mark_answered(state, ask['id'], 'Answered elsewhere')
                 continue
-            if task is None or (kind == 'stopped' and not task.stopped and task.id not in STOPPED_NOW) or (kind == 'gate' and task.step != ask.get('step')) \
+            if task is None or (kind == 'merge-failed' and task.step != ask.get('step')) or (kind == 'stopped' and not task.stopped and task.id not in STOPPED_NOW) or (kind == 'gate' and task.step != ask.get('step')) \
                     or (kind == 'ask' and ask.get('ask_id') in task.ask_answers):
                 askpage.mark_answered(state, ask['id'], 'Answered elsewhere')
 
@@ -1014,12 +1038,15 @@ def tick_task(task, config, state, tasks=()) -> int:
             say(task, 'move', to=act.to)
         elif isinstance(act, steps.Merge):
             ledger.require_merge_allowed(task, task.docs_only)
+            if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
+                say(task, 'wait', why=f'the merge failed {merge.FAILS_BEFORE_OWNER} times; waiting for the owner on its page')
+                return 0
             try:
                 merge.run(task.repo, task.artifacts['pr'], task.head, task.docs_only)
             except merge.MergeError as err:
-                if not merge.conflict(err):
-                    raise
-                send_conflict(task, err, state)
+                task, go_on = merge_failed(task, err, config, state)
+                if go_on:
+                    continue
                 return 0
             task = ledger.finish(task, act.reason)
             focus.close(state, task)
@@ -1260,6 +1287,11 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
                 step = config.step(task.step)
                 if label == 'Change' and step is not None and step.rework:
                     ledger.move(task, step.rework, f'owner Change: {text.strip()[:200]}', config)
+        elif kind == 'merge-failed' and task is not None and task.step == ask.get('step'):
+            if label == 'Retry':
+                ledger.record_artifacts(task, {ask['merge_key']: None})
+            elif label == 'Send back':
+                ledger.move(task, 'build', f'the merge failed: {ask.get("context", "")[-300:]}', config)
         elif kind == 'trust':
             trust.answer(state, ask['repo'], ask['change_kind'], label)
         elif kind == 'unreviewed' and label == 'Revert':
