@@ -301,7 +301,20 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
                        [w.__dict__ for w in workers], artifacts], default=str)     # the workers block is edited in place
     return replace(task, seen=seen, last_move=(moves[-1].group(1), moves[-1].group(2), moves[-1].group(3).strip()[:600]) if moves else (), workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
                    ui=uimod.from_artifacts(artifacts),
-                   states=parse_states(comments), asks=asks, ask_answers=answered)
+                   states=parse_states(comments), asks=asks, ask_answers=answered, notes=notes_of(comments))
+
+
+def notes_of(comments) -> tuple:
+    """The comments a person or a session wrote (ADR 0030): every comment of the dispatcher's own (its markers, moves, approvals, the
+    owner's answers it posts, the rework reset) is left out. All are written by one GitHub account, so the text decides."""
+    own = (ARRIVAL, RETURN, ANSWER, SENDBACK)
+    out = []
+    for c in comments:
+        body = c.get('body') or ''
+        if '<!-- dispatch:' in body or body.strip() == RESET or any(r.match(body) for r in own):
+            continue
+        out.append(body)
+    return tuple(out)
 
 
 FIELDS = 'number,title,body,labels,comments,updatedAt'

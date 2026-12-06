@@ -58,14 +58,44 @@ def native(task, gh) -> list:
     return out
 
 
+REF = r'(?:https://github\.com/([\w.-]+/[\w.-]+)/issues/|([\w.-]+/[\w.-]+)?#)(\d+)'
+# a short list of dependency verbs right before the ref (ADR 0030; owner, 6 Dec 2026: narrow, a new miss adds a phrase to the fixtures)
+DEPENDENCY = re.compile(r'\b(?:(?:builds?|built|building)\s+on|start(?:s|ed|ing)?\s+after|depend(?:s|ing|ent)?\s+on|'
+                        r'rebas(?:e|es|ed|ing)\s+on|stack(?:s|ed|ing)?\s+on|blocked\s+by|requires?)\s+' + REF +
+                        r'|\bneeds?\s+' + REF + r'\s+first\b|\bafter\s+' + REF + r"(?:'s)?\s+PR\s+(?:merges|lands|is\s+merged)\b", re.I)
+QUOTED = (re.compile(r'```.*?```', re.S), re.compile(r'`[^`\n]*`'), re.compile(r'^[ \t]*>.*$', re.M), re.compile(r'"[^"\n]*"'),
+          re.compile(r'\u201c[^\u201d\n]*\u201d'), re.compile(r'\u2018[^\u2019\n]*\u2019'),
+          re.compile(r"(?<!\w)'(?=\S)[^\n]*?(?<=\S)'(?!\w)"))   # 'quoted', where an apostrophe (#15's) neither opens nor closes
+
+
 def prose(text: str, repo: str, self_id: str) -> list:
-    """Blocker ids a sentence names as a dependency (ADR 0030)."""
-    return []
+    """Blocker ids a sentence names as a dependency, after removing `code`, "quoted", 'quoted' and > quoted text (a citation).
+    A bare #N is in `repo`."""
+    for q in QUOTED:
+        text = q.sub(' ', text or '')
+    out = []
+    for m in DEPENDENCY.finditer(text):
+        g = m.groups()
+        for i in range(0, len(g), 3):
+            if g[i + 2]:
+                ref = f'{g[i] or g[i + 1] or repo}#{g[i + 2]}'
+                if ref != self_id and ref not in out:
+                    out.append(ref)
+    return out
 
 
 def prose_blockers(task, gh=None) -> list:
-    """prose() over the issue body and the people's and sessions' comments."""
-    return []
+    """prose() over the issue body and the people's and sessions' comments: none for a retro or fix issue (they cite tickets as evidence),
+    none already an edge (the Blocked by section, GitHub's own link, or one this dispatcher linked before and someone may have removed)."""
+    if getattr(task, 'retro', False) or getattr(task, 'fix', False):
+        return []
+    found = []
+    for text in (task.body, *getattr(task, 'notes', ())):
+        found += [r for r in prose(text, task.repo, task.id) if r not in found]
+    found = [r for r in found if r not in from_body(task) and not task.artifacts.get(f'prose-linked-{r}')]
+    if found and gh:
+        found = [r for r in found if r not in native(task, gh)]
+    return found
 
 
 def blockers(task, gh=None) -> list:
