@@ -128,7 +128,11 @@ class Install(unittest.TestCase):
         self.assertNotIn('pi subagent', self.run_install('--check').stdout)
 
     def test_the_dream_automation_is_made_once_on_the_mac_with_its_precheck(self):
-        (self.home / '.orca' / 'bots' / 'god').mkdir(parents=True)
+        god = self.home / '.orca' / 'bots' / 'god'
+        god.mkdir(parents=True)        # brother-vm keeps GOD's state folder too, but not its chat: no automations there (6 Dec 2026)
+        self.assertNotIn('orca automation', self.run_install('--check').stdout)
+        (god / '.pi' / 'extensions').mkdir(parents=True)
+        (god / '.pi' / 'extensions' / 'god-router.ts').write_text('')
         self.assertIn('orca automation GOD dream: missing', self.run_install('--check').stdout)
         self.assertIn('fixed: orca automation GOD dream', self.run_install().stdout)
         made = [json.loads(l) for l in self.log.read_text().splitlines() if '"automations", "create"' in l]

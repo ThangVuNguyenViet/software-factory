@@ -116,7 +116,7 @@ class FrontDesk(Dispatch):
     def test_a_report_card_is_a_comment_with_the_file(self):
         self.started()
         report = self.root / 'r.md'
-        report.write_text('Build finished and tests pass.\n- one change\n\nRefs: PR #12\n')
+        report.write_text(f'Build finished and tests pass.\n- one change\n\nRefs: {REPO}#12\n')
         self.run_cli('report', f'{REPO}#7', '--worker', 'ctx_abc123def456', '--file', str(report))
         self.run_cli('post-cards')
         comment = self.calls('orca', 'bot', 'item', 'comment')[0]

@@ -142,6 +142,27 @@ def stats(state: Path, since_seconds: float, now: Optional[float] = None) -> dic
             'wake_ups': len(wakes), 'classifier_calls': sum(1 for r in wakes if r['kind'] == 'classify'), 'per_task': per_task}
 
 
+def mail_turns(state: Path, since_seconds: float, now: Optional[float] = None) -> dict:
+    """Worker mail per Pi session outside GOD's chat (hooks/pi/worker-mail-filter.ts): how many took a model turn and how many the filter
+    dropped (owner, 6 Dec 2026: the cost of worker mail must be visible)."""
+    since = (now or time.time()) - since_seconds
+    out = {}
+    try:
+        lines = (Path(state) / 'state' / 'mail-turns.jsonl').read_text().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if float(r.get('at') or 0) < since:
+            continue
+        row = out.setdefault(r.get('session') or '-', {'turns': 0, 'dropped': 0})
+        row['turns' if r.get('turn') else 'dropped'] += 1
+    return out
+
+
 def parse_since(text: str) -> float:
     unit = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
     text = (text or '24h').strip()

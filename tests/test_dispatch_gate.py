@@ -3,6 +3,7 @@ whose facts did not change since a quiet tick is skipped; a changed task wakes e
 gate; `dispatch stats` counts ticks, quiet ticks and wake-ups."""
 
 import json
+from pathlib import Path
 import unittest
 
 from tests.test_dispatch_tracer import REPO, Dispatch, issue, worker_block
@@ -82,6 +83,18 @@ class Gate(Dispatch):
         self.assertEqual(got['quiet_ticks'], 2)
         self.assertEqual(got['per_task'][f'{REPO}#7'], {'wake_ups': 2, 'sessions': 1, 'classifier': 1})
         self.assertEqual(got['classifier_calls'], 1)
+
+
+class MailTurns(unittest.TestCase):
+    def test_worker_mail_is_counted_per_session(self):
+        import tempfile, time
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'state').mkdir()
+            now = time.time()
+            rows = [{'at': now, 'session': '/w/a', 'turn': True}, {'at': now, 'session': '/w/a', 'turn': False},
+                    {'at': now, 'session': '/w/b', 'turn': False}, {'at': now - 7200, 'session': '/w/a', 'turn': True}]
+            (Path(d) / 'state' / 'mail-turns.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows) + 'broken\n')
+            self.assertEqual(gate.mail_turns(Path(d), 3600, now), {'/w/a': {'turns': 1, 'dropped': 1}, '/w/b': {'turns': 0, 'dropped': 1}})
 
 
 class Parse(unittest.TestCase):

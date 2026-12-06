@@ -23,7 +23,7 @@ GOOD = '''Review of the spec is done and needs your call on the grill card.
 - Two readers disagree on where it is posted.
 - The recommendation is the front desk.
 
-Refs: worker ctx_0fcc2fbc16e7, PR #529, ~/review-staging/software-factory-pr-529/'''
+Refs: worker ctx_0fcc2fbc16e7, software-factory#529, ~/review-staging/software-factory-pr-529/'''
 
 
 class Check(unittest.TestCase):
@@ -38,6 +38,10 @@ class Check(unittest.TestCase):
 
     def test_well_formed_report_passes_and_refs_may_hold_ids_hashes_and_paths(self):
         self.assertEqual(fmt.check(GOOD), [])
+
+    def test_a_bare_number_names_its_repo(self):
+        self.assertTrue(any('name the repo' in r for r in fmt.check('Merged #1185 after the fix.')))
+        self.assertFalse(any('name the repo' in r for r in fmt.check('Merged carehub#1185 after the fix.\nRefs: Braise-Lab/carehub#1185')))
 
     def test_six_bullets_fail_and_five_pass(self):
         five = 'Done.\n\n' + '\n'.join(f'- fact {i}' for i in range(5))
@@ -123,7 +127,7 @@ class Bounce(Dispatch):
         self.assertEqual(card['title'], 'Add the export button')
         self.assertEqual(card['context'], 'Review of the spec is done and needs your call on the grill card.')
         self.assertEqual(card['files'], [str(self.root / 'report.md')])
-        self.assertIn('PR #529', card['refs'][1])
+        self.assertIn('software-factory#529', card['refs'][1])
         self.assertEqual(self.calls('orca'), [])
 
     def test_a_gate_card_with_a_raw_marker_title_is_refused_before_it_is_written(self):

@@ -153,7 +153,7 @@ def needs_you_command() -> list:
 def automation_items() -> List[Item]:
     """On the Mac only (GOD's home is there): the nightly dream and the Needs-you sync automations exist, once each."""
     god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
-    if not god.is_dir():
+    if not (god / '.pi' / 'extensions' / 'god-router.ts').exists():     # GOD's chat lives here (the Mac); brother-vm keeps only state
         return []
     done = subprocess.run(['orca', 'automations', 'list', '--json'], capture_output=True, text=True, check=False)
     try:

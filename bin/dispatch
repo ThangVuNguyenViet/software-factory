@@ -1643,6 +1643,7 @@ def main(argv=None) -> int:
             return 0
         if args.cmd == 'stats':
             print(json.dumps({**gate.stats(Path(args.state), gate.parse_since(args.since)), 'outcomes': outcome.per_repo(Path(args.state)),
+                              'worker_mail': gate.mail_turns(Path(args.state), gate.parse_since(args.since)),
                               'routing': routemod.stats(Path(args.state), time.time() - gate.parse_since(args.since)),
                               'trust': {repo: {k: {'clean': r['clean'], 'skip': r['skip']} for k, r in kinds.items()}
                                         for repo, kinds in trust.load(Path(args.state)).items()}}, indent=1))
