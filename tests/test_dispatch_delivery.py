@@ -3,6 +3,7 @@ dispatcher reads each, in order, so a Waiting note behind another mail is kept. 
 with fake gh and orca, on the real 6 Dec 2026 mail shapes."""
 import os
 import sys
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -142,6 +143,27 @@ class Delivery(Dispatch):
                            on_escalation=lambda task, ref, text: filed.append(text))
         self.assertEqual(filed, [])
         self.assertEqual(len(self.sends_to(CTX)), 1)
+
+
+    def test_a_stop_whose_ask_cannot_be_sent_files_and_the_rest_of_the_delivery_is_read(self):
+        # critic on #666: a failed send (machine unreachable) must not lose the stop report or the mails after it
+        self.started()
+        real = self.bin / 'orca-real'
+        (self.bin / 'orca').rename(real)
+        (self.bin / 'orca').write_text(f'#!/bin/sh\nif [ "$1 $2" = "orchestration send" ]; then echo "ssh: unreachable" >&2; exit 1; fi\n'
+                                       f'exec "{real}" "$@"\n')
+        (self.bin / 'orca').chmod(0o755)
+        done = self.run_stdin(STOP + WAITING.replace(CTX, 'ctx_777777777777') + NOTE)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(len(self.fixes()), 1)
+        self.assertEqual(self.actions(done)[-1], {'action': 'event', 'type': 'status', 'handled': True, 'waiting': True})
+
+    def test_the_asked_record_lasts_six_hours(self):
+        from dispatcher import askrelay
+        askrelay.note_asked(self.home, CTX)
+        at = time.time()
+        self.assertEqual(askrelay.stop_verdict(self.home, CTX, STOP, now=at + 3600), 'file')
+        self.assertEqual(askrelay.stop_verdict(self.home, CTX, STOP, now=at + 6 * 3600 + 1), 'ask')
 
 
 if __name__ == '__main__':
