@@ -383,7 +383,7 @@ def changed(task: Task, step: str) -> str:
     if to == step and src in ('verify',) and note:
         return f'verify sent it back to {step}: {note}'
     if to == step and src == 'merge-gate' and note.startswith(CONFLICT_NOTE):
-        if 'merge' in getattr(task, 'approvals', ()):
+        if 'merge' in task.approvals:
             return f'the owner approved the merge of PR #{pr}, but it hit a {note}'
         return f'PR #{pr} waits at the merge gate and hit a {note}'
     if to == step and src == 'merge-gate':

@@ -2,6 +2,7 @@
 EXTENDS Naturals
 \* outside: bin/dispatch#stack_upkeep - stacked PRs follow their own base, not main
 \* outside: bin/dispatch#trusted_merge - earned autonomy skips the page; the check still runs first
+\* outside: bin/dispatch#updating_with_main - reads the hand-back so the held page's Send back and Hold go through; they leave by the lifecycle model's edges
 \* GitHub's "not computed yet" (UNKNOWN) is a tick that changes nothing (a stutter): the task waits and the page does not open.
 CONSTANT PROPOSED
 VARIABLES phase, conflict, ticked, approved, moves, bad
