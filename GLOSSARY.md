@@ -60,6 +60,14 @@ _Avoid_: ticket (a ticket may hold several slices), task
 The fact, read from git, that a test the PR adds failed at the commit that added it for the behaviour (not for a missing import or name) and passes at the head; the PR body's Red section names each test and its failing output.
 _Avoid_: test report, coverage
 
+**Package folder**:
+The nearest folder at or above a test file that holds its language's manifest (package.json, pubspec.yaml, pyproject.toml, setup.cfg, pytest.ini, tox.ini); the red check runs the test from there (owner, 6 Dec 2026, sf#657). The repository root when none.
+_Avoid_: workspace, project
+
+**Not checked**:
+A Red slice the red check could not run because the test runner itself is not installed in its package folder; shown on the review page and to the critic, never a reason to send the PR back (owner, 6 Dec 2026, sf#657).
+_Avoid_: skipped, passed
+
 **Verifier**:
 A fresh agent, never the author, that checks a PR's patch on the real app and reports a verdict for that patch.
 _Avoid_: critic, reviewer (when meaning this independent check)

@@ -2,7 +2,7 @@
 
 The red check (`bin/dispatch test-evidence`, `dispatcher/redcheck.py`, ADR 0029) runs every test a PR names in its Red section at the commit that added it and at the head. On carehub PR #1192 it sent the implementor back for failures that were the check's own: it ran a nested package's tests from the repository root, and it could not find a test whose name has an apostrophe. This doc is the spec for the fix. Visual: the proposed flow (`docs/red-check-nested-packages-visual.html`); Today: the current flow with the broken parts marked.
 
-Status: the owner's answers are recorded below as they land (grill page, session `20261206-142619`). Until then each decision shows the recommendation.
+Status: approved. The owner accepted every recommendation on the grill page (6 Dec 2026, 16:23 UTC, session `20261206-142619`): q1 A, q2 A, q3 A, and "Approve spec" on q4.
 
 ## Terms
 
@@ -22,9 +22,9 @@ Issue #657, from worker ctx_c0348504319a on carehub PR #1192 (#1190): "test-evid
 
 ## Decisions
 
-1. **Where each test runs** (q1). Recommended: from its package folder, for JS/TS, Dart and Python alike. The runner is read from that folder's manifest (vitest when its `package.json` names it, else `node --test`; `flutter test` when its `pubspec.yaml` has `sdk: flutter`; pytest when the test file imports it), the test path is given relative to that folder, and the copy links that folder's `node_modules`, `.venv` and `.dart_tool` from the live checkout as well as the root's. Rejected: a per-repo list of package folders in `ship.json` (one more setting to keep in step with the tree); JS only (Dart and Python monorepos hit the same wall).
-2. **Finding a test whose name has a quote** (q2). Recommended: search the name as shown, then its source-escaped forms (`'` as `\'`, `"` as `\"`, `` ` `` as `` \` ``), and take the earliest commit any of them finds. Rejected: asking implementors to copy the escapes into the PR body (the Red section is for people).
-3. **When the check's own runner is missing** (q3). Recommended: the slice is marked **not checked** with the reason ("vitest is not installed in services/carehub-inbox"), listed in the check's notes, shown on the review page's Red panel and given to the critic; it is not a problem and does not send the PR back. A test that fails on a missing import of the code under test is still a problem, as today. Rejected: keep it a problem (sends the implementor back for something only the factory can fix); stop the task and file a factory bug (stalls a good PR on a setup gap).
+1. **Where each test runs** (q1). Owner accepted A: from its package folder, for JS/TS, Dart and Python alike. The runner is read from that folder's manifest (vitest when its `package.json` names it, else `node --test`; `flutter test` when its `pubspec.yaml` has `sdk: flutter`; pytest when the test file imports it), the test path is given relative to that folder, and the copy links that folder's `node_modules`, `.venv` and `.dart_tool` from the live checkout as well as the root's. Rejected: a per-repo list of package folders in `ship.json` (one more setting to keep in step with the tree); JS only (Dart and Python monorepos hit the same wall).
+2. **Finding a test whose name has a quote** (q2). Owner accepted A: search the name as shown, then its source-escaped forms (`'` as `\'`, `"` as `\"`, `` ` `` as `` \` ``), and take the earliest commit any of them finds. Rejected: asking implementors to copy the escapes into the PR body (the Red section is for people).
+3. **When the check's own runner is missing** (q3). Owner accepted A: the slice is marked **not checked** with the reason ("vitest is not installed in services/carehub-inbox"), listed in the check's notes, shown on the review page's Red panel and given to the critic; it is not a problem and does not send the PR back. A test that fails on a missing import of the code under test is still a problem, as today. Rejected: keep it a problem (sends the implementor back for something only the factory can fix); stop the task and file a factory bug (stalls a good PR on a setup gap).
 
 ## Interfaces and seams
 
