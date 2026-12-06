@@ -148,6 +148,26 @@ def parent_of(task) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
+LISTED = re.compile(r'^\s*[-*]\s*#(\d+)\b', re.M)
+
+
+def listed_children(tasks, repo: str, but=None) -> set:
+    """Issue numbers that an open issue in `repo` lists on a list line ('- #1202 Outbound layer'): planned children (ADR 0030). Only
+    list lines count, the shape `file-change --parent` and /to-tickets write, so a number named in passing shields nothing. `but`: the
+    issue's own number, whose body never makes it its own child."""
+    out = set()
+    for t in tasks:
+        if t.repo == repo and t.number != but:
+            out |= {int(n) for n in LISTED.findall(t.body or '')}
+    return out
+
+
+def planned_child(task, tasks) -> bool:
+    """A planned child of a design issue (ADR 0030): it names its parent ('parent #1201'), or an open issue in its repo lists it on a
+    list line. Never routed or folded: sending it back to the session that split it would undo a split the owner approved."""
+    return parent_of(task) is not None or task.number in listed_children(tasks, task.repo, but=task.number)
+
+
 def trackers(tasks) -> set:
     """Ids of /to-tickets parents: an issue whose body lists child issues that name it as their parent is a tracker, not a task
     (carehub#1153, 5 Dec 2026). The children run; the parent stays off the queue."""

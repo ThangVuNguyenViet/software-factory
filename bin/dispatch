@@ -222,6 +222,7 @@ def tick(config, state: Path) -> int:
     TASK_ACTIONS.clear()
     rows = gate.orca_rows(config)
     heads = gate.pr_heads(sorted({t.repo for t in tasks if t.artifacts.get('pr')})) if rows is not None else {}
+    redirects(tasks, state)
     folded = fold_new(tasks, state, config)
     folded |= intake(tasks, state, config, folded)
     parents = ledger.trackers(tasks)      # a /to-tickets parent whose children are filed is a tracker, not a task
@@ -270,6 +271,23 @@ def tick(config, state: Path) -> int:
     return code
 
 
+def redirects(tasks, state: Path) -> None:
+    """The owner reopened an issue the dispatcher closed and labelled it separate (sf#686): his redirect is recorded once against the
+    route or fold guess it corrects, for the replay bench."""
+    if dryrun.active():
+        return
+    for i, task in enumerate(tasks):
+        if not (task.separate and not task.workers and task.step == 'grill'):
+            continue
+        row = routemod.record_redirect(state, task)
+        if row is None:
+            continue
+        try:
+            tasks[i] = ledger.record_artifacts(task, {'redirect-recorded': row['redirect_of']})
+        except ledger.GhError as err:
+            say(task, 'error', why=f'redirect: {err}')
+
+
 def keep_pages(state: Path, tasks) -> None:
     """#700 (ADR 0030): every grill and session page on the waiting list answers from the Mac, or is served again and its tunnel reopened.
     One line per page it acted on; a failure is said, never the tick's."""
@@ -287,7 +305,7 @@ def fold_new(tasks, state: Path, config=None) -> set:
     (fold.py). Returns the folded ids; a gh failure leaves the issue to run as its own task."""
     done, known_in = set(), {}
     pr_files = lambda t: prs.facts(t.repo, t.artifacts['pr']).get('files', []) if t.artifacts.get('pr') else ()
-    for task in [t for t in tasks if fold.is_new(t)]:
+    for task in [t for t in tasks if fold.is_new(t, tasks)]:
         try:
             known = known_in.setdefault(task.repo, fold.tracked(task.repo))
             hit = fold.target(task, [t for t in tasks if t.id not in done], lambda t: [f.get('path', f) if isinstance(f, dict) else f for f in pr_files(t)],
@@ -327,7 +345,7 @@ def intake(tasks, state: Path, config, skip=frozenset()) -> set:
     facts and guidance, when its repo has an open design session: one cheap call, recorded with its reason. Returns the ids sent to a
     session (closed here); the rest start their own design session."""
     out = set()
-    for task in [t for t in tasks if t.id not in skip and routemod.needs_intake(t)]:
+    for task in [t for t in tasks if t.id not in skip and routemod.needs_intake(t, tasks)]:
         rows = [r for r in routemod.open_sessions([t for t in tasks if t.id != task.id], task.repo, workers.status_or_gone,
                                                   warm_minutes=config.warm_minutes)]
         if not rows or dryrun.active():
@@ -551,6 +569,9 @@ def guess_fold(task, tasks, known, state: Path):
     got = classify.ask(state, task.id, 'fold', classify.fold_prompt(task, candidates)) or {}
     pick = next((t for t in candidates if str(t.number) == str(got.get('task'))), None)
     task = ledger.record_artifacts(task, {'fold-guess': f'#{pick.number}' if pick else 'none', 'fold-guess-why': str(got.get('why') or 'no answer')[:300]})
+    # kept with the routing decisions, so the replay bench asks it again and the owner's reopen with `separate` corrects it (sf#686)
+    routemod.record(state, f'{task.title}\n{task.body}', task.repo, pick.number if pick else 'new', str(got.get('why') or 'no answer'),
+                    f'fold guess of #{task.number}', facts=routemod.fold_facts(candidates), kind='fold')
     said(task, 'classify', what='fold', answer=pick.id if pick else 'none')
     return ((pick, {f'the same change ({fmt.clip(str(got.get("why") or ""), 120)})'}) if pick else None), task
 
