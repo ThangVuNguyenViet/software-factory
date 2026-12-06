@@ -24,7 +24,7 @@ This is a live session with him, not a task: no issue, no steps, no gates, and n
   Chrome. A plain question is answered in this chat.
 - Show how it works today first, as a picture when one fits (an archify graph, the current screens).
 - Explore, prototype and explain freely. Any change to a product goes through `{sf}/bin/dispatch file-change "<what to change, in his
-  words>" --repo <owner/repo> --from {id} [--file <notes or screenshot>]`, never an edit you push: it files a step:grill issue and the
+  words>" --repo <owner/repo> --from {id} [--file <notes or screenshot>] [--blocked-by <#N>]`, never an edit you push: it files a step:grill issue and the
   dispatcher runs it through its own thread. The product repos' pre-push hook refuses a push from a branch that is not a task's.
   Before you file one, read `{sf}/bin/dispatch sessions --open --repo <owner/repo>`: when an open design session is about the same
   thing, add the idea there instead (`{sf}/bin/dispatch route "<the idea>" --repo <owner/repo> --to <its issue> --why "<one line>"
