@@ -54,4 +54,4 @@ software-factory itself needs only 3 and 4 and merges with `gh pr merge <n> --me
 
 ## Where things live
 
-`bin/ship` gate, merge, review page · `bin/sdlc` checks, sync, brief-ledger, retro-check · `loop/` proposes tickets on each merge · `ui/`, `review/`, `design/` build the pages and checks · `skills/` and `procedures/` hold the skills this repository owns.
+`bin/ship` gate, merge, review page · `bin/sdlc` checks, sync · `loop/` proposes tickets on each merge · `ui/`, `review/`, `design/` build the pages and checks · `skills/` and `procedures/` hold the skills this repository owns.

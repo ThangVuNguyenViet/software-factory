@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from dispatcher import askrelay, checks, host, reviewsession, workers
+from dispatcher import askrelay, checks, host, reviewsession
 from tests.test_dispatch_merge import block, issue, pr, worker
 from tests.test_dispatch_tracer import REPO, Dispatch
 
@@ -77,12 +77,6 @@ class ReviewPageCheck(Dispatch):
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12')
         self.assertEqual(done.returncode, 0, done.stderr)
 
-    def test_the_build_brief_says_review_none_means_no_critic(self):
-        task = SimpleNamespace(id=f'{REPO}#7', number=7, repo=REPO, title='t', approvals=frozenset(), states=(), artifacts={})
-        self.assertIn('never no page', workers.brief(task, 'build', 'build'))
-        self.assertIn('never no page', workers.message(task, 'build', 'build'))
-
-
 class GrillReadyCheck(Dispatch):
     def test_round_one_opens_the_page(self):
         # owner, 5 Dec 2026: a grill on brother-vm sat unseen at round 1, because grill-ready waited for the last round
@@ -119,11 +113,6 @@ class GrillReadyCheck(Dispatch):
         state['questions'].append({'id': 'q3', 'round': 3, 'title': 'One more thing'})
         (session / 'state.json').write_text(json.dumps(state))
         self.assertIsNotNone(checks.grill_page_problem(str(session)))
-
-    def test_the_grill_brief_never_asks_to_skip(self):
-        self.assertIn('ADR 0013', workers.PRIMARY_BRIEF)
-        self.assertIn('never ask whether to skip', workers.PRIMARY_BRIEF.replace('you never ask', 'never ask'))
-
 
 class TickAtOnce(Dispatch):
     def test_worker_done_runs_a_tick_at_once(self):

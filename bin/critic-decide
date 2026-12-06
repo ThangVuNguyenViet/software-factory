@@ -7,9 +7,10 @@ independent critic, and for a big PR it starts that critic (owner, 2026-12-04: "
                 [--head SHA] [--branch BRANCH] [--item N] [--repo SELECTOR] [--target local|<machine in dispatcher.yaml>] [--from HANDLE] [--json]
 
 The decision is the implementor's, made by reading its own diff: size, and the risk of what it touches (services, APIs, data models, queues,
-workflows, dataflow, auth, money, screens). It has a floor (owner, 5 Dec 2026: decided by code): `small` is refused for a PR at or over
-dispatcher.yaml critic.small_max_lines changed lines or critic.small_max_files files, or one that touches a critic.risky path (migrations and
-schema, auth, payments, .github/workflows, infra, public API contracts). Above the floor the judgement is the implementor's.
+workflows, dataflow, auth, money, screens). The size guide is guidance, not a refusal (rule audit, owner 6 Dec 2026: trust the implementor's
+size call): a PR at or over dispatcher.yaml critic.small_max_lines changed lines or critic.small_max_files files, or one that touches a
+critic.risky path (migrations and schema, auth, payments, .github/workflows, infra, public API contracts), usually wants `big`; `small` on
+such a PR is recorded with a note saying what it is over, and the record keeps that as `guide`.
 
   small  records the decision and starts nothing. The review page says "Review: none".
   big    on a dispatcher task (the PR closes an issue with a step: label) starts nothing here: the dispatcher tells the task's primary
@@ -37,7 +38,7 @@ from pathlib import Path
 
 ROLE_FILE = Path(__file__).resolve().parent.parent / 'sdlc' / 'roles' / 'review.md'
 CONFIG = Path(__file__).resolve().parent.parent / 'dispatcher.yaml'
-FLOOR = {'small_max_lines': 150, 'small_max_files': 4, 'risky': ['**/migrations/**', '**/*.sql', '**/auth/**', '**/*payment*', '.github/workflows/**',
+GUIDE = {'small_max_lines': 150, 'small_max_files': 4, 'risky': ['**/migrations/**', '**/*.sql', '**/auth/**', '**/*payment*', '.github/workflows/**',
                                                                  'infra/**', '**/*.tf', '**/openapi*', '**/*.proto', '**/*.graphql']}
 PR_RE = re.compile(r'^([\w.-]+/[\w.-]+)#(\d+)$')
 CRITIC_MODEL = ('anthropic/claude-opus-5-5', 'medium')  # owner rule: Opus at medium, never Sonnet
@@ -69,14 +70,14 @@ def pr_facts(repo, number):
         return None, 'gh pr view printed no JSON'
 
 
-def floor():
-    """dispatcher.yaml critic: (the small floor); the defaults when the file or yaml is missing."""
+def guide():
+    """dispatcher.yaml critic: (the size guide); the defaults when the file or yaml is missing."""
     try:
         import yaml
         found = (yaml.safe_load(Path(os.environ.get('CRITIC_CONFIG') or CONFIG).read_text()) or {}).get('critic') or {}
     except Exception:
         found = {}
-    return {**FLOOR, **{k: v for k, v in found.items() if k in FLOOR}}
+    return {**GUIDE, **{k: v for k, v in found.items() if k in GUIDE}}
 
 
 def _expand(glob):
@@ -90,17 +91,17 @@ def risky_paths(paths, globs):
                                      for glob in globs for g in _expand(glob))]
 
 
-def small_refused(facts, rules=None):
-    """Why `small` is not allowed for this PR, or None."""
-    rules = rules or floor()
+def over_guide(facts, rules=None):
+    """What this PR is over in the size guide (lines, files, risky paths), or None. Guidance only."""
+    rules = rules or guide()
     lines = (facts.get('additions') or 0) + (facts.get('deletions') or 0)
     files = [f.get('path', '') if isinstance(f, dict) else str(f) for f in facts.get('files') or []]
     count = facts.get('changedFiles') or len(files)
     why = []
     if lines >= rules['small_max_lines']:
-        why.append(f'{lines} changed lines (floor {rules["small_max_lines"]})')
+        why.append(f'{lines} changed lines (guide {rules["small_max_lines"]})')
     if count >= rules['small_max_files']:
-        why.append(f'{count} files (floor {rules["small_max_files"]})')
+        why.append(f'{count} files (guide {rules["small_max_files"]})')
     hit = risky_paths(files, rules['risky'])
     if hit:
         why.append('risky paths: ' + ', '.join(hit[:5]))
@@ -306,10 +307,9 @@ def main(argv=None):
         return 0
 
     if a.decision == 'small' and facts:
-        refused = small_refused(facts)
-        if refused:
-            print(f'critic-decide: small refused for {a.pr}: {refused}. Record --decision big; the critic runs as your child.', file=sys.stderr)
-            return 2
+        over = over_guide(facts)
+        if over:
+            print(f'critic-decide: note: {a.pr} is over the size guide ({over}); recorded small on your judgement.', file=sys.stderr)
 
     entry = {
         'pr': a.pr,
@@ -318,7 +318,7 @@ def main(argv=None):
         'decision': a.decision,
         'why': a.why.strip(),
         'facts': {k: facts.get(k) for k in ('additions', 'deletions', 'changedFiles')} if facts else None,
-        'floor': (small_refused(facts) or 'under') if facts else None,
+        'guide': (over_guide(facts) or 'under') if facts else None,
         'implementorDispatch': a.implementor_dispatch,
         'decidedAt': datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
         'critic': None,

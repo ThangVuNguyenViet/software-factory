@@ -174,15 +174,15 @@ class CriticDecide(Base):
         self.assertEqual(len(self.enqueue_args()), 2)
         self.assertEqual(set(self.ledger()), {f'o/app#12@{BIG_HEAD}', f'o/app#12@{NEW_HEAD}'})
 
-    def test_small_is_refused_over_the_floor_or_on_a_risky_path(self):
+    def test_small_over_the_size_guide_is_recorded_with_a_note(self):
         code, _out, err = self.decide('--pr', 'o/app#12', '--decision', 'small', '--why', 'looks small to me')
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 0, err)
         self.assertIn('730 changed lines', err)
         self.assertIn('14 files', err)
+        self.assertEqual(self.ledger()[f'o/app#12@{BIG_HEAD}']['decision'], 'small')
         code, _out, err = self.decide('--pr', 'o/app#13', '--decision', 'small', '--why', 'a one-line CI tweak')
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 0, err)
         self.assertIn('.github/workflows/ci.yml', err)
-        self.assertFalse((self.state / 'critic-decisions.json').exists())
 
     def test_big_on_a_dispatcher_task_starts_no_critic_of_its_own(self):
         code, out, err = self.decide('--pr', 'o/app#14', '--decision', 'big', '--why', 'new module')
