@@ -311,7 +311,7 @@ def notes_of(comments) -> tuple:
     out = []
     for c in comments:
         body = c.get('body') or ''
-        if '<!-- dispatch:' in body or body.strip() == RESET or any(r.match(body) for r in own):
+        if '<!-- dispatch:' in body or body.strip() == RESET or any(r.match(body) for r in own) or body.startswith('Folded in from #'):
             continue
         out.append(body)
     return tuple(out)

@@ -149,6 +149,11 @@ class ProseDependencies(unittest.TestCase):
                '<!-- dispatch:workers -->\n```json\n{"workers": [], "artifacts": {"note": "builds on #15"}}\n```']
         self.assertEqual(stack.prose_blockers(parsed(REPO, 16, comments=own)), [])
 
+    def test_a_fold_note_is_the_dispatchers_own(self):
+        from dispatcher import fold
+        folded = fold.note_for_target(task(17, body=RECSYS16_COMMENT), ['a.py'])
+        self.assertEqual(stack.prose_blockers(parsed(REPO, 16, comments=[folded])), [])
+
     def test_the_verb_list_and_refs(self):
         self.assertEqual(stack.prose('Depends on o/other#3. Stacked on https://github.com/o/x/issues/4, needs #5 first; requires #6. '
                                      "Ship after #7's PR lands. Builds on #16 itself.", REPO, f'{REPO}#16'),
@@ -281,6 +286,15 @@ class FileChangeStatesItsEdges(Dispatch):
         made = self.db()['issues'][-1]
         self.assertEqual(stack.from_body(ledger.Task(id='acme/app#11', repo='acme/app', number=11, title='', body=made['body'], step='grill',
                                                      ui=False, approvals=frozenset())), ['acme/app#10'])
+
+    def test_blocked_by_also_writes_githubs_link(self):
+        self.seed(tracer_issue(number=10, step='build', body='The base.'))
+        db = self.db()
+        db['deps_api'] = True
+        self.state_file.write_text(json.dumps(db))
+        filed = self.run_cli('file-change', self.CHANGE, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--blocked-by', '#10')
+        self.assertEqual(filed.returncode, 0, filed.stderr)
+        self.assertEqual(self.db()['deps'], [['repos/acme/app/issues/11/dependencies/blocked_by', 'issue_id=9010']])
 
 if __name__ == '__main__':
     unittest.main()

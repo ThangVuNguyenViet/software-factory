@@ -139,7 +139,8 @@ def link_native(task, ref: str, gh) -> bool:
 
 def link(task, ref: str, gh) -> str:
     """Write the blocked-by edge for `ref`: GitHub's own link, else a "Blocked by" section in the body. 'native' | 'section'."""
-    if link_native(task, ref, gh):
+    # blockers() reads GitHub's links when there are any, else the section: a new edge goes where the others are, so none hides another
+    if (native(task, gh) or not from_body(task)) and link_native(task, ref, gh):
         return 'native'
     gh('issue', 'edit', str(task.number), '-R', task.repo, '--body', section_body(task.body, ref, task.repo))
     return 'section'
@@ -250,7 +251,7 @@ def merge_waits(task, tasks, gh=None) -> Optional[str]:
                 state = 'OPEN'
             if state.upper() == 'CLOSED':
                 continue
-        return f'PR #{pr_of(task)} is blocked by {ref}, which is still open: merge {ref} first.'
+        return f'PR #{pr_of(task)} is blocked by {ref}, which is not merged or closed (or could not be read): merge {ref} first.'
     return None
 
 

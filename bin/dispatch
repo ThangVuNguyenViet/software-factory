@@ -393,35 +393,50 @@ def tell(task, ref, subject: str, text: str, state: Path, kind: str) -> None:
 PROSE = 'prose-linked-'
 
 
-def link_prose(task, tasks, config, state: Path):
+def link_prose(task, tasks, config, state: Path, starting: bool = False):
     """ADR 0030: a dependency written in words (the body, a person's or a session's comment) becomes GitHub's blocked-by link before any
-    build starts, so ADR 0028 waits or stacks on it like any other edge. A build already running is told once; when the blocker is
-    ready it gets the stack message, and its merge waits for the blocker (stack.merge_waits)."""
+    build starts (`starting`: the tick is about to start it, maybe moved to build this very tick), so ADR 0028 waits or stacks on it like
+    any other edge. A build already running is told once; when the blocker is ready it gets the stack message, and its merge waits for
+    the blocker (stack.merge_waits)."""
     step = config.step(task.step)
-    if not ((step and step.role == 'build') or task.artifacts.get('pr')):
+    if not (starting or (step and step.role == 'build') or task.artifacts.get('pr')):
         return task
     ref = task.implementor if task.implementor and task.implementor.dispatch != ledger.PENDING else None
+    live = None
     for on in stack.prose_blockers(task, ledger.gh):
         via = stack.link(task, on, ledger.gh)
         if via == 'section':
             task = replace(task, body=stack.section_body(task.body, on, task.repo))
-        told = {}
-        if ref is not None:
-            tell(task, ref, f'{task.id}: it now depends on {on}',
-                 f'Task {task.id}: its issue names {on} as a dependency, and the dispatcher linked it as blocked by {on} (ADR 0030). Keep '
-                 f'building. When {on}\'s PR is ready you get a message to merge its branch and base your PR on it; your merge waits '
-                 f'until {on} is merged.\n', state, 'prose-link')
-            told = {f'prose-told-{on}': '1'}
-        task = ledger.record_artifacts(task, {f'{PROSE}{on}': via, **told})
-        say(task, 'link', on=on, via=via, told=bool(told))
-    if ref is not None and not task.artifacts.get('stack-on') and any(k.startswith(PROSE) for k in task.artifacts):
+        task = ledger.record_artifacts(task, {f'{PROSE}{on}': via})
+        told = False
+        if ref is not None and not starting:
+            if live is None:
+                try:
+                    live = workers.status_or_gone(ref).live
+                except workers.OrcaError:
+                    live = False
+            if live:
+                try:
+                    tell(task, ref, f'{task.id}: it now depends on {on}',
+                         f'Task {task.id}: its issue names {on} as a dependency, and the dispatcher linked it as blocked by {on} (ADR 0030). '
+                         f'When {on}\'s PR is ready you get a message to merge its branch and base your PR on it; this PR\'s merge waits '
+                         f'until {on} is merged.\n', state, 'prose-link')
+                    task = ledger.record_artifacts(task, {f'prose-told-{on}': '1'})
+                    told = True
+                except workers.OrcaError as err:
+                    say(task, 'error', why=f'could not tell {ref.dispatch} about {on}: {str(err)[:200]}')
+        say(task, 'link', on=on, via=via, told=told)
+    if ref is not None and not starting and not task.artifacts.get('stack-on') and any(k.startswith(PROSE) for k in task.artifacts):
         plan = stack.plan(task, tasks, ledger.gh)        # the blocker of a running build became ready: stack on it now
         if plan.kind == 'stack':
             task = ledger.record_artifacts(task, stack.artifacts(plan))
             pr = stack.pr_of(task)
-            tell(task, ref, f'{task.id}: stack on {plan.on}', stack.brief(task) + (
-                f'Your PR #{pr} is open already: merge origin/{plan.branch} into your branch and run `gh pr edit {pr} -R {task.repo} '
-                f'--base {plan.branch}`.\n' if pr else ''), state, 'stack')
+            try:
+                tell(task, ref, f'{task.id}: stack on {plan.on}', stack.brief(task) + (
+                    f'Your PR #{pr} is open already: merge origin/{plan.branch} into your branch and run `gh pr edit {pr} -R {task.repo} '
+                    f'--base {plan.branch}`.\n' if pr else ''), state, 'stack')
+            except workers.OrcaError as err:
+                say(task, 'error', why=f'could not tell {ref.dispatch} to stack on {plan.on}: {str(err)[:200]}')
             say(task, 'stack', on=plan.on, branch=plan.branch, dispatch=ref.dispatch)
     return task
 
@@ -1174,6 +1189,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             return 0
         elif isinstance(act, steps.StartWorker):
             if act.role == 'build' and not task.artifacts.get('pr') and not task.artifacts.get('stack-on') and not dryrun.active():
+                task = link_prose(task, tasks, config, state, starting=True)   # ADR 0030: moved to build this tick, linked before it starts
                 plan = stack.plan(task, tasks, ledger.gh)      # ADR 0028: a blocked ticket starts when its blocker is ready, stacked on it
                 if plan.kind == 'wait':
                     say(task, 'wait', why=plan.why)
