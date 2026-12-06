@@ -80,6 +80,15 @@ class Hook(unittest.TestCase):
         self.assertEqual(self.git('log', '-1', '--format=%s').strip(), self.git('log', '-1', '--format=%B').strip().splitlines()[0])
         self.assertNotIn('Agent:', self.git('log', '-1', '--format=%s'))
 
+    def test_an_agents_squash_is_marked(self):
+        self.message({}, 'base')
+        self.git('checkout', '-q', '-b', 'sq')
+        self.message({}, 'owner-sq')
+        self.git('checkout', '-q', '-')
+        self.git('merge', '-q', '--squash', 'sq')
+        self.git('commit', '-q', '--no-edit', env={'AI_AGENT': 'pi', 'PI_SESSION_ID': 's9'})
+        self.assertIn('Agent: pi s9', self.git('log', '-1', '--format=%B'))
+
     def test_an_empty_message_still_aborts_the_commit(self):
         (self.repo / 'h').write_text('h')
         self.git('add', 'h')
@@ -102,6 +111,12 @@ class OwnerCommits(unittest.TestCase):
         # before the hook was installed every commit looks the same; such a PR keeps today's rule instead of counting as the owner's
         self.assertIsNone(metrics.owner_commits([commit('Build it'), commit('Fix it')]))
         self.assertIsNone(metrics.owner_commits([]))
+
+    def test_a_merge_is_never_the_owners_whatever_its_message(self):
+        # critic, PR #669 head a49ee004: an agent's `git merge -m "merge main"` has no mark and no "Merge " headline; its two parents
+        # (GitHub's pulls/<n>/commits) say it is a merge
+        self.assertEqual(metrics.owner_commits([commit('Red: a test', 'Agent: pi p1'),
+                                                {**commit('merge main'), 'parents': [{'sha': 'a'}, {'sha': 'b'}]}]), 0)
 
     def test_a_claude_co_author_line_alone_does_not_turn_attribution_on(self):
         # critic, PR #669: in a clone where the hook never runs (core.hooksPath elsewhere), Claude Code's own line marked one commit and
