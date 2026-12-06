@@ -54,7 +54,8 @@ export function route(text, run, orca = null) {
   if (!isMail(text)) return { handled: false, log: '' }
   const done = run(['event'], text)
   const lines = jsonLines(done.stdout)
-  const handled = done.code === 0 && lines.length > 0 && lines[0].handled !== false
+  // one line per mail in the delivery (sf#656): any mail the dispatcher could not handle sends the whole delivery to GOD's chat
+  const handled = done.code === 0 && lines.length > 0 && lines.every((l) => l.handled !== false)
   return { handled, log: done.stdout }
 }
 

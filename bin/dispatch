@@ -1269,44 +1269,54 @@ def report(task, config, state: Path, worker: str, run, file: Path) -> int:
 
 
 def event(config, state: Path, text: str) -> int:
-    """Router -> dispatcher, no model: worker_done is recorded (role done, PR, review page) then a tick runs; a heartbeat or nudge only
-    ticks. Anything else (ask, escalation, decision_gate, an unknown worker) is handled:false, so the router lets GOD's chat see it."""
+    """Router -> dispatcher, no model. One Orca delivery may carry several mails (sf#656): each is handled in order, one JSON line each,
+    so a Waiting note is kept before a stop report later in the same delivery is judged. A worker_done, heartbeat or nudge asks for a
+    tick, run once after the last mail."""
+    ticks = False
+    for piece in frontdesk.split_mail(text):
+        line, tick_after = event_one(config, state, piece)
+        print(json.dumps(line), flush=True)
+        ticks = ticks or tick_after
+    if not ticks:
+        return 0
+    code = tick(config, state)
+    post_all(state)
+    return code
+
+
+def event_one(config, state: Path, text: str) -> tuple:
+    """One mail -> (its JSON line, tick after). worker_done is recorded (role done, PR, review page); a heartbeat or nudge only ticks.
+    Anything else (ask, escalation, decision_gate, an unknown worker) is handled:false, so the router lets GOD's chat see it."""
     mail = frontdesk.parse_mail(text)
     if mail['type'] == 'status':      # "Waiting: <what>" before a worker ends its turn on a long run; never a page or a fix task
         subject = re.search(r'(?im)^subject:\s*(.*)$', text)
         noted = askrelay.note_status(state, mail['dispatch'], subject.group(1) if subject else text.strip().splitlines()[-1] if text.strip() else '')
-        print(json.dumps({'action': 'event', 'type': 'status', 'handled': True, 'waiting': noted}))
-        return 0
-    if mail['type'] == 'escalation' and askrelay.quiet_stop(state, mail['dispatch'], text):
-        print(json.dumps({'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True, 'why': 'the worker said it is waiting'}))
-        return 0
+        return {'action': 'event', 'type': 'status', 'handled': True, 'waiting': noted}, False
+    verdict = askrelay.stop_verdict(state, mail['dispatch'], text) if mail['type'] == 'escalation' else 'other'
+    if verdict == 'quiet':
+        return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True, 'why': 'the worker said it is waiting'}, False
     if mail['type'] == 'escalation':
         task, ref = frontdesk.owning(ledger.load(config.repos, config), mail['dispatch'])
         if askrelay.waits_for_owner(task, config):    # #605: the task already waits on an owner page; a stopped worker is no news
-            print(json.dumps({'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True}))
-            return 0
+            return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True}, False
+        if verdict == 'ask' and ref is not None and askrelay.ask_stopped(state, task, ref):
+            # sf#656: a first silent stop asks the worker once; a second one, or an ask that could not be sent, files below
+            return {'action': 'event', 'type': 'escalation', 'handled': True, 'asked': True}, False
         failure = fixes.classify(text, ref.role if ref else '')
         if failure is not None:                     # a known failure is handled here; anything else stays GOD's judgement
             failed(task, failure, text, ref, config, state)
-            print(json.dumps({'action': 'event', 'type': 'escalation', 'handled': True, 'signature': failure.signature}))
-            return 0
+            return {'action': 'event', 'type': 'escalation', 'handled': True, 'signature': failure.signature}, False
     if mail['type'] not in ('worker_done', 'heartbeat', 'nudge'):
-        print(json.dumps({'action': 'event', 'type': mail['type'], 'handled': False}))
-        return 0
+        return {'action': 'event', 'type': mail['type'], 'handled': False}, False
     if mail['type'] == 'worker_done':
         task, ref = frontdesk.owning(ledger.load(config.repos, config), mail['dispatch'])
         if task is None:
-            print(json.dumps({'action': 'event', 'type': 'worker_done', 'handled': False, 'why': 'no task has that worker'}))
-            return 0
+            return {'action': 'event', 'type': 'worker_done', 'handled': False, 'why': 'no task has that worker'}, False
         found = {'pr': mail['pr'], 'review-page': mail['review-page'],
                  'review-page-on': ref.machine if mail['review-page'] and ref.machine != 'local' else None}
         ledger.record_artifacts(task, {k: v for k, v in found.items() if v}, done_role=ref.role)
-        print(json.dumps({'task': task.id, 'action': 'worker-done', 'role': ref.role, 'handled': True}))
-    else:
-        print(json.dumps({'action': 'event', 'type': mail['type'], 'handled': True}))
-    code = tick(config, state)
-    post_all(state)
-    return code
+        return {'task': task.id, 'action': 'worker-done', 'role': ref.role, 'handled': True}, True
+    return {'action': 'event', 'type': mail['type'], 'handled': True}, True
 
 
 def reply(config, state: Path, item: str, answer: str, event) -> int:
