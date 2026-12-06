@@ -119,3 +119,10 @@ pre.nd-hunk>span>span{display:inline;padding:0}
 .nd-del{background:var(--diff-del);box-shadow:inset 3px 0 0 var(--diff-del-mark)}
 .nd-more{color:var(--rp-muted-fg);font-style:italic}
 .nd-mark{display:inline-block;width:1.2em;color:var(--rp-muted-fg);user-select:none}
+
+.rp-red{margin:16px 0}
+.rp-red ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.rp-slice{display:grid;gap:2px;padding:8px 10px;border:1px solid var(--rp-rule);border-radius:8px;background:var(--rp-card)}
+.rp-red-line{color:var(--rp-bad)}
+.rp-green-line{color:var(--rp-good)}
+.rp-run{padding:6px 10px;border:1px solid var(--rp-rule);border-radius:8px}
