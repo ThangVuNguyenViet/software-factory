@@ -1,8 +1,10 @@
 """sf#656 (folds sf#655): a worker that waits on its test run is not a stopped worker. One Orca delivery carries several mails; the
 dispatcher reads each, in order, so a Waiting note behind another mail is kept. Driven through `bin/dispatch event` (the router's entry)
 with fake gh and orca, on the real 6 Dec 2026 mail shapes."""
+import os
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -109,6 +111,37 @@ class Delivery(Dispatch):
         self.assertEqual(recorded, [f'{REPO}#8', f'{REPO}#9'])
         self.assertEqual(self.fixes(), [])
         self.assertEqual(self.sends_to('ctx_640a5834b74f'), [])
+
+
+    def test_a_stop_with_no_waiting_note_asks_the_worker_once_and_a_second_silent_stop_files(self):
+        # the sf#656 shape: the stop report alone, no Waiting note from that worker
+        self.started()
+        done = self.run_stdin(STOP + NOTE)
+        self.assertEqual(self.fixes(), [])
+        self.assertEqual(len(self.sends_to(CTX)), 1)
+        self.assertTrue(self.actions(done)[-1].get('asked'), done.stdout)
+        self.run_stdin(STOP + NOTE)
+        self.assertEqual(len(self.fixes()), 1)
+        self.assertEqual(len(self.sends_to(CTX)), 1)
+
+    def test_a_stop_of_a_worker_no_task_has_files_as_before(self):
+        self.started()
+        self.run_stdin(STOP.replace(CTX, 'ctx_999999999999') + NOTE)
+        self.assertEqual(len(self.fixes()), 1)
+        self.assertEqual(self.sends_to('ctx_999999999999'), [])
+
+    def test_the_loops_mail_path_asks_a_silent_worker_too(self):
+        from dispatcher import askrelay, steps
+        self.started()
+        filed = []
+        env = {'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': 'chat-1', 'PATH': f'{self.bin}:{os.environ["PATH"]}'}
+        with mock.patch.dict(os.environ, env):
+            askrelay.relay(steps.load_config(str(self.config)), self.home,
+                           mail=[{'id': 'm1', 'type': 'escalation', 'subject': 'Worker stopped without reporting',
+                                  'body': STOP, 'payload': {'dispatchId': CTX, 'stopReason': 'finished'}}],
+                           on_escalation=lambda task, ref, text: filed.append(text))
+        self.assertEqual(filed, [])
+        self.assertEqual(len(self.sends_to(CTX)), 1)
 
 
 if __name__ == '__main__':
