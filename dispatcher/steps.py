@@ -272,6 +272,8 @@ def next_action(task, config: Config, now: float = 0.0):
         return Wait('stopped for the owner (needs:owner): Send back, Hold or Close on the card')
     if len(task.returns) >= config.max_rework and not (step.kind == 'owner-gate' and step.gate in task.approvals):
         return StopTask(task.returns)
+    if not applies(step, task.ui):      # paino#144 sat at prototype after its ui marking was cleared (6 Dec 2026)
+        return Move(resolve_next(config, step, task.ui), f'{step.name} is for UI work and this task has no screens')
     if task.docs_only and step.name in ('verify', 'merge-gate'):
         return Merge('docs-only PR (ADR 0018)')
     if step.role == 'prototype' and 'prototype' in task.approvals:

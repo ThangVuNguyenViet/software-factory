@@ -70,6 +70,12 @@ class UiPr(Dispatch):
         self.assertEqual(task.artifacts['ui-files'], 'web/src/Export.tsx')
         self.assertNotIn('build', task.workers[0].finished)     # the build runs again after the prototype
 
+    def test_a_task_at_the_prototype_step_with_no_screens_moves_on(self):
+        # paino#144 (6 Dec 2026): its ui marking was cleared at the prototype step, and it waited there for good
+        self.seed(issue(step='prototype', labels=['approved:grill'], extra=[worker_block((PRIMARY, 'grill', 'grill'))]))
+        done = self.run_cli('tick')
+        self.assertIn(('move', 'build'), [(a['action'], a.get('to')) for a in self.actions(done)], done.stderr)
+
     def test_a_pr_without_ui_files_stays(self):
         self.at('verify', ['server/api.py', 'web/src/Export.test.tsx'])
         done = self.run_cli('tick')
