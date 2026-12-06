@@ -491,6 +491,7 @@ def start_pending(task, role, step, machine, config, state, patch_id=None, cold=
         ledger.drop_pending(task, role, step)
         raise
     ref = replace(ref, patch_id=patch_id)
+    place.note_start(state, machine)       # counted against the machine's gate until its memory shows
     return ledger.record_worker(task, ref), ref
 
 

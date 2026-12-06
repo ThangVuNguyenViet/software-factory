@@ -154,6 +154,26 @@ if __name__ == '__main__':
     unittest.main()
 
 
+class Starting(unittest.TestCase):
+    """Owner, 6 Dec 2026: with no worker cap one tick could start many workers before RAM rose; a worker still starting counts."""
+    def test_workers_still_starting_count_against_the_gate(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(place.starting_rows(d), [])
+            for _ in range(3):
+                place.note_start(d, 'local', now=1000)
+            place.note_start(d, 'brother-vm', now=1000)
+            self.assertEqual(len(place.starting_rows(d, now=1100)), 4)
+            self.assertEqual(place.starting_rows(d, now=1000 + place.STARTING_SECONDS + 1), [])
+        mac = 'ALLOW target=local mem_used=14.0GB (max 18GB) cpu_idle=50%'
+        self.assertTrue(place.with_starting(True, mac, 2)[0])
+        self.assertFalse(place.with_starting(True, mac, 3)[0])
+        vm = 'ALLOW target=brother-vm mem_free=30% (min 10%) cpu_idle=80%'
+        self.assertTrue(place.with_starting(True, vm, 4)[0])
+        self.assertFalse(place.with_starting(True, vm, 5)[0])
+        self.assertEqual(place.with_starting(False, 'HOLD x', 0), (False, 'HOLD x'))
+
+
 class NoCap(unittest.TestCase):
     def test_no_max_workers_means_open_while_the_gate_allows_and_prefers_the_less_busy_machine(self):
         readings = {'local': cap(40, None), 'brother-vm': cap(3, None)}

@@ -52,6 +52,53 @@ def place(task, readings: dict) -> str:
     return max(candidates, key=lambda m: (readings[m].headroom, m == LOCAL, -candidates.index(m)))     # ties: the Mac, then the yaml order
 
 
+STARTING_SECONDS = 300   # a worker this young has not reached its memory yet (owner, 6 Dec 2026: one tick started many before RAM rose)
+STARTING_GB = 1.5        # what one starting worker is counted as on the Mac (mem_used)
+STARTING_PCT = 5         # and on a Linux machine (mem_free %)
+
+
+def _starts_file(state) -> Optional[Path]:
+    return Path(state) / 'state' / 'starts.json' if state else None
+
+
+def note_start(state, machine: str, now: Optional[float] = None) -> None:
+    """A worker just started on `machine`: counted against its gate until STARTING_SECONDS pass."""
+    import json
+    import time
+    f = _starts_file(state)
+    if f is None:
+        return
+    now = now or time.time()
+    rows = [r for r in starting_rows(state, now)] + [[machine, now]]
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(rows))
+
+
+def starting_rows(state, now: Optional[float] = None) -> list:
+    import json
+    import time
+    f = _starts_file(state)
+    now = now or time.time()
+    try:
+        return [r for r in json.loads(f.read_text()) if now - float(r[1]) < STARTING_SECONDS]
+    except (OSError, ValueError, TypeError, AttributeError, IndexError):
+        return []
+
+
+def with_starting(allowed: bool, line: str, starting: int):
+    """The gate's answer once the workers still starting are counted: their memory is not in the reading yet."""
+    import re
+    if not allowed or not starting:
+        return allowed, line
+    m = re.search(r'mem_used=([\d.]+)GB \(max ([\d.]+)GB\)', line)
+    if m and float(m.group(1)) + starting * STARTING_GB > float(m.group(2)):
+        return False, f'HOLD {line} + {starting} starting'
+    m = re.search(r'mem_free=([\d.]+)% \(min ([\d.]+)%\)', line)
+    if m and float(m.group(1)) - starting * STARTING_PCT < float(m.group(2)):
+        return False, f'HOLD {line} - {starting} starting'
+    return allowed, line
+
+
 def read(config, tasks, state=None) -> dict:
     """Capacity of every configured machine: its gate's answer and the workers open tasks already have there.
     A machine ssh cannot reach is not asked its gate and is not open; it is said once an hour (state = where the marker lives)."""
@@ -64,5 +111,6 @@ def read(config, tasks, state=None) -> dict:
             out[name] = Capacity(False, running, machine.max_workers, f'HOLD target={name} unreachable: {why}', reachable=False)
             continue
         allowed, line = spill.ask_gate(machine.gate or spill.default_gate(), name)
+        allowed, line = with_starting(allowed, line, sum(1 for r in starting_rows(state) if r[0] == name))
         out[name] = Capacity(allowed, running, machine.max_workers, line)
     return out
