@@ -1,32 +1,18 @@
 #!/usr/bin/env python3
-"""ship: the one ship command, shared by every project (owner, 2026-11-12; sf#184). Run inside the PR's worktree.
+"""ship: three commands, shared by every project. Run inside the PR's worktree.
 
-The owner's command:
-  ship merge <pr> --commit SHA [--repo OWNER/NAME]  merge the reviewed head; it always merges (base merged in, a real conflict
-                                                    resolved by one bounded agent, the gate rerun). Repo from the cwd or --repo.
-An agent's:
-  ship <pr> --page FILE [--summary T] [--base B] [--no-gate]   finish a PR: gate, stamped page, Merge link, signed receipt
-                                                    (also `ship --pr N --page FILE`)
-  ship status [--repo OWNER/NAME] [--json]          open PRs and their next SDLC stage
-  ship publish --pr N --commit SHA --page FILE      link the page, with the merge command and gate, at the top of the PR (Pane opens it)
-  ship train --repo OWNER/NAME [--dry-run]          one full gate for every open PR to main whose head has none: their heads merged onto
-                                                    main, gated once, local/gate posted on each head on a pass (local-ci train)
+  ship merge <pr> --commit SHA [--repo OWNER/NAME]  merge the reviewed head (libexec/ship-merge): base merged in, a real conflict stops
+                                                    it, the gate rerun. Repo from the cwd or --repo.
+  ship review-page review --dir DIR --git CHECKOUT --pr N     build the PR's review page (libexec/review-page, review/review-page.mjs)
+  ship gate --report DIR [--base B] [--static] [--now]         run the project's checks (ship.json) and record them in DIR/gate.json
 
-Steps the scripts run (`ship <step> --help` for each):
-  path | diff | gate [--static] [--now]             report folder, diff files, the project's checks (ship.json), one gate per worktree
-  pr-ready  report-review  review-gate  review-page  local-ci
-  gate-postgres  ratchet  ui-references  ui-audit  check-explainer  preflight
-Old names (bin/ratchet, and `ship gate-run -- cmd`, which now runs cmd directly) still work for one release.
-Old GitHub path, deprecated: request-approval, record, merge --report DIR --pr N.
+Advisory (owner, 2026-12-03: "let's, for now, remove any kind of checks & restriction"): a check that fails is a warning line and the step
+goes on; the gate runs the project's steps and records them in gate.json, its exit code is the result of those commands.
+Still stopped: a full disk (resource protection, libexec/shipgate.py) and what cannot be done (no ship.json steps to run is a warning).
 
-Advisory (owner, 2026-12-03: "let's, for now, remove any kind of checks & restriction"): nothing here refuses, blocks or waits for a
-condition. A check that fails is a warning line and the step goes on; `ship merge --report` merges on the owner's command; the gate still
-runs the project's steps and records them in gate.json, its exit code is the result of those commands and no step reads it as a condition.
-Still stopped: a full disk (resource protection, libexec/shipgate.py) and what cannot be done (no ship.json steps to run is a warning, a closed PR, GitHub's own refusals).
-
-Gate: ship.json "gateMode": "train" is ignored (no gate waits for `ship train` any more; --now is the same as no flag); a step with "paths" runs only when the change touches them; ship.json "gateEnv" is set for the steps; a passed gate is
-reused for the same HEAD and merge-base trees (SHIP_GATE_CACHE, "off" to turn off; SHIP_GATE_TIMEOUT_SECONDS ends a stuck one); a main merge that leaves the PR's diff alone runs static steps and carries the rest (sf#320). One gate runs per worktree (libexec/shipgate.py).
-Environment: SHIP_GH, SHIP_PR_READY, SHIP_REPO replace gh, pr-ready and the repo. The old merge path is a REST merge pinned to the approved head.
+Gate: a step with "paths" runs only when the change touches them; ship.json "gateEnv" is set for the steps; a passed gate is reused for the
+same HEAD and merge-base trees (SHIP_GATE_CACHE, "off" to turn off; SHIP_GATE_TIMEOUT_SECONDS ends a stuck one); a main merge that leaves
+the PR's diff alone runs static steps and carries the rest (sf#320). One gate runs per worktree (libexec/shipgate.py).
 """
 
 import argparse
@@ -34,7 +20,6 @@ import contextlib
 import fnmatch
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -46,16 +31,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'libexec'))
 sys.path.append(str(Path(__file__).resolve().parent.parent / 'loop' / 'scripts'))
 import carry
-import ship_steps
 import shipgate
-
-MAX_REWORKS = 2
-# The design diff generator lives beside this script, so every project that ships through it draws its design diff the same way.
-DESIGN_DIFF = Path(__file__).resolve().parent.parent / 'design' / 'design-diff.mjs'
-DESIGN_SECONDS = 1800
-DESIGN_MARKS = ('<!-- design-diff:start -->', '<!-- design-diff:end -->')
-# GitHub refuses a PR description longer than 65,536 characters.
-PR_BODY_LIMIT = 65_000
+import steps
 
 
 def sh(args, **kw):
@@ -89,11 +66,6 @@ def read_json(path, default=None):
         return json.loads(Path(path).read_text())
     except (OSError, ValueError):
         return default
-
-
-def verdicts(report):
-    path = report / 'verdicts.jsonl'
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
 
 
 POLL_SECONDS = 5
@@ -241,51 +213,6 @@ def run_gate(command, deadline=None):
             pass
         end_left_over(tag, tree)
 
-
-def open_prs(repo):
-    """The repository's open PRs with the next SDLC stage each lacks (bin/sdlc check's table, one GitHub read), or why it could not."""
-    checker = [
-        sys.executable,
-        str(ship_steps.HERE / 'sdlc-check'),
-        '--repo',
-        repo,
-        '--open',
-        '--json',
-        '/dev/stdout',
-        '--md',
-        os.devnull,
-    ]
-    done = sh(checker)
-    try:
-        report = json.loads(done.stdout)
-    except ValueError:
-        return None, (done.stderr or done.stdout).strip()[-200:] or f'sdlc-check exited {done.returncode}'
-    if repo in report.get('unreadable', {}):
-        return None, report['unreadable'][repo]
-    return [row for row in report.get('rows', []) if row.get('state') != 'merged'], None
-
-
-def status(args):
-    """One read of where things stand: the open PRs of this checkout's repository (or --repo) with the next stage each lacks, from
-    GitHub. Outside a GitHub checkout it prints nothing."""
-    repo = args.repo or repo_slug()
-    prs, why = open_prs(repo) if repo else (None, None)
-    if args.json:
-        print(json.dumps({'repo': repo, 'prs': prs, 'prsUnreadable': why}, indent=1))
-        return
-    if repo:
-        print(f'open PRs of {repo}:' if prs or why else f'open PRs of {repo}: none')
-        if why:
-            print(f'  could not be read: {why}')
-        for row in prs or []:
-            stage = row.get('not_in_cycle') and 'not in the cycle' or (f'next: {row["next"]}' if row.get('next') else 'ready to merge')
-            print(f'  #{row["pr"]} {row["title"][:60]}: {stage}  {row["url"]}')
-
-
-def path(_args):
-    print(Path(sh(['git', 'rev-parse', '--absolute-git-dir']).stdout.strip()) / 'ship-report-files')
-
-
 def base_of(report, given):
     """The branch this work is compared with: the one named, else the one named earlier, else the default branch."""
     path = report / 'base.txt'
@@ -303,12 +230,6 @@ def write_diff(report, base):
     ):
         (report / name).write_text(sh(['git', *git_args]).stdout)
 
-
-def diff(args):
-    """Writes what the review reads, without a test run, so one full gate at the end covers the fixes the review asks for."""
-    report = Path(args.report)
-    write_diff(report, base_of(report, args.base))
-    print(f'diff written to {report}')
 
 
 def gate(args):
@@ -350,22 +271,6 @@ def gate(args):
         print(f'only Markdown changed, so no suite ran; report {report}')
         return
     config = read_json('ship.json')
-    # A train already passed this commit (sf#239): the full gate would only repeat it, whatever the project's gateMode.
-    passed = None if (args.static or args.now or os.environ.get('SHIP_GATE_NOW') == '1') else train_passed(head())
-    if passed:
-        (report / 'gate.json').write_text(json.dumps({**passed, 'commit': head()}, indent=1))
-        print(f'the train gate already passed {head()[:9]} (train {passed["train"]["commit"][:9]}); report {report}')
-        return
-    if waits_for_train(config, args):
-        # The project gates its open PRs together (owner, 2026-11-18, sf#239): this commit waits for `ship train`, which runs the full
-        # gate once over every waiting PR merged onto main and posts local/gate on each head. Not a pass: ok stays false.
-        (report / 'gate.json').write_text(
-            json.dumps({'ok': False, 'trainWaiting': True, 'commit': head(), 'base': base, 'steps': []}, indent=1)
-        )
-        print(
-            f'ship.json gateMode is "train": {head()[:9]} waits for the train gate (`ship train`); `ship gate --now` runs it alone; report {report}'
-        )
-        return
     planned = gate_steps(config)
     change = carry.change_of(base)
     carried = None if args.static else carried_steps(change, planned)
@@ -404,7 +309,7 @@ def gate(args):
             os.environ.setdefault(name, value)
         # A step that narrows its run to the change (vitest related, only the affected screens) says so by writing JSON into SHIP_SCOPE_DIR:
         # {"summary": "ran 3 of 36 test files, 1 of 8 screens, 4 s vs 25 s", "full": false, "reason": "<why it ran everything>"}. It is kept in
-        # gate.json and read by the review page's gate line (ship/review-link.mjs).
+        # gate.json and read by the review page's gate line.
         scope_dir = report / 'scope'
         os.environ['SHIP_SCOPE_DIR'] = str(scope_dir)
         changed = changed_files(base)
@@ -488,39 +393,6 @@ def carried_steps(change, planned):
     ]
     return {'commit': earlier['commit'], 'carry': names, 'mainTouchedChange': touched}
 
-
-def waits_for_train(config, args):
-    """Whether this full gate waits for the train: ship.json "gateMode": "train", unless --now or SHIP_GATE_NOW=1 asks for it now."""
-    # Advisory (owner, 2026-12-03): no gate waits for a condition. ship.json "gateMode": "train" is read and ignored; the full gate runs now.
-    # To bring the wait back: return bool(config) and config.get('gateMode') == 'train' when neither --static, --now nor SHIP_GATE_NOW=1 is set.
-    return False
-
-
-def train_passed(commit):
-    """The train's passing result recorded for this commit by local-ci, or None."""
-    slug = repo_slug()
-    if not slug:
-        return None
-    try:
-        done = subprocess.run(
-            [
-                sys.executable,
-                str(Path(__file__).resolve().parent.parent / 'libexec' / 'local-ci'),
-                'status',
-                '--repo',
-                slug,
-                '--sha',
-                commit,
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        record = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, ValueError, SystemExit):
-        return None
-    gate = (record or {}).get('gate') or {}
-    return gate if gate.get('ok') and gate.get('train') else None
 
 
 def gate_steps(config):
@@ -620,392 +492,6 @@ def markdown_only_changes(base):
     return changed if changed and all(name.endswith('.md') for name in changed) else []
 
 
-def has_evidence(report, documents):
-    """The owner reviews images, graphs and documents, not code, so a request with none of them cannot be reviewed."""
-    pairs = report / 'pairs'
-    graphs = [report / 'system.md', report / 'design.md']
-    return (
-        bool(documents)
-        or (pairs.exists() and any(pairs.glob('*.png')))
-        or has_archify_graphs(report / 'graphs.json')
-        or any(path.exists() and '```mermaid' in path.read_text() for path in graphs)
-    )
-
-
-def has_archify_graphs(path):
-    """Whether the reviewer's graphs.json (libexec/review_graphs.py: archify's JSON per chart type the diff needs) holds a graph."""
-    try:
-        found = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return False
-    return isinstance(found, dict) and bool(found.get('graphs') or (found.get('statechart') or {}).get('spec'))
-
-
-def design_diff(report, base):
-    """Writes DIR/design.md, the design diff of this change drawn from the code with no model, when ship.json declares design layers.
-    It never stops a release: a generator that cannot run leaves a note in design.md instead."""
-    page = report / 'design.md'
-    page.unlink(missing_ok=True)
-    if not ((read_json('ship.json') or {}).get('design') or {}).get('layers'):
-        return None
-    note = None
-    try:
-        done = sh(['node', str(DESIGN_DIFF), '--repo', '.', '--base', base, '--report', str(report)], timeout=DESIGN_SECONDS)
-        if done.returncode:
-            note = (done.stderr or done.stdout).strip().split('\n')[-1] or f'exit code {done.returncode}'
-    except subprocess.TimeoutExpired:
-        note = f'it ran longer than {DESIGN_SECONDS} seconds'
-    except OSError as error:
-        note = str(error)
-    if note or not page.exists():
-        page.write_text(
-            f'## Design diff\n\nNot drawn: {note or "the generator wrote nothing"}. Run `node {DESIGN_DIFF} --repo . --base {base} --report <dir>` to see why.\n'
-        )
-    return page.read_text()
-
-
-def pull_rest(pr):
-    """(PR `pr` from `GET /repos/{repo}/pulls/{n}`, the repository), or (None, why). REST, never GraphQL: `gh pr view` spends the
-    GraphQL quota, which ran out on 2026-11-12 and blocked review pages."""
-    found = re.match(r'^https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)', str(pr))
-    repo, number = (found.group(1), found.group(2)) if found else (repo_slug(), pr)
-    if not repo:
-        return None, 'this checkout has no GitHub origin remote'
-    read = sh([gh_binary(), 'api', '-X', 'GET', f'repos/{repo}/pulls/{number}'])
-    if read.returncode:
-        return None, read.stderr.strip()[-300:]
-    try:
-        return json.loads(read.stdout), repo
-    except ValueError:
-        return None, f'gh printed no JSON: {read.stdout[:200]!r}'
-
-
-def put_in_pr(pr, section):
-    """Puts the design diff into the PR description between its marks, replacing the one written for an earlier commit. A failure is
-    reported and never stops the request: the approval page holds the same section. REST only."""
-    gh = gh_binary()
-    try:
-        pull, repo = pull_rest(pr)
-        if pull is None:
-            print(f'ship: could not read PR {pr} to add the design diff: {repo}', file=sys.stderr)
-            return
-        body = (pull.get('body') or '').rstrip('\n')
-        start, end = DESIGN_MARKS
-        kept = re.sub(re.escape(start) + r'.*?' + re.escape(end), '', body, flags=re.DOTALL).strip()
-        for text in (section, re.sub(r'<details>.*?</details>\n*', '', section, flags=re.DOTALL)):
-            if len(kept) + len(text) + 100 <= PR_BODY_LIMIT:
-                break
-        else:
-            text = '## Design diff\n\nToo large for the PR description; it is on the approval page.\n'
-        block = f'{start}\n{text.strip()}\n{end}'
-        marked = re.escape(start) + r'.*?' + re.escape(end)
-        updated = (
-            re.sub(marked, lambda _: block, body, count=1, flags=re.DOTALL)
-            if re.search(marked, body, flags=re.DOTALL)
-            else f'{kept}\n\n{block}'.lstrip()
-        )
-        if updated != body:
-            number = pr_number(str(pr)) if '/pull/' in str(pr) else pr
-            edit = sh([gh, 'api', '-X', 'PATCH', f'repos/{repo}/pulls/{number}', '--input', '-'], input=json.dumps({'body': updated}))
-            if edit.returncode:
-                print(f'ship: could not add the design diff to PR {pr}: {edit.stderr.strip()}', file=sys.stderr)
-    except OSError as error:
-        print(f'ship: could not add the design diff to PR {pr}: {error}', file=sys.stderr)
-
-
-def approval_document(report, summary, commit, gate_result, since, documents):
-    """The one Markdown document the owner reads and reviews: what changes, what they asked last time, the evidence, the findings."""
-    lines = [f'# {summary}', '', f'Commit `{commit[:9]}`', '']
-    if gate_result.get('trainWaiting'):
-        lines += [
-            '**Gate:** waits for the train gate (`ship train`); local/gate on the PR gives its result. Merge once it shows success.',
-            '',
-        ]
-    if gate_result.get('unrunnable'):
-        lines += [f'**Checks not run here:** {gate_result["unrunnable"]}', '']
-    asked = [item['notes'] for item in verdicts(report) if item['verdict'] == 'changes' and item.get('notes')]
-    if asked:
-        lines += ['## What you asked for last time', '', asked[-1], '']
-    if since:
-        lines += ['## Changed since you last looked', '', '```', since.rstrip(), '```', '']
-    pairs = report / 'pairs'
-    for image in sorted(pairs.glob('*.png')) if pairs.exists() else []:
-        lines += [f'![{image.stem}](pairs/{image.name})', '']
-    if (report / 'system.md').exists():
-        lines += [(report / 'system.md').read_text().strip(), '']
-    if (report / 'design.md').exists():
-        lines += [(report / 'design.md').read_text().strip(), '']
-    for name in documents:
-        lines += [f'## {name}', '', Path(name).read_text().strip(), '']
-    lines += ['## Review findings', '', review_text(report, commit)]
-    return '\n'.join(lines) + '\n'
-
-
-def review_text(report, commit):
-    """The code review of this commit (review.json), else the worker's review.md."""
-    seen = read_json(report / 'review.json')
-    if seen:
-        if seen.get('commit') != commit:
-            return f'The reviewer has not reviewed `{commit[:9]}` yet; its last review was of `{str(seen.get("commit"))[:9]}`.'
-        said = {'approved': 'The reviewer approved this commit.', 'changes_requested': 'The reviewer asked for changes on this commit.'}
-        return (
-            said.get(seen['verdict'], 'The reviewer is reviewing this commit.')
-            + ('\n\n' + seen['body'].strip() if seen.get('body') else '')
-        ).strip()
-    if not (report / 'review.md').exists():
-        return 'No code review of this commit was recorded.'
-    findings = (report / 'review.md').read_text().strip().split('\n')
-    if findings[0].startswith('# '):
-        findings = findings[1:]
-    return '\n'.join(findings).strip()
-
-
-def unpushed(commit):
-    """What GitHub has of this branch when it is not `commit`, so a person never approves what its checks and the merge cannot see; None when it matches or this checkout has no remote."""
-    branch = sh(['git', 'branch', '--show-current']).stdout.strip()
-    remote = sh(['git', 'ls-remote', 'origin', f'refs/heads/{branch}'])
-    if remote.returncode != 0:
-        return None
-    on_remote = remote.stdout.split()[0] if remote.stdout.split() else 'nothing'
-    return None if on_remote == commit else on_remote
-
-
-def repo_slug():
-    """owner/name of the origin remote on GitHub (SHIP_REPO overrides it), or None."""
-    if os.environ.get('SHIP_REPO'):
-        return os.environ['SHIP_REPO']
-    url = sh(['git', 'remote', 'get-url', 'origin']).stdout.strip()
-    slug = re.sub(r'\.git$', '', re.sub(r'^(git@github\.com:|https://github\.com/|ssh://git@github\.com/)', '', url))
-    return slug if slug and slug != url else None
-
-
-def not_ready(pr, page=None):
-    """Why the PR may not be shown to the owner (bin/ship pr-ready: open, CLEAN on GitHub, the page at its head), or None when it may."""
-    url = str(pr)
-    slug, number = (url.split('/pull/')[0].removeprefix('https://github.com/'), pr_number(url)) if '/pull/' in url else (repo_slug(), pr)
-    if not slug:
-        return f'cannot tell which GitHub repository PR {pr} is in (no GitHub origin remote)'
-    command = [os.environ.get('SHIP_PR_READY') or str(ship_steps.HERE / 'pr-ready'), slug, str(number)]
-    checked = sh([*command, *(['--page', str(page)] if page else [])])
-    # pr-ready is advisory (exit 0 either way): a PR that is not ready is the one line it prints on stderr.
-    said = (
-        (checked.stderr or '').strip().splitlines() if checked.returncode == 0 else (checked.stderr or checked.stdout).strip().splitlines()
-    )
-    if checked.returncode == 0 and not said:
-        return None
-    return said[-1] if said else f'pr-ready exited {checked.returncode}'
-
-
-def train_gate(report, gate):
-    """gate.json of a head that waits for the train, once the train passed that head: the train's pass, written back so the page and the
-    merge read it (sf#262). Any other gate.json as it is."""
-    if not gate or not gate.get('trainWaiting') or gate.get('commit') != head():
-        return gate
-    passed = train_passed(head())
-    if not passed:
-        return gate
-    gate = {**passed, 'commit': head()}
-    (report / 'gate.json').write_text(json.dumps(gate, indent=1))
-    return gate
-
-
-def waits_in_train_mode(gate):
-    """A full gate that waits for `ship train` in a project that gates its PRs together (ship.json "gateMode": "train"): its review page
-    comes before its gate (sf#239, sf#262), and nothing merges until local/gate passes on its head."""
-    return bool(gate.get('trainWaiting')) and not gate.get('staticOnly') and (read_json('ship.json') or {}).get('gateMode') == 'train'
-
-
-def warn(text):
-    """An advisory line (owner, 2026-12-03: nothing here refuses): what used to stop the step is said and the step goes on."""
-    print(f'ship: warning (advisory): {text}', file=sys.stderr, flush=True)
-
-
-def request_approval(args):
-    report = Path(args.report)
-    gate_result = train_gate(report, read_json(report / 'gate.json')) or {}
-    if not (gate_result.get('ok') or waits_in_train_mode(gate_result)):
-        warn('the gate has not passed; run `ship gate` to see what it reports.')
-    if gate_result.get('staticOnly'):
-        warn('only the static checks ran; the full `ship gate` has not.')
-    if dirty():
-        warn('uncommitted changes; the page shows the commit, not them.')
-    commit = head()
-    if gate_result.get('commit') != commit:
-        warn('the gate ran on another commit than HEAD (or has not run).')
-    remote = unpushed(commit) if args.pr else None
-    if remote:
-        warn(f'{commit[:9]} is not pushed: GitHub has {remote[:9]} on this branch, so Ship merges that one until it is pushed.')
-    # A PR that conflicts with its base, or is behind it, would merge something nobody saw (bin/ship pr-ready says so).
-    blocked = not_ready(args.pr) if args.pr else None
-    if blocked:
-        warn(f'GitHub cannot merge this PR as it is: {blocked}')
-    if not (report / 'review.json').exists() and not (report / 'review.md').exists():
-        warn(f'no review in {report}; the code review of this head or a review.md would come first.')
-    base = base_of(report, None)
-    documents = markdown_only_changes(base)
-    design = design_diff(report, base)
-    if not has_evidence(report, documents):
-        warn(
-            f'nothing the owner can review yet: add before and after images to {report}/pairs/ or the archify graphs to {report}/graphs.json.'
-        )
-    # A revision after the owner's changes says what moved since the commit they last saw.
-    previous = read_json(report / 'request.json') or {}
-    moved = previous.get('commit') not in (None, commit)
-    since = sh(['git', 'diff', '--stat', f'{previous["commit"]}..{commit}']).stdout if moved else previous.get('since', '')
-    revision = previous.get('revision', 1) + 1 if moved else previous.get('revision', 1)
-    # A base other than the default branch means this PR sits on another PR, which has to merge first (see `merge`).
-    stacked_on = base if base.split('/')[-1] != default_base().split('/')[-1] else None
-    (report / 'request.json').write_text(
-        json.dumps(
-            {
-                'commit': commit,
-                'summary': args.summary,
-                'pr': args.pr,
-                'revision': revision,
-                'since': since,
-                'branch': sh(['git', 'branch', '--show-current']).stdout.strip(),
-                'stackedOn': stacked_on,
-                'baseCommit': sh(['git', 'merge-base', 'HEAD', base]).stdout.strip(),
-                'documents': documents,
-            }
-        )
-    )
-    # Where the dashboard finds this checkout's approval: inside its git directory, so it never enters a commit.
-    Path(sh(['git', 'rev-parse', '--git-path', 'ship-report']).stdout.strip()).write_text(str(report.resolve()))
-    document = approval_document(report, args.summary, commit, gate_result, since, documents)
-    (report / 'approval.md').write_text(document)
-    if design and args.pr:
-        put_in_pr(args.pr, design)
-    print(f'Review needed: {args.summary} (commit {commit[:9]}); page {report / "approval.md"}.')
-
-
-def record(args):
-    report = Path(args.report)
-    request = read_json(report / 'request.json')
-    if not request:
-        warn('no approval was requested (`ship request-approval`); recording the verdict anyway.')
-    commit = head()
-    if request and commit != request['commit']:
-        warn('the branch moved after the owner was shown the page; the verdict is recorded for the commit it is at now.')
-    if args.verdict == 'changes' and sum(v['verdict'] == 'changes' for v in verdicts(report)) >= MAX_REWORKS:
-        warn(f'{MAX_REWORKS} reworks are done already; the owner may want to say how to proceed.')
-    report.mkdir(parents=True, exist_ok=True)
-    entry = {
-        'verdict': args.verdict,
-        'commit': commit,
-        'at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
-        **({'notes': args.notes} if args.notes else {}),
-    }
-    with (report / 'verdicts.jsonl').open('a') as out:
-        out.write(json.dumps(entry) + '\n')
-    print(f'recorded {args.verdict} for {commit[:9]}')
-
-
-def gh_binary():
-    return os.environ.get('SHIP_GH') or shutil.which('gh') or 'gh'
-
-
-def pr_url(pr):
-    """The full URL of PR `pr` of this checkout's repository, from GitHub."""
-    if re.match(r'^https://', str(pr)):
-        return str(pr)
-    pull, why = pull_rest(pr)
-    if pull is None or not pull.get('html_url'):
-        sys.exit(f'ship: could not read the URL of PR {pr} from GitHub: {why}')
-    return pull['html_url']
-
-
-def pr_number(url):
-    return int(url.rstrip('/').rsplit('/', 1)[-1])
-
-
-def merge(args):
-    """Merges the commit the owner approved by REST, pinned to that head: GitHub refuses the merge when the head moved."""
-    report = Path(args.report)
-    request = read_json(report / 'request.json') or {}
-    history = verdicts(report)
-    if not history or history[-1]['verdict'] != 'ship':
-        warn("the owner's newest verdict is not `ship`; merging on the owner's command anyway.")
-    # The commit it merges is the one checked out, pinned in the REST call: GitHub refuses if the branch on GitHub is another one.
-    approved = head()
-    if history and history[-1]['commit'] != approved or request.get('commit', approved) != approved:
-        warn('the branch is not at the commit the owner approved; merging the commit that is checked out.')
-    gated = read_json(report / 'gate.json') or {}
-    if not ((gated.get('ok') and not gated.get('staticOnly') and gated.get('commit') == approved) or train_passed(approved)):
-        warn(f'{approved[:9]} has no passed full gate.')
-    url = pr_url(args.pr)
-    number = pr_number(url)
-    # Asked of GitHub, not of the report: the base changes when the PR below merges.
-    pull, _ = pull_rest(url)
-    live_base = ((pull or {}).get('base') or {}).get('ref') or None
-    stacked_on = request.get('stackedOn')
-    if stacked_on:
-        if live_base is None:
-            warn(f'could not read the base of this PR from GitHub, and it was stacked on {stacked_on}.')
-        elif live_base == stacked_on:
-            warn(f'this PR sits on {stacked_on}, which has not merged; it merges into that branch.')
-        # The PR below may have changed after this one was built and reviewed on it; merging then would ship a mix nobody saw.
-        repo = url.split('/pull/')[0].removeprefix('https://github.com/')
-        # REST, not `gh pr list` (GraphQL): the closed PRs from that branch; the merged one is the PR below.
-        listed = sh(
-            [gh_binary(), 'api', '-X', 'GET', f'repos/{repo}/pulls?state=closed&head={repo.split("/")[0]}:{stacked_on}&per_page=10']
-        )
-        try:
-            merged_below = [p for p in json.loads(listed.stdout or '[]') if p.get('merged_at')]
-        except ValueError:
-            merged_below = []
-        below = merged_below[0]['head']['sha'] if merged_below else ''
-        if below:
-            sh(['git', 'fetch', 'origin'])
-            if sh(['git', 'merge-base', '--is-ancestor', below, approved]).returncode != 0:
-                warn(f'{stacked_on} changed after this PR was built on it; merging this PR as it is.')
-    elif live_base and live_base.split('/')[-1] != default_base().split('/')[-1]:
-        warn(f'this PR sits on {live_base}, which has not merged; it merges into that branch.')
-    repo = url.split('/pull/')[0].removeprefix('https://github.com/')
-    done = sh([gh_binary(), 'api', '-X', 'PUT', f'repos/{repo}/pulls/{number}/merge', '-f', f'sha={approved}', '-f', 'merge_method=merge'])
-    said = (done.stdout + done.stderr).strip()
-    print(said)
-    if done.returncode:
-        sys.exit(done.returncode)
-    (report / 'merged.json').write_text(
-        json.dumps({'commit': approved, 'pr': url, 'by': 'ship', 'at': time.strftime('%Y-%m-%dT%H:%M:%S%z')})
-    )
-    print(f'merged {approved[:9]}.')
-
-
-# Steps of the old path: each still runs, after one line on stderr naming what replaces it.
-DEPRECATED = {
-    'request-approval': 'the review page and its Merge link come from `bin/ship --pr N --page FILE`',
-    'record': "the owner's verdict is the Merge card in Approvals or a PR review, not a typed word",
-    'merge': '`ship merge --report DIR` is the old path, a pinned REST merge; the owner merges with `ship merge <pr> --commit SHA` after the Merge card',
-}
-SUBCOMMANDS = ('path', 'diff', 'gate', 'status', 'request-approval', 'record', 'merge')
-# Removed: `ship review trigger|status` ran the harness's reviewer in rounds of up to three per PR, a second path beside the one review.
-REMOVED = {
-    'review': "removed: the one code review is the ticket profile's review step",
-}
-
-
-def default_path(argv):
-    """`ship --pr N --page FILE ...`: the steps in libexec/ship-local, with its flags."""
-    import importlib.machinery
-    import importlib.util
-
-    loader = importlib.machinery.SourceFileLoader('ship_local', str(ship_steps.HERE / 'ship-local'))
-    spec = importlib.util.spec_from_loader('ship_local', loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module.main(argv, prog='ship')
-
-
-def gate_run(argv):
-    """`ship gate-run [flags] -- command...`, kept for one release (sf#344) because hackathon's ship-gate.mjs, ship/run.sh and
-    capture.py still call it: there is no machine queue any more, so it drops its flags and runs the command in place."""
-    command = argv[argv.index('--') + 1 :] if '--' in argv else argv
-    if not command:
-        sys.exit('ship gate-run: no command after --')
-    print('ship: `ship gate-run` is retired (sf#344) and runs the command directly; call it without the wrapper.', file=sys.stderr)
-    os.execvp(command[0], command)
 
 
 def main():
@@ -1013,53 +499,19 @@ def main():
     if not argv or argv[0] in ('-h', '--help'):
         print(__doc__)
         sys.exit(0 if argv else 2)
-    if argv[0] == 'gate-run':
-        gate_run(argv[1:])
-    if argv[0] in REMOVED:
-        sys.exit(f'ship: `ship {argv[0]}` is {REMOVED[argv[0]]}.')
-    if argv[0].isdigit():
-        sys.exit(default_path(['--pr', *argv]))
-    if argv[0] in ship_steps.STEPS and not (argv[0] == 'merge' and '--report' in argv):
-        ship_steps.run(argv[0], argv[1:])
-    if argv[0] not in SUBCOMMANDS:
-        sys.exit(default_path(argv))
-    if argv[0] in DEPRECATED:
-        print(f'ship: `ship {argv[0]}` is deprecated: {DEPRECATED[argv[0]]}.', file=sys.stderr)
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('path').set_defaults(run=path)
-    p = commands.add_parser('diff')
-    p.add_argument('--report', required=True)
-    p.add_argument('--base')
-    p.set_defaults(run=diff)
-    p = commands.add_parser('gate')
-    p.add_argument('--report', required=True)
-    p.add_argument('--base')
-    p.add_argument('--unrunnable')
-    p.add_argument('--static', action='store_true')
-    p.add_argument('--now', action='store_true', help='run the full gate now, even when ship.json gateMode is "train"')
-    p.add_argument('--pr', default=os.environ.get('SHIP_PR'))
-    p.set_defaults(run=gate)
-    p = commands.add_parser('status')
-    p.add_argument('--json', action='store_true')
-    p.add_argument('--repo', help='OWNER/NAME; default: the origin of this checkout')
-    p.set_defaults(run=status)
-    p = commands.add_parser('request-approval')
-    p.add_argument('--report', required=True)
-    p.add_argument('--summary', required=True)
-    p.add_argument('--pr')
-    p.set_defaults(run=request_approval)
-    p = commands.add_parser('record')
-    p.add_argument('verdict', choices=['ship', 'changes'])
-    p.add_argument('--report', required=True)
-    p.add_argument('--notes')
-    p.set_defaults(run=record)
-    p = commands.add_parser('merge')
-    p.add_argument('--report', required=True)
-    p.add_argument('--pr', required=True)
-    p.set_defaults(run=merge)
-    args = parser.parse_args()
-    args.run(args)
+    if argv[0] in ('merge', 'review-page'):
+        steps.run('ship', argv[0], argv[1:])
+    if argv[0] != 'gate':
+        sys.exit(f'ship: no command `{argv[0]}`; `ship --help` lists merge, review-page and gate.')
+    parser = argparse.ArgumentParser(prog='ship gate')
+    parser.add_argument('command')
+    parser.add_argument('--report', required=True)
+    parser.add_argument('--base')
+    parser.add_argument('--unrunnable')
+    parser.add_argument('--static', action='store_true')
+    parser.add_argument('--now', action='store_true', help='run the full gate now (kept for callers; the gate never waits)')
+    parser.add_argument('--pr', default=os.environ.get('SHIP_PR'))
+    gate(parser.parse_args())
 
 
 if __name__ == '__main__':

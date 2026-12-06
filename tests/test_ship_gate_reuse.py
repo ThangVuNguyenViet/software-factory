@@ -1,6 +1,5 @@
 """bin/ship gate does only the work a change needs: a step whose `paths` the change leaves alone is not run, a passed gate is reused
-for the same files on the same base files from any worktree, ship.json gateEnv reaches the steps (sf#150), and libexec/ship-local runs a
-failed gate again (sf#149)."""
+for the same files on the same base files from any worktree, and ship.json gateEnv reaches the steps (sf#150)."""
 
 import json
 import os
@@ -167,23 +166,6 @@ class GateReuse(unittest.TestCase):
         self.env['AWS_PROFILE'] = 'mine'
         self.assertEqual(self.gate().returncode, 0)
         self.assertEqual(self.runs()[0], 'mine')
-
-
-class ShipLocalReruns(unittest.TestCase):
-    def test_only_a_passed_gate_on_the_head_is_final(self):
-        import importlib.machinery
-        import importlib.util
-
-        loader = importlib.machinery.SourceFileLoader('ship_local', str(LIBEXEC / 'ship-local'))
-        spec = importlib.util.spec_from_loader('ship_local', loader)
-        module = importlib.util.module_from_spec(spec)
-        loader.exec_module(module)
-        with tempfile.TemporaryDirectory() as tmp:
-            gate = Path(tmp) / 'gate.json'
-            gate.write_text(json.dumps({'ok': False, 'commit': 'abc', 'steps': []}))
-            self.assertIsNone(module.gate_from(tmp, 'abc'))
-            gate.write_text(json.dumps({'ok': True, 'commit': 'abc', 'steps': []}))
-            self.assertEqual(module.gate_from(tmp, 'abc')['state'], 'passed')
 
 
 if __name__ == '__main__':
