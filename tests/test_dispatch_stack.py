@@ -146,7 +146,7 @@ class ProseDependencies(unittest.TestCase):
     def test_the_dispatchers_own_comments_name_no_blocker(self):
         own = ['<!-- dispatch:state -->\nState at grill, 2026-12-06.\nNext: Build from the issue body, after #15.',
                'dispatch: grill -> build: grill approved', 'Approved grill by owner on 2026-12-06:\n\n> start after #15',
-               f'<!-- dispatch:workers -->\n```json\n{{"workers": [], "artifacts": {{"note": "builds on #15"}}}}\n```']
+               '<!-- dispatch:workers -->\n```json\n{"workers": [], "artifacts": {"note": "builds on #15"}}\n```']
         self.assertEqual(stack.prose_blockers(parsed(REPO, 16, comments=own)), [])
 
     def test_the_verb_list_and_refs(self):
