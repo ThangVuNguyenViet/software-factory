@@ -968,6 +968,15 @@ def review_serve(config, state: Path, task_id: str, head: str) -> int:
     return 0
 
 
+def write_card(task, state: Path, card: dict, config, kind: str = '') -> bool:
+    """#647: a card the lint refuses is not written; the loop log says why and the tick goes on to the owner's page."""
+    wrote = cards.write(state / 'outbox', task, card, config.format, kind=kind)
+    if isinstance(wrote, list):
+        say(task, 'card-refused', kind=kind or card.get('gate') or 'gate', reasons=wrote)
+        return False
+    return wrote
+
+
 def open_for_owner(task, gate, state: Path):
     """ADR 0021: the page is ready, so it opens on the Mac at once, once per url. A failed open is said and tried again next tick.
     Returns the page's url (opened now or before), for the waiting list."""
@@ -1050,7 +1059,7 @@ def tick_task(task, config, state, tasks=()) -> int:
         if prompt is None:
             say(task, 'wait', why=f'{primary.role} worker is not ready')
             return 0
-        wrote = cards.write(state / 'outbox', task, cards.stuck_card(task, primary, primary.machine, prompt), config.format, kind='stuck')
+        wrote = write_card(task, state, cards.stuck_card(task, primary, primary.machine, prompt), config, kind='stuck')
         if not dryrun.active():
             askpage.create(state, f'stuck:{task.id}:{primary.dispatch}', 'stuck', f'A worker is waiting on a prompt: {task.title}'[:200],
                            askpage.options_of(['Open session | answer the prompt there', 'Hold | not now']),
@@ -1101,14 +1110,14 @@ def tick_task(task, config, state, tasks=()) -> int:
         elif isinstance(act, steps.StopTask):
             task = ledger.stop(task, act.reasons)
             STOPPED_NOW.add(task.id)
-            wrote = cards.write(state / 'outbox', task, cards.rework_card(task, act.reasons), config.format, kind='rework')
+            wrote = write_card(task, state, cards.rework_card(task, act.reasons), config, kind='rework')
             if not dryrun.active():
                 owner_asks(task, state)
             say(task, 'stop', returns=len(act.reasons), written=wrote)
             return 0
         elif isinstance(act, steps.PostCard):
             task = fetch_page(task)
-            wrote = cards.write(state / 'outbox', task, cards.gate_card(task, act.gate), config.format)
+            wrote = write_card(task, state, cards.gate_card(task, act.gate), config)
             if wrote:                          # an unchanged card is no news: the loop log says only what moved
                 say(task, 'post-card', gate=act.gate, file=str(cards.path_for(state / 'outbox', task)), written=wrote)
             url = open_for_owner(task, act.gate, state)
@@ -1166,7 +1175,7 @@ def report(task, config, state: Path, worker: str, run, file: Path) -> int:
     marker = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-{worker}.json'
     if not reasons:
         card = cards.report_card(task, text, file.resolve())
-        wrote = cards.write(state / 'outbox', task, card, config.format, kind='report')
+        wrote = write_card(task, state, card, config, kind='report')
         say(task, 'relay-report', file=str(cards.path_for(state / 'outbox', task, 'report')), written=wrote)
         return 0
     if marker.exists():
