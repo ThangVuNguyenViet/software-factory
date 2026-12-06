@@ -68,6 +68,14 @@ _Avoid_: router, queue, drain loop, GOD (for this part)
 GOD's chat. It talks to the owner, puts owner-gate questions to them, and makes judgement calls; it does not schedule.
 _Avoid_: router, orchestrator, GOD (for the whole system)
 
+**Waiting page**:
+A page in the owner's Chrome that waits on his answer (a grill page, a review page, a one-question page), served on localhost by some process. A **dead page** is one whose address no longer answers because that process stopped (owner, 7 Dec 2026, #682).
+_Avoid_: site, server (for the page)
+
+**Hand off**:
+What the front desk does with the part of a goal it cannot do itself: give it, with the facts it read, to the part of the system that can (the dispatcher, a live worker, a new step:grill issue), and say so, instead of telling the owner "I can't" (#682).
+_Avoid_: escalate, give up
+
 **Slice**:
 One behaviour change backed by one piece of evidence, built and declared on its own in a PR (a test with its red, a verification run, a formal check or a named exception).
 _Avoid_: ticket (a ticket may hold several slices), task
@@ -127,6 +135,24 @@ _Avoid_: worktree (in owner-facing text), sandbox
 **Hand sweep**:
 Any removal of workspaces by an agent or a person instead of the dispatcher's cleanup; refused for an open task's workspace (ADR 0030).
 _Avoid_: cleanup (that is wt-cap)
+
+## Dispatcher code
+
+**Command module**:
+One file under `dispatcher/commands/` holding one `dispatch` command: its name, usage lines, arguments and run function (ADR 0031).
+_Avoid_: plugin, subcommand file
+
+**Collision point**:
+A line or block every PR of a certain kind has to edit, so two such PRs open at once always conflict (the old one-line import, usage block and command switch in bin/dispatch).
+_Avoid_: hotspot
+
+**Pre-merge check**:
+The dispatcher reading GitHub's mergeable state for a PR waiting at the merge gate, before the owner's Merge click; a conflict goes back to build (ADR 0031).
+_Avoid_: mergeability gate
+
+**Safe send**:
+A message to a worker that reports whether it was delivered instead of stopping the tick; the caller does its fallback (ADR 0031).
+_Avoid_: try-send wrapper
 
 ## Machines
 
