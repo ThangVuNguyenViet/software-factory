@@ -141,3 +141,8 @@ def url(state, ask: dict) -> str:
 def stop(state, ask: dict) -> None:
     session = session_dir(state, ask)
     rs.kill_server(session)
+
+
+def pump_all(state, on_answer):
+    """STUB(#717): the tick's backstop for ask pages."""
+    return []

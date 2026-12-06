@@ -336,3 +336,20 @@ def kill_server(session: Path) -> None:
         os.kill(int(json.loads((Path(session) / 'server.json').read_text())['pid']), 15)
     except (OSError, ValueError, TypeError, KeyError):
         pass
+
+
+def handle_pending(session, thread_file, on_answer, on_comment, wait=True):
+    """STUB(#717): handle every saved Send once."""
+    return None
+
+
+class session_lock:
+    """STUB(#717)"""
+    def __init__(self, session, wait=True):
+        pass
+
+    def __enter__(self):
+        return True
+
+    def __exit__(self, *exc):
+        return None
