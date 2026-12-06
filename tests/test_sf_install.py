@@ -186,6 +186,95 @@ class Install(unittest.TestCase):
         self.assertIn('the clone has a pre-push hook of its own', done.stdout)
         self.assertIn('echo mine', hook.read_text())
 
+    def test_gods_worker_tools_are_installed_on_a_machine_without_gods_chat_and_local_files_are_kept(self):
+        """#697 (carehub#1216 q1 A): brother-vm had no ~/.orca/bots/god/bin, so the critic did not start on #1165's first head."""
+        worker = self.sf / 'god' / 'worker'
+        (worker / 'lib').mkdir(parents=True)
+        (worker / 'templates').mkdir()
+        (worker / 'review-gate.mjs').write_text('gate v2')
+        (worker / 'spawn-gate.sh').write_text('#!/bin/sh\nexit 0\n')
+        (worker / 'spawn-gate.sh').chmod(0o755)
+        (worker / 'lib' / 'manifest.mjs').write_text('lib')
+        (worker / 'templates' / 'reviewer-spec.md').write_text('spec')
+        god = self.home / '.orca' / 'bots' / 'god'
+        (god / 'bin').mkdir(parents=True)                       # GOD's state folder, no chat: brother-vm
+        (god / 'bin' / 'review-gate.mjs').write_text('gate v1')
+        (god / 'bin' / 'mine.sh').write_text('local only')
+        check = self.run_install('--check')
+        self.assertIn("drift: GOD's worker tools: differ from god/worker: bin/lib/manifest.mjs, bin/review-gate.mjs, bin/spawn-gate.sh, "
+                      'templates/reviewer-spec.md', check.stdout)
+        self.assertEqual((god / 'bin' / 'review-gate.mjs').read_text(), 'gate v1')
+        self.assertIn("fixed: GOD's worker tools", self.run_install().stdout)
+        self.assertEqual((god / 'bin' / 'review-gate.mjs').read_text(), 'gate v2')
+        self.assertEqual((god / 'bin' / 'lib' / 'manifest.mjs').read_text(), 'lib')
+        self.assertEqual((god / 'templates' / 'reviewer-spec.md').read_text(), 'spec')
+        self.assertTrue(os.access(god / 'bin' / 'spawn-gate.sh', os.X_OK))
+        self.assertEqual((god / 'bin' / 'mine.sh').read_text(), 'local only')
+        self.assertNotIn('worker tools', self.run_install('--check').stdout)
+
+    def git(self, repo, *args):
+        return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@t', *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def sf_clone(self):
+        """self.sf as a clone of a bare origin, and a second clone that pushes to it."""
+        self.git(self.sf, 'init', '-q', '-b', 'main')
+        self.git(self.sf, 'add', '-A')
+        self.git(self.sf, 'commit', '-qm', 'one')
+        origin = self.home / 'origin.git'
+        subprocess.run(['git', 'clone', '-q', '--bare', str(self.sf), str(origin)], check=True)
+        self.git(self.sf, 'remote', 'add', 'origin', str(origin))
+        self.git(self.sf, 'fetch', '-q', 'origin')
+        other = self.home / 'other'
+        subprocess.run(['git', 'clone', '-q', str(origin), str(other)], check=True)
+        return other
+
+    def push_commit(self, other, name):
+        (other / name).write_text(name)
+        self.git(other, 'add', name)
+        self.git(other, 'commit', '-qm', name)
+        self.git(other, 'push', '-q', 'origin', 'main')
+
+    def test_software_factory_behind_origin_main_is_fast_forwarded_and_a_branch_or_local_edit_is_drift(self):
+        """#697: brother-vm's software-factory was 51 commits behind origin/main, so its bin/dispatch was old."""
+        other = self.sf_clone()
+        self.push_commit(other, 'two')
+        self.push_commit(other, 'three')
+        self.assertIn('drift: software-factory: 2 commits behind origin/main', self.run_install('--check').stdout)
+        self.assertFalse((self.sf / 'three').exists())
+        self.assertIn('fixed: software-factory', self.run_install().stdout)
+        self.assertEqual(self.git(self.sf, 'rev-parse', 'HEAD'), self.git(other, 'rev-parse', 'HEAD'))
+        self.assertNotIn('software-factory:', self.run_install('--check').stdout)
+        self.push_commit(other, 'four')
+        (self.sf / 'two').write_text('edited here')
+        done = self.run_install()
+        self.assertIn('drift: software-factory: 1 commit behind origin/main, with local changes', done.stdout)
+        self.assertEqual((self.sf / 'two').read_text(), 'edited here')
+        self.git(self.sf, 'checkout', '-q', '--', 'two')
+        self.git(self.sf, 'checkout', '-qb', 'wip')
+        self.assertIn('drift: software-factory: on branch wip, not main', self.run_install().stdout)
+
+    def test_a_god_path_a_brief_names_is_red_when_missing_on_this_machine(self):
+        """#697: briefs and critic-decide name ~/.orca/bots/god paths; one missing on the machine a worker runs on is a red line."""
+        (self.sf / 'sdlc' / 'roles').mkdir(parents=True)
+        (self.sf / 'sdlc' / 'roles' / 'review.md').write_text(
+            'Spec: ~/.orca/bots/god/templates/reviewer-spec.md. Then run `~/.orca/bots/god/bin/review-gate.mjs verify`.\n'
+            'The record: ~/.orca/bots/god/state/critic-decisions.json; lessons in ~/.orca/bots/god/wiki.\n')
+        god = self.home / '.orca' / 'bots' / 'god'
+        (god / 'state').mkdir(parents=True)                     # state files are written on first use; the wiki lives with GOD's chat
+        (god / 'templates').mkdir()
+        (god / 'templates' / 'reviewer-spec.md').write_text('x')
+        done = self.run_install('--check')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('drift: GOD path ~/.orca/bots/god/bin/review-gate.mjs: missing (named in sdlc/roles/review.md)', done.stdout)
+        self.assertNotIn('reviewer-spec.md: missing', done.stdout)
+        self.assertNotIn('critic-decisions.json', done.stdout)
+        self.assertNotIn('god/wiki', done.stdout)
+        (god / 'bin').mkdir()
+        (god / 'bin' / 'review-gate.mjs').write_text('x')
+        self.assertNotIn('GOD path', self.run_install('--check').stdout)
+        (god / 'templates' / 'reviewer-spec.md').unlink()
+        self.assertIn('drift: GOD path ~/.orca/bots/god/templates/reviewer-spec.md: missing', self.run_install('--check').stdout)
+
     def test_machine_other_than_local_runs_it_over_ssh(self):
         ssh = self.bin / 'ssh'
         ssh.write_text('#!/bin/sh\necho "$@" > "$FAKE_LOG.ssh"\necho "drift: x: y"\nexit 1\n')

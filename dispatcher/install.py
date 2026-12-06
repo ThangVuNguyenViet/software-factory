@@ -201,6 +201,14 @@ def god_items(sf: Path) -> List[Item]:
     return [("GOD's home", f'differs from god/ in the repo: {", ".join(stale)}', fix)]
 
 
+def worker_tool_items(sf: Path) -> List[Item]:
+    return []      # STUB(#697)
+
+
+def sf_current_items(sf: Path) -> List[Item]:
+    return []      # STUB(#697)
+
+
 def rules_items() -> List[Item]:
     items: List[Item] = []
     for path in ('~/AGENTS.md', '~/.agents/skills'):
@@ -337,7 +345,7 @@ def has_setup(repo: Path) -> bool:
 
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
-    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *automation_items(), *god_items(sf), *node_items(sf), *grill_css_items(sf)]
+    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *automation_items(), *god_items(sf), *sf_current_items(sf), *worker_tool_items(sf), *node_items(sf), *grill_css_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:
         items += repo_items(slug, setups, error)

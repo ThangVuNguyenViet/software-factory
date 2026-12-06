@@ -84,3 +84,7 @@ def renamed_repos(repos, gh=None) -> list:
             twice = ' and it is listed under both names' if any(r.lower() == real.lower() for r in repos) else ''
             out.append(f'repo {repo} is now {real} on GitHub{twice}: list it once, as {real}, in dispatcher.yaml')
     return out
+
+
+def god_paths_check(sf=None, god=None) -> list:
+    return []      # STUB(#697)
