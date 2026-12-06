@@ -208,6 +208,7 @@ class MergeGate(Dispatch):
         db['prs']['12'] = pr(head=HEAD2)
         self.state_file.write_text(json.dumps(db))
         self.critic_decided()
+        self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
         self.assertEqual(done.returncode, 0, done.stderr)
         done = self.run_cli('tick')
@@ -222,6 +223,7 @@ class MergeGate(Dispatch):
         (self.bin / 'ship').write_text(FAKE_TOOL + 'sys.stderr.write("Not merged: main conflicts with b in src/schema.ts.\\n")\nsys.exit(1)\n')
         self.run_cli('tick')
         self.critic_decided()
+        self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
         self.assertEqual(done.returncode, 0, done.stderr)
         done = self.run_cli('tick')
@@ -332,7 +334,7 @@ class OneTaskRaises(Dispatch):
         loader.exec_module(mod)
         cfg = mod.steps.load_config(str(self.config))
         self.seed(issue(number=7, step='grill'), issue(number=8, step='grill'))
-        seen, real = [], mod.tick_task
+        seen = []
 
         def tick_task(task, *a, **kw):
             seen.append(task.number)
