@@ -127,7 +127,7 @@ def file_change(state: Path, repo: str, change: str, origin: str, files=(), pare
     body = (f'{change}\n\nFrom: {where}.' + (f'\n\nAttached on {socket.gethostname()}:\n' + ''.join(f'- `{f}`\n' for f in attached) if attached else '')
             + (f'\n\nParent #{parent}: approved in its design session (ADR 0026); the design doc and decisions are on #{parent}.' if parent else '')
             + (f'\n\nRoute: {route if route.startswith("route_") else "route_" + route}.' if route
-               else '\n\nRoute: route_by_session.' if not re.match(r'(retro|outcome|fix)\b', origin) and origin != 'GOD chat' else '')
+               else '\n\nRoute: route_by_session.' if not re.match(r'(retro|outcome|fix|metrics)\b', origin) and origin != 'GOD chat' else '')
             + '\n\nFiled with `dispatch file-change`; the dispatcher starts it with a design session.')
     try:
         ensure_label(repo, 'step:grill')

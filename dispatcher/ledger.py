@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Optional, Tuple
 
-from . import retro as retromod, steps as stepmod, ui as uimod
+from . import metrics, retro as retromod, steps as stepmod, ui as uimod
 
 WORKERS_MARK = '<!-- dispatch:workers -->'
 DESIGN_ROLES = stepmod.DESIGN_ROLES
@@ -85,6 +85,7 @@ class Task:
     retro: bool = False             # a retro task: label retro; it gets no retro of its own
     returns: Tuple[str, ...] = ()   # why each return to an earlier step happened since the owner last reset the count (#559)
     stopped: bool = False           # label needs:owner: the task hit max_rework and waits for the owner
+    spend_usd: float = 0.0          # #652: USD the task's sessions spent since the owner last reset the count (their Spend lines)
     asks: Tuple[dict, ...] = ()     # questions a worker put on the issue with `dispatch ask` (a comment with the ask marker), oldest first
     ask_answers: frozenset = frozenset()   # ids of those asks the owner has answered (an ask-answer comment)
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
@@ -192,8 +193,9 @@ def parse_states(comments) -> tuple:
     return tuple(found)
 
 
-def write_state(task: Task, at: str, decided: str, done: str, next_: str, notes: str = '', today: Optional[str] = None) -> Task:
-    """The state comment (ADR 0023): what was decided (the owner's words), what is done, what is next, what a new session must know."""
+def write_state(task: Task, at: str, decided: str, done: str, next_: str, notes: str = '', today: Optional[str] = None, spend: str = '') -> Task:
+    """The state comment (ADR 0023): what was decided (the owner's words), what is done, what is next, what a new session must know.
+    spend: the writing session's Spend line (#652, metrics.spend_line), its tokens and USD so far, read by the metrics and the spend cap."""
     lines = [f'State at {at}, {today or time.strftime("%Y-%m-%d")}.', f'Decided: {decided}', f'Done: {done}', f'Next: {next_}']
     if notes:
         lines.append(f'Notes: {notes}')
@@ -201,6 +203,8 @@ def write_state(task: Task, at: str, decided: str, done: str, next_: str, notes:
                 if ref and ref.dispatch != PENDING]
     if sessions:        # ADR 0024: the owner's deep dive into either session starts from this line (Orca's worker list, or the review page's Open in Orca)
         lines.append(f'Sessions: {", ".join(sessions)}.')
+    if spend:
+        lines.append(spend)
     gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', STATE_MARK + '\n' + '\n'.join(lines))
     return replace(task, states=task.states + ({'at': at, 'text': '\n'.join(lines)},))
 
@@ -284,7 +288,7 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
     comments = issue.get('comments', [])
     task = Task(id=f'{repo}#{issue["number"]}', repo=repo, number=issue['number'], title=issue.get('title', ''),
                 body=issue.get('body') or '', step=steps[0], ui=False, step_labels=steps,
-                stopped=STOPPED in labels, returns=returns_of(comments, config),
+                stopped=STOPPED in labels, returns=returns_of(comments, config), spend_usd=metrics.spend_since_reset(comments),
                 machine=next((l[3:] for l in labels if l.startswith('on:')), None), pinned='pin' in labels, separate='separate' in labels, fix='fix' in labels,
                 friction=tuple(retromod.friction(comments, labelled='friction' in labels)),
                 retro='retro' in labels or bool(re.search(r'^From: retro\b', issue.get('body') or '', re.M)),
@@ -523,10 +527,11 @@ def set_machine(task: Task, machine: str) -> Task:
 
 
 def stop(task: Task, reasons: tuple) -> Task:
-    """max_rework reached: label needs:owner and say so on the issue. Nothing starts until the owner answers the card."""
+    """max_rework or max_spend_usd reached: label needs:owner and say so on the issue. Nothing starts until the owner answers the card."""
     ensure_label(task.repo, STOPPED)
     gh('issue', 'edit', str(task.number), '-R', task.repo, '--add-label', STOPPED)
-    gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: stopped after {len(reasons)} returns, waiting for the owner.')
+    why = reasons[-1][len('spend: '):] if reasons and reasons[-1].startswith('spend: ') else f'after {len(reasons)} returns'
+    gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'dispatch: stopped {why}, waiting for the owner.')
     return replace(task, stopped=True)
 
 
