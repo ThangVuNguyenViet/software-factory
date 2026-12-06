@@ -49,7 +49,8 @@
                                                                the product repos' pre-push hook (libexec/push-guard) refuses any other push
   dispatch dream [--pending|--brief|--done]                    the nightly "GOD dream" automation: --pending is its precheck (exit 0 only on new owner
                                                                feedback), --brief its prompt, --done stamps the run (dispatcher/feedback.py)
-  dispatch metrics [--since 7d] [--tasks]                       #652: per-repo metrics (Warp's four numbers, flow efficiency, first-time-right) and the biggest problems, JSON
+  dispatch metrics [--since 7d] [--tasks]                       #652: per-repo metrics (Warp's four numbers, flow efficiency, first-time-right), the biggest problems
+                                                               and (#679) the judge's labels per repo and its outliers (key judge), JSON
   dispatch weekly                                              #652: write the weekly metrics page now, file its three problems as step:grill issues, open it
   dispatch judge-record <owner/repo#n> --efficiency L --spec-fit L --efficiency-why T --spec-fit-why T [--worker CTX]
                                                                the sampled judge's labels for a merged task (dispatcher/judge.py, #660): kept in
