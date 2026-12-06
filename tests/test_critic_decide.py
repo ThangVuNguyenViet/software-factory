@@ -103,7 +103,9 @@ class Base(unittest.TestCase):
         return [line for line in self.log.read_text().splitlines() if line.startswith(prefix)]
 
 
-class CriticDecide(Base):
+class FakeGod(Base):
+    """A fake GOD home (stub review-gate.mjs and queue.mjs); no tests of its own."""
+
     def setUp(self):
         super().setUp()
         self.god = self.tmp / 'god'
@@ -115,6 +117,8 @@ class CriticDecide(Base):
     def enqueue_args(self):
         return [json.loads(line[len('queue ') :]) for line in self.calls('queue ')]
 
+
+class CriticDecide(FakeGod):
     def test_small_is_recorded_with_its_reason_and_starts_nothing(self):
         code, out, err = self.decide('--pr', 'o/app#11', '--decision', 'small', '--why', 'two-line copy fix, no logic')
         self.assertEqual(code, 0, err)
@@ -271,7 +275,7 @@ class CriticDecide(Base):
         self.assertEqual(self.decide('--pr', 'o/app#99', '--decision', 'big', '--why', 'x')[0], 2, 'no head: gh knows no such PR')
 
 
-class SecondCritic(CriticDecide):
+class SecondCritic(FakeGod):
     """Owner, 6 Dec 2026 (carehub#1190 decision 3): a Must-Fix push gets one second and last critic, reading only the fix diff, when the
     fix touches tenant access, money or a screen; any other Must-Fix push gets none. The first critic read BIG_HEAD; the fix is NEW_HEAD."""
 

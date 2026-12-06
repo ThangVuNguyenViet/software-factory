@@ -397,7 +397,7 @@ def main(argv=None):
     p.add_argument('--pr', required=True, help='owner/repo#n')
     p.add_argument('--decision', choices=['big', 'small'], help='your own judgement of the PR, by size and risk')
     p.add_argument('--why', help='what the judgement rests on: size and risk, a sentence or two')
-    p.add_argument('--fix-of', help='the head the critic read (a sha, or its review-manifest.json): decide a second critic for the Must-Fix push')
+    p.add_argument('--fix-of', help='the head sha the critic read: decide a second critic for the Must-Fix push')
     p.add_argument('--repo-dir', help='checkout whose ship.json names screens, tenant access and money (default: ~/Workspace/<repo>)')
     p.add_argument('--head', help='the PR head sha (default: the live head from gh)')
     p.add_argument('--branch', help='the PR branch (default: from gh)')
