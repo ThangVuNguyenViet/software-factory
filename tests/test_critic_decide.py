@@ -30,6 +30,7 @@ case "$*" in
   *"pr view 13 "*) echo '{"headRefOid":"'"${PR_11_HEAD}"'","headRefName":"ci","additions":3,"deletions":1,"changedFiles":1,"files":[{"path":".github/workflows/ci.yml"}],"url":"u"}' ;;
   *"pr view 14 "*) echo '{"headRefOid":"'"${PR_11_HEAD}"'","headRefName":"feat/x","additions":300,"deletions":1,"changedFiles":5,"files":[{"path":"a.py"}],"closingIssuesReferences":[{"number":5}],"url":"u"}' ;;
   *"issue view 5 "*) echo '{"labels":[{"name":"step:build"}]}' ;;
+  *"api repos/o/app/compare/"*) printf '{"files":['; sep=''; for f in $(echo "$FIX_FILES" | tr ',' ' '); do printf '%s{"filename":"%s"}' "$sep" "$f"; sep=','; done; echo ']}' ;;
   *) echo "no such pr" >&2; exit 1 ;;
 esac
 """
@@ -102,7 +103,9 @@ class Base(unittest.TestCase):
         return [line for line in self.log.read_text().splitlines() if line.startswith(prefix)]
 
 
-class CriticDecide(Base):
+class FakeGod(Base):
+    """A fake GOD home (stub review-gate.mjs and queue.mjs); no tests of its own."""
+
     def setUp(self):
         super().setUp()
         self.god = self.tmp / 'god'
@@ -114,6 +117,8 @@ class CriticDecide(Base):
     def enqueue_args(self):
         return [json.loads(line[len('queue ') :]) for line in self.calls('queue ')]
 
+
+class CriticDecide(FakeGod):
     def test_small_is_recorded_with_its_reason_and_starts_nothing(self):
         code, out, err = self.decide('--pr', 'o/app#11', '--decision', 'small', '--why', 'two-line copy fix, no logic')
         self.assertEqual(code, 0, err)
@@ -268,6 +273,72 @@ class CriticDecide(Base):
         self.assertEqual(code, 0, 'a refused critic does not block a retry')
         self.assertEqual(self.decide('--pr', 'app#12', '--decision', 'big', '--why', 'x')[0], 2)
         self.assertEqual(self.decide('--pr', 'o/app#99', '--decision', 'big', '--why', 'x')[0], 2, 'no head: gh knows no such PR')
+
+
+class SecondCritic(FakeGod):
+    """Owner, 6 Dec 2026 (carehub#1190 decision 3): a Must-Fix push gets one second and last critic, reading only the fix diff, when the
+    fix touches tenant access, money or a screen; any other Must-Fix push gets none. The first critic read BIG_HEAD; the fix is NEW_HEAD."""
+
+    def fix(self, files, *extra, **env):
+        env = {'PR_12_HEAD': NEW_HEAD, 'FIX_FILES': files, **env}
+        return self.decide('--pr', env.pop('pr', 'o/app#12'), '--fix-of', env.pop('base', BIG_HEAD), *extra, **env)
+
+    def test_a_fix_touching_a_screen_tenant_access_or_money_gets_one_second_critic_on_the_fix_diff(self):
+        for files, kind in (
+            ('web/src/Panel.tsx', 'screen'),
+            ('services/inbox/src/api-access.ts', 'tenant access'),
+            ('services/billing/invoice.py,README.md', 'money'),
+        ):
+            with self.subTest(kind=kind):
+                shutil.rmtree(self.state, ignore_errors=True)
+                self.log.write_text('')
+                code, out, err = self.fix(files)
+                self.assertEqual(code, 0, err)
+                self.assertIn(f'SECOND o/app#12 at 33333333: the fix touches {kind}', out)
+                [enq] = self.enqueue_args()
+                at = lambda flag: enq[enq.index(flag) + 1]
+                self.assertEqual((at('--head'), at('--base-branch')), (NEW_HEAD, 'origin/feat/queue'))
+                spec = Path(at('--spec-file')).read_text()
+                self.assertIn(f'git diff {BIG_HEAD}..{NEW_HEAD}', spec)
+                self.assertIn('second and last critic', spec)
+                entry = self.ledger()[f'o/app#12@{NEW_HEAD}']
+                self.assertEqual((entry['decision'], entry['fixOf'], entry['second']), ('big', BIG_HEAD, [kind]))
+                self.assertEqual(entry['critic']['status'], 'started')
+
+    def test_a_fix_touching_nothing_risky_gets_no_second_critic(self):
+        code, out, err = self.fix('services/inbox/src/format.py,services/inbox/test/format.test.ts')
+        self.assertEqual(code, 0, err)
+        self.assertIn('NO SECOND CRITIC o/app#12 at 33333333', out)
+        self.assertEqual(self.enqueue_args(), [])
+        entry = self.ledger()[f'o/app#12@{NEW_HEAD}']
+        self.assertEqual((entry['decision'], entry['fixOf'], entry['second'], entry['critic']), ('big', BIG_HEAD, [], None))
+
+    def test_the_second_critic_is_the_last(self):
+        self.fix('web/src/Panel.tsx')
+        code, out, err = self.fix('web/src/Panel.tsx', base=NEW_HEAD, PR_12_HEAD='4' * 40)
+        self.assertEqual(code, 0, err)
+        self.assertIn('LAST o/app#12', out)
+        self.assertEqual(len(self.enqueue_args()), 1)
+        self.assertIsNone(self.ledger()[f'o/app#12@{"4" * 40}']['critic'])
+
+    def test_the_repos_ship_json_names_its_screens_tenant_access_and_money(self):
+        repo = self.tmp / 'repo'
+        repo.mkdir()
+        (repo / 'ship.json').write_text(
+            json.dumps({'ui': {'globs': ['app/views/**']}, 'critic': {'tenant': ['services/inbox/src/app.ts'], 'money': ['lib/fees/**']}})
+        )
+        code, out, err = self.fix('web/src/Panel.tsx,lib/fees/rate.rb,services/inbox/src/app.ts', '--repo-dir', str(repo))
+        self.assertEqual(code, 0, err)
+        self.assertIn('the fix touches tenant access, money', out)
+        self.assertEqual(self.ledger()[f'o/app#12@{NEW_HEAD}']['second'], ['tenant access', 'money'])
+
+    def test_on_a_dispatcher_task_the_implementor_runs_the_second_critic_as_its_child(self):
+        code, out, err = self.fix('web/src/Panel.tsx', pr='o/app#14', base='9' * 40)
+        self.assertEqual(code, 0, err)
+        self.assertIn('your own child', out)
+        self.assertIn(f'git diff {"9" * 40}..{SMALL_HEAD}', out)
+        self.assertEqual(self.enqueue_args(), [])
+        self.assertEqual(self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']['status'], 'child')
 
 
 @unittest.skipUnless((REAL_GOD / 'bin' / 'queue.mjs').exists() and shutil.which('node'), f'no GOD queue at {REAL_GOD}/bin/queue.mjs')
