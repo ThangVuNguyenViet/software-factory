@@ -177,9 +177,10 @@ class Fixes(FrontDesk):
         self.code_checkout()
         self.running(self.before)
         self.filed_once()
+        before = len(self.calls('gh', 'issue', 'list'))
         done = self.escalate(NO_DONE)
         self.assertIn('fix-known', [a['action'] for a in self.actions(done)])
-        self.assertEqual([c for c in self.calls('gh', 'issue', 'list') if 'closed' in c], [])
+        self.assertEqual([c for c in self.calls('gh', 'issue', 'list')[before:] if 'closed' in c], [])     # the repeat reads open issues only
 
     def test_replay_6_dec_the_646_error_after_647_closed_files_nothing(self):
         """The loop ran 8d65d3d's parent when the #646 error repeated at 07:16:05; sf#654 was filed for it at 07:16:07."""
