@@ -102,6 +102,7 @@ except Exception as import_error:   # a python without yaml or with a broken pye
     raise SystemExit(1)
 from dispatcher import doctor  # noqa: E402
 from dispatcher import stack  # noqa: E402
+from dispatcher import resume  # noqa: E402
 
 
 TASK_ACTIONS = {}    # task id -> [(action, why)] said this tick, for the change gate
@@ -230,6 +231,7 @@ def tick(config, state: Path) -> int:
     TASK_ACTIONS.clear()
     rows = gate.orca_rows(config)
     heads = gate.pr_heads(sorted({t.repo for t in tasks if t.artifacts.get('pr')})) if rows is not None else {}
+    redirects(tasks, state)
     folded = fold_new(tasks, state, config)
     folded |= intake(tasks, state, config, folded)
     parents = ledger.trackers(tasks)      # a /to-tickets parent whose children are filed is a tracker, not a task
@@ -249,12 +251,17 @@ def tick(config, state: Path) -> int:
         counts['changed'] += before.get('fp') != fp
         waiting_before = len(WAITING)
         try:
-            code |= tick_task(task, config, state, tasks)
+            code |= tick_task(task, config, state, tasks, rows)
             said = TASK_ACTIONS.get(task.id, [])
             # a wait on something outside the task (a machine to free up, a critic decision in a file) is never quiet
             quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits')) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
+            if isinstance(err, workers.OrcaError) and workers.REMOTE_DOWN.search(str(err)):
+                # #727, #728: a machine's Orca that does not answer is a wait, like a machine ssh cannot reach (#606); never a fix issue
+                say(task, 'wait', why=f'held: the Orca on {task.machine or "its machine"} does not answer; looked at again next tick')
+                kept[task.id] = {'fp': fp, 'quiet': False, 'waiting': WAITING[waiting_before:]}
+                continue
             say(task, 'error', why=str(err))
             code = 1
             if not isinstance(err, (ledger.GhError, ledger.GateRefused)):     # a refusal is the guard working; gh is what filing needs
@@ -278,6 +285,23 @@ def tick(config, state: Path) -> int:
     return code
 
 
+def redirects(tasks, state: Path) -> None:
+    """The owner reopened an issue the dispatcher closed and labelled it separate (sf#686): his redirect is recorded once against the
+    route or fold guess it corrects, for the replay bench."""
+    if dryrun.active():
+        return
+    for i, task in enumerate(tasks):
+        if not (task.separate and not task.workers and task.step == 'grill'):
+            continue
+        row = routemod.record_redirect(state, task)
+        if row is None:
+            continue
+        try:
+            tasks[i] = ledger.record_artifacts(task, {'redirect-recorded': row['redirect_of']})
+        except ledger.GhError as err:
+            say(task, 'error', why=f'redirect: {err}')
+
+
 def keep_pages(state: Path, tasks) -> None:
     """#700 (ADR 0030): every grill and session page on the waiting list answers from the Mac, or is served again and its tunnel reopened.
     One line per page it acted on; a failure is said, never the tick's."""
@@ -295,7 +319,7 @@ def fold_new(tasks, state: Path, config=None) -> set:
     (fold.py). Returns the folded ids; a gh failure leaves the issue to run as its own task."""
     done, known_in = set(), {}
     pr_files = lambda t: prs.facts(t.repo, t.artifacts['pr']).get('files', []) if t.artifacts.get('pr') else ()
-    for task in [t for t in tasks if fold.is_new(t)]:
+    for task in [t for t in tasks if fold.is_new(t, tasks)]:
         try:
             known = known_in.setdefault(task.repo, fold.tracked(task.repo))
             hit = fold.target(task, [t for t in tasks if t.id not in done], lambda t: [f.get('path', f) if isinstance(f, dict) else f for f in pr_files(t)],
@@ -335,7 +359,7 @@ def intake(tasks, state: Path, config, skip=frozenset()) -> set:
     facts and guidance, when its repo has an open design session: one cheap call, recorded with its reason. Returns the ids sent to a
     session (closed here); the rest start their own design session."""
     out = set()
-    for task in [t for t in tasks if t.id not in skip and routemod.needs_intake(t)]:
+    for task in [t for t in tasks if t.id not in skip and routemod.needs_intake(t, tasks)]:
         rows = [r for r in routemod.open_sessions([t for t in tasks if t.id != task.id], task.repo, workers.status_or_gone,
                                                   warm_minutes=config.warm_minutes)]
         if not rows or dryrun.active():
@@ -559,6 +583,9 @@ def guess_fold(task, tasks, known, state: Path):
     got = classify.ask(state, task.id, 'fold', classify.fold_prompt(task, candidates)) or {}
     pick = next((t for t in candidates if str(t.number) == str(got.get('task'))), None)
     task = ledger.record_artifacts(task, {'fold-guess': f'#{pick.number}' if pick else 'none', 'fold-guess-why': str(got.get('why') or 'no answer')[:300]})
+    # kept with the routing decisions, so the replay bench asks it again and the owner's reopen with `separate` corrects it (sf#686)
+    routemod.record(state, f'{task.title}\n{task.body}', task.repo, pick.number if pick else 'new', str(got.get('why') or 'no answer'),
+                    f'fold guess of #{task.number}', facts=routemod.fold_facts(candidates), kind='fold')
     said(task, 'classify', what='fold', answer=pick.id if pick else 'none')
     return ((pick, {f'the same change ({fmt.clip(str(got.get("why") or ""), 120)})'}) if pick else None), task
 
@@ -628,12 +655,12 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
         print(json.dumps({'action': 'fix-failed', 'why': str(err)[:300]}), flush=True)
 
 
-def start_pending(task, role, step, machine, config, state, patch_id=None, cold=False):
+def start_pending(task, role, step, machine, config, state, patch_id=None, cold=False, why=''):
     """Pending first (it carries the chosen machine): a crash or a failed gh write after worker-start leaves "pending", never a
     second start."""
     task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, machine, role, step))
     try:
-        ref = workers.start(task, role, step, config.worker_for(role), machine, config.runs.get(machine), state, cold)
+        ref = workers.start(task, role, step, config.worker_for(role), machine, config.runs.get(machine), state, cold, why)
     except workers.OrcaError:
         ledger.drop_pending(task, role, step)
         raise
@@ -1163,7 +1190,22 @@ def prototype_ask(task, state: Path) -> None:
                    extra={'step': task.step, 'about': askpage.about(task), 'visual_url': task.artifacts.get('preview-link')})
 
 
-def tick_task(task, config, state, tasks=()) -> int:
+def resume_lost(task, kind, config, state) -> int:
+    """sf#702 (ADR 0030): the worker the task waits on is lost. One fresh worker of its role starts on its machine (where the grill
+    session folder is), briefed from the issue and told to drain the page's unread answers first; it replaces the lost one in the block,
+    so the next tick finds it and starts nothing. The issue gets one line, which counts toward the rework cap."""
+    old = resume.active(task, config)
+    if not reach.probe(old.machine)[0]:
+        say(task, 'wait', why=f'held: the {old.role} worker is lost and {old.machine} does not answer; resumed when it does')
+        return 0
+    task, ref = start_pending(task, old.role, task.step, old.machine, config, state, cold=True, why=resume.why(task, old, kind))
+    task = ledger.promote(task, ref, old)
+    ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', resume.line(old, ref, kind))
+    say(task, 'resume-lost', role=old.role, machine=old.machine, dispatch=ref.dispatch, replaces=old.dispatch, why=kind)
+    return 0
+
+
+def tick_task(task, config, state, tasks=(), rows=None) -> int:
     if task.error:
         say(task, 'error', why=task.error)
         return 1
@@ -1195,6 +1237,10 @@ def tick_task(task, config, state, tasks=()) -> int:
         say(task, 'stuck', role=primary.role, machine=primary.machine)
         failed(task, fixes.stuck(primary.role, primary.machine), prompt, primary, config, state, quiet=True)
         return 0
+    if not (task.stopped or task.held) and len(task.returns) < config.max_rework:    # at the cap next_action stops it for the owner
+        kind = resume.lost(task, config, rows, workers.status_or_gone)
+        if kind:
+            return resume_lost(task, kind, config, state)
     for _ in range(len(config.steps) + 1):
         task = read_pr(task)
         if task.ui and 'prototype' not in task.approvals:     # the PR changes UI files and no prototype was approved
