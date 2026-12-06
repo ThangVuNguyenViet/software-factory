@@ -7,7 +7,7 @@
     },
     {
       "name": "ruff check",
-      "run": "files=$((git diff --name-only --diff-filter=d origin/main; git ls-files -o --exclude-standard) | sort -u | while read -r f; do if echo \"$f\" | grep -q '\\.py$'; then echo \"$f\"; elif echo \"$f\" | grep -qE '^(bin|libexec)/' && head -1 \"$f\" 2>/dev/null | grep -q python; then echo \"$f\"; fi; done); [ -z \"$files\" ] || uvx ruff@0.17.4 check --no-cache --force-exclude --select F,E9 $files",
+      "run": "files=$( (git diff --name-only --diff-filter=d origin/main; git ls-files -o --exclude-standard) | sort -u | while read -r f; do if echo \"$f\" | grep -q '\\.py$'; then echo \"$f\"; elif echo \"$f\" | grep -qE '^(bin|libexec)/' && head -1 \"$f\" 2>/dev/null | grep -q python; then echo \"$f\"; fi; done); [ -z \"$files\" ] || uvx ruff@0.17.4 check --no-cache --force-exclude --select F,E9 $files",
       "static": true
     },
     {
