@@ -4,36 +4,42 @@
 \* outside: dispatcher/reviewsession.py#_mark_handled - a click after the answer: marked handled, nothing carried out (Pending test)
 \* outside: dispatcher/reviewsession.py#_record_answer - part of the handler's last step
 \* outside: dispatcher/askgrill.py#_pump - the ask page's version of the handler's steps
+\* The answer modelled is Merge: carrying it out is the approval (atGate: the task waits for it), and answer_review records it only
+\* when the task is still at the gate without approved:merge, so a crash after the carry-out and a second run record nothing again.
+\* Not modelled: Send back and Hold. A crash inside their carry-out (between the note to the worker and the move, or after the Hold
+\* comment) and a second run repeat that message once; the task moves once.
 \* (not checked here) grill-with-ui server.mjs, another repo, - saves the click to events.jsonl and runs on-send.json's argv; its own tests cover it
 EXTENDS Naturals
-VARIABLES saved, server, runner, acted, carried, handled
-vars == <<saved, server, runner, acted, carried, handled>>
+VARIABLES saved, server, runner, acted, carried, handled, atGate
+vars == <<saved, server, runner, acted, carried, handled, atGate>>
 
-Init == saved = FALSE /\ server = "up" /\ runner = "none" /\ acted = FALSE /\ carried = 0 /\ handled = FALSE
+Init == saved = FALSE /\ server = "up" /\ runner = "none" /\ acted = FALSE /\ carried = 0 /\ handled = FALSE /\ atGate = TRUE
 
 \* handler: dispatcher/reviewsession.py#events
-OwnerClicks == server = "up" /\ ~saved /\ saved' = TRUE /\ UNCHANGED <<server, runner, acted, carried, handled>>
+OwnerClicks == server = "up" /\ ~saved /\ saved' = TRUE /\ UNCHANGED <<server, runner, acted, carried, handled, atGate>>
 
 \* handler: bin/dispatch#page_event, dispatcher/reviewsession.py#handle_pending
-HookRuns == server = "up" /\ saved /\ ~handled /\ runner = "none" /\ runner' = "hook" /\ UNCHANGED <<saved, server, acted, carried, handled>>
+HookRuns == server = "up" /\ saved /\ ~handled /\ runner = "none" /\ runner' = "hook" /\ UNCHANGED <<saved, server, acted, carried, handled, atGate>>
 
 \* handler: bin/dispatch#handle_clicks, bin/dispatch#tick
-TickRuns == saved /\ ~handled /\ runner = "none" /\ runner' = "tick" /\ UNCHANGED <<saved, server, acted, carried, handled>>
+TickRuns == saved /\ ~handled /\ runner = "none" /\ runner' = "tick" /\ UNCHANGED <<saved, server, acted, carried, handled, atGate>>
 
 \* handler: dispatcher/reviewsession.py#handle, bin/dispatch#answer_review
-CarryOut == runner /= "none" /\ ~acted /\ acted' = TRUE /\ carried' = (IF carried = 0 THEN 1 ELSE carried)
+\* every carry-out is counted; a task already off the gate is refused (answer_review: "no longer waiting for a merge answer")
+CarryOut == runner /= "none" /\ ~acted /\ acted' = TRUE
+            /\ carried' = (IF atGate THEN carried + 1 ELSE carried) /\ atGate' = FALSE
             /\ UNCHANGED <<saved, server, runner, handled>>
 
 \* handler: dispatcher/reviewsession.py#_handle_pending
-MarkHandled == runner /= "none" /\ acted /\ handled' = TRUE /\ runner' = "none" /\ acted' = FALSE /\ UNCHANGED <<saved, server, carried>>
+MarkHandled == runner /= "none" /\ acted /\ handled' = TRUE /\ runner' = "none" /\ acted' = FALSE /\ UNCHANGED <<saved, server, carried, atGate>>
 
-HookCrashes == runner = "hook" /\ runner' = "none" /\ acted' = FALSE /\ UNCHANGED <<saved, server, carried, handled>>
+HookCrashes == runner = "hook" /\ runner' = "none" /\ acted' = FALSE /\ UNCHANGED <<saved, server, carried, handled, atGate>>
 
 \* handler: dispatcher/reviewsession.py#kill_server, dispatcher/reviewsession.py#reap
-ServerStops == server = "up" /\ server' = "down" /\ UNCHANGED <<saved, runner, acted, carried, handled>>
+ServerStops == server = "up" /\ server' = "down" /\ UNCHANGED <<saved, runner, acted, carried, handled, atGate>>
 
 \* handler: dispatcher/reviewsession.py#ensure, dispatcher/reviewsession.py#start_server
-ServerStarts == server = "down" /\ server' = "up" /\ UNCHANGED <<saved, runner, acted, carried, handled>>
+ServerStarts == server = "down" /\ server' = "up" /\ UNCHANGED <<saved, runner, acted, carried, handled, atGate>>
 
 Done == handled /\ runner = "none" /\ UNCHANGED vars
 

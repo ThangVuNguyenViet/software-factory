@@ -928,9 +928,7 @@ def handle_clicks(config, state: Path) -> None:
         try:
             task = SimpleNamespace(repo=got['task'].partition('#')[0], number=got['task'].partition('#')[2])
             thread = thread_file(state, task)
-            if not reviewsession.read_state(session).get('finished'):
-                pull_replies(got['task'], thread)
-                reviewsession.sync_thread(session, thread)
+            reviewsession.sync_replies(session, thread, lambda: pull_replies(got['task'], thread), wait=False)
             page_event(config, state, session, wait=False, who={'kind': 'review', 'task': got['task'], 'head': got.get('head')})
         except Exception as err:      # noqa: BLE001 -- one page never stops the others or the tick
             print(f'dispatch: review page {got.get("task")}: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
@@ -968,7 +966,8 @@ def answer_review(config, state: Path, task_id: str, head: str, choice: str, not
         return {'ok': False, 'error': 'The PR has a new commit since this page was built. Reload after the new page opens.'}
     try:
         if choice == 'merge':
-            ledger.record_approval(task, 'merge', 'Merge (review page)', 'owner', config)
+            if 'merge' not in task.approvals:       # a click handled again after a crash records nothing twice (#717)
+                ledger.record_approval(task, 'merge', 'Merge (review page)', 'owner', config)
             tick(config, state)
             return {'ok': True, 'message': 'Merging.'}
         if choice == 'send-back':
@@ -1794,6 +1793,8 @@ def main(argv=None) -> int:
         if args.cmd == 'event':
             return event(config, Path(args.state), Path(args.file).read_text() if args.file else sys.stdin.read())
         if args.cmd == 'page-event':
+            for name in ('GRILL_HOME', 'GRILL_SESSION'):    # the page server's own; a tick this click starts serves pages in the usual home
+                os.environ.pop(name, None)
             return page_event(config, Path(args.state), Path(args.session))
         if args.cmd == 'review-answer':
             out = answer_review(config, Path(args.state), args.task, args.head, args.choice, args.note)
@@ -1806,10 +1807,14 @@ def main(argv=None) -> int:
                 print(json.dumps({'ok': False, 'error': 'unknown task'}))
                 return 1
             thread = thread_file(Path(args.state), task)
-            msg = reviewsession.thread_add(thread, 'worker', args.text, '', args.to)
-            for got in reviewsession.current(Path(args.state)):      # the page on this machine shows it now; the tick does it for a VM's reply
-                if got.get('task') == task.id and got.get('session') and Path(got['session'], 'state.json').exists():
-                    reviewsession.sync_thread(Path(got['session']), thread)
+            served = next((Path(g['session']) for g in reviewsession.current(Path(args.state))
+                           if g.get('task') == task.id and g.get('session') and Path(g['session'], 'state.json').exists()), None)
+            if served is None:
+                msg = reviewsession.thread_add(thread, 'worker', args.text, '', args.to)
+            else:           # the page on this machine shows it now, written under its lock; the tick does it for a VM's reply
+                with reviewsession.session_lock(served):
+                    msg = reviewsession.thread_add(thread, 'worker', args.text, '', args.to)
+                    reviewsession.sync_thread(served, thread)
             # the page is served on the Mac; a worker on brother-vm writes its own copy of the thread, so the reply also goes on the
             # issue, where the Mac's page picks it up (acceptance test, 4 Dec 2026) and a later session can read it (ADR 0023)
             ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body',

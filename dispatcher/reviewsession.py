@@ -272,14 +272,29 @@ class session_lock:
 
 
 def sync_replies(session: Path, thread_file, pull: Optional[Callable[[], None]] = None, wait: bool = True) -> Optional[bool]:
-    """STUB(#717)"""
-    return sync_thread(session, thread_file)
+    """Bring the worker's replies into the page's thread (pull() adds the ones on the issue to the thread file first), under the session
+    lock: state.json and the thread file have one writer at a time, so a hook's answer written meanwhile is never overwritten. True when
+    the thread changed; None when another process holds the session (wait=False, the tick: it comes back next tick)."""
+    with session_lock(session, wait) as got:
+        if not got:
+            return None
+        if pull is not None:
+            pull()
+        return sync_thread(session, thread_file)
 
 
 def set_hook(session: Path, argv: list, who: dict) -> None:
     """The page server runs argv + [session] on every saved Send; who says what the session is for."""
     _write(Path(session) / HOOK_FILE, {'argv': [*map(str, argv), str(session)]})
     _write(Path(session) / WHO_FILE, who)
+
+
+def busy(session: Path) -> bool:
+    """A click on this session is being handled right now, in this process or another (its lock is held)."""
+    if str(session) in HANDLING:
+        return True
+    with session_lock(session, wait=False) as got:
+        return not got
 
 
 def who(session: Path) -> dict:
@@ -369,7 +384,7 @@ def stop(state: Path, task) -> bool:
         except (OSError, ValueError, TypeError):
             pass
     session = got.get('session')
-    if not session or not (_answered_lately(Path(session)) or str(session) in HANDLING):
+    if not session or not (_answered_lately(Path(session)) or busy(Path(session))):
         if session:
             kill_server(Path(session))
         elif got.get('server_pid') and proc.alive(got['server_pid']):
@@ -425,7 +440,7 @@ def reap(state: Path, keep: set, now: Optional[float] = None) -> list:
     out = []
     for parent in ('review-sessions', 'ask-sessions'):
         for session in sorted((Path(state) / parent).glob('*')):
-            if not (session / 'server.json').exists() or _answered_lately(session, now) or str(session) in HANDLING:
+            if not (session / 'server.json').exists() or _answered_lately(session, now) or busy(session):
                 continue
             if str(session) in keep and not _finished(session):
                 continue
