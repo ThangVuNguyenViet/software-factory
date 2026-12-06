@@ -90,6 +90,14 @@ class Bench(Dispatch):
         self.assertEqual(self.model_calls(), before)
         self.assertEqual((again['right'], again['cases']), (2, 3))
 
+    def test_a_case_the_model_gave_no_answer_for_is_skipped_not_scored(self):
+        # critic of PR #678: a failed call read as "new" or ui=false, which is the right answer for half the suite
+        self.seed(issue())
+        (self.bin / 'classifier').write_text(MODEL.replace("if 'Does this issue add", "if 'Add the export button' in text:\n    print('no json')\nelif 'Does this issue add"))
+        got = json.loads(self.run_cli('bench', 'run', '--at', self.base, '--factory', str(self.factory), '--suite', str(self.suite)).stdout)
+        self.assertEqual((got['right'], got['cases']), (1, 2))
+        self.assertEqual([s['id'] for s in got['skipped']], [f'ui:{REPO}#7'])
+
     def test_compare_for_a_pr_is_recorded_on_its_task_for_that_head(self):
         self.seed(issue(step='build', labels=['approved:grill'], comments=[block([worker('build', 'build')], {'pr': '12'})]),
                   prs={'12': pr(head=self.head, files=('dispatcher/route.py',))})
