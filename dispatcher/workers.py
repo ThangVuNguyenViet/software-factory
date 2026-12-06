@@ -302,16 +302,34 @@ def _env(machine: str) -> list:
     return [] if machine == 'local' else ['--environment', machine]
 
 
+FENCED = re.compile(r'consumer_fenced', re.I)
+
+
+def _bind(run) -> None:
+    """Bind this caller to the Run on the Mac: a plain run-use, never --environment, which a VM refuses (session_caller_host_boundary,
+    ADR 0004). Orca checks the fence on the Mac for a VM call too (sf#625: worker-start --on brother-vm was fenced)."""
+    _orca(['orchestration', 'run-use', '--id', run])
+
+
+def _fenced_retry(cmd: list, run) -> str:
+    """Run cmd; when Orca answers consumer_fenced (GOD's chat shares the bot:GOD caller and rebound it between the bind and the call),
+    bind again and run it once more. A second fence, or any other error, raises (sf#625)."""
+    try:
+        return _orca(cmd)
+    except OrcaError as err:
+        if not run or not FENCED.search(str(err)):
+            raise
+    _bind(run)
+    return _orca(cmd)
+
+
 def _send(machine: str, run, args: list) -> None:
-    """Bind the Run, then send (ADR 0004). On the Mac that is run-use + send. A VM worker is reached with `send --on <machine>`, which
-    runs on the VM's Orca under the VM's caller: run-use --environment is refused there (session_caller_host_boundary) and
+    """Bind the Run on the Mac, then send (ADR 0004), on every machine (sf#625). A VM worker is reached with `send --on <machine>`:
     send --environment is refused as agent_server_route_refused (acceptance test, 4 Dec 2026), so the Run goes with --run."""
-    if machine == 'local':
-        if run:
-            _orca(['orchestration', 'run-use', '--id', run])
-        _orca(['orchestration', 'send', *args, *(['--run', run] if run else [])])
-    else:
-        _orca(['orchestration', 'send', '--on', machine, *args, *(['--run', run] if run else [])])
+    if run:
+        _bind(run)
+    on = [] if machine == 'local' else ['--on', machine]
+    _fenced_retry(['orchestration', 'send', *on, *args, *(['--run', run] if run else [])], run)
 
 
 def start(task: Task, role: str, step: str, worker, machine: str, run, state: Path, cold: bool = False, why: str = '') -> WorkerRef:
@@ -330,9 +348,9 @@ def start(task: Task, role: str, step: str, worker, machine: str, run, state: Pa
         cmd += ['--on', machine]    # the VM's own Orca; never --item, which is a Mac item number (ADR 0002)
     if run:
         cmd += ['--run', run]
-    if run and machine == 'local':
-        _orca(['orchestration', 'run-use', '--id', run])    # the Run first, every time (ADR 0004): else consumer_fenced (#618)
-    out = _orca(cmd)
+    if run:
+        _bind(run)    # the Run first, every time and on every machine (ADR 0004): else consumer_fenced (#618, sf#625)
+    out = _fenced_retry(cmd, run)
     ctx = re.search(r'ctx_[0-9a-f]+', out)
     if not ctx:
         raise OrcaError(f'worker-start printed no dispatch id: {out.strip()[:200]}')
