@@ -225,7 +225,7 @@ def upkeep(task, tasks, gh, default_branch: str = 'main') -> Upkeep:
     return Upkeep('none')
 
 
-def merge_waits(task, tasks) -> Optional[str]:
+def merge_waits(task, tasks, gh=None) -> Optional[str]:
     """One line when this PR's base is still open (the owner merges bottom-up); None when it may merge."""
     on = task.artifacts.get('stack-on')
     if not on or task.artifacts.get('stack-retargeted'):

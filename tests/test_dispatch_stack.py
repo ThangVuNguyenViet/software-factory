@@ -175,6 +175,16 @@ class ProseDependencies(unittest.TestCase):
         self.assertEqual(stack.from_body(replace(t, body=refused.edits[-1])), [f'{REPO}#10', 'o/other#3'])
 
 
+class MergeWaitsForEveryBlocker(unittest.TestCase):
+    def test_an_unstacked_pr_waits_while_its_blocker_is_open(self):
+        t = task(11, step='merge-gate', artifacts={'pr': '21'})
+        native = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/10', 'state': 'open'}])
+        self.assertIn(f'merge {REPO}#10 first', stack.merge_waits(t, [task(10, step='build')], native) or '')
+        self.assertIsNone(stack.merge_waits(t, [], FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/10', 'state': 'closed'}])))
+        sectioned = task(11, step='merge-gate', body=BLOCKED, artifacts={'pr': '21'})
+        self.assertIn(f'merge {REPO}#10 first', stack.merge_waits(sectioned, [], FakeGh()) or '')
+        self.assertIsNone(stack.merge_waits(sectioned, [], FakeGh(issues={f'{REPO}#10': 'CLOSED'})))
+
 sys.path.insert(0, str(ROOT / 'tests'))
 from test_dispatch_tracer import Dispatch, issue as tracer_issue  # noqa: E402
 from test_dispatch_merge import block, worker as merge_worker  # noqa: E402
