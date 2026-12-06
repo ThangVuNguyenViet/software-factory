@@ -576,6 +576,7 @@ def status(ref: WorkerRef) -> Status:
                   context_tokens=tokens if isinstance(tokens, int) else None, workspace=d.get('workspace'), state=d.get('state'))
 
 
+REMOTE_DOWN = re.compile(r'remote_runtime_unavailable|Could not connect to the remote Orca runtime', re.I)    # a machine's Orca is down (#727)
 GONE = re.compile(r'not found|no such|unknown|does not exist|consumer_fenced|fenced|gone', re.I)
 
 
