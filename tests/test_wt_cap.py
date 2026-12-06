@@ -55,6 +55,7 @@ class Fixture(unittest.TestCase):
         return path
 
     def env(self, merged='', open_issues='', fail_issues='', **more):
+        more.setdefault('WT_CAP_ORCA', shutil.which('false'))      # an Orca that resolves no selector, unless a test gives one
         return dict(os.environ, WT_CAP_GH=str(self.gh), MERGED_BRANCH=merged, OPEN_ISSUES=open_issues, FAIL_ISSUES=fail_issues,
                     DISPATCH_STATE=str(Path(self.tmp.name) / 'no-state'), **more)
 
@@ -224,9 +225,37 @@ class TaskWorkspaces(Fixture):
         self.assertIn(f'refuse {q} (remote-19-grill): page waits', out)
         self.assertTrue(p.exists() and q.exists())
 
-    def open_task(self, selector, *more, open_issues='', repos=''):
+    def open_task(self, selector, *more, open_issues='', repos='', **env):
         return subprocess.run([sys.executable, str(WT_CAP), '--open-task', selector, *more], capture_output=True, text=True,
-                              env=self.env(open_issues=open_issues, WT_CAP_REPOS=repos))
+                              env=self.env(open_issues=open_issues, WT_CAP_REPOS=repos, **env))
+
+    def test_open_task_asks_orca_for_a_selector_that_is_not_a_path(self):
+        # critic on PR #726: `orca worktree rm --worktree issue:1135 --environment brother-vm` got through while carehub#1135 was open
+        orca = Path(self.tmp.name) / 'orca'
+        orca.write_text('#!/bin/sh\necho "$@" > "$ORCA_LOG"\n'
+                        'echo \'{"ok":true,"result":{"worktree":{"path":"/home/u/Workspace/carehub/worktrees/carehub/carehub-1135-grill",'
+                        '"branch":"refs/heads/ThangVuNguyenViet/carehub-1135-grill","projectId":"github:braise-lab/carehub"}}}\'\n')
+        orca.chmod(0o755)
+        log = Path(self.tmp.name) / 'orca.log'
+        for selector in ('issue:1135', 'identity:wt2:vm:abc', 'folder:f1'):
+            done = self.open_task(selector, '--environment', 'brother-vm', open_issues='1135', repos='Braise-Lab/carehub',
+                                  WT_CAP_ORCA=str(orca), ORCA_LOG=str(log))
+            self.assertEqual(done.returncode, 0, selector + done.stderr)
+            self.assertEqual(done.stdout.split(), ['Braise-Lab/carehub#1135', '~/Workspace/carehub'])
+            self.assertEqual(log.read_text().split(), ['worktree', 'show', '--worktree', selector, '--json', '--environment', 'brother-vm'])
+        self.assertEqual(self.open_task('issue:1135', open_issues='', repos='Braise-Lab/carehub', WT_CAP_ORCA=str(orca),
+                                        ORCA_LOG=str(log)).returncode, 1)
+
+    def test_a_closed_tasks_workspace_with_leftovers_and_unpushed_commits_is_kept(self):
+        # critic on PR #726 (Should-Fix P1): the saved patch holds only the uncommitted files, so unpushed commits would be lost
+        p = self.worktree('remote-22-build')
+        (p / 'more').write_text('x')
+        git(p, 'add', '.')
+        git(p, 'commit', '-m', 'more')
+        (p / 'a').write_text('changed')
+        out = self.run_cap('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'))
+        self.assertIn('unpushed commits', out)
+        self.assertTrue(p.exists())
 
     def test_open_task_names_an_open_tasks_workspace_and_its_checkout(self):
         p = self.worktree('remote-20-build')

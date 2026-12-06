@@ -92,7 +92,7 @@ test("tool_call: an interactive TUI that is not an Orca structured session (the 
 function fakeWtCap() {
   const dir = mkdtempSync(join(tmpdir(), 'wtcap-'));
   const fake = join(dir, 'wt-cap');
-  writeFileSync(fake, '#!/bin/sh\necho "$@" >> "$FAKE_WT_CAP_LOG"\ncase "$2" in *r-5-*) printf \'o/r#5\\t~/Workspace/r\\n\'; exit 0;; esac\nexit 1\n', { mode: 0o755 });
+  writeFileSync(fake, '#!/bin/sh\necho "$@" >> "$FAKE_WT_CAP_LOG"\ncase "$2" in *r-5*) printf \'o/r#5\\t~/Workspace/r\\n\'; exit 0;; esac\nexit 1\n', { mode: 0o755 });
   const log = join(dir, 'log');
   writeFileSync(log, '');
   return { GUARDRAIL_WT_CAP: fake, FAKE_WT_CAP_LOG: log };
@@ -102,6 +102,7 @@ const OPEN_TASK = [
   'orca worktree rm --worktree path:/w/r-5-build', 'orca worktree rm --environment brother-vm --worktree path:/w/r-5-grill --force',
   'orca worktree rm --worktree=name:r-5-build --json', 'git worktree remove /w/r-5-build', 'git -C /repo worktree remove --force r-5-build',
   'cd /w && git worktree remove r-5-build', 'ls; /opt/bin/orca worktree rm --worktree path:/w/r-5-build',
+  'cd /w/r-5-build && git worktree remove .', 'orca worktree rm --worktree issue:r-5 --environment brother-vm',
 ];
 const NOT_OPEN = [
   'orca worktree rm --worktree path:/w/r-6-build', 'git worktree remove /tmp/other', 'orca worktree ps', 'git worktree list',

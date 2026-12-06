@@ -47,7 +47,7 @@ class GitGuardrail(unittest.TestCase):
 # r-5-<role> is the workspace of the open task o/r#5; it logs its arguments.
 FAKE_WT_CAP = """#!/bin/sh
 echo "$@" >> "$FAKE_WT_CAP_LOG"
-case "$2" in *r-5-*) printf 'o/r#5\t~/Workspace/r\n'; exit 0;; esac
+case "$2" in *r-5*) printf 'o/r#5\t~/Workspace/r\n'; exit 0;; esac
 exit 1
 """
 
@@ -73,7 +73,8 @@ class OpenTaskWorkspace(unittest.TestCase):
         for command in ('orca worktree rm --worktree path:/w/r-5-build', 'orca worktree rm --environment brother-vm --worktree path:/w/r-5-grill --force',
                         'orca worktree rm --worktree=name:r-5-build --json', 'git worktree remove /w/r-5-build',
                         'git -C /repo worktree remove --force r-5-build', 'cd /w && git worktree remove r-5-build',
-                        'ls; /opt/bin/orca worktree rm --worktree path:/w/r-5-build'):  # fmt: skip
+                        'ls; /opt/bin/orca worktree rm --worktree path:/w/r-5-build', 'cd /w/r-5-build && git worktree remove .',
+                        'orca worktree rm --worktree issue:r-5 --environment brother-vm'):  # fmt: skip
             done = self.run_hook(command)
             self.assertEqual(done.returncode, 2, command)
             self.assertIn('workspace of open task o/r#5', done.stderr)
