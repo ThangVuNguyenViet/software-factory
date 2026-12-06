@@ -39,7 +39,7 @@ def _wake(kind: str, task_id, **row) -> None:
 SKILL_NAMES = ('triage', 'batch-grill-me', 'grilling', 'grill-with-ui', 'domain-modeling', 'research', 'prototype', 'codebase-design',
                'to-tickets', 'wayfinder', 'diagnosing-bugs', 'retro', 'correct', 'implement-spec', 'implement', 'tdd', 'pr', 'code-review',
                'review-artifact', 'impeccable', 'design-os-designer', 'statechart', 'create-verification-skill',
-               'maintain-verification-skill', 'create-formal-verification-skill')
+               'maintain-verification-skill', 'create-formal-verification-skill', 'be-ambitious')
 SKILLS_HOME = '~/.agents/skills'
 
 
@@ -239,7 +239,7 @@ ANIMATION_BRIEF = ('Code-heavy animation (2D/2.5D rigs, bones, procedural motion
                    'worker, `orca orchestration worker-start --agent {agent} --model {model} --worktree current --spec-file <goal brief>`. The goal '
                    'brief is written with the `be-ambitious` skill: the goal beyond the goal, the raw material a top expert starts from, outside '
                    'judges with what counts as a pass, the missing access named; never step-by-step guidance (example: '
-                   'sdlc/roles/fable-goal-brief-example.md). It commits on your branch and never pushes; wait for its worker_done before touching '
+                   '~/Workspace/software-factory/sdlc/roles/fable-goal-brief-example.md). It commits on your branch and never pushes; wait for its worker_done before touching '
                    'its files, judge it against its outside judges, and own the result. When it fails, retry it once with the judges\' findings; '
                    'if that fails too, build it yourself and say so in the state comment. A refused start (no model, quota, account) skips the retry.\n')
 ANIMATION_FALLBACK = ('pi', 'anthropic/claude-fable-5-2')
