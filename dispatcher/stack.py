@@ -1,0 +1,161 @@
+"""Stacked PRs (ADR 0028; owner, 6 Dec 2026: "once a PR is ready, the work that needs it is auto-dispatched"). A ticket blocked by another
+waits until its blocker is ready (its PR pushed, verified or judged small, its review page built), never until the owner merges it; then
+its implementor starts from the blocker's branch and opens its PR on that branch: a stack. The stack keeps itself current: when the base
+merges the PR is retargeted to main and its implementor merges main; when the base's head moves its implementor merges the new base.
+Conflicts on the way are the implementor's (AGENTS.md). The owner merges bottom-up: a Merge on a PR whose base is still open waits for it.
+
+Facts only, from the issue and GitHub: the edges are GitHub's native blocked-by links, else the "Blocked by" section /to-tickets writes."""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Optional
+
+READY_STEPS = ('merge-gate', 'done')     # a blocker at these steps has a verified PR and its review page (merge-gate requires both)
+
+
+@dataclass(frozen=True)
+class Plan:
+    kind: str                  # 'main' | 'stack' | 'wait'
+    why: str = ''
+    on: Optional[str] = None   # the blocker task id a stack sits on
+    branch: Optional[str] = None
+    head: Optional[str] = None
+    pr: Optional[str] = None
+
+
+def _section(body: str) -> str:
+    m = re.search(r'^#{1,6}\s*Blocked by\s*$(.*?)(?=^#{1,6}\s|\Z)', body or '', flags=re.M | re.S | re.I)
+    if m:
+        return m.group(1)
+    m = re.search(r'^\*\*Blocked by:?\*\*:?(.*)$', body or '', flags=re.M | re.I)
+    return m.group(1) if m else ''
+
+
+def from_body(task) -> list:
+    """Blocker ids named in the issue's "Blocked by" section ("#12", "owner/repo#12", an issue url); none for "None"."""
+    out = []
+    for m in re.finditer(r'(?:https://github\.com/([\w.-]+/[\w.-]+)/issues/|([\w.-]+/[\w.-]+)?#)(\d+)', _section(task.body)):
+        repo = m.group(1) or m.group(2) or task.repo
+        ref = f'{repo}#{m.group(3)}'
+        if ref != task.id and ref not in out:
+            out.append(ref)
+    return out
+
+
+def native(task, gh) -> list:
+    """GitHub's own blocked-by links (the issue dependencies API); empty when the API or the repo has none."""
+    try:
+        got = json.loads(gh('api', f'repos/{task.repo}/issues/{task.number}/dependencies/blocked_by') or '[]')
+    except Exception:         # an older GitHub, no access: the body's section is the fallback
+        return []
+    out = []
+    for i in got if isinstance(got, list) else []:
+        m = re.search(r'repos/([\w.-]+/[\w.-]+)/issues/(\d+)$', str(i.get('url') or ''))
+        if m and i.get('state', 'open') == 'open':
+            out.append(f'{m.group(1)}#{m.group(2)}')
+    return out
+
+
+def blockers(task, gh=None) -> list:
+    got = native(task, gh) if gh else []
+    return got or from_body(task)
+
+
+def pr_of(task) -> str:
+    return str(task.artifacts.get('pr') or '').rsplit('/', 1)[-1]
+
+
+def plan(task, tasks, gh) -> Plan:
+    """Where a build starts: main, on a ready blocker's branch, or not yet (and on what it waits)."""
+    by_id = {t.id: t for t in tasks}
+    open_blockers = []
+    for ref in blockers(task, gh):
+        b = by_id.get(ref)
+        if b is None:           # not an open task: closed (done) or another repo's issue
+            try:
+                state = gh('issue', 'view', ref.split('#')[1], '-R', ref.split('#')[0], '--json', 'state', '-q', '.state').strip()
+            except Exception:
+                state = 'OPEN'
+            if state.upper() != 'CLOSED':
+                return Plan('wait', f'blocked by {ref}, which is not a factory task yet')
+            continue
+        open_blockers.append(b)
+    if not open_blockers:
+        return Plan('main')
+    waiting = [b for b in open_blockers if b.step not in READY_STEPS or not pr_of(b)]
+    if waiting:
+        return Plan('wait', 'blocked by ' + ', '.join(f'{b.id} (at {b.step})' for b in waiting) + ': starts when its PR is ready')
+    base = open_blockers[-1]
+    try:
+        got = json.loads(gh('pr', 'view', pr_of(base), '-R', base.repo, '--json', 'headRefName,headRefOid,state') or '{}')
+    except Exception as err:
+        return Plan('wait', f'blocked by {base.id}: its PR could not be read ({str(err)[:120]})')
+    if got.get('state') == 'MERGED':
+        return Plan('main')
+    return Plan('stack', on=base.id, branch=got.get('headRefName'), head=got.get('headRefOid'), pr=pr_of(base))
+
+
+def artifacts(p: Plan) -> dict:
+    return {'stack-on': p.on, 'stack-base': p.branch, 'stack-base-head': p.head, 'stack-base-pr': p.pr}
+
+
+def brief(task) -> str:
+    """What a stacked implementor is told (in its build brief)."""
+    on, branch, pr = task.artifacts.get('stack-on'), task.artifacts.get('stack-base'), task.artifacts.get('stack-base-pr')
+    if not on or not branch:
+        return ''
+    return (f'This ticket is stacked on {on} (PR #{pr}, branch `{branch}`): it is ready but not merged yet. Start from that branch '
+            f'(`git fetch origin {branch} && git merge origin/{branch}` if your worktree began elsewhere), open your PR with `--base {branch}`, '
+            f'and build the review page from the diff against `origin/{branch}` (`--base` its sha), never main, with one line in system.md saying '
+            f'it sits on {on} (PR #{pr}). When the base changes or merges you get a message '
+            'to merge it in; conflicts are yours to resolve.\n')
+
+
+@dataclass(frozen=True)
+class Upkeep:
+    kind: str                 # 'retarget' (the base merged) | 'rebase' (the base head moved) | 'none'
+    text: str = ''
+    artifacts: Optional[dict] = None
+
+
+def upkeep(task, tasks, gh, default_branch: str = 'main') -> Upkeep:
+    """What a stacked PR needs now that its base changed: a retarget to main once the base merged, or a merge of the base's new head."""
+    on = task.artifacts.get('stack-on')
+    if not on or task.artifacts.get('stack-retargeted') or not pr_of(task):
+        return Upkeep('none')
+    base_pr = task.artifacts.get('stack-base-pr')
+    base_repo = on.split('#')[0]
+    try:
+        got = json.loads(gh('pr', 'view', str(base_pr), '-R', base_repo, '--json', 'headRefOid,state') or '{}')
+    except Exception:
+        return Upkeep('none')
+    branch = task.artifacts.get('stack-base')
+    if got.get('state') == 'MERGED':
+        gh('pr', 'edit', pr_of(task), '-R', task.repo, '--base', default_branch)
+        return Upkeep('retarget', f'Your base {on} (PR #{base_pr}) merged, and your PR #{pr_of(task)} now targets {default_branch}. Merge '
+                                  f'origin/{default_branch} into your branch, resolve any conflicts, re-run the checks and push. The owner\'s '
+                                  'answers on this task stand.', {'stack-retargeted': '1'})
+    head = got.get('headRefOid')
+    if head and head != task.artifacts.get('stack-base-head'):
+        return Upkeep('rebase', f'Your base {on} (PR #{base_pr}, branch `{branch}`) has a new head {head[:8]}. Merge origin/{branch} into '
+                                f'your branch, resolve any conflicts, re-run the checks and push.', {'stack-base-head': head})
+    return Upkeep('none')
+
+
+def merge_waits(task, tasks) -> Optional[str]:
+    """One line when this PR's base is still open (the owner merges bottom-up); None when it may merge."""
+    on = task.artifacts.get('stack-on')
+    if not on or task.artifacts.get('stack-retargeted'):
+        return None
+    if any(t.id == on for t in tasks):
+        return f'PR #{pr_of(task)} sits on {on} (PR #{task.artifacts.get("stack-base-pr")}), which is not merged yet: merge that one first.'
+    return None
+
+
+def fingerprint_part(task, tasks) -> list:
+    """The blockers' own state, so a task waiting on (or stacked on) one is looked at again when it changes, not skipped by the gate."""
+    refs = from_body(task) + ([task.artifacts['stack-on']] if task.artifacts.get('stack-on') else [])
+    by_id = {t.id: t for t in tasks}
+    return sorted((r, by_id[r].seen if r in by_id else 'gone') for r in set(refs))

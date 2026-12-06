@@ -90,6 +90,7 @@ except Exception as import_error:   # a python without yaml or with a broken pye
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
     raise SystemExit(1)
 from dispatcher import doctor  # noqa: E402
+from dispatcher import stack  # noqa: E402
 
 
 TASK_ACTIONS = {}    # task id -> [(action, why)] said this tick, for the change gate
@@ -222,7 +223,7 @@ def tick(config, state: Path) -> int:
     for task in tasks:
         if task.id in folded or task.id in parents:
             continue
-        fp = gate.fingerprint(task, heads, rows) if rows is not None else None
+        fp = gate.fingerprint(task, heads, rows, tasks) if rows is not None else None
         before = (data.get('tasks') or {}).get(task.id) or {}
         if fp and not full and gate.skip(data, task.id, fp):
             counts['skipped'] += 1
@@ -362,6 +363,21 @@ def settle(config, args, number: int) -> int:
                        'build: its implementor starts')
     print(json.dumps({'task': task.id, 'action': 'settled', 'design': args.origin}))
     return 0
+
+
+def stack_upkeep(task, tasks, state: Path):
+    """A stacked PR whose base merged is retargeted to main; one whose base head moved is told to merge it. The implementor gets the
+    message (resumed when it is gone); conflicts are its job (ADR 0028)."""
+    if not task.artifacts.get('stack-on'):
+        return task
+    up = stack.upkeep(task, tasks, ledger.gh)
+    if up.kind == 'none':
+        return task
+    ref = task.implementor
+    if ref is not None:
+        workers.message(task, ref, f'{task.id}: the stack base changed', up.text, state)
+    say(task, f'stack-{up.kind}', dispatch=ref.dispatch if ref else None)
+    return ledger.record_artifacts(task, up.artifacts)
 
 
 def merge_fails_key(task) -> str:
@@ -515,6 +531,7 @@ def start_pending(task, role, step, machine, config, state, patch_id=None, cold=
         ledger.drop_pending(task, role, step)
         raise
     ref = replace(ref, patch_id=patch_id)
+    place.note_start(state, machine)       # counted against the machine's gate until its memory shows
     return ledger.record_worker(task, ref), ref
 
 
@@ -1004,6 +1021,7 @@ def tick_task(task, config, state, tasks=()) -> int:
         say(task, 'revert', to=back)
     if not dryrun.active():
         owner_asks(task, state)
+        task = stack_upkeep(task, tasks, state)
     primary = task.primary if task.primary and task.primary.dispatch != ledger.PENDING else None
     primary_status = workers.status_or_gone(primary) if primary else None
     if primary_status and primary_status.awaiting_agent:
@@ -1038,6 +1056,10 @@ def tick_task(task, config, state, tasks=()) -> int:
             say(task, 'move', to=act.to)
         elif isinstance(act, steps.Merge):
             ledger.require_merge_allowed(task, task.docs_only)
+            waits = stack.merge_waits(task, tasks)
+            if waits:                   # the owner merges bottom-up (ADR 0028); his Merge stands and runs once the base merges
+                say(task, 'wait', why=waits)
+                return 0
             if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
                 say(task, 'wait', why=f'the merge failed {merge.FAILS_BEFORE_OWNER} times; waiting for the owner on its page')
                 return 0
@@ -1076,6 +1098,14 @@ def tick_task(task, config, state, tasks=()) -> int:
                                 'what': 'the design session' if act.gate == 'grill' else 'review and merge'})
             return 0
         elif isinstance(act, steps.StartWorker):
+            if act.role == 'build' and not task.artifacts.get('pr') and not task.artifacts.get('stack-on') and not dryrun.active():
+                plan = stack.plan(task, tasks, ledger.gh)      # ADR 0028: a blocked ticket starts when its blocker is ready, stacked on it
+                if plan.kind == 'wait':
+                    say(task, 'wait', why=plan.why)
+                    return 0
+                if plan.kind == 'stack':
+                    task = ledger.record_artifacts(task, stack.artifacts(plan))
+                    say(task, 'stack', on=plan.on, branch=plan.branch)
             where = place.place(task, place.read(config, tasks, state))
             if where == place.HOLD:
                 say(task, 'wait', why='held: no machine open (spawn gate: RAM, CPU or disk, or unreachable); starts on the next tick with room')

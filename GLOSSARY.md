@@ -30,6 +30,14 @@ _Avoid_: spawn gate, gate, HOLD rule
 A design session that still runs: its idea is being grilled, or its tickets are filed and not all merged or closed. A related idea goes there as a new round instead of starting another (owner, 6 Dec 2026: "resume a warm, related session before starting a new one"; ADR 0026). `dispatch sessions --open` lists them.
 _Avoid_: grill (for the session), open task
 
+**Stack**:
+Two or more PRs where each sits on the branch of the one below it, because its ticket is blocked by that one. The owner merges them bottom-up; when one merges, the PR above is retargeted to main (owner, 6 Dec 2026; ADR 0028).
+_Avoid_: chain, train (the train is the old merge queue)
+
+**Ready** (of a PR):
+Pushed, verified (or judged small by critic-decide) and with its review page built, so the task is at the merge gate. A ticket blocked by it starts then, without waiting for the owner's Merge (ADR 0028).
+_Avoid_: done, merged
+
 **Warm session**:
 A session whose worker is live and was active within the warm window (`resume.warm_minutes`, 60 by default): resuming it keeps its context cheap. A cold one is resumed from its ledger and transcript (owner, 6 Dec 2026; ADR 0014, 0026).
 _Avoid_: hot, active (alone)

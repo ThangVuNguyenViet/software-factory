@@ -79,12 +79,14 @@ def _mine(task, row) -> bool:
     return where.startswith(f'{task.repo.split("/")[-1]}-{task.number}-')
 
 
-def fingerprint(task, heads: dict, rows: list) -> str:
+def fingerprint(task, heads: dict, rows: list, tasks=()) -> str:
     pr = str(task.artifacts.get('pr') or '').rsplit('/', 1)[-1]
     repo_heads = heads.get(task.repo) if heads else None
     head = (repo_heads or {}).get(pr) if pr else ''
     workers = sorted((r.get('dispatchId'), r.get('state'), r.get('liveness'), r.get('stage'), r.get('outcome')) for r in rows if _mine(task, r))
-    text = json.dumps([task.seen, head if repo_heads is not None else '?', workers], default=str)
+    from . import stack       # a task blocked by (or stacked on) another looks again when that one changes (ADR 0028)
+    text = json.dumps([task.seen, head if repo_heads is not None else '?', workers] + ([stack.fingerprint_part(task, tasks)] if tasks else []),
+                      default=str)
     return hashlib.sha1(text.encode()).hexdigest()[:16]
 
 
