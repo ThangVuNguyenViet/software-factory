@@ -356,6 +356,29 @@ def settle(config, args, number: int) -> int:
     return 0
 
 
+def send_conflict(task, err, state: Path) -> None:
+    """The approved PR conflicts with main (carehub PR #1185, 6 Dec 2026, was filed as a factory fix): its implementor merges main, resolves
+    the conflict, runs the tests and pushes; the owner's Merge stands (approved:merge) and the merge runs again on the new head. Sent once
+    per head."""
+    key = f'conflict-{(task.head or "")[:12]}'
+    if task.artifacts.get(key):
+        say(task, 'wait', why='the implementor is resolving a conflict with main')
+        return
+    ref = task.implementor or task.primary
+    task = ledger.record_artifacts(task, {key: 'sent'})
+    if ref is None:
+        say(task, 'merge-conflict', sent=False, why=str(err)[:300])
+        return
+    body = Path(state) / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-{key}.md'
+    body.parent.mkdir(parents=True, exist_ok=True)
+    body.write_text(f'Task {task.id}: the owner approved the merge of PR #{task.artifacts.get("pr")}, but it conflicts with main:\n\n{err}\n\n'
+                    'Merge origin/main into your branch, resolve the conflicts (keep both sides\' intent; for generated files such as '
+                    'migration snapshots and journals, regenerate them), run the tests, and push. The owner\'s Merge stands: the merge runs '
+                    'again on your new head. No review page rebuild is needed for a conflict fix.\n')
+    workers.send(ref, f'{task.id}: PR conflicts with main, resolve and push'[:140], body, task_id=task.id)
+    say(task, 'merge-conflict', sent=True, dispatch=ref.dispatch)
+
+
 def end_trackers(tasks, parents) -> None:
     """A tracker is marked in its block once, so its last ticket merging does not make it a task again; when every ticket is merged or
     closed its design session ends and the tracker closes (ADR 0026)."""
@@ -989,7 +1012,13 @@ def tick_task(task, config, state, tasks=()) -> int:
             say(task, 'move', to=act.to)
         elif isinstance(act, steps.Merge):
             ledger.require_merge_allowed(task, task.docs_only)
-            merge.run(task.repo, task.artifacts['pr'], task.head, task.docs_only)
+            try:
+                merge.run(task.repo, task.artifacts['pr'], task.head, task.docs_only)
+            except merge.MergeError as err:
+                if not merge.conflict(err):
+                    raise
+                send_conflict(task, err, state)
+                return 0
             task = ledger.finish(task, act.reason)
             focus.close(state, task)
             reviewsession.stop(state, task)

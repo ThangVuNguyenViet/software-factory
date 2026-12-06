@@ -114,7 +114,10 @@ def needs_intake(task) -> bool:
     """A new step:grill issue nobody routed yet (audit A4, 6 Dec 2026): filed by code (a retro, a failure, an outcome) or by hand. GOD's own
     filings carry their route id, a design session's children name their parent, and a settled change is already approved."""
     from .ledger import parent_of
+    # a fix issue is never routed: its signature de-duplicates it, and closing it into a session made the next tick file it again
+    # (sf#631, #632 on 6 Dec 2026)
     return (not task.workers and task.step == 'grill' and not task.stopped and not task.approvals and 'intake' not in task.artifacts
+            and not getattr(task, 'fix', False)
             and ROUTE_MARK not in (task.body or '') and parent_of(task) is None)
 
 

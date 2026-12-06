@@ -136,6 +136,14 @@ class Intake(Dispatch):
         self.run_cli('tick')
         self.assertEqual([r['from'] for r in route.load(self.home)], ['intake of #40'])     # only the retro-filed #40 is checked
 
+    def test_a_fix_issue_is_never_routed(self):
+        self.seeded('{"to": 20, "why": "x"}')
+        db = self.db()
+        db['issues'][-1]['labels'] = [{'name': 'step:grill'}, {'name': 'fix'}]
+        (self.root / 'gh.json').write_text(json.dumps(db))
+        self.run_cli('tick')
+        self.assertEqual(route.load(self.home), [])
+
     def test_god_filed_and_settled_issues_skip_the_check(self):
         self.seeded('{"to": 20, "why": "x"}')
         self.run_cli('file-change', 'Dark mode', '--repo', REPO, '--from', 'GOD chat', '--route', 'route_abc')

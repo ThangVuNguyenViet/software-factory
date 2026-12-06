@@ -160,6 +160,24 @@ class MergeGate(Dispatch):
         self.assertEqual(self.labels(), {'step:done', 'approved:grill', 'approved:merge'})
         self.assertTrue(self.db()['issues'][0].get('closed'))
 
+    def test_a_conflict_with_main_goes_to_the_implementor_once_and_files_no_fix(self):
+        # carehub PR #1185, 6 Dec 2026: an approved PR that conflicted with main was filed as a factory fix issue
+        self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
+                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': '/tmp/page'})]), prs={'12': pr()})
+        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        acts = [a['action'] for a in self.actions(done)]
+        self.assertIn('merge-conflict', acts)
+        self.assertNotIn('fix-filed', acts + [a['action'] for a in self.actions(done)])
+        sends = [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
+        self.assertEqual(len(sends), 1)
+        self.assertIn('src/schema.ts', Path(sends[0][sends[0].index('--body-file') + 1]).read_text())
+        self.assertEqual([i for i in self.db()['issues'] if 'fix' in [l['name'] for l in i.get('labels', [])]], [])
+        self.run_cli('tick')
+        self.assertEqual(len([c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]), 1)   # once per head
+        self.assertIn('approved:merge', self.labels())          # the owner's Merge stands
+
     def test_the_merge_refuses_without_approval_whatever_the_caller(self):
         task = ledger.parse_task(REPO, self.gate_issue())
         with self.assertRaises(ledger.GateRefused):

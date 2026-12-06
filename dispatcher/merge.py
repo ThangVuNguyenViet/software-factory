@@ -25,3 +25,11 @@ def run(repo: str, number, head: str, docs_only: bool):
     done = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if done.returncode:
         raise MergeError(f'{" ".join(cmd)}: {(done.stderr or done.stdout).strip()[:300]}')
+
+
+CONFLICT_WORDS = ('conflicts with', 'CONFLICT', 'not mergeable', 'merge conflict')
+
+
+def conflict(err: Exception) -> bool:
+    """A real conflict with main: the PR's implementor resolves it (AGENTS.md: fixing conflicts never needs the owner), never a factory fix."""
+    return any(w in str(err) for w in CONFLICT_WORDS)
