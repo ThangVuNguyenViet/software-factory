@@ -250,6 +250,7 @@ def merge_waits(task, tasks, gh=None) -> Optional[str]:
 
 def fingerprint_part(task, tasks) -> list:
     """The blockers' own state, so a task waiting on (or stacked on) one is looked at again when it changes, not skipped by the gate."""
-    refs = from_body(task) + ([task.artifacts['stack-on']] if task.artifacts.get('stack-on') else [])
+    refs = from_body(task) + ([task.artifacts['stack-on']] if task.artifacts.get('stack-on') else []) \
+        + [k[len('prose-linked-'):] for k in task.artifacts if k.startswith('prose-linked-')]     # a native link the body does not show
     by_id = {t.id: t for t in tasks}
     return sorted((r, by_id[r].seen if r in by_id else 'gone') for r in set(refs))

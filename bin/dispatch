@@ -377,9 +377,53 @@ def stack_upkeep(task, tasks, state: Path):
         return task
     ref = task.implementor
     if ref is not None:
-        workers.message(task, ref, f'{task.id}: the stack base changed', up.text, state)
+        tell(task, ref, f'{task.id}: the stack base changed', up.text, state, 'stack')
     say(task, f'stack-{up.kind}', dispatch=ref.dispatch if ref else None)
     return ledger.record_artifacts(task, up.artifacts)
+
+
+def tell(task, ref, subject: str, text: str, state: Path, kind: str) -> None:
+    """A message to a running worker (the text goes in a brief file, as every send does)."""
+    msg = Path(state) / 'briefs' / f'{task.repo.replace("/", "__")}-{task.number}-{kind}.md'
+    msg.parent.mkdir(parents=True, exist_ok=True)
+    msg.write_text(text)
+    workers.send(ref, subject[:140], msg, task_id=task.id)
+
+
+PROSE = 'prose-linked-'
+
+
+def link_prose(task, tasks, config, state: Path):
+    """ADR 0030: a dependency written in words (the body, a person's or a session's comment) becomes GitHub's blocked-by link before any
+    build starts, so ADR 0028 waits or stacks on it like any other edge. A build already running is told once; when the blocker is
+    ready it gets the stack message, and its merge waits for the blocker (stack.merge_waits)."""
+    step = config.step(task.step)
+    if not ((step and step.role == 'build') or task.artifacts.get('pr')):
+        return task
+    ref = task.implementor if task.implementor and task.implementor.dispatch != ledger.PENDING else None
+    for on in stack.prose_blockers(task, ledger.gh):
+        via = stack.link(task, on, ledger.gh)
+        if via == 'section':
+            task = replace(task, body=stack.section_body(task.body, on, task.repo))
+        told = {}
+        if ref is not None:
+            tell(task, ref, f'{task.id}: it now depends on {on}',
+                 f'Task {task.id}: its issue names {on} as a dependency, and the dispatcher linked it as blocked by {on} (ADR 0030). Keep '
+                 f'building. When {on}\'s PR is ready you get a message to merge its branch and base your PR on it; your merge waits '
+                 f'until {on} is merged.\n', state, 'prose-link')
+            told = {f'prose-told-{on}': '1'}
+        task = ledger.record_artifacts(task, {f'{PROSE}{on}': via, **told})
+        say(task, 'link', on=on, via=via, told=bool(told))
+    if ref is not None and not task.artifacts.get('stack-on') and any(k.startswith(PROSE) for k in task.artifacts):
+        plan = stack.plan(task, tasks, ledger.gh)        # the blocker of a running build became ready: stack on it now
+        if plan.kind == 'stack':
+            task = ledger.record_artifacts(task, stack.artifacts(plan))
+            pr = stack.pr_of(task)
+            tell(task, ref, f'{task.id}: stack on {plan.on}', stack.brief(task) + (
+                f'Your PR #{pr} is open already: merge origin/{plan.branch} into your branch and run `gh pr edit {pr} -R {task.repo} '
+                f'--base {plan.branch}`.\n' if pr else ''), state, 'stack')
+            say(task, 'stack', on=plan.on, branch=plan.branch, dispatch=ref.dispatch)
+    return task
 
 
 def merge_fails_key(task) -> str:
@@ -1051,6 +1095,7 @@ def tick_task(task, config, state, tasks=()) -> int:
     if not dryrun.active():
         owner_asks(task, state)
         task = stack_upkeep(task, tasks, state)
+        task = link_prose(task, tasks, config, state)
     primary = task.primary if task.primary and task.primary.dispatch != ledger.PENDING else None
     primary_status = workers.status_or_gone(primary) if primary else None
     if primary_status and primary_status.awaiting_agent:
