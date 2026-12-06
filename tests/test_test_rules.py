@@ -49,6 +49,14 @@ class Rules(unittest.TestCase):
         self.assertEqual([f['rule'] for f in found.hard], ['assertion-free'])
         self.assertIn('renders', found.hard[0]['text'])
 
+    def test_a_js_test_with_an_options_object_and_braces_in_a_template_still_finds_its_assertion(self):
+        found = self.scan({'web/b.test.mjs': "import assert from 'node:assert/strict'\ntest('holds', { skip }, () => {\n  const page = `<div style=\"a:b\">${x}</div>`\n  assert.equal(run(page).status, 0)\n})\n"})
+        self.assertEqual(found.hard, [])
+
+    def test_a_python_test_that_asserts_through_a_helper_of_its_class_is_not_assertion_free(self):
+        found = self.scan({'tests/test_a.py': 'import unittest\nclass T(unittest.TestCase):\n    def check_total(self, n):\n        self.assertEqual(n, 3)\n    def test_a(self):\n        self.check_total(3)\n'})
+        self.assertEqual(found.hard, [])
+
     def test_a_sleep_in_a_test_is_flagged(self):
         found = self.scan({'tests/test_a.py': 'import time, unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        time.sleep(2)\n        self.assertTrue(True)\n'})
         self.assertIn('sleep', self.rules(found))
