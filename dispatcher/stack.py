@@ -98,6 +98,11 @@ def prose_blockers(task, gh=None) -> list:
     return found
 
 
+def link(task, ref: str, gh) -> str:
+    """Write the blocked-by edge for `ref`: GitHub's own link, else a "Blocked by" section in the body. 'native' | 'section'."""
+    return ''
+
+
 def blockers(task, gh=None) -> list:
     got = native(task, gh) if gh else []
     return got or from_body(task)

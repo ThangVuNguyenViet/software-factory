@@ -20,14 +20,19 @@ def task(n, step='build', body='', artifacts=None, seen=''):
 
 class FakeGh:
     def __init__(self, prs=None, issues=None, native=None):
-        self.prs, self.issues, self.native, self.calls = prs or {}, issues or {}, native, []
+        self.prs, self.issues, self.native, self.calls, self.edits = prs or {}, issues or {}, native, [], []
 
     def __call__(self, *args):
         self.calls.append(args)
         if args[0] == 'api':
             if self.native is None:
                 raise RuntimeError('404')
-            return json.dumps(self.native)
+            if 'POST' in args or args[1].endswith('/dependencies/blocked_by'):
+                return json.dumps(self.native)
+            return json.dumps({'id': 9000 + int(args[1].rsplit('/', 1)[1])})     # an issue's numeric id
+        if args[:2] == ('issue', 'edit'):
+            self.edits.append(args[args.index('--body') + 1])
+            return 
         if args[:2] == ('pr', 'view'):
             return json.dumps(self.prs[args[2]])
         if args[:2] == ('issue', 'view'):
@@ -157,6 +162,17 @@ class ProseDependencies(unittest.TestCase):
         gh = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/15', 'state': 'open'}])
         self.assertEqual(stack.prose_blockers(t, gh), [])
         self.assertEqual(stack.prose_blockers(replace(t, artifacts={f'prose-linked-{REPO}#15': 'native'})), [])
+
+    def test_link_writes_githubs_link_else_a_blocked_by_section(self):
+        t = parsed(REPO, 16, body='Similar items.', comments=[RECSYS16_COMMENT])
+        gh = FakeGh(native=[])
+        self.assertEqual(stack.link(t, f'{REPO}#15', gh), 'native')
+        self.assertIn(('api', '-X', 'POST', f'repos/{REPO}/issues/16/dependencies/blocked_by', '-F', 'issue_id=9015'), gh.calls)
+        refused = FakeGh()
+        self.assertEqual(stack.link(t, f'{REPO}#15', refused), 'section')
+        self.assertEqual(stack.from_body(replace(t, body=refused.edits[-1])), [f'{REPO}#15'])
+        self.assertEqual(stack.link(replace(t, body=BLOCKED), 'o/other#3', refused), 'section')
+        self.assertEqual(stack.from_body(replace(t, body=refused.edits[-1])), [f'{REPO}#10', 'o/other#3'])
 
 
 sys.path.insert(0, str(ROOT / 'tests'))
