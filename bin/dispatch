@@ -86,7 +86,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askpage, bench, askrelay, cards, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -1455,6 +1455,18 @@ def test_evidence(config, task, args) -> int:
     return 0
 
 
+def bench_cmd(config, state: Path, args) -> int:
+    ask = lambda kind, model, system, text: classify.ask(state, 'bench', kind, text, model=model, system=system)
+    if args.what == 'freeze':
+        print(json.dumps({'added': bench.freeze(state, Path(args.suite), args.repo or config.repos)}))
+        return 0
+    if args.what == 'run':
+        print(json.dumps(bench.run(state, Path(args.suite), Path(args.factory), args.at, ask), indent=1))
+        return 0
+    print(json.dumps(bench.compare(state, Path(args.suite), Path(args.factory), args.base, args.head, ask), indent=1))
+    return 0
+
+
 def should_fix(task, args) -> int:
     """#664: the critic's Should-Fix list goes on the issue now; the dispatcher files each as an issue after the merge."""
     try:
@@ -1569,6 +1581,16 @@ def main(argv=None) -> int:
     ap_sos = sub.add_parser('sessions', help='the open design sessions, for GOD to route an idea (ADR 0026)')
     ap_sos.add_argument('--open', action='store_true', required=True)
     ap_sos.add_argument('--repo')
+    ap_bench = sub.add_parser('bench', help='replay benchmarks: fixed past decisions asked again at pinned factory commits (#661)')
+    ap_bench.add_argument('what', choices=['freeze', 'run', 'compare'])
+    ap_bench.add_argument('--suite', default=str(Path(__file__).resolve().parent.parent / 'benchmarks' / 'replay.jsonl'))
+    ap_bench.add_argument('--factory', default=str(Path(__file__).resolve().parent.parent), help='the software-factory checkout whose commits are replayed')
+    ap_bench.add_argument('--at', default='HEAD', help='run: the commit whose prompts are asked')
+    ap_bench.add_argument('--base', default='origin/main', help='compare: the commit before the change')
+    ap_bench.add_argument('--head', default='HEAD', help='compare: the commit with the change')
+    ap_bench.add_argument('--task', help='compare: record the result on this task (owner/repo#n) for its PR head')
+    ap_bench.add_argument('--pr', help='compare --task: the PR number (default: the one recorded for the task)')
+    ap_bench.add_argument('--repo', action='append', default=[], help='freeze: only these repos (default: every repo in dispatcher.yaml)')
     sub.add_parser('replay-routes', help='ask every recorded routing decision again with the facts it saw and the current guidance')
     ap_rt = sub.add_parser('route', help="GOD's routing decision: send an idea to an open design session, or record a new one (ADR 0026)")
     ap_rt.add_argument('idea', help="the idea, in the owner's words")
@@ -1773,6 +1795,8 @@ def main(argv=None) -> int:
                               'deep_dives': routemod.open_deep_dives(Path(args.state), args.repo, workers.status_or_gone, config.warm_minutes)},
                              indent=1))
             return 0
+        if args.cmd == 'bench':
+            return bench_cmd(config, Path(args.state), args)
         if args.cmd == 'replay-routes':
             print(json.dumps(routemod.replay(Path(args.state), lambda text: classify.ask(Path(args.state), 'replay', 'route-replay', text)), indent=1))
             return 0

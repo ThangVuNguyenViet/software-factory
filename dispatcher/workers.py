@@ -298,7 +298,9 @@ CRITIC_CHILD = ('Your critic decision was big, so the PR gets one independent re
                 'the test-evidence.json it wrote (red check, static flags, mutation facts); the code-review skill on both axes (standards, spec) plus that rubric. Fix every Must-Fix it finds in this same session '
                 'and push, then run `~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --fix-of <the head the critic read>`: when '
                 'the fix touches a screen, tenant access or money it says SECOND, and you run one second and last critic the same way on the fix '
-                'diff only (owner, 6 Dec 2026), fix its Must-Fix and push with no third; else no second critic. Then rebuild the review page and '
+                'diff only (owner, 6 Dec 2026), fix its Must-Fix and push with no third; else no second critic. Record its Should-Fix list with '
+                '`bin/dispatch should-fix {repo}#{n} --pr {pr} --manifest <its review-manifest.json>` (or one `--item "P2 | what | where"` each); '
+                'the dispatcher files each as an issue when the PR merges (#664). Then rebuild the review page and '
                 'run `bin/dispatch worker-done {repo}#{n} --role verifier`. When the critic finds a '
                 'problem you cannot fix, run `bin/dispatch verify-failed {repo}#{n} --why "<what failed>"`.\n')
 
