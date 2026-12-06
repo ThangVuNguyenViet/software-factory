@@ -15,6 +15,7 @@ from typing import Callable, Optional
 
 from . import reach
 from .ledger import DESIGN_ROLES, LOST_MARK, PENDING, Task, WorkerRef
+from .workers import OrcaError
 
 ENDED = ('stopped',)     # Orca's state for a session someone ended (operator_close, an audit, a hand stop); 'failed' takes the fix path
 SESSION = re.compile(r'(/\S*?\.grill-with-ui/sessions/[^\s,;)`]+)')
@@ -33,7 +34,15 @@ def active(task: Task, config) -> Optional[WorkerRef]:
         ref = task.design
     else:
         ref = task.design if step.role in DESIGN_ROLES else task.implementor
-    if ref is None or ref.dispatch == PENDING or ref.done or (step.role and step.role in ref.finished):
+    if ref is None:
+        return None
+    # a resume whose last write failed leaves the lost session first in the block and its replacement (or the pending start) after it:
+    # the newest session of that role is the one the task waits on, and a pending start means one is on its way
+    same = [w for w in task.workers if (w.role in DESIGN_ROLES if ref.role in DESIGN_ROLES else w.role == ref.role)]
+    if any(w.dispatch == PENDING for w in same):
+        return None
+    ref = same[-1] if same else ref
+    if ref.dispatch == PENDING or ref.done or (step.role and step.role in ref.finished):
         return None
     told = step.name in ref.sent or (step.role == 'verifier' and any(s == 'critic-decide' or s.startswith('verify:') for s in ref.sent))
     return ref if told else None
@@ -72,7 +81,10 @@ def lost(task: Task, config, rows: Optional[list], show: Callable, exists: Calla
     row = next((r for r in rows if r.get('dispatchId') == ref.dispatch), None)
     if row is not None and row.get('liveness') == 'live':
         return None             # a running session has its folder
-    st = show(ref)
+    try:
+        st = show(ref)
+    except OrcaError:       # Orca cannot say this tick: never a start, never a failed tick (critic, #719)
+        return None
     if st.live:
         return None
     if st.stage == 'gone' or st.state in ENDED:
