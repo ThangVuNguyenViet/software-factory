@@ -391,11 +391,15 @@ def merge_failed(task, err, config, state: Path):
     is verified again. Anything else retries on the next tick; the third failure in a row asks the owner. Returns (task, go on this tick)."""
     PR_CACHE.pop(task.id, None)
     why = merge.reason(err)
-    if merge.conflict(err) and not task.docs_only:
+    handed = f'conflict-{(task.head or "")[:12]}'
+    if merge.conflict(err) and not task.artifacts.get(handed):
+        # once per head: a worker that reports done without a new head would loop build -> merge-gate for ever; the same head conflicting
+        # again takes the retry path below, which asks the owner on the third failure
+        task = ledger.record_artifacts(task, {handed: 'yes'})
         task = ledger.move(task, 'build', f'{ledger.CONFLICT_NOTE}: {why}', config)
         say(task, 'merge-conflict', to='build', why=why[:300])
         return task, True
-    if merge.head_moved(err):
+    if merge.head_moved(err) and task.step != 'verify':
         task = ledger.revert(task, 'verify', f'{ledger.HEAD_MOVED_NOTE}: {why}', config)
         ref = task.implementor
         if ref is not None and 'critic-decide' in ref.sent:    # the new head needs its own critic decision

@@ -27,7 +27,7 @@ def run(repo: str, number, head: str, docs_only: bool):
         raise MergeError(f'{" ".join(cmd)}: {(done.stderr or done.stdout).strip()[:600]}')
 
 
-CONFLICT_WORDS = ('conflicts with', 'CONFLICT', 'not mergeable', 'merge conflict')
+CONFLICT_WORDS = ('conflicts with', 'CONFLICT', 'cannot be cleanly created', 'merge conflict')   # gh's 'not mergeable: the base branch policy' is no conflict
 
 
 def conflict(err: Exception) -> bool:

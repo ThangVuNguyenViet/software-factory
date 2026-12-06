@@ -182,7 +182,7 @@ class MergeGate(Dispatch):
         self.assertIn('merge', task.approvals)
         self.assertEqual(task.returns, ())                      # no cap on conflict hand-backs (owner, 6 Dec 2026)
         sent = Path(sends[0][sends[0].index('--body-file') + 1]).read_text()
-        self.assertIn('Merge origin/main', sent)
+        self.assertIn('merge origin/main', sent)
         self.assertIn('--role build', sent)
 
     def test_a_conflict_with_no_implementor_starts_a_fresh_build_worker(self):
@@ -213,6 +213,31 @@ class MergeGate(Dispatch):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('step:done', self.labels(), done.stdout)               # build -> verify -> merge-gate -> merged, no new owner page
         self.assertEqual(self.calls('ship')[-1][4], HEAD2)
+
+    def test_the_same_head_conflicting_again_is_not_handed_back_twice(self):
+        # critic, PR #641: a worker that reports done without a new head looped build -> merge-gate for ever
+        self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
+                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page()})]), prs={'12': pr()})
+        (self.bin / 'ship').write_text(FAKE_TOOL + 'sys.stderr.write("Not merged: main conflicts with b in src/schema.ts.\\n")\nsys.exit(1)\n')
+        self.run_cli('tick')
+        self.critic_decided()
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.run_cli('tick')
+        self.assertIn('merge-retry', [a['action'] for a in self.actions(done)], done.stdout)
+        self.assertIn('step:merge-gate', self.labels())
+        self.assertEqual(len([c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]), 1)
+
+    def test_a_branch_policy_refusal_is_no_conflict_and_a_fresh_build_brief_carries_the_conflict(self):
+        from dispatcher import merge, workers
+        self.assertFalse(merge.conflict(merge.MergeError('gh pr merge 12: Pull request #12 is not mergeable: the base branch policy prohibits the merge.')))
+        self.assertTrue(merge.conflict(merge.MergeError('gh pr merge 12: Pull request #12 is not mergeable: the merge commit cannot be cleanly created.')))
+        task = ledger.parse_task(REPO, issue(step='build', labels=['approved:grill', 'approved:merge'], comments=[
+            block([], {'pr': '12'}), {'body': f'dispatch: merge-gate -> build: {ledger.CONFLICT_NOTE}: Not merged: main conflicts with b in src/schema.ts.'}]),
+            steps.load_config(str(self.config)))
+        text = workers.brief(task, 'build', 'build')
+        self.assertIn('src/schema.ts', text)
+        self.assertIn('merge origin/main', text)
 
     def test_a_moved_head_is_verified_again(self):
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
