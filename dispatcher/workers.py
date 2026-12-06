@@ -39,7 +39,7 @@ def _wake(kind: str, task_id, **row) -> None:
 SKILL_NAMES = ('triage', 'batch-grill-me', 'grilling', 'grill-with-ui', 'domain-modeling', 'research', 'prototype', 'codebase-design',
                'to-tickets', 'wayfinder', 'diagnosing-bugs', 'retro', 'correct', 'implement-spec', 'implement', 'tdd', 'pr', 'code-review',
                'review-artifact', 'impeccable', 'design-os-designer', 'statechart', 'create-verification-skill',
-               'maintain-verification-skill', 'create-formal-verification-skill')
+               'maintain-verification-skill', 'create-formal-verification-skill', 'be-ambitious')
 SKILLS_HOME = '~/.agents/skills'
 
 
@@ -120,6 +120,29 @@ RETRO_BRIEF = ('You are the retro for this merged task (ADR 0025, the chief-of-s
                'run on a retro.\n')
 
 
+JUDGE_BRIEF = ('You are the judge for this merged task (#660, Warp\'s scorers): a grader, not a reviewer. Read the implementor session '
+               'transcript (its path is on the Implementor session line above) turn by turn (its tool calls, reads, test runs and waits), the spec and the owner\'s decisions on the '
+               'issue, and the PR diff; not the implementor\'s own summary. Give two labels, each with one line of reason that names what you saw '
+               '(a turn, a command, a file):\n'
+               '- efficiency: efficient | some-waste | wasteful. Wasteful: loops, the same files read again and again, many tool calls or '
+               'screenshots for a small change, work done twice, a wait on something it could have checked.\n'
+               '- spec-fit: fit | partial | off-spec, against the spec and the owner\'s decisions. Off-spec: it built something he did not '
+               'decide, or left out what he did.\n'
+               'Record them with `{root}/bin/dispatch judge-record {task} --efficiency <label> --spec-fit <label> --efficiency-why "<line>" '
+               '--spec-fit-why "<line>" --worker <your dispatch id>`. A wasteful or off-spec label starts a retro by itself. You file '
+               'nothing, edit nothing, open no PR and start no helpers.\n'
+               'Then worker_done: the two labels and their reasons on the first lines.\n')
+
+
+def judge_brief(task: Task, why: str = '') -> str:
+    pr = task.artifacts.get('pr')
+    return (f'Task {task.id}: {task.title}\nStep: judge. Role: judge.\n'
+            f'Why this task: {why or "picked for the judge"}.\n'
+            f'Issue: gh issue view {task.number} -R {task.repo} --comments\n'
+            f'PR: #{pr}: gh pr diff {pr} -R {task.repo}\n'
+            f'{session_hint(task)}{JUDGE_BRIEF.format(root=ROOT, task=task.id)}')
+
+
 def session_dir(cwd: str) -> Path:
     """Pi keeps a session under ~/.pi/agent/sessions/--<cwd with / as ->--/ (one .jsonl per session)."""
     return Path.home() / '.pi' / 'agent' / 'sessions' / f'--{cwd.strip("/").replace("/", "-")}--'
@@ -189,6 +212,12 @@ DESIGN_BRIEF = ('Screens: when the PR changes UI files (ship.json ui.globs, else
                 'with no approved prototype goes back to the prototype step.\n')
 
 
+BENCH_BRIEF = ('When the PR changes dispatcher.yaml, a brief (dispatcher/workers.py, classify.py, route.py, fold.py, sdlc/roles/) or GOD\'s '
+               'SOUL, settings or system prompt, run `bin/dispatch bench compare --task <task>` in the PR checkout before worker_done: it '
+               'asks the fixed past decisions in benchmarks/replay.jsonl again at origin/main and at your head and names what the change '
+               'broke and fixed (#661). Put its line in the PR body and the state comment; a case it broke is yours to fix or explain.\n')
+
+
 REVIEW_PAGE_BRIEF = ('The review page is always built (the review-artifact skill, `bin/ship review-page review`) for a PR that is not '
                      'docs-only; `bin/dispatch worker-done` refuses a build without it. "Review: none" means no critic, never no page.\n')
 
@@ -234,18 +263,49 @@ def research_line(config=None, machine: str = 'local') -> str:
     return RESEARCH_BRIEF.format(agent=w.agent, model=w.model, on='')
 
 
+ANIMATION_BRIEF = ('Code-heavy animation (2D/2.5D rigs, bones, procedural motion, canvas, CustomPainter, Rive, three.js; not a CSS transition '
+                   'or a stock widget animation) is never yours to build (owner, 6 Dec 2026): you judge when a task has it, and start a Fable '
+                   'worker, `orca orchestration worker-start --agent {agent} --model {model} --worktree current --spec-file <goal brief>`. The goal '
+                   'brief is written with the `be-ambitious` skill: the goal beyond the goal, the raw material a top expert starts from, outside '
+                   'judges with what counts as a pass, the missing access named; never step-by-step guidance (example: '
+                   '~/Workspace/software-factory/sdlc/roles/fable-goal-brief-example.md). It commits on your branch and never pushes; wait for its worker_done before touching '
+                   'its files, judge it against its outside judges, and own the result. When it fails, retry it once with the judges\' findings; '
+                   'if that fails too, build it yourself and say so in the state comment. A refused start (no model, quota, account) skips the retry.\n')
+ANIMATION_FALLBACK = ('pi', 'anthropic/claude-fable-5-2')
+ANIMATION_ROLES = ('grill', 'prototype', 'build')     # the design session and the implementor; never the verifier or the retro
+
+
+def animation_line(config=None) -> str:
+    """The Fable worker line, written from roles.animation; the issue's model when the config has none or cannot load (sf#648)."""
+    from . import steps as stepmod
+    try:
+        roles = (config or stepmod.load_config()).roles or {}
+    except (stepmod.ConfigError, OSError):
+        roles = {}
+    w = roles.get('animation')
+    agent, model = (w.agent, w.model) if w and w.model else ANIMATION_FALLBACK
+    return ANIMATION_BRIEF.format(agent=agent, model=model)
+
+
 def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False, machine: str = 'local') -> str:
     if role == 'retro':
         return retro_brief(task, answers)
+    if role == 'judge':
+        return judge_brief(task, answers)
     role_brief = PRIMARY_BRIEF.replace('{research}', research_line(machine=machine)) + (FIX_BRIEF if task.fix else '') if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
         if role in ('build', 'verifier') else ''
     return with_skill_paths(with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
-            f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{REVIEW_PAGE_BRIEF if role == "build" else ""}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'
+            f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{REVIEW_PAGE_BRIEF if role == "build" else ""}{bench_line(task, role)}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'
+            f'{animation_line() if role in ANIMATION_ROLES else ""}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
             f'{role_brief if not cold else ""}{stack_line(task, role)}{conflict_message(task) if role == "build" else ""}'
             f'{feedback.pointers(task.repo)}{answers}'))
+
+
+def bench_line(task: Task, role: str) -> str:
+    return BENCH_BRIEF.replace('<task>', task.id) if role == 'build' and task.repo.endswith('/software-factory') else ''
 
 
 def stack_line(task: Task, role: str) -> str:
@@ -300,7 +360,9 @@ CRITIC_CHILD = ('Your critic decision was big, so the PR gets one independent re
                 'the test-evidence.json it wrote (red check, static flags, mutation facts); the code-review skill on both axes (standards, spec) plus that rubric. Fix every Must-Fix it finds in this same session '
                 'and push, then run `~/Workspace/software-factory/bin/critic-decide --pr {repo}#{pr} --fix-of <the head the critic read>`: when '
                 'the fix touches a screen, tenant access or money it says SECOND, and you run one second and last critic the same way on the fix '
-                'diff only (owner, 6 Dec 2026), fix its Must-Fix and push with no third; else no second critic. Then rebuild the review page and '
+                'diff only (owner, 6 Dec 2026), fix its Must-Fix and push with no third; else no second critic. Record its Should-Fix list with '
+                '`bin/dispatch should-fix {repo}#{n} --pr {pr} --manifest <its review-manifest.json>` (or one `--item "P2 | what | where"` each); '
+                'the dispatcher files each as an issue when the PR merges (#664). Then rebuild the review page and '
                 'run `bin/dispatch worker-done {repo}#{n} --role verifier`. When the critic finds a '
                 'problem you cannot fix, run `bin/dispatch verify-failed {repo}#{n} --why "<what failed>"`.\n')
 
@@ -368,7 +430,7 @@ def _message(task: Task, step: str, role: str) -> str:
     if step.startswith('verify:'):
         return with_skill_paths(head + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number))
     todo = STEP_TODO.get(step) or f'Do the {role} step; the owner\'s answers are on the issue (gh issue view {task.number} -R {task.repo}).'
-    return head + todo + '\n' + (EVIDENCE_BRIEF + REVIEW_PAGE_BRIEF + DESIGN_BRIEF if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
+    return head + todo + '\n' + (EVIDENCE_BRIEF + REVIEW_PAGE_BRIEF + bench_line(task, role) + DESIGN_BRIEF if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
 
 
 def _told(task: Task) -> tuple:

@@ -1,9 +1,8 @@
 """The readable-format check for everything the owner reads (ADR 0016). Plain code, no model call.
 
 check(text) returns reasons, empty when the text is readable: the first line says what happened or what is needed, at most 5 bullets,
-paragraphs of at most 60 words, no inline "(1) (2)" list, and ids, hashes and paths only on the last `Refs:` line. A card is held to
-about 120 words and to Orca's own lint (question 140 characters, context 300 characters and 5 lines). Markdown is fine: Orca renders
-bold, lists and links in comments (docs/research/orca-dispatcher-facts-261204.md)."""
+paragraphs of at most 60 words, no inline "(1) (2)" list, and ids, hashes and paths only on the last `Refs:` line. Markdown is fine:
+Orca renders bold, lists and links in comments (docs/research/orca-dispatcher-facts-261204.md)."""
 from __future__ import annotations
 
 import re
@@ -91,43 +90,12 @@ def check(text: str, limits: Limits = Limits()) -> list[str]:
     return reasons
 
 
-def bare_numbers(text: str) -> list[str]:
-    """A worker's report (not code's own text, whose titles quote issues verbatim): Orca links a bare #N to the chat's own repo, so
-    recsys numbers opened carehub issues (owner, 6 Dec 2026)."""
-    bare = BARE_NUMBER.findall(text)
-    return [f'name the repo with every number ({", ".join(sorted(set(bare))[:3])} -> carehub#1185, recsys#22)'] if bare else []
 
 
-BARE_NUMBER = re.compile(r'(?<![\w/.-])#\d+\b')
+def clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
 
 
-def check_card(card: dict, limits: Limits = Limits()) -> list[str]:
-    """The card's own rules: Orca's lint plus the readable format on the context and every ask."""
-    reasons = []
-    title = card.get('title', '')
-    if '<!--' in title:
-        reasons.append('the card title is raw spec text, use the task title')
-    context = card.get('context', '')
-    if len(context) > limits.max_context:
-        reasons.append(f'context is {len(context)} characters (max {limits.max_context})')
-    if len([l for l in context.splitlines() if l.strip()]) > limits.max_context_lines:
-        reasons.append(f'context is over {limits.max_context_lines} lines')
-    texts, total = [], words(split_refs(context)[0])
-    for ask in card.get('asks', []):
-        q = ask.get('question', '')
-        if len(q) > limits.max_question:
-            reasons.append(f'question is {len(q)} characters (max {limits.max_question})')
-        if not q.endswith('?'):
-            reasons.append('question does not end with ?')
-        if not ask.get('options'):
-            reasons.append('ask has no options')
-        elif not 0 <= ask.get('recommended', -1) < len(ask['options']):
-            reasons.append('ask has no recommended option')
-        texts += [q] + [f"{o.get('label', '')} {o.get('detail', '')}" for o in ask.get('options', [])]
-        total += words(' '.join(texts[-1 - len(ask.get('options', [])):]))
-    if total > limits.max_card_words:
-        reasons.append(f'card of {total} words (max {limits.max_card_words})')
-    if context.strip():
-        reasons += check(context, limits)
-    reasons += [f'ask text: {r}' for t in texts for r in check(t, limits) if 'outside the last Refs' in r]
-    return list(dict.fromkeys(reasons))
+def scrub(text: str) -> str:
+    """Paths and hashes replaced by '…', for text the owner reads on a page (a worker's prompt, a merge error)."""
+    return PATH.sub('…', HASH.sub('…', text))
