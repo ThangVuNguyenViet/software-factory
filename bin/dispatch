@@ -620,7 +620,7 @@ def _raw_config(config_path=None) -> dict:
 
 
 def change_kind(task) -> str:
-    """The PR's kind of change for earned autonomy (dispatcher/trust.py), from its files; risky = the critic floor's paths."""
+    """The PR's kind of change for earned autonomy (dispatcher/trust.py), from its files; risky = the critic size guide's risky paths."""
     files = [f.get('path', f) if isinstance(f, dict) else f for f in (prs.facts(task.repo, task.artifacts['pr']).get('files', []) if task.artifacts.get('pr') else [])]
     globs = (_raw_config().get('critic') or {}).get('risky') or []
     risky = any(ui.matches(f, globs) for f in files)

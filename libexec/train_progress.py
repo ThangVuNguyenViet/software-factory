@@ -1,6 +1,6 @@
 """The merge train's progress, one line per stage (sf#413).
 
-Each stage of a train (libexec/local-ci `train`) or a merge (libexec/ship-merge) is one line:
+Each stage of a merge (libexec/ship-merge) is one line:
   rebasing #N                      a PR's head merged onto the default branch (the train), or the base merged into it (ship merge)
   testing #N k/n <step>            the gate's k-th of n steps on that PR's head (`testing train k/n <step> (#a #b)` on the stacked head,
                                    `(bisect: #a #b)` on a prefix while the train looks for the PR that broke it)

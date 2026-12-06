@@ -12,7 +12,7 @@ Still stopped: a full disk (resource protection, libexec/shipgate.py) and what c
 
 Gate: a step with "paths" runs only when the change touches them; ship.json "gateEnv" is set for the steps; a passed gate is reused for the
 same HEAD and merge-base trees (SHIP_GATE_CACHE, "off" to turn off; SHIP_GATE_TIMEOUT_SECONDS ends a stuck one); a main merge that leaves
-the PR's diff alone runs static steps and carries the rest (sf#320). One gate runs per worktree (libexec/shipgate.py).
+the PR's diff alone runs static steps and carries the rest (sf#320).
 """
 
 import argparse
@@ -282,20 +282,12 @@ def gate(args):
                 flush=True,
             )
     code, steps = 0, []
-    # A second gate in the same worktree is a warning, not a refusal (owner, 2026-12-03): it runs without holding the lock.
-    guard = shipgate.worktree_guard(' '.join(sys.argv))
-    try:
-        guard.__enter__()
-    except shipgate.GateAlreadyRunning as error:
-        print(f'ship: warning (advisory, the gate runs anyway): {error}', flush=True)
-    # A full disk still stops it: resource protection, not a rule about the work.
+    # A full disk stops it: resource protection, not a rule about the work. (The one-gate-per-worktree lock was retired, owner 6 Dec 2026.)
     try:
         shipgate.require_free_disk([os.getcwd()])
     except shipgate.DiskTooFull as error:
-        guard.__exit__()
         sys.exit(f'ship: {error}')
     stack = contextlib.ExitStack()
-    stack.push(guard)
     with stack:
         # A step that runs a project's own gate script, or ship itself, runs in place instead of detaching again.
         os.environ['SHIP_GATE_HELD'] = str(os.getpid())
@@ -501,15 +493,6 @@ def main():
         sys.exit(0 if argv else 2)
     if argv[0] in ('merge', 'review-page'):
         steps.run('ship', argv[0], argv[1:])
-    if argv[0] == 'local-ci':
-        # Kept for baron's ship.json (`ship local-ci no-actions`) until baron's ticket removes the call.
-        os.execv(sys.executable, [sys.executable, str(steps.HERE / 'local-ci'), *argv[1:]])
-    if argv[0] == 'gate-run':
-        # Kept for carehub's scripts/ship-gate.mjs and capture.py (`ship gate-run [flags] -- command`) until carehub's ticket removes the call.
-        command = argv[argv.index('--') + 1 :] if '--' in argv else argv[1:]
-        if not command:
-            sys.exit('ship gate-run: no command after --')
-        os.execvp(command[0], command)
     if argv[0] != 'gate':
         sys.exit(f'ship: no command `{argv[0]}`; `ship --help` lists merge, review-page and gate.')
     parser = argparse.ArgumentParser(prog='ship gate')

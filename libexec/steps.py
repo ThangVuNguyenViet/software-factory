@@ -30,9 +30,7 @@ ENTRIES = {
         'grill-log': 'grill-log',
         'file-tickets': 'file-tickets',
         'wayfinder-frontier': 'wayfinder-frontier',
-        'brief-ledger': 'brief-ledger',
         'reference-verdicts': 'reference-verdicts',
-        'retro-check': 'retro-check',
     },
     'loop': {
         'pi-cost': 'pi-cost',
@@ -41,16 +39,13 @@ ENTRIES = {
     'harness': {
         'agent-skills': 'agent-skills',
         'gh-agent': 'gh-agent',
-        'merge-guard': 'merge-guard',
     },
 }
 # Steps added after the rename have no old name in bin/.
 NEW_STEPS = {
     'start-context',
-    'brief-ledger',
     'reference-verdicts',
     'pi-cost',
-    'retro-check',
 }
 # The old bin/ names still in bin/ (sf#355 deleted the rest): other repositories' launchd plists and PR templates still call these.
 KEPT_OLD_NAMES = {'sdlc-sync'}

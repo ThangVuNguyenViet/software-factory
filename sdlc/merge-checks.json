@@ -1,5 +1,5 @@
 {
-  "about": "ADVISORY since 2026-12-03 (owner: \"let's, for now, remove any kind of checks & restriction\"): the four checks below are reported by bin/sdlc check --gate merge and never stop a merge; bin/ship merge prints them as notes. The merge checks and the repository list (owner, 2026-11-29: keep a check only if nothing else catches its risk). bin/sdlc check --gate merge runs the four checks below; bin/ship merge runs it before merging. bin/sdlc sync writes the review block into each repository's AGENTS.md. The order of the work lives in the skills and WORKFLOW.md, not here.",
+  "about": "ADVISORY: the one merge check below (a ticket for each Not done line and STUB) is reported by bin/sdlc check --gate merge and never stops a merge; bin/ship merge prints it as a note. The rule audit (owner, 6 Dec 2026) deleted checks 1 to 3 (review page names the head, the owner's Merge answer, local/gate): the dispatcher records the review page and the owner's Merge from facts on the issue. bin/sdlc sync writes the review block into each repository's AGENTS.md. The order of the work lives in the skills and WORKFLOW.md, not here.",
   "version": 2,
   "repos": [
     {
@@ -74,25 +74,6 @@
   ],
   "checks": [
     {
-      "id": "page",
-      "title": "Review page names the head",
-      "needs": "the PR description names the review page's local path (~/review-staging/<repo>-pr-<n>/, never a link to a copy on GitHub) and the head commit (7+ characters)",
-      "pattern": "(?i)https://claude\\.ai/(?:code/)?artifact/\\S+|https?://\\S*review\\S*\\.html|file://\\S*review\\S*\\.html|~/review-staging/\\S+"
-    },
-    {
-      "id": "answer",
-      "title": "Owner's Merge answer for the head",
-      "needs": "a resolved Orca decision gate whose question names the repository, the PR and the head commit, answered Merge (or the same answer in the ship ledger)"
-    },
-    {
-      "id": "gate",
-      "title": "local/gate passed on the head",
-      "needs": "commit status local/gate success on the head",
-      "contexts": [
-        "local/gate"
-      ]
-    },
-    {
       "id": "gaps",
       "title": "Every stated gap and STUB has an open ticket",
       "needs": "each bullet under Not done, Still missing or Not done here, and each STUB(<row>) the PR adds, links an open ticket other than the one the PR closes"
@@ -120,7 +101,7 @@
       "7. Owner gate 3 is the dispatcher's Needs-you card (step `merge-gate`), asking Merge, Send back or Hold for that PR head once the page is recorded; the owner's Merge is recorded as `approved:merge` on the task. Never raise it with `orca orchestration gate-create`: that shows no card.",
       "8. Merge after the person's Merge for that head, with the Ship command in the PR template; Never run `gh pr merge` on your own. A new commit needs a new page and a new gate.",
       "",
-      "The merge checks only print what a PR lacks (the page path and head in the description, the Merge answer, `local/gate`, a ticket for each `Not done` bullet and `STUB(...)`); nothing blocks a merge (owner, 2026-12-03). A draft PR is exempt until it is marked ready."
+      "The merge check only prints what a PR lacks (a ticket for each `Not done` bullet and `STUB(...)`); nothing blocks a merge (owner, 2026-12-03). A draft PR is exempt until it is marked ready."
     ],
     "own-merge": [
       "## software-factory: how work runs here, and a green test pass to merge (owner, 2026-11-26, 2026-12-04)",

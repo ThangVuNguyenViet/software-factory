@@ -15,11 +15,10 @@ write-up, crawl.json and walkthrough.json.
 
 import datetime
 import json
-import sys
 from pathlib import Path
 
 from common import finish, project, state
-from crawl import normal, on_site
+from crawl import on_site
 
 
 def relative(path):
@@ -28,29 +27,6 @@ def relative(path):
         return str(Path(path).resolve().relative_to(project().resolve()))
     except ValueError:
         return str(path)
-
-
-def problems_of(findings, products):
-    problems = []
-    for finding in findings:
-        product = products.get(finding.get('name'))
-        if not product:
-            problems.append(f'{finding.get("name")!r}: no product of that name in crawl.json')
-            continue
-        read = {page['url'] for page in product['visited']}
-        if not (finding.get('summary') or '').strip():
-            problems.append(f'{finding["name"]}: no summary')
-        for point in finding.get('points') or []:
-            source = (point.get('source') or '').strip()
-            if (point.get('kind') or 'observed') not in ('observed', 'inferred'):
-                problems.append(f'{finding["name"]}: "{point.get("text", "")[:60]}" is {point.get("kind")!r}, not observed or inferred')
-            if not source:
-                problems.append(f'{finding["name"]}: "{point.get("text", "")[:60]}" cites no source')
-            elif on_site(source, product['site']) and normal(source) not in read:
-                problems.append(f'{finding["name"]}: {source} is on its site but the crawl never read it; cite a visited page or crawl it')
-        if not finding.get('points'):
-            problems.append(f'{finding["name"]}: no points')
-    return problems
 
 
 def cell(text):
@@ -151,10 +127,6 @@ def main():
     folder = Path(current['folder'])
     crawl = json.loads(Path(current['crawl_file']).read_text())
     products = {product['name']: product for product in crawl['products']}
-    problems = problems_of(current['findings'], products)
-    if problems:
-        # Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): said, and the write-up is written anyway.
-        print('ui-research: warning (advisory): the write-up cites what the crawl did not read:\n' + '\n'.join(problems), file=sys.stderr)
     walkthrough = json.loads(Path(current['walkthrough_file']).read_text())
     crawl_name = Path(current['crawl_file']).name
     path = folder / 'research.md'

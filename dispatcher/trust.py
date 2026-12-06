@@ -2,7 +2,7 @@
 with no Send back and a good outcome (dispatcher/outcome.py) counts; a Send back or a bad outcome sets that kind back to 0 and revokes a
 skip. At 10 clean merges in a row the dispatcher asks once, on an ask page with the record: skip the review page for that kind? Only
 the owner's "Skip it" turns it on. A skipped kind merges after CI and a passing critic decision, and each such merge stays on the waiting
-list for a day as "merged without review" with Revert. Never skipped: UI, the critic floor's risky paths, auth, payments, migrations,
+list for a day as "merged without review" with Revert. Never skipped: UI, the critic size guide's risky paths, auth, payments, migrations,
 infra. Kept in <state>/trust.json; no model call."""
 from __future__ import annotations
 
