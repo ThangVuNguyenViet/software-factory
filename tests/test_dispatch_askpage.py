@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
-from dispatcher import askpage, askrelay, frontdesk, host, ledger, steps  # noqa: E402
+from dispatcher import askpage, askrelay, host, ledger, steps  # noqa: E402
 from test_dispatch_frontdesk import ORCA_WITH_ITEMS  # noqa: E402
 from test_dispatch_merge import block, issue, pr, worker  # noqa: E402
 from test_dispatch_rework import fail  # noqa: E402
@@ -195,7 +195,6 @@ class Relay(unittest.TestCase):
         self.assertTrue(ask['free_text'])
         self.assertEqual(ask['reply_to'], 'msg_1')
         self.assertEqual(askrelay.relay(self.config, self.state, mail), [])       # the same mail again opens no second page
-        self.assertEqual(list((self.state / 'outbox').glob('*')) if (self.state / 'outbox').exists() else [], [])    # no Needs-you card
 
     def test_an_escalation_is_not_a_question_it_goes_to_the_fix_path(self):
         seen = []
@@ -220,7 +219,6 @@ class Cli(Dispatch):
         asks = self.asks()
         self.assertEqual([a['kind'] for a in asks], ['stopped'])
         self.assertEqual([o['label'] for o in asks[0]['options']], ['Send back', 'Hold', 'Close'])
-        self.run_cli('post-cards')
         self.assertEqual(self.calls('orca', 'bot', 'item', 'set'), [])       # nothing reaches Orca's Needs-you
         self.assertTrue(any('ask/' in ' '.join(c) for c in self.calls('open')))      # the page opened in Chrome
 
@@ -324,16 +322,6 @@ class Cli(Dispatch):
         f.write_text(text)
         return self.run_cli('event', '--file', str(f))
 
-    def test_a_leftover_gate_card_is_never_posted_to_orca(self):
-        self.seed()
-        self.home.mkdir(parents=True, exist_ok=True)
-        (self.home / 'outbox').mkdir()
-        (self.home / 'outbox' / 'a__b-1.json').write_text(json.dumps({'task': 'a/b#1', 'title': 't', 'gate': 'merge', 'context': 'c', 'asks': [], 'files': [], 'refs': []}))
-        errors = []
-        self.assertEqual(frontdesk.post(self.home, errors, notes_only=True), [])
-        self.assertEqual(self.calls('orca', 'bot', 'item', 'add'), [])
-
-
     def test_the_card_folders_left_before_646_are_removed_once(self):
         # owner, 6 Dec 2026 (#646, Q2): the first tick after the cards went deletes outbox/ and posted/ and says so; the next says nothing
         self.seed()
@@ -345,6 +333,7 @@ class Cli(Dispatch):
         self.assertFalse((self.home / 'outbox').exists())
         self.assertFalse((self.home / 'posted').exists())
         self.assertEqual([a for a in self.actions(self.run_cli('tick')) if a['action'] == 'cleanup'], [])
+
 
 if __name__ == '__main__':
     unittest.main()

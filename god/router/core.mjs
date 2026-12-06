@@ -14,15 +14,8 @@ export function isMail(text) {
   return parseHeader(text) !== null || /nudge/i.test(text)
 }
 
-// The owner's answers in an Orca items mail, one per answered line (a mail can carry several):
-//   - item 45 "title": answered your question e3718 (event e3724):\n<<<\n<answer>\n>>>
-export function parseAnswers(text) {
-  const out = []
-  const re = /item\s+(\d+)\s+"[^\n]*":\s*answered your question\s+\S+\s+\(event\s+(\w+)\):\s*\n<<<\n([\s\S]*?)\n>>>/g
-  for (const m of text.matchAll(re)) out.push({ item: m[1], event: m[2], answer: m[3].trim() })
-  return out
-}
-
+// An Orca items mail: the owner moved or answered a Needs-you item. His decisions are made on pages (#646), so code records nothing from
+// it; the text reaches GOD's chat, which points him to the page. Its header type reads (status), so it must never reach `dispatch event`.
 export function isItemsMail(text) {
   const h = parseHeader(text)
   return h !== null && (h.senderKind === 'orca:items' || /^ORCA:ITEMS$/i.test(h.sender))
@@ -38,19 +31,7 @@ export function route(text, run, orca = null) {
     const results = orca ? syncNeedsYou(run, orca) : []
     return { handled: true, log: JSON.stringify({ action: 'needs-you-sync', ops: results.length, failed: results.filter((r) => !r.ok).length }) + '\n' }
   }
-  if (isItemsMail(text)) {
-    const answers = parseAnswers(text)
-    if (answers.length === 0) return { handled: false, log: '' }
-    let handled = true
-    let log = ''
-    for (const a of answers) {
-      const done = run(['reply', '--item', a.item, '--answer', a.answer, '--event', a.event], '')
-      log += done.stdout
-      const first = jsonLines(done.stdout)[0]
-      if (done.code !== 0 || !first || first.handled === false) handled = false   // free text or no card: GOD's judgement
-    }
-    return { handled, log }
-  }
+  if (isItemsMail(text)) return { handled: false, log: '' }
   if (!isMail(text)) return { handled: false, log: '' }
   const done = run(['event'], text)
   const lines = jsonLines(done.stdout)

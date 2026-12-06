@@ -1,12 +1,13 @@
-"""#517: the grill is a design session on a grill-with-ui page (ADR 0020, 0021, 0022). The dispatcher posts a one-line card once the
-thread says its page is up, one approval covers the grill, the prototype and the spec, and the skills describe the same session."""
+"""#517: the grill is a design session on a grill-with-ui page (ADR 0020, 0021, 0022). The dispatcher opens the page and lists it on the
+waiting list once the thread says it is up (#646: no card), one approval covers the grill, the prototype and the spec, and the skills
+describe the same session."""
 
 import json
 import re
 import unittest
 
 from tests.test_dispatch_tracer import REPO, ROOT, Dispatch, issue
-from dispatcher import askpage, cards, fmt, ledger
+from dispatcher import askpage
 
 URL = 'http://localhost:4317/?t=abc'
 
@@ -43,50 +44,16 @@ class ResearchAndRealPrototype(unittest.TestCase):
             self.assertIn('ui gate', text, path)
 
 
-class GrillCard(Dispatch):
-    def card(self):
-        return json.loads(next((self.home / 'outbox').glob('*.json')).read_text())
-
-    def test_no_card_until_the_thread_says_its_page_is_up(self):
-        self.seed(issue())
-        done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'wait'])
-        self.assertEqual(list((self.home / 'outbox').glob('*.json')), [])
-
-    def test_grill_ready_gives_one_line_and_the_link_and_no_questions(self):
-        self.seed(issue())
-        self.run_cli('tick')
-        done = self.run_cli('grill-ready', f'{REPO}#7', '--url', URL, '--session', self.grill_session())
-        self.assertEqual(done.returncode, 0, done.stderr)
-        done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['post-card'])
-        card = self.card()
-        self.assertEqual(card['context'].splitlines()[0], 'Grill ready: Add the export button')
-        self.assertEqual(card['asks'], [])
-        self.assertIn(URL, card['refs'])
-        self.assertEqual(fmt.check_card(card), [])
-
-    def test_the_card_is_not_rewritten_on_the_next_tick(self):
-        self.seed(issue())
-        self.run_cli('tick')
-        self.run_cli('grill-ready', f'{REPO}#7', '--url', URL, '--session', self.grill_session())
-        self.run_cli('tick')
-        self.assertEqual(self.actions(self.run_cli('tick')), [])       # nothing changed: the change gate skips the task
-        path = self.home / 'state' / 'fingerprints.json'
-        data = json.loads(path.read_text())
-        data['full_at'] = 0                                             # the full pass ticks it and still leaves the card alone
-        path.write_text(json.dumps(data))
-        self.assertNotIn('post-card', [a['action'] for a in self.actions(self.run_cli('tick'))])   # an unchanged card is not logged
-        self.assertTrue(self.home.joinpath('outbox').exists())
-
-    def test_grill_card_function_has_no_asks_even_without_a_page(self):
-        task = ledger.parse_task(REPO, issue())
-        self.assertEqual(cards.gate_card(task, 'grill')['asks'], [])
-
-
 class GrillPage(Dispatch):
     def waiting(self):
         return [i['url'] for i in json.loads(askpage.waiting_file(self.home).read_text())['items']]
+
+    def test_nothing_waits_on_the_owner_until_the_thread_says_its_page_is_up(self):
+        self.seed(issue())
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['start-worker', 'wait'])
+        self.assertEqual(self.waiting(), [])
+        self.assertEqual(self.calls('open'), [])
 
     def test_grill_ready_opens_the_page_lists_it_and_logs_the_gate_once(self):
         self.seed(issue())
@@ -97,6 +64,19 @@ class GrillPage(Dispatch):
         self.assertEqual([(a['action'], a.get('gate'), a.get('url')) for a in self.actions(done)], [('gate-open', 'grill', URL)])
         self.assertEqual(self.waiting(), [URL])
         self.assertFalse((self.home / 'outbox').exists())
+
+    def test_the_gate_is_not_logged_again_on_the_next_tick(self):
+        self.seed(issue())
+        self.run_cli('tick')
+        self.run_cli('grill-ready', f'{REPO}#7', '--url', URL, '--session', self.grill_session())
+        self.run_cli('tick')
+        self.assertEqual(self.actions(self.run_cli('tick')), [])       # nothing changed: the change gate skips the task
+        path = self.home / 'state' / 'fingerprints.json'
+        data = json.loads(path.read_text())
+        data['full_at'] = 0                                             # the full pass ticks it; the page is already open
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.actions(self.run_cli('tick')), [])
+        self.assertEqual(self.waiting(), [URL])
 
 
 class OneApproval(Dispatch):

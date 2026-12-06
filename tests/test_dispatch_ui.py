@@ -142,7 +142,7 @@ class UiPr(Dispatch):
         self.assertEqual(done.returncode, 0, done.stderr)
         done = self.run_cli('tick')
         acts = self.actions(done)
-        self.assertIn(('post-card', 'prototype'), [(a['action'], a.get('gate')) for a in acts], done.stderr)
+        self.assertIn(('gate-open', 'prototype'), [(a['action'], a.get('gate')) for a in acts], done.stderr)
         opened = self.calls('open')
         self.assertTrue(any('localhost:4400' in ' '.join(c) for c in opened), opened)
 
