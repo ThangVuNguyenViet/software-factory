@@ -86,7 +86,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, needsyou, route as routemod, sdlcsync, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -590,6 +590,11 @@ def after_merge(task, config, state, tasks):
         outcome.note_merge(state, task.id, task.repo, task.artifacts['pr'], files, kind, sent_back=bool(task.returns))
     except (ledger.GhError, KeyError, OSError) as err:
         print(f'dispatch: outcome: {task.id}: {err}', file=sys.stderr, flush=True)
+    try:
+        for url in shouldfix.file_all(task):        # #664: the critic's Should-Fix list, recorded by the implementor
+            say(task, 'should-fix-filed', issue=url)
+    except ledger.GhError as err:   # the task is closed now: the issue keeps the list and how many were filed (should-fix-filed)
+        print(f'dispatch: should-fix: {task.id}: {err}; the rest of the list on the issue is not filed', file=sys.stderr, flush=True)
     start_retro(task, config, state, tasks)
 
 
@@ -1450,6 +1455,29 @@ def test_evidence(config, task, args) -> int:
     return 0
 
 
+def should_fix(task, args) -> int:
+    """#664: the critic's Should-Fix list goes on the issue now; the dispatcher files each as an issue after the merge."""
+    try:
+        items = shouldfix.from_manifest(args.manifest) if args.manifest else []
+        items += [shouldfix.parse_item(x) for x in args.item]
+    except (OSError, ValueError) as err:
+        print(f'dispatch: should-fix refused: {err}', file=sys.stderr)
+        return 2
+    if not items:
+        print('dispatch: should-fix refused: no Should-Fix given (--manifest with a shouldFix list, or --item "P2 | what | where")',
+              file=sys.stderr)
+        return 2
+    pr = args.pr or task.artifacts.get('pr')
+    if not pr:
+        print('dispatch: should-fix refused: no PR: pass --pr', file=sys.stderr)
+        return 2
+    head = prs.facts(task.repo, pr).get('headRefOid')
+    wrote = shouldfix.record(task, str(pr), head, items)
+    print(json.dumps({'task': task.id, 'action': 'should-fix', 'items': len(items), 'recorded': wrote,
+                      'next': 'the dispatcher files each as an issue after the merge'}))
+    return 0
+
+
 def verify_failed(config, task, why: str) -> int:
     """The verifier found a problem: back to build along the on_fail edge. The move comment is the count's record."""
     step = config.step(task.step)
@@ -1854,7 +1882,7 @@ def main(argv=None) -> int:
             tick_now(config, Path(args.state))
             return 0
         if args.cmd == 'should-fix':
-            return 0
+            return should_fix(task, args)
         if args.cmd == 'test-evidence':
             return test_evidence(config, task, args)
         if args.cmd == 'design-check':
