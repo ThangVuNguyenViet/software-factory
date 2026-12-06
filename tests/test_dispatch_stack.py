@@ -239,5 +239,15 @@ class ProseThroughTheTick(ThroughTheTick):
         self.run_cli('tick')
         self.assertEqual(len(self.told()), 1, self.db()['calls'])
 
+    def test_a_running_build_stacks_on_its_blocker_once_that_is_ready(self):
+        self.seed(self.blocker('merge-gate'), self.prose_blocked(dict(block([{**merge_worker('build', 'build'), 'dispatch': 'ctx_bbbbbbbbbbbb'}]),
+                                                                    url='https://x/issues/11#issuecomment-56')),
+                  prs={'20': {'head': 'a' * 40, 'files': ['a.py'], 'diff': '', 'branch': 'me/b'}})
+        self.run_cli('tick')
+        self.run_cli('tick')
+        stacked = [c for c in self.db()['calls'] if c[:3] == ['orca', 'orchestration', 'send'] and 'stack on' in c[c.index('--subject') + 1]]
+        self.assertEqual(len(stacked), 1)
+        self.assertIn('--base me/b', Path(stacked[0][stacked[0].index('--body-file') + 1]).read_text())
+
 if __name__ == '__main__':
     unittest.main()
