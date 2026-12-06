@@ -103,6 +103,15 @@ class TaskFacts(unittest.TestCase):
                           {'step': 'build', 'length': 20, 'agent': 20, 'owner': 0, 'machine': 0}])
         self.assertIsNone(open_task['merged'])
 
+    def test_a_grill_waits_on_a_machine_until_the_dispatcher_starts_its_design_session(self):
+        # the issue sat 15 minutes before the dispatcher picked it up (its workers block), then the session worked until its page was up
+        c = metrics.task_facts({**issue(10, [(15, '<!-- dispatch:workers -->\n```json\n{"workers": []}\n```'),
+                                             (30, '<!-- dispatch:state -->\nState at grill, 2025-12-01.'),
+                                             (40, 'Approved grill by owner on 2025-12-01:\n\n> Approve spec'),
+                                             (41, 'dispatch: grill -> build: grill approved')], 'step:build'), 'repo': 'a/b'},
+                               GATES, [], now=T0 + 41 * 60)
+        self.assertEqual(minutes(c['steps'][0]), {'step': 'grill', 'length': 41, 'agent': 15, 'owner': 10, 'machine': 16})
+
 
 class RepoTable(unittest.TestCase):
     def setUp(self):
