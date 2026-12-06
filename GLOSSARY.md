@@ -128,6 +128,24 @@ _Avoid_: worktree (in owner-facing text), sandbox
 Any removal of workspaces by an agent or a person instead of the dispatcher's cleanup; refused for an open task's workspace (ADR 0030).
 _Avoid_: cleanup (that is wt-cap)
 
+## Dispatcher code
+
+**Command module**:
+One file under `dispatcher/commands/` holding one `dispatch` command: its name, usage lines, arguments and run function (ADR 0031).
+_Avoid_: plugin, subcommand file
+
+**Collision point**:
+A line or block every PR of a certain kind has to edit, so two such PRs open at once always conflict (the old one-line import, usage block and command switch in bin/dispatch).
+_Avoid_: hotspot
+
+**Pre-merge check**:
+The dispatcher reading GitHub's mergeable state for a PR waiting at the merge gate, before the owner's Merge click; a conflict goes back to build (ADR 0031).
+_Avoid_: mergeability gate
+
+**Safe send**:
+A message to a worker that reports whether it was delivered instead of stopping the tick; the caller does its fallback (ADR 0031).
+_Avoid_: try-send wrapper
+
 ## Machines
 
 **Pinned job**:
