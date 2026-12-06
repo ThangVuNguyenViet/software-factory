@@ -22,6 +22,10 @@ The implementor decides, by its own judgement of size and risk, once its PR is p
 
 `code-review` on both axes (standards, and the spec or ticket), and `archify` for the design diagrams when `designCheck` is yes. For a UI diff only, also the UI skills (`impeccable`, or `impeccable-flutter` for Flutter, and the repo's `DESIGN.md` and `PRODUCT.md`); a non-UI review loads none. For its UI before it reads the repo's saved baselines (`docs/ui/baseline` or the repo's equivalent) and notes any difference from its own capture.
 
+## Modelled flows
+
+When the PR changes a flow the repo models (a `models/` spec, or the one the design doc names), run the statechart skill's `statechart handlers` on the head ("Tie the model to the code"): a function that moves the modelled state and is in no handler and no `outside` line is a Must-Fix, and so is a model rule that breaks.
+
 ## Input
 
 The diff and the spec (ticket and spec ref), nothing else. Not the author's chat, summary, notes or worktree; the PR body and any review page are claims to check.
