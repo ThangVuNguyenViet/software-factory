@@ -1,4 +1,4 @@
-"""Skip unchanged (sf#320, token retro 3): a main merge that leaves a PR's own diff alone keeps its gate, its captures and its UI review.
+"""Skip unchanged (sf#320, token retro 3): a main merge that leaves a PR's own diff alone keeps its gate and its review.
 
 Owner, 2026-11-20: "every main merge -> rebase SHOULD NOT CAUSE A RE-REVIEW OR RE-GATE". Merge queues gate a change once on top of the
 queue, and Chromatic's TurboSnap carries a baseline whose files did not change; this does the same per change id (`change_of` below:
@@ -6,7 +6,6 @@ queue, and Chromatic's TurboSnap carries a baseline whose files did not change; 
 
 The machine keeps, per project under the gate cache (SHIP_GATE_CACHE, "off" turns this off too):
   change-<id>.json        the last passed full gate of that change: its commit, merge base, files and steps
-  change-<id>.ui/         the captured pairs and the ui-review.md the UI reviewer shipped, with ui.json (commit, merge base)
   change-<id>.review/     the reviewer agent's last answer on that change (review.json: verdict, the Must-Fix review, which reviewer)
                           and what it wrote beside it (system.md graphs, drift.json, screens); a new head with the same change id
                           reuses it on any merge base and runs no reviewer (token retro 3: a rebase never reruns the reviewer)
@@ -142,51 +141,6 @@ def keep_gate(change, result):
     """Stores a passed full gate under its change id."""
     if usable(change) and result.get('ok'):
         write_json(gate_path(change['changeId']), {**result, 'mergeBase': change['mergeBase'], 'files': change['files']})
-
-
-def ui_dir(change_id):
-    return project_dir() / f'change-{change_id}.ui'
-
-
-def earlier_ui(change):
-    """The shipped UI review and pairs stored for this change on an older merge base main moved forward from, with `moved`, or None."""
-    if not usable(change):
-        return None
-    folder = ui_dir(change['changeId'])
-    stored = read_json(folder / 'ui.json')
-    if not stored or stored.get('mergeBase') == change['mergeBase'] or not (folder / 'ui-review.md').exists():
-        return None
-    files = moved(stored.get('mergeBase'), change['mergeBase'])
-    return None if files is None else {**stored, 'folder': folder, 'moved': files}
-
-
-def keep_ui(change, report, commit):
-    """Stores a report's pairs and its shipped ui-review.md under the change id."""
-    if not usable(change):
-        return
-    folder = ui_dir(change['changeId'])
-    shutil.rmtree(folder, ignore_errors=True)
-    (folder / 'pairs').mkdir(parents=True)
-    for image in (Path(report) / 'pairs').glob('*.png'):
-        shutil.copy2(image, folder / 'pairs' / image.name)
-    shutil.copy2(Path(report) / 'ui-review.md', folder / 'ui-review.md')
-    write_json(folder / 'ui.json', {'commit': commit, 'mergeBase': change['mergeBase'], 'changeId': change['changeId']})
-
-
-def carry_ui(earlier, report, commit, change_id):
-    """Copies the stored pairs into `report` and writes its ui-review.md for `commit`, saying where it was carried from. Returns the pairs."""
-    pairs_dir = Path(report) / 'pairs'
-    pairs_dir.mkdir(parents=True, exist_ok=True)
-    for image in (earlier['folder'] / 'pairs').glob('*.png'):
-        shutil.copy2(image, pairs_dir / image.name)
-    text = (earlier['folder'] / 'ui-review.md').read_text()
-    lines = [line for line in text.splitlines() if not line.startswith(('commit:', 'carried-from:', 'change:'))]
-    header = [f'commit: {commit}', f'carried-from: {earlier["commit"]}', f'change: {change_id}']
-    target = Path(report) / 'ui-review.md'
-    tmp = target.with_name(f'.ui-review.{os.getpid()}.tmp')
-    tmp.write_text('\n'.join(header + lines).strip() + '\n')
-    tmp.replace(target)
-    return sorted(path.name[: -len('-after.png')] for path in pairs_dir.glob('*-after.png'))
 
 
 # The reviewer's answer per change id (token retro 3): a new head with the same patch-id reuses it and runs no agent ------------------

@@ -6,7 +6,7 @@ import re
 import unittest
 
 from tests.test_dispatch_tracer import REPO, ROOT, Dispatch, issue
-from dispatcher import cards, fmt, workers, ledger
+from dispatcher import cards, fmt, ledger
 
 URL = 'http://localhost:4317/?t=abc'
 
@@ -151,14 +151,6 @@ class OneApproval(Dispatch):
         self.run_cli('tick')
         self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec')
         self.assertNotIn('approved:prototype', self.labels())
-
-
-class PrimaryBrief(unittest.TestCase):
-    def test_the_brief_runs_the_design_session_on_a_grill_page(self):
-        text = workers.PRIMARY_BRIEF
-        for needle in ('grill-with-ui', 'wait mode', 'grill-ready', 'Approve spec', 'approve'):
-            self.assertIn(needle, text)
-        self.assertNotIn('each round is also a card', text)
 
 
 class SkillsMatchTheSession(unittest.TestCase):

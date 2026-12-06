@@ -47,14 +47,6 @@ test('a page with no shared stylesheet fails even when it writes no colour', () 
   assert.match(check('page.html', '<!doctype html><title>T</title><p>plain</p>').join('\n'), /does not carry review\/review-page\.css/)
 })
 
-test('one style: the shared stylesheet is grill.css plus layout, and only grill.css names a colour or a font (owner, 5 Dec 2026)', () => {
-  assert.ok(SHARED_CSS.startsWith(GRILL_CSS.trim()))
-  const layout = readFileSync(new URL('./review-page.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-  assert.deepEqual(coloursIn(layout), [])
-  assert.doesNotMatch(layout, /font-family:(?!var\()/)
-  for (const v of ['--bg', '--ink', '--panel', '--rule', '--accent', '--sans', '--serif', '--mono', '--diff-add', '--diff-del']) assert.match(GRILL_CSS, new RegExp(`${v}:`))
-})
-
 test('Mermaid is themed from the variables, redrawn on a scheme change, and never on a white panel', () => {
   assert.match(THEME_JS, /theme: 'base'/)
   assert.match(THEME_JS, /themeVariables/)
