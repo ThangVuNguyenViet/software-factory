@@ -70,11 +70,18 @@ def pr_size(repo: str, pr: str, small_max: int, gh=None) -> Optional[str]:
 
 
 def pr_commits(repo: str, pr: str, gh=None) -> list:
+    """The PR's commits with their parents (a merge is told by its two parents, metrics.owner_commits), in gh pr view's field names."""
     gh = gh or _gh()
     try:
-        return json.loads(gh('pr', 'view', str(pr), '-R', repo, '--json', 'commits') or '{}').get('commits') or []
+        got = json.loads(gh('api', f'repos/{repo}/pulls/{pr}/commits?per_page=100') or '[]')
     except Exception:       # noqa: BLE001 - an unreadable PR has no commits to judge
         return []
+    out = []
+    for c in got if isinstance(got, list) else []:
+        message = (c.get('commit') or {}).get('message') or ''
+        headline, _, body = message.partition('\n')
+        out.append({'oid': c.get('sha'), 'messageHeadline': headline, 'messageBody': body.strip('\n'), 'parents': c.get('parents') or []})
+    return out
 
 
 def first_push_green(repo: str, pr: str, gh=None, commits=None) -> Optional[bool]:

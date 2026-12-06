@@ -176,16 +176,23 @@ def session_spend(env, machine: str) -> str:
     return ''
 
 
+def _merge(commit) -> bool:
+    """A merge commit: two parents when the commit list has them (GitHub's pulls/<n>/commits), else a headline git writes for one."""
+    if commit.get('parents') is not None:
+        return len(commit['parents']) > 1
+    return (commit.get('messageHeadline') or '').startswith('Merge ')
+
+
 def owner_commits(commits):
     """How many of a PR's commits (gh pr view --json commits) are the owner's own: no `Agent:` trailer (hooks/prepare-commit-msg marks
-    every commit an agent session writes) and no Claude co-author line. A merge brings no change of its own and is not counted. None when
+    every commit an agent session writes) and no Claude co-author line. A merge (two parents) brings no change of its own and is not counted. None when
     no commit carries the hook's trailer: the PR predates the hook, or its clone never runs it (core.hooksPath elsewhere), so an unmarked
     commit may still be an agent's. Claude Code's co-author line alone never turns attribution on."""
     body = lambda c: c.get('messageBody') or ''  # noqa: E731
     if not any(AGENT_TRAILER.search(body(c)) for c in commits or []):
         return None
     return sum(1 for c in commits if not AGENT_TRAILER.search(body(c)) and not CLAUDE_MARK.search(body(c))
-               and not (c.get('messageHeadline') or '').startswith('Merge '))
+               and not _merge(c))
 
 
 def _union(intervals: Iterable[tuple]) -> List[tuple]:
