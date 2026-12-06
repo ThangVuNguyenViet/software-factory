@@ -15,3 +15,10 @@ Decided (owner accepted the recommendation on all three, round 1):
 3. **A dead page comes back through plain code.** The dispatcher gets a pages step: it checks every waiting page's address and restarts a dead one from its saved session on its machine, reopening it in Chrome in the background. GOD may run it on the owner's word; the tick runs it too. Rejected: GOD asking each worker to re-serve (a message to a finished worker starts a new one); tick only (the owner could not ask for it).
 
 Why: the owner's 6 Dec rule, judgement over rules: code keeps only hard rules, the model gets goals and context. Research: docs/research/god-act-on-goal-261207.md (Anthropic's "right altitude", default-to-action, errors that name the next move; OpenAI's persistence block).
+
+Round 2 (owner accepted all four, 7 Dec 2026):
+
+4. GOD's dispatch tool allows the verbs its SOUL names (sessions, route, session, file-change) and the new `pages`; gates, approve, merge and tick stay refused.
+5. The wording in docs/design/682-god-act-on-goal-design.md (SOUL paragraph, two worked examples, SYSTEM.md's first line, denials naming the next move).
+6. A replay bench kind `act` (three of the owner's requests, 5 runs, pass 4/5) decides; Haiku first, Sonnet if it fails, the switch filed as a ticket with both scores.
+7. Code guard: GOD's orca tool refuses a send to a finished worker (no doubled sessions, a hard rule).
