@@ -52,11 +52,14 @@ def log_path(state: Path) -> Path:
     return Path(state) / 'routes.jsonl'
 
 
-def record(state: Path, idea: str, repo: str, to, why: str, origin: str, redirect_of: Optional[str] = None, now=None, facts=None) -> dict:
+def record(state: Path, idea: str, repo: str, to, why: str, origin: str, redirect_of: Optional[str] = None, now=None, facts=None,
+           kind: Optional[str] = None) -> dict:
     row = {'id': 'route_' + hashlib.sha1(f'{idea}{repo}{to}{time.time()}'.encode()).hexdigest()[:10], 'idea': idea[:500], 'repo': repo,
            'to': to, 'why': why[:300], 'from': origin, 'at': time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(now))}
     if redirect_of:
         row['redirect_of'] = redirect_of
+    if kind:                    # 'fold': the fold guess (sf#686); a row without a kind is a route
+        row['kind'] = kind
     if facts is not None:       # what the decision saw, so a replay asks the same question again
         row['facts'] = facts
     log_path(state).parent.mkdir(parents=True, exist_ok=True)
@@ -110,7 +113,7 @@ def prompt(idea_title: str, idea_body: str, rows: list) -> str:
 ROUTE_MARK = 'Route: route_'
 
 
-def needs_intake(task) -> bool:
+def needs_intake(task, tasks=()) -> bool:
     """A new step:grill issue nobody routed yet (audit A4, 6 Dec 2026): filed by code (a retro, a failure, an outcome) or by hand. GOD's own
     filings carry their route id, a design session's children name their parent, and a settled change is already approved."""
     from .ledger import parent_of
@@ -119,6 +122,12 @@ def needs_intake(task) -> bool:
     return (not task.workers and task.step == 'grill' and not task.stopped and not task.approvals and 'intake' not in task.artifacts
             and not getattr(task, 'fix', False)
             and ROUTE_MARK not in (task.body or '') and parent_of(task) is None)
+
+
+def record_redirect(state: Path, task) -> Optional[dict]:
+    """The owner reopened an issue the dispatcher closed and labelled it separate (sf#686): his redirect is recorded once against the
+    decision it corrects (the intake's route or the fold guess), so the replay bench counts it as the right answer."""
+    return None     # STUB(sf#686): red first
 
 
 def open_deep_dives(state: Path, repo: Optional[str] = None, status: Callable = None, warm_minutes: int = 60, now=None) -> list:

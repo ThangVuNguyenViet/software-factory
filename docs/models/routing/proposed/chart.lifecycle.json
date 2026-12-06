@@ -1,0 +1,123 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "A new issue on the dispatcher's tick",
+    "output": "chart.html",
+    "animation": "trace",
+    "quality_profile": "showcase"
+  },
+  "mainPath": [
+    "s0",
+    "s3"
+  ],
+  "states": [
+    {
+      "id": "s0",
+      "type": "start",
+      "label": "New issue",
+      "sublabel": "wait"
+    },
+    {
+      "id": "s1",
+      "type": "start",
+      "label": "Planned child: new issue",
+      "sublabel": "wait"
+    },
+    {
+      "id": "s2",
+      "type": "active",
+      "label": "Folded into a task",
+      "sublabel": "closed"
+    },
+    {
+      "id": "s3",
+      "type": "success",
+      "label": "Own design session",
+      "sublabel": "ok"
+    },
+    {
+      "id": "s4",
+      "type": "success",
+      "label": "Planned child: own design session",
+      "sublabel": "ok"
+    },
+    {
+      "id": "s5",
+      "type": "active",
+      "label": "Routed to a session",
+      "sublabel": "closed"
+    },
+    {
+      "id": "s6",
+      "type": "active",
+      "label": "Reopened, marked separate",
+      "sublabel": "wait"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "s0-s2",
+      "from": "s0",
+      "to": "s2",
+      "label": "folded"
+    },
+    {
+      "id": "s0-s3",
+      "from": "s0",
+      "to": "s3",
+      "label": "starts"
+    },
+    {
+      "id": "s0-s5",
+      "from": "s0",
+      "to": "s5",
+      "label": "routed"
+    },
+    {
+      "id": "s1-s4",
+      "from": "s1",
+      "to": "s4",
+      "label": "starts"
+    },
+    {
+      "id": "s2-s6",
+      "from": "s2",
+      "to": "s6",
+      "label": "separate + reopen"
+    },
+    {
+      "id": "s5-s6",
+      "from": "s5",
+      "to": "s6",
+      "label": "separate + reopen"
+    },
+    {
+      "id": "s6-s3",
+      "from": "s6",
+      "to": "s3",
+      "label": "starts"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Rules TLC checked and that hold",
+      "items": [
+        "SeparateIsNeverRouted",
+        "PlannedChildIsNeverRouted",
+        "NoDeadlock"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Steps in full",
+      "items": [
+        "folded: the fold check closes it",
+        "starts: its own design session starts",
+        "routed: the routing check closes it",
+        "separate + reopen: the owner adds separate and reopens"
+      ]
+    }
+  ]
+}

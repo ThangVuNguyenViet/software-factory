@@ -97,7 +97,7 @@ def hub_files(root: Path) -> Set[str]:
     return hubs | {h.rsplit('/', 1)[-1] for h in hubs}
 
 
-def is_new(task) -> bool:
+def is_new(task, tasks=()) -> bool:
     return not task.workers and task.step == 'grill' and not task.stopped and not getattr(task, 'separate', False)
 
 
