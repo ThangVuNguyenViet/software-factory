@@ -201,12 +201,69 @@ def god_items(sf: Path) -> List[Item]:
     return [("GOD's home", f'differs from god/ in the repo: {", ".join(stale)}', fix)]
 
 
+def _worker_tool_files(sf: Path) -> List[Tuple[Path, str]]:
+    """god/worker's files and where each goes in GOD's home: templates/ to templates/, everything else to bin/."""
+    src = sf / 'god' / 'worker'
+    out = []
+    for f in sorted(p for p in src.rglob('*') if p.is_file()) if src.is_dir() else []:
+        rel = f.relative_to(src).as_posix()
+        if '__pycache__' in rel or rel.endswith('.test.mjs') or rel == 'README.md':
+            continue
+        out.append((f, rel if rel.startswith('templates/') else f'bin/{rel}'))
+    return out
+
+
 def worker_tool_items(sf: Path) -> List[Item]:
-    return []      # STUB(#697)
+    """#697 (carehub#1216 q1 A): on every machine, not only where GOD's chat lives, ~/.orca/bots/god/{bin,templates} carry god/worker byte
+    for byte (review-gate.mjs, queue.mjs, spawn-gate.sh, lib, ops, the reviewer templates): a build on brother-vm runs its critic with them.
+    The fix copies what differs and keeps the mode; a file only GOD's home has is never deleted."""
+    god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
+    stale = [(src, rel) for src, rel in _worker_tool_files(sf) if not (god / rel).is_file() or (god / rel).read_bytes() != src.read_bytes()]
+    if not stale:
+        return []
+
+    def fix():
+        for src, rel in stale:
+            dest = god / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name(f'.{dest.name}.sf-install')
+            tmp.write_bytes(src.read_bytes())
+            tmp.chmod(src.stat().st_mode & 0o777)
+            tmp.replace(dest)                    # a running queue.mjs never reads a half-written file
+    return [("GOD's worker tools", f'differ from god/worker: {", ".join(rel for _, rel in stale)}', fix)]
 
 
 def sf_current_items(sf: Path) -> List[Item]:
-    return []      # STUB(#697)
+    """#697: the machine's software-factory checkout is on origin/main (brother-vm was 51 commits behind, so its bin/dispatch was old).
+    The check fetches origin (it moves only origin's refs); the fix fast-forwards a clean main and nothing else: another branch, local
+    commits or local edits are a drift line for a person."""
+    if not (sf / '.git').exists():
+        return []
+    subprocess.run(['git', '-C', str(sf), 'fetch', '-q', 'origin', 'main'], capture_output=True, text=True, check=False, timeout=120)
+    if not _git(sf, 'rev-parse', '--verify', '-q', 'origin/main'):
+        return [('software-factory', f'{sf} has no origin/main', None)]
+    branch = _git(sf, 'rev-parse', '--abbrev-ref', 'HEAD')
+    behind = int(_git(sf, 'rev-list', '--count', 'HEAD..origin/main') or 0)
+    ahead = int(_git(sf, 'rev-list', '--count', 'origin/main..HEAD') or 0)
+    if branch != 'main':
+        return [('software-factory', f'on branch {branch}, not main', None)]
+    if not behind and not ahead:
+        return []
+    why = ', '.join(([f'{behind} commit{"s" if behind != 1 else ""} behind origin/main'] if behind else [])
+                    + ([f'{ahead} local commit{"s" if ahead != 1 else ""} not on origin/main'] if ahead else []))
+    if ahead or _git(sf, 'status', '--porcelain', '--untracked-files=no'):
+        return [('software-factory', why if ahead else f'{why}, with local changes', None)]
+
+    def fix():
+        done = subprocess.run(['git', '-C', str(sf), 'merge', '-q', '--ff-only', 'origin/main'], capture_output=True, text=True, check=False)
+        if done.returncode:
+            raise RuntimeError((done.stderr or done.stdout).strip()[-300:])
+    return [('software-factory', why, fix)]
+
+
+def god_path_lines(sf: Path) -> List[str]:
+    from .doctor import god_paths_check
+    return god_paths_check(sf=sf)
 
 
 def rules_items() -> List[Item]:
@@ -367,6 +424,9 @@ def local_main(check: bool, repos: List[str]) -> int:
         except (OSError, RuntimeError, ValueError) as err:
             print(f'drift: {what}: fix failed: {err}')
             left += 1
+    for line in god_path_lines(sf_dir()):           # #697: read after the fixes, so a path the worker tools just put in place counts
+        print(f'drift: {line}')
+        left += 1
     return 1 if left else 0
 
 
