@@ -42,11 +42,24 @@ one starts a design session and costs a model run.
      in the last 6 hours (`askrelay.WAIT_HOURS`).
    - C. A stop of a worker that no dispatcher task owns (`frontdesk.owning` gives no task) is not filed: `event` answers
      `handled: false` and the mail goes to GOD's chat to judge. No fix issue ever says "Task it hit: none known" for a stop.
+   - A (widened, #627 folded in; owner on the #627 grill page, 6 Dec 2026, Q2 answer A: "Facts: the worker's own page is waiting on
+     you (its grill-with-ui state.json is not finished and its last round is open, or an ask page from it is unanswered), or it sent a
+     Waiting status."): a stop of a worker of ANY role (grill, prototype, build, ...) is no news when
+     - its task has an unfinished grill-with-ui session (the `grill-session` artifact; `state.json` read with `ui._read_state`, over
+       ssh for a VM worker) whose `finished` is unset and whose last round is open, before and after Approve spec; or
+     - an ask page that worker created (`bin/dispatch ask --worker <ctx>`) is unanswered; or
+     - it sent a Waiting status (B), including one Orca kept only as a progress note (below).
+     #627 itself was carehub#1179's prototype worker (ctx_72a1385ba887) waiting on its own grill page; the grill-only rule would
+     still have filed it.
+   - Fact (from the #627 session): a dispatched worker's `orca orchestration send --type status` is recorded by Orca as a passive
+     task note and NOT delivered as mail, so a Waiting status may never reach the router. The note is readable as `progress` in
+     `orca orchestration worker-show --dispatch <ctx> --json`; a `progress` note starting with "Waiting" (within `WAIT_HOURS`) counts
+     as the Waiting status when a stop arrives.
    - Everything else is unchanged: a stop with no explanation (a build worker dying mid-run, no Waiting status, no owner page) still
      files one fix issue, deduped by signature.
    Rejected: D (never file a stop: a dead worker would go unseen).
-4. **#627 is closed by this fix (Q3, option A).** Its filing was the same batch bug. The blocker it carried is a different rule,
-   filed as its own change: a grill session's Today view (`today.kind == "screens"`, `dispatcher/ui.py` around line 104) is context,
+4. **#627 is closed by this fix (Q3, option A).** Its filing was the same batch bug; its design session folded it into #626 (one PR).
+   The blocker it carried is a different rule, which already landed on main as c1d5e50 (#630 is closed by it): a grill session's Today view (`today.kind == "screens"`, `dispatcher/ui.py` around line 104) is context,
    never a sign that the task changes screens.
    Rejected: B (fix the Today rule in this PR: another part of the dispatcher, its own tests and review); C (a separate grill for #627).
 
@@ -56,8 +69,10 @@ one starts a design session and costs a model run.
   `dispatch event`:
   - #626 batch: no fix issue; each stop is matched to its own task (carehub#1146, #1157) and dropped as no news.
   - #627 batch: the "Blocked:" escalation reaches GOD (unhandled, passed on alone), and no fix issue names carehub#1179.
-- One test per no-news case (A design session with its page up, before and after approval; B Waiting by terminal handle; C unowned
-  worker goes to GOD).
+- One test per no-news case (A: a prototype worker and a grill worker whose task's grill-with-ui session is unfinished, before and
+  after approval, and a worker with an unanswered ask page; B: Waiting by terminal handle, and a Waiting `progress` note read from
+  `worker-show`; C: unowned worker goes to GOD).
+- A finished grill session (or a last round answered) and no other fact: the stop files.
 - A stop with no explanation still files exactly one fix issue (existing `test_a_stop_without_a_waiting_status_is_still_a_failure`
   stays green).
 - A single mail (no batch) routes exactly as today.
@@ -83,4 +98,5 @@ one starts a design session and costs a model run.
 
 ## Open threads
 
-- The Today-as-UI rule (filed as its own change from this session).
+- paino#144 still has `ui-session=screens` stored and sits at step:prototype on brother-vm; c1d5e50 does not clear a stored value
+  (a dispatcher fix-up of that task, not this PR).
