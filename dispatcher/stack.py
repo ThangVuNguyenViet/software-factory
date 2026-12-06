@@ -98,9 +98,44 @@ def prose_blockers(task, gh=None) -> list:
     return found
 
 
+def short(ref: str, repo: str) -> str:
+    return '#' + ref.split('#')[1] if ref.split('#')[0] == repo else ref
+
+
+def section_body(body: str, ref: str, repo: str) -> str:
+    """The body with `ref` added to its "Blocked by" section (one is added at the end when it has none)."""
+    line = f'- {short(ref, repo)}'
+    body = (body or '').rstrip()
+    m = re.search(r'^#{1,6}\s*Blocked by\s*$(.*?)(?=^#{1,6}\s|\Z)', body, flags=re.M | re.S | re.I)
+    if m:           # the line goes after the section's last one
+        head, rest = body[:m.end(1)].rstrip(), body[m.end(1):]
+        head = re.sub(r'\n\s*None\b[^\n]*$', '\n', head).rstrip()       # "None (can start immediately)" no longer holds
+        return f'{head}\n{line}\n' + (f'\n{rest}'.rstrip() + '\n' if rest else '')
+    m = re.search(r'^\*\*Blocked by:?\*\*:?.*$', body, flags=re.M | re.I)
+    if m:
+        return f'{body[:m.end()]} {short(ref, repo)}{body[m.end():]}\n'
+    return f'{body}\n\n## Blocked by\n\n{line}\n'
+
+
+def link_native(task, ref: str, gh) -> bool:
+    """GitHub's own blocked-by link (the issue dependencies API takes the blocker's numeric id). False when the API refuses."""
+    repo, number = ref.split('#')
+    try:
+        blocker = json.loads(gh('api', f'repos/{repo}/issues/{number}') or '{}').get('id')
+        if not blocker:
+            return False
+        gh('api', '-X', 'POST', f'repos/{task.repo}/issues/{task.number}/dependencies/blocked_by', '-F', f'issue_id={blocker}')
+        return True
+    except Exception:          # no access, an older GitHub: the section is the fallback
+        return False
+
+
 def link(task, ref: str, gh) -> str:
     """Write the blocked-by edge for `ref`: GitHub's own link, else a "Blocked by" section in the body. 'native' | 'section'."""
-    return ''
+    if link_native(task, ref, gh):
+        return 'native'
+    gh('issue', 'edit', str(task.number), '-R', task.repo, '--body', section_body(task.body, ref, task.repo))
+    return 'section'
 
 
 def blockers(task, gh=None) -> list:
