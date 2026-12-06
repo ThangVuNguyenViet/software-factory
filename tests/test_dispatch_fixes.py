@@ -145,6 +145,8 @@ class Fixes(FrontDesk):
 
     def filed_once(self):
         self.started()
+        # sf#656: the first silent stop asks the worker once
+        self.escalate(NO_DONE)
         self.escalate(NO_DONE)
         self.assertEqual(len(self.fixes()), 1)
         return self.fixes()[0]['number']
