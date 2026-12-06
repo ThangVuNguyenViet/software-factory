@@ -39,7 +39,7 @@ steps:
   - { name: build,          kind: worker, role: build, requires: [issue-spec], next: verify }
   - { name: verify,         kind: worker, role: verifier, requires: [pr], on_fail: build, max_rounds: 3, escalate_to: merge-gate, next: merge-gate }
   - { name: merge-gate,     kind: owner-gate, gate: merge, requires: [pr, review-page], next: done, rework: build }
-critic:   # bin/critic-decide refuses --decision small for a PR at or over this size, or one that touches a risky path (owner, 5 Dec 2026)
+critic:   # the size guide: bin/critic-decide notes --decision small at or over this size or on a risky path, and records it (rule audit, owner 6 Dec 2026)
   small_max_lines: 150       # additions + deletions
   small_max_files: 4         # changed files
   risky: ['**/migrations/**', '**/migration/**', '**/*.sql', '**/schema.*', '**/*schema*.{json,yaml,yml,prisma,graphql,dart,ts,py}', '**/*.prisma',

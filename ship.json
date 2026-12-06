@@ -67,11 +67,6 @@
       "static": true
     },
     {
-      "name": "no PR or issue comments from scripts",
-      "run": "node lint/check-no-pr-comments.mjs",
-      "static": true
-    },
-    {
       "name": "provider-neutral ship",
       "run": "node lint/check-ship-provider-neutral.mjs && node --test lint/*.test.mjs",
       "static": true

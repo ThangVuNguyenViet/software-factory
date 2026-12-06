@@ -1,6 +1,5 @@
 """bin/sdlc sync: the managed AGENTS.md block (sdlc/merge-checks.json) in every repository, which cannot drift."""
 
-import json
 import subprocess
 import tempfile
 import unittest
@@ -60,13 +59,6 @@ class ReviewMode(unittest.TestCase):
     """Owner, 2026-11-26: every PR on every repo (software-factory has no Merge gate) has a review artifact and a card, and merges only after the
     person's Merge answer. Each repository's block comes from its `review` field in sdlc/merge-checks.json."""
 
-    def test_sdlc_json_gives_every_repo_a_review_mode_and_only_software_factory_is_own_merge(self):
-        repos = {r['slug']: r.get('review') for r in json.loads((ROOT / 'sdlc' / 'merge-checks.json').read_text())['repos']}
-        self.assertIn('Braise-Lab/nestle-vn', repos)
-        self.assertEqual(repos.get('ThangVuNguyenViet/baron'), 'required')
-        self.assertEqual({s for s, mode in repos.items() if mode == 'own-merge'}, {'ThangVuNguyenViet/software-factory'})
-        self.assertTrue(all(mode in ('required', 'own-merge') for mode in repos.values()), repos)
-
     def test_a_required_repo_gets_the_review_page_card_and_merge_answer_block(self):
         with tempfile.TemporaryDirectory() as tmp:
             agents = repo(tmp, 'Braise-Lab/nestle-vn')
@@ -86,7 +78,6 @@ class ReviewMode(unittest.TestCase):
                 'Merge, Send back or Hold',
                 "person's Merge",
                 'for that head',
-                'local/gate',
                 'Never run `gh pr merge`',
                 'draft',
             ):

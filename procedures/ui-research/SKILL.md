@@ -32,7 +32,7 @@ purpose: >
   page of each product's site into crawl.json (every visited url, every url not read with its reason) with one screenshot per layout,
   check the agent's real trial of each product on the same four to six jobs (signed up by the owner, every job done start to finish with
   its end, empty, filled, error and settings screens in flow order into shots/<product>/) into walkthrough.json with its job-by-product
-  matrix, write research.md checking that each claim cites a page the crawl read, write references.json from the best walked screen per
+  matrix, write research.md where each claim cites a page the crawl read, write references.json from the best walked screen per
   job and draw the owner's page. The agent picks the products, lists the jobs, tries each product on every job, reads the pages, studies
   each screenshot and chooses the direction. The folder is `docs/research/ui/<topic>/` in the project.
 

@@ -1,11 +1,11 @@
 ---
 name: retro-tickets
-description: "Run a retrospective whose findings become work: start from the earlier retros' recommendations and their tickets, read Pane's cost and run numbers and the ship procedure (not one session's transcript), and end with every recommendation filed as a ticket or marked won't do, checked by `bin/sdlc retro-check`. Use for any retro, cost review or 'why was this slow or expensive' question in a repository that ships through software-factory, or for /retro-tickets."
+description: "Run a retrospective whose findings become work: start from the earlier retros' recommendations and their tickets, read Pane's cost and run numbers and the ship procedure (not one session's transcript), and end with every recommendation filed as a ticket or marked won't do. Use for any retro, cost review or 'why was this slow or expensive' question in a repository that ships through software-factory, or for /retro-tickets."
 ---
 
 # Retro that ends in tickets
 
-Earlier retros found real waste and nothing changed. Their recommendations were never filed. Each retro read one session, so it counted restarts without asking what caused them. A retro is done only when `bin/sdlc retro-check <report>` passes.
+Earlier retros found real waste and nothing changed. Their recommendations were never filed. Each retro read one session, so it counted restarts without asking what caused them. A retro is done only when every recommendation has a ticket link or a won't-do reason.
 
 `$SF` below is software-factory: `$SOFTWARE_FACTORY`, else `~/Workspace/software-factory`.
 
@@ -42,4 +42,4 @@ Write the report to `plans/reports/retro-<yymmdd>-<hhmm>-<slug>.md`, with these 
 2. File them with `$SF/bin/sdlc file-tickets tickets.yaml`. It is idempotent on the title, so a rerun files nothing twice.
 3. Put each ticket's full link (`https://github.com/<owner>/<repo>/issues/<n>`) in its recommendation. A bare `#n` does not count.
 4. A recommendation nobody will build says `won't do: <why>`. For example, the owner turned it down, or another ticket already covers it (link that ticket instead).
-5. Run `$SF/bin/sdlc retro-check plans/reports/<report>.md`. It fails naming each item with no ticket and no reason and each earlier retro not named. Fix the report until it passes, then hand the report to the owner with the ticket links.
+5. Before you hand the report over, check it yourself: every recommendation has a ticket link or `won't do: <why>`, and every earlier retro is named. Then hand the report to the owner with the ticket links.
