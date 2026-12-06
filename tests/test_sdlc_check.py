@@ -85,63 +85,14 @@ class MergeChecks(unittest.TestCase):
 
     GATE = f'{REPO}#5 at {HEAD}: Merge, Send back or Hold?'
 
-    def test_all_four_checks_pass(self):
+    def test_the_merge_check_passes(self):
         done = self.merge(self.answers(pull(5, GOOD_BODY)), gate=self.GATE)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('all 4 merge checks pass', done.stdout)
+        self.assertIn('the merge check passes', done.stdout)
 
-    def test_the_table_shows_the_four_checks(self):
+    def test_the_table_shows_the_one_check(self):
         _, report = self.run_check(self.answers(pull(5, GOOD_BODY)), '--repo', REPO, '--json', 'report.json', gate=self.GATE)
-        self.assertEqual(report['rows'][0]['checks'], {'page': 'ok', 'answer': 'ok', 'gate': 'ok', 'gaps': 'ok'})
-
-    def test_no_review_page_naming_the_head_warns_check_1(self):
-        for body in ('Closes #10\n', 'Closes #10\nReview page: https://claude.ai/artifact/abc123\n'):
-            with self.subTest(body=body):
-                done = self.merge(self.answers(pull(5, body)), gate=self.GATE)
-                self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): says what is missing, exits 0
-                self.assertIn('advisory', done.stdout)
-                self.assertIn('Review page names the head', done.stdout)
-
-    def test_no_resolved_gate_for_the_head_warns_check_2(self):
-        done = self.merge(self.answers(pull(5, GOOD_BODY)))
-        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): says what is missing, exits 0
-        self.assertIn('advisory', done.stdout)
-        self.assertIn("Owner's Merge answer", done.stdout)
-        other = f'{REPO}#5 at {"b" * 40}: Merge, Send back or Hold?'
-        self.assertIn('advisory', self.merge(self.answers(pull(5, GOOD_BODY)), gate=other).stdout, 'a gate for another head does not count')
-
-    def test_a_gate_resolved_send_back_is_not_a_merge(self):
-        done = self.merge(self.answers(pull(5, GOOD_BODY)), gate=self.GATE, resolution='Send back')
-        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): says what is missing, exits 0
-        self.assertIn('advisory', done.stdout)
-        self.assertIn('Send back', done.stdout)
-
-    def test_a_resolved_merge_gate_is_recorded_in_the_ship_ledger(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'o.db'
-            orca_db(db, self.GATE)
-            env = {**os.environ, 'SHIP_LEDGER_DIR': str(Path(tmp) / 'ledger'), 'SHIP_ORCA_DB': str(db)}
-            code = (
-                "import sys; sys.path.insert(0, 'libexec'); import merge_checks as m; "
-                f"print(m.merge_answer('{REPO}', 5, '{HEAD}')); print(m.merge_answer('{REPO}', 5, '{HEAD}'))"
-            )
-            done = subprocess.run(['python3', '-c', code], capture_output=True, text=True, env=env, cwd=ROOT, check=False)
-            first, second = done.stdout.splitlines()
-            self.assertEqual(first, "('Merge', 'Orca gate g1')")
-            self.assertEqual(second, "('Merge', 'ship ledger')")
-
-    def test_a_warnsed_local_gate_fails_check_3(self):
-        done = self.merge(self.answers(pull(5, GOOD_BODY), statuses=[{'context': 'local/gate', 'state': 'failure'}]), gate=self.GATE)
-        self.assertEqual(done.returncode, 0)  # advisory since 2026-12-03 (owner): says what is missing, exits 0
-        self.assertIn('advisory', done.stdout)
-        self.assertIn('local/gate passed on the head', done.stdout)
-
-    def test_software_factory_has_no_merge_answer_but_still_gets_the_page_check(self):
-        body = 'Closes #10\n'
-        done = self.merge(self.answers(pull(5, body, repo=SF), repo=SF), repo=SF)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('Review page names the head', done.stdout)
-        self.assertNotIn("Owner's Merge answer for the head", done.stdout)
+        self.assertEqual(report['rows'][0]['checks'], {'gaps': 'ok'})
 
     def test_preserved_wip_is_listed_apart_and_never_gated_through(self):
         _, report = self.run_check(self.answers(pull(5, 'x', ref='wip/old')), '--repo', REPO, '--json', 'report.json')

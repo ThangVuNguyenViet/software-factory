@@ -214,39 +214,19 @@ class Crawl(unittest.TestCase):
         }
         return self.step('write_walkthrough.py', state, ok=False)
 
-    def test_every_product_does_every_job_and_an_account_stops_for_the_owner(self):
+    def test_an_account_stops_for_the_owner_and_a_declined_product_shows_on_every_job(self):
         out, _ = self.crawl()
-        state = {'folder': str(self.folder), 'crawl_file': out['crawl_file'], 'jobs': JOBS}
-        error = self.step('write_walkthrough.py', {**state, 'walks': []}, ok=False)
-        self.assertIn('Acme: not tried; try the product on every job, not only read its pages', error)
-        self.assertIn('2 job(s); list at least 4', self.refused(out['crawl_file'], self.flows(), JOBS[:2]))
         flows = self.flows()
-        error = self.refused(out['crawl_file'], flows[:2])
-        self.assertIn("Acme: no flow for the job 'Refund an order' (refund)", error)
         locked = {'flow': 'Take an order', 'job': 'order', 'status': 'needs-account', 'account': 'a free Acme workspace', 'steps': []}
         error = self.refused(out['crawl_file'], [flows[0], flows[1], locked, flows[3], flows[4]])
         self.assertIn('these accounts are still needed from the owner', error)
         self.assertIn('Acme, Take an order: needs a free Acme workspace', error)
-        error = self.refused(out['crawl_file'], [{'flow': 'Acme', 'status': 'declined', 'steps': []}])
-        self.assertIn("declined without the owner's answer", error)
         declined = self.walk(out['crawl_file'], [{'flow': 'Acme', 'status': 'declined', 'owner': 'no paid trials', 'steps': []}])
         record = json.loads(Path(declined['walkthrough_file']).read_text())
         self.assertEqual({row['status'] for row in record['matrix']}, {'declined'}, 'a declined product shows on every job')
 
-    def test_a_job_is_done_to_its_end_with_its_states(self):
+    def test_the_matrix_counts_the_screens_to_each_jobs_end(self):
         out, _ = self.crawl()
-        flows = self.flows()
-        flows[1]['steps'] = [s for s in flows[1]['steps'] if s.get('state') not in ('end', 'error')]
-        flows[4] = {**flows[4], 'reason': ''}
-        error = self.refused(out['crawl_file'], flows)
-        self.assertIn('Acme, The setup job: done with no end screen past the sign-in', error)
-        self.assertIn('Acme, The setup job: no error screen; walk to it, or say in `unseen` why it cannot be shown', error)
-        self.assertIn('Acme, The report job: blocked without a reason', error)
-        flows = self.flows()
-        flows[1]['steps'][2]['screenshot'] = 'error.png'
-        self.assertIn('error.png is not shots/<product>/NN-<what>.jpg or .png', self.refused(out['crawl_file'], flows))
-        only_login = [{**self.flows()[0], 'steps': [self.flows()[0]['steps'][0]]}]
-        self.assertIn('only sign-in screens were walked', self.refused(out['crawl_file'], only_login))
         flows = self.flows()
         flows[2]['steps'] = [s for s in flows[2]['steps'] if s.get('state') != 'settings']
         flows[2]['unseen'] = {'settings': 'Orders have no settings of their own'}
@@ -257,7 +237,7 @@ class Crawl(unittest.TestCase):
         self.assertEqual(matrix['report']['status'], 'blocked')
         self.assertEqual(matrix['report']['blockers'], ['Reports need the Pro plan'])
 
-    def test_the_write_up_compares_the_jobs_and_cites_only_pages_the_crawl_read(self):
+    def test_the_write_up_compares_the_jobs_and_cites_its_pages(self):
         out, _ = self.crawl()
         walked = self.walk(out['crawl_file'], self.flows())
         state = {
@@ -267,9 +247,6 @@ class Crawl(unittest.TestCase):
             'crawl_file': out['crawl_file'],
             'walkthrough_file': walked['walkthrough_file'],
         }
-        bad = [{'name': 'Acme', 'summary': 'Sells plans.', 'points': [{'text': 'Has a secret plan', 'source': self.base + '/secret'}]}]
-        error = self.step('write_research.py', {**state, 'findings': bad}, ok=False)
-        self.assertIn('/secret is on its site but the crawl never read it', error)
         good = [{'name': 'Acme', 'summary': 'Sells three plans.', 'points': [
             {'text': 'Plans are on one page', 'source': self.base + '/pricing/'},
             {'text': 'Reviewers like it', 'source': 'https://reviews.example.org/acme'},

@@ -11,7 +11,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SHIP = ROOT / 'bin' / 'ship'
-UI_REVIEW = ROOT / 'review' / 'ui-review.mjs'
 sys.path.insert(0, str(ROOT / 'libexec'))
 
 

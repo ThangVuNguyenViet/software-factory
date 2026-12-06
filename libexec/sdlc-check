@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
-"""The merge checks of every factory repository (sdlc/merge-checks.json): four, read from GitHub and Orca, nothing written.
+"""The merge check of every factory repository (sdlc/merge-checks.json), read from GitHub, nothing written.
 
-  sdlc-check [--repo OWNER/NAME ...] [--json FILE] [--md FILE] [--open]   the per-repo, per-PR table of the four checks
+  sdlc-check [--repo OWNER/NAME ...] [--json FILE] [--md FILE] [--open]   the per-repo, per-PR table
   sdlc-check --gate merge --repo OWNER/NAME --pr N                       advisory: says what the PR lacks, always exits 0
 
-The checks (owner, 2026-11-29: keep a check only if nothing else catches its risk):
-  page    the PR description links a review page and names the head commit
-  answer  the owner's Merge for that head: a resolved Orca decision gate (libexec/merge_checks.py), or the ship ledger
-  gate    commit status `local/gate` is success on the head
+The check (rule audit, owner 6 Dec 2026: checks 1 to 3, page, answer and gate, were deleted; the dispatcher covers them from facts):
   gaps    each bullet under Not done / Still missing and each STUB(...) the PR adds links an open ticket
 
-A repository whose `review` is `own-merge` (software-factory) still gets the page check but has no Merge answer. Everything is read from GitHub over REST
+Everything is read from GitHub over REST
 (`gh api -X GET`), never GraphQL. Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): the table
 and `--gate merge` report and exit 0, also when GitHub could not be read (that is said on stderr). SDLC_GH replaces the gh binary (the tests use a fake),
-SDLC_SPEC replaces sdlc/merge-checks.json, SHIP_ORCA_DB replaces Orca's database.
+SDLC_SPEC replaces sdlc/merge-checks.json.
 """
 
 import argparse
@@ -33,15 +30,6 @@ from gaps import gap_bullets  # A PR description's stated gaps (sf#206), read on
 REF = re.compile(r'(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#|(?:\bTicket:\s*#?|#))(?P<n>\d+)\b')
 URL = re.compile(r'github\.com/(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<n>\d+)\b')
 CLOSES = re.compile(r'(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#|#)(?P<n>\d+)\b')
-SHA = re.compile(r'\b[0-9a-f]{7,40}\b')
-# A line of the PR template still holding its placeholder proves nothing.
-PLACEHOLDER = re.compile(r'^.*<(?:link|#n|this PR number|head)\b[^>\n]*>.*$', re.MULTILINE)
-
-
-def filled(text):
-    return PLACEHOLDER.sub('', text or '')
-
-
 class Unreadable(Exception):
     pass
 
@@ -81,11 +69,6 @@ def refs(text, repo):
             if ref not in found:
                 found.append(ref)
     return found
-
-
-def latest_status(statuses, context):
-    """GitHub lists a commit's statuses newest first; the first of a context is its state."""
-    return next((s.get('state') for s in statuses if s.get('context') == context), None)
 
 
 STUB = re.compile(r'STUB\((?P<row>[A-Z][A-Z0-9]*(?:-[A-Z0-9.]*[A-Z0-9])?\.L\d{2,})\)')
@@ -129,31 +112,12 @@ MARK = {'ok': '✓', 'missing': '✗', 'n/a': '·'}
 
 
 def check_pr(gh, cycle, repo, pull):
-    """({check id: ok|missing|n/a}, {check id: [what is missing]}) for one PR."""
-    head = pull['head']['sha']
-    required = merge_checks.review_required(repo, cycle)
-    pr_comments = (gh.maybe(f'repos/{repo}/issues/{pull["number"]}/comments?per_page=100') or []) if pull.get('comments', 1) else []
-    pr_text = filled('\n'.join([pull.get('title') or '', pull.get('body') or ''] + [c.get('body') or '' for c in pr_comments]))
-    statuses = gh.maybe(f'repos/{repo}/commits/{head}/statuses?per_page=100') or []
+    """({check id: ok|missing}, {check id: [what is missing]}) for one PR."""
     result, why = {}, {}
     for check in cycle['checks']:
-        cid = check['id']
-        if cid == 'answer' and not required:
-            result[cid] = 'n/a'
-            continue
-        if cid == 'page':
-            linked = re.search(check['pattern'], pr_text)
-            named = any(head.startswith(s) for s in SHA.findall(pr_text))
-            found = [] if linked and named else [check['needs']]
-        elif cid == 'answer':
-            pick, where = merge_checks.merge_answer(repo, pull['number'], head)
-            found = [] if pick == merge_checks.MERGE else [f'{check["needs"]} ({pick or where})']
-        elif cid == 'gate':
-            found = [] if 'success' in [latest_status(statuses, c) for c in check['contexts']] else [check['needs']]
-        else:
-            found = gap_problems(gh, repo, pull)
-        result[cid] = 'missing' if found else 'ok'
-        why[cid] = found
+        found = gap_problems(gh, repo, pull)
+        result[check['id']] = 'missing' if found else 'ok'
+        why[check['id']] = found
     return result, why
 
 
@@ -252,7 +216,7 @@ def main(argv=None):
         if problems:
             print(f'advisory: PR {args.pr} lacks: ' + '; '.join(problems))
             return 0
-        print(f'PR {args.pr}: all {len(cycle["checks"])} merge checks pass')
+        print(f'PR {args.pr}: the merge check passes')
         return 0
     wanted = [r for r in cycle['repos'] if not args.repo or r['slug'].lower() in {x.lower() for x in args.repo}]
     if args.open:
