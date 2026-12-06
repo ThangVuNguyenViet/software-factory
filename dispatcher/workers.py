@@ -34,6 +34,18 @@ def _wake(kind: str, task_id, **row) -> None:
         gate.log(LOG_STATE, kind, task=task_id, **row)
 
 
+# Matt Pocock's skill for each step, with our additions on top (owner, 6 Dec 2026); a local stricter fork wins where one exists
+SKILLS_BRIEF = ('Each part of the design runs through its skill: start an issue filed by hand or by code with the `triage` skill\'s categorise '
+                'and verify steps (is it a bug or a change, does it reproduce), never its labels or comments; grill with `batch-grill-me` (our '
+                'fork of `grilling` and `grill-with-docs`); settle the words with `domain-modeling` (the repo\'s glossary and ADRs); research '
+                'with `research`; draw screens with `prototype`; shape modules with `codebase-design`; split big work with `to-tickets`. When '
+                'the issue belongs to a wayfinder map (a `wayfinder:` label, or a parent issue labelled `wayfinder:map`: '
+                '`gh api repos/<repo>/issues/<n>/parent`), read the map first (Destination, Notes, Decisions so far) and treat it as the '
+                'plan: a wayfinder decision ticket ends in a decision on the map, per the `wayfinder` skill.\n')
+FIX_BRIEF = ('This is a failure issue: diagnose it with the `diagnosing-bugs` skill (reproduce, minimise, hypothesise, instrument, fix, '
+             'regression test) before you propose a fix.\n')
+
+
 PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you grill, research, prototype, approve the spec and, for big work, run '
                  '/to-tickets. File the approved issue (or each ticket) with its state comment: the spec, the design doc link and the '
                  'owner\'s decisions in his words. Then stay open: the idea keeps evolving, the owner may chat with you directly and the '
@@ -41,6 +53,7 @@ PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you gril
                  '`bin/dispatch file-change "<the ticket>" --repo <repo> --from <your dispatch id> --parent <this issue>`, with its state '
                  'comment and the design doc link; it arrives approved (no second grill) and its implementor starts. You end when the owner closes you or every ticket is merged or closed. You never build: '
                  'the build starts each ticket\'s implementor, a fresh session briefed only from its issue.\n'
+                 + SKILLS_BRIEF +
                  'The design session is batch-grill-me\'s browser mode (ADR 0020, 0021, 0022): grill on a grill-with-ui page in wait '
                  'mode (this harness has no Monitor), with a picture from round 1 that the owner never has to ask for: the Today view (how it works now, the parts in '
                  'question marked) and, when a picture fits, the visual drawn in the background and redrawn when a settled answer changes it '
@@ -64,7 +77,7 @@ IMPLEMENTOR_BRIEF = ('You are this ticket\'s one implementor (ADR 0024), started
 
 
 RETRO_BRIEF = ('You are the retro for this merged task (ADR 0025, the chief-of-staff rule: after friction, fix the cause, not the '
-               'workaround). One short session: read the issue and its comments, the PR and its reviews, then the design session and the '
+               'workaround), run with the `retro` skill\'s method. One short session: read the issue and its comments, the PR and its reviews, then the design session and the '
                'implementor session files named above, and look for what made the work slow or wrong. You open no PR and start no helpers.\n'
                'Results go to two places:\n'
                '1. GOD\'s wiki: each lesson as one dated claim on its topic page with the commit or PR it rests on, through '
@@ -73,7 +86,9 @@ RETRO_BRIEF = ('You are the retro for this merged task (ADR 0025, the chief-of-s
                '2. The cause behind any friction: file it with `{root}/bin/dispatch file-change "<the cause and the fix>" --repo <the repo the '
                'cause lives in> --from retro:{task}`; it becomes a step:grill issue. Never fix it here.\n'
                '3. Look wider (owner, 6 Dec 2026): for each friction cause, search the code and the briefs for the same pattern elsewhere '
-               'and put every place you find in that one issue.\n'
+               'and put every place you find in that one issue.\n'               '4. A mistake in product code that has happened before becomes a deterministic check in that repo, never more prose in '
+               'AGENTS.md (owner, 6 Dec 2026): name the mistake class and the highest level that stops it (architecture, types, a lint '
+               'or CI rule, a test, docs last), per the `correct` skill, in the issue you file.\n'
                'Then worker_done: first line says what happened, at most 5 bullets, ids and paths on a last Refs: line. No retro is ever '
                'run on a retro.\n')
 
@@ -195,7 +210,7 @@ def research_line(config=None, machine: str = 'local') -> str:
 def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False, machine: str = 'local') -> str:
     if role == 'retro':
         return retro_brief(task, answers)
-    role_brief = PRIMARY_BRIEF.replace('{research}', research_line(machine=machine)) if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
+    role_brief = PRIMARY_BRIEF.replace('{research}', research_line(machine=machine)) + (FIX_BRIEF if task.fix else '') if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
         if role in ('build', 'verifier') else ''
     return with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
             f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{REVIEW_PAGE_BRIEF if role == "build" else ""}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'
