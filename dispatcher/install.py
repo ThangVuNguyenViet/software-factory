@@ -206,6 +206,11 @@ def rules_items() -> List[Item]:
     for path in ('~/AGENTS.md', '~/.agents/skills'):
         if not Path(path).expanduser().exists():
             items.append((f'{path}', 'missing (the Mac copies it on each tick)', None))
+    if Path('~/.agents/skills').expanduser().is_dir():      # a brief names these paths (workers.with_skill_paths)
+        from .workers import SKILL_NAMES, SKILLS_HOME
+        gone = [n for n in SKILL_NAMES if not (Path(SKILLS_HOME).expanduser() / n / 'SKILL.md').is_file()]
+        if gone:
+            items.append(('skills named in briefs', f'no SKILL.md for {", ".join(gone)} in {SKILLS_HOME}', None))
     return items
 
 
