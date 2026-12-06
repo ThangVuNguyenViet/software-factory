@@ -3,6 +3,7 @@ the stack keeps itself current; the owner merges bottom-up."""
 import json
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -104,6 +105,58 @@ class Upkeep(unittest.TestCase):
     def test_a_waiting_task_is_looked_at_again_when_its_blocker_changes(self):
         t = task(11, body=BLOCKED)
         self.assertNotEqual(stack.fingerprint_part(t, [task(10, seen='a')]), stack.fingerprint_part(t, [task(10, seen='b')]))
+
+
+# ADR 0030: a dependency written in words becomes a blocked-by link before the build. The fixtures are the real texts.
+RECSYS16_COMMENT = ("Builds on #15's embeddings capability and model choice: start after #15's PR merges, or rebase on it.")
+SF649_BODY = ("Retro Braise-Lab/recsys#16: the dependency 'Builds on #15 ... start after #15's PR merges' was a prose comment, so stack.py "
+              "(reads only GitHub blocked-by links or a 'Blocked by' section) never saw it. #16 started the same minute as #15, found no #15 "
+              "worker or PR, idled ~8h (Pi session 21:03 to 04:49 UTC) and then built without #15; PR #21 merged 07:05 before #15's PR #23 "
+              "(still open). Fix: when an issue body or comment says 'builds on/after/depends on #N' without a link, create the native "
+              "blocked-by link or a 'Blocked by' section and hold the build until #N merges or stack it (ADR 0028). Look wider: grep "
+              "dispatcher/*.py, the to-tickets and grill skills and briefs for other prose-only dependency phrases ('Builds on', 'start "
+              "after', 'rebase on'); add a deterministic check (dispatcher test/lint) that fails when issue text names #N as a dependency "
+              "with no blocked-by edge. Highest level that stops it: a code check at issue-filing time, not AGENTS.md prose.\n\n"
+              "From: retro:Braise-Lab/recsys#16.\n\nFiled with `dispatch file-change`; the dispatcher starts it with a design session.\n")
+
+
+def parsed(repo, number, body='', comments=(), labels=('step:build',)):
+    return ledger.parse_task(repo, {'number': number, 'title': 'T', 'body': body, 'labels': [{'name': l} for l in labels],
+                                    'comments': [{'body': c, 'url': f'https://x/issues/{number}#issuecomment-{i + 1}'} for i, c in enumerate(comments)]})
+
+
+class ProseDependencies(unittest.TestCase):
+    def test_the_recsys16_comment_names_its_blocker(self):
+        t = parsed('Braise-Lab/recsys', 16, body='Similar items for the catalogue.', comments=[RECSYS16_COMMENT])
+        self.assertEqual(stack.prose_blockers(t), ['Braise-Lab/recsys#15'])
+
+    def test_quoted_text_and_retro_or_fix_issues_name_no_blocker(self):
+        self.assertEqual(stack.prose_blockers(parsed('ThangVuNguyenViet/software-factory', 649, body=SF649_BODY)), [])
+        plain = SF649_BODY.replace('From: retro:Braise-Lab/recsys#16.', 'From: GOD chat.')
+        self.assertEqual(stack.prose_blockers(parsed('ThangVuNguyenViet/software-factory', 649, body=plain)), [])
+        self.assertEqual(stack.prose_blockers(parsed(REPO, 16, body=RECSYS16_COMMENT, labels=('step:build', 'fix'))), [])
+        self.assertEqual(stack.prose_blockers(parsed(REPO, 16, body=RECSYS16_COMMENT, labels=('step:build', 'retro'))), [])
+        self.assertEqual(stack.prose(f'> {RECSYS16_COMMENT}\n\n`builds on #15`\n\n"depends on #15"', REPO, f'{REPO}#16'), [])
+
+    def test_the_dispatchers_own_comments_name_no_blocker(self):
+        own = ['<!-- dispatch:state -->\nState at grill, 2026-12-06.\nNext: Build from the issue body, after #15.',
+               'dispatch: grill -> build: grill approved', 'Approved grill by owner on 2026-12-06:\n\n> start after #15',
+               f'<!-- dispatch:workers -->\n```json\n{{"workers": [], "artifacts": {{"note": "builds on #15"}}}}\n```']
+        self.assertEqual(stack.prose_blockers(parsed(REPO, 16, comments=own)), [])
+
+    def test_the_verb_list_and_refs(self):
+        self.assertEqual(stack.prose('Depends on o/other#3. Stacked on https://github.com/o/x/issues/4, needs #5 first; requires #6. '
+                                     "Ship after #7's PR lands. Builds on #16 itself.", REPO, f'{REPO}#16'),
+                         ['o/other#3', 'o/x#4', f'{REPO}#5', f'{REPO}#6', f'{REPO}#7'])
+        self.assertEqual(stack.prose('Fixes #9. Merged after #8. Closes #7, see #6.', REPO, f'{REPO}#16'), [])
+
+    def test_a_ref_that_is_already_an_edge_is_not_named_again(self):
+        t = parsed(REPO, 16, body='## Blocked by\n\n- #15\n', comments=[RECSYS16_COMMENT.replace('#15', 'o/carehub#15')])
+        self.assertEqual(stack.prose_blockers(t), [])
+        t = parsed(REPO, 16, comments=[RECSYS16_COMMENT])
+        gh = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/15', 'state': 'open'}])
+        self.assertEqual(stack.prose_blockers(t, gh), [])
+        self.assertEqual(stack.prose_blockers(replace(t, artifacts={f'prose-linked-{REPO}#15': 'native'})), [])
 
 
 sys.path.insert(0, str(ROOT / 'tests'))

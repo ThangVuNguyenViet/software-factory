@@ -58,6 +58,16 @@ def native(task, gh) -> list:
     return out
 
 
+def prose(text: str, repo: str, self_id: str) -> list:
+    """Blocker ids a sentence names as a dependency (ADR 0030)."""
+    return []
+
+
+def prose_blockers(task, gh=None) -> list:
+    """prose() over the issue body and the people's and sessions' comments."""
+    return []
+
+
 def blockers(task, gh=None) -> list:
     got = native(task, gh) if gh else []
     return got or from_body(task)
