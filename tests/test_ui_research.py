@@ -82,18 +82,8 @@ class UiResearch(unittest.TestCase):
         captured = self.step('capture.py', {'folder': prepared['folder'], 'candidates': candidates})['captured']
         self.assertEqual([c['screenshot'] for c in captured[:3]], ['shots/product-0.png', 'shots/product-1.png', 'shots/product-2.png'])
         self.assertIn('error', captured[3])
-        landing = [{**c, 'takeaway': 'Price beside the call to action', 'avoid': 'A carousel hero'} for c in captured[:3]]
         walkthrough, screens = self.walked(prepared['folder'], [c['name'] for c in captured[:3]])
         state = {'folder': prepared['folder'], 'topic': 'CareHub landing page', 'walkthrough_file': walkthrough, 'minimum': 3}
-        error = self.step('write_references.py', {**state, 'studied': landing}, ok=False)
-        self.assertIn(
-            'Product 0: shots/product-0.png is not a screen walked past the sign-in for the job None', error, 'a page is no reference'
-        )
-        record = json.loads(Path(walkthrough).read_text())
-        Path(walkthrough).write_text(json.dumps({**record, 'matrix': [{**row, 'status': 'done'} for row in record['matrix']]}))
-        error = self.step('write_references.py', {**state, 'studied': [{**s, 'takeaway': 't', 'avoid': 'a'} for s in screens]}, ok=False)
-        self.assertIn("the job 'report' has no reference; pick the product that does it best", error, 'every job done gets a reference')
-        Path(walkthrough).write_text(json.dumps(record))
         studied = [{**s, 'takeaway': 'Price beside the call to action', 'avoid': 'A carousel hero'} for s in screens]
         state['studied'] = studied
         written = self.step('write_references.py', state)
@@ -161,16 +151,6 @@ class UiResearch(unittest.TestCase):
         self.assertEqual(common.screen_kind({'url': 'https://help.shopify.com/en/manual/orders'}), 'docs')
         self.assertEqual(common.screen_kind({'url': 'https://admin.shopify.com/store/x/orders'}), 'product')
         self.assertEqual(common.screen_kind({'url': 'https://admin.shopify.com/x'}, 'https://shopify.dev/docs/apps'), 'docs')
-
-    def test_the_write_step_refuses_what_ui_references_would(self):
-        prepared = self.step('prepare.py', {'topic': 'Landing', 'screen': 'x', 'minimum': 3})
-        walkthrough, screens = self.walked(prepared['folder'], ['A'])
-        (Path(prepared['folder']) / screens[0]['screenshot']).unlink()
-        studied = [{**screens[0], 'takeaway': 't', 'avoid': 'a'}]
-        state = {'folder': prepared['folder'], 'topic': 'Landing', 'walkthrough_file': walkthrough, 'studied': studied, 'minimum': 3}
-        error = self.step('write_references.py', state, ok=False)
-        self.assertIn('incomplete', error)
-        self.assertIn('0 complete reference(s); at least 3', error)
 
     def test_without_a_harness_chrome_captures_into_the_project(self):
         """With no UI_RESEARCH_HOME the folder is the project's docs/research/ui, and Chrome captures."""

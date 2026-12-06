@@ -6,7 +6,7 @@
 Running it is the owner's approval (owner, 2026-11-14: "I use command merge means I merge"), and since 2026-12-03 nothing here checks
 anything (owner: "let's, for now, remove any kind of checks & restriction"): it merges on the owner's command. What used to refuse is a
 printed note, kept as the PR's note in the ship ledger:
-  - the owner's Merge answer for the head (libexec/merge_checks.py merge_refusal) and the four merge checks (`bin/sdlc check --gate merge`);
+  - the merge check (`bin/sdlc check --gate merge`: a ticket for each Not done line);
   - a head that moved past --commit, the commit the review page shows: it merges the head the PR has now and says so (a same-content
     rebase, libexec/same_change.py, is named as such);
   - the local gate failing after the base was merged in.
@@ -52,7 +52,6 @@ import ledger
 import merge_event
 
 sys.path.insert(0, str(ROOT / 'libexec'))
-import merge_checks  # check 2, the owner's Merge answer for the head (an Orca decision gate)
 import same_change
 import score_sample  # which merged PRs get a scoring worker (an instruction line only)
 import train_progress
@@ -215,7 +214,7 @@ def ship(repo, pr, *args, **kwargs):
 
 
 def _ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fire=merge_event.fire, ready=None, out=print,
-          update=None, checkout=None, sleep=time.sleep, patch_id=None, diff_of=None, checks_of=None, answers=None, progress=None, promote=None):  # fmt: skip
+          update=None, checkout=None, sleep=time.sleep, patch_id=None, diff_of=None, checks_of=None, progress=None, promote=None):  # fmt: skip
     pull = read_pull(gh, repo, pr, sleep)
     head = pull['head']['sha']
     if pull.get('merged'):
@@ -238,14 +237,6 @@ def _ship(repo, pr, commit=None, wait=False, gh=gh_json, notes_of=sdlc_notes, fi
             notes.append(
                 f'the PR moved on to {head[:9]} after the page the owner saw ({commit[:9]}){": " + said if said else ""}; merged at {head[:9]}'
             )
-    # The owner's Merge answer (merge_checks.merge_refusal, an Orca decision gate) is advisory too: no answer is a note, not a refusal.
-    problem = merge_checks.merge_refusal(repo, pr, head, patch=patch_id, gates=answers)
-    if problem and same:
-        known = ledger.reviewed(repo, pr) or ''
-        approved = commit if len(commit) == 40 else known if known.startswith(commit) else ''
-        problem = merge_checks.merge_refusal(repo, pr, approved, patch=patch_id, gates=answers) if approved else problem
-    if problem:
-        notes.append(problem)
     notes += notes_of(repo, pr)
     for note in notes:
         out(f'Note: {note}')

@@ -41,17 +41,12 @@ Scripts and pages never refuse on any of this. It saves tokens: the prompt cache
 - Reuse a cache-warm worker for each step when one exists on the repo (`orca worktree ps`); start a new one only when none does.
 - **Before a worker is released,** it runs `bin/worktree-tidy` in its own worktree (`~/Workspace/software-factory/bin/worktree-tidy`). Orca keeps a merged branch's worktree while any file is uncommitted, and 17 of 77 were kept that way on 2026-12-03; the helper deletes only untracked generated files (`.DS_Store`, `.archify/`, `test-results/`, `playwright-report/`, a root `pnpm-lock.yaml` the repo does not track), prints each, and leaves real work, review manifests and review pages alone. Commit or discard what it names. It never blocks.
 
-## The merge checks, advisory helpers (`sdlc/merge-checks.json`, `bin/sdlc check --gate merge`)
+## The merge check, an advisory helper (`sdlc/merge-checks.json`, `bin/sdlc check --gate merge`)
 
-Advisory since 2026-12-03 (owner: "let's, for now, remove any kind of checks & restriction"): the checks print what a PR lacks and `bin/ship merge` merges on the owner's command either way.
+One check is left (rule audit, owner 6 Dec 2026): every bullet under Not done / Still missing and every `STUB(...)` links an open ticket. It prints what a PR lacks and never stops a merge. Checks 1 to 3 (review page names the head, the person's Merge, `local/gate`) were deleted: the dispatcher records the review page and the Merge from facts on the issue.
 
-1. The PR description names the review page's local path (`~/review-staging/<repo>-pr-<n>/`) and the head commit; the page itself never goes to GitHub.
-2. The person's Merge is recorded for that head: a resolved Orca decision gate whose question names the repository, the PR and the head, copied into the ship ledger.
-3. `local/gate` succeeded on the head (`bin/ship gate`).
-4. Every bullet under Not done / Still missing and every `STUB(...)` links an open ticket.
-
-software-factory itself needs only 3 and 4 and merges with `gh pr merge <n> --merge --match-head-commit <sha>`, never a push to main. Repositories and their review mode are in the same file; `bin/sdlc sync write <repo>` writes the review block into each repository's AGENTS.md.
+software-factory merges with `gh pr merge <n> --merge --match-head-commit <sha>`, never a push to main. Repositories and their review mode are in the same file; `bin/sdlc sync write <repo>` writes the review block into each repository's AGENTS.md.
 
 ## Where things live
 
-`bin/ship` gate, merge, review page · `bin/sdlc` checks, sync, brief-ledger, retro-check · `loop/` proposes tickets on each merge · `ui/`, `review/`, `design/` build the pages and checks · `skills/` and `procedures/` hold the skills this repository owns.
+`bin/ship` gate, merge, review page · `bin/sdlc` checks, sync · `loop/` proposes tickets on each merge · `ui/`, `review/`, `design/` build the pages and checks · `skills/` and `procedures/` hold the skills this repository owns.

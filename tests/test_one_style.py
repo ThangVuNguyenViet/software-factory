@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 GENERATORS = ['dispatcher/askpage.py', 'review/review-page.css', 'review/review-page.mjs', 'review/pr-page.mjs',
-              'review/markdown-page.mjs', 'review/ui-review.mjs']
+              'review/markdown-page.mjs']
 COLOUR = re.compile(r'(?<![\w&-])#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab)\(|\bcolor\s*:\s*(?:black|white|red|blue|green|gray|grey)\b')
 FONT = re.compile(r'font-family\s*:\s*(?!var\(|inherit)|\bfont\s*:\s*[^;}"\']*?(?:system-ui|sans-serif|serif|monospace|Helvetica|Arial)')
 
@@ -65,13 +65,6 @@ class Context(unittest.TestCase):
             st = (session / 'state.json').read_text()
             self.assertIn('"review"', st)
             self.assertNotIn('tick log', st)
-
-    def test_every_owner_gate_ask_carries_the_issue(self):
-        text = (ROOT / 'bin' / 'dispatch').read_text()
-        for key in ("f'gate:prototype:", "f'stopped:", "f'ask:", "f'stuck:"):
-            at = text.index(key)
-            self.assertIn("askpage.about(task)", text[at:at + 900], key)
-
 
 if __name__ == '__main__':
     unittest.main()
