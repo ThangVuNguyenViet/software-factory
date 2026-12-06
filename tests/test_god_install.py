@@ -96,7 +96,7 @@ class GodInstall(unittest.TestCase):
 
 class FrontDeskAsPiLoadsIt(unittest.TestCase):
     def test_node_suites(self):
-        out = subprocess.run(['node', '--test', 'tests/test_god_frontdesk.mjs', 'tests/test_god_router.mjs', 'tests/test_god_tools.mjs'],
+        out = subprocess.run(['node', '--test', 'tests/test_god_frontdesk.mjs', 'tests/test_god_router.mjs', 'tests/test_god_tools.mjs', 'tests/test_god_watch.mjs'],
                              cwd=ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(out.returncode, 0, out.stdout[-4000:] + out.stderr[-2000:])
 

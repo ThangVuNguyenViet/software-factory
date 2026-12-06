@@ -1559,7 +1559,7 @@ def main(argv=None) -> int:
     ap_te.add_argument('--repo-dir', default='.', help='the PR branch checkout (default: here)')
     ap_te.add_argument('--base', help='the base commit (default: the merge base with origin/<the PR base branch>)')
     ap_te.add_argument('--out', help='where red.json and test-evidence.json go (default: $REVIEW_STAGING or ~/review-staging, <repo>-pr-<n>)')
-    ap_ny = sub.add_parser('needs-you', help="the waiting list mirrored to Orca's Needs you (GOD's router runs the plan in GOD's chat)")
+    ap_ny = sub.add_parser('needs-you', help="the waiting list mirrored to Orca's Needs you (GOD's router extension runs the plan on a file watch)")
     ap_ny.add_argument('--plan', action='store_true', help='print the item operations to run')
     ap_ny.add_argument('--pending', action='store_true', help='exit 0 only when there is something to sync (the automation precheck)')
     ap_ny.add_argument('--applied', action='store_true', help='record the results (JSON list on stdin)')
