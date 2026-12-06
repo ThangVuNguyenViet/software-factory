@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 from . import feedback  # noqa: E402
 from typing import Optional
 
-from .ledger import Task, WorkerRef
+from .ledger import CONFLICT_NOTE, Task, WorkerRef
 
 
 class OrcaError(Exception):
@@ -244,7 +244,8 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
-            f'{role_brief if not cold else ""}{stack_line(task, role)}{feedback.pointers(task.repo)}{answers}'))
+            f'{role_brief if not cold else ""}{stack_line(task, role)}{conflict_message(task) if role == "build" else ""}'
+            f'{feedback.pointers(task.repo)}{answers}'))
 
 
 def stack_line(task: Task, role: str) -> str:
@@ -314,6 +315,8 @@ def changed(task: Task, step: str) -> str:
     src, to, note = (tuple(move) + ('', '', ''))[:3] if move else ('', '', '')
     if to == step and src in ('verify',) and note:
         return f'verify sent it back to {step}: {note}'
+    if to == step and src == 'merge-gate' and note.startswith(CONFLICT_NOTE):
+        return f'the owner approved the merge of PR #{pr}, but it hit a {note}'
     if to == step and src == 'merge-gate':
         return f'the owner sent it back from the review page: {note or "see the issue"}'
     if to == step and note.startswith('the PR changes UI files'):
@@ -332,9 +335,27 @@ STEP_TODO = {
 }
 
 
+CONFLICT_MSG = ('The approved PR #{pr} conflicts with main: {why}\n'
+                'Check out the PR branch, merge origin/main, resolve the conflicts (keep both sides\' intent; regenerate generated files such as '
+                'migration snapshots and journals), run the tests and push. Then run critic-decide for the new head and `bin/dispatch '
+                'worker-done {repo}#{n} --role build --pr {pr} --review-page <the review page folder>` (the page already recorded for the PR '
+                'needs no rebuild for a conflict fix; build one only if none is recorded). The owner\'s Merge stands: the new head is verified '
+                'again and merges with no new owner page. Conflicts are never the owner\'s: do not ask him.\n')
+
+
+def conflict_message(task: Task) -> str:
+    """The conflict hand-back (#622): the same instructions for a resumed build worker and a fresh one; '' when the task is not one."""
+    move = tuple(getattr(task, 'last_move', ()) or ())
+    if len(move) != 3 or move[1] != 'build' or not move[2].startswith(CONFLICT_NOTE):
+        return ''
+    return CONFLICT_MSG.format(repo=task.repo, n=task.number, pr=task.artifacts.get('pr', '<n>'), why=move[2][len(CONFLICT_NOTE):].lstrip(': '))
+
+
 def _message(task: Task, step: str, role: str) -> str:
     """A warm thread gets what changed and what to do, never the whole brief again (only a cold thread gets the ledger brief)."""
     head = f'Task {task.id}: {changed(task, step)}.\n'
+    if step == 'build' and conflict_message(task):
+        return head + conflict_message(task)
     if step == 'critic-decide':
         return with_skill_paths(head + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>')))
     if step == 'prototype':
