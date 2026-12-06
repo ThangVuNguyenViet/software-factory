@@ -36,30 +36,36 @@ def clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
 
 
+def shown_title(task, limit: int) -> str:
+    """The task title as a card shows it (#647): the repo named on a bare #N, paths, hashes and ids replaced by '…', then clipped,
+    so naming never pushes the text past its limit and a title like #646's (a ~/.orca path) never refuses the card."""
+    return clip(scrub(name_repo(task.title, task.repo)), limit)
+
+
 def gate_card(task, gate: str) -> dict:
     """The tracer's card: one confirm ask for the gate (the grill round, the prototype preview, or the review page)."""
     verbs = {'grill': ('Start work on', 'Go | start the build as the issue says', 'Change | reply with what to change'),
              'prototype': ('Build', 'Go | the preview is right, build it', 'Change | send the prototype back'),
              'merge': ('Merge', 'Merge | merge the reviewed PR', 'Send back | the worker fixes it first')}
     if gate == 'grill':     # ADR 0020: one line and the page link; the questions live on the page
-        return {'task': task.id, 'title': task.title, 'gate': gate, 'context': f'Grill ready: {clip(task.title, 150)}',
+        return {'task': task.id, 'title': shown_title(task, 200), 'gate': gate, 'context': f'Grill ready: {shown_title(task, 150)}',
                 'asks': [], 'files': [], 'refs': refs(task, first=task.artifacts.get('grill-page'))}
     verb, go, change = verbs[gate]
-    ask = {'question': _fit(verb, task.title),
+    ask = {'question': _fit(verb, task),
            'options': [dict(zip(('label', 'detail'), o.split(' | '))) for o in (go, change, 'Hold | not now')], 'recommended': 0}
     session = f'\nSession to open: {task.session_name(task.primary)}' if task.primary else ''
-    return {'task': task.id, 'title': task.title, 'gate': gate, 'context': f'{clip(task.title, 150)}\nStep: {gate}.{session}',
+    return {'task': task.id, 'title': shown_title(task, 200), 'gate': gate, 'context': f'{shown_title(task, 150)}\nStep: {gate}.{session}',
             'asks': [ask], 'files': [], 'refs': refs(task)}
 
 
 def rework_card(task, reasons: tuple) -> dict:
     """#559: the task stopped after max_rework returns. What failed each time, then Send back / Hold / Close."""
     shown = ''.join(f'\n- {clip(scrub(r.splitlines()[0]), 70)}' for r in reasons[-3:])
-    ask = {'question': _fit('Send back', task.title).replace('Send back "', 'Send back or close "', 1),
+    ask = {'question': _fit('Send back or close', task),
            'options': [{'label': 'Send back', 'detail': 'the count starts again'}, {'label': 'Hold', 'detail': 'leave it stopped'},
                        {'label': 'Close', 'detail': 'drop the task'}], 'recommended': 0}
-    return {'task': task.id, 'title': task.title, 'gate': 'rework',
-            'context': f'Stopped after {len(reasons)} tries: {clip(scrub(task.title), 80)}{shown}', 'asks': [ask], 'files': [], 'refs': refs(task)}
+    return {'task': task.id, 'title': shown_title(task, 200), 'gate': 'rework',
+            'context': f'Stopped after {len(reasons)} tries: {shown_title(task, 80)}{shown}', 'asks': [ask], 'files': [], 'refs': refs(task)}
 
 
 def refs(task, first=None) -> list:
@@ -71,9 +77,9 @@ def refs(task, first=None) -> list:
     return out
 
 
-def _fit(verb: str, title: str) -> str:
+def _fit(verb: str, task) -> str:
     room = MAX_QUESTION - len(verb) - 4
-    return f'{verb} "{clip(title, room)}"?'
+    return f'{verb} "{shown_title(task, room)}"?'
 
 
 def path_for(outbox: Path, task, kind: str = '') -> Path:
@@ -100,8 +106,8 @@ def stuck_card(task, ref, machine: str, prompt: str) -> dict:
            'options': [{'label': 'Open session', 'detail': 'answer the prompt there'},
                        {'label': 'Stop worker', 'detail': 'I will restart it myself'}, {'label': 'Hold', 'detail': 'not now'}],
            'recommended': 0}
-    return {'task': task.id, 'title': task.title, 'gate': 'stuck',
-            'context': f'{clip(task.title, 80)}\nWorker {ref.role} on {machine} shows: {shown}\nSession to open: {task.session_name(ref)}',
+    return {'task': task.id, 'title': shown_title(task, 200), 'gate': 'stuck',
+            'context': f'{shown_title(task, 80)}\nWorker {ref.role} on {machine} shows: {shown}\nSession to open: {task.session_name(ref)}',
             'asks': [ask], 'files': [], 'refs': [f'https://github.com/{task.repo}/issues/{task.number}']}
 
 
@@ -109,16 +115,17 @@ def report_card(task, text: str, report_file: Path) -> dict:
     """A relayed worker report: the first line is the card, the full report is attached as a file, refs come from the Refs: line."""
     body, refs = fmt.split_refs(text)
     first = next(l.strip() for l in body.splitlines() if l.strip())
-    return {'task': task.id, 'title': task.title, 'gate': None, 'context': clip(first, MAX_CONTEXT), 'asks': [],
+    return {'task': task.id, 'title': shown_title(task, 200), 'gate': None, 'context': clip(first, MAX_CONTEXT), 'asks': [],
             'files': [str(report_file)], 'refs': [r.strip() for r in refs.split(':', 1)[1].split(',')] if refs else []}
 
 
-def write(outbox: Path, task, card: dict, limits: fmt.Limits = fmt.Limits(), kind: str = '') -> bool:
-    """Write the card; False when the same card is already there. Refuses a card Orca's lint would flag."""
+def write(outbox: Path, task, card: dict, limits: fmt.Limits = fmt.Limits(), kind: str = '') -> bool | list[str]:
+    """Write the card: True written, False when the same card is already there. A card Orca's lint would flag is not written and
+    its reasons come back as a list, never raised (#647: a refused card stopped the tick before the owner's page opened)."""
     card = name_repo(card, task.repo)
     problems = lint(card, limits)
     if problems:
-        raise CardError(f'{task.id}: ' + '; '.join(problems))
+        return problems
     path = path_for(outbox, task, kind)
     text = json.dumps(card, indent=1, sort_keys=True) + '\n'
     if path.exists() and path.read_text() == text:
