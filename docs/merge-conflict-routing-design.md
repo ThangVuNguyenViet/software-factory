@@ -4,6 +4,19 @@ When the dispatcher's merge of an approved head is refused because main conflict
 
 Size: small (one PR: `dispatcher/merge.py`, the Merge branch of `tick_task` in `bin/dispatch`, a message in `dispatcher/workers.py`, one sentence in `libexec/ship-merge`, tests). It builds as one ticket, this issue.
 
+## Already on main (ca1e02d, 6 Dec 2026, while this grill ran; #634 was closed as done)
+
+`merge.conflict(err)` spots a conflict by its words; `send_conflict` in `bin/dispatch` sends the conflict text to `task.implementor or task.primary` once per head (`conflict-<head12>: sent`), files no Fix issue, and the owner's Merge stands; `tests/test_dispatch_merge.py::test_a_conflict_with_main_goes_to_the_implementor_once_and_files_no_fix`. That covers the core of Q1 and Q4.
+
+**What the accepted answers still need (the follow-up ticket):**
+
+1. Q1: a head already sent still runs `bin/ship merge` every tick (a temporary worktree and a `git merge` each time) before `send_conflict` sees the key; the Merge branch should check `conflict-<head12>` first and only wait.
+2. Q2: the message does not say "do not run the merge command", and `libexec/ship-merge`'s text still tells the worker to run it again; both should say the worker pushes and the dispatcher merges the new head.
+3. Q3: a gone implementor gets a `workers.send` it never reads; `workers.choose` should start a fresh build session (briefed with the conflict, promoted) when it is gone.
+4. Q4 detail: the conflict text is the 300-character clipped `MergeError`, so a long file list is cut; pass the full stderr to the message.
+
+The rest of this document is the full design; the interfaces below name `ConflictError`, but the follow-up may keep main's `merge.conflict` predicate and add only the four points above.
+
 ## Terms
 
 - **Conflict**: the merge refused because main cannot be merged into the PR's branch without a hand-resolved conflict; nothing merged, nothing pushed. _Avoid_: merge failure, tick error.
