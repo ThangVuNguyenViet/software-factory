@@ -132,6 +132,9 @@ def main():
         return 0
     blocked = None
     for words in commands(command):
+        if words[0] == 'cd' and len(words) > 1:      # `cd <workspace> && git worktree remove .`
+            cwd = os.path.join(cwd, os.path.expanduser(words[1]))
+            continue
         removing = removal(words, cwd)
         workspace = removing and open_task_refusal(*removing)
         if workspace:

@@ -13,6 +13,7 @@ model state; gh is a fake that answers the issue's state and the branch's merged
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -92,7 +93,7 @@ class WorkspaceModel(unittest.TestCase):
 
     def env(self, v):
         """The fake GitHub for model state v: issue #7 open while the task is, the branch's PR merged once the doc PR is."""
-        return {'WT_CAP_GH': str(self.gh), 'OPEN_ISSUES': '7' if v['task'] == 'open' else '',
+        return {'WT_CAP_GH': str(self.gh), 'WT_CAP_ORCA': shutil.which('false'), 'OPEN_ISSUES': '7' if v['task'] == 'open' else '',
                 'MERGED_BRANCH': 'remote-7-grill' if v['docpr'] == 'merged' else ''}
 
     def cleanup_removes(self, v):

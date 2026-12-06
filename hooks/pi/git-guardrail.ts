@@ -139,8 +139,14 @@ function wtCap(env: Record<string, string | undefined>): string {
 
 /** The block message when this command removes an open dispatcher task's workspace, else null. */
 export function workspaceBlock(command: string, cwd: string, env: Record<string, string | undefined> = process.env): string | null {
+  let here = cwd;
   for (const words of commands(command)) {
-    const found = removal(words, cwd);
+    if (words[0] === "cd" && words.length > 1) {   // `cd <workspace> && git worktree remove .`
+      const dir = words[1].startsWith("~/") ? join(homedir(), words[1].slice(2)) : words[1];
+      here = isAbsolute(dir) ? dir : join(here, dir);
+      continue;
+    }
+    const found = removal(words, here);
     if (!found) continue;
     const [selector, machine] = found;
     const done = spawnSync(wtCap(env), ["--open-task", selector, ...(machine ? ["--environment", machine] : [])],

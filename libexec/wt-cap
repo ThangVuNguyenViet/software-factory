@@ -15,10 +15,12 @@ Any other worktree goes only when its branch's PR is merged on GitHub. Either wa
 branch). Anything else is refused with the reason on its own line, never deleted: uncommitted files, unpushed commits, no merged
 PR, no upstream and not in the default branch. The main worktree and the one you run it from are never touched.
 --open-task SELECTOR: the hooks' check (hooks/claude/git-guardrail, hooks/pi/git-guardrail.ts) before a hand removal. SELECTOR is
-an `orca worktree rm` selector (path:P, name:N, branch:B, id:R::P) or a bare path; --environment names another machine, whose
-folders are read by name only. Prints "<owner/repo#n>\t<checkout>" and exits 0 when it is an open (or unreadable) task's workspace;
+an `orca worktree rm` selector (path:, name:, branch:, id:, issue:, identity:, folder:) or a bare path; --environment names the
+machine. A folder here is read by its name and branch, and `orca worktree show` (WT_CAP_ORCA replaces it) resolves any selector to its
+folder, branch and repo, on another machine too. Prints "<owner/repo#n>\t<checkout>" and exits 0 when it is an open (or unreadable) task's workspace;
 exits 1, printing nothing, otherwise. The repos come from the checkout's origin, else dispatcher.yaml (WT_CAP_REPOS overrides).
---save-leftovers DIR: a finished worktree (task closed, or PR merged) that still has uncommitted files (a worker's leftovers) is deleted too,
+--save-leftovers DIR: a finished worktree (task closed, or PR merged) that still has uncommitted files (a worker's leftovers), and no
+unpushed commits, is deleted too,
 after its changes are saved to DIR/<branch>-<time>.patch (git diff HEAD, untracked files included): the owner's rule is that a
 task's worktree goes as soon as its PR merges (4 Dec 2026), and nothing is lost.
 --dry-run prints `would delete` lines and changes nothing. --cap N (default WT_CAP, else 12) makes it report `over cap` when the
@@ -143,6 +145,8 @@ def judge(repo, path, branch, base, task_state=task_state, holds=(), repos=None)
     if any(h in tasks or ('#' not in h and inside(h, path)) for h in holds):
         return 'page waits'
     if git(path, 'status', '--porcelain').stdout.strip():
+        if git(path, 'rev-parse', '--verify', '-q', '@{u}').returncode == 0 and git(path, 'log', '@{u}..').stdout.strip():
+            return 'uncommitted files and unpushed commits'    # the saved patch holds only the files, so this one is never forced
         if tasks:
             return CLOSED_LEFTOVERS[1]
         return CLOSED_LEFTOVERS[0] if pr_merged(repo, branch) else 'uncommitted files'
@@ -165,20 +169,37 @@ def state_holds(state):
     return wtcap.holds(Path(os.path.expanduser(state)))
 
 
+def orca_show(selector, environment=None):
+    """(path, branch, 'owner/name' or None) of the workspace Orca resolves SELECTOR to, on this machine or `environment`; None when it
+    resolves nothing (then `orca worktree rm` removes nothing either)."""
+    try:
+        done = subprocess.run([os.environ.get('WT_CAP_ORCA', 'orca'), 'worktree', 'show', '--worktree', selector, '--json',
+                               *(['--environment', environment] if environment else [])], capture_output=True, text=True, check=False, timeout=60)
+        wt = json.loads(done.stdout or '{}').get('result', {}).get('worktree') or {}
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+        return None
+    if not wt.get('path'):
+        return None
+    project = str(wt.get('projectId') or '')
+    return wt['path'], str(wt.get('branch') or '').removeprefix('refs/heads/'), project.split(':', 1)[1] if project.startswith('github:') else None
+
+
 def open_task(selector, environment=None):
     """(task id, checkout) when SELECTOR (an `orca worktree rm` selector or a path) is the workspace of an open dispatcher task, or of
-    one whose state cannot be read; else None. A folder on this machine is read by its folder name and branch, one on another
-    machine (--environment, not `local`) by its name only."""
+    one whose state cannot be read; else None. A folder on this machine is read by its folder name and branch; Orca resolves what the
+    selector names (issue:, identity:, folder:, a folder on another machine) to its folder, branch and repo."""
     kind, sep, value = selector.partition(':')
-    if not sep or kind not in ('path', 'name', 'branch', 'id'):
+    if not sep or kind not in ('path', 'name', 'branch', 'id', 'issue', 'identity', 'folder'):
         kind, value = 'path', selector
     if kind == 'id':
         kind, value = 'path', value.rpartition('::')[2]
     if not value:
         return None
-    names, repos, checkout = [value], known_repos(), None
+    names, repos, checkout = [], known_repos(), None
+    if kind in ('name', 'branch'):
+        names.append(value)
     if kind == 'path':
-        names = [os.path.basename(value.rstrip('/'))]
+        names.append(os.path.basename(value.rstrip('/')))
         here = not environment or environment == 'local'
         if here and os.path.isdir(value) and git(value, 'rev-parse', '--git-dir').returncode == 0:
             names.append(git(value, 'branch', '--show-current').stdout.strip())
@@ -186,6 +207,12 @@ def open_task(selector, environment=None):
             checkout = os.path.dirname(common) if common.endswith('.git') else None
             mine = origin_repo(value)
             repos = [mine] + [r for r in repos if r != mine] if mine else repos
+    shown = orca_show(selector, environment)
+    if shown:
+        path, branch, project = shown
+        names += [os.path.basename(path.rstrip('/')), branch]
+        cased = next((r for r in repos if project and r.lower() == project.lower()), project)
+        repos = [cased] + [r for r in repos if r != cased] if cased else repos
     for task in tasks_of(repos, *names):
         if task_state(task) != 'closed':
             return task, checkout or f'~/Workspace/{task.split("/")[1].partition("#")[0]}'
