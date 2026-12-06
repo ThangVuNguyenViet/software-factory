@@ -64,6 +64,22 @@ def lost(task: Task, config, rows: Optional[list], show: Callable, exists: Calla
     """'worker' | 'workspace' | None for the worker the task waits on (active). Orca's rows (gate.orca_rows) answer for a live session
     without another call; otherwise `show` (workers.status_or_gone, which follows the handed-on dispatches) says whether the session was
     stopped or is gone, and `exists(machine, path)` whether its workspace folder is still there. No rows (Orca cannot say): None."""
+    if rows is None:
+        return None
+    ref = active(task, config)
+    if ref is None:
+        return None
+    row = next((r for r in rows if r.get('dispatchId') == ref.dispatch), None)
+    if row is not None and row.get('liveness') == 'live':
+        return None             # a running session has its folder
+    st = show(ref)
+    if st.live:
+        return None
+    if st.stage == 'gone' or st.state in ENDED:
+        return 'worker'
+    path = workspace_path(st.workspace or (row or {}).get('workspace'))
+    if path and exists(ref.machine, path) is False:
+        return 'workspace'
     return None
 
 
