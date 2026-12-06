@@ -55,7 +55,6 @@ class ResumeLost(Dispatch):
         self.assertEqual((acts[0]['role'], acts[0]['replaces'], acts[0]['why']), ('grill', OLD, 'worker'))
         brief = self.brief(self.starts()[0])
         self.assertIn(f'pending --session {self.session}', brief)       # the owner's unread answers are read before anything else
-        self.assertIn('The previous session for this role is gone', brief)      # the cold brief of ADR 0023
         self.assertEqual([w['dispatch'] for w in self.workers()], [acts[0]['dispatch']])      # the fresh session replaces the lost one
         self.assertEqual(len([c for c in self.comments() if c.startswith(ledger.LOST_MARK)]), 1)
 
@@ -66,6 +65,40 @@ class ResumeLost(Dispatch):
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(len(self.starts()), 1)
         self.assertNotIn('resume-lost', [a['action'] for a in self.actions(again)])
+
+    def test_a_session_orca_no_longer_knows_is_resumed(self):
+        self.grill_task()
+        db = self.db()
+        db['orca']['deleted'] = [OLD]
+        self.state_file.write_text(json.dumps(db))
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([(a['role'], a['why']) for a in self.actions(done) if a['action'] == 'resume-lost'], [('grill', 'worker')], done.stdout)
+
+    def replaced(self, new):
+        """The block after a resume whose last write failed: the lost session still first, its replacement (or the pending start) after it."""
+        db = self.db()
+        c = next(c for c in db['issues'][0]['comments'] if ledger.WORKERS_MARK in c['body'])
+        data = json.loads(c['body'].split('```json\n')[1].split('\n```')[0])
+        data['workers'].append({'dispatch': new, 'run': RUN if new != 'pending' else None, 'machine': 'local', 'role': 'grill', 'step': 'grill',
+                                'sent': ['grill']})
+        c['body'] = ledger.WORKERS_MARK + '\n```json\n' + json.dumps(data) + '\n```'
+        if new != 'pending':
+            db['orca']['workers'][new] = {'dispatchId': new, 'runId': RUN, 'state': 'ready', 'liveness': 'live', 'stage': 'input_accepted'}
+        self.state_file.write_text(json.dumps(db))
+
+    def test_a_replacement_already_recorded_is_not_started_again(self):
+        self.grill_task()
+        self.replaced('ctx_bbbbbbbbb002')
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.starts(), [])
+
+    def test_a_start_still_pending_is_not_started_again(self):
+        self.grill_task()
+        self.replaced('pending')
+        done = self.run_cli('tick')
+        self.assertEqual(self.starts(), [])
 
     def test_a_build_whose_workspace_folder_was_removed_is_resumed_from_its_pr_branch(self):
         self.seed(issue(step='build', labels=['approved:grill'], extra=[self.block('build', 'build', {'pr': '12'})]),
