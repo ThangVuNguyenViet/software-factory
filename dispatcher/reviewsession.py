@@ -271,6 +271,11 @@ class session_lock:
         self.f.close()
 
 
+def sync_replies(session: Path, thread_file, pull: Optional[Callable[[], None]] = None, wait: bool = True) -> Optional[bool]:
+    """STUB(#717)"""
+    return sync_thread(session, thread_file)
+
+
 def set_hook(session: Path, argv: list, who: dict) -> None:
     """The page server runs argv + [session] on every saved Send; who says what the session is for."""
     _write(Path(session) / HOOK_FILE, {'argv': [*map(str, argv), str(session)]})

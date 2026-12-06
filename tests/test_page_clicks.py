@@ -112,6 +112,27 @@ class Pending(unittest.TestCase):
         self.assertEqual(st['finished']['note'], 'Merging.')
 
 
+class OneWriter(Pending):
+    """Critic of #732: the tick's reply sync wrote state.json outside the session lock, so a hook's answer written in between was lost
+    and the click handled again."""
+    def test_replies_wait_for_the_session_lock_and_never_overwrite_the_answer(self):
+        thread = self.dir / 'thread.json'
+        pulled = []
+
+        def pull():
+            pulled.append(1)
+            reviewsession.thread_add(thread, 'worker', 'because of X', '', 1)
+        save_click(self.session, 1, MERGE)
+        with reviewsession.session_lock(self.session):
+            self.assertIsNone(reviewsession.sync_replies(self.session, thread, pull, wait=False))   # the hook holds it: the tick leaves it
+        self.assertEqual(pulled, [])
+        reviewsession.handle_pending(self.session, thread, self.on_answer, lambda a, t: {'ok': True})
+        reviewsession.sync_replies(self.session, thread, pull, wait=False)
+        st = reviewsession.read_state(self.session)
+        self.assertEqual((st['finished']['note'], st['agent']['handled']), ('Merging.', 1))
+        self.assertIn('because of X', [m['text'] for m in st['questions'][0]['thread']])
+
+
 class AskBackstop(unittest.TestCase):
     def test_an_ask_click_left_unhandled_is_handled_by_the_tick_once(self):
         state = Path(tempfile.mkdtemp())
