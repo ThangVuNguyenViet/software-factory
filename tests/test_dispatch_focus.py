@@ -1,12 +1,10 @@
 """#551: a ready design session or review page opens on the Mac at once (`open <url>`, ADR 0021); a grill page on brother-vm is
 reached through an SSH tunnel held until the session ends (ADR 0020)."""
-import json
 import os
 import tempfile
-from pathlib import Path
 
 from tests.test_dispatch_tracer import FAKE_TOOL, REPO, Dispatch, issue
-from tests.test_dispatch_merge import HEAD1, pr
+from tests.test_dispatch_merge import pr
 
 URL = 'http://localhost:4317/?t=abc'
 

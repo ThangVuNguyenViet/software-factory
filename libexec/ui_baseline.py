@@ -14,7 +14,6 @@ to the PR branch (a fast-forward, no force); the caller merges the new head.
 """
 
 import json
-import re
 import shutil
 import subprocess
 import sys
@@ -91,7 +90,6 @@ def _in_worktree(pr, branch, base, head, worktree, source, git):
     images = actual_images(source) if source and source.is_dir() else []
     if not images:
         return {'head': None, 'note': f'no UI baseline change: no actual images in {source or PAIRS}'}
-    screens = [s['id'] for s in json.loads((wt / 'docs/ui/journeys.json').read_text()).get('screens', [])]
     touched = run('node', 'scripts/ui/affected-screens.mjs', '--json', '--base', f'origin/{base}', cwd=worktree)
     try:
         affected = set(json.loads(touched.stdout)['affected'])

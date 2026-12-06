@@ -1,7 +1,6 @@
 """libexec/push-guard (owner, 5 Dec 2026): in a product repo a push must come from a dispatcher task's branch (it names an open issue with
 a step: label); anything else is refused and told to use `dispatch file-change`. software-factory and repos outside dispatcher.yaml pass."""
 
-import json
 import os
 import subprocess
 import tempfile

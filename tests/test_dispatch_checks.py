@@ -181,7 +181,7 @@ class Relay(Dispatch):
 
 class CommentKept(Dispatch):
     def test_a_comment_whose_send_failed_is_not_in_the_thread(self):
-        import importlib.machinery, importlib.util, sys
+        import importlib.machinery, importlib.util
         loader = importlib.machinery.SourceFileLoader('dispatch_bin', str(Path(__file__).resolve().parent.parent / 'bin' / 'dispatch'))
         spec = importlib.util.spec_from_loader('dispatch_bin', loader)
         mod = importlib.util.module_from_spec(spec)

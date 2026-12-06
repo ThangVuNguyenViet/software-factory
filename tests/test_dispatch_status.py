@@ -1,5 +1,4 @@
 """#522: the launchd timer and `dispatch status`, driven through bin/dispatch with fake gh, orca and launchctl on PATH."""
-import json
 import plistlib
 import sys
 import unittest

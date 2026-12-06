@@ -7,8 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from tests.test_dispatch_frontdesk import ORCA_WITH_ITEMS  # noqa: E402
-from tests.test_dispatch_tracer import REPO, Dispatch, StuckPrompt, issue  # noqa: E402
+from tests.test_dispatch_tracer import REPO, StuckPrompt, issue  # noqa: E402
 from tests.test_dispatch_frontdesk import FrontDesk, mail  # noqa: E402
 
 CTX = 'ctx_abc123def456'

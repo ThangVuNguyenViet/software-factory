@@ -1,5 +1,4 @@
 """#562: GOD's memory as a dated wiki: migration of a flat MEMORY.md, the lint, and the weekly lint worker."""
-import json
 import subprocess
 import sys
 import tempfile

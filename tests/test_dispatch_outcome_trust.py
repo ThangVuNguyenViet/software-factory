@@ -54,7 +54,6 @@ class Outcome(unittest.TestCase):
         self.assertTrue(got[0][2].startswith('bad (CI failed on main at abc1234de: test'))
         self.run_at(1000 + 7 * DAY, commits=['Revert "x" This reverts commit abc1234def.'])
         self.assertEqual(len(self.bad), 1)                         # bad stays bad; one retro
-        o = Outcome()
         self.assertIn('reverted', outcome.reverted('a/b', 'abc1234def', 0, fake_gh(commits=['This reverts commit abc1234def.'])))
         self.assertIn('PR #20', outcome.later_fix('a/b', 7, '12', ['src/x.py'], 0, fake_gh(prs=[{'number': 20, 'title': 'fix x', 'files': [{'path': 'src/x.py'}]}])))
         self.assertIsNone(outcome.later_fix('a/b', 7, '12', ['src/x.py'], 0, fake_gh(prs=[{'number': 21, 'title': 'fix y', 'files': [{'path': 'y.py'}]}])))

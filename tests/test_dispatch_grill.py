@@ -5,7 +5,7 @@ import json
 import re
 import unittest
 
-from tests.test_dispatch_tracer import REPO, ROOT, Dispatch, issue, ui_block
+from tests.test_dispatch_tracer import REPO, ROOT, Dispatch, issue
 from dispatcher import cards, fmt, workers, ledger
 
 URL = 'http://localhost:4317/?t=abc'

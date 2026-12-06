@@ -97,7 +97,6 @@ def session_facts(session, machine: Optional[str] = None) -> dict:
         return {}
     out = {}
     visual = state.get('visual') if isinstance(state.get('visual'), dict) else {}
-    today = state.get('today') if isinstance(state.get('today'), dict) else {}
     if visual.get('kind') == 'prototype' and int(visual.get('version') or 0) >= 1:
         out['ui-session'] = 'prototype'
         out['prototype-shown'] = str(visual.get('version'))

@@ -9,8 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
-from dispatcher import cards, fmt, ledger, steps  # noqa: E402
-from test_dispatch_merge import HEAD1, block, issue, pr, worker  # noqa: E402
+from dispatcher import fmt, ledger, steps  # noqa: E402
+from test_dispatch_merge import block, issue, pr, worker  # noqa: E402
 from test_dispatch_frontdesk import ORCA_WITH_ITEMS  # noqa: E402
 from test_dispatch_tracer import REPO  # noqa: E402
 

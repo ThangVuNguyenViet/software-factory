@@ -1,5 +1,4 @@
 """The eligibility check: each rule, the decision model and its agent fallback, and the two places the owner reads the result."""
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,7 +6,6 @@ from types import SimpleNamespace
 from unittest import mock
 
 import eligibility as e
-import loop
 import run_loop
 
 SPEC = {'autostart': {'park': ['(?i)rate.?limit']}, 'eligibility': {'close_after_days': 60, 'model_calls': 2}}

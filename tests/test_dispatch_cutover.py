@@ -3,7 +3,6 @@
 Built from the ticket and docs/research/orca-dispatcher-facts-261204.md; the fakes are those of test_dispatch_tracer."""
 import json
 import os
-import subprocess
 import sys
 import unittest
 from pathlib import Path

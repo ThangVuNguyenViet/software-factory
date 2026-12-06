@@ -2,7 +2,6 @@
 precheck runs only when there is new feedback; its brief carries the notes; a claim it adds to the repo's wiki page is pointed to by the
 next brief for that repo."""
 
-import json
 import os
 import subprocess
 import sys

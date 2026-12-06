@@ -2,7 +2,6 @@
 for about one in five of the rest; its brief names the design and implementor sessions and the PR, sends lessons to GOD's wiki and the
 cause of any friction to `dispatch file-change`, and opens no PR; a retro task gets no retro."""
 
-import json
 import sys
 import unittest
 from pathlib import Path
@@ -10,8 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
-from dispatcher import ledger, retro  # noqa: E402
-from test_dispatch_merge import HEAD1, block, issue, pr, worker  # noqa: E402
+from dispatcher import retro  # noqa: E402
+from test_dispatch_merge import block, issue, pr, worker  # noqa: E402
 from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
 
 SENT_BACK = {'body': 'dispatch: merge-gate -> build: sent back', 'url': 'https://x/issues/7#issuecomment-9'}
