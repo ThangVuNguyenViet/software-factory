@@ -68,7 +68,8 @@
                                                                again with the prompts, SOUL and models of pinned factory commits; compare names
                                                                what a change broke and fixed (run it before a change to dispatcher.yaml, a brief
                                                                or the SOUL merges; --task records it for the PR head)
-  dispatch metrics [--since 7d] [--tasks]                       #652: per-repo metrics (Warp's four numbers, flow efficiency, first-time-right) and the biggest problems, JSON
+  dispatch metrics [--since 7d] [--tasks]                       #652: per-repo metrics (Warp's four numbers, flow efficiency, first-time-right), the biggest problems
+                                                               and (#679) the judge's labels per repo and its outliers (key judge), JSON
   dispatch weekly                                              #652: write the weekly metrics page now, file its three problems as step:grill issues, open it
   dispatch stats [--since 24h]                                 ticks, quiet ticks, wake-ups and sessions per task, classifier calls (dispatcher/gate.py)
 
