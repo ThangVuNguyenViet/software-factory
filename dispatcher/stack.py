@@ -226,12 +226,25 @@ def upkeep(task, tasks, gh, default_branch: str = 'main') -> Upkeep:
 
 
 def merge_waits(task, tasks, gh=None) -> Optional[str]:
-    """One line when this PR's base is still open (the owner merges bottom-up); None when it may merge."""
+    """One line when this PR must wait: its stack base is still open (the owner merges bottom-up), or any blocker of its ticket is still
+    open (ADR 0030: how PR #21 merged before PR #23). None when it may merge. The owner's Merge stands and runs once they are merged."""
     on = task.artifacts.get('stack-on')
-    if not on or task.artifacts.get('stack-retargeted'):
-        return None
-    if any(t.id == on for t in tasks):
+    if on and not task.artifacts.get('stack-retargeted') and any(t.id == on for t in tasks):
         return f'PR #{pr_of(task)} sits on {on} (PR #{task.artifacts.get("stack-base-pr")}), which is not merged yet: merge that one first.'
+    if gh is None:
+        return None
+    by_id = {t.id for t in tasks}
+    for ref in blockers(task, gh):
+        if ref == on and task.artifacts.get('stack-retargeted'):
+            continue
+        if ref not in by_id:
+            try:
+                state = gh('issue', 'view', ref.split('#')[1], '-R', ref.split('#')[0], '--json', 'state', '-q', '.state').strip()
+            except Exception:
+                state = 'OPEN'
+            if state.upper() == 'CLOSED':
+                continue
+        return f'PR #{pr_of(task)} is blocked by {ref}, which is still open: merge {ref} first.'
     return None
 
 

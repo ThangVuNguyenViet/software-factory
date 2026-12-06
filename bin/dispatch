@@ -1085,7 +1085,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             say(task, 'move', to=act.to)
         elif isinstance(act, steps.Merge):
             ledger.require_merge_allowed(task, task.docs_only)
-            waits = stack.merge_waits(task, tasks)
+            waits = stack.merge_waits(task, tasks, ledger.gh)
             if waits:                   # the owner merges bottom-up (ADR 0028); his Merge stands and runs once the base merges
                 say(task, 'wait', why=waits)
                 return 0
