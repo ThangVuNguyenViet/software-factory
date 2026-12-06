@@ -88,7 +88,13 @@ def check(text: str, limits: Limits = Limits()) -> list[str]:
         reasons.append('"Deep dive" line goes on the last Refs: line')
     if _opaque(body):
         reasons.append('an id, hash or path is outside the last Refs: line')
+    bare = BARE_NUMBER.findall(text)
+    if bare:     # owner, 6 Dec 2026: Orca links a bare #N to the chat's own repo, so recsys numbers opened carehub issues
+        reasons.append(f'name the repo with every number ({", ".join(sorted(set(bare))[:3])} -> carehub#1185, recsys#22)')
     return reasons
+
+
+BARE_NUMBER = re.compile(r'(?<![\w/.-])#\d+\b')
 
 
 def check_card(card: dict, limits: Limits = Limits()) -> list[str]:
