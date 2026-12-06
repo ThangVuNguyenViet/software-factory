@@ -44,6 +44,14 @@ _Avoid_: router, queue, drain loop, GOD (for this part)
 GOD's chat. It talks to the owner, puts owner-gate questions to them, and makes judgement calls; it does not schedule.
 _Avoid_: router, orchestrator, GOD (for the whole system)
 
+**Slice**:
+One behaviour change backed by one piece of evidence, built and declared on its own in a PR (a test with its red, a verification run, a formal check or a named exception).
+_Avoid_: ticket (a ticket may hold several slices), task
+
+**Red evidence**:
+The fact, read from git, that a test the PR adds failed at the commit that added it for the behaviour (not for a missing import or name) and passes at the head; the PR body's Red section names each test and its failing output.
+_Avoid_: test report, coverage
+
 **Verifier**:
 A fresh agent, never the author, that checks a PR's patch on the real app and reports a verdict for that patch.
 _Avoid_: critic, reviewer (when meaning this independent check)
