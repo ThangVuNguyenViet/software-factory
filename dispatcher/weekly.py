@@ -200,7 +200,7 @@ def gather(config, state, now: float, gh=None, small_max: int = 150, window: flo
         try:
             return issues(repo, since, gh, cache)
         except Exception as err:        # noqa: BLE001 - one unreadable repo leaves its row out, never the page
-            print(f'dispatch: weekly: {repo}: {str(err)[:200]}', flush=True)
+            print(f'dispatch: weekly: {repo}: {str(err)[:200]}', file=sys.stderr, flush=True)   # stdout is `dispatch metrics`' JSON
             return None
     with ThreadPoolExecutor(max_workers=4) as pool:
         per_repo = list(pool.map(read_repo, config.repos))
