@@ -1216,12 +1216,16 @@ def event_one(config, state: Path, text: str) -> tuple:
         subject = re.search(r'(?im)^subject:\s*(.*)$', text)
         noted = askrelay.note_status(state, mail['dispatch'], subject.group(1) if subject else text.strip().splitlines()[-1] if text.strip() else '')
         return {'action': 'event', 'type': 'status', 'handled': True, 'waiting': noted}, False
-    if mail['type'] == 'escalation' and askrelay.quiet_stop(state, mail['dispatch'], text):
+    verdict = askrelay.stop_verdict(state, mail['dispatch'], text) if mail['type'] == 'escalation' else 'other'
+    if verdict == 'quiet':
         return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True, 'why': 'the worker said it is waiting'}, False
     if mail['type'] == 'escalation':
         task, ref = frontdesk.owning(ledger.load(config.repos, config), mail['dispatch'])
         if askrelay.waits_for_owner(task, config):    # #605: the task already waits on an owner page; a stopped worker is no news
             return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True}, False
+        if verdict == 'ask' and ref is not None:      # sf#656: a first silent stop asks the worker once; a second one files below
+            askrelay.ask_stopped(state, task, ref)
+            return {'action': 'event', 'type': 'escalation', 'handled': True, 'asked': True}, False
         failure = fixes.classify(text, ref.role if ref else '')
         if failure is not None:                     # a known failure is handled here; anything else stays GOD's judgement
             failed(task, failure, text, ref, config, state)

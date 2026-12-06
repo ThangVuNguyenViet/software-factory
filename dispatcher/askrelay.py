@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import askpage, frontdesk, ledger
+from . import askpage, fixes, frontdesk, ledger, workers
 
 TYPES = 'ask,escalation,decision_gate,status'     # mail that needs a person, and a worker's "Waiting:" status; worker_done is the router's
 WAITING = re.compile(r'^\s*waiting\b', re.I)
@@ -41,9 +41,50 @@ def waiting(state: Path, dispatch: Optional[str], now: Optional[float] = None) -
     return (now or time.time()) - at < WAIT_HOURS * 3600
 
 
-def quiet_stop(state: Path, dispatch: Optional[str], text: str) -> bool:
-    """An Orca "Worker stopped without reporting" for a worker that said it is waiting on a long run: no news, dropped."""
-    return bool(STOPPED.search(text or '')) and waiting(state, dispatch)
+def _asked_file(state: Path, dispatch: str) -> Path:
+    return Path(state) / 'asked-stopped' / f'{dispatch}.json'
+
+
+def note_asked(state: Path, dispatch: str) -> None:
+    path = _asked_file(state, dispatch)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'at': time.time()}))
+
+
+def _asked(state: Path, dispatch: Optional[str], now: Optional[float] = None) -> bool:
+    try:
+        at = json.loads(_asked_file(state, dispatch or '').read_text())['at']
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return (now or time.time()) - at < WAIT_HOURS * 3600
+
+
+def stop_verdict(state: Path, dispatch: Optional[str], text: str, now: Optional[float] = None) -> str:
+    """What a stop report means (sf#656, owner 6 Dec 2026): 'quiet' (the worker sent a Waiting note in the last WAIT_HOURS: no news),
+    'ask' (no note and the worker not asked in the last WAIT_HOURS: ask it once), 'file' (asked already and silent again: the fix
+    path), or 'other' (not a stop report, or a stop with another failure in it: today's path)."""
+    if not (STOPPED.search(text or '') or fixes.NO_DONE.search(text or '')):
+        return 'other'
+    if waiting(state, dispatch, now):
+        return 'quiet'
+    failure = fixes.classify(text or '')
+    if failure is None or failure.kind != 'no-worker-done':
+        return 'other'
+    return 'file' if _asked(state, dispatch, now) else 'ask'
+
+
+ASK_STOPPED = ('Orca reports that your turn ended without worker_done. If you are waiting on a long run, send your Waiting note '
+               '(`orca orchestration send --type status --subject "Waiting: <what runs>" --body "<what you do when it ends>"`) and end '
+               'your turn. If you are done, send worker_done. If you are stuck, say why with `bin/dispatch ask` or an escalation.\n')
+
+
+def ask_stopped(state: Path, task, ref) -> None:
+    """Ask a worker whose turn ended with no Waiting note whether it waits, is done or is stuck; its answer is a fact, a guess is not."""
+    body = Path(state) / 'bounced' / f'{ref.dispatch}-stopped.md'
+    body.parent.mkdir(parents=True, exist_ok=True)
+    body.write_text(ASK_STOPPED)
+    workers.send(ref, 'Your turn ended without worker_done', body, task_id=task.id if task else None)
+    note_asked(state, ref.dispatch)
 
 
 def read_mail() -> list:
@@ -95,7 +136,11 @@ def relay(config, state: Path, mail: Optional[list] = None, argv: Optional[list]
             note_status(state, ctx.group(0) if ctx else None, str(msg.get('subject') or ''))
             continue
         if str(msg.get('type') or '') == 'escalation':
-            if quiet_stop(state, ctx.group(0) if ctx else None, text):
+            verdict = stop_verdict(state, ctx.group(0) if ctx else None, text)
+            if verdict == 'quiet':
+                continue
+            if verdict == 'ask' and ref is not None and not waits_for_owner(task, config):
+                ask_stopped(state, task, ref)
                 continue
             if on_escalation and not waits_for_owner(task, config):
                 on_escalation(task, ref, text)
