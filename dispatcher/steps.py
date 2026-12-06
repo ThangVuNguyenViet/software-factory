@@ -96,6 +96,7 @@ class Config:
         (acceptance test, 4 Dec 2026: a test repo listed first got the fix task and the wiki-lint worker)."""
         return next((r for r in self.repos if r.endswith('/software-factory')), self.repos[0] if self.repos else '')
     max_rework: int = 3               # returns to a step (failed verify, Send back) before the task stops for the owner (#559)
+    max_spend_usd: float = 0          # #652: USD a task may spend since the owner's last reset before it stops for him (0 = no cap)
 
     @property
     def agent(self) -> str:
