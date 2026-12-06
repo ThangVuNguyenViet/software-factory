@@ -293,6 +293,9 @@ class AskServer:
                     return self._send(404, b'not found', 'text/plain')
                 if rel in ('', 'index.html'):
                     return self._send(200, render_list(waiting(outer.state)).encode())
+                if rel == 'weekly':         # sf#652: the weekly metrics page (dispatcher/weekly.py)
+                    page = Path(outer.state) / 'weekly' / 'index.html'
+                    return self._send(200, page.read_bytes()) if page.is_file() else self._send(404, b'no weekly page yet', 'text/plain')
                 m = re.fullmatch(r'ask/([\w-]+)', rel)
                 ask = load(outer.state, m.group(1)) if m else None
                 if ask is None:
@@ -308,6 +311,10 @@ class AskServer:
 
             def do_POST(self):
                 rel = self._rel() or ''
+                if rel == 'weekly/open-in-orca':     # sf#652: the weekly page's Open in Orca button: the page in Orca's browser
+                    done = subprocess.run(['orca', 'tab', 'create', '--url', outer.url + 'weekly'], capture_output=True, text=True, check=False)
+                    out = {'ok': True} if done.returncode == 0 else {'ok': False, 'error': (done.stderr or done.stdout).strip()[:200]}
+                    return self._send(200 if out['ok'] else 409, json.dumps(out).encode(), 'application/json')
                 m = re.fullmatch(r'ask/([\w-]+)/(answer|open-worker)', rel)
                 if not m:
                     return self._send(404, b'not found', 'text/plain')

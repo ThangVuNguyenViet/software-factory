@@ -4,7 +4,7 @@ with --check on every machine in dispatcher.yaml and fixes drift (like dispatche
 Per machine: Pi extensions (symlinks from ~/.pi/agent/extensions into hooks/pi), the Claude Code git-guardrail hook in ~/.claude/settings.json,
 ~/AGENTS.md and the skills present (copied by dispatcher/sync.py, not here).
 Per repo in dispatcher.yaml (the machine's checkout, ~/Workspace/<name>): the AGENTS.md SDLC block (reported only: it is fixed by the
-sdlc-sync PR, ADR 0018), hooks/pre-push, /worktrees/ in .git/info/exclude, Orca worktree base <repo>/worktrees (orca project setup-update).
+sdlc-sync PR, ADR 0018), hooks/pre-push and hooks/prepare-commit-msg (#662: marks agent commits), /worktrees/ in .git/info/exclude, Orca worktree base <repo>/worktrees (orca project setup-update).
 Stdlib only: it runs on a machine whose Python has no yaml."""
 from __future__ import annotations
 
@@ -27,6 +27,14 @@ f="${{SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}}/hooks/pre-push"
 [ -x "$f" ] && exec "$f" "$@"
 exit 0
 '''
+COMMIT_MARK = 'software-factory prepare-commit-msg'
+COMMIT_HOOK = f'''#!/bin/sh
+# {COMMIT_MARK} (sf#662, installed by bin/sf-install): marks a commit made in an agent session. Remove this file to turn it off.
+f="${{SOFTWARE_FACTORY:-$HOME/Workspace/software-factory}}/hooks/prepare-commit-msg"
+[ -x "$f" ] && exec "$f" "$@"
+exit 0
+'''
+HOOKS = (('pre-push', PRE_PUSH_MARK, PRE_PUSH), ('prepare-commit-msg', COMMIT_MARK, COMMIT_HOOK))
 
 Item = Tuple[str, str, Optional[Callable[[], None]]]     # (what, why it differs, fix or None when it cannot be fixed here)
 
@@ -274,16 +282,22 @@ def repo_items(slug: str, setups: list, setups_error: str) -> List[Item]:
     if not (repo / '.git').exists():
         return [(f'{name}', f'not checked out at {repo}', None)]
     common = Path(_git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir') or repo / '.git')
-    hook = common / 'hooks' / 'pre-push'
-    if not hook.exists() or PRE_PUSH_MARK in hook.read_text():
-        if not hook.exists() or hook.read_text() != PRE_PUSH:
-            def fix_hook(hook=hook):
-                hook.parent.mkdir(parents=True, exist_ok=True)
-                hook.write_text(PRE_PUSH)
-                hook.chmod(0o755)
-            items.append((f'{name} hooks/pre-push', 'missing' if not hook.exists() else 'old', fix_hook))
-    else:
-        items.append((f'{name} hooks/pre-push', 'the clone has a pre-push hook of its own', None))
+    hooks_path = _git(repo, 'config', 'core.hooksPath')
+    for hook_name, mark, text in HOOKS:
+        hook = common / 'hooks' / hook_name
+        if hooks_path and hook_name == 'prepare-commit-msg':     # git never runs .git/hooks there (carehub: scripts/hooks); never written into the repo
+            items.append((f'{name} hooks/{hook_name}', f'core.hooksPath is {hooks_path}: git never runs .git/hooks, so agent commits there '
+                          'are not marked and the metrics count none of its commits as the owner\'s', None))
+            continue
+        if not hook.exists() or mark in hook.read_text():
+            if not hook.exists() or hook.read_text() != text:
+                def fix_hook(hook=hook, text=text):
+                    hook.parent.mkdir(parents=True, exist_ok=True)
+                    hook.write_text(text)
+                    hook.chmod(0o755)
+                items.append((f'{name} hooks/{hook_name}', 'missing' if not hook.exists() else 'old', fix_hook))
+        else:
+            items.append((f'{name} hooks/{hook_name}', f'the clone has a {hook_name} hook of its own', None))
     exclude = common / 'info' / 'exclude'
     if '/worktrees/' not in (exclude.read_text().split('\n') if exclude.exists() else []):
         def fix_exclude(exclude=exclude):
