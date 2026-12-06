@@ -1,7 +1,12 @@
 ---- MODULE Workspace ----
-\* A dispatcher task's workspace, its worker, its owner page and the owner's answer (sf#691).
-\* outside: libexec/wt-cap#judge - the git checks (dirty, unpushed) are folded into "removed"; merged-PR cleanup of a closed task is CloseTask
+\* A dispatcher task's workspace, its worker, its owner page and the owner's answer (sf#691, ADR 0030). Mode "today" is the flow before
+\* sf#701 (it breaks all three rules), "proposed" the flow after (it holds them): today.cfg and proposed.cfg. Checked, tied to the code
+\* and replayed by tests/test_workspace_model.py. Each action names the code it stands for; `statechart handlers` fails on a function
+\* that removes a workspace (`'worktree', 'rm'` / `'worktree', 'remove'`) and is in neither a handler nor an `outside` line.
+\* Left out: wt-cap's git checks (dirty, unpushed: such a workspace is kept, so it only removes less) and a waiting page holding a
+\* closed task's workspace ("page waits", tests/test_wt_cap.py), and a mistaken close and reopen (carehub#1135, sf#691 ticket 3).
 \* outside: loop/scripts/after_merge.py#cleanup - removes only after the PR merged and nothing is unpushed (task closing)
+\* outside: libexec/ui_baseline.py#_promote - its own throwaway worktree for a UI baseline, never a task's workspace
 EXTENDS TLC
 CONSTANT Mode            \* "today" or "proposed"
 VARIABLES task, docpr, worker, ws, page, answer
@@ -10,42 +15,47 @@ vars == <<task, docpr, worker, ws, page, answer>>
 Init == task = "open" /\ docpr = "none" /\ worker = "live" /\ ws = "present"
         /\ page = "up" /\ answer = "none"
 
-\* handler: (a grill worker merges its design doc PR before the task ends)
+\* a grill worker merges its design doc PR before the task ends (the worker's own `gh pr merge`)
 DocMerges == task = "open" /\ docpr = "none" /\ docpr' = "merged" /\ UNCHANGED <<task, worker, ws, page, answer>>
 
-\* handler: libexec/wt-cap#judge, dispatcher/wtcap.py#run (today: branch PR merged is enough; proposed: the task is closed)
+\* the cleanup on every tick (today: the branch's PR merged is enough; proposed: the task is closed)
+\* handler: libexec/wt-cap#judge, libexec/wt-cap#remove, dispatcher/wtcap.py#run
 WtCapRemoves == ws = "present" /\ (IF Mode = "today" THEN docpr = "merged" \/ task = "closed" ELSE task = "closed")
                 /\ ws' = "removed" /\ worker' = "gone"
                 /\ UNCHANGED <<task, docpr, page, answer>>
 
-\* handler: (a hand sweep by an agent: idle worker, clean, pushed; 6 Dec 07:04 UTC on brother-vm)
-SweepRemoves == Mode = "today" /\ ws = "present" /\ worker = "gone"
+\* handler: hooks/claude/git-guardrail#open_task_refusal, hooks/pi/git-guardrail.ts#workspaceBlock, libexec/wt-cap#open_task
+\* (a hand sweep by an agent: idle worker, clean, pushed; 6 Dec 07:04 UTC on brother-vm; proposed: the hook refuses it while the task is open)
+SweepRemoves == ws = "present" /\ worker = "gone" /\ (Mode = "today" \/ task = "closed")
                 /\ ws' = "removed" /\ UNCHANGED <<task, docpr, worker, page, answer>>
 
-\* handler: dispatcher/workers.py#stop, bin/dispatch#end_sessions (also an audit close, a crash, an owner close in Orca)
+\* also an audit close, a crash, an owner close in Orca
+\* handler: dispatcher/workers.py#stop, bin/dispatch#end_sessions
 \* today a page served on the Mac from the worker's terminal dies with it
 WorkerEnds == worker = "live" /\ worker' = "gone"
               /\ UNCHANGED <<task, docpr, ws, page, answer>>
 
-\* handler: dispatcher/focus.py#tunnel (the Mac's ssh tunnel to a VM page drops: sleep, network, ServerAlive), or the Mac terminal that served the page closes
+\* the Mac's ssh tunnel to a VM page drops (sleep, network, ServerAlive), or the Mac terminal that served the page closes
+\* handler: dispatcher/focus.py#tunnel
 PageDies == page = "up" /\ page' = "dead" /\ UNCHANGED <<task, docpr, worker, ws, answer>>
 
-\* handler: (proposed) the tick's page keeper: serve the session folder again, reopen the tunnel
+\* (proposed, sf#691 ticket 1) the tick's page keeper: serve the session folder again, reopen the tunnel
 KeeperRestores == Mode = "proposed" /\ task = "open" /\ page = "dead"
                   /\ page' = "up" /\ UNCHANGED <<task, docpr, worker, ws, answer>>
 
-\* handler: grill-with-ui server.mjs (Send to Agent writes events.jsonl)
+\* grill-with-ui's server.mjs: Send to Agent writes events.jsonl (outside this repo)
 OwnerAnswers == task = "open" /\ answer = "none" /\ page = "up"
                 /\ answer' = (IF worker = "live" THEN "heard" ELSE "unheard")
                 /\ UNCHANGED <<task, docpr, worker, ws, page>>
 
-\* handler: (proposed) the tick resumes a fresh worker from the pushed branch; it drains the page's pending sends
+\* (proposed, sf#691 ticket 3) the tick resumes a fresh worker from the pushed branch; it drains the page's pending sends
 Resume == Mode = "proposed" /\ task = "open" /\ worker = "gone"
           /\ worker' = "live" /\ ws' = "present"
           /\ answer' = (IF answer = "unheard" THEN "heard" ELSE answer)
           /\ UNCHANGED <<task, docpr, page>>
 
-\* handler: bin/dispatch#end_sessions (merged and closed), the owner's Close
+\* merged and closed, or the owner's Close
+\* handler: bin/dispatch#end_sessions
 CloseTask == task = "open" /\ task' = "closed" /\ worker' = "gone" /\ UNCHANGED <<docpr, ws, page, answer>>
 
 Done == task = "closed" /\ ws = "removed" /\ UNCHANGED vars
