@@ -104,6 +104,17 @@ class UpdateCode(Host):
         self.assertFalse(host.update_code(work))
         self.assertEqual((work / 'a').read_text(), 'local')
 
+    def test_bind_runs_ignores_a_worker_that_cannot_coordinate_its_own_run(self):
+        import types
+        from unittest import mock
+        cfg = types.SimpleNamespace(machines={'m': types.SimpleNamespace(run='run_1')})
+        bad = types.SimpleNamespace(returncode=1, stderr='error: worker_cannot_coordinate_own_run', stdout='')
+        with mock.patch.object(host.subprocess, 'run', return_value=bad):
+            self.assertEqual(host.bind_runs(cfg), [])
+        other = types.SimpleNamespace(returncode=1, stderr='boom', stdout='')
+        with mock.patch.object(host.subprocess, 'run', return_value=other):
+            self.assertEqual(len(host.bind_runs(cfg)), 1)
+
     def test_the_loop_restarts_when_main_moved(self):
         self.orca_env(ORCA_TERMINAL_HANDLE='term_1')
         restarted = []
