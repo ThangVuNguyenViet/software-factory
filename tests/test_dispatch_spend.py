@@ -66,5 +66,45 @@ class SpendLine(unittest.TestCase):
         self.assertEqual(metrics.parse_spend(line), [('abc', 'brother-vm', 'pi claude-opus-5-5', 1500, 0.25)])
 
 
+class ClaudeCodeSpend(unittest.TestCase):
+    """#662: a Claude Code session writes its Spend line too, from its own transcript (CLAUDE_CODE_SESSION_ID, under the config dir's
+    projects/), priced per model with Pi's table (USD per million tokens: Opus 5.5 4 in, 20 out, 0.2 cache read, 5 cache write for 5
+    minutes; a one-hour cache write is twice the input price). Worked by hand: Opus $0.066 + $0.02, Sonnet $0.014, Haiku (a subagent) $0.01."""
+
+    def test_the_line_from_a_claude_code_transcript(self):
+        def assistant(mid, model, out, inp=0, read=0, write5=0, write1h=0):
+            return {'type': 'assistant', 'sessionId': 'c1', 'message': {'id': mid, 'model': model, 'role': 'assistant', 'usage': {
+                'input_tokens': inp, 'output_tokens': out, 'cache_read_input_tokens': read, 'cache_creation_input_tokens': write5 + write1h,
+                'cache_creation': {'ephemeral_5m_input_tokens': write5, 'ephemeral_1h_input_tokens': write1h}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / 'projects' / '-home-me-repo'
+            (folder / 'c1' / 'subagents').mkdir(parents=True)
+            m1 = assistant('m1', 'claude-opus-5-5', 2000, inp=1000, read=10000, write5=4000)
+            (folder / 'c1.jsonl').write_text('\n'.join(json.dumps(e) for e in [
+                {'type': 'user', 'sessionId': 'c1', 'message': {'role': 'user', 'content': 'go'}},
+                m1, m1,                                                       # one reply logged once per content block: counted once
+                assistant('m2', 'claude-opus-5-5', 1000),
+                assistant('m3', 'claude-sonnet-5-5', 1000, write1h=1000),
+                assistant('m0', '<synthetic>', 0),
+            ]) + '\n')
+            (folder / 'c1' / 'subagents' / 'agent-a.jsonl').write_text(json.dumps(assistant('m4', 'claude-haiku-5-5', 20000)) + '\n')
+            env = {'CLAUDECODE': '1', 'CLAUDE_CODE_SESSION_ID': 'c1', 'CLAUDE_CONFIG_DIR': tmp}
+            self.assertEqual(metrics.session_spend(env, 'mac'),
+                             'Spend: session c1 on mac (claude-code claude-opus-5-5): 40,000 tokens, $0.11 in this session so far.')
+            self.assertEqual(metrics.session_spend({**env, 'CLAUDE_CODE_SESSION_ID': 'gone'}, 'mac'), '')   # no transcript, no line
+        self.assertEqual(metrics.session_spend({}, 'mac'), '')
+
+    def test_a_pi_session_still_writes_its_own_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'x_abc.jsonl'
+            usage = {'input': 100, 'output': 400, 'cacheRead': 0, 'cacheWrite': 0, 'totalTokens': 500, 'cost': {'total': 0.5}}
+            path.write_text('\n'.join(json.dumps(e) for e in [
+                {'type': 'session', 'id': 'abc'},
+                {'type': 'message', 'id': 'm1', 'message': {'role': 'assistant', 'model': 'claude-opus-5-5', 'provider': 'anthropic', 'usage': usage}},
+            ]) + '\n')
+            self.assertEqual(metrics.session_spend({'PI_SESSION_FILE': str(path), 'CLAUDECODE': '1', 'CLAUDE_CODE_SESSION_ID': 'c1'}, 'vm'),
+                             'Spend: session abc on vm (pi claude-opus-5-5): 500 tokens, $0.50 in this session so far.')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -88,6 +88,16 @@ def spend_line(session_file, machine: str) -> str:
             f'{got.get("totalTokens", 0):,} tokens, ${got.get("cost", 0.0):.2f} in this session so far.')
 
 
+def session_spend(env, machine: str) -> str:
+    """Red: not built yet (#662)."""
+    return ''
+
+
+def owner_commits(commits):
+    """Red: not built yet (#662)."""
+    return None
+
+
 def _union(intervals: Iterable[tuple]) -> List[tuple]:
     out = []
     for a, b in sorted(i for i in intervals if i[1] > i[0]):

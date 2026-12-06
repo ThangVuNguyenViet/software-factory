@@ -84,6 +84,16 @@ class Install(unittest.TestCase):
                       [json.loads(l) for l in self.log.read_text().splitlines()])
         self.assertIn('drift: gone: not checked out', done.stdout)
 
+    def test_every_clone_marks_agent_commits(self):
+        """#662: a one-line prepare-commit-msg runs software-factory's hooks/prepare-commit-msg, which marks an agent session's commits."""
+        self.assertIn('app hooks/prepare-commit-msg: missing', self.run_install('--check').stdout)
+        self.run_install()
+        hook = self.repo / '.git' / 'hooks' / 'prepare-commit-msg'
+        self.assertIn('software-factory prepare-commit-msg', hook.read_text())
+        self.assertIn('hooks/prepare-commit-msg', hook.read_text())
+        self.assertTrue(os.access(hook, os.X_OK))
+        self.assertNotIn('prepare-commit-msg', self.run_install('--check').stdout)
+
     def test_a_second_run_changes_nothing_and_a_repointed_link_is_repaired(self):
         self.run_install()
         self.setups.write_text(json.dumps({'result': {'setups': [{'id': 's1', 'path': str(self.repo), 'worktreeBasePath': str(self.repo / 'worktrees')}]}}))

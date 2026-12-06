@@ -1,0 +1,84 @@
+"""#662: owner-vs-agent commit attribution for Autonomy. An agent session's commits carry an `Agent:` trailer (hooks/prepare-commit-msg,
+installed in every clone by bin/sf-install); a merged PR with a commit of the owner's own (no agent mark) does not count as autonomous.
+The hook is run by real git in a temp repo; the counts are worked by hand from gh's commit list."""
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'tests'))
+from dispatcher import metrics  # noqa: E402
+from test_dispatch_metrics import A, A_STARTS, B, B_STARTS, GATES, T0  # noqa: E402
+
+AGENT_ENV = ('AI_AGENT', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'PI_CODING_AGENT', 'PI_SESSION_ID', 'ORCA_AGENT_LAUNCH')
+
+
+def commit(headline, body=''):
+    return {'oid': headline[:7], 'messageHeadline': headline, 'messageBody': body}
+
+
+class Hook(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        self.git('init', '-q')
+        self.git('config', 'user.email', 'o@x')
+        self.git('config', 'user.name', 'o')
+        self.git('config', 'core.hooksPath', str(ROOT / 'hooks'))
+
+    def git(self, *args, env=None):
+        base = {k: v for k, v in os.environ.items() if k not in AGENT_ENV}
+        return subprocess.run(['git', '-C', str(self.repo), *args], capture_output=True, text=True, check=True, env={**base, **(env or {})}).stdout
+
+    def message(self, env, name):
+        (self.repo / name).write_text(name)
+        self.git('add', name)
+        self.git('commit', '-q', '-m', f'add {name}', env=env)
+        return self.git('log', '-1', '--format=%B').strip()
+
+    def test_an_agent_sessions_commit_carries_its_harness_and_session(self):
+        self.assertEqual(self.message({'AI_AGENT': 'pi', 'PI_SESSION_ID': 'p1'}, 'a'), 'add a\n\nAgent: pi p1')
+        self.assertEqual(self.message({'CLAUDECODE': '1', 'AI_AGENT': 'claude-code', 'CLAUDE_CODE_SESSION_ID': 'c1'}, 'b'),
+                         'add b\n\nAgent: claude-code c1')
+        self.assertEqual(self.message({'ORCA_AGENT_LAUNCH': 'l1'}, 'c'), 'add c\n\nAgent: orca l1')    # an Orca agent with no harness variable
+
+    def test_the_owners_own_commit_has_no_mark(self):
+        self.assertEqual(self.message({}, 'd'), 'add d')
+
+
+class OwnerCommits(unittest.TestCase):
+    def test_commits_without_an_agent_mark_are_the_owners(self):
+        commits = [commit('Red: a test', 'Agent: pi p1'),
+                   commit('Fix the copy'),                                                       # the owner's, from his terminal
+                   commit('Merge origin/main'),                                                  # a merge brings no change of its own
+                   commit('Build it', 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'),  # Claude Code's own mark
+                   commit('Tidy', 'Agent: claude-code c1')]
+        self.assertEqual(metrics.owner_commits(commits), 1)
+
+    def test_a_pr_with_no_marked_commit_cannot_be_attributed(self):
+        # before the hook was installed every commit looks the same; such a PR keeps today's rule instead of counting as the owner's
+        self.assertIsNone(metrics.owner_commits([commit('Build it'), commit('Fix it')]))
+        self.assertIsNone(metrics.owner_commits([]))
+
+
+class Autonomy(unittest.TestCase):
+    def test_a_merge_with_an_owner_commit_is_not_autonomous(self):
+        a = metrics.task_facts({**A, 'repo': 'a/b'}, GATES, A_STARTS)
+        b = metrics.task_facts({**B, 'repo': 'a/b'}, GATES, B_STARTS)
+        self.assertEqual(metrics.repo_table([a, b], T0, T0 + 86400)['a/b']['autonomy'], 0.5)    # A was sent back, B was not
+        b['owner_commits'] = 0
+        self.assertEqual(metrics.repo_table([a, b], T0, T0 + 86400)['a/b']['autonomy'], 0.5)
+        b['owner_commits'] = 2                                      # the owner pushed two commits to B's PR himself
+        row = metrics.repo_table([a, b], T0, T0 + 86400)['a/b']
+        self.assertEqual(row['autonomy'], 0.0)
+        self.assertEqual(row['owner_commits'], 2)
+
+
+if __name__ == '__main__':
+    unittest.main()
