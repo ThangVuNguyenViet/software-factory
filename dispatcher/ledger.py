@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Optional, Tuple
 
-from . import retro as retromod, steps as stepmod, ui as uimod
+from . import retro as retromod, shouldfix as shouldfixmod, steps as stepmod, ui as uimod
 
 WORKERS_MARK = '<!-- dispatch:workers -->'
 DESIGN_ROLES = stepmod.DESIGN_ROLES
@@ -90,6 +90,7 @@ class Task:
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
     seen: str = ''                # what the tick read of the issue (updatedAt, labels, comment count, newest comment), for the change gate
     last_move: Tuple[str, ...] = ()   # (from, to, note) of the newest "dispatch: a -> b: note" comment: what changed, for a worker message
+    should_fix: Optional[dict] = None   # the critic's Should-Fix list the implementor recorded (dispatcher/shouldfix.py), filed after the merge
 
     @property
     def design(self) -> Optional[WorkerRef]:
@@ -300,7 +301,7 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
                        [w.__dict__ for w in workers], artifacts], default=str)     # the workers block is edited in place
     return replace(task, seen=seen, last_move=(moves[-1].group(1), moves[-1].group(2), moves[-1].group(3).strip()[:600]) if moves else (), workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
                    ui=uimod.from_artifacts(artifacts),
-                   states=parse_states(comments), asks=asks, ask_answers=answered)
+                   states=parse_states(comments), asks=asks, ask_answers=answered, should_fix=shouldfixmod.parse(comments))
 
 
 FIELDS = 'number,title,body,labels,comments,updatedAt'

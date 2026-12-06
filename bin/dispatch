@@ -56,6 +56,14 @@
                                                                the product repos' pre-push hook (libexec/push-guard) refuses any other push
   dispatch dream [--pending|--brief|--done]                    the nightly "GOD dream" automation: --pending is its precheck (exit 0 only on new owner
                                                                feedback), --brief its prompt, --done stamps the run (dispatcher/feedback.py)
+  dispatch should-fix <task> [--pr N] (--manifest F | --item "P2 | what | where" ...)
+                                                               the critic's Should-Fix list goes on the issue; when the PR merges the dispatcher
+                                                               files each as an issue with its P0-P3 label, linked to the PR (#664)
+  dispatch bench freeze|run|compare [--base REF] [--head REF] [--at REF] [--task T]
+                                                               replay benchmarks (#661): the fixed past decisions in benchmarks/replay.jsonl asked
+                                                               again with the prompts, SOUL and models of pinned factory commits; compare names
+                                                               what a change broke and fixed (run it before a change to dispatcher.yaml, a brief
+                                                               or the SOUL merges; --task records it for the PR head)
   dispatch stats [--since 24h]                                 ticks, quiet ticks, wake-ups and sessions per task, classifier calls (dispatcher/gate.py)
 
 The tick's change gate (dispatcher/gate.py): a task whose fingerprint (issue, PR head, its workers' Orca state) is the same as at a quiet
@@ -86,7 +94,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, needsyou, route as routemod, sdlcsync, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askpage, bench, askrelay, cards, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -592,6 +600,11 @@ def after_merge(task, config, state, tasks):
         outcome.note_merge(state, task.id, task.repo, task.artifacts['pr'], files, kind, sent_back=bool(task.returns))
     except (ledger.GhError, KeyError, OSError) as err:
         print(f'dispatch: outcome: {task.id}: {err}', file=sys.stderr, flush=True)
+    try:
+        for url in shouldfix.file_all(task):        # #664: the critic's Should-Fix list, recorded by the implementor
+            say(task, 'should-fix-filed', issue=url)
+    except (ledger.GhError, KeyError, ValueError) as err:   # the task is closed now: the issue keeps the list and how many were filed (should-fix-filed)
+        print(f'dispatch: should-fix: {task.id}: {err}; the rest of the list on the issue is not filed', file=sys.stderr, flush=True)
     start_retro(task, config, state, tasks)
 
 
@@ -1452,6 +1465,61 @@ def test_evidence(config, task, args) -> int:
     return 0
 
 
+def bench_cmd(config, state: Path, args) -> int:
+    """#661: replay benchmarks (dispatcher/bench.py). compare --task records the result on the task for the commit it replayed."""
+    ask = lambda kind, model, system, text: classify.ask(state, 'bench', f'bench-{kind}', text, model=model, system=system)
+    try:
+        if args.what == 'freeze':
+            print(json.dumps({'added': bench.freeze(state, Path(args.suite), args.repo or config.repos), 'suite': args.suite}))
+            return 0
+        if args.what == 'run':
+            print(json.dumps(bench.run(state, Path(args.suite), Path(args.factory), args.at, ask), indent=1))
+            return 0
+        task = None
+        if args.task:
+            task = next((t for t in ledger.load([args.task.partition('#')[0]], config) if t.id == args.task), None)
+            if task is None:
+                print(f'dispatch: bench: {args.task} has no step label or is not open', file=sys.stderr)
+                return 2
+        got = bench.compare(state, Path(args.suite), Path(args.factory), args.base, args.head, ask)
+    except bench.BenchError as err:
+        print(f'dispatch: bench: {err}', file=sys.stderr)
+        return 2
+    got['line'] = bench.summary(got)
+    if task is not None:
+        ledger.record_artifacts(task, {'bench': got['line'], 'bench-head': got['head']['sha']})
+        pr = args.pr or task.artifacts.get('pr')
+        pr_head = prs.facts(task.repo, pr).get('headRefOid') if pr else None
+        if pr_head and pr_head != got['head']['sha']:
+            print(f'dispatch: note: replayed {got["head"]["sha"][:8]}, but PR #{pr} is at {pr_head[:8]}: push first, or run it again '
+                  'after the push, so the result counts for the PR head', file=sys.stderr)
+    print(json.dumps(got, indent=1))
+    return 0
+
+
+def should_fix(task, args) -> int:
+    """#664: the critic's Should-Fix list goes on the issue now; the dispatcher files each as an issue after the merge."""
+    try:
+        items = shouldfix.from_manifest(args.manifest) if args.manifest else []
+        items += [shouldfix.parse_item(x) for x in args.item]
+    except (OSError, ValueError) as err:
+        print(f'dispatch: should-fix refused: {err}', file=sys.stderr)
+        return 2
+    if not items:
+        print('dispatch: should-fix refused: no Should-Fix given (--manifest with a shouldFix list, or --item "P2 | what | where")',
+              file=sys.stderr)
+        return 2
+    pr = args.pr or task.artifacts.get('pr')
+    if not pr:
+        print('dispatch: should-fix refused: no PR: pass --pr', file=sys.stderr)
+        return 2
+    head = prs.facts(task.repo, pr).get('headRefOid')
+    wrote = shouldfix.record(task, str(pr), head, items)
+    print(json.dumps({'task': task.id, 'action': 'should-fix', 'items': len(items), 'recorded': wrote,
+                      'next': 'the dispatcher files each as an issue after the merge'}))
+    return 0
+
+
 def verify_failed(config, task, why: str) -> int:
     """The verifier found a problem: back to build along the on_fail edge. The move comment is the count's record."""
     step = config.step(task.step)
@@ -1509,6 +1577,11 @@ def main(argv=None) -> int:
     ap_done.add_argument('--review-page')
     ap_done.add_argument('--machine', default=None)
     ap_done.add_argument('--preview', help='prototype step: the url of the page that shows the prototype')
+    ap_sf = sub.add_parser('should-fix', help="the critic's Should-Fix list, filed as issues by the dispatcher after the merge (#664)")
+    ap_sf.add_argument('task')
+    ap_sf.add_argument('--pr', help='the PR number (default: the one recorded for the task)')
+    ap_sf.add_argument('--manifest', help="the critic's review-manifest.json (its shouldFix list: where, what, priority)")
+    ap_sf.add_argument('--item', action='append', default=[], help='one finding, "<P0-P3> | <what> | <where>"; repeat for more')
     ap_stats = sub.add_parser('stats')
     ap_stats.add_argument('--since', default='24h', help='how far back: 30m, 24h, 7d')
     ap_fc = sub.add_parser('file-change')
@@ -1538,6 +1611,16 @@ def main(argv=None) -> int:
     ap_sos = sub.add_parser('sessions', help='the open design sessions, for GOD to route an idea (ADR 0026)')
     ap_sos.add_argument('--open', action='store_true', required=True)
     ap_sos.add_argument('--repo')
+    ap_bench = sub.add_parser('bench', help='replay benchmarks: fixed past decisions asked again at pinned factory commits (#661)')
+    ap_bench.add_argument('what', choices=['freeze', 'run', 'compare'])
+    ap_bench.add_argument('--suite', default=str(Path(__file__).resolve().parent.parent / 'benchmarks' / 'replay.jsonl'))
+    ap_bench.add_argument('--factory', default=str(Path(__file__).resolve().parent.parent), help='the software-factory checkout whose commits are replayed')
+    ap_bench.add_argument('--at', default='HEAD', help='run: the commit whose prompts are asked')
+    ap_bench.add_argument('--base', default='origin/main', help='compare: the commit before the change')
+    ap_bench.add_argument('--head', default='HEAD', help='compare: the commit with the change')
+    ap_bench.add_argument('--task', help='compare: record the result on this task (owner/repo#n) for its PR head')
+    ap_bench.add_argument('--pr', help='compare --task: the PR number (default: the one recorded for the task); a head other than its head is said')
+    ap_bench.add_argument('--repo', action='append', default=[], help='freeze: only these repos (default: every repo in dispatcher.yaml)')
     sub.add_parser('replay-routes', help='ask every recorded routing decision again with the facts it saw and the current guidance')
     ap_rt = sub.add_parser('route', help="GOD's routing decision: send an idea to an open design session, or record a new one (ADR 0026)")
     ap_rt.add_argument('idea', help="the idea, in the owner's words")
@@ -1742,6 +1825,8 @@ def main(argv=None) -> int:
                               'deep_dives': routemod.open_deep_dives(Path(args.state), args.repo, workers.status_or_gone, config.warm_minutes)},
                              indent=1))
             return 0
+        if args.cmd == 'bench':
+            return bench_cmd(config, Path(args.state), args)
         if args.cmd == 'replay-routes':
             print(json.dumps(routemod.replay(Path(args.state), lambda text: classify.ask(Path(args.state), 'replay', 'route-replay', text)), indent=1))
             return 0
@@ -1840,6 +1925,12 @@ def main(argv=None) -> int:
                     print(f'dispatch: worker-done refused: run ~/Workspace/software-factory/bin/critic-decide --pr {task.repo}#{pr} '
                           '--decision big|small --why "<size and risk>" first; verify waits on it', file=sys.stderr)
                     return 2
+            if args.role == 'build' and pr and task.repo == config.home_repo:
+                hit = bench.watched([f.get('path', '') if isinstance(f, dict) else f for f in pr_files])
+                if hit and task.artifacts.get('bench-head') != prs.facts(task.repo, pr).get('headRefOid'):
+                    # #661: advisory, like every check here since 3 Dec 2026; the result goes on the task and the state comment
+                    print(f'dispatch: note: the PR changes {", ".join(hit[:4])} and no replay benchmark is recorded for its head: run '
+                          f'`bin/dispatch bench compare --task {task.id}` in the PR checkout before the merge', file=sys.stderr)
             # a VM worker that leaves out --machine still has its page fetched: the task's on:<machine> label says where it ran
             machine = args.machine or task.machine or 'local'
             found = {'pr': args.pr, 'review-page': args.review_page,
@@ -1850,6 +1941,8 @@ def main(argv=None) -> int:
             print(json.dumps({'task': task.id, 'action': 'worker-done', 'role': args.role}))
             tick_now(config, Path(args.state))
             return 0
+        if args.cmd == 'should-fix':
+            return should_fix(task, args)
         if args.cmd == 'test-evidence':
             return test_evidence(config, task, args)
         if args.cmd == 'design-check':
