@@ -40,8 +40,10 @@ class Check(unittest.TestCase):
         self.assertEqual(fmt.check(GOOD), [])
 
     def test_a_bare_number_names_its_repo(self):
-        self.assertTrue(any('name the repo' in r for r in fmt.check('Merged #1185 after the fix.')))
-        self.assertFalse(any('name the repo' in r for r in fmt.check('Merged carehub#1185 after the fix.\nRefs: Braise-Lab/carehub#1185')))
+        self.assertTrue(fmt.bare_numbers('Merged #1185 after the fix.'))
+        self.assertFalse(fmt.bare_numbers('Merged carehub#1185 after the fix.\nRefs: Braise-Lab/carehub#1185'))
+        # code's own text (a card built from an issue title) is never refused for it: sf#642, sf#644 raised tick errors
+        self.assertEqual(fmt.check('Waiting: Retro of recsys#18 (PR #22) found invariants'), [])
 
     def test_six_bullets_fail_and_five_pass(self):
         five = 'Done.\n\n' + '\n'.join(f'- fact {i}' for i in range(5))
