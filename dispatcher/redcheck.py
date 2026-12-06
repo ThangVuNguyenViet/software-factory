@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,6 +27,7 @@ class Result:
     notes: list = field(default_factory=list)
     slices: list = field(default_factory=list)
     no_test: list = field(default_factory=list)
+    evidence: list = field(default_factory=list)     # (kind, text): kind 'verification' (b) or 'formal' (c)
 
     @property
     def ok(self) -> bool:
@@ -46,6 +46,10 @@ def parse_body(body: str) -> Result:
         declared = re.match(r'\s*(?:[-*]\s*)?No test:\s*(.+)', line, re.I)
         if declared:
             out.no_test.append(declared.group(1).strip())
+            continue
+        kind = re.match(r'\s*(?:[-*]\s*)?(Verification run|Formal check):\s*(\S.*)', line, re.I)
+        if kind:
+            out.evidence.append(('verification' if kind.group(1).lower().startswith('verif') else 'formal', kind.group(2).strip()))
             continue
         if not in_red:
             continue
@@ -120,9 +124,10 @@ def failing_line(output: str) -> str:
 
 def check(repo_dir: str, body: str, base: str, head: str, run: Callable = sh) -> Result:
     result = parse_body(body)
-    if not result.slices and not result.no_test:
-        result.problems.append('the PR body has no Red section and no "No test: <tdd exception>" line: name each slice\'s test with the '
-                               'failing output it had at the commit that added it (a Red section), or declare "No test: prompt text|UI copy|config values|styling|layout"')
+    if not result.slices and not result.no_test and not result.evidence:
+        result.problems.append('the PR body declares no evidence: a Red section (each test the PR adds, with the failing output it had at the commit that '
+                               'added it), "Verification run: <what the repo verify skill drove>", "Formal check: <model and rules>", or '
+                               '"No test: prompt text|UI copy|config values|styling|layout" (the critic judges it). Ask "write nothing?" first')
         return result
     named, result.slices = result.slices, []
     for s in named:
@@ -163,4 +168,4 @@ def check(repo_dir: str, body: str, base: str, head: str, run: Callable = sh) ->
 
 
 def as_json(result: Result) -> str:
-    return json.dumps({'slices': result.slices, 'no_test': result.no_test, 'notes': result.notes, 'problems': result.problems}, indent=2)
+    return json.dumps({'slices': result.slices, 'evidence': result.evidence, 'no_test': result.no_test, 'notes': result.notes, 'problems': result.problems}, indent=2)
