@@ -45,7 +45,7 @@
   dispatch session "<owner request>" [--repo R] [--machine M]   GOD's walkthroughs, deep dives and research: one worker in the caller's (GOD's chat) Run,
                                                                briefed in his words, opened for him in Orca; no issue, steps or gates (sessions.jsonl)
   dispatch session-open <id> --url URL                         the session's page opens in the owner's Chrome
-  dispatch file-change "<what>" --repo R --from <session|ctx> [--file F]   a change out of a session becomes a step:grill issue (prints its url);
+  dispatch file-change "<what>" --repo R --from <session|ctx> [--file F] [--blocked-by #N]   a change out of a session becomes a step:grill issue (prints its url);
                                                                the product repos' pre-push hook (libexec/push-guard) refuses any other push
   dispatch dream [--pending|--brief|--done]                    the nightly "GOD dream" automation: --pending is its precheck (exit 0 only on new owner
                                                                feedback), --brief its prompt, --done stamps the run (dispatcher/feedback.py)
@@ -395,9 +395,68 @@ def stack_upkeep(task, tasks, state: Path):
         return task
     ref = task.implementor
     if ref is not None:
-        workers.message(task, ref, f'{task.id}: the stack base changed', up.text, state)
+        tell(task, ref, f'{task.id}: the stack base changed', up.text, state, 'stack')
     say(task, f'stack-{up.kind}', dispatch=ref.dispatch if ref else None)
     return ledger.record_artifacts(task, up.artifacts)
+
+
+def tell(task, ref, subject: str, text: str, state: Path, kind: str) -> None:
+    """A message to a running worker (the text goes in a brief file, as every send does)."""
+    msg = Path(state) / 'briefs' / f'{task.repo.replace("/", "__")}-{task.number}-{kind}.md'
+    msg.parent.mkdir(parents=True, exist_ok=True)
+    msg.write_text(text)
+    workers.send(ref, subject[:140], msg, task_id=task.id)
+
+
+PROSE = 'prose-linked-'
+
+
+def link_prose(task, tasks, config, state: Path, starting: bool = False):
+    """ADR 0030: a dependency written in words (the body, a person's or a session's comment) becomes GitHub's blocked-by link before any
+    build starts (`starting`: the tick is about to start it, maybe moved to build this very tick), so ADR 0028 waits or stacks on it like
+    any other edge. A build already running is told once; when the blocker is ready it gets the stack message, and its merge waits for
+    the blocker (stack.merge_waits)."""
+    step = config.step(task.step)
+    if not (starting or (step and step.role == 'build') or task.artifacts.get('pr')):
+        return task
+    ref = task.implementor if task.implementor and task.implementor.dispatch != ledger.PENDING else None
+    live = None
+    for on in stack.prose_blockers(task, ledger.gh):
+        via = stack.link(task, on, ledger.gh)
+        if via == 'section':
+            task = replace(task, body=stack.section_body(task.body, on, task.repo))
+        task = ledger.record_artifacts(task, {f'{PROSE}{on}': via})
+        told = False
+        if ref is not None and not starting:
+            if live is None:
+                try:
+                    live = workers.status_or_gone(ref).live
+                except workers.OrcaError:
+                    live = False
+            if live:
+                try:
+                    tell(task, ref, f'{task.id}: it now depends on {on}',
+                         f'Task {task.id}: its issue names {on} as a dependency, and the dispatcher linked it as blocked by {on} (ADR 0030). '
+                         f'When {on}\'s PR is ready you get a message to merge its branch and base your PR on it; this PR\'s merge waits '
+                         f'until {on} is merged.\n', state, 'prose-link')
+                    task = ledger.record_artifacts(task, {f'prose-told-{on}': '1'})
+                    told = True
+                except workers.OrcaError as err:
+                    say(task, 'error', why=f'could not tell {ref.dispatch} about {on}: {str(err)[:200]}')
+        say(task, 'link', on=on, via=via, told=told)
+    if ref is not None and not starting and not task.artifacts.get('stack-on') and any(k.startswith(PROSE) for k in task.artifacts):
+        plan = stack.plan(task, tasks, ledger.gh)        # the blocker of a running build became ready: stack on it now
+        if plan.kind == 'stack':
+            task = ledger.record_artifacts(task, stack.artifacts(plan))
+            pr = stack.pr_of(task)
+            try:
+                tell(task, ref, f'{task.id}: stack on {plan.on}', stack.brief(task) + (
+                    f'Your PR #{pr} is open already: merge origin/{plan.branch} into your branch and run `gh pr edit {pr} -R {task.repo} '
+                    f'--base {plan.branch}`.\n' if pr else ''), state, 'stack')
+            except workers.OrcaError as err:
+                say(task, 'error', why=f'could not tell {ref.dispatch} to stack on {plan.on}: {str(err)[:200]}')
+            say(task, 'stack', on=plan.on, branch=plan.branch, dispatch=ref.dispatch)
+    return task
 
 
 def merge_fails_key(task) -> str:
@@ -1100,6 +1159,7 @@ def tick_task(task, config, state, tasks=()) -> int:
     if not dryrun.active():
         owner_asks(task, state)
         task = stack_upkeep(task, tasks, state)
+        task = link_prose(task, tasks, config, state)
     primary = task.primary if task.primary and task.primary.dispatch != ledger.PENDING else None
     primary_status = workers.status_or_gone(primary) if primary else None
     if primary_status and primary_status.awaiting_agent:
@@ -1133,7 +1193,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             say(task, 'move', to=act.to)
         elif isinstance(act, steps.Merge):
             ledger.require_merge_allowed(task, task.docs_only)
-            waits = stack.merge_waits(task, tasks)
+            waits = stack.merge_waits(task, tasks, ledger.gh)
             if waits:                   # the owner merges bottom-up (ADR 0028); his Merge stands and runs once the base merges
                 say(task, 'wait', why=waits)
                 return 0
@@ -1178,6 +1238,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             return 0
         elif isinstance(act, steps.StartWorker):
             if act.role == 'build' and not task.artifacts.get('pr') and not task.artifacts.get('stack-on') and not dryrun.active():
+                task = link_prose(task, tasks, config, state, starting=True)   # ADR 0030: moved to build this tick, linked before it starts
                 plan = stack.plan(task, tasks, ledger.gh)      # ADR 0028: a blocked ticket starts when its blocker is ready, stacked on it
                 if plan.kind == 'wait':
                     say(task, 'wait', why=plan.why)
@@ -1561,6 +1622,7 @@ def main(argv=None) -> int:
     ap_fc.add_argument('--from', dest='origin', required=True, help='the session or worker it came from (session id, ctx_..., or a note)')
     ap_fc.add_argument('--file', action='append', default=[], help='notes or a screenshot to attach (a path; repeat for more)')
     ap_fc.add_argument('--parent', type=int, default=None, help='a design session files an approved addition as a child of this tracker (ADR 0026)')
+    ap_fc.add_argument('--blocked-by', action='append', default=[], help='a ticket this one waits for (#N or owner/repo#N; repeat for more): GitHub\'s blocked-by link and a Blocked by section (ADR 0030)')
     ap_fc.add_argument('--route', help="GOD: the route id of its decision to start a new session (dispatch route --to new); intake then skips it")
     ap_fc.add_argument('--settled', action='store_true', help='the filing session already grilled it with the owner: it arrives approved (ADR 0026)')
     ap_fc.add_argument('--decided', default='', help="--settled: the owner's decisions, in his words, for the state comment")
@@ -1771,7 +1833,7 @@ def main(argv=None) -> int:
                                         for repo, kinds in trust.load(Path(args.state)).items()}}, indent=1))
             return 0
         if args.cmd == 'file-change':
-            out = sessions.file_change(Path(args.state), args.repo, args.change, args.origin, args.file, parent=args.parent,
+            out = sessions.file_change(Path(args.state), args.repo, args.change, args.origin, args.file, parent=args.parent, blocked_by=args.blocked_by,
                                        route=args.route or ('route_settled' if args.settled else None))
             if not out.get('ok'):
                 print(json.dumps(out))
