@@ -220,7 +220,7 @@ EVIDENCE_BRIEF = ('Build this one ticket the way /implement-spec\'s implementer 
                   'the code, text-matches a prompt or doc, mocks the system under test, needs a test-only seam, sleeps, or asserts nothing is a Must-Fix for the critic. '
                   'Kind a is /tdd (pstack\'s scope: bug fixes and independent-oracle logic), one slice at a time: commit the test first with a stub so it fails on its '
                   'assertion (a missing import or name is not red), quote the failure, then the implementation in a later commit; committed tests are never bent. '
-                  'PR body: a "Red" section with one line per test the PR adds, `path::Class::test_name: <the failing output>`, and/or "Verification run: <what it '
+                  'Write the PR body with the pr skill, with the sections the check reads. PR body: a "Red" section with one line per test the PR adds, `path::Class::test_name: <the failing output>`, and/or "Verification run: <what it '
                   'drove, where the evidence is>", "Formal check: <model and rules>", "No test: <exception>". Before worker_done run `bin/dispatch test-evidence '
                   '<task> --pr <n> --repo-dir <your checkout>`: it checks each Red test from git (failed at the commit that added it, for the behaviour, passes at '
                   'the head) and writes red.json for the review page, which also shows a verification or formal run when there is one. When it fails, fix and run it again.\n')

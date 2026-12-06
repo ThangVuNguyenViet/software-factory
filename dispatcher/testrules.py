@@ -59,6 +59,8 @@ def python_findings(path, text, touched, out: Findings):
         tree = ast.parse(text)
     except SyntaxError:
         return
+    # a helper (a non-test function or method) that asserts counts as an assertion for the tests that call it
+    helpers = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith('test') and has_assertion_py(n)}
     stem = re.sub(r'^test_|_test$', '', PurePosixPath(path).stem)
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.name.startswith('test'):
@@ -67,7 +69,7 @@ def python_findings(path, text, touched, out: Findings):
         if not span & touched:
             continue
         body = ast.get_source_segment(text, node) or ''
-        if not has_assertion_py(node):
+        if not has_assertion_py(node) and not any(isinstance(c, ast.Call) and (getattr(c.func, 'attr', getattr(c.func, 'id', '')) in helpers) for c in ast.walk(node)):
             out.hard.append(finding('assertion-free', path, node.lineno, f'{node.name}: no assert, assertX, raises or fail'))
             continue
         if re.search(r'\bprint\(', body) and not re.search(r'\bassert', body):
@@ -81,19 +83,38 @@ def python_findings(path, text, touched, out: Findings):
                 out.flags.append(finding('mocks-sut', path, node.lineno, f'{node.name} patches {m.group(1)}, in the module it tests'))
 
 
-def js_blocks(text):
-    """(line, name, body) of every it(...) / test(...) block, found by balancing braces from its opening line."""
-    for m in re.finditer(r"^[ \t]*(?:it|test)(?:\.\w+)?\(\s*([`'\"])(.*?)\1", text, re.M):
-        open_at = text.find('{', m.end())
-        if open_at < 0:
+def balanced(text, start) -> int:
+    """The index just past the `}` that closes the `{` at `start`, skipping strings, template literals and comments."""
+    depth, i, n = 0, start, len(text)
+    while i < n:
+        c = text[i]
+        if c in '\'"`':
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == '\\' else 1
+            i = j + 1
             continue
-        depth, i = 0, open_at
-        while i < len(text):
-            depth += (text[i] == '{') - (text[i] == '}')
-            i += 1
-            if depth == 0:
-                break
-        yield text.count('\n', 0, m.start()) + 1, m.group(2), text[open_at:i]
+        if text.startswith('//', i):
+            i = text.find('\n', i) % (n + 1) if text.find('\n', i) >= 0 else n
+            continue
+        if text.startswith('/*', i):
+            i = text.find('*/', i) + 2 if text.find('*/', i) >= 0 else n
+            continue
+        depth += (c == '{') - (c == '}')
+        i += 1
+        if depth == 0:
+            return i
+    return n
+
+
+def js_blocks(text):
+    """(line, name, body) of every it(...) / test(...) block: the body is the `{...}` after the callback's `=>` or `function(...)`."""
+    for m in re.finditer(r"^[ \t]*(?:it|test)(?:\.\w+)?\(\s*([`'\"])(.*?)\1", text, re.M):
+        arrow = re.compile(r'=>\s*\{|function\s*\w*\s*\([^)]*\)\s*\{').search(text, m.end())
+        if not arrow:
+            continue
+        open_at = arrow.end() - 1
+        yield text.count('\n', 0, m.start()) + 1, m.group(2), text[open_at:balanced(text, open_at)]
 
 
 def js_findings(path, text, touched, out: Findings):
