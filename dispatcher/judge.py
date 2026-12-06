@@ -4,36 +4,81 @@ labels land in <state>/judge.jsonl; a task with a worst label (wasteful, off-spe
 The pick is a hash of the task id (salted, so it is not the retro's pick), so a repeated tick gives the same answer."""
 from __future__ import annotations
 
+import json
+import time
+import zlib
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List
 
 LABELS = {'efficiency': ('efficient', 'some-waste', 'wasteful'), 'spec-fit': ('fit', 'partial', 'off-spec')}
+FILE = 'judge.jsonl'
 
 
 def sampled(task_id: str, sample: int) -> bool:
-    return False
+    return sample > 0 and zlib.crc32(f'judge:{task_id}'.encode()) % sample == 0
 
 
 def decide(task, sample: int):
-    """(wanted, reason)."""
-    return False, ''
+    """(wanted, reason). No judge for a retro task, and none without a merged PR to read."""
+    if task.retro or not task.artifacts.get('pr'):
+        return False, ''
+    return (True, f'sampled (one in {sample})') if sampled(task.id, sample) else (False, '')
 
 
 def problems(labels: Dict[str, str]) -> List[str]:
-    return []
+    return [f'{name} must be one of {" | ".join(allowed)}, not {labels.get(name)!r}'
+            for name, allowed in LABELS.items() if labels.get(name) not in allowed]
 
 
 def outliers(labels: Dict[str, str]) -> List[str]:
-    return []
+    """The labels at their worst value."""
+    return [name for name, allowed in LABELS.items() if labels.get(name) == allowed[-1]]
 
 
 def record(state: Path, task_id: str, labels: Dict[str, str], why: Dict[str, str], worker: str = '') -> dict:
-    return {}
+    row = {'task': task_id, 'repo': task_id.partition('#')[0], 'labels': dict(labels), 'why': dict(why), 'outlier': outliers(labels),
+           'worker': worker, 'at': datetime.now(timezone.utc).isoformat(timespec='seconds')}  # noqa: UP017 (3.9 has no datetime.UTC)
+    Path(state).mkdir(parents=True, exist_ok=True)
+    with (Path(state) / FILE).open('a') as handle:
+        handle.write(json.dumps(row, ensure_ascii=False) + '\n')
+    return row
 
 
 def rows(state: Path) -> List[dict]:
-    return []
+    path = Path(state) / FILE
+    out = []
+    for line in path.read_text().splitlines() if path.is_file() else []:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+def _epoch(at: str) -> float:
+    try:
+        return datetime.fromisoformat(at).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def summary(state: Path, since_seconds: float = 7 * 86400) -> dict:
-    return {}
+    """Per repo: how many tasks were judged, the count of each label, and the outliers (the newest labels of each task count)."""
+    cutoff = time.time() - since_seconds
+    latest = {}
+    for row in rows(state):
+        if _epoch(row.get('at')) >= cutoff:
+            latest[row.get('task')] = row
+    out = {}
+    for row in latest.values():
+        repo = out.setdefault(row.get('repo', ''), {'judged': 0, **{name: dict.fromkeys(allowed, 0) for name, allowed in LABELS.items()},
+                                                    'outliers': []})
+        repo['judged'] += 1
+        for name in LABELS:
+            value = (row.get('labels') or {}).get(name)
+            if value in repo[name]:
+                repo[name][value] += 1
+        if row.get('outlier'):
+            repo['outliers'].append({'task': row['task'], 'labels': row.get('labels'), 'why': row.get('why')})
+    return out
