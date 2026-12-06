@@ -76,6 +76,18 @@ _Avoid_: heartbeat
 A fresh agent, never the author, that checks a PR's patch on the real app and reports a verdict for that patch.
 _Avoid_: critic, reviewer (when meaning this independent check)
 
+**Fable worker**:
+An Orca worker on pi with the model in `roles.animation` (today `anthropic/claude-fable-5-2`), started by a design session or an implementor to build code-heavy animation on the starter's branch; the starter judges and owns the result.
+_Avoid_: animation agent, Fable subagent
+
+**Goal brief**:
+A Fable worker's prompt, written with the `be-ambitious` skill: the goal beyond the goal, the raw material a top expert starts from, outside judges with what counts as a pass, and missing access named instead of faked; never step-by-step guidance. Example: `sdlc/roles/fable-goal-brief-example.md`.
+_Avoid_: spec, instructions
+
+**Code-heavy animation**:
+Motion that is mostly code: 2D/2.5D rigs, bones, procedural motion, canvas, CustomPainter, Rive or three.js animation. A CSS transition or a stock widget animation is not.
+_Avoid_: motion design
+
 ## Machines
 
 **Pinned job**:
