@@ -284,8 +284,13 @@ def repo_items(slug: str, setups: list, setups_error: str) -> List[Item]:
     if not (repo / '.git').exists():
         return [(f'{name}', f'not checked out at {repo}', None)]
     common = Path(_git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir') or repo / '.git')
+    hooks_path = _git(repo, 'config', 'core.hooksPath')
     for hook_name, mark, text in HOOKS:
         hook = common / 'hooks' / hook_name
+        if hooks_path and hook_name == 'prepare-commit-msg':     # git never runs .git/hooks there (carehub: scripts/hooks); never written into the repo
+            items.append((f'{name} hooks/{hook_name}', f'core.hooksPath is {hooks_path}: git never runs .git/hooks, so agent commits there '
+                          'are not marked and the metrics count none of its commits as the owner\'s', None))
+            continue
         if not hook.exists() or mark in hook.read_text():
             if not hook.exists() or hook.read_text() != text:
                 def fix_hook(hook=hook, text=text):

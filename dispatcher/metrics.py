@@ -91,16 +91,27 @@ def spend_line(session_file, machine: str) -> str:
             f'{got.get("totalTokens", 0):,} tokens, ${got.get("cost", 0.0):.2f} in this session so far.')
 
 
-# USD per million tokens, from Pi's model table (pi-ai providers/data/anthropic.json, 6 Dec 2026), so a Claude Code session is priced the
-# way Pi prices its own: input, output, cache read, cache write for 5 minutes. A one-hour cache write is twice the input price. Matched
-# by family; a model not here counts its tokens and no money.
-PRICES = {'fable': (10, 50, 1, 12.5), 'opus': (4, 20, 0.2, 5), 'sonnet': (2, 10, 0.1, 2.5), 'haiku': (0.1, 0.5, 0.01, 0.125)}
+# USD per million tokens (input, output, cache read, cache write for 5 minutes), copied per model from Pi's table (pi-ai
+# providers/data/anthropic.json, 6 Dec 2026), so a Claude Code session is priced the way Pi prices its own. A one-hour cache write is
+# twice the input price. A dated id (claude-haiku-4-5-20251001) takes its model's row; an id not here takes its family's newest row
+# (FAMILY); a model of no known family counts its tokens and no money. Haiku 5.5's higher tier above 100k input tokens is not applied.
+PRICES = {
+    'claude-fable-5': (10, 50, 1, 12.5), 'claude-fable-5-1': (10, 50, 0.25, 12.5), 'claude-fable-5-2': (8, 40, 0.2, 10),
+    'claude-opus-4-5': (5, 25, 0.5, 6.25), 'claude-opus-4-6': (5, 25, 0.5, 6.25), 'claude-opus-4-7': (5, 25, 0.5, 6.25),
+    'claude-opus-4-8': (5, 25, 0.5, 6.25), 'claude-opus-5': (5, 25, 0.5, 6.25), 'claude-opus-5-5': (4, 20, 0.2, 5),
+    'claude-sonnet-4-5': (3, 15, 0.3, 3.75), 'claude-sonnet-4-6': (3, 15, 0.3, 3.75), 'claude-sonnet-5': (2, 10, 0.2, 2.5),
+    'claude-sonnet-5-5': (2, 10, 0.1, 2.5), 'claude-haiku-4-5': (1, 5, 0.1, 1.25), 'claude-haiku-5-5': (0.1, 0.5, 0.01, 0.125),
+}
+FAMILY = {'fable': 'claude-fable-5-2', 'opus': 'claude-opus-5-5', 'sonnet': 'claude-sonnet-5-5', 'haiku': 'claude-haiku-5-5'}
 AGENT_TRAILER = re.compile(r'^Agent: \S+', re.M)
 CLAUDE_MARK = re.compile(r'^Co-Authored-By: Claude\b.*noreply@anthropic\.com', re.M | re.I)
 
 
 def _price(model: str):
-    return next((p for family, p in PRICES.items() if family in (model or '')), None)
+    bare = re.sub(r'-\d{8}$', '', (model or '').split('/')[-1])
+    if bare in PRICES:
+        return PRICES[bare]
+    return next((PRICES[row] for family, row in FAMILY.items() if family in bare), None)
 
 
 def claude_transcripts(session: str, env) -> list:
@@ -167,12 +178,14 @@ def session_spend(env, machine: str) -> str:
 
 def owner_commits(commits):
     """How many of a PR's commits (gh pr view --json commits) are the owner's own: no `Agent:` trailer (hooks/prepare-commit-msg marks
-    every commit an agent session makes) and no Claude co-author line. A merge brings no change of its own and is not counted. None when
-    no commit carries an agent mark: the PR predates the hook, so nothing can be told apart."""
-    marked = lambda c: AGENT_TRAILER.search(c.get('messageBody') or '') or CLAUDE_MARK.search(c.get('messageBody') or '')  # noqa: E731
-    if not any(marked(c) for c in commits or []):
+    every commit an agent session writes) and no Claude co-author line. A merge brings no change of its own and is not counted. None when
+    no commit carries the hook's trailer: the PR predates the hook, or its clone never runs it (core.hooksPath elsewhere), so an unmarked
+    commit may still be an agent's. Claude Code's co-author line alone never turns attribution on."""
+    body = lambda c: c.get('messageBody') or ''  # noqa: E731
+    if not any(AGENT_TRAILER.search(body(c)) for c in commits or []):
         return None
-    return sum(1 for c in commits if not marked(c) and not (c.get('messageHeadline') or '').startswith('Merge '))
+    return sum(1 for c in commits if not AGENT_TRAILER.search(body(c)) and not CLAUDE_MARK.search(body(c))
+               and not (c.get('messageHeadline') or '').startswith('Merge '))
 
 
 def _union(intervals: Iterable[tuple]) -> List[tuple]:

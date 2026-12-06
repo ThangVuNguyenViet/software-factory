@@ -2,16 +2,39 @@
 # git prepare-commit-msg hook (sf#662): a commit made in an agent session carries an `Agent: <harness> <session>` trailer, so the
 # metrics can tell the owner's own commits from the agents' (Autonomy counts a merged PR with an owner commit as not autonomous;
 # dispatcher/metrics.py owner_commits). A commit made outside an agent session gets no trailer. Never stops a commit.
+# Only a message written now is marked: a merge, an amend, a rebase, a cherry-pick or a revert replays a commit someone else may have
+# made, so it is left as it is; the owner amending an agent's commit takes the agent's mark off (the change is now his).
 # Install per clone with a one-line .git/hooks/prepare-commit-msg that runs this file with "$@" (bin/sf-install does).
 
 msg="$1"
+source="$2"
 [ -n "$msg" ] && [ -f "$msg" ] || exit 0
 
 harness="${AI_AGENT:-}"
 [ -z "$harness" ] && [ -n "${CLAUDECODE:-}" ] && harness=claude-code
 [ -z "$harness" ] && [ -n "${PI_CODING_AGENT:-}" ] && harness=pi
 [ -z "$harness" ] && [ -n "${ORCA_AGENT_LAUNCH:-}" ] && harness=orca
+
+replaying() {
+  for p in rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD sequencer; do
+    [ -e "$(git rev-parse --git-path "$p" 2>/dev/null)" ] && return 0
+  done
+  case "${GIT_REFLOG_ACTION:-}" in rebase*|cherry-pick*|revert*) return 0 ;; esac
+  return 1
+}
+
+if [ "$source" = commit ]; then
+  # an amend (or -c/-C): the owner's amend makes the commit his; an agent's keeps whatever mark it had
+  if [ -z "$harness" ] && ! replaying; then
+    tmp="$msg.agent-mark"
+    grep -v '^Agent: ' "$msg" > "$tmp" && mv "$tmp" "$msg"
+  fi
+  exit 0
+fi
 [ -n "$harness" ] || exit 0
+[ "$source" = merge ] || [ "$source" = squash ] && exit 0
+replaying && exit 0
+grep -v '^#' "$msg" | grep -q '[^[:space:]]' || exit 0     # an empty message: let git abort the commit
 
 session="${CLAUDE_CODE_SESSION_ID:-${PI_SESSION_ID:-${ORCA_AGENT_LAUNCH:-}}}"
 git interpret-trailers --in-place --if-exists addIfDifferent --trailer "Agent: $(printf '%s %s' "$harness" "$session" | sed 's/ *$//')" "$msg" 2>/dev/null || true
