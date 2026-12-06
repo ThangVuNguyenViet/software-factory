@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 FULL_EVERY = 15 * 60
-QUIET = ('wait', 'post-card')        # actions that change nothing: a task whose tick did only these may be skipped next time
+QUIET = ('wait', 'gate-open')        # actions that change nothing: a task whose tick did only these may be skipped next time
 
 
 def _file(state: Path) -> Path:
