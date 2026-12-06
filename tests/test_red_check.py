@@ -187,6 +187,14 @@ class NestedPackages(unittest.TestCase):
         self.assertTrue(got.slices[0]['red'].startswith('not checked'), got.slices[0]['red'])
         self.assertTrue(any('vitest is not installed in pkg/a' in n for n in got.notes), got.notes)
 
+    def test_an_assertion_that_quotes_a_missing_runner_message_is_still_a_red(self):
+        self.add_vitest_package()
+        runs = Runs(red="AssertionError: Lists differ: [\"fails for Cannot find package 'vitest'\"] != []")
+        got = self.check(body(test='pkg/a/test/x.test.ts::reads x'), runs)
+        self.assertEqual(got.problems, [])
+        self.assertIn('AssertionError', got.slices[0]['red'])
+        self.assertEqual(got.slices[0]['green'], 'passes at head')
+
     def test_a_missing_module_of_the_code_under_test_is_still_a_problem(self):
         self.add_vitest_package()
         runs = Runs(red="Error: Cannot find module '../src/x.js' imported from test/x.test.ts")
