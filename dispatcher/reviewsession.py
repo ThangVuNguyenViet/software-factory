@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import proc
+
 IDLE_SECONDS = 24 * 3600
 GRACE_SECONDS = 300          # the page stays up after an answer, so the banner is read
 PULL_SECONDS = 10
@@ -276,11 +278,7 @@ def _info(state: Path, task) -> Path:
 
 
 def _alive(pid) -> bool:
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, ValueError, TypeError):
-        return False
+    return proc.alive(pid)
 
 
 def ensure(state: Path, task, page: Path, head: str, argv: list, wait: float = 20.0) -> str:

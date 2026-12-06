@@ -92,7 +92,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, bench, askrelay, checks, classify, dryrun, feedback, gate, judge, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askpage, pagekeeper, bench, askrelay, checks, classify, dryrun, feedback, gate, judge, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -267,7 +267,20 @@ def tick(config, state: Path) -> int:
         if not dryrun.active():
             clean_outbox(state)
         askpage.write_waiting(state, list(WAITING))
+        keep_pages(state, tasks)
     return code
+
+
+def keep_pages(state: Path, tasks) -> None:
+    """#700 (ADR 0030): every grill and session page on the waiting list answers from the Mac, or is served again and its tunnel reopened.
+    One line per page it acted on; a failure is said, never the tick's."""
+    try:
+        items = json.loads(askpage.waiting_file(state).read_text()).get('items', [])      # with `since`: a page gets its first minute
+        for done in pagekeeper.keep(state, None, items, {t.id for t in tasks}):
+            print(json.dumps(done), file=sys.stderr, flush=True)
+            gate.log(state, 'page-keep', **{k: v for k, v in done.items() if k != 'action'})
+    except Exception as err:        # noqa: BLE001 -- the keeper never stops the tick
+        print(f'dispatch: page keeper: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
 
 
 def fold_new(tasks, state: Path, config=None) -> set:
@@ -1178,7 +1191,10 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                 prototype_ask(task, state)
             elif url and not dryrun.active():
                 WAITING.append({'key': f'{act.gate}:{task.id}', 'task': task.id, 'title': task.title, 'url': url,
-                                'what': 'the design session' if act.gate == 'grill' else 'review and merge'})
+                                'what': 'the design session' if act.gate == 'grill' else 'review and merge',
+                                # the page keeper (#700) serves a grill page again from its session folder on the machine that runs it
+                                **({'session': task.artifacts.get('grill-session'), 'machine': task.machine or 'local'}
+                                   if act.gate == 'grill' and task.artifacts.get('grill-session') else {})})
             return 0
         elif isinstance(act, steps.StartWorker):
             if act.role == 'build' and not task.artifacts.get('pr') and not task.artifacts.get('stack-on') and not dryrun.active():
