@@ -157,18 +157,12 @@ def judge(repo, path, branch, base, task_state=task_state, holds=(), repos=None)
 
 
 def state_holds(state):
-    """What the dispatcher's waiting list holds: task ids of waiting gate pages and open questions, session folders of owner pages."""
-    folder = Path(os.path.expanduser(state))
-    if not folder.is_dir():
+    """What the dispatcher's waiting list holds (dispatcher/wtcap.py#holds); nothing when this machine has no such state folder."""
+    if not Path(os.path.expanduser(state)).is_dir():
         return []
     sys.path.insert(0, str(ROOT))
-    from dispatcher import askpage
-    try:
-        gate = json.loads(askpage.waiting_file(folder).read_text()).get('items', [])
-    except (OSError, ValueError):
-        gate = []
-    return ([i['task'] for i in gate if i.get('task')] + [p['session'] for p in askpage.open_pages(folder) if p.get('session')]
-            + [a['task'] for a in askpage.open_asks(folder) if a.get('task')])
+    from dispatcher import wtcap
+    return wtcap.holds(Path(os.path.expanduser(state)))
 
 
 def open_task(selector, environment=None):

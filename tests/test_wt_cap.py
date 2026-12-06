@@ -248,5 +248,29 @@ class TaskWorkspaces(Fixture):
         self.assertEqual(self.open_task('name:braise-ai-6-grill', open_issues='6', repos='Braise-Lab/carehub').returncode, 1)
 
 
+
+class DispatcherHolds(unittest.TestCase):
+    """dispatcher/wtcap.py: the tick hands wt-cap what waits on the owner, on the Mac as its state folder, elsewhere as task ids."""
+
+    def test_the_waiting_pages_and_questions_reach_wt_cap_on_every_machine(self):
+        sys.path.insert(0, str(WT_CAP.parent.parent))
+        from dispatcher import askpage, wtcap
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            askpage.write_waiting(state, [{'key': 'grill:o/r#5', 'task': 'o/r#5', 'title': 't', 'what': 'w', 'url': 'u'}])
+            askpage.create(state, 'k', 'build', 'Go?', ['Go', 'Hold'], task='o/r#6')
+            session = state / 'session'
+            session.mkdir()
+            (session / 'state.json').write_text('{}')
+            askpage.add_page(state, 'page:x', 't', 'w', 'u', str(session))
+            held = wtcap.holds(state)
+            self.assertEqual(sorted(held), sorted(['o/r#5', 'o/r#6', str(session)]))
+            local = wtcap.command('local', '~/Workspace/r', False, state, held)
+            self.assertEqual(local[local.index('--state') + 1], str(state))
+            remote = wtcap.command('brother-vm', '~/Workspace/r', False, state, held)[-1]
+            self.assertIn("--hold 'o/r#5' --hold 'o/r#6'", remote)
+            self.assertNotIn(str(session), remote)
+
+
 if __name__ == '__main__':
     unittest.main()
