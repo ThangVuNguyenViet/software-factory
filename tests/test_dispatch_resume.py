@@ -98,6 +98,7 @@ class ResumeLost(Dispatch):
         self.grill_task()
         self.replaced('pending')
         done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.starts(), [])
 
     def test_a_build_whose_workspace_folder_was_removed_is_resumed_from_its_pr_branch(self):
