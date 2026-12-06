@@ -310,7 +310,8 @@ def announce(state: Path, task, url: str, head: str, page: Path, session: Path) 
     except (OSError, ValueError):
         server_pid = None
     tmp = info.with_suffix('.tmp')
-    tmp.write_text(json.dumps({'url': url, 'pid': os.getpid(), 'server_pid': server_pid, 'head': head, 'page': str(page)}))
+    tmp.write_text(json.dumps({'url': url, 'pid': os.getpid(), 'server_pid': server_pid, 'head': head, 'page': str(page),
+                               'session': str(session)}))
     tmp.replace(info)
 
 
@@ -338,22 +339,76 @@ def kill_server(session: Path) -> None:
         pass
 
 
-# ---- while the PR is updated with main (ADR 0031): Merge off, then back on the same page at the new head ----
+# ---- while the PR is updated with main (ADR 0031, #709): Merge off, then back on the same page at the new head ----
+UPDATING = 'Updating with main'
+
+
 def live(state: Path, task) -> Optional[dict]:
-    """STUB(#709)"""
-    return None
+    """The task's running review session: the info file (url, head, page, session) when its listener is alive, else None."""
+    info = _info(state, task)
+    try:
+        got = json.loads(info.read_text())
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, dict) and _alive(got.get('pid')) and got.get('session') else None
 
 
 def hold(state: Path, task, text: str) -> bool:
-    """STUB(#709)"""
-    return False
+    """The PR went back to be updated with main: the open page says so at the top and Merge is off (only Send back and Hold stay) until
+    the new head is verified. The page stays open. True when a live page was held (or already was)."""
+    got = live(state, task)
+    if got is None or not _state_file(Path(got['session'])).exists():
+        return False
+
+    def fn(st):
+        q = next(q for q in st['questions'] if q['id'] == QUESTION)
+        if 'held' not in st:
+            st['held'] = {'options': q['options'], 'rec': q.get('rec'), 'title': q.get('title'), 'body': q.get('body')}
+        st['intent'] = f'{UPDATING}: {text} Merge comes back here when the new head is verified.'
+        q['title'] = f'{UPDATING}: PR #{task.artifacts.get("pr", "")}'.rstrip('#: ')
+        q['options'] = [o for o in st['held']['options'] if o.get('k') != LETTER['merge']]
+        q['rec'] = {'why': 'Merge is off while the PR is updated with main. Send back and Hold still work.'}
+    patch_state(Path(got['session']), fn)
+    return True
 
 
 def repin(state: Path, task, head: str) -> bool:
-    """STUB(#709)"""
-    return False
+    """The updated head is verified and the PR's own change is the same (patch-id): Merge comes back on the same page, pinned to the new
+    head. True when the live page was re-pinned."""
+    got = live(state, task)
+    if got is None or not _state_file(Path(got['session'])).exists():
+        return False
+
+    def fn(st):
+        q = next(q for q in st['questions'] if q['id'] == QUESTION)
+        held = st.pop('held', None) or {}
+        q['options'] = held.get('options') or q['options']
+        q['rec'] = held.get('rec') or q.get('rec')
+        q['title'] = held.get('title') or q.get('title')
+        q['body'] = (f'{task.title}\n\nUpdated with main; the PR\'s own change is the same as on this page. Merge is pinned to the new '
+                     f'head `{head[:8]}`.')
+        st['intent'] = ''
+        st['pinned'] = head
+    patch_state(Path(got['session']), fn)
+    info = _info(state, task)
+    tmp = info.with_suffix('.tmp')
+    tmp.write_text(json.dumps({**got, 'head': head}))
+    tmp.replace(info)
+    return True
+
+
+def held(state: Path, task) -> bool:
+    """The live page is held for an update with main."""
+    got = live(state, task)
+    try:
+        return got is not None and 'held' in read_state(Path(got['session']))
+    except (OSError, ValueError):
+        return False
 
 
 def pinned(session: Path, head: str) -> str:
-    """STUB(#709)"""
-    return head
+    """The head Merge is pinned to on this page: the one it was opened for, or the one repin moved it to."""
+    try:
+        return read_state(Path(session)).get('pinned') or head
+    except (OSError, ValueError):
+        return head
