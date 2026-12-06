@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import json
+import sys
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -110,7 +111,7 @@ def gather(config, state, now: float, gh=None, small_max: int = 150, window: flo
         try:
             found = issues(repo, since, gh)
         except Exception as err:        # noqa: BLE001 - one unreadable repo leaves its row out, never the page
-            print(f'dispatch: weekly: {repo}: {str(err)[:200]}', flush=True)
+            print(f'dispatch: weekly: {repo}: {str(err)[:200]}', file=sys.stderr, flush=True)   # stdout is `dispatch metrics`' JSON
             continue
         for issue in found:
             f = metrics.task_facts(issue, gates, [r for r in rows if r.get('task') == f'{repo}#{issue["number"]}'], now=now)
