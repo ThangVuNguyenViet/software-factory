@@ -42,6 +42,22 @@ _Avoid_: done, merged
 A session whose worker is live and was active within the warm window (`resume.warm_minutes`, 60 by default): resuming it keeps its context cheap. A cold one is resumed from its ledger and transcript (owner, 6 Dec 2026; ADR 0014, 0026).
 _Avoid_: hot, active (alone)
 
+**Finished worktree**:
+A worktree whose task is over: its PR merged, or its issue is closed and every ticket it filed is closed, and no agent has worked in it for an hour. The cleanup ticker removes it after saving its leftovers (owner, 6 Dec 2026, #665; ADR 0030).
+_Avoid_: stale worktree, dead worktree
+
+**Orphan worktree**:
+A folder git lists as a worktree that Orca does not list, so no Orca agent can be in it (Pane-era reserves, hand-made checkouts). Removed after 7 days untouched, its leftovers saved first (owner, 6 Dec 2026, #665).
+_Avoid_: zombie, leftover
+
+**Leftovers**:
+What a worktree holds that is not on GitHub when it is removed: uncommitted files, saved as a patch, and unpushed commits, saved as a git bundle, under `~/.orca/bots/god/leftovers`.
+_Avoid_: backup
+
+**Unique bytes**:
+The disk a worktree adds beyond what it shares with the pnpm store and git's objects: its files with a single link.
+_Avoid_: worktree size
+
 ## Roles
 
 **Dispatcher**:
