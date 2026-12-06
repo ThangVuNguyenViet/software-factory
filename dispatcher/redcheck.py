@@ -21,6 +21,7 @@ WRONG_REASON = re.compile(r'ImportError|ModuleNotFoundError|NameError|Cannot fin
 # the check's own setup is missing (the test runner is not installed where the test runs): the slice is "not checked", never a problem (sf#657)
 RUNNER_MISSING = re.compile(r"Cannot find package '(vitest|jest|@playwright/test)'|No module named '?(pytest)|Could not find package \"(test)\"|"
                             r"(\S+): command not found|(\S+) could not run: \[Errno 2\]", re.I)
+ASSERTED = re.compile(r'AssertionError|AssertError')
 # the file each language's runner reads, which marks a package folder (sf#657)
 MANIFESTS = {'js': ('package.json',), 'dart': ('pubspec.yaml',), 'py': ('pyproject.toml', 'setup.cfg', 'pytest.ini', 'tox.ini')}
 DEPS = ('node_modules', '.venv', '.dart_tool')
@@ -180,7 +181,7 @@ def adding_commit(repo: str, base: str, head: str, file: str, name: str) -> Opti
 def runner_missing(output: str, folder: str) -> Optional[str]:
     """Why the check's own runner could not run here, or None (sf#657)."""
     hit = RUNNER_MISSING.search(output)
-    if not hit:
+    if not hit or ASSERTED.search(output):     # the test ran and an assertion failed: its text may only quote such a message
         return None
     runner = next(g for g in hit.groups() if g)
     return f'{runner} is not installed in {folder or "the repository root"}'
