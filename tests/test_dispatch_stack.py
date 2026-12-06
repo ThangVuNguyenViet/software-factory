@@ -32,7 +32,7 @@ class FakeGh:
             return json.dumps({'id': 9000 + int(args[1].rsplit('/', 1)[1])})     # an issue's numeric id
         if args[:2] == ('issue', 'edit'):
             self.edits.append(args[args.index('--body') + 1])
-            return 
+            return ''
         if args[:2] == ('pr', 'view'):
             return json.dumps(self.prs[args[2]])
         if args[:2] == ('issue', 'view'):
@@ -163,6 +163,15 @@ class ProseDependencies(unittest.TestCase):
         self.assertEqual(stack.prose_blockers(t, gh), [])
         self.assertEqual(stack.prose_blockers(replace(t, artifacts={f'prose-linked-{REPO}#15': 'native'})), [])
 
+    def test_a_prose_link_joins_an_existing_blocked_by_section_so_neither_hides_the_other(self):
+        gh = FakeGh(native=[])
+        t = task(16, body=BLOCKED)
+        self.assertEqual(stack.link(t, f'{REPO}#12', gh), 'section')
+        self.assertEqual(stack.blockers(replace(t, body=gh.edits[-1]), gh), [f'{REPO}#10', f'{REPO}#12'])
+        self.assertFalse([c for c in gh.calls if 'POST' in c])
+        linked = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/9', 'state': 'open'}])
+        self.assertEqual(stack.link(t, f'{REPO}#12', linked), 'native')
+
     def test_link_writes_githubs_link_else_a_blocked_by_section(self):
         t = parsed(REPO, 16, body='Similar items.', comments=[RECSYS16_COMMENT])
         gh = FakeGh(native=[])
@@ -213,11 +222,19 @@ class ThroughTheTick(Dispatch):
         self.assertIn('origin/me/b', start[0][start[0].index('--base-branch') + 1])
 
 
-class ProseThroughTheTick(ThroughTheTick):
+class ProseThroughTheTick(Dispatch):
     """recsys#16 through the real loop: its dependency is a comment, and the build must not start before #10 is ready."""
-    def prose_blocked(self, *more):
+    blocker = ThroughTheTick.blocker
+
+    def prose_blocked(self, *more, step='build'):
         said = {'body': RECSYS16_COMMENT.replace('#15', '#10'), 'url': 'https://x/issues/11#issuecomment-7'}
-        return tracer_issue(number=11, step='build', labels=['approved:grill'], body='Similar items.', extra=[said, *more])
+        return tracer_issue(number=11, step=step, labels=['approved:grill'], body='Similar items.', extra=[said, *more])
+
+    def test_a_ticket_approved_this_tick_is_linked_before_its_build_starts(self):
+        self.seed(self.blocker('build'), self.prose_blocked(step='grill'), prs={'20': {'head': 'a' * 40, 'files': ['a.py'], 'diff': '', 'branch': 'me/b'}})
+        done = self.run_cli('tick')
+        self.assertFalse([c for c in self.starts() if any('-11-' in x for x in c)], done.stdout)
+        self.assertIn('blocked by acme/app#10', done.stdout)
 
     def told(self):
         return [c for c in self.db()['calls'] if c[:3] == ['orca', 'orchestration', 'send'] and 'now depends on' in c[c.index('--subject') + 1]]
