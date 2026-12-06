@@ -112,6 +112,22 @@ _Avoid_: spec, instructions
 Motion that is mostly code: 2D/2.5D rigs, bones, procedural motion, canvas, CustomPainter, Rive or three.js animation. A CSS transition or a stock widget animation is not.
 _Avoid_: motion design
 
+**Owner page**:
+A page that waits on the owner: a grill page, a review page or a question page, listed on the waiting list. It outlives the worker that made it (sf#691, owner 7 Dec 2026).
+_Avoid_: card, UI
+
+**Page keeper**:
+The dispatcher's per-minute check that every owner page on the waiting list answers from the Mac; it serves a dead page again from its session folder and reopens a dropped tunnel.
+_Avoid_: watchdog, monitor
+
+**Workspace**:
+The Orca worktree a task's worker runs in, one per task and role. Only the dispatcher's cleanup removes it, and only once its task is closed (ADR 0030).
+_Avoid_: worktree (in owner-facing text), sandbox
+
+**Hand sweep**:
+Any removal of workspaces by an agent or a person instead of the dispatcher's cleanup; refused for an open task's workspace (ADR 0030).
+_Avoid_: cleanup (that is wt-cap)
+
 ## Machines
 
 **Pinned job**:
