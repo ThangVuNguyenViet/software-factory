@@ -101,6 +101,11 @@ def flag(name):
 def save():
     json.dump(db, open(state, 'w'))
 cmd = args[:2]
+fail = o.get('fail', {}).get(cmd[-1] if len(cmd) == 2 else '')
+if fail:                                  # scripted errors: {'worker-start': ['consumer_fenced: ...', ...]}, one per call
+    msg = fail.pop(0)
+    save()
+    sys.stderr.write(msg); sys.exit(1)
 if cmd == ['orchestration', 'worker-start']:
     ctx = 'ctx_abc123def%03x' % (0x456 + len(o['workers']))
     run = flag('--run') or 'run_0123456789ab'
@@ -484,16 +489,56 @@ class Placement(Dispatch):
         self.hold = 'local'
         done = self.run_cli('tick')
         self.assertEqual(self.started(done)[0]['machine'], 'brother-vm')
-        self.assertEqual(len(self.calls('orca')), 1)
+        self.assertEqual([c[2] for c in self.calls('orca')], ['run-use', 'worker-start'])
 
     def test_vm_worker_is_started_on_the_vm_and_never_addresses_a_mac_item(self):
         self.seed(issue(labels=['approved:grill']))
         self.run_cli('tick')
-        cmd = self.calls('orca')[0]
+        cmd = self.calls('orca', 'orchestration', 'worker-start')[0]
         self.assertEqual(cmd[cmd.index('--on') + 1], 'brother-vm')
         self.assertNotIn('--item', cmd)
         spec = Path(cmd[cmd.index('--spec-file') + 1]).read_text()
         self.assertNotRegex(spec, r'--item|item #?\d')
+
+    def test_a_vm_start_binds_the_run_on_the_mac_first(self):
+        # sf#625: worker-start --on brother-vm was fenced on the Mac when GOD's chat had rebound bot:GOD to another Run
+        self.seed(issue(labels=['approved:grill']))
+        self.run_cli('tick')
+        calls = [c for c in self.calls('orca') if c[2] in ('run-use', 'worker-start')]
+        self.assertEqual([c[2] for c in calls], ['run-use', 'worker-start'])
+        start = calls[1]
+        self.assertEqual(start[start.index('--on') + 1], 'brother-vm')
+        self.assertEqual(calls[0][calls[0].index('--id') + 1], start[start.index('--run') + 1])
+        self.assertNotIn('--environment', calls[0])
+
+    def fail_starts(self, *errors):
+        db = self.db()
+        db.setdefault('orca', {'bound': {}, 'workers': {}, 'screens': {}})['fail'] = {'worker-start': list(errors)}
+        self.state_file.write_text(json.dumps(db))
+
+    def test_a_fenced_start_binds_again_and_retries_once(self):
+        self.seed(issue(labels=['approved:grill']))
+        self.fail_starts('consumer_fenced: This caller coordinates Run run_70dcbeebc5c2, not run_9846c507a3d5')
+        done = self.run_cli('tick')
+        self.assertEqual(self.started(done)[0]['machine'], 'brother-vm', done.stderr)
+        self.assertEqual([c[2] for c in self.calls('orca') if c[2] in ('run-use', 'worker-start')],
+                         ['run-use', 'worker-start', 'run-use', 'worker-start'])
+
+    def test_a_second_fence_is_not_retried_again(self):
+        self.seed(issue(labels=['approved:grill']))
+        self.fail_starts(*['consumer_fenced: This caller coordinates Run run_70dcbeebc5c2, not run_9846c507a3d5'] * 3)
+        done = self.run_cli('tick')
+        self.assertEqual(self.started(done), [])
+        self.assertIn('consumer_fenced', done.stdout + done.stderr)
+        self.assertEqual(len(self.calls('orca', 'orchestration', 'worker-start')), 2)
+
+    def test_other_orca_errors_are_not_retried(self):
+        self.seed(issue(labels=['approved:grill']))
+        self.fail_starts('worker_cannot_coordinate: no')
+        done = self.run_cli('tick')
+        self.assertEqual(self.started(done), [])
+        self.assertEqual(len(self.calls('orca', 'orchestration', 'worker-start')), 1)
+        self.assertEqual(len(self.calls('orca', 'orchestration', 'run-use')), 1)
 
     def test_a_task_with_a_started_worker_already_counts_against_its_machine(self):
         self.seed(issue(labels=['approved:grill']))
@@ -643,8 +688,9 @@ class Resume(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(done)], ['resume-worker'], done.stderr)
         self.assertEqual(self.calls('orca', 'orchestration', 'worker-start'), [])
 
-    def test_a_vm_worker_is_reached_with_send_on_and_no_run_use(self):
-        # acceptance test 4 Dec 2026: run-use --environment and send --environment are both refused for a VM worker
+    def test_a_vm_worker_is_reached_with_send_on_after_a_plain_run_use(self):
+        # acceptance test 4 Dec 2026: run-use --environment and send --environment are both refused for a VM worker;
+        # sf#625: the Mac's binding is still checked, so a plain run-use comes first
         self.seed(issue(step='build', labels=['approved:grill', 'on:brother-vm'],
                         extra=[worker_block((self.PRIMARY, 'build', 'grill'), machine='brother-vm')]))
         db = self.db()
@@ -654,7 +700,11 @@ class Resume(Dispatch):
         self.state_file.write_text(json.dumps(db))
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['resume-worker'], done.stderr)
-        self.assertEqual(self.calls('orca', 'orchestration', 'run-use'), [])
+        run_use = self.calls('orca', 'orchestration', 'run-use')
+        self.assertEqual(len(run_use), 1)
+        self.assertNotIn('--environment', run_use[0])
+        names = [c[2] for c in self.calls('orca') if c[2] in ('run-use', 'send')]
+        self.assertEqual(names, ['run-use', 'send'])
         send = self.calls('orca', 'orchestration', 'send')[0]
         self.assertEqual(send[send.index('--on') + 1], 'brother-vm')
         self.assertEqual(send[send.index('--run') + 1], 'run_0123456789ab')
