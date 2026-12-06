@@ -7,7 +7,8 @@ the issue was opened), split three ways:
                         prototype-gate and merge-gate: arrival) to the owner's answer ("Approved <gate> by", "Owner answered ..."), and
                         every `dispatch ask` from the question to its answer comment;
   waiting on a machine  a worker step from arrival to the worker's start or resume (the wake-up log, on the machine that runs the
-                        dispatcher; without it the wait is counted as work), and a gate from the owner's answer to the dispatcher's move;
+                        dispatcher; without it the wait is counted as work), the grill until its design session starts (that log, or
+                        the workers block the start writes), and a gate from the owner's answer to the dispatcher's move;
   agent working         the rest.
 Tokens and money come from the Spend line each session adds to its state comments (`spend_line`, Pi's own USD figure from its session
 log): the figure is the session's running total, so each step gets the difference since that session's previous line.
@@ -35,6 +36,7 @@ OWNER_ANSWER = re.compile(r'^Owner answered "([^"]+)"')
 ASK = re.compile(r'^<!-- dispatch:ask id=(\w+) -->')
 ASK_ANSWER = re.compile(r'^<!-- dispatch:ask-answer id=(\w+) -->')
 STATE_MARK = '<!-- dispatch:state -->'
+WORKERS_MARK = '<!-- dispatch:workers -->'
 RESET = 'Rework count reset by owner.'
 PARTS = ('agent', 'owner', 'machine')
 ROOT = Path(__file__).resolve().parent.parent
@@ -148,6 +150,11 @@ def task_facts(issue: dict, gates: dict, starts=(), now: float = 0.0) -> dict:
                 owner.append((page, answer if answer is not None else e))
             if answer is not None:
                 machine.append((answer, e))
+            if gate == 'grill':     # before its design session starts (a wake-up row, or the workers block the start writes) the task is queued
+                begun = next((r['at'] for r in sorted(rows, key=lambda r: r['at']) if s <= r['at'] < e and r.get('step') in (None, name)), None) \
+                    or next((c['at'] for c in inside if c['body'].startswith(WORKERS_MARK)), None)
+                if begun is not None:
+                    machine.append((s, begun))
         else:
             woke = next((r['at'] for r in sorted(rows, key=lambda r: r['at']) if s <= r['at'] < e and r.get('step') in (None, name)), None)
             if woke is not None:
@@ -172,7 +179,7 @@ def task_facts(issue: dict, gates: dict, starts=(), now: float = 0.0) -> dict:
                 span['usd'] = round(span['usd'] + usd - was_usd, 6)
                 span['tokens'] += tokens - was_tokens
     answers = [OWNER_ANSWER.match(c['body']).group(1) for c in comments if OWNER_ANSWER.match(c['body'])]
-    artifacts = re.search(r'"pr": "?(\d+)', next((c['body'] for c in comments if c['body'].startswith('<!-- dispatch:workers -->')), ''))
+    artifacts = re.search(r'"pr": "?(\d+)', next((c['body'] for c in comments if c['body'].startswith(WORKERS_MARK)), ''))
     return {'id': task_id, 'repo': repo, 'number': issue['number'], 'title': issue.get('title', ''), 'created': created, 'merged': merged,
             'machine': next((l[3:] for l in labels if l.startswith('on:')), None), 'pr': artifacts.group(1) if artifacts else None,
             'steps': out_steps, 'sessions': sessions, 'usd': round(sum(v['usd'] for v in sessions.values()), 6),

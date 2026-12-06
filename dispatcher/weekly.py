@@ -126,7 +126,9 @@ def gather(config, state, now: float, gh=None, small_max: int = 150, window: flo
         row['outcomes'] = {k: sum(1 for o in merged if (o.get('outcome') or 'pending').split(' ', 1)[0] == k) for k in ('good', 'bad', 'pending')}
     machines = {}
     for f in week_facts:
-        m = machines.setdefault(f.get('machine') or 'unplaced', {'agent': 0.0, 'machine': 0.0, 'tasks': 0})
+        if not f.get('machine'):
+            continue        # placed at its first build (ADR 0008); a task still in its grill has no machine yet
+        m = machines.setdefault(f['machine'], {'agent': 0.0, 'machine': 0.0, 'tasks': 0})
         m['tasks'] += 1
         for s in f['steps']:
             m['agent'] += s['agent']
