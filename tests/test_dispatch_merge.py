@@ -56,6 +56,7 @@ class Verify(Dispatch):
     def test_build_worker_done_moves_to_verify_with_the_pr_recorded(self):
         self.seed(issue(step='build', labels=['approved:grill'], comments=[block([worker('build', 'build')])]), prs={'12': pr()})
         self.critic_decided()
+        self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
         self.assertEqual(done.returncode, 0, done.stderr)
         again = self.run_cli('tick')
@@ -209,6 +210,7 @@ class MergeGate(Dispatch):
         self.seed(issue(step='merge-gate', labels=['approved:grill'], comments=[block([worker('build', 'build')], {'pr': '12'})]),
                   prs={'12': pr()})
         self.critic_decided()
+        self.evidenced()
         done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--review-page', self.built_page(), '--machine', 'brother-vm')
         self.assertEqual(done.returncode, 0, done.stderr)
         arts = ledger.parse_block(self.db()['issues'][0]['comments'])[1]
