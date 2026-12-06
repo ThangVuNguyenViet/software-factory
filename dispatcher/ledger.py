@@ -352,7 +352,9 @@ def move(task: Task, to: str, note: str, config: stepmod.Config) -> Task:
         raise GateRefused(f'{task.id} is at unknown step "{task.step}"')
     if to not in stepmod.allowed_moves(config, step, task.ui):
         raise GateRefused(f'{task.id}: {task.step} -> {to} is not a step of the graph')
-    if step.kind == 'owner-gate' and to == stepmod.resolve_next(config, step, task.ui) and step.gate not in task.approvals:
+    # a gate that no longer applies (the prototype page of a task found to have no screens) is skipped, not refused (models/lifecycle)
+    if step.kind == 'owner-gate' and stepmod.applies(step, task.ui) and to == stepmod.resolve_next(config, step, task.ui) \
+            and step.gate not in task.approvals:
         raise GateRefused(f'{task.id}: {task.step} -> {to} needs approved:{step.gate}')
     moved = _relabel(task, to, note)
     if to in (step.rework, step.on_fail):
