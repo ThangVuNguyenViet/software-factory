@@ -120,6 +120,29 @@ RETRO_BRIEF = ('You are the retro for this merged task (ADR 0025, the chief-of-s
                'run on a retro.\n')
 
 
+JUDGE_BRIEF = ('You are the judge for this merged task (#660, Warp\'s scorers): a grader, not a reviewer. Read the implementor session '
+               'transcript named above turn by turn (its tool calls, reads, test runs and waits), the spec and the owner\'s decisions on the '
+               'issue, and the PR diff; not the implementor\'s own summary. Give two labels, each with one line of reason that names what you saw '
+               '(a turn, a command, a file):\n'
+               '- efficiency: efficient | some-waste | wasteful. Wasteful: loops, the same files read again and again, many tool calls or '
+               'screenshots for a small change, work done twice, a wait on something it could have checked.\n'
+               '- spec-fit: fit | partial | off-spec, against the spec and the owner\'s decisions. Off-spec: it built something he did not '
+               'decide, or left out what he did.\n'
+               'Record them with `{root}/bin/dispatch judge-record {task} --efficiency <label> --spec-fit <label> --efficiency-why "<line>" '
+               '--spec-fit-why "<line>" --worker <your dispatch id>`. A wasteful or off-spec label starts a retro by itself. You file '
+               'nothing, edit nothing, open no PR and start no helpers.\n'
+               'Then worker_done: the two labels and their reasons on the first lines.\n')
+
+
+def judge_brief(task: Task, why: str = '') -> str:
+    pr = task.artifacts.get('pr')
+    return (f'Task {task.id}: {task.title}\nStep: judge. Role: judge.\n'
+            f'Why this task: {why or "picked for the judge"}.\n'
+            f'Issue: gh issue view {task.number} -R {task.repo} --comments\n'
+            f'PR: #{pr}: gh pr diff {pr} -R {task.repo}\n'
+            f'{session_hint(task)}{JUDGE_BRIEF.format(root=ROOT, task=task.id)}')
+
+
 def session_dir(cwd: str) -> Path:
     """Pi keeps a session under ~/.pi/agent/sessions/--<cwd with / as ->--/ (one .jsonl per session)."""
     return Path.home() / '.pi' / 'agent' / 'sessions' / f'--{cwd.strip("/").replace("/", "-")}--'
@@ -237,6 +260,8 @@ def research_line(config=None, machine: str = 'local') -> str:
 def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False, machine: str = 'local') -> str:
     if role == 'retro':
         return retro_brief(task, answers)
+    if role == 'judge':
+        return judge_brief(task, answers)
     role_brief = PRIMARY_BRIEF.replace('{research}', research_line(machine=machine)) + (FIX_BRIEF if task.fix else '') if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
         if role in ('build', 'verifier') else ''
     return with_skill_paths(with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'

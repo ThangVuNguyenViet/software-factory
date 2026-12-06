@@ -56,6 +56,10 @@
                                                                the product repos' pre-push hook (libexec/push-guard) refuses any other push
   dispatch dream [--pending|--brief|--done]                    the nightly "GOD dream" automation: --pending is its precheck (exit 0 only on new owner
                                                                feedback), --brief its prompt, --done stamps the run (dispatcher/feedback.py)
+  dispatch judge-record <owner/repo#n> --efficiency L --spec-fit L --efficiency-why T --spec-fit-why T [--worker CTX]
+                                                               the sampled judge's labels for a merged task (dispatcher/judge.py, #660): kept in
+                                                               <state>/judge.jsonl; a wasteful or off-spec label starts a retro once
+  dispatch judge-summary [--since 7d]                          the judge's labels per repo and the outliers
   dispatch stats [--since 24h]                                 ticks, quiet ticks, wake-ups and sessions per task, classifier calls (dispatcher/gate.py)
 
 The tick's change gate (dispatcher/gate.py): a task whose fingerprint (issue, PR head, its workers' Orca state) is the same as at a quiet
@@ -86,7 +90,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, classify, dryrun, feedback, gate, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, needsyou, route as routemod, sdlcsync, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askpage, askrelay, cards, checks, classify, dryrun, feedback, gate, judge, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, needsyou, route as routemod, sdlcsync, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -591,6 +595,43 @@ def after_merge(task, config, state, tasks):
     except (ledger.GhError, KeyError, OSError) as err:
         print(f'dispatch: outcome: {task.id}: {err}', file=sys.stderr, flush=True)
     start_retro(task, config, state, tasks)
+    start_judge(task, config, state)
+
+
+def start_judge(task, config, state):
+    """#660 (Warp's scorers): on merge about one task in `judge.sample` gets the judge, a grader on the Mac that reads the task's
+    sessions wherever they ran and records two labels with `dispatch judge-record`."""
+    wanted, why = judge.decide(task, config.judge_sample)
+    if not wanted:
+        return
+    if dryrun.active():
+        say(task, 'start-judge', machine='local', dry=True, why=why)
+        return
+    ref = workers.start(task, 'judge', 'judge', config.worker_for('judge'), 'local', config.runs.get('local'), state, why=why)
+    say(task, 'start-judge', machine='local', dispatch=ref.dispatch, why=why)
+
+
+def judge_record(config, state, args) -> int:
+    """The judge's labels for a merged (closed) task. A label outside the set is refused; an outlier starts a retro, once, and only
+    when the merge did not start one already."""
+    labels = {'efficiency': args.efficiency, 'spec-fit': args.spec_fit}
+    problem = judge.problems(labels)
+    if problem:
+        print('dispatch: judge-record refused: ' + '; '.join(problem), file=sys.stderr)
+        return 2
+    repo, _, number = args.task.partition('#')
+    got = json.loads(ledger.gh('issue', 'view', number, '-R', repo, '--json', 'number,title,body,labels,comments') or '{}')
+    task = ledger.parse_task(repo, got, config)
+    if task is None:
+        print(f'dispatch: judge-record refused: {args.task} is not a dispatcher task', file=sys.stderr)
+        return 2
+    seen_outlier = any(r.get('outlier') for r in judge.rows(state) if r.get('task') == task.id)
+    row = judge.record(state, task.id, labels, {'efficiency': args.efficiency_why, 'spec-fit': args.spec_fit_why}, args.worker or '')
+    print(json.dumps({'task': task.id, 'action': 'judge-record', 'labels': labels, 'outlier': row.get('outlier', [])}))
+    if row.get('outlier') and not seen_outlier and not retro.decide(task, config.retro_sample)[0]:
+        why = '; '.join(f'judge: {name} {labels[name]} ({row["why"].get(name, "")})' for name in row['outlier'])
+        start_retro(replace(task, friction=task.friction + (why,)), config, state, [])
+    return 0
 
 
 def ci_green(task) -> bool:
@@ -1562,6 +1603,15 @@ def main(argv=None) -> int:
     ap_launchd.add_argument('--plist-dir')
     ap_launchd.add_argument('--dry-run', action='store_true', help='the dry-run agent: ticks with --dry-run, its own label')
     ap_launchd.add_argument('--no-load', action='store_true', help='write the plist only; launchctl is not called')
+    ap_jr = sub.add_parser('judge-record', help="the sampled judge's two labels for a merged task (#660)")
+    ap_jr.add_argument('task')
+    ap_jr.add_argument('--efficiency', required=True, help=' | '.join(judge.LABELS['efficiency']))
+    ap_jr.add_argument('--spec-fit', required=True, help=' | '.join(judge.LABELS['spec-fit']))
+    ap_jr.add_argument('--efficiency-why', required=True, help='one line: what in the transcript the label rests on')
+    ap_jr.add_argument('--spec-fit-why', required=True, help='one line: what in the spec and the diff the label rests on')
+    ap_jr.add_argument('--worker', help="the judge's dispatch id")
+    ap_js = sub.add_parser('judge-summary', help="the judge's labels per repo and the outliers")
+    ap_js.add_argument('--since', default='7d', help='how far back: 24h, 7d')
     ap_vf = sub.add_parser('verify-failed')
     ap_vf.add_argument('task')
     ap_vf.add_argument('--why', required=True)
@@ -1732,6 +1782,11 @@ def main(argv=None) -> int:
                 print(json.dumps(needsyou.applied(Path(args.state), json.loads(sys.stdin.read() or '[]'))))
                 return 0
             print(json.dumps(needsyou.plan(Path(args.state))))
+            return 0
+        if args.cmd == 'judge-record':
+            return judge_record(config, Path(args.state), args)
+        if args.cmd == 'judge-summary':
+            print(json.dumps(judge.summary(Path(args.state), gate.parse_since(args.since)), indent=1))
             return 0
         if args.cmd == 'sessions':
             tasks = ledger.load([args.repo] if args.repo else config.repos, config)
