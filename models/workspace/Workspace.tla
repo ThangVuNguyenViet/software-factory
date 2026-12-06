@@ -1,12 +1,15 @@
 ---- MODULE Workspace ----
 \* A dispatcher task's workspace, its worker, its owner page and the owner's answer (sf#691, ADR 0030). Mode "today" is the flow before
-\* sf#701 (it breaks all three rules), "proposed" the flow after (it holds them): today.cfg and proposed.cfg. Checked, tied to the code
-\* and replayed by tests/test_workspace_model.py. Each action names the code it stands for; `statechart handlers` fails on a function
+\* sf#701 (it breaks all three rules), "proposed" the flow after (it holds them): today.cfg and Workspace.cfg. Checked, tied to the code
+\* and replayed by tests/test_workspace_model.py (resume, sf#702) and tests/test_workspace_removal_model.py (removal, sf#701). Each action names the code it stands for; `statechart handlers` fails on a function
 \* that removes a workspace (`'worktree', 'rm'` / `'worktree', 'remove'`) and is in neither a handler nor an `outside` line.
 \* Left out: wt-cap's git checks (dirty, unpushed: such a workspace is kept, so it only removes less) and a waiting page holding a
 \* closed task's workspace ("page waits", tests/test_wt_cap.py), and a mistaken close and reopen (carehub#1135, sf#691 ticket 3).
 \* outside: loop/scripts/after_merge.py#cleanup - removes only after the PR merged and nothing is unpushed (task closing)
 \* outside: libexec/ui_baseline.py#_promote - its own throwaway worktree for a UI baseline, never a task's workspace
+\* outside: bin/dispatch#end_trackers - a tracker's design session ends once every ticket is closed; a tracker is no task
+\* Moved from docs/research/sf-691-model (sf#701, sf#702). Actions with no handler line stand for code outside this repo or not built yet:
+\* DocMerges (a worker's own PR), OwnerAnswers (grill-with-ui server.mjs: Send to Agent writes events.jsonl), KeeperRestores (the page keeper, sf#700).
 EXTENDS TLC
 CONSTANT Mode            \* "today" or "proposed"
 VARIABLES task, docpr, worker, ws, page, answer
@@ -39,16 +42,17 @@ WorkerEnds == worker = "live" /\ worker' = "gone"
 \* handler: dispatcher/focus.py#tunnel
 PageDies == page = "up" /\ page' = "dead" /\ UNCHANGED <<task, docpr, worker, ws, answer>>
 
-\* (proposed, sf#691 ticket 1) the tick's page keeper: serve the session folder again, reopen the tunnel
+\* proposed: the tick's page keeper serves the session folder again and reopens the tunnel (sf#700)
 KeeperRestores == Mode = "proposed" /\ task = "open" /\ page = "dead"
                   /\ page' = "up" /\ UNCHANGED <<task, docpr, worker, ws, answer>>
 
-\* grill-with-ui's server.mjs: Send to Agent writes events.jsonl (outside this repo)
+\* grill-with-ui server.mjs: Send to Agent writes events.jsonl
 OwnerAnswers == task = "open" /\ answer = "none" /\ page = "up"
                 /\ answer' = (IF worker = "live" THEN "heard" ELSE "unheard")
                 /\ UNCHANGED <<task, docpr, worker, ws, page>>
 
-\* (proposed, sf#691 ticket 3) the tick resumes a fresh worker from the pushed branch; it drains the page's pending sends
+\* proposed: the tick resumes a fresh worker from the pushed branch; it drains the page's pending sends first (sf#702)
+\* handler: bin/dispatch#tick_task, bin/dispatch#resume_lost, dispatcher/resume.py#lost
 Resume == Mode = "proposed" /\ task = "open" /\ worker = "gone"
           /\ worker' = "live" /\ ws' = "present"
           /\ answer' = (IF answer = "unheard" THEN "heard" ELSE answer)

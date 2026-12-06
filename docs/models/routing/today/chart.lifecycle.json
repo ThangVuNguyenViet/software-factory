@@ -1,0 +1,233 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "A new issue on the dispatcher's tick",
+    "output": "chart.html",
+    "animation": "trace",
+    "quality_profile": "showcase"
+  },
+  "mainPath": [
+    "s0",
+    "s3"
+  ],
+  "states": [
+    {
+      "id": "s0",
+      "type": "start",
+      "label": "New issue",
+      "sublabel": "wait",
+      "tag": "bug path"
+    },
+    {
+      "id": "s1",
+      "type": "start",
+      "label": "Planned child: new issue",
+      "sublabel": "wait",
+      "tag": "bug path"
+    },
+    {
+      "id": "s2",
+      "type": "active",
+      "label": "Folded into a task",
+      "sublabel": "closed",
+      "tag": "bug path"
+    },
+    {
+      "id": "s3",
+      "type": "failure",
+      "label": "Own design session",
+      "sublabel": "breaks SeparateIsNeverRouted"
+    },
+    {
+      "id": "s4",
+      "type": "failure",
+      "label": "Planned child: own design session",
+      "sublabel": "breaks PlannedChildIsNeverRouted, SeparateIsNev…"
+    },
+    {
+      "id": "s5",
+      "type": "active",
+      "label": "Routed to a session",
+      "sublabel": "closed"
+    },
+    {
+      "id": "s6",
+      "type": "failure",
+      "label": "Planned child: folded into a task",
+      "sublabel": "breaks PlannedChildIsNeverRouted",
+      "tag": "bug path"
+    },
+    {
+      "id": "s7",
+      "type": "failure",
+      "label": "Planned child: routed to a session",
+      "sublabel": "breaks PlannedChildIsNeverRouted"
+    },
+    {
+      "id": "s8",
+      "type": "failure",
+      "label": "Reopened, marked separate",
+      "sublabel": "breaks SeparateIsNeverRouted",
+      "tag": "bug path"
+    },
+    {
+      "id": "s9",
+      "type": "failure",
+      "label": "Planned child: reopened, marked separate",
+      "sublabel": "breaks PlannedChildIsNeverRouted, SeparateIsNev…"
+    },
+    {
+      "id": "s10",
+      "type": "failure",
+      "label": "Routed again",
+      "sublabel": "breaks SeparateIsNeverRouted",
+      "tag": "bug path"
+    },
+    {
+      "id": "s11",
+      "type": "failure",
+      "label": "Planned child: routed again",
+      "sublabel": "breaks PlannedChildIsNeverRouted, SeparateIsNev…"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "s0-s2",
+      "from": "s0",
+      "to": "s2",
+      "label": "folded"
+    },
+    {
+      "id": "s0-s3",
+      "from": "s0",
+      "to": "s3",
+      "label": "starts",
+      "variant": "security"
+    },
+    {
+      "id": "s0-s5",
+      "from": "s0",
+      "to": "s5",
+      "label": "routed"
+    },
+    {
+      "id": "s1-s4",
+      "from": "s1",
+      "to": "s4",
+      "label": "starts",
+      "variant": "security"
+    },
+    {
+      "id": "s1-s6",
+      "from": "s1",
+      "to": "s6",
+      "label": "folded",
+      "variant": "security"
+    },
+    {
+      "id": "s1-s7",
+      "from": "s1",
+      "to": "s7",
+      "label": "routed",
+      "variant": "security"
+    },
+    {
+      "id": "s2-s8",
+      "from": "s2",
+      "to": "s8",
+      "label": "separate + reopen",
+      "variant": "security"
+    },
+    {
+      "id": "s5-s8",
+      "from": "s5",
+      "to": "s8",
+      "label": "separate + reopen",
+      "variant": "security"
+    },
+    {
+      "id": "s6-s9",
+      "from": "s6",
+      "to": "s9",
+      "label": "separate + reopen",
+      "variant": "security"
+    },
+    {
+      "id": "s7-s9",
+      "from": "s7",
+      "to": "s9",
+      "label": "separate + reopen",
+      "variant": "security"
+    },
+    {
+      "id": "s8-s3",
+      "from": "s8",
+      "to": "s3",
+      "label": "starts",
+      "variant": "security"
+    },
+    {
+      "id": "s8-s10",
+      "from": "s8",
+      "to": "s10",
+      "label": "routed",
+      "variant": "security"
+    },
+    {
+      "id": "s9-s4",
+      "from": "s9",
+      "to": "s4",
+      "label": "starts",
+      "variant": "security"
+    },
+    {
+      "id": "s9-s11",
+      "from": "s9",
+      "to": "s11",
+      "label": "routed",
+      "variant": "security"
+    },
+    {
+      "id": "s10-s8",
+      "from": "s10",
+      "to": "s8",
+      "label": "separate + reopen",
+      "variant": "security"
+    },
+    {
+      "id": "s11-s9",
+      "from": "s11",
+      "to": "s9",
+      "label": "separate + reopen",
+      "variant": "security"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Rules TLC checked and that hold",
+      "items": [
+        "NoDeadlock"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Rules that break",
+      "items": [
+        "SeparateIsNeverRouted",
+        "PlannedChildIsNeverRouted"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Steps in full",
+      "items": [
+        "folded: the fold check closes it",
+        "starts: its own design session starts",
+        "routed: the routing check closes it",
+        "separate + reopen: the owner adds separate and reopens"
+      ]
+    }
+  ]
+}

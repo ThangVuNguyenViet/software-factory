@@ -1,122 +1,91 @@
-"""A task's workspace, worker and owner page, models/workspace/Workspace.tla (sf#691, ADR 0030), checked with the statechart skill
-(TLA+ and TLC) and tied to the removal code (sf#701):
+"""A task's workspace, worker, owner page and the owner's answer, models/workspace/Workspace.tla (sf#691, ADR 0030), checked with the
+statechart skill (TLA+ and TLC) and tied to the code for the tick's resume (sf#702):
 
-  - proposed.cfg holds the owner's three rules; today.cfg breaks WorkspaceKeptWhileOpen by the path sf#656 took;
-  - (a) every function that removes a worktree (`'worktree', 'rm'` / `'worktree', 'remove'`) is an action's handler or an `outside`
-    line, and every handler exists;
-  - (b) the code decides what the model does, in every model state: the cleanup (libexec/wt-cap#judge) removes the workspace exactly
-    where the model has a WtCapRemoves step, and the hand-sweep hook (hooks/claude/git-guardrail, through wt-cap --open-task) lets a
-    removal run exactly where the model has a SweepRemoves step. Every path of paths.json replays its removal steps through the code,
-    and today's bug path for WorkspaceKeptWhileOpen is refused by it.
-The page keeper's and resume's actions (sf#691 tickets 1 and 3) are replayed by their own tickets. A real clean, pushed worktree per
-model state; gh is a fake that answers the issue's state and the branch's merged PR."""
+  - the owner's rules hold on the proposed flow (Workspace.cfg) and break on today's (today.cfg), as the design session showed;
+  - (a) every function that replaces or ends a task's worker is an action's handler or an `outside` line, and every handler exists;
+  - (b) the code agrees with the model: in every open-task state, resume.lost says the task lost its worker exactly when the model's
+    Resume can run; every Resume step of model.json replays through resume.lost, ledger.promote and the brief, and ends where the model
+    does (a live worker that reads the owner's unread answer first).
+The page keeper (sf#700) and the removal rule (sf#701) tie their own actions to the code. TLC needs Java and tla2tools.jar (see
+tests/test_lifecycle_model.py)."""
 
 import json
-import os
-import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'tests'))
-from test_lifecycle_model import STATECHART, tools  # noqa: E402
+from tests.test_lifecycle_model import ROOT, STATECHART, tools
+from dispatcher import ledger, resume, steps, workers
 
 MODEL = ROOT / 'models' / 'workspace'
-WT_CAP = ROOT / 'libexec' / 'wt-cap'
-GUARDRAIL = ROOT / 'hooks' / 'claude' / 'git-guardrail'
-WRITES = r"'worktree', '(rm|remove)'"
-FAKE_GH = '''#!/bin/sh
-if [ "$1" = issue ]; then
-  for n in $OPEN_ISSUES; do [ "$n" = "$3" ] && { echo '{"state":"OPEN"}'; exit 0; }; done
-  echo '{"state":"CLOSED"}'; exit 0
-fi
-case "$*" in *"--head $MERGED_BRANCH "*) echo '[{"number":1}]';; *) echo "[]";; esac
-'''
+WRITES = r'ledger\.promote\(|workers\.stop\('
+OLD, NEW = 'ctx_aaaaaaaaa001', 'ctx_bbbbbbbbb002'
 
 
-def check(config):
-    """Run the statechart command on one config, once per test run; (exit code, out folder, printed)."""
-    if config not in check.runs:
+def check(config: str):
+    """(exit code, out folder, printed) of the statechart command on one config, once per test run."""
+    cache = check.__dict__.setdefault('runs', {})
+    if config not in cache:
         jar, java = tools()
         if not (jar.exists() and java and STATECHART.exists()):
             raise AssertionError(f'the workspace model needs Java ({java}), {jar} and the statechart skill ({STATECHART})')
-        out = Path(tempfile.mkdtemp(prefix='workspace-')) / config
-        env = dict(os.environ, TLA2TOOLS=str(jar), JAVA=java, STATECHART_MAX_STATES='5000')
-        done = subprocess.run([str(STATECHART), str(MODEL / 'Workspace.tla'), '--config', str(MODEL / f'{config}.cfg'), '--view',
-                               str(MODEL / 'view.mjs'), '--out', str(out)], capture_output=True, text=True, env=env, timeout=600)
-        check.runs[config] = (done.returncode, out, done.stdout + done.stderr)
-    return check.runs[config]
+        out = Path(tempfile.mkdtemp(prefix='workspace-')) / 'chart'
+        env = {'TLA2TOOLS': str(jar), 'JAVA': java, 'STATECHART_MAX_STATES': '5000', 'PATH': '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'}
+        import os
+        done = subprocess.run([str(STATECHART), str(MODEL / 'Workspace.tla'), '--config', str(MODEL / config), '--view', str(MODEL / 'view.mjs'),
+                               '--out', str(out)], capture_output=True, text=True, env={**os.environ, **env}, timeout=600)
+        cache[config] = (done.returncode, out, done.stdout + done.stderr)
+    return cache[config]
 
 
-check.runs = {}
+class Case:
+    """A model state as the tick sees it: a task at the grill gate with its page up and its session folder recorded; the grill session
+    in Orca's rows and worker-show; its workspace folder on disk (a temp folder, or one that is not there)."""
+
+    def __init__(self, v, root: Path):
+        self.v = v
+        self.present = root / 'app-7-grill'
+        self.present.mkdir(exist_ok=True)
+        self.folder = self.present if v['ws'] == 'present' else root / 'removed' / 'app-7-grill'
+        ref = ledger.WorkerRef(OLD, 'run_1', 'local', 'grill', 'grill', sent=('grill',))
+        self.task = ledger.Task(id='o/r#7', repo='o/r', number=7, title='t', body='the spec', step='grill', ui=False, approvals=frozenset(),
+                                workers=(ref,), artifacts={'grill-page': 'http://127.0.0.1:46533/', 'grill-session': '/s/grill/20261205'},
+                                step_labels=('grill',))
+
+    def rows(self, dispatch=OLD):
+        if self.v['worker'] == 'live' or dispatch != OLD:
+            return [{'dispatchId': dispatch, 'state': 'ready', 'liveness': 'live', 'workspace': f'repo::{self.folder}'}]
+        # a session someone ended (the audit's stop, wt-cap --orca); after a sweep: an idle session whose folder is gone
+        return [{'dispatchId': OLD, 'state': 'stopped' if self.v['ws'] == 'present' else 'succeeded'}]
+
+    def show(self, ref):
+        row = self.rows()[0]
+        return workers.Status(live=row.get('liveness') == 'live', stage='settled', run='run_1', terminal=None, finished_at=0.0,
+                              context_tokens=None, workspace=f'repo::{self.folder}', state=row['state'])
+
+    def lost(self, task=None, dispatch=OLD):
+        return resume.lost(task or self.task, CONFIG, self.rows(dispatch), self.show, lambda machine, path: Path(path).is_dir())
 
 
-def git(cwd, *a):
-    subprocess.run(['git', '-c', 'user.email=t@t', '-c', 'user.name=t', *a], cwd=cwd, check=True, capture_output=True)
+CONFIG = steps.load_config(ROOT / 'dispatcher.yaml')
 
 
 class WorkspaceModel(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.code, cls.out, cls.printed = check('proposed')
+        cls.code, cls.out, cls.printed = check('Workspace.cfg')
         cls.model = json.loads((cls.out / 'model.json').read_text()) if (cls.out / 'model.json').exists() else None
-        cls.tmp = tempfile.TemporaryDirectory()
-        t = Path(os.path.realpath(cls.tmp.name))
-        remote, repo = t / 'o' / 'remote.git', t / 'repo'      # origin .../o/remote.git: its tasks are o/remote#<n>
-        git(t, 'init', '--bare', '-b', 'main', str(remote))
-        git(t, 'clone', str(remote), str(repo))
-        git(repo, 'checkout', '-b', 'main')
-        (repo / 'a').write_text('a')
-        git(repo, 'add', '.')
-        git(repo, 'commit', '-m', 'init')
-        git(repo, 'push', '-u', 'origin', 'main')
-        cls.repo, cls.wt = repo, t / 'remote-7-grill'          # the task's workspace: clean and pushed, so only its task decides
-        git(repo, 'worktree', 'add', '-b', 'remote-7-grill', str(cls.wt))
-        git(cls.wt, 'push', '-u', 'origin', 'remote-7-grill')
-        gh = t / 'gh'
-        gh.write_text(FAKE_GH)
-        gh.chmod(0o755)
-        cls.gh = gh
-        cls.wtcap = SourceFileLoader('wt_cap', str(WT_CAP)).load_module()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
 
     def setUp(self):
         self.assertEqual(self.code, 0, self.printed)
         self.assertIsNotNone(self.model, self.printed)
-
-    def env(self, v):
-        """The fake GitHub for model state v: issue #7 open while the task is, the branch's PR merged once the doc PR is."""
-        return {'WT_CAP_GH': str(self.gh), 'WT_CAP_ORCA': shutil.which('false'), 'OPEN_ISSUES': '7' if v['task'] == 'open' else '',
-                'MERGED_BRANCH': 'remote-7-grill' if v['docpr'] == 'merged' else ''}
-
-    def cleanup_removes(self, v):
-        """What the cleanup decides for a workspace in model state v: True when libexec/wt-cap#judge lets it go."""
-        saved = dict(os.environ)
-        os.environ.update(self.env(v))
-        self.wtcap.STATES.clear()
-        try:
-            return self.wtcap.judge(str(self.repo), str(self.wt), 'remote-7-grill', 'origin/main', repos=['o/remote']) is None
-        finally:
-            os.environ.clear()
-            os.environ.update(saved)
-
-    def sweep_runs(self, v):
-        """What the hook decides for an agent's `orca worktree rm` of the workspace in model state v: True when it lets it run."""
-        payload = json.dumps({'tool_input': {'command': f'orca worktree rm --worktree path:{self.wt}'}, 'cwd': str(self.repo)})
-        env = {k: val for k, val in os.environ.items() if k != 'GUARDRAIL_WT_CAP'}
-        done = subprocess.run([str(GUARDRAIL)], input=payload, capture_output=True, text=True, env={**env, **self.env(v)})
-        self.assertIn(done.returncode, (0, 2), done.stderr)
-        return done.returncode == 0
-
-    def enabled(self, sid, action):
-        return any(s['from'] == sid and s['action'] == action for s in self.model['steps'])
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.saved = ledger.gh
+        ledger.gh = lambda *args: ''        # the ledger's writes go to GitHub; here they only return the new task
+        self.addCleanup(setattr, ledger, 'gh', self.saved)
 
     def test_the_owners_rules_hold_on_the_proposed_flow(self):
         held = self.printed.split('## Rules that hold')[1]
@@ -124,56 +93,42 @@ class WorkspaceModel(unittest.TestCase):
             self.assertIn(rule, held)
         self.assertTrue(self.model['complete'], 'model.json holds every state, so the checks below see all of it')
 
-    def test_todays_flow_removes_an_open_tasks_workspace_after_its_doc_pr_merges(self):
-        code, out, printed = check('today')
-        self.assertIn('## WorkspaceKeptWhileOpen breaks', printed)
-        bug = next(p for p in json.loads((out / 'paths.json').read_text()) if p['kind'] == 'rule' and p['covers'] == 'WorkspaceKeptWhileOpen')
-        self.assertEqual([s['action'] for s in bug['steps'][1:]], ['DocMerges', 'WtCapRemoves'])
-        before = bug['steps'][-2]['state']        # sf#656: task open, its design doc PR merged
-        self.assertFalse(self.cleanup_removes(before), 'the code refuses the step that broke the rule')
+    def test_todays_flow_breaks_all_three(self):
+        _, _, printed = check('today.cfg')
+        for rule in ('WorkspaceKeptWhileOpen', 'PageComesBack', 'AnswerIsHeard'):
+            self.assertIn(f'## {rule} breaks', printed)
 
-    def test_a_every_function_that_removes_a_worktree_is_in_the_model(self):
-        done = subprocess.run([str(STATECHART), 'handlers', str(self.out / 'model.json'), '--root', str(ROOT), '--spec',
-                               str(MODEL / 'Workspace.tla'), '--writes', WRITES, 'libexec/wt-cap', 'libexec/ui_baseline.py',
-                               'loop/scripts/after_merge.py', 'bin/dispatch', 'dispatcher'], capture_output=True, text=True, timeout=120)
+    def test_a_every_function_that_replaces_or_ends_a_worker_is_in_the_model(self):
+        done = subprocess.run([str(STATECHART), 'handlers', str(self.out / 'model.json'), '--root', str(ROOT), '--writes', WRITES,
+                               'bin/dispatch', 'dispatcher'], capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
-    def test_b_the_cleanup_removes_exactly_where_the_model_does(self):
-        seen = {}
+    def test_b_the_tick_resumes_exactly_where_the_model_does(self):
+        resumes = {s['from'] for s in self.model['steps'] if s['action'] == 'Resume'}
         for sid, v in self.model['states'].items():
-            if v['ws'] != 'present':
-                continue
-            key = (v['task'], v['docpr'])
-            if key not in seen:
-                seen[key] = self.cleanup_removes(v)
+            if v['task'] != 'open':
+                continue            # a closed issue is not ticked (ledger.load reads open issues)
             with self.subTest(state=v):
-                self.assertEqual(seen[key], self.enabled(sid, 'WtCapRemoves'))
-        self.assertEqual(len(seen), 4, 'the decision is replayed for open and closed tasks, with and without a merged PR')
+                self.assertEqual(Case(v, self.root).lost() is not None, sid in resumes)
 
-    def test_b_the_hook_lets_a_hand_sweep_run_exactly_where_the_model_does(self):
-        seen = {}
-        for sid, v in self.model['states'].items():
-            if v['ws'] != 'present' or v['worker'] != 'gone':
-                continue
-            if v['task'] not in seen:
-                seen[v['task']] = self.sweep_runs(v)
+    def test_b_every_resume_step_replays_through_the_code(self):
+        states = self.model['states']
+        steps_ = [s for s in self.model['steps'] if s['action'] == 'Resume']
+        self.assertTrue(steps_)
+        for s in steps_:
+            v, w = states[s['from']], states[s['to']]
             with self.subTest(state=v):
-                self.assertEqual(seen[v['task']], self.enabled(sid, 'SweepRemoves'))
-        self.assertEqual(set(seen), {'open', 'closed'})
-
-    def test_b_every_path_of_the_model_replays_its_removals_through_the_code(self):
-        paths = json.loads((self.out / 'paths.json').read_text())
-        self.assertEqual({p['covers'] for p in paths if p['kind'] == 'action'}, set(self.model['actions']), 'one path per action')
-        replayed = 0
-        for path in paths:
-            for before, after in zip(path['steps'], path['steps'][1:]):
-                decide = {'WtCapRemoves': self.cleanup_removes, 'SweepRemoves': self.sweep_runs}.get(after['action'])
-                if decide:
-                    with self.subTest(path=path['covers'], action=after['action']):
-                        self.assertTrue(decide(before['state']))
-                        self.assertEqual(after['state']['ws'], 'removed')
-                    replayed += 1
-        self.assertGreaterEqual(replayed, 2)
+                case = Case(v, self.root)
+                kind = case.lost()
+                self.assertEqual(kind, 'worker' if v['ws'] == 'present' else 'workspace')
+                old = resume.active(case.task, CONFIG)
+                new = ledger.WorkerRef(NEW, 'run_1', 'local', 'grill', 'grill', sent=('grill',))
+                after = ledger.promote(ledger.record_worker(case.task, new), new, old)
+                self.assertEqual([r.dispatch for r in after.workers], [NEW])
+                self.assertEqual(case.lost(after, NEW) is None, w['worker'] == 'live')       # the next tick starts nothing
+                if v['answer'] == 'unheard':        # the fresh worker drains the page's pending sends before anything else
+                    self.assertEqual(w['answer'], 'heard')
+                    self.assertIn('pending --session /s/grill/20261205', resume.why(case.task, old, kind))
 
 
 if __name__ == '__main__':

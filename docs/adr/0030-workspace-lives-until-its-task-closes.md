@@ -17,4 +17,4 @@ On 5 and 6 Dec open tasks lost their workspace, their page or the owner's answer
 
 **Rejected.** Keeping "branch PR merged" with a design-session exception (leaves stopped tasks exposed); removing open tasks' workspaces after N idle days (possible later now that resume exists, if disk demands it); guidance only against hand sweeps (the mistake repeated); teaching Orca to refuse (outside this repo); asking the owner Resume or Close (a lost worker is never his, per his rules).
 
-Checked model: `models/workspace/Workspace.tla` (today breaks all three rules, proposed holds them). Disk floor and setup cost stay with sf#665.
+Checked model: `models/workspace/Workspace.tla` (moved from docs/research/sf-691-model; `today.cfg` shows today breaks all three rules, proposed holds them). Disk floor and setup cost stay with sf#665.

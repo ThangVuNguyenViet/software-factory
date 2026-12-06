@@ -1,8 +1,8 @@
 """The waiting list and Orca's Needs you are one list (owner, 6 Dec 2026). The waiting list (askpage.waiting: gate pages and ask pages)
 is the source; each entry is mirrored to its task's Orca item as Needs you with one line and the page link, and leaves Needs you in the
-next sync once the page is answered. Only a bot's own chat writes items, so this module only plans: `dispatch needs-you --plan` prints the
-operations, GOD's router (in GOD's chat, no model turn) runs them with the orca CLI and reports back with `dispatch needs-you --applied`.
-A bot automation wakes GOD's chat for it, and its precheck (`--pending`) keeps quiet minutes free."""
+next sync once the page is answered. Only a bot's own process writes its items, so this module only plans: `dispatch needs-you --plan`
+prints the operations, GOD's router extension runs them with the orca CLI from GOD's Pi process on a watch of the waiting list (no chat
+message, no model turn; owner, 6 Dec 2026) and reports back with `dispatch needs-you --applied`."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Optional
 
 from . import askpage, frontdesk
 
-NUDGE = 'nudge: needs-you sync'      # the automation's prompt; GOD's router handles it as code
+NUDGE = 'nudge: needs-you sync'      # the retired automation's prompt; GOD's router drops a leftover one
 
 
 def _path(state) -> Path:
