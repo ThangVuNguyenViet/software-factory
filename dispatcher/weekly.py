@@ -208,17 +208,20 @@ def render(data: dict, problems: list) -> str:
                      f'{e(PART_WORDS[p["part"]])}, {p["share"]:.0%} of the week\'s {"spend" if p["part"] == "spend" else "time"}</h3>'
                      f'<p>{e(what)}. Tasks: {tasks}</p><p class="small">{filed}</p></div></div>')
     rows = []
+    has_cost = any(r['cost'] for r in data['table'].values())       # columns with no figure yet are left out, never shown empty
+    has_out = any(any((r.get('outcomes') or {}).values()) for r in data['table'].values())
     for repo, r in data['table'].items():
         c = r['cost']
         sized = ' / '.join(f'{k} ${c[k]:.2f}' for k in ('small', 'big') if k in c)
         ftr = r['first_time_right']
         o = r.get('outcomes') or {}
+        cost = f'${c["median"]:.2f}' + (f' ({e(sized)})' if sized else '') if c else ''
+        outcomes = f'{o.get("good", 0)} good, {o.get("bad", 0)} bad, {o.get("pending", 0)} waiting' if any(o.values()) else ''
+        ci = f' / {_pct(ftr["ci"])}' if 'ci' in ftr else ''
         rows.append(f'<tr><th>{e(repo)}</th><td>{r["merged"]}</td><td>{_pct(r["autonomy"])}</td>'
-                    f'<td>{hours(r["cycle"]["median"])} / {hours(r["cycle"]["p90"])}</td>'
-                    f'<td>${c["median"]:.2f}{(" (" + e(sized) + ")") if sized else ""}</td>'
+                    f'<td>{hours(r["cycle"]["median"])} / {hours(r["cycle"]["p90"])}</td>' + (f'<td>{cost}</td>' if has_cost else '') +
                     f'<td>{_pct(r["flow_efficiency"])} / {_pct(r["flow_efficiency_no_owner"])}</td>'
-                    f'<td>{_pct(ftr.get("spec"))} / {_pct(ftr.get("merge"))}{(" / " + _pct(ftr["ci"])) if "ci" in ftr else ""}</td>'
-                    f'<td>{o.get("good", 0)} good, {o.get("bad", 0)} bad, {o.get("pending", 0)} waiting</td></tr>')
+                    f'<td>{_pct(ftr.get("spec"))} / {_pct(ftr.get("merge"))}{ci}</td>' + (f'<td>{outcomes}</td>' if has_out else '') + '</tr>')
     steps_rows = []
     for repo, r in data['table'].items():
         cells = ''.join(f'<td>{hours(r["steps"][s]["median"])} / {hours(r["steps"][s]["p90"])}</td>' if s in r['steps'] else '<td></td>' for s in order)
@@ -230,12 +233,14 @@ def render(data: dict, problems: list) -> str:
     replay = data.get('replay') or {}
     cases = sum(v.get('cases', 0) for v in (replay.get('result') or {}).values())
     right = sum(v.get('right', 0) for v in (replay.get('result') or {}).values())
-    routing = (f'<p>GOD sent {rt.get("routed_to_open_session", 0)} ideas to an open design session and started {rt.get("new_session", 0)} new; '
+    routed = rt.get('routed_to_open_session', 0) + rt.get('new_session', 0)
+    routing = '' if not routed and not cases else (f'<h2>Routing</h2><p>GOD sent {rt.get("routed_to_open_session", 0)} ideas to an open design session and started {rt.get("new_session", 0)} new; '
                f'you redirected {rt.get("redirected_by_owner", 0)}.' + (f' The replay judge agrees with {right} of {cases} past decisions.' if cases else '') + '</p>')
     failed = ''.join(f'<tr><td>{e(k)}</td><td>{v}</td></tr>' for k, v in data['failed'].items())
     tables = (f'<h2>Per repo</h2><div class="scroll"><table><tr><th>Repo</th><th>Merged</th><th>Autonomy</th><th>Cycle median / p90</th>'
-              f'<th>Cost per PR (median)</th><th>Flow efficiency / without your wait</th><th>First-time-right spec / merge / CI</th>'
-              f'<th>Outcomes</th></tr>{"".join(rows)}</table></div>'
+              + ('<th>Cost per PR (median)</th>' if has_cost else '') +
+              f'<th>Flow efficiency / without your wait</th><th>First-time-right spec / merge / CI</th>'
+              + ('<th>Outcomes after 1 and 7 days</th>' if has_out else '') + f'</tr>{"".join(rows)}</table></div>'
               f'<h2>Time in each step, median / p90</h2><ol class="flow">{flow}</ol><div class="scroll"><table><tr><th>Repo</th>'
               + ''.join(f'<th>{e(s)}</th>' for s in order) + f'</tr>{"".join(steps_rows)}</table></div>') if rows else ''
     return f'''<!doctype html>
@@ -257,8 +262,8 @@ main {{ max-width: 1100px; margin: 0 auto; padding: 24px 20px 60px; }}
 <p class="meta">Read from the issues, the dispatcher's log and each session's spend line. Each problem below is filed as a design task with its numbers.</p>
 <h2>The three biggest problems</h2><div class="problems">{"".join(cards)}</div>
 {tables}
-<h2>Machines</h2><div class="scroll"><table><tr><th>Machine</th><th>Tasks</th><th>Agent working</th><th>Waiting on the machine</th></tr>{m_rows}</table></div>
-<h2>Routing</h2>{routing}
+{f'<h2>Machines</h2><div class="scroll"><table><tr><th>Machine</th><th>Tasks</th><th>Agent working</th><th>Waiting on the machine</th></tr>{m_rows}</table></div>' if m_rows else ''}
+{routing}
 {f'<h2>Failed runs by cause</h2><div class="scroll"><table><tr><th>Cause</th><th>Runs</th></tr>{failed}</table></div>' if failed else ''}
 </main>
 <script>

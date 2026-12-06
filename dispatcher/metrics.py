@@ -217,9 +217,10 @@ def repo_table(facts: list, since: float, until: float) -> dict:
         length = sum(s['end'] - s['start'] for f in done for s in f['steps'])
         agent = sum(s['agent'] for f in done for s in f['steps'])
         owner = sum(s['owner'] for f in done for s in f['steps'])
-        cost = {'median': statistics.median([f['usd'] for f in done])}
+        priced = [f for f in done if f['sessions']]        # a task with no Spend line has no known cost, never $0
+        cost = {'median': statistics.median([f['usd'] for f in priced])} if priced else {}
         for size in ('small', 'big'):
-            sized = [f['usd'] for f in done if f.get('size') == size]
+            sized = [f['usd'] for f in priced if f.get('size') == size]
             if sized:
                 cost[size] = statistics.median(sized)
         right = {'spec': sum(1 for f in done if not f['changes'] and not f.get('reworked_spec')) / len(done),
@@ -233,7 +234,7 @@ def repo_table(facts: list, since: float, until: float) -> dict:
             'steps': {name: {**_spread(v['values']), 'visits': v['visits']} for name, v in per_step.items()},
             'cycle': _spread([f['merged'] - f['created'] for f in done]),
             'cost': cost,
-            'usd': round(sum(f['usd'] for f in done), 2),
+            'usd': round(sum(f['usd'] for f in priced), 2),
             'flow_efficiency': agent / length if length else 0.0,
             'flow_efficiency_no_owner': agent / (length - owner) if length - owner else 0.0,
             'first_time_right': right,
