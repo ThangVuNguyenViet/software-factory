@@ -19,19 +19,20 @@ MODEL = 'anthropic/claude-haiku-4-5'
 SYSTEM = 'You classify software issues for a dispatcher. Reply with one JSON object only, no prose.'
 
 
-def _command() -> list:
+def _command(model: Optional[str] = None, system: Optional[str] = None) -> list:
     override = os.environ.get('DISPATCH_CLASSIFIER')
     if override:
         return shlex.split(override)
     return ['pi', '-p', '--no-session', '--no-tools', '--no-extensions', '--no-skills', '--no-mcp', '--no-prompt-templates',
-            '--model', MODEL, '--thinking', 'off', '--system-prompt', SYSTEM]
+            '--model', model or MODEL, '--thinking', 'off', '--system-prompt', system or SYSTEM]
 
 
-def ask(state: Path, task_id: str, kind: str, prompt: str) -> Optional[dict]:
-    """One call; the parsed JSON object, or None when the model gave none (the caller then does what code alone would do)."""
+def ask(state: Path, task_id: str, kind: str, prompt: str, model: Optional[str] = None, system: Optional[str] = None) -> Optional[dict]:
+    """One call; the parsed JSON object, or None when the model gave none (the caller then does what code alone would do). A replay
+    benchmark (dispatcher/bench.py) passes the model and system prompt of the commit it replays."""
     gate.log(state, 'classify', task=task_id, why=kind)
     try:
-        done = subprocess.run(_command(), input=prompt, capture_output=True, text=True, check=False, timeout=120)
+        done = subprocess.run(_command(model, system), input=prompt, capture_output=True, text=True, check=False, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return None
     m = re.search(r'\{.*\}', done.stdout or '', re.S)

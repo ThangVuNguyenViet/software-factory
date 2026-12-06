@@ -30,7 +30,8 @@ def issue(n):
     return next(i for i in db['issues'] if i['number'] == int(n))
 out = ''
 if args[:2] == ['issue', 'list']:
-    out = json.dumps(db['issues'])
+    wanted = flag('--state')
+    out = json.dumps([i for i in db['issues'] if wanted in (None, 'all') or bool(i.get('closed')) == (wanted == 'closed')])
 elif args[:2] == ['issue', 'create']:
     n = max([i['number'] for i in db['issues']] + [0]) + 1
     db['issues'].append({'number': n, 'title': flag('--title'), 'body': flag('--body'), 'comments': [],
@@ -59,7 +60,8 @@ elif args[:2] == ['issue', 'close']:
 elif args[:2] == ['pr', 'view']:
     pr = db['prs'][args[2]]
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
-                      'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main')})
+                      'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
+                      'mergeCommit': pr.get('mergeCommit')})
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2]]['diff']
 elif args[:2] == ['pr', 'list']:
