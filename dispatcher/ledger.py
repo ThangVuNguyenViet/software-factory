@@ -89,6 +89,7 @@ class Task:
     ask_answers: frozenset = frozenset()   # ids of those asks the owner has answered (an ask-answer comment)
     error: Optional[str] = None   # the issue could not be read (a broken workers block); the task does nothing
     seen: str = ''                # what the tick read of the issue (updatedAt, labels, comment count, newest comment), for the change gate
+    notes: Tuple[str, ...] = ()     # bodies of the comments a person or a session wrote; the dispatcher's own are left out (ADR 0030)
     last_move: Tuple[str, ...] = ()   # (from, to, note) of the newest "dispatch: a -> b: note" comment: what changed, for a worker message
     should_fix: Optional[dict] = None   # the critic's Should-Fix list the implementor recorded (dispatcher/shouldfix.py), filed after the merge
 
@@ -301,7 +302,21 @@ def parse_task(repo: str, issue: dict, config: Optional[stepmod.Config] = None) 
                        [w.__dict__ for w in workers], artifacts], default=str)     # the workers block is edited in place
     return replace(task, seen=seen, last_move=(moves[-1].group(1), moves[-1].group(2), moves[-1].group(3).strip()[:600]) if moves else (), workers=workers, artifacts=artifacts, seen_artifacts=dict(artifacts), seen_workers=workers, workers_comment=cid,
                    ui=uimod.from_artifacts(artifacts),
-                   states=parse_states(comments), asks=asks, ask_answers=answered, should_fix=shouldfixmod.parse(comments))
+                   states=parse_states(comments), asks=asks, ask_answers=answered, notes=notes_of(comments),
+                   should_fix=shouldfixmod.parse(comments))
+
+
+def notes_of(comments) -> tuple:
+    """The comments a person or a session wrote (ADR 0030): every comment of the dispatcher's own (its markers, moves, approvals, the
+    owner's answers it posts, the rework reset) is left out. All are written by one GitHub account, so the text decides."""
+    own = (ARRIVAL, RETURN, ANSWER, SENDBACK)
+    out = []
+    for c in comments:
+        body = c.get('body') or ''
+        if '<!-- dispatch:' in body or body.strip() == RESET or any(r.match(body) for r in own) or body.startswith('Folded in from #'):
+            continue
+        out.append(body)
+    return tuple(out)
 
 
 FIELDS = 'number,title,body,labels,comments,updatedAt'

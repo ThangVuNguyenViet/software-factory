@@ -135,23 +135,14 @@ def dream_command() -> list:
             '--prompt', f'Run `{dispatch} dream --brief` and do exactly what it prints. Open no PR.', '--enabled', '--json']
 
 
-NEEDS_YOU_NAME = 'GOD needs-you sync'
-
-
-def needs_you_command() -> list:
-    """The waiting list mirrored to Orca's Needs you (owner, 6 Dec 2026): a GOD bot automation every minute, run in GOD's Chat (only a
-    bot's own chat writes items). Its prompt is a nudge GOD's router handles as code, so a run costs no model turn, and the precheck
-    (`needs-you --pending`) skips every minute with nothing to change."""
-    god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
-    py = god / 'venv' / 'bin' / 'python'
-    dispatch = f'{py if py.exists() else "python3"} {sf_dir()}/bin/dispatch --state {god}'
-    from .needsyou import NUDGE
-    return ['orca', 'automations', 'create', '--name', NEEDS_YOU_NAME, '--bot', 'GOD', '--trigger', '* * * * *', '--runs-in', 'chat',
-            '--results-to', 'none', '--precheck', f'{dispatch} needs-you --pending', '--prompt', NUDGE, '--json']
+# Retired (owner, 6 Dec 2026: it posted a "nudge: needs-you sync" line into GOD's chat every minute something changed). The sync runs in
+# GOD's router extension on a file watch (god/extensions/god-router.ts watchNeedsYou); a leftover automation of this name is removed.
+RETIRED = ('GOD needs-you sync',)
 
 
 def automation_items() -> List[Item]:
-    """On the Mac only (GOD's home is there): the nightly dream and the Needs-you sync automations exist, once each."""
+    """On the Mac only (GOD's home is there): the nightly dream exists, once; a retired automation (RETIRED) does not, and the router
+    extension GOD runs carries the Needs-you watch that replaced it."""
     god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
     if not (god / '.pi' / 'extensions' / 'god-router.ts').exists():     # GOD's chat lives here (the Mac); brother-vm keeps only state
         return []
@@ -161,8 +152,15 @@ def automation_items() -> List[Item]:
     except (ValueError, AttributeError):
         return [('orca automation GOD dream', f'cannot list automations ({(done.stderr or done.stdout).strip()[:120]})', None)]
     out: List[Item] = []
-    for name, why, command in ((DREAM_NAME, "nightly feedback into GOD's wiki", dream_command),
-                               (NEEDS_YOU_NAME, "the waiting list mirrored to Orca's Needs you", needs_you_command)):
+    for found in [a for a in listed if a.get('name') in RETIRED]:
+        def remove(found=found):
+            done = subprocess.run(['orca', 'automations', 'remove', '--id', str(found.get('id'))], capture_output=True, text=True, check=False)
+            if done.returncode:
+                raise RuntimeError((done.stderr or done.stdout).strip()[-300:])
+        out.append((f'orca automation {found.get("name")}', 'retired (it posted messages into GOD\'s chat; the router extension watches instead)', remove))
+    if 'watchNeedsYou' not in (god / '.pi' / 'extensions' / 'god-router.ts').read_text():
+        out.append(("GOD's router extension", 'has no Needs-you watch (run libexec/god-install, then start a new GOD chat session)', None))
+    for name, why, command in ((DREAM_NAME, "nightly feedback into GOD's wiki", dream_command),):
         named = [a for a in listed if a.get('name') == name]
         if len(named) == 1:
             continue
