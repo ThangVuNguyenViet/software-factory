@@ -9,3 +9,8 @@ decided-by: owner (GOD redesign grill, round 2: "okay agree to all")
 An owner gate is put to the owner as an Orca Needs-you card with quick-reply options. The answer is written to the task's GitHub issue, and the dispatcher reads approvals only from there. Only a bot, from one of its own chats, can write Orca items, so GOD's chat (the front desk) posts the card and records the answer. The dispatcher cannot post it.
 
 **Rejected:** the owner setting labels or comments on GitHub directly.
+
+
+## Note (owner, 6 Dec 2026): Needs you is a pointer to the page
+
+The owner answers on pages in Chrome (grill, review, one-question pages, the waiting list); pages now open in the background, so Orca's Needs you is how he notices. The waiting list is the one source: each entry is mirrored to its task's Orca item as Needs you with one line and the page link, and leaves Needs you in the next sync once the page is answered (`dispatcher/needsyou.py`; GOD's router runs it as code in GOD's chat, the only place items can be written, woken by the "GOD needs-you sync" bot automation with a code precheck). The card never carries the question or its options; the page does. This replaces "never Needs-you cards".

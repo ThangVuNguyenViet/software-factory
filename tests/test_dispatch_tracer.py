@@ -38,6 +38,8 @@ elif args[:2] == ['issue', 'create']:
     out = f'https://github.com/x/issues/{n}\n'
 elif args[:2] == ['issue', 'edit']:
     i = issue(args[2])
+    if flag('--body') is not None:
+        i['body'] = flag('--body')
     names = [l['name'] for l in i['labels']]
     names = [n for n in names if n not in flags('--remove-label')] + flags('--add-label')
     i['labels'] = [{'name': n} for n in dict.fromkeys(names)]
@@ -49,7 +51,7 @@ elif args[:2] == ['issue', 'comment']:
     i['comments'].append({'body': flag('--body'), 'url': f'https://x/issues/{i["number"]}#issuecomment-{cid}'})
     out = i['comments'][-1]['url'] + '\n'
 elif args[:2] == ['issue', 'view']:
-    out = json.dumps({'comments': issue(args[2])['comments']})
+    out = json.dumps({**issue(args[2]), 'body': issue(args[2]).get('body', '')})
 elif args[:1] == ['label']:
     pass
 elif args[:2] == ['issue', 'close']:
@@ -135,6 +137,8 @@ elif cmd == ['orchestration', 'worker-list']:
         sys.stderr.write('worker-list unavailable'); sys.exit(1)
     print(json.dumps({'ok': True, 'result': {'workers': [{'dispatchId': k, 'state': v.get('state'), 'liveness': v.get('liveness'),
                                                           'stage': v.get('stage')} for k, v in o['workers'].items()]}}))
+elif cmd == ['orchestration', 'worker-stop']:
+    save()
 elif cmd == ['terminal', 'switch']:
     save()
     if (flag('--terminal') or '').startswith('structworker_'):
@@ -189,6 +193,17 @@ def issue(number=7, step='grill', labels=(), title='Add the export button', body
             'comments': [*comments, *extra]}
 
 
+def stop_servers(root) -> None:
+    """End every process whose command line names `root` (a temp folder only tests use): grill and review servers they started."""
+    for name in {str(root), str(root).replace('/private/var/', '/var/')}:     # macOS: the same folder under both names
+        for pid in subprocess.run(['pgrep', '-f', name], capture_output=True, text=True, check=False).stdout.split():
+            if int(pid) != os.getpid():
+                try:
+                    os.kill(int(pid), 15)
+                except OSError:
+                    pass
+
+
 class Dispatch(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -196,6 +211,8 @@ class Dispatch(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.bin = self.root / 'bin'
         self.bin.mkdir()
+        (self.bin / 'osascript').write_text('#!/bin/sh\necho none\n')
+        (self.bin / 'osascript').chmod(0o755)
         for name, text in (('gh', FAKE_GH), ('orca', FAKE_ORCA), ('rsync', FAKE_TOOL), ('ship', FAKE_TOOL), ('open', FAKE_TOOL), ('ssh', FAKE_TOOL), ('wt-cap', FAKE_TOOL), ('sf-install', FAKE_TOOL), ('classifier', FAKE_CLASSIFIER)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
@@ -211,15 +228,19 @@ class Dispatch(unittest.TestCase):
         data = yaml.safe_load(text)
         data['repos'] = [REPO]      # the fake gh answers every repo with the same issues
         data['machines'].pop('my-pc', None)     # these tests are about two machines; tests/test_dispatch_machines.py covers three
+        data['machines']['local']['max_workers'] = 3        # the placement tests below pin caps so headroom differs; the shipped yaml has none
+        data['machines']['brother-vm']['max_workers'] = 6
         self.config.write_text(yaml.safe_dump(data))
 
     def stop_ask_server(self):
-        """A tick that opens an owner page starts the ask server (a detached process); the test ends it."""
+        """A tick that opens an owner page starts the ask server and review servers (detached processes); the test ends every process
+        started on this test's folder (audit C7, owner 6 Dec 2026: tests stop what they start)."""
         for info in self.root.glob('**/ask-server.json'):
             try:
                 os.kill(int(json.loads(info.read_text())['pid']), 15)
             except (OSError, ValueError, KeyError):
                 pass
+        stop_servers(self.root)
 
     def grill_session(self, today=None, prototype=0) -> str:
         """A grill-with-ui session whose last round asks Approve spec (the check of #597 reads its state.json); `today` 'screens' and a
@@ -269,7 +290,10 @@ class Dispatch(unittest.TestCase):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
                'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
                'REVIEW_STAGING': str(self.root / 'review-staging'), 'DISPATCH_CLASSIFIER': str(self.bin / 'classifier'),
-               'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold}
+               'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold,
+               # libexec/chrome-open: a fake osascript (no tab found), so a test never reads the owner's Chrome and every machine takes
+               # the Chrome path (brother-vm has no Chrome.app)
+               'CHROME_OPEN_OSASCRIPT': str(self.bin / 'osascript'), 'CHROME_OPEN_OPEN': str(self.bin / 'open')}
         done = subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--config', str(self.config),
                                '--state', str(home or self.home), *args], capture_output=True, text=True, env=env, check=False)
         return done
@@ -351,9 +375,9 @@ class Approve(Dispatch):
         self.assertFalse((self.home / 'outbox' / f'{REPO.replace("/", "__")}-7.json').exists())   # answered: the card is replaced
 
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'resume-worker'], done.stderr)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'start-worker'], done.stderr)
         self.assertEqual(self.labels(), {'step:build', 'approved:grill', 'on:brother-vm'})   # the machine was fixed at the thread's start
-        self.assertEqual(len(self.starts()), 1)                          # the build goes to the same thread, no second worker
+        self.assertEqual(self.started_names(), ['app-7-grill', 'app-7-build'])   # ADR 0024: the build starts the one implementor
         block = [c['body'] for c in self.db()['issues'][0]['comments'] if ledger.WORKERS_MARK in c['body']]
         self.assertIn('ctx_abc123def456', block[0])
         self.assertIn('"build"', block[0])
@@ -433,13 +457,14 @@ class Placement(Dispatch):
 
     def test_a_full_vm_sends_new_work_to_the_mac_and_a_tie_goes_to_the_mac(self):
         refs = [worker('brother-vm', n=i) for i in range(4)]       # VM 4 of 6 -> headroom 2; Mac 0 of 3 -> headroom 3
+        answer = {'body': 'Approved grill by owner on 2026-12-04:\n\n> Go', 'url': 'https://x/issues/8#issuecomment-1'}
         self.seed(issue(7, labels=['approved:grill']),
-                  issue(8, step='build', labels=['approved:grill', 'on:brother-vm'], comments=[workers_comment(*refs)]))
+                  issue(8, step='build', labels=['approved:grill', 'on:brother-vm'], comments=[answer, workers_comment(*refs)]))
         self.run_cli('tick')
         self.assertEqual(self.orca_machine(), 'local')
         refs = [worker('brother-vm', n=i) for i in range(3)]       # VM 3 of 6 -> 3; Mac 3 -> tie
         self.seed(issue(7, labels=['approved:grill']),
-                  issue(8, step='build', labels=['approved:grill', 'on:brother-vm'], comments=[workers_comment(*refs)]))
+                  issue(8, step='build', labels=['approved:grill', 'on:brother-vm'], comments=[answer, workers_comment(*refs)]))
         self.run_cli('tick')
         self.assertEqual(self.orca_machine(), 'local')
 
@@ -520,7 +545,8 @@ class Resume(Dispatch):
     def threads(self, primary=None, child=None, step='prototype', labels=('approved:grill', 'ui')):
         """A task at `step` with a primary thread (the grill) and a verifier worker, both known to the fake Orca."""
         self.seed(issue(step=step, labels=labels,
-                        extra=[worker_block((self.PRIMARY, 'grill', 'grill'), (self.CHILD, 'prototype', 'x'), ui='ui' in labels)]))
+                        extra=[worker_block((self.PRIMARY, 'grill' if step in ('grill', 'prototype', 'prototype-gate') else 'build', 'grill'),
+                                            (self.CHILD, 'prototype', 'x'), ui='ui' in labels)]))     # ADR 0024: from build on, the implementor
         db = self.db()
         base = {'state': 'ready', 'stage': 'input_accepted', 'runId': 'run_0123456789ab', 'terminal': 'term_1'}
         db['orca'] = {'bound': {}, 'screens': {}, 'workers': {
@@ -620,7 +646,7 @@ class Resume(Dispatch):
     def test_a_vm_worker_is_reached_with_send_on_and_no_run_use(self):
         # acceptance test 4 Dec 2026: run-use --environment and send --environment are both refused for a VM worker
         self.seed(issue(step='build', labels=['approved:grill', 'on:brother-vm'],
-                        extra=[worker_block((self.PRIMARY, 'grill', 'grill'), machine='brother-vm')]))
+                        extra=[worker_block((self.PRIMARY, 'build', 'grill'), machine='brother-vm')]))
         db = self.db()
         db['orca'] = {'bound': {}, 'screens': {}, 'workers': {self.PRIMARY: {
             'state': 'ready', 'stage': 'input_accepted', 'runId': 'run_0123456789ab', 'terminal': 'term_1',
@@ -652,16 +678,16 @@ class Resume(Dispatch):
     def test_a_warm_worker_is_resumed(self):
         self.threads(child={'liveness': 'gone', 'finishedAt': time.time() - 10 * 60, 'contextTokens': 159000})
         done = self.run_cli('tick')
-        self.assertEqual([(a['action'], a['dispatch']) for a in self.actions(done)], [('resume-worker', self.CHILD)])
+        # ADR 0024: the prototype step is the design session's; a stray prototype worker of the old flow gets nothing
+        self.assertEqual([(a['action'], a['dispatch']) for a in self.actions(done)], [('resume-worker', self.PRIMARY)])
         self.assertEqual(self.starts(), [])
 
-    def test_a_cold_big_worker_gets_a_fresh_session(self):
-        self.threads(child={'liveness': 'gone', 'finishedAt': time.time() - 3 * 3600, 'contextTokens': 159000})
+    def test_a_cold_design_session_is_resumed_not_replaced(self):
+        # ADR 0024: the design session is resumed warm or cold; only one Orca says is gone is replaced
+        self.threads(primary={'liveness': 'unverifiable', 'stage': 'settled', 'finishedAt': time.time() - 3 * 3600, 'contextTokens': 159000})
         done = self.run_cli('tick')
-        acts = self.actions(done)
-        self.assertEqual([(a['action'], a['role'], a.get('why')) for a in acts], [('start-worker', 'prototype', 'cold')])
-        self.assertEqual(self.calls('orca', 'orchestration', 'send'), [])
-        self.assertEqual(self.started_names(), ['app-7-prototype'])
+        self.assertEqual([(a['action'], a['dispatch']) for a in self.actions(done)], [('resume-worker', self.PRIMARY)])
+        self.assertEqual(self.starts(), [])
 
     def test_a_cold_small_worker_is_resumed(self):
         self.threads(child={'liveness': 'gone', 'finishedAt': time.time() - 3 * 3600, 'contextTokens': 20000})
@@ -750,7 +776,7 @@ class CriticHoles(Dispatch):
         self.run_cli('tick')
         self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Go')
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'resume-worker'], done.stdout + done.stderr)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'start-worker'], done.stdout + done.stderr)   # ADR 0024
 
     def test_a_failed_ledger_write_after_worker_start_does_not_start_a_second_worker(self):
         # orca started the worker, then gh failed to record it: the next tick must not run worker-start again
@@ -800,12 +826,13 @@ class Config(unittest.TestCase):
         with self.assertRaisesRegex(steps.ConfigError, 'duplicate step "grill".*requires "vibes"'):
             steps.parse(data)
 
-    def test_workers_default_to_pi_sonnet_medium_and_a_role_may_override(self):
-        config = steps.parse(self.good())
-        self.assertEqual((config.worker.agent, config.worker.model, config.worker.effort), ('pi', 'anthropic/claude-sonnet-5-5', 'medium'))
+    def test_design_and_implementor_run_opus_medium_and_the_retro_sonnet(self):
+        config = steps.parse(self.good())        # owner, 5 Dec 2026 (ADR 0024)
+        self.assertEqual((config.worker.agent, config.worker.model, config.worker.effort), ('pi', 'anthropic/claude-opus-5-5', 'medium'))
         self.assertEqual(config.worker_for('build'), config.worker)
-        self.assertEqual(config.worker_for('critic').model, 'anthropic/claude-opus-5-5')
-        self.assertEqual(config.worker_for('critic').agent, 'pi')
+        self.assertEqual(config.worker_for('grill'), config.worker)
+        self.assertEqual(config.worker_for('retro').model, 'anthropic/claude-sonnet-5-5')
+        self.assertEqual(config.worker_for('retro').agent, 'pi')
         bare = steps.parse({**self.good(), 'worker': None})
         self.assertEqual((bare.worker.agent, bare.worker.effort), ('pi', 'medium'))
 
@@ -821,7 +848,7 @@ class Config(unittest.TestCase):
     def test_shipped_yaml_lists_every_project_repo_and_both_machines_run(self):
         config = steps.parse(self.good())
         for repo in ('ThangVuNguyenViet/baron', 'ThangVuNguyenViet/braise', 'Braise-Lab/carehub', 'Braise-Lab/kfc', 'Braise-Lab/recsys', 'Braise-Lab/paino',
-                     'Braise-Lab/nestle-vn', 'Braise-Lab/belluni'):
+                     'Braise-Lab/nestle-vn', 'Braise-Lab/braise-ai'):
             self.assertIn(repo, config.repos)
         self.assertEqual(config.runs, {'local': 'run_9846c507a3d5', 'brother-vm': 'run_9846c507a3d5', 'my-pc': 'run_9846c507a3d5'})
         for machine in config.machines.values():
@@ -833,7 +860,7 @@ class WorkerLaunch(Dispatch):
         self.seed(issue(labels=['approved:grill']))
         self.run_cli('tick')
         call = self.starts()[0]
-        for flag, value in (('--agent', 'pi'), ('--model', 'anthropic/claude-sonnet-5-5'), ('--effort', 'medium'), ('--run', 'run_9846c507a3d5')):
+        for flag, value in (('--agent', 'pi'), ('--model', 'anthropic/claude-opus-5-5'), ('--effort', 'medium'), ('--run', 'run_9846c507a3d5')):
             self.assertEqual(call[call.index(flag) + 1], value, call)
 
 

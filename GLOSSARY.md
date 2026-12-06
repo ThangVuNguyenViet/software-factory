@@ -26,6 +26,14 @@ _Avoid_: checkpoint, point, gate (alone), review gate
 The reading of a machine's free memory, CPU and disk that decides whether a worker can start there now.
 _Avoid_: spawn gate, gate, HOLD rule
 
+**Open design session**:
+A design session that still runs: its idea is being grilled, or its tickets are filed and not all merged or closed. A related idea goes there as a new round instead of starting another (owner, 6 Dec 2026: "resume a warm, related session before starting a new one"; ADR 0026). `dispatch sessions --open` lists them.
+_Avoid_: grill (for the session), open task
+
+**Warm session**:
+A session whose worker is live and was active within the warm window (`resume.warm_minutes`, 60 by default): resuming it keeps its context cheap. A cold one is resumed from its ledger and transcript (owner, 6 Dec 2026; ADR 0014, 0026).
+_Avoid_: hot, active (alone)
+
 ## Roles
 
 **Dispatcher**:

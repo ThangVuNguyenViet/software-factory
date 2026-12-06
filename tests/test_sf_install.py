@@ -20,6 +20,9 @@ log = os.environ['FAKE_LOG']
 open(log, 'a').write(json.dumps(sys.argv[1:]) + '\n')
 if sys.argv[1:3] == ['project', 'setups']:
     print(open(os.environ['FAKE_SETUPS']).read())
+if sys.argv[1:3] == ['automations', 'list']:
+    made = [json.loads(l) for l in open(log) if '"automations", "create"' in l]
+    print(json.dumps({'result': {'automations': [{'name': m[m.index('--name') + 1]} for m in made]}}))
 '''
 
 
@@ -91,6 +94,54 @@ class Install(unittest.TestCase):
         done = self.run_install('--check')
         self.assertIn('pi extension sync-main-on-start.ts: links to /old/', done.stdout)
         self.assertIn('fixed: pi extension', self.run_install().stdout)
+
+    def test_review_packages_are_installed_and_a_stale_grill_css_is_named(self):
+        """Coordinator, 5 Dec 2026: shiki colours the review diffs, and review/grill.css is a copy of grill-with-ui's."""
+        review = self.sf / 'review'
+        review.mkdir()
+        (review / 'package.json').write_text('{"dependencies": {"shiki": "4.6.0"}}')
+        (review / 'pnpm-lock.yaml').write_text('')
+        (self.bin / 'pnpm').write_text('#!/bin/sh\nmkdir -p node_modules/shiki && echo {} > node_modules/shiki/package.json\n')
+        (self.bin / 'pnpm').chmod(0o755)
+        (review / 'grill.css').write_text(':root{}')
+        grill = self.home / '.agents' / 'skills' / 'grill-with-ui'
+        grill.mkdir()
+        (grill / 'grill.css').write_text(':root{--bg:x}')
+        self.assertIn('review/node_modules: missing shiki', self.run_install('--check').stdout)
+        done = self.run_install()
+        self.assertIn('fixed: review/node_modules', done.stdout)
+        self.assertTrue((review / 'node_modules' / 'shiki' / 'package.json').exists())
+        self.assertIn('drift: review/grill.css: differs from', done.stdout)
+        (grill / 'grill.css').write_text(':root{}')
+        self.assertNotIn('grill.css', self.run_install('--check').stdout)
+
+    def test_pi_subagent_models_are_pinned_and_other_settings_kept(self):
+        settings = self.home / '.pi' / 'agent' / 'settings.json'
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({'theme': 'dark', 'subagents': {'agentOverrides': {'scout': {'model': 'x', 'thinking': 'low'}}}}))
+        self.assertIn('pi subagent models: reviewer not pinned', self.run_install('--check').stdout)
+        self.assertIn('fixed: pi subagent models', self.run_install().stdout)
+        got = json.loads(settings.read_text())
+        self.assertEqual(got['theme'], 'dark')
+        self.assertEqual(got['subagents']['agentOverrides']['scout'], {'model': 'x', 'thinking': 'low'})   # research is agy now: left alone
+        self.assertEqual(got['subagents']['agentOverrides']['reviewer']['model'], 'anthropic/claude-opus-5-5')
+        self.assertNotIn('pi subagent', self.run_install('--check').stdout)
+
+    def test_the_dream_automation_is_made_once_on_the_mac_with_its_precheck(self):
+        (self.home / '.orca' / 'bots' / 'god').mkdir(parents=True)
+        self.assertIn('orca automation GOD dream: missing', self.run_install('--check').stdout)
+        self.assertIn('fixed: orca automation GOD dream', self.run_install().stdout)
+        made = [json.loads(l) for l in self.log.read_text().splitlines() if '"automations", "create"' in l]
+        self.assertEqual(len(made), 2)
+        cmd = next(c for c in made if 'GOD dream' in c)
+        self.assertEqual((cmd[cmd.index('--trigger') + 1], cmd[cmd.index('--time') + 1], cmd[cmd.index('--provider') + 1]), ('daily', '03:00', 'pi'))
+        self.assertTrue(cmd[cmd.index('--precheck') + 1].endswith('dream --pending'))
+        self.assertIn('claude-sonnet-5-5', ' '.join(cmd))
+        sync = next(c for c in made if 'GOD needs-you sync' in c)      # owner, 6 Dec 2026: the waiting list mirrored to Needs you
+        self.assertEqual((sync[sync.index('--bot') + 1], sync[sync.index('--runs-in') + 1], sync[sync.index('--prompt') + 1]),
+                         ('GOD', 'chat', 'nudge: needs-you sync'))
+        self.assertTrue(sync[sync.index('--precheck') + 1].endswith('needs-you --pending'))
+        self.assertNotIn('GOD dream', self.run_install('--check').stdout)
 
     def test_a_repo_without_a_setup_script_is_drift(self):
         # #615: every repo runs scripts/orca-setup.sh (env files, Pi trust, installs) in each new worktree

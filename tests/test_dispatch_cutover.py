@@ -31,7 +31,7 @@ class Replay(Dispatch):
         (self.bin / 'orca').write_text(text)
 
     def test_consumer_fenced_items_153_and_45_resume_after_binding_the_run(self):
-        self.seed(issue(step='build', labels=['approved:grill'], extra=[worker_block(('ctx_abc123def456', 'grill', 'grill'))]))
+        self.seed(issue(step='build', labels=['approved:grill'], extra=[worker_block(('ctx_abc123def456', 'build', 'grill'))]))
         db = self.db()
         db['orca'] = {'bound': {'chat-9': 'run_other000000'}, 'screens': {}, 'workers': {'ctx_abc123def456': {
             'dispatchId': 'ctx_abc123def456', 'runId': 'run_0123456789ab', 'liveness': 'live', 'stage': 'input_accepted', 'terminal': 't1'}}}

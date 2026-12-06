@@ -87,6 +87,15 @@ class UpdateCode(Host):
         self.assertTrue(host.update_code(work))
         self.assertEqual((work / 'a').read_text(), '2')
 
+    def test_a_pull_by_someone_else_in_the_checkout_still_restarts_the_loop(self):
+        # 5 Dec 2026: the coordinator pulled main in the loop's checkout; the loop's own pull found nothing and ran old code for an hour
+        work, other, g = self.repo()
+        self.assertFalse(host.update_code(work))
+        (other / 'a').write_text('2')
+        g(other, 'commit', '-qam', 'two'); g(other, 'push', '-q')
+        g(work, 'pull', '-q')
+        self.assertTrue(host.update_code(work))
+
     def test_a_dirty_checkout_is_left_alone(self):
         work, other, g = self.repo()
         (other / 'a').write_text('2')

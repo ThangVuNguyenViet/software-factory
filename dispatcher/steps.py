@@ -11,6 +11,8 @@ import yaml
 
 from . import fmt
 
+DESIGN_ROLES = ('grill', 'prototype')     # the design session's roles (ADR 0024)
+
 GATES = ('grill', 'prototype', 'merge')          # the three owner gates (ADR 0001)
 REQUIRES = ('issue-spec', 'pr', 'preview-link', 'review-page', 'grill-page')
 KINDS = ('worker', 'owner-gate')
@@ -47,7 +49,7 @@ class Step:
 @dataclass(frozen=True)
 class Machine:
     run: Optional[str] = None       # the dispatcher Run for this machine (run_...)
-    max_workers: int = 3
+    max_workers: Optional[int] = None    # no worker-count cap; the spawn gate (RAM, CPU, disk) decides (owner, 6 Dec 2026)
     gate: Optional[str] = None      # spawn gate script; default $GOD_SPAWN_GATE or GOD's home
     wt_cap: Tuple[str, ...] = ()    # repo checkouts on this machine that `wt-cap` cleans each tick (merged, pushed, clean worktrees only)
 
@@ -58,9 +60,10 @@ class Worker:
     agent: str = 'pi'
     model: Optional[str] = 'anthropic/claude-sonnet-5-5'
     effort: Optional[str] = 'medium'
+    machine: Optional[str] = None     # where the role must run (research: the Mac, the only machine with agy); None = placement decides
 
 
-WORKER_KEYS = ('agent', 'model', 'effort')
+WORKER_KEYS = ('agent', 'model', 'effort', 'machine')
 
 
 def parse_worker(block, base: Worker, where: str) -> Worker:
@@ -170,7 +173,7 @@ def parse(data: dict) -> Config:
     worker = parse_worker(block, Worker(), 'worker')
     roles = {role: parse_worker(own, worker, f'worker.roles.{role}') for role, own in per_role.items()}
     return Config(repos=tuple(data.get('repos') or ()), steps=tuple(steps), worker=worker, roles=roles,
-                  machines={m: Machine(run=(v or {}).get('run'), max_workers=(v or {}).get('max_workers', 3), gate=(v or {}).get('gate'),
+                  machines={m: Machine(run=(v or {}).get('run'), max_workers=(v or {}).get('max_workers'), gate=(v or {}).get('gate'),
                                          wt_cap=tuple((v or {}).get('wt_cap') or ()))
                             for m, v in machines.items()},
                   warm_minutes=(data.get('resume') or {}).get('warm_minutes', 60),
@@ -281,7 +284,7 @@ def next_action(task, config: Config, now: float = 0.0):
             return Move(resolve_next(config, step, task.ui), f'{step.gate} approved')
         if missing:
             return Wait(f'{step.name} needs {", ".join(missing)}')
-        if step.gate == 'grill' and not task.workers:
+        if step.gate == 'grill' and task.design is None:
             return StartWorker('grill', step.name)      # the primary thread runs the grill (ADR 0019)
         if step.gate == 'grill' and not met(task, 'grill-page'):
             return Wait('the grill thread has not said its page is up (dispatch grill-ready)')
@@ -292,10 +295,10 @@ def next_action(task, config: Config, now: float = 0.0):
         return Wait('a worker-start was not confirmed; check Orca and fix the workers block by hand')
     if step.role == 'verifier':
         return _verify(task, config, step)
-    if not task.workers:
-        return StartWorker(step.role, step.name)
-    # a non-primary worker of this role gets the message (warm rule, ADR 0014); everything else goes to the primary thread (ADR 0019)
-    ref = next((w for w in reversed(task.workers[1:]) if w.role == step.role), task.primary)
+    # ADR 0024: the design session serves the design steps; the build starts the ticket's one implementor, fresh, briefed from the issue
+    ref = task.design if step.role in DESIGN_ROLES else task.implementor
+    if ref is None:
+        return StartWorker(step.role if step.role in DESIGN_ROLES else 'build', step.name)
     if ref.done or step.role in ref.finished:
         return Move(resolve_next(config, step, task.ui), f'{step.role} done')
     if step.name in ref.sent:
@@ -308,7 +311,7 @@ def _verify(task, config: Config, step: Step):
     The implementor's critic-decide decides whether verify runs; for a big PR the primary thread runs the independent critic as its child
     (a fresh subagent or child worker on the frozen head), fixes the Must-Fix and reports `worker-done --role verifier`, which records the
     patch it verified. A changed patch is verified again (ADR 0005)."""
-    primary = task.primary if task.workers else None
+    primary = task.implementor
     if task.critic is None:
         if primary and 'critic-decide' not in primary.sent:   # acceptance, 4 Dec 2026: PRs sat at verify; tell the implementor once
             return ResumeWorker(primary, 'critic-decide', 'build')
@@ -318,7 +321,7 @@ def _verify(task, config: Config, step: Step):
     if task.patch and task.artifacts.get('verified-patch') == task.patch:
         return Move(resolve_next(config, step, task.ui), 'verified this patch')
     if primary is None:
-        return StartWorker('build', step.name)     # the thread is gone: a cold primary thread picks the task up from the ledger (ADR 0023)
+        return StartWorker('build', step.name)     # no implementor: one starts, briefed from the ledger (ADR 0023, 0024)
     told = f'verify:{(task.patch or "")[:12]}'
     if told in primary.sent:
         return Wait('the primary thread is running the critic on this patch')

@@ -1,5 +1,5 @@
-"""The retro task (#561): when a PR merges the dispatcher picks about one task in `sample` for a retro, those with friction always.
-Friction = a Send back, a failed verify or a critic Must-Fix, read from the comments. The pick is a hash
+"""The retro (#561, ADR 0025): when a PR merges the dispatcher picks about one task in `sample` for a retro, those with friction always.
+Friction = a Send back, a failed verify, a critic Must-Fix (read from the comments) or the `friction` label. The pick is a hash
 of the task id, so a repeated tick or a second look gives the same answer and no state is kept. A retro task never gets a retro."""
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ REWORK = re.compile(r'^dispatch: (merge-gate|verify|prototype-gate) -> (build|pr
 FAILED_VERIFY = re.compile(r'^dispatch: verify -> build:', re.M)
 
 
-def friction(comments) -> List[str]:
+def friction(comments, labelled: bool = False) -> List[str]:
     """Why this task was hard, from its issue: the reasons, empty when it went clean."""
     text = '\n'.join(c.get('body', '') for c in comments)
-    why = []
+    why = ['friction label'] if labelled else []
     if re.search(r'^dispatch: merge-gate -> build:', text, re.M):
         why.append('sent back at the merge gate')
     if FAILED_VERIFY.search(text):

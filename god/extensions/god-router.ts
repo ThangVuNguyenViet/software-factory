@@ -24,6 +24,12 @@ function dispatchSync(args: string[], stdin: string) {
   return { code: done.status ?? 1, stdout: done.stdout ?? "" }
 }
 
+// the orca CLI from inside GOD's chat: only a bot's own chat writes its items (the Needs-you sync)
+function orcaSync(args: string[]) {
+  const done = spawnSync("orca", args, { encoding: "utf8", cwd: HOME, timeout: 60_000 })
+  return { code: done.status ?? 1, stdout: done.stdout ?? "" }
+}
+
 // pi.exec takes no stdin; this runs a command with stdin without blocking Pi's event loop (dispatch event runs a tick)
 function withStdin(cmd: string, argv: string[], cwd: string, stdin: string): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((done) => {
@@ -77,7 +83,7 @@ export default function (pi: any) {
   pi.on("before_agent_start", async () => { pin() })
 
   pi.on("input", async (event: { text: string }) => {
-    const result = route(event.text ?? "", dispatchSync)
+    const result = route(event.text ?? "", dispatchSync, orcaSync)
     if (!result.handled) return { action: "continue" }
     // a handled mail leaves no model note: GOD answers "what happened" from this file (router_log)
     mkdirSync(HOME, { recursive: true })

@@ -15,3 +15,8 @@ The owner (4 Dec 2026): "instead of plain text grilling & the need me question, 
 - It is `batch-grill-me`'s browser mode, not a replacement: glossary entries and ADRs are written as answers settle, and the page's final design doc feeds `/to-spec`.
 
 **Rejected:** question cards in Orca (ADR 0015); an Orca browser tab instead of the default browser; keeping primary threads on the Mac only; a separate prototype step after the grill.
+
+
+## Note (owner, 6 Dec 2026): Needs you is a pointer to the page
+
+The owner answers on pages in Chrome (grill, review, one-question pages, the waiting list); pages now open in the background, so Orca's Needs you is how he notices. The waiting list is the one source: each entry is mirrored to its task's Orca item as Needs you with one line and the page link, and leaves Needs you in the next sync once the page is answered (`dispatcher/needsyou.py`; GOD's router runs it as code in GOD's chat, the only place items can be written, woken by the "GOD needs-you sync" bot automation with a code precheck). The card never carries the question or its options; the page does. This replaces "never Needs-you cards".

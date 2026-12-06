@@ -3,7 +3,7 @@ the repo's ship.json `ui.globs` (default globs when a repo has none) matched aga
 (grill-with-ui state.json: `today.kind == "screens"` or a prototype visual). The `ui` label is written for people to see; nothing reads it.
 
 Artifacts in the task's workers block (written by code only):
-  ui-session       'screens' | 'prototype'   the design session showed screens or drew a prototype (grill-ready, approve)
+  ui-session       'prototype'   the design session drew a prototype the owner saw (grill-ready, approve); Today screens never count
   prototype-shown  '<version>'               the session's prototype the owner saw before Approve spec (covers the prototype gate)
   ui-files         'a.tsx,b.css' | ''        UI files the PR changes, '' for none (the tick reads the PR; the PR's files decide)
   ui-guess         'yes' | 'no'              the cheap model's answer before any fact (dispatcher/classify.py), with ui-guess-why
@@ -13,6 +13,8 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
+import shlex
+import subprocess
 from pathlib import Path
 from typing import Iterable, List, Optional
 
@@ -23,6 +25,9 @@ DEFAULT_GLOBS = (
     '**/*.tsx', '**/*.jsx', '**/*.vue', '**/*.svelte', '**/*.astro', '**/*.css', '**/*.scss', '**/*.html',
 )
 TESTS = re.compile(r'(^|/)(test|tests|__tests__|e2e|integration_test|goldens?|fixtures|testdata)/|\.(test|spec|stories)\.\w+$|_test\.dart$')
+# Owner-reading pages, never product screens: research write-ups, review pages, plans and their diagrams (the 5 Dec replay counted
+# paino's docs/research/*.html as UI)
+DOCS = re.compile(r'(^|/)(docs|plans|research|reports|diagrams|adr)/')
 
 
 def _expand(glob: str) -> List[str]:
@@ -65,18 +70,30 @@ def ui_files(paths: Iterable, globs: Iterable[str]) -> List[str]:
     out = []
     for p in paths:
         path = p.get('path', '') if isinstance(p, dict) else str(p)
-        if path and not TESTS.search(path) and matches(path, globs):
+        if path and not TESTS.search(path) and not DOCS.search(path) and matches(path, globs):
             out.append(path)
     return out
 
 
-def session_facts(session) -> dict:
-    """What a grill-with-ui session showed: {'ui-session': 'screens'|'prototype', 'prototype-shown': '<version>'}; empty when neither."""
+def _read_state(session, machine: Optional[str]) -> Optional[dict]:
+    path = Path(session).expanduser() / 'state.json'
+    try:
+        if path.exists() or not machine or machine == 'local':
+            return json.loads(path.read_text())
+        done = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', machine, f'cat {shlex.quote(str(path))}'],
+                              capture_output=True, text=True, check=False, timeout=30)
+        return json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def session_facts(session, machine: Optional[str] = None) -> dict:
+    """What a grill-with-ui session showed: {'ui-session': 'prototype', 'prototype-shown': '<version>'}; empty when it drew none.
+    The session may live on another machine (a VM worker's design session): its state.json is read over ssh."""
     if not session:
         return {}
-    try:
-        state = json.loads((Path(session).expanduser() / 'state.json').read_text())
-    except (OSError, ValueError):
+    state = _read_state(session, machine)
+    if not isinstance(state, dict):
         return {}
     out = {}
     visual = state.get('visual') if isinstance(state.get('visual'), dict) else {}
@@ -84,8 +101,8 @@ def session_facts(session) -> dict:
     if visual.get('kind') == 'prototype' and int(visual.get('version') or 0) >= 1:
         out['ui-session'] = 'prototype'
         out['prototype-shown'] = str(visual.get('version'))
-    elif today.get('kind') == 'screens':
-        out['ui-session'] = 'screens'
+    # The Today view's current screens are context every page shows (AGENTS.md), never evidence the task changes a screen: paino#144, a
+    # research survey, went to the prototype step on 6 Dec 2026 because its page showed today's app. Only a drawn prototype counts.
     return out
 
 

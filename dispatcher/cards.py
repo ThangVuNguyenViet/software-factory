@@ -3,6 +3,7 @@ orca-dispatcher-facts-261204.md): question 140 characters ending in ?, context 3
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from . import fmt
@@ -111,3 +112,16 @@ def write(outbox: Path, task, card: dict, limits: fmt.Limits = fmt.Limits(), kin
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     return True
+
+
+def prune(outbox: Path, open_tasks) -> list:
+    """Audit B6 (owner, 6 Dec 2026): the owner decides on Chrome pages, never cards; a card left for a task that is closed is removed."""
+    keep = {f'{t.repo.replace("/", "__")}-{t.number}' for t in open_tasks}
+    repos = {t.repo.replace("/", "__") for t in open_tasks}
+    gone = []
+    for f in sorted(Path(outbox).glob('*.json')) if Path(outbox).is_dir() else []:
+        m = re.match(r'(.+?-\d+)(?:-[a-z]+)?\.json$', f.name)
+        if m and m.group(1).rsplit('-', 1)[0] in repos and m.group(1) not in keep:
+            f.unlink(missing_ok=True)
+            gone.append(f.name)
+    return gone

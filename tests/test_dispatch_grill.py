@@ -76,8 +76,8 @@ class GrillCard(Dispatch):
         data = json.loads(path.read_text())
         data['full_at'] = 0                                             # the full pass ticks it and still leaves the card alone
         path.write_text(json.dumps(data))
-        again = self.actions(self.run_cli('tick'))
-        self.assertEqual(again[0]['written'], False)
+        self.assertNotIn('post-card', [a['action'] for a in self.actions(self.run_cli('tick'))])   # an unchanged card is not logged
+        self.assertTrue(self.home.joinpath('outbox').exists())
 
     def test_grill_card_function_has_no_asks_even_without_a_page(self):
         task = ledger.parse_task(REPO, issue())
@@ -92,13 +92,25 @@ class OneApproval(Dispatch):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.labels(), {'step:grill', 'ui', 'approved:grill', 'approved:prototype', 'on:brother-vm'})   # ui: written, never read
 
-    def test_a_session_with_screens_but_no_prototype_goes_through_the_prototype_step(self):
+    def test_a_session_that_only_showed_todays_screens_is_not_ui_by_that(self):
+        # paino#144, 6 Dec 2026: a research survey whose page showed today's app went to the prototype step
+        self.seed(issue(title='Survey how piano apps draw the keyboard', body='Which apps draw a keyboard; sources linked.'))
+        self.run_cli('tick')
+        self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec', '--session', self.grill_session('screens'))
+        self.assertNotIn('ui', self.labels())
+        done = self.run_cli('tick')
+        self.assertNotIn(('move', 'prototype'), [(a['action'], a.get('to')) for a in self.actions(done)], done.stderr)
+
+    def test_a_ui_task_whose_session_drew_no_prototype_goes_through_the_prototype_step(self):
         self.seed(issue())
         self.run_cli('tick')
+        db = self.db()
+        db['classifier_answer'] = '{"ui": true, "why": "adds a button"}'
+        (self.root / 'gh.json').write_text(json.dumps(db))
         self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec', '--session', self.grill_session('screens'))
         self.assertNotIn('approved:prototype', self.labels())
         done = self.run_cli('tick')
-        self.assertEqual([(a['action'], a.get('to') or a.get('role')) for a in self.actions(done)][:2],
+        self.assertEqual([(a['action'], a.get('to') or a.get('role')) for a in self.actions(done) if a['action'] != 'classify'][:2],
                          [('move', 'prototype'), ('resume-worker', 'prototype')], done.stderr)
 
     def test_a_ui_label_set_by_hand_changes_nothing(self):
@@ -114,9 +126,9 @@ class OneApproval(Dispatch):
         self.run_cli('tick')
         self.run_cli('approve', f'{REPO}#7', 'grill', '--answer', 'Approve spec', '--session', self.grill_session('screens', prototype=1))
         done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'move', 'move', 'resume-worker'], done.stderr)
+        self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'move', 'move', 'start-worker'], done.stderr)
         self.assertEqual(self.labels() & {'step:build'}, {'step:build'})
-        self.assertEqual(len(self.starts()), 1)          # no prototype worker
+        self.assertEqual(self.started_names(), ['app-7-grill', 'app-7-build'])   # no prototype worker; the implementor starts (ADR 0024)
         path = self.home / 'state' / 'fingerprints.json'
         path.unlink()                                     # the next tick reads everything again
         again = self.run_cli('tick')

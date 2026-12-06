@@ -104,7 +104,7 @@ class Verify(Dispatch):
         self.assertEqual([a['action'] for a in self.actions(done)], ['resume-worker'], done.stderr)
         self.assertEqual(self.starts(), [])
         body = next(c for c in self.calls('orca', 'orchestration', 'send'))
-        self.assertIn('as your child', Path(body[body.index('--body-file') + 1]).read_text())
+        self.assertIn('pi-subagents reviewer', Path(body[body.index('--body-file') + 1]).read_text())
         again = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(again)], ['wait'])
 

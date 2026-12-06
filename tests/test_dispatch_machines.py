@@ -25,7 +25,8 @@ class ShippedYaml(unittest.TestCase):
     def test_three_machines_in_the_shipped_yaml(self):
         config = steps.load_config(ROOT / 'dispatcher.yaml')
         self.assertEqual(list(config.machines), ['local', 'brother-vm', 'my-pc'])
-        self.assertEqual(config.machines['my-pc'].max_workers, 4)
+        for name, machine in config.machines.items():
+            self.assertIsNone(machine.max_workers, f'{name} has a worker-count cap; only the spawn gate limits a machine (owner, 6 Dec 2026)')
         self.assertTrue(config.machines['my-pc'].wt_cap)
 
     def test_any_ssh_host_name_is_a_machine_and_a_bad_name_is_refused(self):
@@ -151,3 +152,11 @@ class Doctor(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class NoCap(unittest.TestCase):
+    def test_no_max_workers_means_open_while_the_gate_allows_and_prefers_the_less_busy_machine(self):
+        readings = {'local': cap(40, None), 'brother-vm': cap(3, None)}
+        self.assertTrue(readings['local'].open)
+        self.assertEqual(place.place(task(), readings), 'brother-vm')
+        self.assertEqual(place.place(task(), {'local': cap(40, None, allowed=False)}), place.HOLD)

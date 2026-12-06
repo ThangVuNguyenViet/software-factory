@@ -91,12 +91,136 @@ def claude_items(sf: Path) -> List[Item]:
     return [('claude git-guardrail hook', f'not in {settings}', fix)]
 
 
+SUBAGENT_OVERRIDES = {          # owner, 5-6 Dec 2026 (ADR 0024): the critic is the pi-subagents reviewer on Opus; research and scouting are
+    'reviewer': {'model': 'anthropic/claude-opus-5-5'},     # Antigravity Orca workers (dispatcher.yaml roles.research), not pinned here
+}
+
+
+def subagent_items() -> List[Item]:
+    """~/.pi/agent/settings.json subagents.agentOverrides carries SUBAGENT_OVERRIDES on every machine; other keys are kept."""
+    path = Path(os.environ.get('PI_SETTINGS') or '~/.pi/agent/settings.json').expanduser()
+    try:            # Pi runs every worker on every machine, so the file is expected everywhere
+        data = json.loads(path.read_text() or '{}') if path.exists() else {}
+    except ValueError as err:
+        return [('pi subagent models', f'{path} is not JSON ({err})', None)]
+    have = (data.get('subagents') or {}).get('agentOverrides') or {}
+    wrong = [name for name, want in SUBAGENT_OVERRIDES.items() if any((have.get(name) or {}).get(k) != v for k, v in want.items())]
+    if not wrong:
+        return []
+
+    def fix():
+        d = json.loads(path.read_text() or '{}') if path.exists() else {}
+        overrides = d.setdefault('subagents', {}).setdefault('agentOverrides', {})
+        for name, want in SUBAGENT_OVERRIDES.items():
+            overrides[name] = {**(overrides.get(name) or {}), **want}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(d, indent=2) + '\n')
+    return [('pi subagent models', f'{", ".join(wrong)} not pinned in {path}', fix)]
+
+
+DREAM_NAME = 'GOD dream'
+
+
+def dream_command() -> list:
+    """The nightly dream (dispatcher/feedback.py): an Orca automation, Sonnet, daily at 03:00, gated by a code precheck that exits 0
+    only when there is new owner feedback (a quiet night is skipped_precheck and costs no tokens). Not a bot run, so nothing reaches
+    the owner's chat; it works in a worktree of software-factory and opens no PR."""
+    god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
+    sf = sf_dir()
+    py = god / 'venv' / 'bin' / 'python'
+    dispatch = f'{py if py.exists() else "python3"} {sf}/bin/dispatch --state {god}'
+    return ['orca', 'automations', 'create', '--name', DREAM_NAME, '--trigger', 'daily', '--time', '03:00', '--provider', 'pi',
+            '--repo', f'path:{sf}', '--setup', 'skip', '--extra-agent-args=--model anthropic/claude-sonnet-5-5',
+            '--precheck', f'{dispatch} dream --pending',
+            '--prompt', f'Run `{dispatch} dream --brief` and do exactly what it prints. Open no PR.', '--enabled', '--json']
+
+
+NEEDS_YOU_NAME = 'GOD needs-you sync'
+
+
+def needs_you_command() -> list:
+    """The waiting list mirrored to Orca's Needs you (owner, 6 Dec 2026): a GOD bot automation every minute, run in GOD's Chat (only a
+    bot's own chat writes items). Its prompt is a nudge GOD's router handles as code, so a run costs no model turn, and the precheck
+    (`needs-you --pending`) skips every minute with nothing to change."""
+    god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
+    py = god / 'venv' / 'bin' / 'python'
+    dispatch = f'{py if py.exists() else "python3"} {sf_dir()}/bin/dispatch --state {god}'
+    from .needsyou import NUDGE
+    return ['orca', 'automations', 'create', '--name', NEEDS_YOU_NAME, '--bot', 'GOD', '--trigger', '* * * * *', '--runs-in', 'chat',
+            '--results-to', 'none', '--precheck', f'{dispatch} needs-you --pending', '--prompt', NUDGE, '--json']
+
+
+def automation_items() -> List[Item]:
+    """On the Mac only (GOD's home is there): the nightly dream and the Needs-you sync automations exist, once each."""
+    god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
+    if not god.is_dir():
+        return []
+    done = subprocess.run(['orca', 'automations', 'list', '--json'], capture_output=True, text=True, check=False)
+    try:
+        listed = json.loads(done.stdout).get('result', {}).get('automations', [])
+    except (ValueError, AttributeError):
+        return [('orca automation GOD dream', f'cannot list automations ({(done.stderr or done.stdout).strip()[:120]})', None)]
+    out: List[Item] = []
+    for name, why, command in ((DREAM_NAME, "nightly feedback into GOD's wiki", dream_command),
+                               (NEEDS_YOU_NAME, "the waiting list mirrored to Orca's Needs you", needs_you_command)):
+        named = [a for a in listed if a.get('name') == name]
+        if len(named) == 1:
+            continue
+        if len(named) > 1:
+            out.append((f'orca automation {name}', f'{len(named)} automations carry the name; keep one (orca automations remove --id <id>)', None))
+            continue
+
+        def fix(command=command):
+            made = subprocess.run(command(), capture_output=True, text=True, check=False)
+            if made.returncode:
+                raise RuntimeError((made.stderr or made.stdout).strip()[-300:])
+        out.append((f'orca automation {name}', f'missing ({why})', fix))
+    return out
+
+
 def rules_items() -> List[Item]:
     items: List[Item] = []
     for path in ('~/AGENTS.md', '~/.agents/skills'):
         if not Path(path).expanduser().exists():
             items.append((f'{path}', 'missing (the Mac copies it on each tick)', None))
     return items
+
+
+NODE_DIRS = ('review',)          # software-factory's own node packages a page build needs (shiki colours the diffs, owner 5 Dec 2026)
+
+
+def node_items(sf: Path) -> List[Item]:
+    """Each package.json dependency of NODE_DIRS present in its node_modules; the fix installs from the lockfile."""
+    items: List[Item] = []
+    for name in NODE_DIRS:
+        pkg = sf / name / 'package.json'
+        if not pkg.exists():
+            continue
+        deps = json.loads(pkg.read_text()).get('dependencies', {})
+        missing = [d for d in deps if not (sf / name / 'node_modules' / d / 'package.json').exists()]
+        if not missing:
+            continue
+        pnpm = (sf / name / 'pnpm-lock.yaml').exists()
+
+        def fix(where=sf / name, pnpm=pnpm):
+            cmd = ['pnpm', 'install', '--frozen-lockfile', '--prefer-offline'] if pnpm else ['npm', 'ci']
+            done = subprocess.run(cmd, cwd=where, capture_output=True, text=True, check=False, timeout=600)
+            if done.returncode:
+                raise RuntimeError((done.stderr or done.stdout).strip()[-300:])
+        items.append((f'{name}/node_modules', f'missing {", ".join(missing)}', fix))
+    return items
+
+
+def grill_css_items(sf: Path) -> List[Item]:
+    """review/grill.css is a copy of grill-with-ui's grill.css, the one stylesheet of every owner page; a difference is reported, never
+    fixed here (which side is newer is a person's call)."""
+    ours = sf / 'review' / 'grill.css'
+    theirs = Path(os.environ.get('GRILL_WITH_UI') or '~/.agents/skills/grill-with-ui').expanduser() / 'grill.css'
+    if not ours.exists() or not theirs.exists():
+        return [('review/grill.css', f'missing: {ours if not ours.exists() else theirs}', None)] if ours.exists() != theirs.exists() else []
+    if ours.read_bytes() == theirs.read_bytes():
+        return []
+    return [('review/grill.css', f'differs from {theirs}', None)]
 
 
 # ---- per repo
@@ -185,7 +309,7 @@ def has_setup(repo: Path) -> bool:
 
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
-    items = [*pi_items(sf), *claude_items(sf), *rules_items()]
+    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *automation_items(), *node_items(sf), *grill_css_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:
         items += repo_items(slug, setups, error)

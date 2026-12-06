@@ -28,7 +28,7 @@ class Focus(Dispatch):
         self.ready()
         done = self.run_cli('tick')
         self.assertIn('open-page', done.stderr)
-        self.assertEqual(self.calls('open'), [['open', '-a', 'Google Chrome', URL]])
+        self.assertEqual(self.calls('open'), [['open', '-g', '-a', 'Google Chrome', URL]])
         self.assertEqual([c for c in self.calls('ssh') if 'wt-cap' not in c[2] and c[-1] != 'true'], [])
         self.run_cli('tick')
         self.assertEqual(len(self.calls('open')), 1)
@@ -71,7 +71,7 @@ class Focus(Dispatch):
         (self.bin / 'open').write_text(FAKE_TOOL.replace('import json, os, sys\n', 'import json, os, sys\nif "Google Chrome" in sys.argv: sys.exit(1)\n', 1))
         done = self.run_cli('tick')
         self.assertIn('open-page', done.stderr)
-        self.assertEqual(self.calls('open')[-1], ['open', URL])
+        self.assertEqual(self.calls('open')[-1], ['open', '-g', URL])
 
     def test_a_failed_open_is_said_and_tried_again(self):
         self.ready()
@@ -95,7 +95,7 @@ class ReviewPage(Dispatch):
                   prs={'12': pr()})
         self.run_cli('tick')
         mac = self.root / 'review-staging' / 'app-pr-12' / 'index.html'
-        self.assertEqual(self.calls('open'), [['open', '-a', 'Google Chrome', mac.resolve().as_uri()]])
+        self.assertEqual(self.calls('open'), [['open', '-g', '-a', 'Google Chrome', mac.resolve().as_uri()]])
         self.assertEqual([c for c in self.calls('ssh') if 'wt-cap' not in c[2] and c[-1] != 'true'], [])
         self.run_cli('tick')
         self.assertEqual(len(self.calls('open')), 1)
