@@ -88,11 +88,22 @@ class ClaudeCodeSpend(unittest.TestCase):
                 assistant('m0', '<synthetic>', 0),
             ]) + '\n')
             (folder / 'c1' / 'subagents' / 'agent-a.jsonl').write_text(json.dumps(assistant('m4', 'claude-haiku-5-5', 20000)) + '\n')
-            env = {'CLAUDECODE': '1', 'CLAUDE_CODE_SESSION_ID': 'c1', 'CLAUDE_CONFIG_DIR': tmp}
+            env = {'CLAUDECODE': '1', 'CLAUDE_CODE_SESSION_ID': 'c1', 'CLAUDE_CONFIG_DIR': tmp, 'HOME': tmp}
             self.assertEqual(metrics.session_spend(env, 'mac'),
                              'Spend: session c1 on mac (claude-code claude-opus-5-5): 40,000 tokens, $0.11 in this session so far.')
             self.assertEqual(metrics.session_spend({**env, 'CLAUDE_CODE_SESSION_ID': 'gone'}, 'mac'), '')   # no transcript, no line
         self.assertEqual(metrics.session_spend({}, 'mac'), '')
+
+    def test_each_model_has_its_own_price(self):
+        # critic, PR #669: Haiku 4.5 is $1 in, $5 out per million in Pi's table, ten times Haiku 5.5; found under ~/.claude-x without
+        # CLAUDE_CONFIG_DIR
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / '.claude-x' / 'projects' / '-repo'
+            folder.mkdir(parents=True)
+            folder.joinpath('h1.jsonl').write_text(json.dumps({'type': 'assistant', 'message': {
+                'id': 'm1', 'model': 'claude-haiku-4-5-20251001', 'usage': {'input_tokens': 10000, 'output_tokens': 2000}}}) + '\n')
+            self.assertEqual(metrics.session_spend({'CLAUDE_CODE_SESSION_ID': 'h1', 'HOME': tmp}, 'mac'),
+                             'Spend: session h1 on mac (claude-code claude-haiku-4-5-20251001): 12,000 tokens, $0.02 in this session so far.')
 
     def test_a_pi_session_still_writes_its_own_line(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -94,6 +94,13 @@ class Install(unittest.TestCase):
         self.assertTrue(os.access(hook, os.X_OK))
         self.assertNotIn('prepare-commit-msg', self.run_install('--check').stdout)
 
+    def test_a_clone_whose_hooks_live_elsewhere_is_named(self):
+        """Critic, PR #669: with core.hooksPath set git never runs .git/hooks, so the commit mark cannot be installed there."""
+        subprocess.run(['git', '-C', str(self.repo), 'config', 'core.hooksPath', 'scripts/hooks'], check=True)
+        self.assertIn('app hooks/prepare-commit-msg: core.hooksPath is scripts/hooks', self.run_install('--check').stdout)
+        self.run_install()
+        self.assertFalse((self.repo / '.git' / 'hooks' / 'prepare-commit-msg').exists())
+
     def test_a_second_run_changes_nothing_and_a_repointed_link_is_repaired(self):
         self.run_install()
         self.setups.write_text(json.dumps({'result': {'setups': [{'id': 's1', 'path': str(self.repo), 'worktreeBasePath': str(self.repo / 'worktrees')}]}}))

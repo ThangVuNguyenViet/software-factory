@@ -51,6 +51,43 @@ class Hook(unittest.TestCase):
     def test_the_owners_own_commit_has_no_mark(self):
         self.assertEqual(self.message({}, 'd'), 'add d')
 
+    def test_an_agent_replaying_the_owners_commit_does_not_mark_it(self):
+        # critic, PR #669: an agent's rebase or cherry-pick re-ran the hook on the owner's commit and stamped it as the agent's
+        self.message({}, 'base')
+        self.git('checkout', '-q', '-b', 'side')
+        self.message({}, 'owner')
+        self.git('checkout', '-q', '-')
+        self.message({}, 'main-only')
+        agent = {'AI_AGENT': 'pi', 'PI_SESSION_ID': 's9'}
+        self.git('rebase', '-q', 'HEAD', 'side', env=agent)
+        self.assertEqual(self.git('log', '-1', '--format=%B').strip(), 'add owner')
+        self.git('checkout', '-q', '-b', 'pick', 'HEAD~1')
+        self.git('cherry-pick', 'side', env=agent)
+        self.assertEqual(self.git('log', '-1', '--format=%B').strip(), 'add owner')
+
+    def test_the_owner_amending_an_agents_commit_makes_it_his(self):
+        self.message({'AI_AGENT': 'pi', 'PI_SESSION_ID': 's9'}, 'e')
+        self.git('commit', '-q', '--amend', '--no-edit')
+        self.assertEqual(self.git('log', '-1', '--format=%B').strip(), 'add e')
+
+    def test_an_agents_merge_keeps_its_subject_line(self):
+        self.message({}, 'base')
+        self.git('checkout', '-q', '-b', 'feat')
+        self.message({}, 'f')
+        self.git('checkout', '-q', '-')
+        self.message({}, 'g')
+        self.git('merge', '-q', '--no-edit', 'feat', env={'AI_AGENT': 'pi', 'PI_SESSION_ID': 's9'})
+        self.assertEqual(self.git('log', '-1', '--format=%s').strip(), self.git('log', '-1', '--format=%B').strip().splitlines()[0])
+        self.assertNotIn('Agent:', self.git('log', '-1', '--format=%s'))
+
+    def test_an_empty_message_still_aborts_the_commit(self):
+        (self.repo / 'h').write_text('h')
+        self.git('add', 'h')
+        base = {k: v for k, v in os.environ.items() if k not in AGENT_ENV}
+        done = subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '-m', ''], capture_output=True, text=True,
+                              env={**base, 'AI_AGENT': 'pi', 'PI_SESSION_ID': 's9'})
+        self.assertNotEqual(done.returncode, 0)
+
 
 class OwnerCommits(unittest.TestCase):
     def test_commits_without_an_agent_mark_are_the_owners(self):
@@ -65,6 +102,12 @@ class OwnerCommits(unittest.TestCase):
         # before the hook was installed every commit looks the same; such a PR keeps today's rule instead of counting as the owner's
         self.assertIsNone(metrics.owner_commits([commit('Build it'), commit('Fix it')]))
         self.assertIsNone(metrics.owner_commits([]))
+
+    def test_a_claude_co_author_line_alone_does_not_turn_attribution_on(self):
+        # critic, PR #669: in a clone where the hook never runs (core.hooksPath elsewhere), Claude Code's own line marked one commit and
+        # every other agent commit then counted as the owner's
+        self.assertIsNone(metrics.owner_commits([commit('Build it', 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'),
+                                                 commit('Pi commit, no hook here')]))
 
 
 class Autonomy(unittest.TestCase):
