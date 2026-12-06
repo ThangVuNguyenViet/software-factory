@@ -63,5 +63,7 @@ def fold_prompt(task, candidates) -> str:
     return ('A new issue was filed. Is it the SAME CODE CHANGE as one of these open tasks in the same repo: the same files, module or PR, '
             'so that its work would be written in that task\'s PR? A shared topic, customer, platform or feature area is not enough (two '
             'issues that both mention outbound campaigns can be different changes). Answer null unless the new issue\'s work would be '
-            'written in that task\'s PR. Answer {"task": <number or null>, "why": "<one short sentence>"}.\n\n'
+            'written in that task\'s PR. A design session or a plan that covers a whole area (a v1, an epic, a list of decisions) is not one '
+            'code change: work it decided is its own task, so answer null for it. Answer {"task": <number or null>, "why": "<one short '
+            'sentence>"}.\n\n'
             f'New issue #{task.number}: {task.title}\n{task.body[:3000]}\n\nOpen tasks:\n{listed}')
