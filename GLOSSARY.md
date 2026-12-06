@@ -68,6 +68,14 @@ _Avoid_: router, queue, drain loop, GOD (for this part)
 GOD's chat. It talks to the owner, puts owner-gate questions to them, and makes judgement calls; it does not schedule.
 _Avoid_: router, orchestrator, GOD (for the whole system)
 
+**Waiting page**:
+A page in the owner's Chrome that waits on his answer (a grill page, a review page, a one-question page), served on localhost by some process. A **dead page** is one whose address no longer answers because that process stopped (owner, 7 Dec 2026, #682).
+_Avoid_: site, server (for the page)
+
+**Hand off**:
+What the front desk does with the part of a goal it cannot do itself: give it, with the facts it read, to the part of the system that can (the dispatcher, a live worker, a new step:grill issue), and say so, instead of telling the owner "I can't" (#682).
+_Avoid_: escalate, give up
+
 **Slice**:
 One behaviour change backed by one piece of evidence, built and declared on its own in a PR (a test with its red, a verification run, a formal check or a named exception).
 _Avoid_: ticket (a ticket may hold several slices), task
