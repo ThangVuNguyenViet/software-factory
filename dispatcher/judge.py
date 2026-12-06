@@ -20,8 +20,9 @@ def sampled(task_id: str, sample: int) -> bool:
 
 
 def decide(task, sample: int):
-    """(wanted, reason). No judge for a retro task, and none without a merged PR to read."""
-    if task.retro or not task.artifacts.get('pr'):
+    """(wanted, reason). No judge for a retro task, none without a merged PR, and none without an implementor session: with no
+    transcript an efficiency label is a guess, and a guessed outlier would start a retro."""
+    if task.retro or not task.artifacts.get('pr') or task.implementor is None:
         return False, ''
     return (True, f'sampled (one in {sample})') if sampled(task.id, sample) else (False, '')
 

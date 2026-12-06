@@ -121,7 +121,7 @@ RETRO_BRIEF = ('You are the retro for this merged task (ADR 0025, the chief-of-s
 
 
 JUDGE_BRIEF = ('You are the judge for this merged task (#660, Warp\'s scorers): a grader, not a reviewer. Read the implementor session '
-               'transcript named above turn by turn (its tool calls, reads, test runs and waits), the spec and the owner\'s decisions on the '
+               'transcript (its path is on the Implementor session line above) turn by turn (its tool calls, reads, test runs and waits), the spec and the owner\'s decisions on the '
                'issue, and the PR diff; not the implementor\'s own summary. Give two labels, each with one line of reason that names what you saw '
                '(a turn, a command, a file):\n'
                '- efficiency: efficient | some-waste | wasteful. Wasteful: loops, the same files read again and again, many tool calls or '
