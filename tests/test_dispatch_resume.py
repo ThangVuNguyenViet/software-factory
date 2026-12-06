@@ -137,5 +137,17 @@ class ResumeLost(Dispatch):
         self.assertIn(ledger.STOPPED, self.labels())
 
 
+    def test_a_machine_whose_orca_does_not_answer_is_waited_on_not_filed(self):
+        # #727, #728 (folded): worker-show on brother-vm failed with remote_runtime_unavailable and each tick filed a fix issue
+        self.grill_task(machine='brother-vm')
+        db = self.db()
+        db['orca']['fail'] = {'worker-show': ['remote_runtime_unavailable: Could not connect to the remote Orca runtime.'] * 10}
+        self.state_file.write_text(json.dumps(db))
+        done = self.run_cli('tick')
+        self.assertEqual(self.calls('gh', 'issue', 'create'), [], done.stdout)
+        self.assertEqual(self.starts(), [])
+        self.assertIn('held', ' '.join(a.get('why', '') for a in self.actions(done) if a['action'] == 'wait'), done.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()
