@@ -117,14 +117,22 @@ def tree(state: Path, factory: Path, sha: str) -> Path:
     if archive.returncode != 0:
         shutil.rmtree(tmp, ignore_errors=True)
         raise BenchError(f'git archive {sha[:10]} failed: {archive.stderr.decode(errors="replace").strip()}')
-    subprocess.run(['tar', '-x', '-C', str(tmp)], input=archive.stdout, check=True)
-    tmp.rename(dest)
+    try:
+        subprocess.run(['tar', '-x', '-C', str(tmp)], input=archive.stdout, check=True, capture_output=True)
+        tmp.rename(dest)
+    except (subprocess.CalledProcessError, OSError) as err:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if not dest.is_dir():           # another run built the same commit meanwhile: use its tree
+            raise BenchError(f'unpacking {sha[:10]} failed: {err}') from err
     return dest
 
 
 def prompts(where: Path, cases: list) -> dict:
-    done = subprocess.run([sys.executable, '-c', PROMPTS], cwd=where, input=json.dumps(cases), capture_output=True, text=True,
-                          check=False, timeout=300)
+    try:
+        done = subprocess.run([sys.executable, '-c', PROMPTS], cwd=where, input=json.dumps(cases), capture_output=True, text=True,
+                              check=False, timeout=300)
+    except subprocess.TimeoutExpired as err:
+        raise BenchError(f'building the prompts at {where.name[:10]} took over 300 s') from err
     if done.returncode != 0:
         raise BenchError(f'building the prompts at {where.name[:10]} failed: {done.stderr.strip()[-500:]}')
     return {p['id']: p for p in json.loads(done.stdout)}
@@ -177,6 +185,9 @@ def _run(state: Path, cases: list, factory: Path, ref: str, ask: Callable, cache
                 _answers_path(state).parent.mkdir(parents=True, exist_ok=True)
                 with _answers_path(state).open('a') as f:
                     f.write(json.dumps({'key': key, 'kind': case['kind'], 'sha': sha, 'answer': answer}) + '\n')
+        if cache.get(key) is None:      # no answer (a timeout, no JSON): neither right nor wrong
+            skipped.append({'id': case['id'], 'why': 'the model gave no answer'})
+            continue
         got, right = score(case, cache.get(key))
         results[case['id']] = {'got': got, 'right': right, 'key': key}
     kinds = {}

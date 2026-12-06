@@ -4,7 +4,8 @@ The critic's findings reach only the implementor (its review-manifest.json, or t
 records the Should-Fix list on the task's issue with `dispatch should-fix` (a marked comment, readable on every machine). When the PR
 merges, the dispatcher files each one as an issue in the task's repo with its P0-P3 label, linked to the PR and the task. The list is
 keyed by its sha: the same list recorded twice is one comment, and the filing records its progress in the task's artifacts
-(`should-fix-filed`: <sha>:<count>), so a tick that dies half-way files only the rest."""
+(`should-fix-filed`: <sha>:<count>). Filing runs once, right after the merge closes the task: when GitHub fails half-way, the issue
+keeps the list and the count of what was filed, and the rest is not filed again by itself."""
 from __future__ import annotations
 
 import hashlib

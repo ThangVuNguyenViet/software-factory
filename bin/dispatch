@@ -601,7 +601,7 @@ def after_merge(task, config, state, tasks):
     try:
         for url in shouldfix.file_all(task):        # #664: the critic's Should-Fix list, recorded by the implementor
             say(task, 'should-fix-filed', issue=url)
-    except ledger.GhError as err:   # the task is closed now: the issue keeps the list and how many were filed (should-fix-filed)
+    except (ledger.GhError, KeyError, ValueError) as err:   # the task is closed now: the issue keeps the list and how many were filed (should-fix-filed)
         print(f'dispatch: should-fix: {task.id}: {err}; the rest of the list on the issue is not filed', file=sys.stderr, flush=True)
     start_retro(task, config, state, tasks)
 
