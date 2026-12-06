@@ -88,10 +88,14 @@ def check(text: str, limits: Limits = Limits()) -> list[str]:
         reasons.append('"Deep dive" line goes on the last Refs: line')
     if _opaque(body):
         reasons.append('an id, hash or path is outside the last Refs: line')
-    bare = BARE_NUMBER.findall(text)
-    if bare:     # owner, 6 Dec 2026: Orca links a bare #N to the chat's own repo, so recsys numbers opened carehub issues
-        reasons.append(f'name the repo with every number ({", ".join(sorted(set(bare))[:3])} -> carehub#1185, recsys#22)')
     return reasons
+
+
+def bare_numbers(text: str) -> list[str]:
+    """A worker's report (not code's own text, whose titles quote issues verbatim): Orca links a bare #N to the chat's own repo, so
+    recsys numbers opened carehub issues (owner, 6 Dec 2026)."""
+    bare = BARE_NUMBER.findall(text)
+    return [f'name the repo with every number ({", ".join(sorted(set(bare))[:3])} -> carehub#1185, recsys#22)'] if bare else []
 
 
 BARE_NUMBER = re.compile(r'(?<![\w/.-])#\d+\b')

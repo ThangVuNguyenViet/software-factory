@@ -1114,7 +1114,7 @@ def tick_task(task, config, state, tasks=()) -> int:
 
 def report(task, config, state: Path, worker: str, run, file: Path) -> int:
     text = file.read_text()
-    reasons = fmt.check(text, config.format)
+    reasons = fmt.check(text, config.format) + fmt.bare_numbers(text)
     marker = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-{worker}.json'
     if not reasons:
         card = cards.report_card(task, text, file.resolve())
