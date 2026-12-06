@@ -42,7 +42,9 @@ PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you gril
                  'comment and the design doc link; it arrives approved (no second grill) and its implementor starts. You end when the owner closes you or every ticket is merged or closed. You never build: '
                  'the build starts each ticket\'s implementor, a fresh session briefed only from its issue.\n'
                  'The design session is batch-grill-me\'s browser mode (ADR 0020, 0021, 0022): grill on a grill-with-ui page in wait '
-                 'mode (this harness has no Monitor), then Visualize, then a last round that shows the design doc and asks Approve '
+                 'mode (this harness has no Monitor), with a picture from round 1 that the owner never has to ask for: the Today view (how it works now, the parts in '
+                 'question marked) and, when a picture fits, the visual drawn in the background and redrawn when a settled answer changes it '
+                 '(a prototype in the real app for UI, a graph or a checked statechart otherwise); then a last round that shows the design doc and asks Approve '
                  'spec / Change / Hold. Every task is grilled (ADR 0013): a small one is one round, and you never ask whether to skip the grill. '
                  'As soon as round 1 is on the page, run `bin/dispatch grill-ready <task> --url <url> --session <the grill-with-ui session folder>`: '
                  'that opens the page in the owner\'s Chrome (through a tunnel from brother-vm). Never wait for the last round to call him. '
@@ -200,7 +202,12 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
-            f'{role_brief if not cold else ""}{feedback.pointers(task.repo)}{answers}')
+            f'{role_brief if not cold else ""}{stack_line(task, role)}{feedback.pointers(task.repo)}{answers}')
+
+
+def stack_line(task: Task, role: str) -> str:
+    from . import stack
+    return stack.brief(task) if role == 'build' else ''
 
 
 WAIT_BRIEF = ('Before you end a turn to wait on a long run (a test suite or build in bg_run), send one status first: `orca orchestration send '
@@ -347,6 +354,8 @@ def start(task: Task, role: str, step: str, worker, machine: str, run, state: Pa
     cmd = ['orchestration', 'worker-start', '--spec-file', str(file), '--agent', worker.agent, '--worktree', 'new-top-level',
            '--name', f'{task.repo.split("/")[1]}-{task.number}-{role}', '--repo', f'name:{task.repo.split("/")[1]}',
            '--task-title', task.title[:80], '--json']
+    if role == 'build' and task.artifacts.get('stack-base') and not task.artifacts.get('stack-retargeted'):
+        cmd += ['--base-branch', f'origin/{task.artifacts["stack-base"]}']     # a stacked ticket starts on its blocker's branch (ADR 0028)
     if worker.model:
         cmd += ['--model', worker.model]
         if worker.effort:
