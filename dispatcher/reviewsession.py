@@ -336,3 +336,24 @@ def kill_server(session: Path) -> None:
         os.kill(int(json.loads((Path(session) / 'server.json').read_text())['pid']), 15)
     except (OSError, ValueError, TypeError, KeyError):
         pass
+
+
+# ---- while the PR is updated with main (ADR 0031): Merge off, then back on the same page at the new head ----
+def live(state: Path, task) -> Optional[dict]:
+    """STUB(#709)"""
+    return None
+
+
+def hold(state: Path, task, text: str) -> bool:
+    """STUB(#709)"""
+    return False
+
+
+def repin(state: Path, task, head: str) -> bool:
+    """STUB(#709)"""
+    return False
+
+
+def pinned(session: Path, head: str) -> str:
+    """STUB(#709)"""
+    return head

@@ -52,3 +52,8 @@ def reason(err: Exception) -> str:
         if at >= 0:
             return text[at:].strip()
     return text.split(': ', 1)[-1].strip()
+
+
+def mergeable(repo: str, number) -> str:
+    """STUB(#709): GitHub's mergeable state of the PR: 'clean', 'conflicting' or 'unknown'."""
+    return 'clean'
