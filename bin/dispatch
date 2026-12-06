@@ -1237,7 +1237,8 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
         say(task, 'stuck', role=primary.role, machine=primary.machine)
         failed(task, fixes.stuck(primary.role, primary.machine), prompt, primary, config, state, quiet=True)
         return 0
-    if not (task.stopped or task.held) and len(task.returns) < config.max_rework:    # at the cap next_action stops it for the owner
+    over_spend = bool(config.max_spend_usd) and task.spend_usd >= config.max_spend_usd     # #652's spend cap, like the rework cap
+    if not (task.stopped or task.held or over_spend) and len(task.returns) < config.max_rework:    # at a cap next_action stops it for the owner
         kind = resume.lost(task, config, rows, workers.status_or_gone)
         if kind:
             return resume_lost(task, kind, config, state)
