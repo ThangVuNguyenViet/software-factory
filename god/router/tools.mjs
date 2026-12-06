@@ -31,7 +31,7 @@ export function deniedGh(args) {
 
 // bin/dispatch verbs the front desk may run. Gates, merges and ticks belong to the dispatcher and the owner's buttons; the state
 // directory and config are fixed to GOD's home so a call can never point the dispatcher somewhere else.
-export const DISPATCH_VERBS = ['status', 'reply', 'adopt', 'state', 'post-cards', 'event']
+export const DISPATCH_VERBS = ['status', 'adopt', 'state', 'event']
 export function deniedDispatch(args) {
   const verb = String(args[0] ?? '')
   if (!DISPATCH_VERBS.includes(verb)) return `dispatch ${verb || '(no verb)'} is not available to the front desk; allowed: ${DISPATCH_VERBS.join(', ')}.`

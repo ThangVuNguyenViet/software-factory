@@ -25,11 +25,12 @@ class Focus(Dispatch):
     def test_a_ready_grill_page_opens_once(self):
         self.ready()
         done = self.run_cli('tick')
-        self.assertIn('open-page', done.stderr)
+        self.assertIn('gate-open', [a['action'] for a in self.actions(done)])
         self.assertEqual(self.calls('open'), [['open', '-g', '-a', 'Google Chrome', URL]])
         self.assertEqual([c for c in self.calls('ssh') if 'wt-cap' not in c[2] and c[-1] != 'true'], [])
-        self.run_cli('tick')
+        again = self.run_cli('tick')
         self.assertEqual(len(self.calls('open')), 1)
+        self.assertNotIn('gate-open', [a['action'] for a in self.actions(again)])     # the gate's line is written once, when its page opens
 
     def test_a_vm_grill_page_gets_a_tunnel_before_it_opens(self):
         self.ready(machine='brother-vm')
@@ -68,7 +69,7 @@ class Focus(Dispatch):
         self.ready()
         (self.bin / 'open').write_text(FAKE_TOOL.replace('import json, os, sys\n', 'import json, os, sys\nif "Google Chrome" in sys.argv: sys.exit(1)\n', 1))
         done = self.run_cli('tick')
-        self.assertIn('open-page', done.stderr)
+        self.assertIn('gate-open', [a['action'] for a in self.actions(done)])
         self.assertEqual(self.calls('open')[-1], ['open', '-g', URL])
 
     def test_a_failed_open_is_said_and_tried_again(self):
@@ -79,7 +80,7 @@ class Focus(Dispatch):
         self.assertIn('focus-failed', done.stdout)
         (self.bin / 'open').write_text(FAKE_TOOL)
         done = self.run_cli('tick')
-        self.assertIn('open-page', done.stderr)
+        self.assertIn('gate-open', [a['action'] for a in self.actions(done)])
 
 
 import tests.test_dispatch_merge as _m  # noqa: E402

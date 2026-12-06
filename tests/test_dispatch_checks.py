@@ -125,13 +125,13 @@ class TickAtOnce(Dispatch):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('step:verify', self.labels())
 
-    def test_grill_ready_runs_a_tick_that_posts_the_card(self):
+    def test_grill_ready_runs_a_tick_that_opens_the_page(self):
         self.seed(issue())
         self.run_cli('tick')
         beat(self.home)
         session = grill_session(self.root / 's')
-        self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:1/', '--session', str(session))
-        self.assertTrue(list((self.home / 'outbox').glob('*.json')))
+        done = self.run_cli('grill-ready', f'{REPO}#7', '--url', 'http://localhost:1/', '--session', str(session))
+        self.assertIn('gate-open', [a['action'] for a in self.actions(done)])
 
     def test_approve_runs_a_tick_at_once(self):
         self.seed(issue())

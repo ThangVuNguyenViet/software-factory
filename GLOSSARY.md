@@ -88,6 +88,14 @@ _Avoid_: crash, failure
 A status mail whose subject starts with "Waiting:", sent by a worker just before it ends a turn to wait on a long run; a stop report for that worker in the next 6 hours is no news.
 _Avoid_: heartbeat
 
+**Package folder**:
+The nearest folder at or above a test file that holds its language's manifest (package.json, pubspec.yaml, pyproject.toml, setup.cfg, pytest.ini, tox.ini); the red check runs the test from there (owner, 6 Dec 2026, sf#657). The repository root when none.
+_Avoid_: workspace, project
+
+**Not checked**:
+A Red slice the red check could not run because the test runner itself is not installed in its package folder; shown on the review page and to the critic, never a reason to send the PR back (owner, 6 Dec 2026, sf#657).
+_Avoid_: skipped, passed
+
 **Verifier**:
 A fresh agent, never the author, that checks a PR's patch on the real app and reports a verdict for that patch.
 _Avoid_: critic, reviewer (when meaning this independent check)
