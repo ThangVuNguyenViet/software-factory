@@ -78,13 +78,18 @@ ASK_STOPPED = ('Orca reports that your turn ended without worker_done. If you ar
                'your turn. If you are done, send worker_done. If you are stuck, say why with `bin/dispatch ask` or an escalation.\n')
 
 
-def ask_stopped(state: Path, task, ref) -> None:
-    """Ask a worker whose turn ended with no Waiting note whether it waits, is done or is stuck; its answer is a fact, a guess is not."""
+def ask_stopped(state: Path, task, ref) -> bool:
+    """Ask a worker whose turn ended with no Waiting note whether it waits, is done or is stuck; its answer is a fact, a guess is not.
+    False when the message could not be sent (its machine unreachable): the caller files the stop as before, so it is never lost."""
     body = Path(state) / 'bounced' / f'{ref.dispatch}-stopped.md'
     body.parent.mkdir(parents=True, exist_ok=True)
     body.write_text(ASK_STOPPED)
-    workers.send(ref, 'Your turn ended without worker_done', body, task_id=task.id if task else None)
+    try:
+        workers.send(ref, 'Your turn ended without worker_done', body, task_id=task.id if task else None)
+    except (workers.OrcaError, OSError):
+        return False
     note_asked(state, ref.dispatch)
+    return True
 
 
 def read_mail() -> list:
@@ -139,8 +144,7 @@ def relay(config, state: Path, mail: Optional[list] = None, argv: Optional[list]
             verdict = stop_verdict(state, ctx.group(0) if ctx else None, text)
             if verdict == 'quiet':
                 continue
-            if verdict == 'ask' and ref is not None and not waits_for_owner(task, config):
-                ask_stopped(state, task, ref)
+            if verdict == 'ask' and ref is not None and not waits_for_owner(task, config) and ask_stopped(state, task, ref):
                 continue
             if on_escalation and not waits_for_owner(task, config):
                 on_escalation(task, ref, text)
