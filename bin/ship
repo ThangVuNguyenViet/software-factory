@@ -501,6 +501,15 @@ def main():
         sys.exit(0 if argv else 2)
     if argv[0] in ('merge', 'review-page'):
         steps.run('ship', argv[0], argv[1:])
+    if argv[0] == 'local-ci':
+        # Kept for baron's ship.json (`ship local-ci no-actions`) until baron's ticket removes the call.
+        os.execv(sys.executable, [sys.executable, str(steps.HERE / 'local-ci'), *argv[1:]])
+    if argv[0] == 'gate-run':
+        # Kept for carehub's scripts/ship-gate.mjs and capture.py (`ship gate-run [flags] -- command`) until carehub's ticket removes the call.
+        command = argv[argv.index('--') + 1 :] if '--' in argv else argv[1:]
+        if not command:
+            sys.exit('ship gate-run: no command after --')
+        os.execvp(command[0], command)
     if argv[0] != 'gate':
         sys.exit(f'ship: no command `{argv[0]}`; `ship --help` lists merge, review-page and gate.')
     parser = argparse.ArgumentParser(prog='ship gate')
