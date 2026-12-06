@@ -334,5 +334,17 @@ class Cli(Dispatch):
         self.assertEqual(self.calls('orca', 'bot', 'item', 'add'), [])
 
 
+    def test_the_card_folders_left_before_646_are_removed_once(self):
+        # owner, 6 Dec 2026 (#646, Q2): the first tick after the cards went deletes outbox/ and posted/ and says so; the next says nothing
+        self.seed()
+        for name in ('outbox', 'posted'):
+            (self.home / name).mkdir(parents=True)
+            (self.home / name / 'a__b-1.json').write_text('{}')
+        first = self.run_cli('tick')
+        self.assertEqual([a for a in self.actions(first) if a['action'] == 'cleanup'], [{'action': 'cleanup', 'removed': ['outbox', 'posted']}])
+        self.assertFalse((self.home / 'outbox').exists())
+        self.assertFalse((self.home / 'posted').exists())
+        self.assertEqual([a for a in self.actions(self.run_cli('tick')) if a['action'] == 'cleanup'], [])
+
 if __name__ == '__main__':
     unittest.main()

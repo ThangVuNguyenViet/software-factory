@@ -6,7 +6,7 @@ import re
 import unittest
 
 from tests.test_dispatch_tracer import REPO, ROOT, Dispatch, issue
-from dispatcher import cards, fmt, ledger
+from dispatcher import askpage, cards, fmt, ledger
 
 URL = 'http://localhost:4317/?t=abc'
 
@@ -82,6 +82,21 @@ class GrillCard(Dispatch):
     def test_grill_card_function_has_no_asks_even_without_a_page(self):
         task = ledger.parse_task(REPO, issue())
         self.assertEqual(cards.gate_card(task, 'grill')['asks'], [])
+
+
+class GrillPage(Dispatch):
+    def waiting(self):
+        return [i['url'] for i in json.loads(askpage.waiting_file(self.home).read_text())['items']]
+
+    def test_grill_ready_opens_the_page_lists_it_and_logs_the_gate_once(self):
+        self.seed(issue())
+        self.run_cli('tick')
+        done = self.run_cli('grill-ready', f'{REPO}#7', '--url', URL, '--session', self.grill_session())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.run_cli('tick')
+        self.assertEqual([(a['action'], a.get('gate'), a.get('url')) for a in self.actions(done)], [('gate-open', 'grill', URL)])
+        self.assertEqual(self.waiting(), [URL])
+        self.assertFalse((self.home / 'outbox').exists())
 
 
 class OneApproval(Dispatch):
