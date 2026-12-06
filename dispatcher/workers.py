@@ -33,6 +33,30 @@ def _wake(kind: str, task_id, **row) -> None:
         gate.log(LOG_STATE, kind, task=task_id, **row)
 
 
+# The skills a brief may name. Most of Matt Pocock's step skills set disable-model-invocation, so Pi never lists them and a worker told
+# "the `triage` skill" has no path to it (paino#165's design session, 6 Dec 2026, searched the disk for batch-grill-me and loaded no other
+# step skill). Every brief therefore ends with the SKILL.md path of each skill it names; sf-install checks each path on every machine.
+SKILL_NAMES = ('triage', 'batch-grill-me', 'grilling', 'grill-with-ui', 'domain-modeling', 'research', 'prototype', 'codebase-design',
+               'to-tickets', 'wayfinder', 'diagnosing-bugs', 'retro', 'correct', 'implement-spec', 'implement', 'tdd', 'pr', 'code-review',
+               'review-artifact', 'impeccable', 'design-os-designer', 'statechart', 'create-verification-skill',
+               'maintain-verification-skill', 'create-formal-verification-skill')
+SKILLS_HOME = '~/.agents/skills'
+
+
+def named_skills(text: str) -> list:
+    """The skills a brief names, by `name`, /name or "the name skill", in SKILL_NAMES order."""
+    return [n for n in SKILL_NAMES if re.search(rf'(?<![\w/-])(?:`{re.escape(n)}`|/{re.escape(n)}(?![\w-])|{re.escape(n)} skill)', text)]
+
+
+def with_skill_paths(text: str) -> str:
+    """The brief plus one line giving the SKILL.md of every skill it names; read each before the step it serves."""
+    names = named_skills(text)
+    if not names:
+        return text
+    return text + ('Skills named above (read the SKILL.md before the step it serves; Pi does not list most of them): '
+                   + '; '.join(f'{n}: {SKILLS_HOME}/{n}/SKILL.md' for n in names) + '.\n')
+
+
 # Matt Pocock's skill for each step, with our additions on top (owner, 6 Dec 2026); a local stricter fork wins where one exists
 SKILLS_BRIEF = ('Each part of the design runs through its skill: start an issue filed by hand or by code with the `triage` skill\'s categorise '
                 'and verify steps (is it a bug or a change, does it reproduce), never its labels or comments; grill with `batch-grill-me` (our '
@@ -135,7 +159,7 @@ def retro_brief(task: Task, why: str = '') -> str:
             f'Why this task: {why or "picked for a retro"}.\n'
             f'Issue: gh issue view {task.number} -R {task.repo}\n'
             f'PR: #{pr}: gh pr view {pr} -R {task.repo} --comments\n'
-            f'{session_hint(task)}{feedback.pointers(task.repo)}{RETRO_BRIEF.format(root=ROOT, task=task.id)}')
+            f'{session_hint(task)}{feedback.pointers(task.repo)}{with_skill_paths(RETRO_BRIEF.format(root=ROOT, task=task.id))}')
 
 
 def cold_brief(task: Task, step: str) -> str:
@@ -215,12 +239,12 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
         return retro_brief(task, answers)
     role_brief = PRIMARY_BRIEF.replace('{research}', research_line(machine=machine)) + (FIX_BRIEF if task.fix else '') if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
         if role in ('build', 'verifier') else ''
-    return with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
+    return with_skill_paths(with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
             f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{REVIEW_PAGE_BRIEF if role == "build" else ""}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
-            f'{role_brief if not cold else ""}{stack_line(task, role)}{feedback.pointers(task.repo)}{answers}')
+            f'{role_brief if not cold else ""}{stack_line(task, role)}{feedback.pointers(task.repo)}{answers}'))
 
 
 def stack_line(task: Task, role: str) -> str:
@@ -312,11 +336,11 @@ def _message(task: Task, step: str, role: str) -> str:
     """A warm thread gets what changed and what to do, never the whole brief again (only a cold thread gets the ledger brief)."""
     head = f'Task {task.id}: {changed(task, step)}.\n'
     if step == 'critic-decide':
-        return head + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'))
+        return with_skill_paths(head + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>')))
     if step == 'prototype':
-        return head + PROTOTYPE_MSG
+        return with_skill_paths(head + PROTOTYPE_MSG)
     if step.startswith('verify:'):
-        return head + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number)
+        return with_skill_paths(head + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number))
     todo = STEP_TODO.get(step) or f'Do the {role} step; the owner\'s answers are on the issue (gh issue view {task.number} -R {task.repo}).'
     return head + todo + '\n' + (EVIDENCE_BRIEF + REVIEW_PAGE_BRIEF + DESIGN_BRIEF if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
 

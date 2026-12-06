@@ -95,5 +95,9 @@ def dream_brief(state) -> str:
             f'Pages: the repo\'s page (<repo name>.md, e.g. carehub.md) for project rules, {PREFERENCES}.md for how the owner works '
             'everywhere. Add each claim with\n'
             f'`{ROOT}/libexec/god-wiki add <page> "<claim> (<repo>#<issue> or PR #n)" --date <the note\'s date>`\n'
+            'A correction the owner made more than once about product code (the same mistake class in two tasks) is not a wiki claim: '
+            'file it with `{root}/bin/dispatch file-change "<the mistake class, where it happened, the check that stops it>" --repo <repo> '
+            '--from dream`, naming the highest level that stops it (architecture, types, a lint or CI rule, a test, docs last) per the '
+            '`correct` skill (~/.agents/skills/correct/SKILL.md).\n'.replace('{root}', str(ROOT)) +
             f'Then run `{ROOT}/bin/dispatch dream --done` so these notes are not read again, and end. Open no PR, start no helpers.\n\n'
             f'Feedback since the last run:\n{notes}\n')
