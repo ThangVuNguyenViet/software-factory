@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """dispatch: the non-LLM dispatcher (spec #509). Plain code, no model call.
 
-  dispatch tick [--config F] [--state DIR]                     read the issues, move what may move, post cards, start workers;
+  dispatch tick [--config F] [--state DIR]                     read the issues, move what may move, open the owner's pages, start workers;
                                                                prints one JSON line per action
   dispatch status [--config F]                                 every task, its step, machine and what it waits on (passes fmt.check)
   dispatch tick --dry-run                                      the same tick with every write turned into a line in <state>/dry-run.log (cut-over, #524);
@@ -18,9 +18,9 @@
                                                                (--dry-run: its own agent that ticks with --dry-run; --no-load: write the plist only)
   dispatch approve <owner/repo#n> <gate> --answer TEXT [--by W] record the owner's answer: label approved:<gate> plus the answer comment
   dispatch grill-ready <owner/repo#n> --url URL --session DIR  the grill page is up: refused unless DIR/state.json has a final "Approve spec" round (every task is grilled,
-                                                               a small one in one round, ADR 0013); then a tick runs at once and posts the one-line "Grill ready" card
+                                                               a small one in one round, ADR 0013); then a tick runs at once and opens the grill page
   dispatch verify-failed <owner/repo#n> --why TEXT            the verifier found a problem: the task goes back to build (the on_fail edge); after max_rework
-                                                               returns (failed verifies and Send backs, dispatcher.yaml) it stops with needs:owner and one card
+                                                               returns (failed verifies and Send backs, dispatcher.yaml) it stops with needs:owner and one ask page
   dispatch worker-done <owner/repo#n> --role R [--pr N] [--review-page PATH] [--machine <name from dispatcher.yaml>]
                                                                record a worker's worker_done: the role is done, its PR and review page are kept; refused for a build
                                                                with a non-docs PR whose page is not index.html built by bin/ship review-page ("Review: none" means
@@ -28,15 +28,8 @@
   dispatch state <owner/repo#n> --at GATE --decided T --done T --next T [--notes T]
                                                                the primary thread's state comment on the issue (ADR 0023): at every gate and at worker_done;
                                                                a fresh session after a lost primary thread is briefed from it, the PR and git
-  dispatch report <owner/repo#n> --worker CTX --file F [--run R] check a worker's report against the readable format (dispatcher/fmt.py):
-                                                               readable -> a card with the first line and the full report attached;
-                                                               not readable -> one send back to the worker with the reasons, never a second
   dispatch event [--file F]                                    one piece of mail or a nudge from the router (text on stdin): worker_done is recorded and a tick runs;
                                                                prints {"handled": true|false}; false = needs GOD's judgement (ask, escalation, decision_gate, owner text)
-  dispatch post-cards                                          post every new outbox card on the task's Orca item (needs-you ask, options, recommended, files)
-  dispatch reply --item N --answer TEXT [--event E]            the owner's answer on an item: TEXT is mapped to the card's option ("Merge (recommended)" -> Merge);
-                                                               Go/Merge records approved:<gate>; other options only a comment; free text is handled:false (GOD's judgement);
-                                                               --event makes a repeated mail do nothing
   dispatch review-serve <owner/repo#n> --head SHA              serve the task's review page on localhost with Merge, Send back and Hold buttons (started by a tick)
   dispatch review-answer <owner/repo#n> --head SHA --choice merge|send-back|hold [--note T]
                                                                what a button does: merge records approved:merge and merges at that head (a moved head is refused),
@@ -83,12 +76,13 @@ step:grill so the normal flow and the owner's merge run on it.
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
 a step label set by hand past an unapproved gate is put back at the gate on the next tick. The tracker is the truth: delete the state
-directory (outbox, briefs) and a tick gives the same actions. State defaults to ~/.orca/bots/god, or $DISPATCH_STATE.
+directory (briefs) and a tick gives the same actions. State defaults to ~/.orca/bots/god, or $DISPATCH_STATE.
 """
 import argparse
 import fcntl
 import json
 import re
+import shutil
 import os
 import sys
 import time
@@ -98,7 +92,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, bench, askrelay, cards, checks, classify, dryrun, feedback, gate, judge, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askpage, bench, askrelay, checks, classify, dryrun, feedback, gate, judge, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -122,15 +116,6 @@ def say(task, action, **info):
         info['dry_run'] = True
         dryrun.write(task=task.id, action=action, **info)
     print(json.dumps({'task': task.id, 'action': action, **info}), flush=True)
-
-
-def post_all(state: Path) -> None:
-    """Post the outbox's notes (a relayed worker report). A card that asks or names a gate is never posted (#605: the owner decides on Chrome pages). A card Orca refuses is said and stays in the outbox; the next post tries it again."""
-    errors = []
-    for task_id, item, tip in frontdesk.post(state, errors, notes_only=not os.environ.get('DISPATCH_POST_CARDS')):
-        print(json.dumps({'task': task_id, 'action': 'post-item', 'item': item, **({'tip': tip} if tip else {})}))
-    for task_id, why in errors:
-        print(json.dumps({'task': task_id, 'action': 'post-failed', 'why': why}))
 
 
 def ask_argv(state: Path) -> list:
@@ -161,7 +146,6 @@ def relay_mail(config, state: Path) -> None:
     """#597, #605: a question mailed to the loop terminal becomes a one-question page in Chrome; an escalation takes the fix-task path."""
     for task_id, first in askrelay.relay(config, state, argv=ask_argv(state), on_escalation=file_escalation(config, state)):
         print(json.dumps({'task': task_id, 'action': 'ask-page', 'question': first[:120]}), flush=True)
-    post_all(state)
     attend(state)
 
 
@@ -203,11 +187,20 @@ def tick_now(config, state: Path) -> None:
         return
     try:
         tick(config, Path(state))
-        post_all(Path(state))
     except Exception as err:
         if 'worker_cannot_coordinate_own_run' in str(err):
             return      # a worker's own command cannot coordinate its Run; the loop ticks next (#623)
         print(f'dispatch: tick after recording failed: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
+
+
+def clean_outbox(state: Path) -> None:
+    """#646: the owner's cards are gone (every decision is a page). The card folders a dispatcher before #646 left are removed once."""
+    gone = [name for name in ('outbox', 'posted') if (state / name).is_dir()]
+    for name in gone:
+        shutil.rmtree(state / name, ignore_errors=True)
+    if gone:
+        print(json.dumps({'action': 'cleanup', 'removed': gone}), flush=True)
+        gate.log(state, 'cleanup', removed=gone)
 
 
 def tick(config, state: Path) -> int:
@@ -253,7 +246,7 @@ def tick(config, state: Path) -> int:
             # a wait on something outside the task (a machine to free up, a critic decision in a file) is never quiet
             quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits')) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
-        except (ledger.GhError, workers.OrcaError, cards.CardError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
+        except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             say(task, 'error', why=str(err))
             code = 1
             if not isinstance(err, (ledger.GhError, ledger.GateRefused)):     # a refusal is the guard working; gh is what filing needs
@@ -271,7 +264,7 @@ def tick(config, state: Path) -> int:
         gate.log(state, 'tick', **counts, full=full, woke=woke)
         close_answered_asks(state, tasks)
         if not dryrun.active():
-            cards.prune(state / 'outbox', tasks)
+            clean_outbox(state)
         askpage.write_waiting(state, list(WAITING))
     return code
 
@@ -429,11 +422,11 @@ def merge_failed(task, err, config, state: Path):
         return task, False
     if not dryrun.active():
         askpage.create(state, f'merge-failed:{task.id}:{(task.head or "")[:12]}', 'merge-failed',
-                       f'The merge of "{cards.clip(task.title, 80)}" failed three times. Try it again?',
+                       f'The merge of "{fmt.clip(task.title, 80)}" failed three times. Try it again?',
                        askpage.options_of(['Retry | the merge runs again on the next tick',
                                            'Send back | the PR goes back to its build worker with the error',
                                            'Hold | it waits here']),
-                       f'You approved the merge of PR #{task.artifacts.get("pr")}. It failed three times in a row with:\n{cards.scrub(why)[:400]}',
+                       f'You approved the merge of PR #{task.artifacts.get("pr")}. It failed three times in a row with:\n{fmt.scrub(why)[:400]}',
                        task.id, task.title, issue_links(task), extra={'step': task.step, 'about': askpage.about(task), 'merge_key': key})
     say(task, 'merge-failed', failures=count, why=why[:300])
     return task, False
@@ -487,7 +480,7 @@ def guess_fold(task, tasks, known, state: Path):
     pick = next((t for t in candidates if str(t.number) == str(got.get('task'))), None)
     task = ledger.record_artifacts(task, {'fold-guess': f'#{pick.number}' if pick else 'none', 'fold-guess-why': str(got.get('why') or 'no answer')[:300]})
     said(task, 'classify', what='fold', answer=pick.id if pick else 'none')
-    return ((pick, {f'the same change ({cards.clip(str(got.get("why") or ""), 120)})'}) if pick else None), task
+    return ((pick, {f'the same change ({fmt.clip(str(got.get("why") or ""), 120)})'}) if pick else None), task
 
 
 STOPPED_NOW = set()     # tasks this tick stopped itself (the list read at the start of the tick does not show the label yet)
@@ -672,7 +665,7 @@ def trusted_merge(task, config, state: Path):
         return task
     task = ledger.record_approval(task, 'merge', f'Merged without review: {task.repo} {kind} PRs are trusted (earned autonomy, the owner said Skip it)',
                                   'trust', config)
-    askpage.create(state, f'unreviewed:{task.id}', 'unreviewed', f'Merged without review: {cards.clip(task.title, 90)}',
+    askpage.create(state, f'unreviewed:{task.id}', 'unreviewed', f'Merged without review: {fmt.clip(task.title, 90)}',
                    askpage.options_of(['Keep | it stays merged', 'Revert | opens a revert PR (gh pr revert)']),
                    f'A {kind} PR in {task.repo}, merged after CI and a passing critic decision because you said to skip the review page for '
                    f'this kind. It is listed here for a day.', task.id, task.title, issue_links(task), 0, True,
@@ -840,7 +833,7 @@ PR_TTL = 300
 
 
 def fetch_page(task):
-    """A review page built on brother-vm is copied to the Mac before the card names it."""
+    """A review page built on brother-vm is copied to the Mac before the page opens."""
     if task.step != 'merge-gate' or task.artifacts.get('review-page-on', 'local') == 'local' or not task.artifacts.get('review-page'):
         return task
     mac = pages.fetch(task.repo, task.artifacts['pr'], task.artifacts['review-page'], task.artifacts['review-page-on'])
@@ -882,7 +875,6 @@ def answer_review(config, state: Path, task_id: str, head: str, choice: str, not
     try:
         if choice == 'merge':
             ledger.record_approval(task, 'merge', 'Merge (review page)', 'owner', config)
-            cards.clear(state / 'outbox', task)
             tick(config, state)
             return {'ok': True, 'message': 'Merging.'}
         if choice == 'send-back':
@@ -890,7 +882,7 @@ def answer_review(config, state: Path, task_id: str, head: str, choice: str, not
             return {'ok': True, 'message': 'Sent back.'} if out is None else {'ok': False, 'error': out}
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Hold".')
         return {'ok': True, 'message': 'On hold.'}
-    except (ledger.GhError, ledger.GateRefused, workers.OrcaError, merge.MergeError, cards.CardError) as err:
+    except (ledger.GhError, ledger.GateRefused, workers.OrcaError, merge.MergeError) as err:
         return {'ok': False, 'error': str(err)[:300]}
 
 
@@ -917,7 +909,7 @@ SENT_BACK_NOTE = 'owner Send back'     # the move's note; returns_of counts the 
 
 
 def send_back(config, state: Path, task, note: str):
-    """The owner's Send back at the merge gate, from the page or the card: the note (and the page's comments) go to the primary thread,
+    """The owner's Send back at the merge gate, from the review page: the note (and the page's comments) go to the primary thread,
     the answer goes on the issue, and the task returns along the gate's rework edge, so the next PR head needs worker-done, verify
     and a new page (acceptance test, 4 Dec 2026: a Send back left the task at merge-gate, and the reworked head was never picked up).
     Returns an error string, or None."""
@@ -935,7 +927,6 @@ def send_back(config, state: Path, task, note: str):
                                                                     'then run worker-done again.\n'))
     workers.send(ref, f'Sent back: {task.title}'[:140], body, task_id=task.id)
     ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "Send back":\n\n> {note.strip()}')
-    cards.clear(state / 'outbox', task)
     sent = thread_file(state, task)     # the comments went with this note; the next head's page starts a fresh thread
     if sent.exists():
         sent.replace(sent.with_suffix(f'.sent-{int(time.time())}.json'))
@@ -1024,31 +1015,20 @@ def review_serve(config, state: Path, task_id: str, head: str) -> int:
     return 0
 
 
-def write_card(task, state: Path, card: dict, config, kind: str = '') -> bool:
-    """#647: a card the lint refuses is not written; the loop log says why and the tick goes on to the owner's page."""
-    wrote = cards.write(state / 'outbox', task, card, config.format, kind=kind)
-    if isinstance(wrote, list):
-        say(task, 'card-refused', kind=kind or card.get('gate') or 'gate', reasons=wrote)
-        return False
-    return wrote
-
-
 def open_for_owner(task, gate, state: Path):
     """ADR 0021: the page is ready, so it opens on the Mac at once, once per url. A failed open is said and tried again next tick.
-    Returns the page's url (opened now or before), for the waiting list."""
+    Returns the page's url (opened now or before; None without a page), for the waiting list, and whether it opened now."""
     page = {'grill': task.artifacts.get('grill-page'), 'merge': task.artifacts.get('review-page'),
             'prototype': task.artifacts.get('preview-link')}.get(gate)
     if not page:
-        return None
+        return None, False
     try:
         url = served_url(task, page, state) if gate == 'merge' else focus.page_url(page) if gate == 'prototype' else page
         opened = focus.focus(state, task, gate, url, task.machine if gate in ('grill', 'prototype') else None)
     except focus.FocusError as err:
         say(task, 'focus-failed', gate=gate, why=str(err))
-        return None
-    if opened:
-        print(json.dumps({'task': task.id, 'action': 'open-page', 'gate': gate, 'url': opened}), file=sys.stderr, flush=True)
-    return url
+        return None, False
+    return url, bool(opened)
 
 
 def issue_links(task) -> list:
@@ -1063,8 +1043,8 @@ def owner_asks(task, state: Path) -> None:
     or an adopted item held for him), and a question a worker put on the issue with `dispatch ask`."""
     if task.stopped:
         if task.returns:
-            shown = ''.join(f'\n- {cards.clip(cards.scrub(r.splitlines()[0]), 120)}' for r in task.returns[-3:])
-            askpage.create(state, f'stopped:{task.id}', 'stopped', f'Send back or close "{cards.clip(task.title, 90)}"?',
+            shown = ''.join(f'\n- {fmt.clip(fmt.scrub(r.splitlines()[0]), 120)}' for r in task.returns[-3:])
+            askpage.create(state, f'stopped:{task.id}', 'stopped', f'Send back or close "{fmt.clip(task.title, 90)}"?',
                            askpage.options_of(['Send back | the count starts again', 'Hold | leave it stopped', 'Close | drop the task']),
                            f'Stopped after {len(task.returns)} tries. What failed:{shown}', task.id, task.title, issue_links(task),
                            extra={'about': askpage.about(task)})
@@ -1085,7 +1065,7 @@ def owner_asks(task, state: Path) -> None:
 
 def prototype_ask(task, state: Path) -> None:
     """The prototype gate (UI tasks): the preview link and one question; Go approves the gate, Change sends it back."""
-    askpage.create(state, f'gate:prototype:{task.id}', 'gate', f'Build "{cards.clip(task.title, 90)}" from this prototype?',
+    askpage.create(state, f'gate:prototype:{task.id}', 'gate', f'Build "{fmt.clip(task.title, 90)}" from this prototype?',
                    askpage.options_of(['Go | the prototype is right, build it', 'Change | send the prototype back (say what to change below)', 'Hold | not now']),
                    f'The prototype for "{task.title}" is below, with what the task is. Go builds it as shown; Change sends it back with your note.',
                    task.id, task.title, issue_links(task), 0, True,
@@ -1115,19 +1095,18 @@ def tick_task(task, config, state, tasks=()) -> int:
         if prompt is None:
             say(task, 'wait', why=f'{primary.role} worker is not ready')
             return 0
-        wrote = write_card(task, state, cards.stuck_card(task, primary, primary.machine, prompt), config, kind='stuck')
         if not dryrun.active():
             askpage.create(state, f'stuck:{task.id}:{primary.dispatch}', 'stuck', f'A worker is waiting on a prompt: {task.title}'[:200],
                            askpage.options_of(['Open session | answer the prompt there', 'Hold | not now']),
-                           f'The {primary.role} worker on {primary.machine} shows:\n{cards.scrub(prompt)}', task.id, task.title,
+                           f'The {primary.role} worker on {primary.machine} shows:\n{fmt.scrub(prompt)}', task.id, task.title,
                            issue_links(task), extra={'step': task.step, 'about': askpage.about(task)})
-        say(task, 'stuck', role=primary.role, machine=primary.machine, written=wrote)
+        say(task, 'stuck', role=primary.role, machine=primary.machine)
         failed(task, fixes.stuck(primary.role, primary.machine), prompt, primary, config, state, quiet=True)
         return 0
     for _ in range(len(config.steps) + 1):
         task = read_pr(task)
         if task.ui and 'prototype' not in task.approvals:     # the PR changes UI files and no prototype was approved
-            task, back = back_to_gate(task, config, f'the PR changes UI files ({cards.clip(task.artifacts.get("ui-files") or "", 200)}) '
+            task, back = back_to_gate(task, config, f'the PR changes UI files ({fmt.clip(task.artifacts.get("ui-files") or "", 200)}) '
                                                     'and has no approved prototype; the prototype comes first')
             if back:
                 PR_CACHE.pop(task.id, None)
@@ -1166,17 +1145,15 @@ def tick_task(task, config, state, tasks=()) -> int:
         elif isinstance(act, steps.StopTask):
             task = ledger.stop(task, act.reasons)
             STOPPED_NOW.add(task.id)
-            wrote = write_card(task, state, cards.rework_card(task, act.reasons), config, kind='rework')
             if not dryrun.active():
                 owner_asks(task, state)
-            say(task, 'stop', returns=len(act.reasons), written=wrote)
+            say(task, 'stop', returns=len(act.reasons))
             return 0
         elif isinstance(act, steps.PostCard):
             task = fetch_page(task)
-            wrote = write_card(task, state, cards.gate_card(task, act.gate), config)
-            if wrote:                          # an unchanged card is no news: the loop log says only what moved
-                say(task, 'post-card', gate=act.gate, file=str(cards.path_for(state / 'outbox', task)), written=wrote)
-            url = open_for_owner(task, act.gate, state)
+            url, first = open_for_owner(task, act.gate, state)
+            if first:                          # the gate's one line in the loop log: its page opened now; a page already open is no news
+                say(task, 'gate-open', gate=act.gate, url=url)
             if act.gate == 'prototype' and not dryrun.active():
                 prototype_ask(task, state)
             elif url and not dryrun.active():
@@ -1204,7 +1181,7 @@ def tick_task(task, config, state, tasks=()) -> int:
                     tasks[i] = task
             say(task, 'start-worker', role=act.role, machine=where, dispatch=ref.dispatch)
             if config.step(task.step).kind == 'owner-gate':
-                continue                    # the grill thread is up; its first round card follows in this tick
+                continue                    # the grill thread is up; its page opens in this tick
             return 0
         elif isinstance(act, steps.ResumeWorker):
             st = primary_status if act.ref == primary else workers.status_or_gone(act.ref)
@@ -1225,117 +1202,57 @@ def tick_task(task, config, state, tasks=()) -> int:
     return 0
 
 
-def report(task, config, state: Path, worker: str, run, file: Path) -> int:
-    text = file.read_text()
-    reasons = fmt.check(text, config.format) + fmt.bare_numbers(text)
-    marker = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-{worker}.json'
-    if not reasons:
-        card = cards.report_card(task, text, file.resolve())
-        wrote = write_card(task, state, card, config, kind='report')
-        say(task, 'relay-report', file=str(cards.path_for(state / 'outbox', task, 'report')), written=wrote)
-        return 0
-    if marker.exists():
-        say(task, 'report-unreadable', reasons=reasons, why='already sent back once; the owner sees the first line and the file')
-        return 1
-    body = state / 'bounced' / f'{marker.stem}.md'
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    body.write_text('Your report is not in the readable format (ADR 0016). Rewrite it and send it again:\n\n'
-                    + ''.join(f'- {r}\n' for r in reasons)
-                    + '\nFirst line: what happened or what is needed. At most 5 bullets. Ids, hashes and paths on a last Refs: line.\n')
-    workers.send(ledger.WorkerRef(dispatch=worker, run=run, machine='local', role='', step=''), f'Report not readable: {task.title}'[:140], body, task_id=task.id)
-    marker.write_text(json.dumps({'reasons': reasons}))
-    say(task, 'bounce', worker=worker, reasons=reasons)
-    return 0
-
-
 def event(config, state: Path, text: str) -> int:
-    """Router -> dispatcher, no model: worker_done is recorded (role done, PR, review page) then a tick runs; a heartbeat or nudge only
-    ticks. Anything else (ask, escalation, decision_gate, an unknown worker) is handled:false, so the router lets GOD's chat see it."""
+    """Router -> dispatcher, no model. One Orca delivery may carry several mails (sf#656): each is handled in order, one JSON line each,
+    so a Waiting note is kept before a stop report later in the same delivery is judged. A worker_done, heartbeat or nudge asks for a
+    tick, run once after the last mail."""
+    ticks = False
+    for piece in frontdesk.split_mail(text):
+        line, tick_after = event_one(config, state, piece)
+        print(json.dumps(line), flush=True)
+        ticks = ticks or tick_after
+    if not ticks:
+        return 0
+    return tick(config, state)
+
+
+def event_one(config, state: Path, text: str) -> tuple:
+    """One mail -> (its JSON line, tick after). worker_done is recorded (role done, PR, review page); a heartbeat or nudge only ticks.
+    Anything else (ask, escalation, decision_gate, an unknown worker) is handled:false, so the router lets GOD's chat see it."""
     mail = frontdesk.parse_mail(text)
     if mail['type'] == 'status':      # "Waiting: <what>" before a worker ends its turn on a long run; never a page or a fix task
         subject = re.search(r'(?im)^subject:\s*(.*)$', text)
         noted = askrelay.note_status(state, mail['dispatch'], subject.group(1) if subject else text.strip().splitlines()[-1] if text.strip() else '')
-        print(json.dumps({'action': 'event', 'type': 'status', 'handled': True, 'waiting': noted}))
-        return 0
-    if mail['type'] == 'escalation' and askrelay.quiet_stop(state, mail['dispatch'], text):
-        print(json.dumps({'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True, 'why': 'the worker said it is waiting'}))
-        return 0
+        return {'action': 'event', 'type': 'status', 'handled': True, 'waiting': noted}, False
+    verdict = askrelay.stop_verdict(state, mail['dispatch'], text) if mail['type'] == 'escalation' else 'other'
+    if verdict == 'quiet':
+        return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True, 'why': 'the worker said it is waiting'}, False
     if mail['type'] == 'escalation':
         task, ref = frontdesk.owning(ledger.load(config.repos, config), mail['dispatch'])
         if askrelay.waits_for_owner(task, config):    # #605: the task already waits on an owner page; a stopped worker is no news
-            print(json.dumps({'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True}))
-            return 0
+            return {'action': 'event', 'type': 'escalation', 'handled': True, 'dropped': True}, False
+        if verdict == 'ask' and ref is not None and askrelay.ask_stopped(state, task, ref):
+            # sf#656: a first silent stop asks the worker once; a second one, or an ask that could not be sent, files below
+            return {'action': 'event', 'type': 'escalation', 'handled': True, 'asked': True}, False
         failure = fixes.classify(text, ref.role if ref else '')
         if failure is not None:                     # a known failure is handled here; anything else stays GOD's judgement
             failed(task, failure, text, ref, config, state)
-            print(json.dumps({'action': 'event', 'type': 'escalation', 'handled': True, 'signature': failure.signature}))
-            return 0
+            return {'action': 'event', 'type': 'escalation', 'handled': True, 'signature': failure.signature}, False
     if mail['type'] not in ('worker_done', 'heartbeat', 'nudge'):
-        print(json.dumps({'action': 'event', 'type': mail['type'], 'handled': False}))
-        return 0
+        return {'action': 'event', 'type': mail['type'], 'handled': False}, False
     if mail['type'] == 'worker_done':
         task, ref = frontdesk.owning(ledger.load(config.repos, config), mail['dispatch'])
         if task is None:
-            print(json.dumps({'action': 'event', 'type': 'worker_done', 'handled': False, 'why': 'no task has that worker'}))
-            return 0
+            return {'action': 'event', 'type': 'worker_done', 'handled': False, 'why': 'no task has that worker'}, False
         found = {'pr': mail['pr'], 'review-page': mail['review-page'],
                  'review-page-on': ref.machine if mail['review-page'] and ref.machine != 'local' else None}
         ledger.record_artifacts(task, {k: v for k, v in found.items() if v}, done_role=ref.role)
-        print(json.dumps({'task': task.id, 'action': 'worker-done', 'role': ref.role, 'handled': True}))
-    else:
-        print(json.dumps({'action': 'event', 'type': mail['type'], 'handled': True}))
-    code = tick(config, state)
-    post_all(state)
-    return code
-
-
-def reply(config, state: Path, item: str, answer: str, event) -> int:
-    """The owner's answer on a card's item. The answer is the option's text; Go and Merge record approved:<gate> (the card's gate),
-    Change, Send back and Hold leave the answer on the issue. Free text matches no option: handled:false, nothing recorded."""
-    task_id = frontdesk.task_of_item(state, item)
-    if task_id is None:
-        print(json.dumps({'action': 'reply', 'item': item, 'handled': False, 'why': 'no task has that item'}))
-        return 0
-    marker = state / 'replied' / (event or '')
-    if event and marker.exists():
-        print(json.dumps({'task': task_id, 'action': 'reply-repeat', 'event': event, 'handled': True}))
-        return 0
-    repo, _, _ = task_id.partition('#')
-    task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
-    path = cards.path_for(state / 'outbox', task) if task else None
-    if task is not None and task.stopped and cards.path_for(state / 'outbox', task, 'rework').exists():
-        path = cards.path_for(state / 'outbox', task, 'rework')      # a stopped task's open card is the rework card (#559)
-    if task is None or not path.exists():
-        print(json.dumps({'task': task_id, 'action': 'reply', 'handled': False, 'why': 'no open card'}))
-        return 0
-    card = json.loads(path.read_text())
-    label = frontdesk.option_for(card, answer)
-    if label is None:
-        print(json.dumps({'task': task.id, 'action': 'reply', 'handled': False, 'why': 'free text'}))
-        return 0
-    gate = card.get('gate')
-    if gate == 'rework':
-        return answer_rework(config, state, task, label)
-    if label == 'Send back' and gate == 'merge':
-        why = send_back(config, state, task, 'Sent back from the card. Read the issue and the page comments; ask on the page if unclear.')
-        print(json.dumps({'task': task.id, 'action': 'send-back', 'handled': why is None, **({'why': why} if why else {})}))
-    elif label in frontdesk.APPROVES and gate in steps.GATES:
-        ledger.record_approval(task, gate, answer, 'owner', config)
-        cards.clear(state / 'outbox', task)
-        if gate == 'grill':
-            focus.close(state, task)
-        print(json.dumps({'task': task.id, 'action': 'approve', 'gate': gate, 'handled': True}))
-    else:
-        ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "{label}".')
-        print(json.dumps({'task': task.id, 'action': 'reply-noted', 'label': label, 'handled': True}))
-    if event:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text(label)
-    return tick(config, state)
+        return {'task': task.id, 'action': 'worker-done', 'role': ref.role, 'handled': True}, True
+    return {'action': 'event', 'type': mail['type'], 'handled': True}, True
 
 
 def answer_rework(config, state: Path, task, label: str) -> int:
-    """The owner's answer on the stopped-task card (#559): Send back resets the count, Close closes the issue, Hold only notes it."""
+    """The owner's answer on the stopped task's ask page (#559): Send back resets the count, Close closes the issue, Hold only notes it."""
     if label == 'Send back':
         reasons = task.returns
         task = ledger.reset_rework(task, config)
@@ -1352,8 +1269,6 @@ def answer_rework(config, state: Path, task, label: str) -> int:
         ledger.gh('issue', 'close', str(task.number), '-R', task.repo)
     else:
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "{label}".')
-    if label != 'Hold':
-        cards.clear_rework(state / 'outbox', task)
     print(json.dumps({'task': task.id, 'action': 'rework-answer', 'label': label, 'handled': True}))
     return tick(config, state) if label == 'Send back' else 0
 
@@ -1397,7 +1312,6 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
         elif kind == 'gate' and task is not None and ask.get('step') == task.step:
             if label == 'Go':
                 ledger.record_approval(task, 'prototype', answer, 'owner', config)
-                cards.clear(state / 'outbox', task)
             else:
                 ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "{label}".' + (f'\n\n> {text.strip()}' if text.strip() else ''))
                 step = config.step(task.step)
@@ -1416,7 +1330,7 @@ def carry_out_ask(config, state: Path, ask_id: str, ask: dict, label: str, text:
             ref = primary_ref(task)
             if ref is not None:
                 workers.open_thread(ref)
-    except (ledger.GhError, ledger.GateRefused, workers.OrcaError, merge.MergeError, cards.CardError) as err:
+    except (ledger.GhError, ledger.GateRefused, workers.OrcaError, merge.MergeError) as err:
         return {'ok': False, 'error': str(err)[:300]}
     askpage.mark_answered(state, ask_id, label, text)
     return {'ok': True, 'message': 'Sent.'}
@@ -1704,14 +1618,8 @@ def main(argv=None) -> int:
     ap_ready.add_argument('task')
     ap_ready.add_argument('--url', required=True)
     ap_ready.add_argument('--session', help='the grill-with-ui session folder; round 1 on the page is enough')
-    ap_report = sub.add_parser('report')
-    ap_report.add_argument('task')
-    ap_report.add_argument('--worker', required=True)
-    ap_report.add_argument('--run')
-    ap_report.add_argument('--file', required=True)
     ap_event = sub.add_parser('event')
     ap_event.add_argument('--file')
-    sub.add_parser('post-cards')
     ap_serve = sub.add_parser('review-serve')
     ap_serve.add_argument('task')
     ap_serve.add_argument('--head', required=True)
@@ -1724,10 +1632,6 @@ def main(argv=None) -> int:
     ap_rr.add_argument('task')
     ap_rr.add_argument('--text', required=True)
     ap_rr.add_argument('--to', type=int)
-    ap_reply = sub.add_parser('reply')
-    ap_reply.add_argument('--item', required=True)
-    ap_reply.add_argument('--answer', required=True)
-    ap_reply.add_argument('--event')
     ap_state = sub.add_parser('state')
     ap_state.add_argument('task')
     ap_state.add_argument('--at', required=True)
@@ -1932,11 +1836,6 @@ def main(argv=None) -> int:
                 return 2
             print(json.dumps({'ok': True, 'page': askpage.add_page(Path(args.state), args.key, args.title, args.what, args.url, args.session)}))
             return 0
-        if args.cmd == 'post-cards':
-            post_all(Path(args.state))
-            return 0
-        if args.cmd == 'reply':
-            return reply(config, Path(args.state), args.item, args.answer, args.event)
         repo, _, number = args.task.partition('#')
         task = next((t for t in ledger.load([repo], config) if t.id == args.task), None)
         if task is None:
@@ -1959,7 +1858,7 @@ def main(argv=None) -> int:
                       '(the grill-with-ui page after its Visualize step); the owner gets it with a Go / Change page', file=sys.stderr)
                 return 2
             if args.role == 'build' and pr and task.artifacts.get('ui-files') and not task.artifacts.get('design-check'):
-                print('dispatch: worker-done refused: the PR changes UI files (' + cards.clip(task.artifacts['ui-files'], 200) + ') and no '
+                print('dispatch: worker-done refused: the PR changes UI files (' + fmt.clip(task.artifacts['ui-files'], 200) + ') and no '
                       'design check is recorded. Load the repo\'s DESIGN.md (when it has one) and the impeccable skill, prove the screens with '
                       'design-os-designer (build.mjs, validate.mjs, look.mjs at three widths), then run `bin/dispatch design-check '
                       f'{task.id} --evidence <evidence folder>`', file=sys.stderr)
@@ -2024,8 +1923,6 @@ def main(argv=None) -> int:
             print(json.dumps({'task': task.id, 'action': 'grill-ready'}))
             tick_now(config, Path(args.state))
             return 0
-        if args.cmd == 'report':
-            return report(task, config, Path(args.state), args.worker, args.run, Path(args.file))
         session = getattr(args, 'session', None) or task.artifacts.get('grill-session')
         # the worker runs approve on its own machine, where the session folder is; from elsewhere the folder is not there to read
         if args.gate == 'grill' and session and Path(session).expanduser().is_dir():
@@ -2035,13 +1932,12 @@ def main(argv=None) -> int:
                 return 2
             task = note_session(task, session)      # screens and the prototype he saw are read from the session, never from a label
         ledger.record_approval(task, args.gate, args.answer, args.by, config)
-        cards.clear(Path(args.state) / 'outbox', task)
         if args.gate == 'grill':
             focus.close(Path(args.state), task)      # the design session is over: its tunnel goes
         print(json.dumps({'task': task.id, 'action': 'approve', 'gate': args.gate}))
         tick_now(config, Path(args.state))
         return 0
-    except (steps.ConfigError, ledger.GateRefused, ledger.GhError, workers.OrcaError, cards.CardError) as err:
+    except (steps.ConfigError, ledger.GateRefused, ledger.GhError, workers.OrcaError) as err:
         print(f'dispatch: {err}', file=sys.stderr)
         return 2
 

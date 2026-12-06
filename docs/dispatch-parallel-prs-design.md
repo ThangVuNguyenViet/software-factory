@@ -1,6 +1,6 @@
 # Parallel PRs stop colliding in bin/dispatch, and a conflicting PR goes back before the owner's Merge (#685, #687)
 
-Design session for ThangVuNguyenViet/software-factory#685, with #687 folded in by GOD. Grilled on 6 Dec 2026; the owner accepted every recommendation. Decisions are in ADR 0030 (`docs/adr/0030-commands-in-their-own-files-and-a-pre-merge-check.md`); the words are in GLOSSARY.md (Dispatcher code). The merge-gate picture is a TLC-checked statechart (`docs/dispatch-parallel-prs-visual.html`).
+Design session for ThangVuNguyenViet/software-factory#685, with #687 folded in by GOD. Grilled on 6 Dec 2026; the owner accepted every recommendation. Decisions are in ADR 0031 (`docs/adr/0031-commands-in-their-own-files-and-a-pre-merge-check.md`); the words are in GLOSSARY.md (Dispatcher code). The merge-gate picture is a TLC-checked statechart (`docs/dispatch-parallel-prs-visual.html`).
 
 Size: medium, three tickets (below). Each ticket is built by its own implementor, briefed from its issue and this doc.
 

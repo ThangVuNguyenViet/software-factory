@@ -118,6 +118,91 @@ class RedCheck(unittest.TestCase):
         self.assertIn('Red section', got.problems[0])
 
 
+class Runs(list):
+    """A runner that records (argv, cwd, node_modules there?) and answers with a red at the adding commit's copy and a green at the head's."""
+    def __init__(self, red='AssertionError: expected 1 to be 2'):
+        super().__init__()
+        self.red = red
+
+    def __call__(self, argv, cwd):
+        self.append((argv, cwd, (Path(cwd) / 'node_modules').exists()))
+        return (0, 'ok') if '/head' in cwd else (1, self.red)
+
+
+class NestedPackages(unittest.TestCase):
+    """sf#657: a test runs from its package folder (nearest manifest), its name is found in its source-escaped form, and a missing runner
+    is 'not checked', not a problem."""
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = Repo(Path(self._tmp.name))
+        self.base = self.repo.commit({'README.md': 'x\n'}, 'base')
+
+    def check(self, text, run):
+        return redcheck.check(str(self.repo.root), text, self.base, self.repo.git('rev-parse', 'HEAD'), run=run)
+
+    def add_vitest_package(self):
+        self.repo.commit({'pkg/a/package.json': '{"devDependencies": {"vitest": "3.2.4"}}\n',
+                          'pkg/a/test/x.test.ts': "it('reads x', () => expect(1).toBe(2))\n"}, 'test')
+        self.repo.commit({'pkg/a/src/x.ts': 'export const x = 1\n'}, 'impl')
+
+    def test_a_js_test_in_a_nested_package_runs_vitest_from_that_package(self):
+        self.add_vitest_package()
+        runs = Runs()
+        got = self.check(body(test='pkg/a/test/x.test.ts::reads x', output='expected 1 to be 2'), runs)
+        self.assertEqual(got.problems, [])
+        argv, cwd, _ = runs[0]
+        self.assertEqual(argv, ['npx', 'vitest', 'run', 'test/x.test.ts', '-t', 'reads x'])
+        self.assertTrue(cwd.endswith('/at/pkg/a'), cwd)
+        self.assertEqual(got.slices[0]['green'], 'passes at head')
+
+    def test_the_copy_links_the_package_folders_node_modules_from_the_live_checkout(self):
+        self.add_vitest_package()
+        (self.repo.root / 'pkg/a/node_modules/vitest').mkdir(parents=True)
+        runs = Runs()
+        self.check(body(test='pkg/a/test/x.test.ts::reads x'), runs)
+        self.assertEqual([seen for _, _, seen in runs], [True, True])
+
+    def test_a_python_test_under_its_own_pyproject_runs_from_that_folder(self):
+        self.repo.commit({'svc/pyproject.toml': '[project]\nname = "svc"\n', 'svc/calc.py': WRONG, 'svc/tests/__init__.py': '',
+                          'svc/tests/test_calc.py': TEST}, 'test')
+        self.repo.commit({'svc/calc.py': RIGHT}, 'impl')
+        got = redcheck.check(str(self.repo.root), body(test='svc/' + ID), self.base, self.repo.git('rev-parse', 'HEAD'))
+        self.assertEqual(got.problems, [])
+        self.assertIn('AssertionError', got.slices[0]['red'])
+        self.assertEqual(got.slices[0]['green'], 'passes at head')
+
+    def test_a_name_written_with_an_escaped_quote_in_the_source_is_found(self):
+        red = self.repo.commit({'x.test.mjs': "it('reads a connector\\'s data', () => {})\n"}, 'test')
+        self.repo.commit({'x.mjs': 'export {}\n'}, 'impl')
+        got = self.check(body(test="x.test.mjs::reads a connector's data"), Runs())
+        self.assertEqual(got.problems, [])
+        self.assertEqual(got.slices[0]['commit'], red)
+
+    def test_a_missing_test_runner_is_not_checked_and_no_problem(self):
+        self.add_vitest_package()
+        runs = Runs(red="Error: Cannot find package 'vitest' imported from /tmp/at/pkg/a/test/x.test.ts\ncode: 'ERR_MODULE_NOT_FOUND'")
+        got = self.check(body(test='pkg/a/test/x.test.ts::reads x'), runs)
+        self.assertEqual(got.problems, [])
+        self.assertTrue(got.slices[0]['red'].startswith('not checked'), got.slices[0]['red'])
+        self.assertTrue(any('vitest is not installed in pkg/a' in n for n in got.notes), got.notes)
+
+    def test_an_assertion_that_quotes_a_missing_runner_message_is_still_a_red(self):
+        self.add_vitest_package()
+        runs = Runs(red="AssertionError: Lists differ: [\"fails for Cannot find package 'vitest'\"] != []")
+        got = self.check(body(test='pkg/a/test/x.test.ts::reads x'), runs)
+        self.assertEqual(got.problems, [])
+        self.assertIn('AssertionError', got.slices[0]['red'])
+        self.assertEqual(got.slices[0]['green'], 'passes at head')
+
+    def test_a_missing_module_of_the_code_under_test_is_still_a_problem(self):
+        self.add_vitest_package()
+        runs = Runs(red="Error: Cannot find module '../src/x.js' imported from test/x.test.ts")
+        got = self.check(body(test='pkg/a/test/x.test.ts::reads x'), runs)
+        self.assertEqual(len(got.problems), 1)
+        self.assertIn('missing import or symbol', got.problems[0])
+
+
 class ParseBody(unittest.TestCase):
     def test_slices_are_the_backticked_test_ids_of_the_red_section_with_their_output(self):
         text = '## Red\n- `a/test_x.py::T::test_one`: AssertionError: 1 != 2\n- `b.test.mjs::does it`\n  expected 1\n## Next\n- `c::ignored`\n'

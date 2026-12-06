@@ -16,6 +16,22 @@ _Avoid_: queue, worker-queue, items list
 Where a task is in the pipeline: grill, prototype (UI only), build, verify, review page, merge.
 _Avoid_: phase, status, stage
 
+**Separate**:
+The owner's label on an issue: it runs as its own task, never routed into a design session and never folded into another task (owner, 6 Dec 2026, sf#686).
+_Avoid_: standalone, opt-out flag
+
+**Fold**:
+Closing a new issue into an open task in the same repo because it is the same code change (the same files, module or PR), never because it shares a topic (owner, 6 Dec 2026: "a fold needs the same code change, not the same topic").
+_Avoid_: merge, dedupe
+
+**Route**:
+Sending a new idea to an open design session as a new round, closing its issue (ADR 0026).
+_Avoid_: fold, assign
+
+**Planned child**:
+An issue a design session split off on purpose: it names its parent ("parent #n") or an open issue lists it on a list line ("- #n ..."). It is its own task, never routed or folded (ADR 0019, ADR 0030).
+_Avoid_: sub-task, related idea
+
 ## Owner gates
 
 **Owner gate**:
@@ -72,6 +88,14 @@ _Avoid_: crash, failure
 A status mail whose subject starts with "Waiting:", sent by a worker just before it ends a turn to wait on a long run; a stop report for that worker in the next 6 hours is no news.
 _Avoid_: heartbeat
 
+**Package folder**:
+The nearest folder at or above a test file that holds its language's manifest (package.json, pubspec.yaml, pyproject.toml, setup.cfg, pytest.ini, tox.ini); the red check runs the test from there (owner, 6 Dec 2026, sf#657). The repository root when none.
+_Avoid_: workspace, project
+
+**Not checked**:
+A Red slice the red check could not run because the test runner itself is not installed in its package folder; shown on the review page and to the critic, never a reason to send the PR back (owner, 6 Dec 2026, sf#657).
+_Avoid_: skipped, passed
+
 **Verifier**:
 A fresh agent, never the author, that checks a PR's patch on the real app and reports a verdict for that patch.
 _Avoid_: critic, reviewer (when meaning this independent check)
@@ -88,10 +112,26 @@ _Avoid_: spec, instructions
 Motion that is mostly code: 2D/2.5D rigs, bones, procedural motion, canvas, CustomPainter, Rive or three.js animation. A CSS transition or a stock widget animation is not.
 _Avoid_: motion design
 
+**Owner page**:
+A page that waits on the owner: a grill page, a review page or a question page, listed on the waiting list. It outlives the worker that made it (sf#691, owner 7 Dec 2026).
+_Avoid_: card, UI
+
+**Page keeper**:
+The dispatcher's per-minute check that every owner page on the waiting list answers from the Mac; it serves a dead page again from its session folder and reopens a dropped tunnel.
+_Avoid_: watchdog, monitor
+
+**Workspace**:
+The Orca worktree a task's worker runs in, one per task and role. Only the dispatcher's cleanup removes it, and only once its task is closed (ADR 0030).
+_Avoid_: worktree (in owner-facing text), sandbox
+
+**Hand sweep**:
+Any removal of workspaces by an agent or a person instead of the dispatcher's cleanup; refused for an open task's workspace (ADR 0030).
+_Avoid_: cleanup (that is wt-cap)
+
 ## Dispatcher code
 
 **Command module**:
-One file under `dispatcher/commands/` holding one `dispatch` command: its name, usage lines, arguments and run function (ADR 0030).
+One file under `dispatcher/commands/` holding one `dispatch` command: its name, usage lines, arguments and run function (ADR 0031).
 _Avoid_: plugin, subcommand file
 
 **Collision point**:
@@ -99,11 +139,11 @@ A line or block every PR of a certain kind has to edit, so two such PRs open at 
 _Avoid_: hotspot
 
 **Pre-merge check**:
-The dispatcher reading GitHub's mergeable state for a PR waiting at the merge gate, before the owner's Merge click; a conflict goes back to build (ADR 0030).
+The dispatcher reading GitHub's mergeable state for a PR waiting at the merge gate, before the owner's Merge click; a conflict goes back to build (ADR 0031).
 _Avoid_: mergeability gate
 
 **Safe send**:
-A message to a worker that reports whether it was delivered instead of stopping the tick; the caller does its fallback (ADR 0030).
+A message to a worker that reports whether it was delivered instead of stopping the tick; the caller does its fallback (ADR 0031).
 _Avoid_: try-send wrapper
 
 ## Machines

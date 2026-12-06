@@ -1,4 +1,4 @@
-# 0030: Each dispatch command in its own file; the merge gate checks mergeability before the owner's Merge; sends to workers report failure
+# 0031: Each dispatch command in its own file; the merge gate checks mergeability before the owner's Merge; sends to workers report failure
 
 Date: 2026-12-06. Status: accepted. Owner: "Approve" on every round-1 recommendation of the #685 design session (6 Dec 2026). Amends the merge-conflict path of #622/#633.
 
