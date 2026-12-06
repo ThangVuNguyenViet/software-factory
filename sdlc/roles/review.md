@@ -20,7 +20,7 @@ The implementor decides, by its own judgement of size and risk, once its PR is p
 
 ## Skills
 
-`code-review`, and `archify` for the design diagrams when `designCheck` is yes. For a UI diff only, also the UI skills (`impeccable`, or `impeccable-flutter` for Flutter, and the repo's `DESIGN.md` and `PRODUCT.md`); a non-UI review loads none. For its UI before it reads the repo's saved baselines (`docs/ui/baseline` or the repo's equivalent) and notes any difference from its own capture.
+`code-review` on both axes (standards, and the spec or ticket), and `archify` for the design diagrams when `designCheck` is yes. For a UI diff only, also the UI skills (`impeccable`, or `impeccable-flutter` for Flutter, and the repo's `DESIGN.md` and `PRODUCT.md`); a non-UI review loads none. For its UI before it reads the repo's saved baselines (`docs/ui/baseline` or the repo's equivalent) and notes any difference from its own capture.
 
 ## Input
 
@@ -60,6 +60,28 @@ Before reviewing, find what the diff does not show: run `git diff --name-only <b
 - [ ] Query efficiency: no unbounded loops over database calls, no missing indexes on filter columns
 - [ ] Data leaks: no PII, secrets or internal stack traces reaching external consumers
 - [ ] Spec and plan claims fact-checked: file paths, symbol names and behavior grep-verified, not taken from the text
+
+## Tests (the rubric; owner, 6 Dec 2026: no useless tests, ADR 0029)
+
+The PR declares its evidence per behaviour change: a Red section (tests it adds), a verification run, a formal check, or "No test: <exception>". Facts for you: `test-evidence.json` from `bin/dispatch test-evidence` (the red check from git, static flags, mutation on the changed lines). Judge what code cannot: is the oracle independent, does the behaviour deserve a test, a run or a model, is the declared exception real (prompt text, UI copy, config values, styling, layout are exceptions; a bug fix is not), is each flag real (equivalent mutants and legitimate file reads are noise). Every class below, when real, is a **Must-Fix**, with the test quoted, its class and the evidence:
+
+- **Tautological / recomputed expectation**: the expected value is computed by the code's own logic or copied from its output.
+- **Text-match** on source, prompt or doc text (a read of a repo file and `toContain`/`assertIn`), unless the text is itself a shipped contract (wire key, path, byte sequence).
+- **Config-value test**: asserts a constant equals the literal that sits in the config.
+- **Implementation-coupled** interaction test: verifies calls, order or arguments of internal collaborators; breaks on a behaviour-preserving refactor.
+- **Mocking the system under test**, or the one boundary that matters, so only the mocks run.
+- **Test-only seam**: production code exported, flagged or injected only so a test can reach it (`NODE_ENV === 'test'`).
+- **Snapshot dump** nobody reads.
+- **Never failed**: the Red section is missing for a test the PR adds, the red check failed, or the test passes with the feature deleted.
+- **Assertion-free or always-true** (`toBeDefined`, `assert True`, a swallowed exception); **print-not-assert**.
+- **Duplicated coverage**: the same cases at unit, integration and end-to-end level; a test no mutant needs.
+- **Test of the framework or the language**, not of our code.
+- **Bent to pass**: a committed test edited, loosened, skipped (`skip`, `only`, `xfail`) or deleted, an assertion count that dropped, special-cased code written for the test.
+- **Flaky timing**: sleeps, real clocks, network or order dependence.
+- **Coverage padding / mirror test**: executes lines, asserts little, written from the code after it.
+- **Unclear failure**: a name that states no behaviour.
+
+"Write nothing" is a valid, good answer: a test that fails none of the three questions (which behaviour, which credible regression turns it red, why do the existing tests not catch it) is a Must-Fix to delete. A mutation flag (a new test that kills no mutant, a survivor on a changed line) is for you to judge, never an automatic finding.
 
 ## Prioritise
 

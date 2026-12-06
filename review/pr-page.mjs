@@ -271,6 +271,21 @@ function coverageCaption(counts) {
   return `<p class="nd-coverage small" data-nd-coverage>${counts.nonUi} non-UI hunks, ${counts.claimed} claimed by a node, ${counts.other} in Other changes, ${counts.ui} UI hunks, see the screens</p>`
 }
 
+/**
+ * The Red panel of the System part (ADR 0029): per slice the test, the failing line at the commit that added it, then passing at head;
+ * also the verification or formal runs the PR declares and its named exceptions. From red.json (bin/dispatch test-evidence). Nothing
+ * to show draws nothing.
+ */
+export function redPanel(red) {
+  if (!red) return ''
+  const slices = (red.slices ?? []).map((s) =>
+    `<li class="rp-slice"><code>${escape(s.test)}</code><span class="rp-red-line" data-red-at="${escape(String(s.commit ?? '').slice(0, 9))}">red at <code class="sha">${escape(String(s.commit ?? '').slice(0, 9))}</code>: ${escape(s.red || 'no runner for this test')}</span>${s.green ? `<span class="rp-green-line">${escape(s.green)}</span>` : ''}</li>`)
+  const runs = (red.evidence ?? []).map(([kind, text]) => `<li class="rp-run" data-run="${escape(kind)}">${kind === 'formal' ? 'Formal check' : 'Verification run'}: ${escape(text)}</li>`)
+  const exceptions = (red.no_test ?? []).map((text) => `<li class="rp-run">No test: ${escape(text)}</li>`)
+  const items = [...slices, ...runs, ...exceptions]
+  return items.length ? `<div class="rp-red" data-red><h3>Red</h3><ul>${items.join('')}</ul></div>` : ''
+}
+
 const SLIDER_SCRIPT = `document.addEventListener('input',function(e){var r=e.target;if(!r.matches||!r.matches('.rp-slider input[type=range]'))return;r.parentElement.style.setProperty('--rp-pos',r.value+'%')})`
 
 /**
@@ -315,7 +330,7 @@ function fallbackSystem(units, isUi) {
  * clicked node's diff). `system` is system.md's text, `screens` is screens.json's object, `diff` the PR's diff text (or null for a
  * page without the panel); `draw(title, source)` returns { html, ids } or null; `isUi(path)` marks UI files.
  */
-export function reviewPage({ title, pr = null, head = null, system = '', screens = null, diff = null, isUi = () => false, draw = drawGraph, dir = null, highlight = null }) {
+export function reviewPage({ title, pr = null, head = null, system = '', screens = null, diff = null, isUi = () => false, draw = drawGraph, dir = null, highlight = null, red = null }) {
   const warnings = []
   const parsed = diff === null ? null : unitsOf(parseDiff(diff))
   if (parsed && !splitSystem(system).graphs.length) system = fallbackSystem(parsed, isUi) || system
@@ -332,7 +347,7 @@ export function reviewPage({ title, pr = null, head = null, system = '', screens
   const pageTitle = [pr ? `#${pr}` : '', title || systemHtml.title || 'Review'].filter(Boolean).join(' ')
   const wrap = (shown, uiHunks) => `${titleLine}\n${screensPart(screens, uiHunks, draw, dir, warnings)}\n${shown}`
   if (parsed === null) {
-    return { html: build({ title: pageTitle, body: wrap(systemHtml.body ? `<section class="rp-part" data-part="system"><h2>System</h2>\n${systemHtml.body}</section>` : '', 0), head }), counts: null, warnings }
+    return { html: build({ title: pageTitle, body: wrap(systemHtml.body ? `<section class="rp-part" data-part="system"><h2>System</h2>\n${systemHtml.body}${redPanel(red)}</section>` : '', 0), head }), counts: null, warnings }
   }
   const units = parsed
   const maps = []
@@ -382,6 +397,7 @@ ${body}
 </div>
 <aside class="nd-panel" id="nd-panel" aria-live="polite"></aside>
 </div>
+${redPanel(red)}
 </section>
 <script type="application/json" id="nd-data">${JSON.stringify(data).replaceAll('</', '<\\/')}</script>
 <script data-node-diff>${PANEL_SCRIPT}</script>`
@@ -453,6 +469,7 @@ export async function main(args) {
     pr: option(args, '--pr') ?? request.pr ?? null,
     head: headSha,
     system: readIf(join(dir, 'system.md')),
+    red: JSON.parse(readIf(join(dir, 'red.json')) || 'null'),
     screens,
     diff,
     isUi: (path) => Boolean(uiGlob(path, ui)),
