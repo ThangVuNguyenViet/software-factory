@@ -24,7 +24,7 @@ reaches the owner: the factory's own fix for the cards is blocked by a card.
 
 ## Decisions
 
-Recorded from the grill page (round 1) in the owner's words once answered; the recommendation is **B**.
+Owner, 6 Dec 2026, on the grill page: Q1 "B. Clean the title, and a card that is still refused is written to the loop log while the tick goes on to open your page" (accepted the recommendation); Q2 "Approve spec". Diagram: `docs/647-card-title-stops-tick-visual.html`.
 
 | Option | User experience | Correct | Risk | Cost |
 | --- | --- | --- | --- | --- |
