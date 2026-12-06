@@ -39,7 +39,7 @@ def _wake(kind: str, task_id, **row) -> None:
 SKILL_NAMES = ('triage', 'batch-grill-me', 'grilling', 'grill-with-ui', 'domain-modeling', 'research', 'prototype', 'codebase-design',
                'to-tickets', 'wayfinder', 'diagnosing-bugs', 'retro', 'correct', 'implement-spec', 'implement', 'tdd', 'pr', 'code-review',
                'review-artifact', 'impeccable', 'design-os-designer', 'statechart', 'create-verification-skill',
-               'maintain-verification-skill', 'create-formal-verification-skill')
+               'maintain-verification-skill', 'create-formal-verification-skill', 'be-ambitious')
 SKILLS_HOME = '~/.agents/skills'
 
 
@@ -80,7 +80,7 @@ PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you gril
                  'The design session is batch-grill-me\'s browser mode (ADR 0020, 0021, 0022): grill on a grill-with-ui page in wait '
                  'mode (this harness has no Monitor), with a picture from round 1 that the owner never has to ask for: the Today view (how it works now, the parts in '
                  'question marked) and, when a picture fits, the visual drawn in the background and redrawn when a settled answer changes it '
-                 '(a prototype in the real app for UI, a graph or a checked statechart otherwise); then a last round that shows the design doc and asks Approve '
+                 '(a prototype in the real app for UI, a graph or a checked statechart otherwise); when the topic moves between states (a user flow, a lifecycle, retries, a queue, a sync), model it with /statechart from round 1: Today is the current flow, checked, the proposed flow follows the settled answers, a rule that breaks (a red state) becomes a grill question, and the checked chart is the picture (beside the prototype for a UI flow); then a last round that shows the design doc and asks Approve '
                  'spec / Change / Hold. Every task is grilled (ADR 0013): a small one is one round, and you never ask whether to skip the grill. '
                  'As soon as round 1 is on the page, run `bin/dispatch grill-ready <task> --url <url> --session <the grill-with-ui session folder>`: '
                  'that opens the page in the owner\'s Chrome (through a tunnel from brother-vm). Never wait for the last round to call him. '
@@ -257,6 +257,30 @@ def research_line(config=None, machine: str = 'local') -> str:
     return RESEARCH_BRIEF.format(agent=w.agent, model=w.model, on='')
 
 
+ANIMATION_BRIEF = ('Code-heavy animation (2D/2.5D rigs, bones, procedural motion, canvas, CustomPainter, Rive, three.js; not a CSS transition '
+                   'or a stock widget animation) is never yours to build (owner, 6 Dec 2026): you judge when a task has it, and start a Fable '
+                   'worker, `orca orchestration worker-start --agent {agent} --model {model} --worktree current --spec-file <goal brief>`. The goal '
+                   'brief is written with the `be-ambitious` skill: the goal beyond the goal, the raw material a top expert starts from, outside '
+                   'judges with what counts as a pass, the missing access named; never step-by-step guidance (example: '
+                   '~/Workspace/software-factory/sdlc/roles/fable-goal-brief-example.md). It commits on your branch and never pushes; wait for its worker_done before touching '
+                   'its files, judge it against its outside judges, and own the result. When it fails, retry it once with the judges\' findings; '
+                   'if that fails too, build it yourself and say so in the state comment. A refused start (no model, quota, account) skips the retry.\n')
+ANIMATION_FALLBACK = ('pi', 'anthropic/claude-fable-5-2')
+ANIMATION_ROLES = ('grill', 'prototype', 'build')     # the design session and the implementor; never the verifier or the retro
+
+
+def animation_line(config=None) -> str:
+    """The Fable worker line, written from roles.animation; the issue's model when the config has none or cannot load (sf#648)."""
+    from . import steps as stepmod
+    try:
+        roles = (config or stepmod.load_config()).roles or {}
+    except (stepmod.ConfigError, OSError):
+        roles = {}
+    w = roles.get('animation')
+    agent, model = (w.agent, w.model) if w and w.model else ANIMATION_FALLBACK
+    return ANIMATION_BRIEF.format(agent=agent, model=model)
+
+
 def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = False, machine: str = 'local') -> str:
     if role == 'retro':
         return retro_brief(task, answers)
@@ -266,6 +290,7 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
         if role in ('build', 'verifier') else ''
     return with_skill_paths(with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
             f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{REVIEW_PAGE_BRIEF if role == "build" else ""}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'
+            f'{animation_line() if role in ANIMATION_ROLES else ""}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
@@ -287,7 +312,9 @@ EVIDENCE_BRIEF = ('Build this one ticket the way /implement-spec\'s implementer 
                   'at a boundary); does it only exist when assembled, a user flow (kind b: a verification run with the repo\'s verify skill, created once with '
                   '/create-verification-skill when the repo has none, kept current with /maintain-verification-skill; the design doc may name it); is a bug '
                   'costly where tests only sample, a state machine, concurrency, retries or a parser (kind c: a formal check, /statechart or '
-                  '/create-formal-verification-skill, as the design doc names); else write nothing. Prefer no new test over a bad test: a test that restates '
+                  '/create-formal-verification-skill, as the design doc names; when the PR changes a modelled flow (a models/ spec, or the design doc\'s model), '
+                  'update the model and run what the statechart skill\'s "Tie the model to the code" says: handlers, path replays, the trace; a rule that breaks is a Must-Fix, '
+                  'and the review page shows the chart before and after with the rules and bounds); else write nothing. Prefer no new test over a bad test: a test that restates '
                   'the code, text-matches a prompt or doc, mocks the system under test, needs a test-only seam, sleeps, or asserts nothing is a Must-Fix for the critic. '
                   'Kind a is /tdd (pstack\'s scope: bug fixes and independent-oracle logic), one slice at a time: commit the test first with a stub so it fails on its '
                   'assertion (a missing import or name is not red), quote the failure, then the implementation in a later commit; committed tests are never bent. '
