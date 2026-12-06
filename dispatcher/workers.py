@@ -475,12 +475,18 @@ OWN_RUN = re.compile(r'worker_cannot_coordinate_own_run')
 
 def own_run_refusal(err) -> bool:
     """True when an Orca error is the own-Run refusal: a worker's command reached a step only the dispatcher may run (sf#703)."""
-    return False    # STUB(#703)
+    return bool(OWN_RUN.search(str(err)))
 
 
 def may_coordinate(run: str) -> bool:
     """One run-use as this caller. False on the own-Run refusal (Orca applies nothing); True when bound; another Orca error raises."""
-    return True     # STUB(#703)
+    try:
+        _bind(run)
+    except OrcaError as err:
+        if own_run_refusal(err):
+            return False
+        raise
+    return True
 
 
 def _bind(run) -> None:
