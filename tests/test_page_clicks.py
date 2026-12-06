@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 import urllib.request
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -99,9 +100,8 @@ SERVER = reviewsession.grill_home() / 'server.mjs'
 @unittest.skipUnless(SERVER.is_file() and 'on-send.json' in SERVER.read_text(), 'grill-with-ui with the on-send hook is needed')
 class Hook(Gate):
     def run_cli(self, *args, **kw):
-        os.environ['GRILL_WITH_UI'] = str(reviewsession.grill_home())
-        os.environ['ORCA_CLI_COMMAND'] = str(self.bin / 'orca')
-        return super().run_cli(*args, **kw)
+        with mock.patch.dict(os.environ, {'GRILL_WITH_UI': str(reviewsession.grill_home()), 'ORCA_CLI_COMMAND': str(self.bin / 'orca')}):
+            return super().run_cli(*args, **kw)
 
     def test_the_page_servers_hook_handles_a_click_without_a_tick(self):
         self.page()

@@ -15,12 +15,15 @@ ListenerHandles == listener = "running" /\ saved /\ ~handled /\ handled' = TRUE 
 \* the loop re-execs on new code; Popen's record is gone, so nothing reaps the exited listener
 ListenerExits == listener = "running" /\ listener' = "zombie" /\ UNCHANGED <<saved, handled, carried>>
 
+\* a listener that exits while the loop that started it still holds its record is reaped: the tick sees it gone
+ListenerDies == listener = "running" /\ listener' = "gone" /\ UNCHANGED <<saved, handled, carried>>
+
 \* handler: dispatcher/reviewsession.py#ensure (os.kill(pid, 0) succeeds on a zombie, so a zombie is never replaced)
 TickRestarts == listener = "gone" /\ listener' = "running" /\ UNCHANGED <<saved, handled, carried>>
 
 Done == (handled \/ listener = "zombie") /\ UNCHANGED vars
 
-Next == OwnerClicks \/ ListenerHandles \/ ListenerExits \/ TickRestarts \/ Done
+Next == OwnerClicks \/ ListenerHandles \/ ListenerExits \/ ListenerDies \/ TickRestarts \/ Done
 Spec == Init /\ [][Next]_vars /\ SF_vars(TickRestarts) /\ WF_vars(ListenerHandles) /\ WF_vars(OwnerClicks)
 
 AnswerCarriedOutOnce == carried <= 1

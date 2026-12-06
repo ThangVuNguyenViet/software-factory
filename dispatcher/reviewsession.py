@@ -293,6 +293,8 @@ def busy(session: Path) -> bool:
     """A click on this session is being handled right now, in this process or another (its lock is held)."""
     if str(session) in HANDLING:
         return True
+    if not Path(session).is_dir():
+        return False
     with session_lock(session, wait=False) as got:
         return not got
 
@@ -325,14 +327,38 @@ def _info(state: Path, task) -> Path:
 
 
 def current(state: Path) -> list:
-    """The review pages being served now: [{task, url, server_pid, head, page, session}] from the info files."""
+    """The review pages being served now: [{task, url, server_pid, head, page, session}] from the info files. An info file written
+    before #717 names neither task nor session (and names its listener as pid): both are filled in from its name and head, and its
+    listener is stopped and dropped from the file, so the tick handles that page's clicks alone."""
     out = []
     for f in sorted((Path(state) / 'review-serve').glob('*.json')):
         try:
-            out.append(json.loads(f.read_text()))
+            got = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
+        if not got.get('task'):
+            slug, _, number = f.stem.rpartition('-')
+            if not slug or not number.isdigit():
+                continue
+            got['task'] = f'{slug.replace("__", "/", 1)}#{number}'
+        if not got.get('session') and got.get('head'):
+            repo, _, number = got['task'].partition('#')
+            got['session'] = str(session_dir(state, _Task(repo, number), got['head']))
+        if got.get('pid'):
+            if proc.alive(got['pid']) and int(got['pid']) != os.getpid():
+                try:
+                    os.kill(int(got['pid']), 15)
+                except (OSError, ValueError):
+                    pass
+            got.pop('pid')
+            _write(f, got)
+        out.append(got)
     return out
+
+
+class _Task:
+    def __init__(self, repo: str, number):
+        self.repo, self.number = repo, number
 
 
 def ensure(state: Path, task, page: Path, head: str, hook: list, prepare: Optional[Callable[[Path], None]] = None) -> str:

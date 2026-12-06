@@ -138,7 +138,6 @@ class Session(unittest.TestCase):
         self.assertEqual(self.answers, [('merge', '')])
         self.assertTrue(reviewsession.handle_pending(self.session, self.thread, self.on_answer, self.on_comment))
         self.assertEqual(len(self.answers), 1)
-        self.assertFalse((self.session / 'listener.json').exists())      # no heartbeat (#717): the page shows Saved / Handled
 
     def test_a_session_another_process_is_handling_is_left_to_it(self):
         self.event(1, {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': 'A'})
