@@ -178,6 +178,29 @@ def automation_items() -> List[Item]:
     return out
 
 
+GOD_FILES = {'SOUL.md': 'SOUL.md', 'SYSTEM.md': '.pi/SYSTEM.md', 'settings.json': '.pi/settings.json',
+             'extensions/god-router.ts': '.pi/extensions/god-router.ts', 'router/core.mjs': '.pi/router/core.mjs',
+             'router/tools.mjs': '.pi/router/tools.mjs'}     # libexec/god-install's FILES
+
+
+def god_items(sf: Path) -> List[Item]:
+    """GOD's home carries the repo's god/ files (6 Dec 2026: a stale router.core.mjs sent the needs-you nudge to the model for a day).
+    Only where GOD's chat lives. The fix runs god-install; a chat already open picks the new router up on its next session."""
+    god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
+    if not (god / '.pi' / 'extensions' / 'god-router.ts').exists():
+        return []
+    stale = [rel for src, rel in GOD_FILES.items() if (sf / 'god' / src).is_file()
+             and (not (god / rel).is_file() or (god / rel).read_bytes() != (sf / 'god' / src).read_bytes())]
+    if not stale:
+        return []
+
+    def fix():
+        done = subprocess.run([sys.executable, str(sf / 'libexec' / 'god-install')], capture_output=True, text=True, check=False)
+        if done.returncode:
+            raise RuntimeError((done.stderr or done.stdout).strip()[-300:])
+    return [("GOD's home", f'differs from god/ in the repo: {", ".join(stale)}', fix)]
+
+
 def rules_items() -> List[Item]:
     items: List[Item] = []
     for path in ('~/AGENTS.md', '~/.agents/skills'):
@@ -309,7 +332,7 @@ def has_setup(repo: Path) -> bool:
 
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
-    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *automation_items(), *node_items(sf), *grill_css_items(sf)]
+    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *automation_items(), *god_items(sf), *node_items(sf), *grill_css_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:
         items += repo_items(slug, setups, error)

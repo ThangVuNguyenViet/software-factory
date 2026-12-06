@@ -147,6 +147,25 @@ class Install(unittest.TestCase):
         self.assertTrue(sync[sync.index('--precheck') + 1].endswith('needs-you --pending'))
         self.assertNotIn('GOD dream', self.run_install('--check').stdout)
 
+    def test_gods_home_matching_the_repo_is_checked_where_gods_chat_lives(self):
+        from dispatcher import install
+        god = self.home / '.orca' / 'bots' / 'god'
+        (god / '.pi' / 'extensions').mkdir(parents=True)
+        sf = self.home / 'sf'
+        (sf / 'god' / 'router').mkdir(parents=True)
+        (sf / 'god' / 'router' / 'core.mjs').write_text('new')
+        (god / '.pi' / 'extensions' / 'god-router.ts').write_text('')
+        (god / '.pi' / 'router').mkdir()
+        (god / '.pi' / 'router' / 'core.mjs').write_text('old')
+        old = os.environ.get('GOD_HOME')
+        os.environ['GOD_HOME'] = str(god)
+        self.addCleanup(lambda: os.environ.pop('GOD_HOME') if old is None else os.environ.__setitem__('GOD_HOME', old))
+        got = install.god_items(sf)
+        self.assertEqual(len(got), 1)
+        self.assertIn('.pi/router/core.mjs', got[0][1])
+        (god / '.pi' / 'router' / 'core.mjs').write_text('new')
+        self.assertEqual(install.god_items(sf), [])
+
     def test_a_repo_without_a_setup_script_is_drift(self):
         # #615: every repo runs scripts/orca-setup.sh (env files, Pi trust, installs) in each new worktree
         self.assertIn('app orca.yaml scripts.setup: missing', self.run_install('--check').stdout)
