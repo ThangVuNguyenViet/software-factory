@@ -161,6 +161,21 @@ class MergeGate(Dispatch):
         self.assertEqual(self.labels(), {'step:done', 'approved:grill', 'approved:merge'})
         self.assertTrue(self.db()['issues'][0].get('closed'))
 
+    def test_a_merge_ends_the_implementor_and_the_design_session(self):
+        # 6 Dec 2026: merged and closed tasks kept ten sessions live; a child's design session is the tracker's and stays
+        design = {**worker('grill', 'grill'), 'dispatch': 'ctx_dddddddddddd'}
+        for body, stopped in (('Export the table as CSV.', ['ctx_dddddddddddd', 'ctx_000000000001']),
+                              ('Export the table as CSV. Parent #20.', ['ctx_000000000001'])):
+            with self.subTest(body=body):
+                self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'], body=body,
+                                       comments=[block([design, {**worker('build', 'build'), 'dispatch': 'ctx_000000000001'}],
+                                                       {'pr': '12', 'review-page': '/tmp/page'})]), prs={'12': pr()})
+                before = len(self.calls('orca', 'orchestration', 'worker-stop'))
+                done = self.run_cli('tick')
+                self.assertIn('merge', [a['action'] for a in self.actions(done)], done.stdout + done.stderr)
+                got = [c[c.index('--dispatch') + 1] for c in self.calls('orca', 'orchestration', 'worker-stop')[before:]]
+                self.assertEqual(sorted(got), sorted(stopped))
+
     def test_a_conflict_with_main_goes_to_the_implementor_once_and_files_no_fix(self):
         # carehub PR #1185, 6 Dec 2026: an approved PR that conflicted with main was filed as a factory fix issue
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],

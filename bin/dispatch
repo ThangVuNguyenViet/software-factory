@@ -427,6 +427,20 @@ def merge_failed(task, err, config, state: Path):
     return task, False
 
 
+def end_sessions(task) -> None:
+    """A merged ticket's sessions end (ADR 0024, 0026): its implementor, and its design session when no tracker owns it (a child's
+    design session is the parent's and ends with the tracker). 6 Dec 2026: merged and closed tasks kept ten sessions live."""
+    if dryrun.active():
+        return
+    refs = [task.implementor] + ([task.design] if not ledger.parent_of(task) else [])
+    for ref in {r.dispatch: r for r in refs if r is not None and r.dispatch != ledger.PENDING}.values():
+        try:
+            workers.stop(ref)
+            say(task, 'end-session', dispatch=ref.dispatch, role=ref.role)
+        except workers.OrcaError as err:
+            say(task, 'error', why=f'end-session {ref.dispatch}: {err}'[:300])
+
+
 def end_trackers(tasks, parents) -> None:
     """A tracker is marked in its block once, so its last ticket merging does not make it a task again; when every ticket is merged or
     closed its design session ends and the tracker closes (ADR 0026)."""
@@ -1091,6 +1105,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             say(task, 'merge', head=task.head, via=merge.command(task.repo, task.artifacts['pr'], task.head, task.docs_only)[1])
             after_merge(task, config, state, tasks)   # outcome checks later; the retro (ADR 0025): friction always, one in five of the rest
             send_sdlc(task, config, state)
+            end_sessions(task)
             return 0
         elif isinstance(act, steps.StopTask):
             task = ledger.stop(task, act.reasons)
@@ -1470,6 +1485,12 @@ def main(argv=None) -> int:
     ap_adopt.add_argument('--dry-run', action='store_true')
     sub.add_parser('doctor')
     sub.add_parser('ask-serve')
+    ap_page = sub.add_parser('page', help='a grill-with-ui page a session opened for the owner: on the waiting list and in Needs you until it is finished')
+    ap_page.add_argument('--key', required=True)
+    ap_page.add_argument('--title', required=True)
+    ap_page.add_argument('--what', default='your answers')
+    ap_page.add_argument('--url', required=True)
+    ap_page.add_argument('--session', required=True, help='the grill-with-ui session folder')
     ap_ask = sub.add_parser('ask')
     ap_ask.add_argument('task')
     ap_ask.add_argument('--question', required=True)
@@ -1763,6 +1784,12 @@ def main(argv=None) -> int:
             out = sessions.open_page(Path(args.state), args.session_id, args.url)
             print(json.dumps(out))
             return 0 if out.get('ok') else 1
+        if args.cmd == 'page':
+            if not (Path(args.session).expanduser() / 'state.json').is_file():
+                print(f'dispatch: page refused: {args.session} has no state.json (a grill-with-ui session folder)', file=sys.stderr)
+                return 2
+            print(json.dumps({'ok': True, 'page': askpage.add_page(Path(args.state), args.key, args.title, args.what, args.url, args.session)}))
+            return 0
         if args.cmd == 'post-cards':
             post_all(Path(args.state))
             return 0
