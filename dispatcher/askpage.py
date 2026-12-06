@@ -165,6 +165,41 @@ def write_waiting(state, items: list, now: Optional[float] = None) -> None:
     waiting_file(state).write_text(json.dumps({'at': now, 'items': out}, indent=1) + '\n')
 
 
+def pages_file(state) -> Path:
+    return Path(state) / 'owner-pages.json'
+
+
+def _pages(state) -> list:
+    try:
+        return json.loads(pages_file(state).read_text()).get('items', [])
+    except (OSError, ValueError):
+        return []
+
+
+def add_page(state, key: str, title: str, what: str, url: str, session: str, now: Optional[float] = None) -> dict:
+    """A grill-with-ui page a session put in front of the owner (a rule audit, a deep dive's questions), with no dispatcher gate behind
+    it. It waits on him, so it is on the waiting list and in Needs you (owner, 6 Dec 2026: every page that waits on him is listed there)
+    until its session is finished."""
+    row = {'key': key, 'title': title, 'what': what, 'url': url, 'session': str(Path(session).expanduser()), 'since': now or time.time()}
+    rows = [r for r in _pages(state) if r.get('key') != key] + [row]
+    Path(state).mkdir(parents=True, exist_ok=True)
+    pages_file(state).write_text(json.dumps({'items': rows}, indent=1) + '\n')
+    return row
+
+
+def open_pages(state) -> list:
+    """The registered pages still waiting: the grill session exists and has not finished."""
+    out = []
+    for r in _pages(state):
+        try:
+            st = json.loads((Path(r['session']) / 'state.json').read_text())
+        except (OSError, ValueError, KeyError):
+            continue
+        if not st.get('finished'):
+            out.append(r)
+    return out
+
+
 def waiting(state, now: Optional[float] = None) -> dict:
     """{'items': [...], 'long': [...]}: everything that waits on the owner, and the part of it that has waited over an hour."""
     now = now or time.time()
@@ -173,6 +208,8 @@ def waiting(state, now: Optional[float] = None) -> dict:
     except (OSError, ValueError):
         gate = []
     items = [{'key': i['key'], 'title': i.get('title', ''), 'what': i.get('what', ''), 'url': i.get('url', ''), 'since': i.get('since', now)} for i in gate]
+    for r in open_pages(state):
+        items.append({'key': r['key'], 'title': r.get('title', ''), 'what': r.get('what', ''), 'url': r.get('url', ''), 'since': r.get('since', now)})
     for a in open_asks(state):
         items.append({'key': a['id'], 'title': a.get('title') or a['question'], 'what': a['question'], 'url': f'ask/{a["id"]}',
                       'since': a.get('opened') or a['created'], 'ask': True})

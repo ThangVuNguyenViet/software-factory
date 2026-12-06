@@ -577,8 +577,16 @@ def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> None:
 
 
 def stop(ref: WorkerRef) -> None:
-    """End a worker: a design session whose tickets are all merged or closed (ADR 0026)."""
-    _orca(['orchestration', 'worker-stop', '--dispatch', ref.dispatch])
+    """End a worker: a design session whose tickets are all merged or closed (ADR 0026). A VM worker is stopped by the VM's own Orca:
+    the Mac's --environment call is refused as session_caller_host_boundary (6 Dec 2026, five closed paino and software-factory
+    sessions on brother-vm stayed live)."""
+    if ref.machine == 'local':
+        _orca(['orchestration', 'worker-stop', '--dispatch', ref.dispatch])
+        return
+    done = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ref.machine,
+                           f'orca orchestration worker-stop --dispatch {ref.dispatch} --json'], capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise OrcaError(f'worker-stop {ref.dispatch} on {ref.machine}: {(done.stderr or done.stdout).strip()[:300]}')
 
 
 def reply(message_id: str, text: str) -> None:

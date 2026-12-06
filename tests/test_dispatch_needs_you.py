@@ -46,6 +46,17 @@ class Sync(unittest.TestCase):
         askpage.mark_answered(self.state, ask['id'], 'Go')
         self.assertEqual([(o['op'], o['item']) for o in self.apply(None)], [('close', '51')])
 
+    def test_a_session_page_waits_until_its_grill_session_is_finished(self):
+        # 6 Dec 2026: the rule audit was a file:// page; a session's grill page must be served and listed like any other
+        session = self.state / 'audit-session'
+        session.mkdir()
+        (session / 'state.json').write_text(json.dumps({'questions': []}))
+        askpage.add_page(self.state, 'page:rule-audit', 'Rule audit', 'your keep, guidance or delete calls', 'http://127.0.0.1:7/', session)
+        ops = self.apply('60')
+        self.assertEqual([(o['op'], o['key'], o['url']) for o in ops], [('open', 'page:rule-audit', 'http://127.0.0.1:7/')])
+        (session / 'state.json').write_text(json.dumps({'questions': [], 'finished': {'at': 'now'}}))
+        self.assertEqual([(o['op'], o['item']) for o in self.apply(None)], [('close', '60')])
+
     def test_a_failed_op_stays_planned(self):
         askpage.write_waiting(self.state, [{'key': 'merge:a/b#3', 'task': 'a/b#3', 'title': 'x', 'url': 'u', 'what': 'review and merge'}])
         ops = needsyou.plan(self.state)
