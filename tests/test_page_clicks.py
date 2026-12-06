@@ -56,6 +56,43 @@ class TickBackstop(Gate):
         self.assertEqual(st['questions'][0]['status'], 'answered')
 
 
+class FromBefore717(Gate):
+    """Critic of #732 at 9623740: an info file written before #717 names no task and no session, so the backstop skipped its page and
+    its listener kept running; on 7 Dec 2026 eight such pages waited on this Mac."""
+    def test_a_page_served_before_the_change_is_handled_by_the_tick_and_its_listener_stopped(self):
+        page = self.page()
+        session = reviewsession.create(self.home, SimpleNamespace(repo=REPO, number=7, title='Add the thing', artifacts={'pr': '12'}), page, HEAD1)
+        listener = subprocess.Popen(['sleep', '60'])        # the old review-serve listener: alive, handling nothing
+        self.addCleanup(listener.kill)
+        self.info().parent.mkdir(parents=True, exist_ok=True)
+        self.info().write_text(json.dumps({'url': 'http://127.0.0.1:9/', 'pid': listener.pid, 'server_pid': listener.pid,
+                                           'head': HEAD1, 'page': str(page)}))
+        save_click(session, 1, MERGE)
+        done = self.run_cli('tick')
+        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]], done.stderr)
+        self.assertEqual(reviewsession.read_state(session)['agent']['handled'], 1)
+        self.assertIsNotNone(listener.wait(timeout=5))      # stopped: two handlers never race on one session
+
+
+class WorkerReply(Gate):
+    """Spec item 3: a VM worker's reply on the issue reaches the served page's thread from the tick."""
+    def test_a_reply_on_the_issue_reaches_the_page_on_the_next_tick(self):
+        page = self.page()
+        db = json.loads(self.state_file.read_text())
+        db['issues'][0]['comments'].append({'body': '<!-- dispatch:review-reply to=1 -->\nReply on the review page: because of X',
+                                            'url': 'https://x/issues/7#issuecomment-1'})
+        self.state_file.write_text(json.dumps(db))
+        session = reviewsession.create(self.home, SimpleNamespace(repo=REPO, number=7, title='Add the thing', artifacts={'pr': '12'}), page, HEAD1)
+        served = subprocess.Popen(['sleep', '60'])          # stands for the page server: alive, so the tick keeps the page as it is
+        self.addCleanup(served.kill)
+        self.info().parent.mkdir(parents=True, exist_ok=True)
+        self.info().write_text(json.dumps({'task': f'{REPO}#7', 'url': 'http://127.0.0.1:9/', 'server_pid': served.pid,
+                                           'head': HEAD1, 'page': str(page), 'session': str(session)}))
+        done = self.run_cli('tick')
+        thread = reviewsession.read_state(session)['questions'][0]['thread']
+        self.assertEqual([(m['who'], m['text']) for m in thread], [('agent', 'because of X')], done.stderr)
+
+
 SERVER = reviewsession.grill_home() / 'server.mjs'
 
 

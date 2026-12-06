@@ -1014,7 +1014,7 @@ def handle_clicks(config, state: Path) -> None:
         try:
             task = SimpleNamespace(repo=got['task'].partition('#')[0], number=got['task'].partition('#')[2])
             thread = thread_file(state, task)
-            reviewsession.sync_replies(session, thread, lambda: pull_replies(got['task'], thread), wait=False)
+            reviewsession.sync_replies(session, thread, None, wait=False)    # STUB(#717): the tick pulls the worker's replies
             page_event(config, state, session, wait=False, who={'kind': 'review', 'task': got['task'], 'head': got.get('head')})
         except Exception as err:      # noqa: BLE001 -- one page never stops the others or the tick
             print(f'dispatch: review page {got.get("task")}: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
