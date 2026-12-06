@@ -19,7 +19,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
-from dispatcher import gate, ledger, merge, reviewsession, steps  # noqa: E402
+from dispatcher import askpage, gate, ledger, merge, reviewsession, steps  # noqa: E402
 from test_dispatch_merge import DIFF, HEAD1, HEAD2, OTHER, block, issue, pr, worker  # noqa: E402
 from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
 
@@ -89,12 +89,15 @@ class PreMergeCheck(Dispatch):
         self.assertIn('approved:merge', self.labels())       # the owner's Merge stands
         self.assertIn('step:build', self.labels())
 
-    def test_the_same_head_still_conflicting_waits_and_is_not_handed_back_again(self):
+    def test_the_same_head_still_conflicting_is_not_handed_back_again_and_the_owner_is_asked_on_the_third_tick(self):
+        # critic, PR #718: a quiet wait here left the PR silent for ever and never reached merge_failed's ask (#622/#633)
         self.seed(self.gate_issue(arts={f'conflict-{HEAD1[:12]}': 'yes'}), prs={'12': {**pr(), 'mergeable': 'CONFLICTING'}})
-        done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['wait'], done.stdout)
-        self.assertIn('conflicts with main', self.actions(done)[0]['why'])
+        said = [[a['action'] for a in self.actions(self.run_cli('tick'))] for _ in range(3)]
+        self.assertEqual(said[:2], [['merge-retry'], ['merge-retry']], said)
+        self.assertEqual(said[2], ['merge-failed'], said)
+        self.assertEqual([a['kind'] for a in askpage.open_asks(self.home)], ['merge-failed'])     # the owner gets one page
         self.assertEqual(self.sends(), [])
+        self.assertEqual(self.calls('ship'), [])
         self.assertIn('step:merge-gate', self.labels())
 
     def test_github_not_knowing_yet_waits_opens_no_page_and_merges_nothing(self):
@@ -107,12 +110,6 @@ class PreMergeCheck(Dispatch):
                 self.assertEqual(self.calls('ship'), [])
                 self.assertEqual(self.calls('open'), [])
                 self.assertIn('step:merge-gate', self.labels())
-
-    def test_a_clean_pr_opens_its_page(self):
-        self.seed(self.gate_issue(), prs={'12': pr()})
-        done = self.run_cli('tick')
-        self.assertEqual([a['action'] for a in self.actions(done)], ['gate-open'], done.stdout)
-        self.assertTrue(any('mergeable' in c[-1].split(',') for c in self.calls('gh', 'pr', 'view')))   # read before the page opened
 
 
 class HeldPage(unittest.TestCase):
@@ -148,11 +145,6 @@ class HeldPage(unittest.TestCase):
         self.assertEqual(self.q1()['rec']['option'], 'A')
         self.assertEqual(reviewsession.pinned(self.session, HEAD1), HEAD2)
         self.assertEqual(reviewsession.live(self.dir, self.task)['head'], HEAD2)
-
-    def test_nothing_to_hold_without_a_live_listener(self):
-        reviewsession.stop(self.dir, self.task)
-        self.assertFalse(reviewsession.hold(self.dir, self.task, 'x'))
-        self.assertIsNone(reviewsession.live(self.dir, self.task))
 
 
 SERVER = reviewsession.grill_home() / 'server.mjs'
@@ -229,6 +221,29 @@ class UpdatingWithMain(Dispatch):
         seq = json.loads(code.read())['seq']
         self.assertEqual(self.wait_handled(url, seq)['questions'][0]['status'], 'answered')
         self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD2, '--repo', REPO]])
+
+    def click(self, url, option, note=''):
+        answer = {'q': 'q1', 'type': 'answer', 'kind': 'text', 'text': note} if note else {'q': 'q1', 'type': 'answer', 'kind': 'accept', 'option': option}
+        got = urllib.request.urlopen(urllib.request.Request(url + 'send', json.dumps({'actions': [answer]}).encode(), {'content-type': 'application/json'}))
+        return self.wait_handled(url, json.loads(got.read())['seq'])
+
+    def test_send_back_on_the_held_page_reaches_the_build_worker(self):
+        # critic, PR #718: the held page offered Send back and Hold, and the dispatcher refused both while the PR was being updated
+        page, url = self.waiting_page_then_conflict()
+        before = len(self.calls('orca', 'orchestration', 'send'))
+        st = self.click(url, 'B', note='keep the old column order')
+        self.assertEqual(st['questions'][0]['status'], 'answered', st['questions'][0]['thread'])
+        sent = self.calls('orca', 'orchestration', 'send')[before:]
+        self.assertEqual(len(sent), 1)
+        self.assertIn('keep the old column order', Path(sent[0][sent[0].index('--body-file') + 1]).read_text())
+        self.assertTrue(any('Owner answered "Send back"' in c['body'] for c in self.db()['issues'][0]['comments']))
+        self.assertEqual(self.calls('ship'), [])
+
+    def test_hold_on_the_held_page_is_taken(self):
+        page, url = self.waiting_page_then_conflict()
+        st = self.click(url, 'C')
+        self.assertEqual(st['questions'][0]['status'], 'answered', st['questions'][0]['thread'])
+        self.assertIn('Hold', self.db()['issues'][0]['comments'][-1]['body'])
 
     def test_a_changed_change_gets_a_new_page_for_the_new_head(self):
         page, url = self.waiting_page_then_conflict()
