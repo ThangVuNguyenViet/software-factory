@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from dispatcher import reach
+from dispatcher import dryrun, reach, wtcap
 
 NO_CAP = 10_000     # headroom when a machine has no max_workers: placement then prefers the machine running fewer workers
 LOCAL, HOLD = 'local', 'hold'     # any number of machines: the others are whatever dispatcher.yaml lists (brother-vm, my-pc, ...)
@@ -101,7 +101,8 @@ def with_starting(allowed: bool, line: str, starting: int):
 
 def read(config, tasks, state=None) -> dict:
     """Capacity of every configured machine: its gate's answer and the workers open tasks already have there.
-    A machine ssh cannot reach is not asked its gate and is not open; it is said once an hour (state = where the marker lives)."""
+    A machine ssh cannot reach is not asked its gate and is not open; it is said once an hour (state = where the marker lives).
+    A machine the gate holds for disk is cleaned at once and asked again (dispatcher/wtcap.py#clean_on_disk_hold, sf#827)."""
     out = {}
     for name, machine in config.machines.items():
         running = sum(1 for t in tasks for w in t.workers if w.machine == name and w.step == t.step)
@@ -110,7 +111,11 @@ def read(config, tasks, state=None) -> dict:
             reach.say_once(name, why, state)
             out[name] = Capacity(False, running, machine.max_workers, f'HOLD target={name} unreachable: {why}', reachable=False)
             continue
-        allowed, line = spill.ask_gate(machine.gate or spill.default_gate(), name)
+        gate = machine.gate or spill.default_gate()
+        allowed, line = spill.ask_gate(gate, name)
+        if wtcap.disk_held(allowed, line):     # sf#827: clean that machine at once and ask again, once per tick
+            allowed, line = wtcap.clean_on_disk_hold(config, state, name, lambda: spill.ask_gate(gate, name), line,
+                                                     dryrun.active())
         allowed, line = with_starting(allowed, line, sum(1 for r in starting_rows(state) if r[0] == name))
         out[name] = Capacity(allowed, running, machine.max_workers, line)
     return out

@@ -23,8 +23,9 @@ DocMerges == task = "open" /\ docpr = "none" /\ docpr' = "merged" /\ UNCHANGED <
 
 \* the cleanup on every tick (today: the branch's PR merged is enough; proposed: the task is closed). The orphan rule (sf#826, ADR 0038)
 \* removes a workspace Orca does not list, untouched 7 days, only after judge's task and page refusals; it skips the git checks after
-\* saving the files as a patch and the unpushed commits as a bundle.
-\* handler: libexec/wt-cap#judge, libexec/wt-cap#remove, libexec/wt-cap#remove_orphan, dispatcher/wtcap.py#run
+\* saving the files as a patch and the unpushed commits as a bundle. A disk hold runs the same cleanup at once (sf#827); its build-output
+\* step deletes folders inside a workspace, never the workspace.
+\* handler: libexec/wt-cap#judge, libexec/wt-cap#remove, libexec/wt-cap#remove_orphan, dispatcher/wtcap.py#run, dispatcher/wtcap.py#clean_on_disk_hold
 WtCapRemoves == ws = "present" /\ (IF Mode = "today" THEN docpr = "merged" \/ task = "closed" ELSE task = "closed")
                 /\ ws' = "removed" /\ worker' = "gone"
                 /\ UNCHANGED <<task, docpr, page, answer>>
