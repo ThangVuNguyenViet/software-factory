@@ -2,7 +2,6 @@
 (libexec/proc-reap) can remove it once the task is done. Workers' `docker` is this script (~/.local/bin/docker, put there by
 bin/sf-install): in a worktree it adds `--label sf.task=<owner/repo#n> --label sf.worktree=<worktree>` to `run` and `create`, and hands
 everything else to the real docker unchanged. The real docker here is a fake later on PATH that records its arguments."""
-import json
 import os
 import subprocess
 import sys
