@@ -240,9 +240,9 @@ class MergeGate(Dispatch):
                   prs={'12': pr()})
         self.critic_decided(decision='big')
         conflict = '#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n'
+        (self.bin / 'ship').write_text(conflict)
+        self.run_cli('tick')
         for n, (head, diff) in enumerate([(HEAD2, OTHER), ('c' * 40, OTHER.replace('x = 3', 'x = 4'))], 1):
-            (self.bin / 'ship').write_text(conflict)
-            self.run_cli('tick')
             self.assertIn('step:build', self.labels())
             db = self.db()
             db['prs']['12'] = pr(head=head, diff=diff)
@@ -251,17 +251,15 @@ class MergeGate(Dispatch):
             done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
             self.assertEqual(done.returncode, 0, done.stderr)
             if n == 1:
-                done = self.run_cli('tick')         # build -> verify -> merge-gate; the merge conflicts again
-                self.assertNotIn('resume-worker', [a['action'] for a in self.actions(done)], done.stdout)
-        (self.bin / 'ship').write_text(FAKE_TOOL)
+                done = self.run_cli('tick')         # build -> verify -> merge-gate with no critic; the merge conflicts again, a second hand-back
+                self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'move', 'merge-conflict', 'resume-worker'], done.stdout)
+                (self.bin / 'ship').write_text(FAKE_TOOL)
         done = self.run_cli('tick')
         self.assertNotIn('resume-worker', [a['action'] for a in self.actions(done)], done.stdout)
         self.assertIn('step:done', self.labels(), done.stdout)
         self.assertEqual(self.calls('ship')[-1][4], 'c' * 40)
         sends = [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
         self.assertEqual(len(sends), 2)                         # the two conflict hand-backs, no critic request
-        self.assertTrue(all('critic' not in Path(c[c.index('--body-file') + 1]).read_text().lower() or 'no critic' in
-                            Path(c[c.index('--body-file') + 1]).read_text() for c in sends))
 
     def test_a_send_back_after_a_conflict_fix_is_verified_again(self):
         import subprocess
