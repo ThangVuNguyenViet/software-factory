@@ -1,13 +1,13 @@
 """An ask is a one-question grill-with-ui session (owner, 6 Dec 2026: "does it invent its own template?"). One template for every page
 the owner answers: grill-with-ui's page.html with its question card, the recommended choice first, "Pick this if" on the others, and
-the discussion thread. The ask server (askpage.AskServer) redirects /ask/<id> to the session's grill server, and its listener turns the
+the discussion thread. The ask server (askpage.AskServer) redirects /ask/<id> to the session's grill server; the grill server runs the
+session's on-send hook (`dispatch page-event <session>`) on every saved Send and the tick handles any Send left unhandled (#717), turning the
 page's answer into the same answer the dispatcher always carried out. The page shows only the task the question is about: its title and
 a link, never another issue's body."""
 from __future__ import annotations
 
 import html
 import json
-import os
 import re
 import time
 from pathlib import Path
@@ -92,13 +92,20 @@ def label_of(ask: dict, action: dict) -> tuple:
     return None, ''
 
 
-def pump(state, ask: dict, on_answer: Callable[[str, str, str], dict]) -> bool:
-    """Handle the session's new events once: an answer calls on_answer(ask id, label, text) and is recorded on the page; a comment is
-    kept on the thread for the record. True when the ask got its answer."""
+def pump(state, ask: dict, on_answer: Callable[[str, str, str], dict], wait: bool = True) -> Optional[bool]:
+    """Handle the session's Sends past agent.handled once each: an answer calls on_answer(ask id, label, text) and is recorded on the
+    page; a comment is kept on the thread for the record. An answer after the ask was answered (a second click, or the ask answered or
+    closed elsewhere) is marked handled and changes nothing. True when the ask got its answer now; None when another process is handling
+    the session (wait=False, the tick)."""
     session = session_dir(state, ask)
     if not (session / 'state.json').exists():
         return False
-    rs._write(session / 'listener.json', {'via': 'wait', 'pid': os.getpid(), 'at': _now()})   # the page shows "listening"
+    with rs.session_lock(session, wait) as got:
+        return _pump(state, ask, session, on_answer) if got else None
+
+
+def _pump(state, ask: dict, session: Path, on_answer) -> bool:
+    from . import askpage
     st = rs.read_state(session)
     handled = int(st['agent'].get('handled') or 0)
     thread = session / 'thread.json'
@@ -106,6 +113,9 @@ def pump(state, ask: dict, on_answer: Callable[[str, str, str], dict]) -> bool:
     for ev in rs.events(session):
         seq = int(ev.get('seq') or 0)
         if seq <= handled or ev.get('type') != 'send':
+            continue
+        if rs.read_state(session).get('finished') or (askpage.load(state, ask['id']) or {}).get('answered'):
+            rs.patch_state(session, lambda s, seq=seq: s['agent'].__setitem__('handled', max(seq, int(s['agent'].get('handled') or 0))))
             continue
         actions = [a for a in ev.get('actions') or [] if isinstance(a, dict)]
         for a in actions:
@@ -121,7 +131,7 @@ def pump(state, ask: dict, on_answer: Callable[[str, str, str], dict]) -> bool:
                     q = s['questions'][0]
                     q['status'] = 'answered'
                     q['answer'] = {k: answer[k] for k in ('kind', 'option', 'text') if k in answer}
-                    s['finished'] = {'at': _now(), 'note': got.get('message') or ''}
+                    s['finished'] = {'at': _now(), 'ts': time.time(), 'note': got.get('message') or ''}
                 rs.patch_state(session, fn)
                 done = True
         thread_now = rs._state_thread(rs.thread_load(thread))
@@ -133,9 +143,27 @@ def pump(state, ask: dict, on_answer: Callable[[str, str, str], dict]) -> bool:
     return done
 
 
-def url(state, ask: dict) -> str:
-    """The session's page url; its grill server is started when it is not up (server.mjs reuses one already running)."""
-    return rs.start_server(create(state, ask))['url']
+def url(state, ask: dict, hook: Optional[list] = None) -> str:
+    """The session's page url; its grill server is started when it is not up (server.mjs reuses one already running). hook is the
+    dispatcher's `page-event` command: the server runs it with the session folder on every saved Send."""
+    session = create(state, ask)
+    if hook:
+        rs.set_hook(session, hook, {'kind': 'ask', 'ask': ask['id']})
+    return rs.start_server(session)['url']
+
+
+def pump_all(state, on_answer: Callable[[str, str, str], dict]) -> list:
+    """The tick's backstop: every open ask's session handles the Sends its hook did not (a crash, a server started before #717).
+    Returns the ask ids answered now."""
+    from . import askpage
+    out = []
+    for ask in askpage.open_asks(state):
+        try:
+            if pump(state, ask, on_answer, wait=False):
+                out.append(ask['id'])
+        except (OSError, ValueError, KeyError) as err:     # one broken session never stops the others
+            print(f'dispatch: ask page {ask["id"]}: {err}', flush=True)
+    return out
 
 
 def stop(state, ask: dict) -> None:

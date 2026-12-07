@@ -50,6 +50,14 @@ _Avoid_: grill (for the session), open task
 Two or more PRs where each sits on the branch of the one below it, because its ticket is blocked by that one. The owner merges them bottom-up; when one merges, the PR above is retargeted to main (owner, 6 Dec 2026; ADR 0028).
 _Avoid_: chain, train (the train is the old merge queue)
 
+**Blocked-by edge**:
+A dependency between two tickets that the dispatcher reads: GitHub's own blocked-by link, or the issue's "Blocked by" section (ADR 0028). The only form of dependency that holds a build.
+_Avoid_: dependency note, soft dependency
+
+**Prose dependency**:
+A sentence in an issue's body or a person's or session's comment that names another ticket to wait for ("Builds on #15", "start after #15's PR merges", "depends on #15") with no blocked-by edge behind it. The dispatcher turns it into a blocked-by link before any build starts; quoted text, its own comments and retro or fix issues never count (owner, 6 Dec 2026; ADR 0030).
+_Avoid_: hint, implied dependency
+
 **Ready** (of a PR):
 Pushed, verified (or judged small by critic-decide) and with its review page built, so the task is at the merge gate. A ticket blocked by it starts then, without waiting for the owner's Merge (ADR 0028).
 _Avoid_: done, merged

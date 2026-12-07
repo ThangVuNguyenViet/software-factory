@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import guardrail, { blockReason, isAgentSession, message } from './git-guardrail.ts';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import guardrail, { blockReason, isAgentSession, message, workspaceBlock } from './git-guardrail.ts';
 
 const PYTHON_HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'claude', 'git-guardrail');
 
@@ -82,5 +84,68 @@ test("tool_call: an interactive TUI that is not an Orca structured session (the 
     assert.equal((await call({ toolName: 'bash', input: { command: 'git reset --hard' } }, { mode: 'tui' })).block, true);
   } finally {
     if (saved === undefined) delete process.env.ORCA_STRUCTURED_SESSION; else process.env.ORCA_STRUCTURED_SESSION = saved;
+  }
+});
+
+// ADR 0030 (sf#701): a hand removal of an open dispatcher task's workspace. A stand-in for `libexec/wt-cap --open-task` (tested in
+// tests/test_wt_cap.py): any selector naming r-5-<role> is the workspace of the open task o/r#5.
+function fakeWtCap() {
+  const dir = mkdtempSync(join(tmpdir(), 'wtcap-'));
+  const fake = join(dir, 'wt-cap');
+  writeFileSync(fake, '#!/bin/sh\necho "$@" >> "$FAKE_WT_CAP_LOG"\ncase "$2" in *r-5*) printf \'o/r#5\\t~/Workspace/r\\n\'; exit 0;; esac\nexit 1\n', { mode: 0o755 });
+  const log = join(dir, 'log');
+  writeFileSync(log, '');
+  return { GUARDRAIL_WT_CAP: fake, FAKE_WT_CAP_LOG: log };
+}
+
+const OPEN_TASK = [
+  'orca worktree rm --worktree path:/w/r-5-build', 'orca worktree rm --environment brother-vm --worktree path:/w/r-5-grill --force',
+  'orca worktree rm --worktree=name:r-5-build --json', 'git worktree remove /w/r-5-build', 'git -C /repo worktree remove --force r-5-build',
+  'cd /w && git worktree remove r-5-build', 'ls; /opt/bin/orca worktree rm --worktree path:/w/r-5-build',
+  'cd /w/r-5-build && git worktree remove .', 'orca worktree rm --worktree issue:r-5 --environment brother-vm',
+];
+const NOT_OPEN = [
+  'orca worktree rm --worktree path:/w/r-6-build', 'git worktree remove /tmp/other', 'orca worktree ps', 'git worktree list',
+  'echo orca worktree rm --worktree path:/w/r-5-build', 'git commit -m "orca worktree rm --worktree path:/w/r-5-build"',
+];
+
+test("refuses removing an open task's workspace, naming the task and the cleanup, and passes the rest", () => {
+  const env = fakeWtCap();
+  for (const c of OPEN_TASK) {
+    const why = workspaceBlock(c, '/work', env);
+    assert.equal(why, 'Blocked: workspace of open task o/r#5; the cleanup removes it when the task closes: libexec/wt-cap --repo ~/Workspace/r --orca.', c);
+  }
+  for (const c of NOT_OPEN) assert.equal(workspaceBlock(c, '/work', env), null, c);
+});
+
+test('the check gets the selector, the machine and an absolute path', () => {
+  const env = fakeWtCap();
+  workspaceBlock('orca worktree rm --environment brother-vm --worktree path:/w/r-5-grill', '/work', env);
+  workspaceBlock('git -C /repo worktree remove --force r-5-build', '/work', env);
+  workspaceBlock('git worktree remove r-5-build', '/here', env);
+  assert.deepEqual(readFileSync(env.FAKE_WT_CAP_LOG, 'utf8').trim().split('\n'),
+    ['--open-task path:/w/r-5-grill --environment brother-vm', '--open-task path:/repo/r-5-build', '--open-task path:/here/r-5-build']);
+});
+
+test('parity: the Python guardrail refuses (exit 2) exactly the workspaces this one refuses', () => {
+  const env = fakeWtCap();
+  for (const c of [...OPEN_TASK, ...NOT_OPEN]) {
+    const py = spawnSync(PYTHON_HOOK, { input: JSON.stringify({ tool_input: { command: c }, cwd: '/work' }), encoding: 'utf8', env: { ...process.env, ...env } });
+    const why = workspaceBlock(c, '/work', env);
+    assert.equal(py.status === 2, why !== null, c);
+    if (why) assert.ok(py.stderr.includes(why), c);
+  }
+});
+
+test('tool_call: an agent session is refused an open task\'s workspace', async () => {
+  const env = fakeWtCap();
+  const saved = { ...process.env };
+  Object.assign(process.env, env);
+  try {
+    const r = await load()({ toolName: 'bash', input: { command: 'orca worktree rm --worktree path:/w/r-5-build' } }, { mode: 'rpc', cwd: '/work' });
+    assert.equal(r?.block, true);
+    assert.match(r.reason, /workspace of open task o\/r#5/);
+  } finally {
+    for (const k of Object.keys(env)) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
   }
 });
