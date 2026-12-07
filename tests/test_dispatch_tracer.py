@@ -339,7 +339,7 @@ class Dispatch(unittest.TestCase):
 
     def run_cli(self, *args, home=None, caller='chat-1'):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': caller,
-               'DISPATCH_SHIP': str(self.bin / 'ship'), 'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'DISPATCH_UI_BASELINE': str(self.bin / 'ui-baseline'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
+               'DISPATCH_WT_CAP': str(self.bin / 'wt-cap'), 'DISPATCH_SF_INSTALL': str(self.bin / 'sf-install'), 'DISPATCH_UI_BASELINE': str(self.bin / 'ui-baseline'), 'GOD_STATE_DIR': str(self.root / 'godstate'),
                'REVIEW_STAGING': str(self.root / 'review-staging'), 'DISPATCH_CLASSIFIER': str(self.bin / 'classifier'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': self.hold,
                # libexec/chrome-open: a fake osascript (no tab found), so a test never reads the owner's Chrome and every machine takes

@@ -179,6 +179,7 @@ class MergeGate(Dispatch):
         self.assertEqual(len(merged), 1, done.stderr)
         self.assertLess(baseline[0], merged[0])                 # the baseline commit first, then the merge that carries it
         self.assertNotIn('--match-head-commit', calls[merged[0]])
+        self.assertEqual(self.db()['merged_heads'], [HEAD2])     # the unpinned merge carried the baseline commit
         self.assertEqual(next(a for a in self.actions(done) if a['action'] == 'merge')['head'], HEAD2)
 
     def test_a_merge_ends_the_implementor_and_the_design_session(self):

@@ -51,7 +51,8 @@ def enable(log: Path) -> None:
     workers.start = start
     workers.resume = lambda task, ref, step, role, st, state: would(f'orca orchestration send {task.id} to {ref.dispatch} step={step}')
     workers.send = lambda ref, subject, body_file: would(f'orca orchestration send to {ref.dispatch}: {subject}')
-    merge.run = lambda repo, number, screens=False: (would(' '.join(merge.command(repo, number))) or {'head': None, 'note': None})
+    merge.run = lambda repo, number, screens=False: ((screens and would(f'ui_baseline.py promote --repo {repo} --pr {number}')) or
+                                                     would(' '.join(merge.command(repo, number))) or {'head': None, 'note': None})
     pages.fetch = lambda repo, number, remote, host=pages.VM_HOST: (would(f'rsync {host}:{remote}') or str(pages.mac_path(repo, number)))
     focus.focus = lambda state, task, kind, url, remote=None: (would(f'open {url}') or None)
     focus.close = lambda state, task, host=focus.VM_HOST: (would(f'close tunnel for {task.id}') or False)

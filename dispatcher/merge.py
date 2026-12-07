@@ -58,8 +58,13 @@ def run(repo: str, number, screens: bool = False) -> dict:
         raise MergeError(f'the baseline commit {baseline["head"][:9]} is not on PR #{number} yet; the merge runs again next tick')
     cmd = command(repo, number)
     done = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if done.returncode:
-        raise MergeError(f'{" ".join(cmd)}: {(done.stderr or done.stdout).strip()[:600]}')
+    said = (done.stderr or done.stdout).strip()
+    if done.returncode and 'draft' in said.lower():      # no PR is ever a draft (owner, 2026-11-15): mark a leftover one ready, merge again
+        subprocess.run(['gh', 'pr', 'ready', str(number), '-R', repo], capture_output=True, text=True, check=False)
+        done = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        said = (done.stderr or done.stdout).strip()
+    if done.returncode and 'already merged' not in said.lower():     # a tick that merged and stopped before it closed the task
+        raise MergeError(f'{" ".join(cmd)}: {said[:600]}')
     return baseline
 
 

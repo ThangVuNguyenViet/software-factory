@@ -30,7 +30,7 @@ class FrontDesk(Dispatch):
     def run_stdin(self, text, *args):
         import os, subprocess
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.state_file), 'FAKE_CALLER': 'chat-1',
-               'GOD_STATE_DIR': str(self.root / 'godstate'), 'DISPATCH_SHIP': str(self.bin / 'ship'),
+               'GOD_STATE_DIR': str(self.root / 'godstate'),
                'GOD_SPAWN_GATE': str(self.root / 'gate.sh'), 'HOLD_TARGETS': ''}
         return subprocess.run([sys.executable, str(ROOT / 'bin' / 'dispatch'), '--config', str(self.config), '--state', str(self.home),
                                'event', *args], input=text, capture_output=True, text=True, env=env, check=False)
