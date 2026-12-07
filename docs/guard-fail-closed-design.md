@@ -2,7 +2,7 @@
 
 Design doc and spec for sf#744, from the design session of 7 Dec 2026. The critic at sf#726 found two holes in what ADR 0030 built: the hook that refuses a hand removal of an open task's workspace lets the removal run when its check gets no answer (Orca or GitHub errors or times out), and the cleanup (wt-cap) force-deletes a closed task's dirty workspace whose branch has no upstream, though its commits are on no remote. The fix: the check gives three answers (open task, not a task's, cannot tell) and both hooks refuse on anything but "not a task's"; and the cleanup counts "no upstream and not in main" as unpushed. A checked model (TLC) shows main today breaking both rules and the fix holding them: `models/guard/` (drawn on the grill page; scratch copy in `~/tmp/sf-744/model/`).
 
-STATUS: round 1 on the grill page, recommendations not yet answered by the owner.
+STATUS: spec approved by the owner (7 Dec 2026, 02:50 UTC, grill page round 1: accepted the recommendation on Q1 A, Q2 A, Q3 A and "Approve spec"). The visual is `docs/guard-fail-closed-visual.html`.
 
 ## Terms
 
@@ -26,7 +26,7 @@ The critic at sf#726 (P3, twice): "when libexec/wt-cap --open-task or orca workt
 - `libexec/ship-merge` (`__call__`, `git worktree remove --force`) and `libexec/ui_baseline.py` (`_promote`) remove only the `tempfile.mkdtemp` worktree each made a few lines above, never a task's workspace; they run as subprocesses, which the agent hooks never see. They stay as they are and are `outside` lines of the model.
 - Selector parsing lives only in the two hooks and `wt-cap --open-task` (grep for `path:`, `issue:`, `identity:`, `folder:`, `--worktree`).
 
-## Decisions (recommended, pending the owner's answers)
+## Decisions (owner accepted all recommendations, 7 Dec 2026)
 
 **Q1: When the check cannot tell, the removal is refused, except a local folder it can read on disk.** The message names what failed and that a retry or the cleanup is the way (`libexec/wt-cap --repo <repo> --orca`). Rejected: refuse even a readable local folder when Orca is down (blocks removing an unrelated scratch worktree for no gain, since the folder's name and branch are what make it a task's); keep failing open (the hole).
 
