@@ -92,6 +92,11 @@ def check(text: str, limits: Limits = Limits()) -> list[str]:
 
 
 
+def shown_title(title: str) -> str:
+    """sf#837 (ADR 0041, Q4): a task's title as a page or a worker message shows it: paths and hashes out, at most 90 characters."""
+    return clip(scrub(title), 90)
+
+
 def clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import time
@@ -239,11 +240,11 @@ def hold_for(repo: str, failure: Failure, log: str, task, running: str, code_roo
     return None
 
 
-def decide(hold: Optional[Hold], now: float, pr_state: str, loaded: bool, seen_again: bool) -> str:
-    """'hold' | 'file' | 'drop', pure (Q2, built as recommended): no hold files; the PR closed unmerged files; once its merge runs,
+def decide(hold: Hold, now: float, pr_state: str, loaded: bool, seen_again: bool) -> str:
+    """'hold' | 'file' | 'drop', pure (Q2, built as recommended): the PR closed unmerged files; once its merge runs,
     the error coming back files and a quiet day drops it; until then the hold lasts at most HOLD_MAX. `pr_state` is open, merged or
     closed; `loaded` says the merge is in the running code. The model's ErrorRaised, CapReached, RepeatAfter and QuietAfter."""
-    if hold is None or pr_state == 'closed':
+    if pr_state == 'closed':
         return 'file'
     if loaded:
         if seen_again:
@@ -294,9 +295,11 @@ def _held(state: Path) -> dict:
 
 
 def _save_held(state: Path, held: dict) -> None:
-    try:
+    try:       # a temp file and a rename: a reader never sees half a file (which would read as no holds)
         Path(state).mkdir(parents=True, exist_ok=True)
-        (Path(state) / HELD).write_text(json.dumps(held, indent=1, sort_keys=True) + '\n')
+        tmp = Path(state) / f'.{HELD}.{os.getpid()}'
+        tmp.write_text(json.dumps(held, indent=1, sort_keys=True) + '\n')
+        os.replace(tmp, Path(state) / HELD)
     except OSError:
         pass
 

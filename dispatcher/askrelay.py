@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import askpage, fixes, frontdesk, ledger, workers
+from . import askpage, fixes, fmt, frontdesk, ledger, workers
 
 TYPES = 'ask,escalation,decision_gate,status'     # mail that needs a person, and a worker's "Waiting:" status; worker_done is the router's
 WAITING = re.compile(r'^\s*waiting\b', re.I)
@@ -155,7 +155,7 @@ def relay(config, state: Path, mail: Optional[list] = None, argv: Optional[list]
         labels = _options(msg)
         links = [{'label': 'The issue', 'url': f'https://github.com/{task.repo}/issues/{task.number}'}] if task else []
         made = askpage.create(state, f'worker:{msg_id}', 'worker', first[:300], askpage.options_of(labels), f'Question from the {who}.',
-                              task.id if task else None, task.title if task else 'Worker question', links, 0, True,
+                              task.id if task else None, fmt.shown_title(task.title) if task else 'Worker question', links, 0, True,
                               extra={'reply_to': msg_id})
         if made is not None:
             out.append((task.id if task else config.home_repo, first))

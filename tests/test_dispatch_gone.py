@@ -47,7 +47,7 @@ class GoneWorker(Case):
     def test_844_workspace_removed_on_the_send_gets_a_fresh_session_and_no_fix_issue(self):
         self.check_replaced(self.resume_with('send', SEND_844))
 
-    def test_another_orca_error_on_the_send_is_still_a_tick_error(self):
+    def test_another_orca_error_on_the_send_is_a_tick_error_held_for_its_own_pr(self):
         # it names a factory task in build with a PR and no file: held, not filed (Q1), and never a gone worker
         refused = 'error: agent_server_route_refused: use --on'
         first = self.resume_with('send', refused, refused)

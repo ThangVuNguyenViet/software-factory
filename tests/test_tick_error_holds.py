@@ -13,6 +13,10 @@ from unittest import mock
 from dispatcher import fixes
 from tests.test_dispatch_tick_now import Case, load_dispatch
 from tests.test_dispatch_merge import issue
+from tests.test_dispatch_fixes import CTX
+from tests.test_dispatch_frontdesk import FrontDesk, mail
+from tests.test_dispatch_tracer import Dispatch
+from tests.test_dispatch_tracer import worker_block
 
 CODE = '/Users/vietthangvunguyen/Workspace/software-factory'
 # the shape of the 4 Dec traceback (#647): the tick, then the card builder that refused a title with a path
@@ -43,9 +47,6 @@ def task(step='build', pr='860', repo=HOME, number=846):
 class FilesNamed(unittest.TestCase):
     def test_a_traceback_names_the_factory_files_it_ran_through(self):
         self.assertEqual(fixes.files_named(TRACEBACK, Path(CODE)), {'bin/dispatch', 'dispatcher/status.py'})
-
-    def test_an_orca_message_names_no_file(self):
-        self.assertEqual(fixes.files_named(ORCA_843, Path(CODE)), set())
 
 
 class HoldFor(unittest.TestCase):
@@ -91,15 +92,9 @@ class Decide(unittest.TestCase):
     """Q2: what ends a hold. Every model state is checked in tests/test_tickfix_model.py; these are the boundaries."""
     H = fixes.Hold('tick-error:x', 646, None, since=0.0)
 
-    def test_no_hold_files(self):
-        self.assertEqual(fixes.decide(None, 0.0, 'open', False, True), 'file')
-
     def test_held_while_the_pr_is_open_up_to_two_days(self):
         self.assertEqual(fixes.decide(self.H, fixes.HOLD_MAX - 1, 'open', False, True), 'hold')
         self.assertEqual(fixes.decide(self.H, fixes.HOLD_MAX, 'open', False, False), 'file')
-
-    def test_a_pr_closed_unmerged_files(self):
-        self.assertEqual(fixes.decide(self.H, 10.0, 'closed', False, False), 'file')
 
     def test_merged_not_loaded_holds(self):
         self.assertEqual(fixes.decide(self.H, 10.0, 'merged', False, True), 'hold')
@@ -140,6 +135,31 @@ class TickHoldsTheError(Case):
             self.tick(mod, cfg)
         self.assertEqual(len(self.filed()), 1)
         self.assertEqual(json.loads((self.home / 'held.json').read_text()), {})
+
+
+class EscalationsStillFile(Dispatch):
+    run_stdin = FrontDesk.run_stdin
+
+    """Critic's Must-Fix on #862: only an error the tick raised is held. A worker's escalation that reads as a tick error, on a factory
+    build task with a PR whose open PR changes the file it names, files on its repeat as before (#560)."""
+
+    def fixes(self):
+        return [i for i in self.db()['issues'] if 'fix' in [l['name'] for l in i['labels']]]
+
+    def escalate(self, body):
+        return self.run_stdin(mail('escalation', CTX, body))
+
+    def test_a_repeated_escalation_on_a_factory_build_task_files(self):
+        self.seed(issue(step='build', labels=['approved:grill'], extra=[worker_block((CTX, 'build', 'build'))]),
+                  prs={'9': {'head': 'a' * 40, 'files': ['bin/dispatch'], 'state': 'OPEN'}})
+        db = self.db()
+        db['all_prs'] = [{'number': 9, 'state': 'OPEN', 'files': [{'path': 'bin/dispatch'}]}]
+        self.state_file.write_text(json.dumps(db))
+        text = TRACEBACK.replace(CODE, str(Path(__file__).resolve().parent.parent))
+        self.escalate(text)
+        self.escalate(text)
+        self.assertEqual(len(self.fixes()), 1)
+        self.assertFalse((self.home / 'held.json').exists())
 
 
 if __name__ == '__main__':

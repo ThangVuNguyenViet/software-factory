@@ -285,7 +285,7 @@ def tick(config, state: Path) -> int:
             except (ledger.GhError, workers.OrcaError) as again:
                 say(task, 'error', why=str(again))
                 code = 1
-                failed(task, fixes.tick_error(str(again)), str(again), None, config, state, quiet=True)
+                failed(task, fixes.tick_error(str(again)), str(again), None, config, state, quiet=True, hold=True)
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             if workers.own_run_refusal(err):
                 raise       # #703: a worker's tick reached a step only the dispatcher runs; never a fix issue, the loop ticks next
@@ -301,13 +301,16 @@ def tick(config, state: Path) -> int:
             code = 1
             if not isinstance(err, (ledger.GhError, ledger.GateRefused)):     # a refusal is the guard working; gh is what filing needs
                 got = fixes.classify(str(err))
-                failed(task, got if got and got.transient else fixes.tick_error(str(err)), str(err), None, config, state, quiet=True)
+                failed(task, got if got and got.transient else fixes.tick_error(str(err)), str(err), None, config, state, quiet=True,
+                       hold=True)
         except Exception as err:      # noqa: BLE001 -- one task's bug never stops the tick for the others (#622); filed once by signature
+            trace = ''.join(traceback.format_exception(type(err), err, err.__traceback__))
             text = f'{type(err).__name__}: {err}\n' + ''.join(traceback.format_exception(type(err), err, err.__traceback__)[-4:])
             kept[task.id] = {'fp': None, 'quiet': False, 'waiting': keep_listed(waiting_before, before, err)}
             say(task, 'error', why=text[:600])
             code = 1
-            failed(task, fixes.tick_error(f'{type(err).__name__}: {err}'), text, None, config, state, quiet=True)
+            # the whole traceback, so the hold sees every factory file it ran through (sf#837)
+            failed(task, fixes.tick_error(f'{type(err).__name__}: {err}'), trace, None, config, state, quiet=True, hold=True)
     if not dryrun.active():
         sweep_holds(config, state, tasks)
     woke = any(a not in gate.QUIET for said in TASK_ACTIONS.values() for a, _ in said)
@@ -828,7 +831,7 @@ def close_answered_asks(state: Path, tasks) -> None:
                 askpage.mark_answered(state, ask['id'], 'Answered elsewhere')
 
 
-def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> None:
+def failed(task, failure, log: str, ref, config, state: Path, quiet=False, hold=False) -> None:
     """#560: a failed run becomes one `fix` issue. A failure inside a fix run files and starts nothing. A transient failure is noted and
     its thread resumed once (the note is in the task's block); only a repeat files. Never raises: a failure here is said, not chained."""
     def say(task, action, **info):      # quiet: the stuck path keeps its one stdout line
@@ -863,9 +866,10 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
             workers.send(owner, f'Failed: {failure.summary}'[:140], body, task_id=task.id)
             say(task, 'fix-to-session', signature=failure.signature, dispatch=owner.dispatch)
         root = host.code_root()     # #654: a repeat of a failure whose fix merged but is not loaded yet files nothing
-        verdict, hold = fixes.check(config.home_repo, failure, log, task, Path(state), host.running_code(root), root)
+        # sf#837 (ADR 0041): only an error the tick itself raised may be held; a worker's escalation files as before (#560)
+        verdict, held = fixes.check(config.home_repo, failure, log, task, Path(state), host.running_code(root), root) if hold else ('file', None)
         if verdict == 'hold':       # sf#837 (ADR 0041, Q1): a change to the code it names is in flight; it files once that runs
-            info = {'signature': failure.signature, 'pr': hold.pr, 'merge': hold.merge}
+            info = {'signature': failure.signature, 'pr': held.pr, 'merge': held.merge}
             if task is not None:
                 say(task, 'fix-held', **info)
             else:
@@ -878,7 +882,7 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
             say(task, f'fix-{how}', **info)
         else:
             print(json.dumps({'action': f'fix-{how}', **info}), flush=True)
-    except (ledger.GhError, workers.OrcaError, OSError) as err:
+    except (ledger.GhError, workers.OrcaError, OSError, ValueError) as err:
         print(json.dumps({'action': 'fix-failed', 'why': str(err)[:300]}), flush=True)
 
 
@@ -1485,7 +1489,7 @@ def still_listed(before: list, err) -> list:
 
 def shown_title(task) -> str:
     """sf#837 (ADR 0041, Q4): the task's title as a page or a worker message shows it."""
-    return fmt.clip(fmt.scrub(task.title), 90)
+    return fmt.shown_title(task.title)
 
 
 def issue_links(task) -> list:
