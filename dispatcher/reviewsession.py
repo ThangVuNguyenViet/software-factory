@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -102,10 +103,20 @@ def read_state(session: Path) -> dict:
 
 
 def patch_state(session: Path, fn: Callable[[dict], None]) -> dict:
-    st = read_state(session)
-    fn(st)
-    _write(_state_file(session), st)
-    return st
+    """The one writer of a page session's state.json (ADR 0034): read, change and write it under the session lock, so a stale copy is
+    never written over another process's write (the page's hook, the tick, a hold). A caller that holds the lock already may call it."""
+    with session_lock(session):
+        st = read_state(session)
+        fn(st)
+        _write(_state_file(session), st)
+        return st
+
+
+def write_new_state(session: Path, st: dict) -> None:
+    """The first write of a page session's state.json, under the session lock; a session another process created meanwhile is kept."""
+    with session_lock(session):
+        if not _state_file(session).exists():
+            _write(_state_file(session), st)
 
 
 def create(state: Path, task, page: Path, head: str) -> Path:
@@ -130,7 +141,7 @@ def create(state: Path, task, page: Path, head: str) -> Path:
              'pickIf': 'something on the page is wrong or missing: write it in the discussion first, the worker gets every comment.'},
             {'k': 'C', 'text': '**Hold** the PR.', 'pickIf': 'you want to look again later: nothing merges and the worker is not told to change anything.'}],
         'deps': [], 'thread': [], 'durable': False, 'updated': False}
-    _write(_state_file(session), {
+    write_new_state(session, {
         'topic': f'Review: {task.title}', 'intent': '', 'doc': '', 'project': task.repo, 'created': now,
         'agent': {'status': 'waiting', 'since': now, 'handled': 0}, 'terms': [],
         'review': {'title': f'PR #{n}' if n else task.title, 'version': head[:8], 'at': now}, 'questions': [question]})
@@ -254,21 +265,45 @@ def _handle_pending(session: Path, thread_file, on_answer, on_comment) -> bool:
     return bool(read_state(session).get('finished'))
 
 
+_HELD = {}       # (lock file, thread) -> [open file, depth]: the session locks this process holds
+
+
+def _held_key(session: Path) -> tuple:
+    return (str((Path(session) / 'handle.lock').resolve()), threading.get_ident())
+
+
 class session_lock:
-    """One handler per session at a time across processes (the page server's hook and the tick): flock on <session>/handle.lock."""
+    """One writer per session at a time across processes (the page server's hook and the tick): flock on <session>/handle.lock.
+    Re-entrant within one thread (patch_state takes it inside a caller that holds it already); another thread waits like a process."""
     def __init__(self, session: Path, wait: bool = True):
-        self.path, self.wait, self.f = Path(session) / 'handle.lock', wait, None
+        self.path, self.wait, self.key = Path(session) / 'handle.lock', wait, None
 
     def __enter__(self) -> bool:
-        self.f = open(self.path, 'w')
-        try:
-            fcntl.flock(self.f, fcntl.LOCK_EX | (0 if self.wait else fcntl.LOCK_NB))
+        key = _held_key(self.path.parent)
+        held = _HELD.get(key)
+        if held:
+            held[1] += 1
+            self.key = key
             return True
+        f = open(self.path, 'w')
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if self.wait else fcntl.LOCK_NB))
         except BlockingIOError:
+            f.close()
             return False
+        _HELD[key] = [f, 1]
+        self.key = key
+        return True
 
     def __exit__(self, *exc) -> None:
-        self.f.close()
+        if self.key is None:
+            return
+        held = _HELD[self.key]
+        held[1] -= 1
+        if not held[1]:
+            del _HELD[self.key]
+            held[0].close()
+        self.key = None
 
 
 def sync_replies(session: Path, thread_file, pull: Optional[Callable[[], None]] = None, wait: bool = True) -> Optional[bool]:
@@ -295,6 +330,8 @@ def busy(session: Path) -> bool:
         return True
     if not Path(session).is_dir():
         return False
+    if _held_key(session) in _HELD:
+        return True
     with session_lock(session, wait=False) as got:
         return not got
 
