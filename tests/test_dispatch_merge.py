@@ -277,19 +277,6 @@ class MergeGate(Dispatch):
         self.assertIn('src/schema.ts', text)
         self.assertIn('merge origin/main', text)
 
-    def test_a_moved_head_is_verified_again(self):
-        self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
-                        comments=[block([dict(worker('build', 'build'), sent=['build', 'critic-decide'])], {'pr': '12', 'review-page': '/tmp/page'})]),
-                  prs={'12': pr()})
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Head branch was modified. Review and try the merge again." >&2\nexit 1\n')
-        done = self.run_cli('tick')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn('merge-head-moved', [a['action'] for a in self.actions(done)])
-        self.assertIn('step:verify', self.labels())
-        self.assertIn('approved:merge', self.labels())
-        task = ledger.parse_task(REPO, self.db()['issues'][0], steps.load_config(str(self.config)))
-        self.assertIn('merge', task.approvals)
-
     def test_another_merge_failure_retries_and_the_third_asks_the_owner(self):
         self.seed(self.gate_issue(labels=('approved:grill', 'approved:merge')), prs={'12': pr()})
         (self.bin / 'ship').write_text(FAKE_TOOL + 'sys.stderr.write("gh: HTTP 502 Bad Gateway\\n")\nsys.exit(1)\n')
@@ -348,7 +335,7 @@ class MergeGate(Dispatch):
                   prs={'12': pr(files=('docs/adr/0021.md', 'README.md', 'plans/x.txt'))})
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['merge'], done.stderr)
-        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge', '--match-head-commit', HEAD1]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])   # never pinned to a head (owner, 7 Dec 2026)
         self.assertEqual(self.calls('ship'), [])
         self.assertEqual(self.calls('orca'), [])
 

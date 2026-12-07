@@ -22,14 +22,16 @@ TickSeesConflict == phase = "waiting" /\ conflict /\ ~ticked /\ ticked' = TRUE
     /\ phase' = (IF PROPOSED THEN "updating" ELSE phase)
     /\ UNCHANGED <<conflict, approved, moves, bad>>
 
+\* owner, 7 Dec 2026: Merge is taken at any time, never pinned to a head, and stands through every update with main
 \* handler: bin/dispatch#answer_review
-OwnerMerge == phase = "waiting" /\ ~approved /\ approved' = TRUE /\ bad' = (bad \/ (conflict /\ ticked))
-    /\ UNCHANGED <<phase, conflict, ticked, moves>>
+OwnerMerge == phase \in {"waiting", "updating"} /\ ~approved /\ approved' = TRUE
+    /\ UNCHANGED <<phase, conflict, ticked, moves, bad>>
 
 \* handler: bin/dispatch#tick_task, bin/dispatch#merge_failed, bin/dispatch#hand_back_conflict
 TryMerge == phase = "waiting" /\ approved
     /\ phase' = (IF conflict THEN "updating" ELSE "merged")
-    /\ UNCHANGED <<conflict, ticked, approved, moves, bad>>
+    /\ bad' = (bad \/ (~PROPOSED /\ conflict))
+    /\ UNCHANGED <<conflict, ticked, approved, moves>>
 
 \* the build worker merges main and pushes
 \* handler: bin/dispatch#start_pending
@@ -45,5 +47,8 @@ Next == MainMoves \/ TickSeesConflict \/ OwnerMerge \/ TryMerge \/ WorkerUpdates
 
 Spec == Init /\ [][Next]_vars
 
-NoMergeClickOnKnownConflict == ~bad
+\* bad: a merge was tried on a conflicting head (today.cfg models no pre-merge check, so it is tried and fails)
+NoMergeTriedOnConflict == ~bad
+\* only the owner's Merge merges, and it is never lost: approved never goes back to FALSE
+MergedOnlyOnMerge == phase = "merged" => approved
 ====
