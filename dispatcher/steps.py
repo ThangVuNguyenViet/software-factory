@@ -323,6 +323,8 @@ def _verify(task, config: Config, step: Step):
     (a fresh subagent or child worker on the frozen head), fixes the Must-Fix and reports `worker-done --role verifier`, which records the
     patch it verified. A changed patch is verified again (ADR 0005)."""
     primary = task.implementor
+    if task.artifacts.get('conflict-fix'):     # owner, 7 Dec 2026: a merge-conflict fix is no change; it was verified before the Merge
+        return Move(resolve_next(config, step, task.ui), 'conflict fix: nothing changed, no critic')
     if task.critic is None:
         if primary and 'critic-decide' not in primary.sent:   # acceptance, 4 Dec 2026: PRs sat at verify; tell the implementor once
             return ResumeWorker(primary, 'critic-decide', 'build')
