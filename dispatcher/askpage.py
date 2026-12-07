@@ -5,7 +5,8 @@ gate, a worker parked on a prompt, and the loop failing. It is also the waiting-
 waiting on him, shows the ones open for over an hour, and opens itself again once a day while anything waits. Plain code, no model call.
 
 An ask is one JSON file <state>/asks/<id>.json. One small HTTP server (`dispatch ask-serve`, one process per state dir, token in the url)
-serves the list at / and each ask at /ask/<id>; an answer calls the dispatcher's own handler (`answer_ask` in bin/dispatch)."""
+serves the list at / and redirects /ask/<id> to the ask's grill-with-ui page, whose server runs the dispatcher's `page-event` on each
+saved click; that and the tick's backstop call the dispatcher's own handler (`answer_ask` in bin/dispatch)."""
 from __future__ import annotations
 
 import html
@@ -260,14 +261,13 @@ def info_file(state) -> Path:
     return Path(state) / 'ask-server.json'
 
 
-def _alive(pid) -> bool:
-    return proc.alive(pid)
+_alive = proc.alive        # a server that exited and was never reaped (a zombie of the loop) is not alive
 
 
 class AskServer:
     def __init__(self, state, on_answer: Callable[[str, str, str], dict], on_open: Optional[Callable[[str], dict]] = None,
-                 token: Optional[str] = None, port: int = 0):
-        self.state, self.on_answer, self.on_open = Path(state), on_answer, on_open
+                 token: Optional[str] = None, port: int = 0, hook: Optional[list] = None):
+        self.state, self.on_answer, self.on_open, self.hook = Path(state), on_answer, on_open, hook
         self.token = token or secrets.token_urlsafe(16)
         outer = self
 
@@ -301,7 +301,7 @@ class AskServer:
                 if ask is None:
                     return self._send(404, b'not found', 'text/plain')
                 try:            # one template: the ask is a one-question grill-with-ui session (owner, 6 Dec 2026)
-                    to = askgrill.url(outer.state, ask)
+                    to = askgrill.url(outer.state, ask, outer.hook)
                 except (RuntimeError, OSError) as err:
                     return self._send(503, f'The page did not start: {err}'.encode(), 'text/plain; charset=utf-8')
                 self.send_response(302)
@@ -349,27 +349,8 @@ class AskServer:
         tmp.write_text(json.dumps({'url': self.url, 'pid': os.getpid(), 'code': _code_stamp()}))
         tmp.replace(info_file(self.state))
 
-    def pump(self) -> None:
-        """Carry the grill pages' answers to the dispatcher; stop a page's server once its ask is answered."""
-        for ask in all_asks(self.state):
-            if not askgrill.session_dir(self.state, ask).exists():
-                continue
-            if ask.get('answered'):
-                askgrill.stop(self.state, ask)
-                continue
-            try:
-                askgrill.pump(self.state, ask, self.on_answer)
-            except (OSError, ValueError, KeyError) as err:     # one broken session never stops the others
-                print(f'dispatch: ask page {ask["id"]}: {err}', flush=True)
-
-    def _pump_forever(self) -> None:
-        while True:
-            self.pump()
-            time.sleep(1)
-
     def run(self) -> None:
         self.announce()
-        threading.Thread(target=self._pump_forever, daemon=True).start()
         self.httpd.serve_forever(poll_interval=0.5)
 
 

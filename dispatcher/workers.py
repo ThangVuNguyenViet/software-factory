@@ -383,7 +383,9 @@ def changed(task: Task, step: str) -> str:
     if to == step and src in ('verify',) and note:
         return f'verify sent it back to {step}: {note}'
     if to == step and src == 'merge-gate' and note.startswith(CONFLICT_NOTE):
-        return f'the owner approved the merge of PR #{pr}, but it hit a {note}'
+        if 'merge' in task.approvals:
+            return f'the owner approved the merge of PR #{pr}, but it hit a {note}'
+        return f'PR #{pr} waits at the merge gate and hit a {note}'
     if to == step and src == 'merge-gate':
         return f'the owner sent it back from the review page: {note or "see the issue"}'
     if to == step and note.startswith('the PR changes UI files'):
@@ -402,11 +404,13 @@ STEP_TODO = {
 }
 
 
-CONFLICT_MSG = ('The approved PR #{pr} conflicts with main: {why}\n'
+CONFLICT_MSG = ('PR #{pr} conflicts with main: {why}\n'
                 'Check out the PR branch, merge origin/main, resolve the conflicts (keep both sides\' intent; regenerate generated files such as '
                 'migration snapshots and journals), run the tests and push. Then run critic-decide for the new head and `bin/dispatch '
-                'worker-done {repo}#{n} --role build --pr {pr} --review-page <the review page folder>` (the page already recorded for the PR '
-                'needs no rebuild for a conflict fix; build one only if none is recorded). The owner\'s Merge stands: the new head is verified '
+                'worker-done {repo}#{n} --role build --pr {pr} --review-page <the review page folder>`. When the merge left the PR\'s own change '
+                'as it was (the same `git patch-id`), pass the page already recorded: the owner\'s open page, which says "Updating with main" '
+                'with Merge off, gets Merge back for the new head. When resolving changed the PR\'s own change, rebuild the review page for the '
+                'new head and pass that; build one too if none is recorded. The owner\'s Merge, if he gave it, stands: the new head is verified '
                 'again and merges with no new owner page. Conflicts are never the owner\'s: do not ask him.\n')
 
 

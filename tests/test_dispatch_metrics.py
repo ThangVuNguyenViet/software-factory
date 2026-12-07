@@ -2,6 +2,7 @@
 and end, its split into agent working, waiting on the owner and waiting on a machine, and its tokens and money from the sessions' Spend
 lines; then the per-repo table (Warp's four numbers, flow efficiency, first-time-right) and the week's three biggest problems."""
 
+import json
 import sys
 import time
 import unittest
@@ -150,6 +151,64 @@ class Biggest(unittest.TestCase):
         self.assertEqual(round(top[0]['share'], 3), round(12 / 14, 3))
         self.assertEqual(round(top[1]['share'], 3), round(115 / 278, 3))
         self.assertEqual(round(top[2]['share'], 3), round(57 / 278, 3))
+
+    def test_each_problem_names_its_tasks_with_their_figures_largest_first(self):
+        facts = [metrics.task_facts({**A, 'repo': 'a/b'}, GATES, A_STARTS), metrics.task_facts({**B, 'repo': 'a/b'}, GATES, B_STARTS)]
+        build_agent = metrics.biggest(facts)[1]
+        # build, agent working: A 36 + 20 min, B 59 min
+        self.assertEqual(build_agent['tasks'], [('a/b#8', 59 * 60.0), ('a/b#7', 56 * 60.0)])
+
+
+# sf#739: the week to 6 Dec 2026 in Braise-Lab/carehub, as the issues and their label histories were (tests/fixtures/metrics-clock).
+CAREHUB = json.loads((ROOT / 'tests' / 'fixtures' / 'metrics-clock' / 'carehub-week-2026-12-06.json').read_text())
+
+
+def carehub(number):
+    i = next(i for i in CAREHUB['issues'] if i['number'] == number)
+    task = f'Braise-Lab/carehub#{number}'
+    return metrics.task_facts({**i, 'repo': 'Braise-Lab/carehub'}, GATES, [r for r in CAREHUB['wakeups'] if r['task'] == task],
+                              now=metrics.when(CAREHUB['until']), trackers=set(CAREHUB['trackers']))
+
+
+def seconds(span):
+    return {k: round(span[k]) for k in ('agent', 'owner', 'machine')}
+
+
+def iso(t):
+    return metrics.when(t)
+
+
+class QueueClock(unittest.TestCase):
+    """A task's time counts only while it is on the dispatcher's queue: from its step label, a needs:owner hold as the owner's time,
+    and a tracker's time ends at its spec approval (docs/metrics-clock-design.md)."""
+
+    def test_the_clock_starts_at_the_step_label_not_at_the_issue(self):
+        # #1149: opened 09:23:38, step:grill 10:10:27, approved 10:10:32, moved to build 10:12:07
+        self.assertEqual(seconds(carehub(1149)['steps'][0]), {'agent': 5, 'owner': 0, 'machine': 95})
+
+    def test_a_hold_is_the_owners_time(self):
+        # #1131: step:grill with needs:owner 4 Dec 10:43:15, released 5 Dec 06:29:37, design session up 06:30:55, page 06:32:38,
+        # approved 06:49:34, moved 06:51:37
+        hold = iso('2026-12-05T06:29:37') - iso('2026-12-04T10:43:15')
+        self.assertEqual(seconds(carehub(1131)['steps'][0]), {'agent': 103, 'owner': round(hold) + 1016, 'machine': 78 + 123})
+
+    def test_a_tracker_stops_counting_at_its_spec_approval(self):
+        # #1153: step:grill 5 Dec 11:25:18, session started 11:26:25, approved 6 Dec 16:42:17, a tracker since; still open at the week's end
+        grill = carehub(1153)['steps'][0]
+        self.assertEqual(round(grill['agent'] + grill['owner'] + grill['machine']), round(iso('2026-12-06T16:42:17') - iso('2026-12-05T11:25:18')))
+        self.assertEqual(round(grill['machine']), 67)
+
+    def test_nine_days_before_the_label_are_not_a_machine_wait(self):
+        # #1054: opened 27 Nov, step:grill 6 Dec 04:26:17, session started 04:28:24, approved 16:36:27, a tracker since
+        grill = carehub(1054)['steps'][0]
+        self.assertEqual(round(grill['machine']), 127)
+        self.assertEqual(round(grill['agent'] + grill['owner'] + grill['machine']), round(iso('2026-12-06T16:36:27') - iso('2026-12-06T04:26:17')))
+
+    def test_each_part_keeps_its_intervals_and_they_add_up_to_the_part(self):
+        for number in (1054, 1131, 1149, 1153):
+            for span in carehub(number)['steps']:
+                for part in metrics.PARTS:
+                    self.assertAlmostEqual(sum(b - a for a, b in span['parts'][part]), span[part], places=3, msg=(number, span['step'], part))
 
 
 if __name__ == '__main__':
