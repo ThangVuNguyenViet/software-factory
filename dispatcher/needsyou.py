@@ -61,6 +61,15 @@ def _task_of_ask(state, ask_id: str) -> Optional[str]:
         return None
 
 
+def refs(task) -> list:
+    """STUB(sf#786): the refs that link a task's item to its session thread and PR."""
+    return []
+
+
+def write_links(state, tasks) -> None:
+    """STUB(sf#786)."""
+
+
 def plan(state) -> list:
     """[{op: open|close, key, item?, task?, title?, line?, url?}]: open what waits and is not mirrored yet, close what is mirrored and no
     longer waits. A task's item comes from frontdesk's items.json; an entry with no item yet gets one (op add first, by the router)."""
