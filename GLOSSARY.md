@@ -67,7 +67,7 @@ A session whose worker is live and was active within the warm window (`resume.wa
 _Avoid_: hot, active (alone)
 
 **Finished worktree**:
-A worktree whose task is over: its PR merged, or its issue is closed and every ticket it filed is closed, and no agent has worked in it for an hour. The cleanup ticker removes it after saving its leftovers (owner, 6 Dec 2026, #665; ADR 0030).
+A worktree whose task is over: its PR merged, or its issue is closed and every ticket it filed is closed, and no agent has worked in it for an hour. The cleanup ticker removes it after saving its leftovers (owner, 6 Dec 2026, #665; ADR 0038; the closed-task rule is ADR 0030, sf#701).
 _Avoid_: stale worktree, dead worktree
 
 **Orphan worktree**:

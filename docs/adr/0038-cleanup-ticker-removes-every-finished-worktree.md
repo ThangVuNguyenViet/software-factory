@@ -8,6 +8,8 @@ decided-by: owner (grill #665, round 1, 6 Dec 2026: accepted Q1 A, Q2 A, Q3 A; p
 
 The owner asked (6 Dec): "do we rely on Orca, or should we have a ticker ... making sure that we clean up after use so we have room for more workers?" A ticker already existed: the dispatcher's housekeeping runs `libexec/wt-cap` every 10 minutes on every machine (ADR 0011, sf#521), with no model call. It removed a worktree only when its PR merged, so design sessions, prototypes and retros, which never open a PR, were never removed (6 on brother-vm belonged to closed issues on 6 Dec), nor were folders Orca does not list (8 on brother-vm, about 2.5 GB).
 
+**Already built (7 Dec).** The first rule below landed before this ADR through sf#701 (ADR 0030, "a workspace lives until its task closes"): wt-cap judges a dispatcher workspace by its task and removes it once the task (or its tracker) closes, clean and pushed, with no waiting page. It refuses unpushed commits rather than bundling them (sf#744); that stands. What this ADR adds is the orphan rule, the disk-hold cleanup and the paino lean checkout.
+
 **Decision.**
 - The same ticker, in code, also removes a worktree whose issue is closed and every child ticket closed, when no Orca agent has worked in it for an hour. Its leftovers are saved first (uncommitted files as a patch, unpushed commits as a git bundle).
 - An orphan worktree (not listed in Orca) untouched for 7 days is removed, its leftovers saved the same way.

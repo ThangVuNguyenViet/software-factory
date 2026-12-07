@@ -1,6 +1,6 @@
 # Worktree and disk cleanup, and a leaner worktree setup (#665)
 
-The dispatcher's 10-minute cleanup ticker (`libexec/wt-cap`, run on every machine by `dispatcher/wtcap.py`) learns two more rules: it removes a worktree whose issue is closed (with every ticket it filed) once no agent has worked there for an hour, and an orphan worktree untouched for 7 days, saving the leftovers of both first. A disk hold in the capacity check runs the cleanup on that machine at once, then prunes the pnpm store and deletes build output in idle worktrees if it still holds. paino gets carehub's lean checkout in its Orca setup. Decision record: ADR 0030. Diagram of the flow: the grill session's visual (v1), on brother-vm at `~/.grill-with-ui/sessions/home-azuraith-Workspace-software-factory/20261206-074435/visual.html`.
+The dispatcher's 10-minute cleanup ticker (`libexec/wt-cap`, run on every machine by `dispatcher/wtcap.py`) learns two more rules: it removes a worktree whose issue is closed (with every ticket it filed) once no agent has worked there for an hour, and an orphan worktree untouched for 7 days, saving the leftovers of both first. A disk hold in the capacity check runs the cleanup on that machine at once, then prunes the pnpm store and deletes build output in idle worktrees if it still holds. paino gets carehub's lean checkout in its Orca setup. Decision record: ADR 0038. **Update 7 Dec:** the closed-task rule (Q1) already landed through sf#701 (ADR 0030, a workspace lives until its task closes; unpushed work is refused, never forced, sf#744), so ticket 1 is the orphan rule only. Diagram of the flow: the grill session's visual (v1), on brother-vm at `~/.grill-with-ui/sessions/home-azuraith-Workspace-software-factory/20261206-074435/visual.html`.
 
 Size: medium, split into three tickets because it spans two repositories and two independent changes (see Tickets).
 
@@ -115,7 +115,7 @@ paino (Braise-Lab/paino): `scripts/lean-worktree.sh` modelled on carehub's (spar
 
 ## Tickets
 
-1. **software-factory: wt-cap removes finished and orphan worktrees** (Q1, Q2). Blocks 2.
+1. **software-factory: wt-cap removes orphan worktrees** (Q2). Q1 is already built by sf#701. Blocks 2.
 2. **software-factory: a disk hold cleans the machine at once** (Q3). After 1.
 3. **paino: lean checkout in the Orca setup** (Q4). Independent.
 
