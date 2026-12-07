@@ -90,7 +90,13 @@ class Base(unittest.TestCase):
             'PR_11_HEAD': SMALL_HEAD,
             'PR_12_HEAD': BIG_HEAD,
             'ORCA_AGENT_SESSION_ID': 'impl-session',
+            'PI_SETTINGS': str(self.pi_settings(['npm:pi-memory', 'npm:pi-subagents'])),
         }
+
+    def pi_settings(self, packages):
+        path = self.tmp / f'pi-settings-{len(packages)}.json'
+        path.write_text(json.dumps({'packages': packages}))
+        return path
 
     def decide(self, *args, **env):
         done = subprocess.run([str(DECIDE), *args], capture_output=True, text=True, env={**self.env, **env}, check=False)
@@ -195,6 +201,23 @@ class CriticDecide(FakeGod):
         self.assertIn('your own child', out)
         self.assertEqual(self.enqueue_args(), [])
         self.assertEqual(self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']['status'], 'child')
+
+    def test_big_on_a_dispatcher_task_without_the_reviewer_tool_queues_gods_reviewer(self):
+        # sf#755: on #717 the worker had no subagent tool and its critic ran as an improvised pi -p
+        for how, args, env in (('flag', ['--no-subagent-tool'], {}),
+                               ('not installed', [], {'PI_SETTINGS': str(self.pi_settings(['npm:pi-memory']))})):
+            with self.subTest(how=how):
+                shutil.rmtree(self.state, ignore_errors=True)
+                self.log.write_text('')
+                code, out, err = self.decide('--pr', 'o/app#14', '--decision', 'big', '--why', 'new module', *args, **env)
+                self.assertEqual(code, 0, err)
+                self.assertIn(f"QUEUED o/app#14 at {SMALL_HEAD[:8]}: no reviewer tool here; GOD's reviewer reads this head", out)
+                [enq] = self.enqueue_args()
+                at = lambda flag: enq[enq.index(flag) + 1]
+                self.assertEqual((at('--head'), at('--base-branch'), at('--model'), at('--effort')),
+                                 (SMALL_HEAD, 'origin/feat/x', 'anthropic/claude-opus-5-5', 'medium'))
+                critic = self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']
+                self.assertEqual((critic['status'], critic['task']), ('started', 'o/app#14'))
 
     def test_a_small_head_can_still_be_judged_big(self):
         self.decide('--pr', 'o/app#11', '--decision', 'small', '--why', 'looked small')
@@ -339,6 +362,14 @@ class SecondCritic(FakeGod):
         self.assertIn(f'git diff {"9" * 40}..{SMALL_HEAD}', out)
         self.assertEqual(self.enqueue_args(), [])
         self.assertEqual(self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']['status'], 'child')
+
+    def test_on_a_dispatcher_task_without_the_reviewer_tool_gods_reviewer_reads_the_fix_diff(self):
+        code, out, err = self.fix('web/src/Panel.tsx', '--no-subagent-tool', pr='o/app#14', base='9' * 40)
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"QUEUED o/app#14 at {SMALL_HEAD[:8]}: no reviewer tool here; GOD's reviewer reads this head", out)
+        [enq] = self.enqueue_args()
+        self.assertIn(f'git diff {"9" * 40}..{SMALL_HEAD}', Path(enq[enq.index('--spec-file') + 1]).read_text())
+        self.assertEqual(self.ledger()[f'o/app#14@{SMALL_HEAD}']['critic']['status'], 'started')
 
 
 @unittest.skipUnless((REAL_GOD / 'bin' / 'queue.mjs').exists() and shutil.which('node'), f'no GOD queue at {REAL_GOD}/bin/queue.mjs')

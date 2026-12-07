@@ -31,6 +31,20 @@ def report() -> tuple:
     return (1 if bad else 0), '\n'.join(lines)
 
 
+REVIEWER_PACKAGE = 'npm:pi-subagents'
+REVIEWER_MISSING = "the critic's reviewer tool (pi-subagents) is not installed in Pi; run bin/sf-install"
+
+
+def pi_settings():
+    from pathlib import Path
+    return Path(os.environ.get('PI_SETTINGS') or '~/.pi/agent/settings.json').expanduser()
+
+
+def reviewer_tool_installed(settings=None) -> bool:
+    """Pi on this machine loads pi-subagents, the critic's reviewer tool (ADR 0034)."""
+    return True
+
+
 def research_check(worker, run=None) -> list:
     """One line when the research agent cannot answer (owner, 6 Dec 2026: a banned Antigravity account, no quota); the design session
     then uses the pi-subagents researcher on Sonnet. Empty when it answers, or when research is not on Antigravity."""

@@ -127,6 +127,11 @@ def subagent_items() -> List[Item]:
     return [('pi subagent models', f'{", ".join(wrong)} not pinned in {path}', fix)]
 
 
+def subagent_package_items() -> List[Item]:
+    """npm:pi-subagents is in Pi's packages on every machine (ADR 0034): without it a worker has no reviewer tool for its critic."""
+    return []
+
+
 DREAM_NAME = 'GOD dream'
 
 

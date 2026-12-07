@@ -410,6 +410,8 @@ def main(argv=None):
     p.add_argument('--repo', help='Orca repo selector (default: the Orca repo whose origin is the PR repo)')
     p.add_argument('--target', default='local', help='machine for the critic: local (default) or a machine named in dispatcher.yaml (brother-vm, my-pc)')
     p.add_argument('--from', dest='from_', help='coordinator handle the critic reports to (default: this session)')
+    p.add_argument('--no-subagent-tool', action='store_true',
+                   help="your session has no subagent tool: GOD's queued reviewer reads the head instead (never a pi -p)")
     p.add_argument('--json', action='store_true', help='print the recorded decision as JSON')
     a = p.parse_args(argv)
     m = PR_RE.match(a.pr)
