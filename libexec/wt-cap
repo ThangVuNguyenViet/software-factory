@@ -18,14 +18,16 @@ PR, no upstream and not in the default branch. The main worktree and the one you
 an `orca worktree rm` selector (path:, name:, branch:, id:, issue:, identity:, folder:) or a bare path; --environment names the
 machine. A folder here is read by its name and branch, and `orca worktree show` (WT_CAP_ORCA replaces it) resolves any selector to its
 folder, branch and repo, on another machine too. Prints "<owner/repo#n>\t<checkout>" and exits 0 when it is an open (or unreadable) task's workspace;
-exits 1, printing nothing, otherwise. The repos come from the checkout's origin, else dispatcher.yaml (WT_CAP_REPOS overrides).
+exits 1, printing nothing, when it is not (or Orca says nothing matches: selector_not_found); exits 3 and prints "cannot tell: <reason>"
+when Orca gives no other answer (error, timeout, unreadable output) and the folder is not one on this machine read on disk (sf#744).
+The hooks let a removal run only on exit 1. The repos come from the checkout's origin, else dispatcher.yaml (WT_CAP_REPOS overrides).
 --save-leftovers DIR: a finished worktree (task closed, or PR merged) that still has uncommitted files (a worker's leftovers), and no
 unpushed commits, is deleted too,
 after its changes are saved to DIR/<branch>-<time>.patch (git diff HEAD, untracked files included): the owner's rule is that a
 task's worktree goes as soon as its PR merges (4 Dec 2026), and nothing is lost.
 --dry-run prints `would delete` lines and changes nothing. --cap N (default WT_CAP, else 12) makes it report `over cap` when the
 worktrees left still exceed N; it never deletes an unmerged worktree to get under the cap.
-WT_CAP_GH replaces the gh binary (tests). Exit 0 always except 2 when DIR is not a git repository.
+WT_CAP_GH replaces the gh binary (tests). Exit 0 always except 2 when DIR is not a git repository (and --open-task's 1 and 3).
 """
 
 import argparse
@@ -169,17 +171,31 @@ def state_holds(state):
     return wtcap.holds(Path(os.path.expanduser(state)))
 
 
+class CannotTell(Exception):
+    """Orca gave no usable answer (an error, a timeout, a missing binary, unreadable output); the message says which."""
+
+
 def orca_show(selector, environment=None):
-    """(path, branch, 'owner/name' or None) of the workspace Orca resolves SELECTOR to, on this machine or `environment`; None when it
-    resolves nothing (then `orca worktree rm` removes nothing either)."""
+    """(path, branch, 'owner/name' or None) of the workspace Orca resolves SELECTOR to, on this machine or `environment`; None when Orca
+    says nothing matches (selector_not_found: then `orca worktree rm` removes nothing either). Raises CannotTell on any other answer."""
     try:
         done = subprocess.run([os.environ.get('WT_CAP_ORCA', 'orca'), 'worktree', 'show', '--worktree', selector, '--json',
                                *(['--environment', environment] if environment else [])], capture_output=True, text=True, check=False, timeout=60)
-        wt = json.loads(done.stdout or '{}').get('result', {}).get('worktree') or {}
-    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        raise CannotTell('orca worktree show timed out') from None
+    except OSError as e:
+        raise CannotTell(f'orca worktree show did not run: {e.strerror or e}') from None
+    try:
+        answer = json.loads(done.stdout)
+        error = answer.get('error') or {}
+        wt = (answer.get('result') or {}).get('worktree') or {} if answer.get('ok') else {}
+    except (ValueError, AttributeError):
+        raise CannotTell(f'orca worktree show gave no JSON (exit {done.returncode})') from None
+    if not answer.get('ok') and isinstance(error, dict) and error.get('code') == 'selector_not_found':
         return None
-    if not wt.get('path'):
-        return None
+    if done.returncode != 0 or not answer.get('ok') or not wt.get('path'):
+        reason = error.get('message') or error.get('code') if isinstance(error, dict) else None
+        raise CannotTell(f'orca worktree show failed (exit {done.returncode}{": " + str(reason) if reason else ""})')
     project = str(wt.get('projectId') or '')
     return wt['path'], str(wt.get('branch') or '').removeprefix('refs/heads/'), project.split(':', 1)[1] if project.startswith('github:') else None
 
@@ -187,7 +203,9 @@ def orca_show(selector, environment=None):
 def open_task(selector, environment=None):
     """(task id, checkout) when SELECTOR (an `orca worktree rm` selector or a path) is the workspace of an open dispatcher task, or of
     one whose state cannot be read; else None. A folder on this machine is read by its folder name and branch; Orca resolves what the
-    selector names (issue:, identity:, folder:, a folder on another machine) to its folder, branch and repo."""
+    selector names (issue:, identity:, folder:, a folder on another machine) to its folder, branch and repo. Raises CannotTell when
+    the names read so far point at no open task and Orca, which the selector needs, gives no answer (sf#744): only a folder on this
+    machine, read on disk, needs no Orca."""
     kind, sep, value = selector.partition(':')
     if not sep or kind not in ('path', 'name', 'branch', 'id', 'issue', 'identity', 'folder'):
         kind, value = 'path', selector
@@ -195,19 +213,23 @@ def open_task(selector, environment=None):
         kind, value = 'path', value.rpartition('::')[2]
     if not value:
         return None
-    names, repos, checkout = [], known_repos(), None
+    names, repos, checkout, on_disk = [], known_repos(), None, False
     if kind in ('name', 'branch'):
         names.append(value)
     if kind == 'path':
         names.append(os.path.basename(value.rstrip('/')))
         here = not environment or environment == 'local'
-        if here and os.path.isdir(value) and git(value, 'rev-parse', '--git-dir').returncode == 0:
+        on_disk = here and os.path.isdir(value)
+        if on_disk and git(value, 'rev-parse', '--git-dir').returncode == 0:
             names.append(git(value, 'branch', '--show-current').stdout.strip())
             common = git(value, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip()
             checkout = os.path.dirname(common) if common.endswith('.git') else None
             mine = origin_repo(value)
             repos = [mine] + [r for r in repos if r != mine] if mine else repos
-    shown = orca_show(selector, environment)
+    try:
+        shown, failed = orca_show(selector, environment), None
+    except CannotTell as e:
+        shown, failed = None, e
     if shown:
         path, branch, project = shown
         names += [os.path.basename(path.rstrip('/')), branch]
@@ -216,6 +238,8 @@ def open_task(selector, environment=None):
     for task in tasks_of(repos, *names):
         if task_state(task) != 'closed':
             return task, checkout or f'~/Workspace/{task.split("/")[1].partition("#")[0]}'
+    if failed and not on_disk:
+        raise failed
     return None
 
 
@@ -259,7 +283,11 @@ def main():
     ap.add_argument('--environment', help='with --open-task: the machine the folder is on')
     args = ap.parse_args()
     if args.open_task:
-        found = open_task(args.open_task, args.environment)
+        try:
+            found = open_task(args.open_task, args.environment)
+        except CannotTell as e:
+            print(f'cannot tell: {e}')
+            return 3
         if found:
             print('\t'.join(found))
         return 0 if found else 1
