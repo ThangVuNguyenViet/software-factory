@@ -32,10 +32,10 @@ class BranchUpdate(unittest.TestCase):
             return '{"message": "Updating pull request branch.", "url": "https://github.com/acme/app/pull/12"}'
         ledger.gh = gh
 
-    def test_github_accepts_the_update_pinned_to_the_head_read(self):
-        self.answer()
+    def test_github_accepts_the_update_never_pinned_to_a_head(self):
+        self.answer()       # owner, 7 Dec 2026 (main's fb3ac93): nothing in the merge path is pinned to a head
         self.assertEqual(merge.update_branch(REPO, 12, HEAD), 'updated')
-        self.assertEqual(self.calls, [('api', '-X', 'PUT', f'repos/{REPO}/pulls/12/update-branch', '-f', f'expected_head_sha={HEAD}')])
+        self.assertEqual(self.calls, [('api', '-X', 'PUT', f'repos/{REPO}/pulls/12/update-branch')])
 
     def test_a_merge_conflict_is_a_real_overlap(self):
         self.answer('gh: merge conflict between base and head (HTTP 422)')

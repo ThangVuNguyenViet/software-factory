@@ -8,8 +8,8 @@ code" line on hot shared files of ADR 0028.
 ## Decision
 
 1. **Branch update first.** When the pre-merge check sees a conflict, or an approved merge fails with a conflict or an out-of-date
-   branch, the dispatcher first asks GitHub to update the PR's branch with main (`PUT /pulls/<n>/update-branch`, pinned to the head it
-   read), once per head. Updated: the PR stays at the merge gate; the next tick reads the new head (its own change, the patch-id, is the
+   branch, the dispatcher first asks GitHub to update the PR's branch with main (`PUT /pulls/<n>/update-branch`, never pinned to a head),
+   once per head. Updated: the PR stays at the merge gate; the next tick reads the new head (its own change, the patch-id, is the
    same, so nothing is reviewed again) and merges it when the owner said Merge. GitHub says the merge conflicts: that is a real overlap,
    and the PR goes back to its implementor as before (ADR 0031). Any other failure takes the old path.
 2. **One approved merge at a time per repo, oldest first.** A tick merges at most one PR per repo. When several approved PRs in a repo
