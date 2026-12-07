@@ -265,9 +265,12 @@ class OrcaPlugins(unittest.TestCase):
     def test_a_plugin_test_the_run_never_reports_is_a_problem(self):
         self.commit_plugin()
         self.repo.commit({'plugins/p/src/x.ts': 'export const x = 1 // fixed\n'}, 'impl')
-        got = redcheck.check(str(self.repo.root), body(test='plugins/p/src/x.test.ts::a name no test has'), self.base,
+        self.repo.commit({'plugins/p/src/y.test.ts': "import { test } from 'orca/testing'\\ntest('a test the run never reports', () => {})\\n"}, 'test y')
+        got = redcheck.check(str(self.repo.root), body(test='plugins/p/src/y.test.ts::a test the run never reports'), self.base,
                              self.repo.git('rev-parse', 'HEAD'))
         self.assertEqual(len(got.problems), 1, got.problems)
+        self.assertIn('missing import or symbol', got.problems[0])           # a test the run never reports is a wrong-reason red, not a pass
+        self.assertNotIn("Cannot find package 'orca'", got.problems[0])      # judged from orca plugin test's lines, not node's own import failure
 
 
 class ParseBody(unittest.TestCase):

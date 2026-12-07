@@ -31,7 +31,11 @@ def result(output: str, name: str) -> tuple:
 
 def main(argv: list) -> int:
     name = argv[1]
-    done = subprocess.run(['orca', 'plugin', 'test', '.'], capture_output=True, text=True, check=False)
+    try:
+        done = subprocess.run(['orca', 'plugin', 'test', '.'], capture_output=True, text=True, check=False, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as err:     # no orca here, or a hung run: the red check reads it as a run that could not run
+        print(f'orca could not run: {err}')
+        return 124
     code, text = result(done.stdout + done.stderr, name)
     print(text)
     return code
