@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-from . import feedback  # noqa: E402
+from . import contain, feedback  # noqa: E402
 from typing import Optional
 
 from .ledger import CONFLICT_NOTE, Task, WorkerRef
@@ -549,7 +549,25 @@ def start(task: Task, role: str, step: str, worker, machine: str, run, state: Pa
         raise OrcaError(f'worker-start printed no dispatch id: {out.strip()[:200]}')
     _wake('start', task.id, role=role, step=step, why='cold' if cold else (why or 'new'))
     run_id = re.search(r'run_[0-9a-f]+', out)
-    return WorkerRef(dispatch=ctx.group(0), run=run_id.group(0) if run_id else run, machine=machine, role=role, step=step, sent=(step,))
+    ref = WorkerRef(dispatch=ctx.group(0), run=run_id.group(0) if run_id else run, machine=machine, role=role, step=step, sent=(step,))
+    _contain(ref)
+    return ref
+
+
+def _workspace(ref: WorkerRef) -> Optional[str]:
+    """The worker's workspace ('<repo id>::<path>'), or None when Orca does not say."""
+    try:
+        return status(ref).workspace
+    except OrcaError:
+        return None
+
+
+def _contain(ref: WorkerRef) -> None:
+    """ADR 0035 item 4 (sf#796): the new worker's terminals get their 4 GB cap on its machine (Linux; the Mac has the spawn gate).
+    Never fails the start: housekeeping caps it again within 10 minutes."""
+    where = _workspace(ref)
+    if where and not where.startswith('folder:'):
+        contain.cap(ref.machine, workspace=where)
 
 
 @dataclass(frozen=True)
@@ -674,14 +692,18 @@ def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> None:
 def stop(ref: WorkerRef) -> None:
     """End a worker: a design session whose tickets are all merged or closed (ADR 0026). A VM worker is stopped by the VM's own Orca:
     the Mac's --environment call is refused as session_caller_host_boundary (6 Dec 2026, five closed paino and software-factory
-    sessions on brother-vm stayed live)."""
+    sessions on brother-vm stayed live). Then everything in its workspace ends at once (ADR 0035 item 1, sf#796): Orca stops the
+    agent's terminal, never the servers and daemons the worker detached from it."""
+    where = _workspace(ref)
     if ref.machine == 'local':
         _orca(['orchestration', 'worker-stop', '--dispatch', ref.dispatch])
-        return
-    done = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ref.machine,
-                           f'orca orchestration worker-stop --dispatch {ref.dispatch} --json'], capture_output=True, text=True, check=False)
-    if done.returncode:
-        raise OrcaError(f'worker-stop {ref.dispatch} on {ref.machine}: {(done.stderr or done.stdout).strip()[:300]}')
+    else:
+        done = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ref.machine,
+                               f'orca orchestration worker-stop --dispatch {ref.dispatch} --json'], capture_output=True, text=True, check=False)
+        if done.returncode:
+            raise OrcaError(f'worker-stop {ref.dispatch} on {ref.machine}: {(done.stderr or done.stdout).strip()[:300]}')
+    if where and not where.startswith('folder:'):
+        contain.end(ref.machine, where)
 
 
 def reply(message_id: str, text: str) -> None:
