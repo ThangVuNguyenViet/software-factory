@@ -27,11 +27,23 @@ issues) is killing one tracked PID instead of the whole process group.
 8. **The owner hears nothing** in normal runs: `machine doctor` shows load, swap and what was swept; one waiting-list line only
    when the same kind of process leaks again after a fix.
 
+9. **A test step killed by a timeout counts as failed** (round 2, owner, 7 Dec 2026: "agree all"), even when it printed a pass:
+   `flutter test` can print "All tests passed!" and exit 0 when stopped mid-run (flutter#197721). The step is re-run on a quieter
+   machine.
+10. **What lives outside the worker's process tree is tagged and swept by task.** Every Docker container a worker starts carries its
+    task as a label, and the sweep removes containers whose task is done. A booted iOS simulator or Android emulator that no live
+    worker uses is shut down.
+11. **The sweep never touches a fixed allow-list in `dispatcher.yaml`:** Orca's server, the dispatcher loop, GOD's router, ssh
+    tunnels, page servers on the waiting list, cloudflared, Postgres and Docker itself. Everything else is fair game once it is
+    ownerless and idle.
+
 ## Rejected
 
 - Sweep only, by age: kills long builds, keeps short-lived junk, always one leak behind (diff-stream showed it).
 - Stopping idle design sessions after 2 h: saves ~1 GB but slows the owner's next answer.
 - The dispatcher tick over ssh as the only sweeper: it stops exactly when the tunnel drops.
+- Leaving containers and simulators to `machine doctor` to report: they would pile up as the processes did.
+- A deny-list of known leakers instead of an allow-list: always one leak behind.
 
 ## Done by hand, 7 Dec 2026
 
