@@ -71,20 +71,26 @@ def bundle(base):
 
 def remote_script(where, origin, name, sha, command, seconds, env, install):
     """The shell the other machine runs: a fresh clone at `sha`, ci.install, the step under its limit in a process group of its own
-    (ended TERM, then KILL), then the copy removed. Exits with the step's code, or EXIT_TIMED_OUT when its limit stopped it, whatever
+    (ended TERM, then KILL), then the copy removed. The clone uses the other machine's own origin URL for the repository when it has
+    the checkout (its credentials may differ from this machine's), else this one's. Exits with the step's code, or EXIT_TIMED_OUT when its limit stopped it, whatever
     the step printed or exited with after the TERM. Every command reads /dev/null: the script itself arrives on stdin."""
     q = shlex.quote
     exports = ''.join(f'export {key}={q(value)}\n' for key, value in env.items())
-    return f"""set -m
+    limit = max(1, round(seconds))
+    watch = f'sleep {limit}; touch "$dir/timed-out"; kill -TERM -$pid; sleep 5; kill -KILL -$pid'
+    return f"""# A process group of its own for the step and its watcher: setsid (Linux), else job control (macOS sh is bash).
+if command -v setsid >/dev/null 2>&1; then group() {{ setsid "$@"; }}; else set -m; group() {{ "$@"; }}; fi
 dir="$HOME/{where}"
 trap 'rm -rf "$dir"' EXIT
 cd "$dir" || exit 1
-git clone -q --no-checkout --reference-if-able "$HOME/Workspace/{name}" {q(origin)} repo </dev/null || exit 1
+url=$(git -C "$HOME/Workspace/{name}" remote get-url origin 2>/dev/null) || url={q(origin)}
+git clone -q --no-checkout --reference-if-able "$HOME/Workspace/{name}" "$url" repo </dev/null || exit 1
 cd repo && git fetch -q ../head.bundle HEAD </dev/null && git checkout -q --detach {q(sha)} </dev/null || exit 1
 {exports}{f'sh -c {q(install)} </dev/null || exit 1' if install else ''}
-sh -c {q(command)} </dev/null &
+group sh -c {q(command)} </dev/null &
 pid=$!
-( sleep {max(1, round(seconds))}; touch "$dir/timed-out"; kill -TERM -$pid; sleep 5; kill -KILL -$pid ) </dev/null >/dev/null 2>&1 &
+export pid dir
+group sh -c {q(watch)} </dev/null >/dev/null 2>&1 &
 watcher=$!
 wait $pid
 code=$?
