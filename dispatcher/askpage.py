@@ -166,6 +166,17 @@ def write_waiting(state, items: list, now: Optional[float] = None) -> None:
     waiting_file(state).write_text(json.dumps({'at': now, 'items': out}, indent=1) + '\n')
 
 
+def set_reachable(state, marks: dict) -> None:
+    """#764: mark each listed page by whether it answers from the Mac ({key: bool}, from the page keeper); the list keeps every page."""
+    try:
+        data = json.loads(waiting_file(state).read_text())
+    except (OSError, ValueError):
+        return
+    items = [{**i, 'reachable': marks[i['key']]} if i.get('key') in marks else i for i in data.get('items', [])]
+    if items != data.get('items', []):
+        waiting_file(state).write_text(json.dumps({**data, 'items': items}, indent=1) + '\n')
+
+
 def pages_file(state) -> Path:
     return Path(state) / 'owner-pages.json'
 
@@ -208,7 +219,8 @@ def waiting(state, now: Optional[float] = None) -> dict:
         gate = json.loads(waiting_file(state).read_text()).get('items', [])
     except (OSError, ValueError):
         gate = []
-    items = [{'key': i['key'], 'title': i.get('title', ''), 'what': i.get('what', ''), 'url': i.get('url', ''), 'since': i.get('since', now)} for i in gate]
+    items = [{'key': i['key'], 'title': i.get('title', ''), 'what': i.get('what', ''), 'url': i.get('url', ''), 'since': i.get('since', now),
+              'reachable': i.get('reachable', True)} for i in gate]
     for r in open_pages(state):
         items.append({'key': r['key'], 'title': r.get('title', ''), 'what': r.get('what', ''), 'url': r.get('url', ''), 'since': r.get('since', now)})
     for a in open_asks(state):
@@ -242,7 +254,8 @@ def render_list(data: dict, now: Optional[float] = None) -> str:
         age = int((now - i['since']) // 60)
         wait = f'{age // 60} h {age % 60} min' if age >= 60 else f'{age} min'
         link = i['url']
-        return f'<li><a href="{e(link)}">{e(i["title"])}</a>: {e(i["what"])} <small>(waiting {wait})</small></li>'
+        down = '' if i.get('reachable', True) else '; its machine is not answering, the page comes back when it does'
+        return f'<li><a href="{e(link)}">{e(i["title"])}</a>: {e(i["what"])} <small>(waiting {wait}{down})</small></li>'
     long_keys = {i['key'] for i in data['long']}
     fresh = [i for i in data['items'] if i['key'] not in long_keys]
     out = f'<!doctype html><html class="grill-base"><meta charset="utf-8"><title>Waiting on you</title>{STYLE}<h1>Waiting on you</h1>'

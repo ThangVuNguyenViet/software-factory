@@ -263,8 +263,9 @@ def tick(config, state: Path) -> int:
             if isinstance(err, workers.OrcaError) and workers.REMOTE_DOWN.search(str(err)):
                 # #727, #728: a machine's Orca that does not answer is a wait, like a machine ssh cannot reach (#606); never a fix issue
                 say(task, 'wait', why=f'held: the Orca on {task.machine or "its machine"} does not answer; looked at again next tick')
-                kept[task.id] = {'fp': fp, 'quiet': False, 'waiting': WAITING[waiting_before:]}
+                kept[task.id] = {'fp': fp, 'quiet': False, 'waiting': keep_listed(waiting_before, before, err)}
                 continue
+            kept[task.id] = {'fp': None, 'quiet': False, 'waiting': keep_listed(waiting_before, before, err)}    # checked again next tick
             say(task, 'error', why=str(err))
             code = 1
             if not isinstance(err, (ledger.GhError, ledger.GateRefused)):     # a refusal is the guard working; gh is what filing needs
@@ -272,6 +273,7 @@ def tick(config, state: Path) -> int:
                 failed(task, got if got and got.transient else fixes.tick_error(str(err)), str(err), None, config, state, quiet=True)
         except Exception as err:      # noqa: BLE001 -- one task's bug never stops the tick for the others (#622); filed once by signature
             text = f'{type(err).__name__}: {err}\n' + ''.join(traceback.format_exception(type(err), err, err.__traceback__)[-4:])
+            kept[task.id] = {'fp': None, 'quiet': False, 'waiting': keep_listed(waiting_before, before, err)}
             say(task, 'error', why=text[:600])
             code = 1
             failed(task, fixes.tick_error(f'{type(err).__name__}: {err}'), text, None, config, state, quiet=True)
@@ -287,6 +289,16 @@ def tick(config, state: Path) -> int:
         keep_pages(state, tasks)
         tidy_pages(state, tasks)
     return code
+
+
+def keep_listed(waiting_before: int, before: dict, err) -> list:
+    """The task's lines on this tick's waiting list after its tick failed: what it listed before failing, else its lines from the tick
+    before (#764), put back on the list."""
+    if len(WAITING) > waiting_before:
+        return WAITING[waiting_before:]
+    carried = still_listed(before.get('waiting') or [], err)
+    WAITING.extend(carried)
+    return carried
 
 
 def redirects(tasks, state: Path) -> None:
@@ -314,6 +326,7 @@ def keep_pages(state: Path, tasks) -> None:
         for done in pagekeeper.keep(state, None, items, {t.id for t in tasks}):
             print(json.dumps(done), file=sys.stderr, flush=True)
             gate.log(state, 'page-keep', **{k: v for k, v in done.items() if k != 'action'})
+        askpage.set_reachable(state, {i['key']: i['reachable'] for i in items if 'reachable' in i})   # #764: what the probe saw
     except Exception as err:        # noqa: BLE001 -- the keeper never stops the tick
         print(f'dispatch: page keeper: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
 
@@ -1249,13 +1262,16 @@ def open_for_owner(task, gate, state: Path):
     page = {'grill': task.artifacts.get('grill-page'), 'merge': task.artifacts.get('review-page'),
             'prototype': task.artifacts.get('preview-link')}.get(gate)
     if not page:
-        return None, False
+        return None, False, True
+    url = None
     try:
         url = served_url(task, page, state) if gate == 'merge' else focus.page_url(page) if gate == 'prototype' else page
         opened = focus.focus(state, task, gate, url, task.machine if gate in ('grill', 'prototype') else None)
     except focus.FocusError as err:
+        # #764: the page still waits on the owner while its machine does not answer; it stays listed (marked unreachable) at the url
+        # it was opened at, so the page keeper keeps trying it and Needs you keeps its item (7 Dec 2026: 14 brother-vm pages dropped)
         say(task, 'focus-failed', gate=gate, why=str(err))
-        return None, False, False
+        return url or focus.opened_url(state, task, gate), False, False
     return url, bool(opened), True
 
 
@@ -1271,8 +1287,10 @@ def gate_line(task, gate: str, url, reachable: bool):
 
 
 def still_listed(before: list, err) -> list:
-    """STUB(#764)"""
-    return []
+    """#764: a task's tick that failed before its gate (its machine's Orca does not answer, a tunnel failed, a bug) lists what it listed the
+    tick before: its pages still wait on the owner. Marked unreachable when the failure says the machine does not answer."""
+    down = isinstance(err, focus.FocusError) or (isinstance(err, workers.OrcaError) and bool(workers.REMOTE_DOWN.search(str(err))))
+    return [{**line, 'reachable': False} if down else dict(line) for line in before or []]
 
 
 def issue_links(task) -> list:
