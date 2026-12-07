@@ -55,5 +55,10 @@ resume: { warm_minutes: 60, small_context_tokens: 50000 }   # ADR 0014, for non-
 sync:   # git checkouts (software-factory itself) are never synced: each machine pulls them, and rsync -L turned their symlinks into folders. #578: the Mac is the source; each tick copies these to every other machine (rsync, by content), doctor reports what differs
   - ~/AGENTS.md
   - ~/.agents/skills
+# ADR 0035 item 11 (owner, 7 Dec 2026): what the sweep (libexec/proc-reap, run by `dispatch sweep` on each machine's timer) never ends,
+# as regexes on a process's command line: Orca's server, the dispatcher loop, GOD's router, ssh tunnels, cloudflared, Postgres, Docker.
+# Page servers on the waiting list are held by the holds, not by this list.
+sweep:
+  allow: ['orca-server|orcad|/orca/', 'bin/dispatch', 'god-router|[.]pi/router/', '(^|/)ssh( |$)|sshd|autossh', 'cloudflared', 'postgres', 'docker|containerd']
 retro: { sample: 5 }   # #561: on merge about one task in five gets a retro worker (friction always); 0 turns it off; dispatcher/retro.py
 judge: { sample: 5 }   # #660 (Warp's scorers, 10-25%): on merge about one task in five gets the judge; its outliers start a retro; 0 turns it off; dispatcher/judge.py

@@ -2,6 +2,7 @@
 with --check on every machine in dispatcher.yaml and fixes drift (like dispatcher/sync.py); `dispatch doctor` shows what differs. No model call.
 
 Per machine: Pi extensions (symlinks from ~/.pi/agent/extensions into hooks/pi), the Claude Code git-guardrail hook in ~/.claude/settings.json,
+the sweep's timer (ADR 0035: a systemd user timer or a launchd agent running `dispatch sweep`),
 ~/AGENTS.md and the skills present (copied by dispatcher/sync.py, not here).
 Per repo in dispatcher.yaml (the machine's checkout, ~/Workspace/<name>): the AGENTS.md SDLC block (reported only: it is fixed by the
 sdlc-sync PR, ADR 0018), a test's throwaway author `t <t@t>` in the clone's own .git/config (sf#768, removed), hooks/pre-push and hooks/prepare-commit-msg (#662: marks agent commits), /worktrees/ in .git/info/exclude, Orca worktree base <repo>/worktrees (orca project setup-update).
@@ -258,8 +259,58 @@ def grill_css_items(sf: Path) -> List[Item]:
     return [('review/grill.css', f'differs from {theirs}', None)]
 
 
+SWEEP_UNIT = 'sf-sweep'                      # ADR 0035 item 7: each machine sweeps itself every 10 minutes (dispatcher/reap.py)
+SWEEP_LABEL = 'com.software-factory.sweep'
+
+
+def sweep_command(sf: Path) -> List[str]:
+    return [sys.executable, str(sf / 'bin' / 'dispatch'), 'sweep']
+
+
 def sweep_items(sf: Path) -> List[Item]:
-    return []
+    """The sweep's timer: a systemd user timer on Linux, a launchd agent on the Mac. It runs `dispatch sweep` every 10 minutes, with the
+    PATH sf-install ran with (orca, gh, ps, lsof)."""
+    path = os.environ.get('PATH', '/usr/bin:/bin')
+    if sys.platform == 'darwin':
+        import plistlib
+        plist = Path('~/Library/LaunchAgents').expanduser() / f'{SWEEP_LABEL}.plist'
+        log = str(Path('~/.orca/bots/god/sweep.log').expanduser())
+        want = plistlib.dumps({'Label': SWEEP_LABEL, 'ProgramArguments': sweep_command(sf), 'RunAtLoad': True, 'StartInterval': 600,
+                               'StandardOutPath': log, 'StandardErrorPath': log, 'EnvironmentVariables': {'PATH': path}})
+        if plist.exists() and plist.read_bytes() == want:
+            return []
+
+        def fix_plist():
+            plist.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(['launchctl', 'bootout', f'gui/{os.getuid()}', str(plist)], capture_output=True, check=False)
+            plist.write_bytes(want)
+            done = subprocess.run(['launchctl', 'bootstrap', f'gui/{os.getuid()}', str(plist)], capture_output=True, text=True, check=False)
+            if done.returncode:
+                raise RuntimeError((done.stderr or done.stdout).strip()[:200])
+        return [('sweep timer', 'missing' if not plist.exists() else 'old', fix_plist)]
+    import shutil
+    if not shutil.which('systemctl'):
+        return [('sweep timer', 'no systemd on this machine: run `dispatch sweep` from cron every 10 minutes', None)]
+    units = Path('~/.config/systemd/user').expanduser()
+    service = (f'[Unit]\nDescription=software-factory sweep (ADR 0035)\n\n[Service]\nType=oneshot\nEnvironment=PATH={path}\n'
+               f'ExecStart={" ".join(sweep_command(sf))}\n')
+    timer = (f'[Unit]\nDescription=software-factory sweep every 10 minutes (ADR 0035)\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=10min\n'
+             f'Unit={SWEEP_UNIT}.service\n\n[Install]\nWantedBy=timers.target\n')
+    files = {units / f'{SWEEP_UNIT}.service': service, units / f'{SWEEP_UNIT}.timer': timer}
+    same = all(f.exists() and f.read_text() == text for f, text in files.items())
+    enabled = same and subprocess.run(['systemctl', '--user', 'is-enabled', f'{SWEEP_UNIT}.timer'], capture_output=True, check=False).returncode == 0
+    if enabled:
+        return []
+
+    def fix_units():
+        units.mkdir(parents=True, exist_ok=True)
+        for f, text in files.items():
+            f.write_text(text)
+        for cmd in (['daemon-reload'], ['enable', '--now', f'{SWEEP_UNIT}.timer']):
+            done = subprocess.run(['systemctl', '--user', *cmd], capture_output=True, text=True, check=False)
+            if done.returncode:
+                raise RuntimeError((done.stderr or done.stdout).strip()[:200])
+    return [('sweep timer', 'missing' if not same else 'not enabled', fix_units)]
 
 
 # ---- per repo
@@ -361,7 +412,7 @@ def has_setup(repo: Path) -> bool:
 
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
-    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *automation_items(), *god_items(sf), *node_items(sf), *grill_css_items(sf)]
+    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *automation_items(), *god_items(sf), *node_items(sf), *grill_css_items(sf), *sweep_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:
         items += repo_items(slug, setups, error)
