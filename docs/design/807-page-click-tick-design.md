@@ -41,10 +41,14 @@ that means "this process cannot coordinate" is never filed as a fix issue.
 
 ## Locked decisions
 
-Filled in from the owner's answers on the page (q1, q2). Recommended, pending his answer:
+Owner, 7 Dec 2026, on the grill page (send 1: q1 A, q2 A, q3 Approve spec; in chat: "agree"):
 
-1. **q1: a click is recorded where it lands and carried out by the loop, woken at once** (recommended A).
-2. **q2: an Orca "not from a live terminal" refusal stops that tick and files nothing** (recommended A).
+1. **q1 A: the page records the answer and wakes the loop, which carries it out within seconds.** Rejected: B, the page borrows the
+   loop's Orca identity (Orca fences two processes on one identity, consumer_fenced); C, record only and wait for the next round
+   (2 to 5 minutes today, #774).
+2. **q2 A: an Orca "not from a live terminal" refusal stops that round, says why in its output and files nothing.** Rejected: B, keep
+   filing a fix issue (it is the wrong process, not a fault in the task).
+3. **q3: Approve spec.**
 
 ## Interfaces and seams
 
