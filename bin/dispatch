@@ -291,6 +291,7 @@ def tick(config, state: Path) -> int:
         if not dryrun.active():
             clean_outbox(state)
         askpage.write_waiting(state, list(WAITING))
+        needsyou.write_links(state, tasks)      # sf#786: GOD's router links each task's item to its live session and PR
         keep_pages(state, tasks)
         tidy_pages(state, tasks)
     return code

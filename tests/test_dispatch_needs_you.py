@@ -80,6 +80,15 @@ class Sync(unittest.TestCase):
         self.assertEqual(needsyou.refs(task(('ctx_design', 'design'))), ['dispatch:ctx_design'])
         self.assertEqual(needsyou.refs(task((ledger.PENDING, 'design'))), [])
 
+    def test_a_ref_orca_keeps_refusing_is_dropped_and_the_others_stay_linked(self):
+        needsyou.write_links(self.state, [task(('ctx_gone', 'build'), pr=12)])
+        (self.state / 'items.json').write_text(json.dumps({'a/b#7': '44'}))
+        for _ in range(needsyou.GIVE_UP):
+            ops = needsyou.plan(self.state)
+            needsyou.applied(self.state, [{**o, 'ok': True, 'linked': ['pr:a/b#12'], 'unlinked': ['dispatch:ctx_gone']} for o in ops])
+            self.assertEqual([o['links'] for o in ops], [['dispatch:ctx_gone']] if _ else [['dispatch:ctx_gone', 'pr:a/b#12']])
+        self.assertEqual(needsyou.plan(self.state), [])
+
     def test_a_failed_op_stays_planned(self):
         askpage.write_waiting(self.state, [{'key': 'merge:a/b#3', 'task': 'a/b#3', 'title': 'x', 'url': 'u', 'what': 'review and merge'}])
         ops = needsyou.plan(self.state)
