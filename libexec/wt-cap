@@ -1,13 +1,26 @@
 #!/usr/bin/env python3
-"""wt-cap: keeps a machine under its worktree cap by deleting worktrees whose PR has merged (ADR 0011, item 172, sf#521).
+"""wt-cap: keeps a machine under its worktree cap by deleting finished worktrees (ADR 0011, item 172, sf#521; ADR 0030, sf#701).
 
-  wt-cap [--repo DIR] [--cap N] [--dry-run] [--orca]
+  wt-cap [--repo DIR] [--cap N] [--dry-run] [--orca] [--state DIR] [--hold TASK_OR_PATH ...]
+  wt-cap --open-task SELECTOR [--environment E]
 
-A worktree is deleted only when ALL hold: its branch's PR is merged on GitHub, `git status` is empty, and `git log @{u}..` is empty
-(a branch whose upstream was deleted after the merge counts as pushed when its HEAD is already in the default branch).
-Anything else is refused with the reason on its own line, never deleted: uncommitted files, unpushed commits, no merged PR, no
-upstream and not in the default branch. The main worktree and the one you run it from are never touched.
---save-leftovers DIR: a worktree whose PR has merged but which still has uncommitted files (a worker's leftovers) is deleted too,
+A dispatcher task's workspace (the folder Orca names <repo>-<n>-<role>, or a branch <prefix>/<repo>-<n>-<role>) is judged by its task,
+not its branch (ADR 0030): while issue #n is open it is refused as "task #n open" (a design session's workspace lives until its
+tracker closes, since its number is the tracker's), and a task whose state cannot be read is kept. A workspace that a waiting owner
+page or question points at (its task, or a page's session folder inside it) is refused as "page waits", even when the issue was
+closed by mistake (carehub#1135). The pages are read from the dispatcher's state (--state, default $DISPATCH_STATE or
+~/.orca/bots/god: waiting.json, owner-pages.json and the open asks) and from each --hold (a task id owner/repo#n, or a path).
+Any other worktree goes only when its branch's PR is merged on GitHub. Either way it must also be clean: `git status` empty and
+`git log @{u}..` empty (a branch whose upstream was deleted after the merge counts as pushed when its HEAD is already in the default
+branch). Anything else is refused with the reason on its own line, never deleted: uncommitted files, unpushed commits, no merged
+PR, no upstream and not in the default branch. The main worktree and the one you run it from are never touched.
+--open-task SELECTOR: the hooks' check (hooks/claude/git-guardrail, hooks/pi/git-guardrail.ts) before a hand removal. SELECTOR is
+an `orca worktree rm` selector (path:, name:, branch:, id:, issue:, identity:, folder:) or a bare path; --environment names the
+machine. A folder here is read by its name and branch, and `orca worktree show` (WT_CAP_ORCA replaces it) resolves any selector to its
+folder, branch and repo, on another machine too. Prints "<owner/repo#n>\t<checkout>" and exits 0 when it is an open (or unreadable) task's workspace;
+exits 1, printing nothing, otherwise. The repos come from the checkout's origin, else dispatcher.yaml (WT_CAP_REPOS overrides).
+--save-leftovers DIR: a finished worktree (task closed, or PR merged) that still has uncommitted files (a worker's leftovers), and no
+unpushed commits, is deleted too,
 after its changes are saved to DIR/<branch>-<time>.patch (git diff HEAD, untracked files included): the owner's rule is that a
 task's worktree goes as soon as its PR merges (4 Dec 2026), and nothing is lost.
 --dry-run prints `would delete` lines and changes nothing. --cap N (default WT_CAP, else 12) makes it report `over cap` when the
@@ -18,8 +31,14 @@ WT_CAP_GH replaces the gh binary (tests). Exit 0 always except 2 when DIR is not
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TASK_NAME = re.compile(r'^(?P<name>.+)-(?P<n>\d+)-(?P<role>[a-z][a-z-]*)$')
+CLOSED_LEFTOVERS = ('uncommitted files, PR merged', 'uncommitted files, task closed')
 
 
 def git(cwd, *args):
@@ -57,20 +76,160 @@ def pr_merged(repo, branch):
         return False
 
 
-def judge(repo, path, branch, base):
-    """None when the worktree may go, else the one-line reason it stays."""
+def origin_repo(repo):
+    """'owner/name' from the checkout's origin url (github.com:owner/name.git, https://github.com/owner/name, /x/owner/name.git)."""
+    url = git(repo, 'remote', 'get-url', 'origin').stdout.strip()
+    m = re.search(r'([^/:]+)/([^/:]+?)(?:\.git)?/?$', url)
+    return f'{m.group(1)}/{m.group(2)}' if m else None
+
+
+def known_repos():
+    """The dispatcher's repos ('owner/name'), from WT_CAP_REPOS (comma list) or dispatcher.yaml's `repos:` list."""
+    if os.environ.get('WT_CAP_REPOS') is not None:
+        return [r.strip() for r in os.environ['WT_CAP_REPOS'].split(',') if r.strip()]
+    try:
+        text = (ROOT / 'dispatcher.yaml').read_text()
+    except OSError:
+        return []
+    block = re.search(r'^repos:\n((?:[ \t]+-.*\n)+)', text, re.M)
+    return re.findall(r'-\s*([\w.-]+/[\w.-]+)', block.group(1)) if block else []
+
+
+def tasks_of(repos, *names):
+    """The task ids ('owner/repo#n') that folder or branch names point at: <repo>-<n>-<role>, the repo one of `repos`."""
+    by_name = {r.split('/')[1]: r for r in repos if '/' in r}
+    out = []
+    for name in names:
+        m = TASK_NAME.match((name or '').rsplit('/', 1)[-1])
+        if m and m.group('name') in by_name:
+            task = f'{by_name[m.group("name")]}#{m.group("n")}'
+            if task not in out:
+                out.append(task)
+    return out
+
+
+STATES = {}
+
+
+def task_state(task):
+    """'open' | 'closed' | None (could not read it) for 'owner/repo#n', from the issue on GitHub; once per run."""
+    if task not in STATES:
+        repo, _, n = task.partition('#')
+        try:
+            done = subprocess.run([os.environ.get('WT_CAP_GH', 'gh'), 'issue', 'view', n, '-R', repo, '--json', 'state'],
+                                  capture_output=True, text=True, check=False, timeout=60)
+            state = json.loads(done.stdout).get('state', '') if done.returncode == 0 else ''
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            state = ''
+        STATES[task] = {'OPEN': 'open', 'CLOSED': 'closed'}.get(state)
+    return STATES[task]
+
+
+def inside(child, parent):
+    child, parent = os.path.realpath(os.path.expanduser(child)), os.path.realpath(parent)
+    return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
+
+
+def judge(repo, path, branch, base, task_state=task_state, holds=(), repos=None):
+    """None when the worktree may go, else the one-line reason it stays. A dispatcher task's workspace is judged by its task (ADR 0030):
+    kept while the task is open or unreadable, or while a waiting page or question (`holds`: task ids and paths) points at it."""
     if not branch:
         return 'detached HEAD'
+    tasks = tasks_of(repos if repos is not None else list(filter(None, [origin_repo(repo)])), os.path.basename(path), branch)
+    for task in tasks:
+        state = task_state(task)
+        if state is None:
+            return f'task {task} state unknown'
+        if state == 'open':
+            return f'task #{task.partition("#")[2]} open'
+    if any(h in tasks or ('#' not in h and inside(h, path)) for h in holds):
+        return 'page waits'
     if git(path, 'status', '--porcelain').stdout.strip():
-        return 'uncommitted files, PR merged' if pr_merged(repo, branch) else 'uncommitted files'
+        if git(path, 'rev-parse', '--verify', '-q', '@{u}').returncode == 0 and git(path, 'log', '@{u}..').stdout.strip():
+            return 'uncommitted files and unpushed commits'    # the saved patch holds only the files, so this one is never forced
+        if tasks:
+            return CLOSED_LEFTOVERS[1]
+        return CLOSED_LEFTOVERS[0] if pr_merged(repo, branch) else 'uncommitted files'
     if git(path, 'rev-parse', '--verify', '-q', '@{u}').returncode == 0:
         if git(path, 'log', '@{u}..').stdout.strip():
             return 'unpushed commits'
     elif not base or git(path, 'merge-base', '--is-ancestor', 'HEAD', base).returncode != 0:
         return 'unpushed commits (no upstream)'
-    if not pr_merged(repo, branch):
+    if not tasks and not pr_merged(repo, branch):
         return 'PR not merged'
     return None
+
+
+def state_holds(state):
+    """What the dispatcher's waiting list holds (dispatcher/wtcap.py#holds); nothing when this machine has no such state folder."""
+    if not Path(os.path.expanduser(state)).is_dir():
+        return []
+    sys.path.insert(0, str(ROOT))
+    from dispatcher import wtcap
+    return wtcap.holds(Path(os.path.expanduser(state)))
+
+
+def orca_show(selector, environment=None):
+    """(path, branch, 'owner/name' or None) of the workspace Orca resolves SELECTOR to, on this machine or `environment`; None when it
+    resolves nothing (then `orca worktree rm` removes nothing either)."""
+    try:
+        done = subprocess.run([os.environ.get('WT_CAP_ORCA', 'orca'), 'worktree', 'show', '--worktree', selector, '--json',
+                               *(['--environment', environment] if environment else [])], capture_output=True, text=True, check=False, timeout=60)
+        wt = json.loads(done.stdout or '{}').get('result', {}).get('worktree') or {}
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+        return None
+    if not wt.get('path'):
+        return None
+    project = str(wt.get('projectId') or '')
+    return wt['path'], str(wt.get('branch') or '').removeprefix('refs/heads/'), project.split(':', 1)[1] if project.startswith('github:') else None
+
+
+def open_task(selector, environment=None):
+    """(task id, checkout) when SELECTOR (an `orca worktree rm` selector or a path) is the workspace of an open dispatcher task, or of
+    one whose state cannot be read; else None. A folder on this machine is read by its folder name and branch; Orca resolves what the
+    selector names (issue:, identity:, folder:, a folder on another machine) to its folder, branch and repo."""
+    kind, sep, value = selector.partition(':')
+    if not sep or kind not in ('path', 'name', 'branch', 'id', 'issue', 'identity', 'folder'):
+        kind, value = 'path', selector
+    if kind == 'id':
+        kind, value = 'path', value.rpartition('::')[2]
+    if not value:
+        return None
+    names, repos, checkout = [], known_repos(), None
+    if kind in ('name', 'branch'):
+        names.append(value)
+    if kind == 'path':
+        names.append(os.path.basename(value.rstrip('/')))
+        here = not environment or environment == 'local'
+        if here and os.path.isdir(value) and git(value, 'rev-parse', '--git-dir').returncode == 0:
+            names.append(git(value, 'branch', '--show-current').stdout.strip())
+            common = git(value, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip()
+            checkout = os.path.dirname(common) if common.endswith('.git') else None
+            mine = origin_repo(value)
+            repos = [mine] + [r for r in repos if r != mine] if mine else repos
+    shown = orca_show(selector, environment)
+    if shown:
+        path, branch, project = shown
+        names += [os.path.basename(path.rstrip('/')), branch]
+        cased = next((r for r in repos if project and r.lower() == project.lower()), project)
+        repos = [cased] + [r for r in repos if r != cased] if cased else repos
+    for task in tasks_of(repos, *names):
+        if task_state(task) != 'closed':
+            return task, checkout or f'~/Workspace/{task.split("/")[1].partition("#")[0]}'
+    return None
+
+
+def remove(repo, path, branch, force, orca):
+    """Delete one judged worktree, through Orca when `orca` (its sessions go with it), else git; (deleted, line to print)."""
+    if orca:    # the session goes with the worktree (owner, 4 Dec: clean both as soon as the work is merged)
+        done = subprocess.run([os.environ.get('WT_CAP_ORCA', 'orca'), 'worktree', 'rm', '--worktree', f'path:{path}', *(['--force'] if force else [])],
+                              capture_output=True, text=True, check=False)
+        if done.returncode == 0 and not os.path.exists(path):
+            return True, f'deleted {path} ({branch}) and its Orca session'
+    done = git(repo, 'worktree', 'remove', *(['--force'] if force else []), path)  # a dirty tree only after its leftovers are saved
+    if done.returncode:
+        return False, f'refuse {path} ({branch}): {done.stderr.strip()}'
+    return True, f'deleted {path} ({branch})'
 
 
 def save_leftovers(path, branch, folder):
@@ -93,7 +252,17 @@ def main():
     ap.add_argument('--orca', action='store_true', help='remove through `orca worktree rm`, which also stops the worktree\'s Orca sessions; '
                     'falls back to git when Orca refuses')
     ap.add_argument('--save-leftovers', metavar='DIR', help='delete a merged worktree with uncommitted files after saving them to DIR')
+    ap.add_argument('--state', default=os.environ.get('DISPATCH_STATE') or '~/.orca/bots/god',
+                    help='the dispatcher state whose waiting pages and questions hold their workspaces')
+    ap.add_argument('--hold', action='append', default=[], metavar='TASK_OR_PATH', help='a waiting page\'s task (owner/repo#n) or folder')
+    ap.add_argument('--open-task', metavar='SELECTOR', help='exit 0 and print the task when SELECTOR is an open task\'s workspace')
+    ap.add_argument('--environment', help='with --open-task: the machine the folder is on')
     args = ap.parse_args()
+    if args.open_task:
+        found = open_task(args.open_task, args.environment)
+        if found:
+            print('\t'.join(found))
+        return 0 if found else 1
     top = git(args.repo, 'rev-parse', '--show-toplevel')
     if top.returncode:
         print(f'wt-cap: {args.repo} is not a git repository', file=sys.stderr)
@@ -101,13 +270,15 @@ def main():
     here = os.path.realpath(top.stdout.strip())
     items = worktrees(args.repo)
     base = default_ref(args.repo)
+    holds = args.hold + state_holds(args.state)
+    repos = list(filter(None, [origin_repo(args.repo)]))
     left = len(items)
     for path, branch in items[1:]:
         if os.path.realpath(path) == here:
             print(f'keep {path}: current worktree')
             continue
-        why = judge(args.repo, path, branch, base)
-        force = why == 'uncommitted files, PR merged' and bool(args.save_leftovers)
+        why = judge(args.repo, path, branch, base, holds=holds, repos=repos)
+        force = why in CLOSED_LEFTOVERS and bool(args.save_leftovers)
         if force and not args.dry_run:
             saved = save_leftovers(path, branch, args.save_leftovers)
             print(f'saved {path} leftovers to {saved}')
@@ -120,21 +291,9 @@ def main():
             print(f'would delete {path} ({branch})')
             left -= 1
         else:
-            done = None
-            if args.orca:    # the session goes with the worktree (owner, 4 Dec: clean both as soon as the work is merged)
-                orca = subprocess.run([os.environ.get('WT_CAP_ORCA', 'orca'), 'worktree', 'rm', '--worktree', f'path:{path}',
-                                       *(['--force'] if force else [])],
-                                      capture_output=True, text=True, check=False)
-                if orca.returncode == 0 and not os.path.exists(path):
-                    print(f'deleted {path} ({branch}) and its Orca session')
-                    left -= 1
-                    continue
-            done = git(args.repo, 'worktree', 'remove', *(['--force'] if force else []), path)  # a dirty tree only after its leftovers are saved
-            if done.returncode:
-                print(f'refuse {path} ({branch}): {done.stderr.strip()}')
-            else:
-                print(f'deleted {path} ({branch})')
-                left -= 1
+            deleted, line = remove(args.repo, path, branch, force, args.orca)
+            print(line)
+            left -= deleted
     if left > args.cap:
         print(f'over cap: {left} worktrees, cap {args.cap}')
     return 0

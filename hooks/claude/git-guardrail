@@ -6,12 +6,18 @@ Blocked (exit 2, owner 2026-12-03): git reset --hard and git branch -D. A push t
 git checkout . / git restore ., git push --force or -f. An agent may commit, push its branch and force-push it with
 --force-with-lease after a rebase. Only git commands are read, at command positions (start, or after ; && || | and newlines), so a
 commit message or a heredoc that mentions one is never caught.
+
+Also blocked (exit 2, ADR 0030, sf#701): `orca worktree rm` and `git worktree remove` on an open dispatcher task's workspace. Hand
+sweeps removed carehub#1135's and sf#629's workspaces while their tasks were open; the dispatcher's cleanup removes a workspace once
+its task closes. `libexec/wt-cap --open-task` judges the folder (GUARDRAIL_WT_CAP replaces it in tests); any other removal runs.
 """
 
 import json
 import os
 import shlex
+import subprocess
 import sys
+from pathlib import Path
 
 OPERATORS = {';', '&', '&&', '|', '||', '\n', '(', ')', ';;', '|&'}
 GLOBAL_WITH_VALUE = {'-C', '-c', '--git-dir', '--work-tree', '--namespace'}
@@ -35,6 +41,56 @@ def commands(text):
             current.append(token)
     if current:
         yield current
+
+
+def program(words):
+    """The command's program name and its words after it, past leading VAR=value assignments."""
+    while words and '=' in words[0] and words[0].split('=')[0].isidentifier():
+        words = words[1:]
+    return (os.path.basename(words[0]), words[1:]) if words else (None, [])
+
+
+def option(words, name):
+    """The value of --name V or --name=V among words, or None."""
+    for i, word in enumerate(words):
+        if word == name and i + 1 < len(words):
+            return words[i + 1]
+        if word.startswith(name + '='):
+            return word.split('=', 1)[1]
+    return None
+
+
+def removal(words, cwd):
+    """(selector, machine) when this command removes a workspace (`orca worktree rm`, `git worktree remove`), else None."""
+    name, rest = program(words)
+    if name == 'orca' and rest[:2] == ['worktree', 'rm']:
+        selector = option(rest, '--worktree')
+        return (selector, option(rest, '--environment')) if selector else None
+    if name != 'git':
+        return None
+    base = cwd
+    while rest and rest[0].startswith('-'):
+        if rest[0] == '-C' and len(rest) > 1:
+            base = os.path.join(base, rest[1])
+        rest = rest[2:] if rest[0] in GLOBAL_WITH_VALUE else rest[1:]
+    if rest[:2] != ['worktree', 'remove']:
+        return None
+    paths = [w for w in rest[2:] if not w.startswith('-')]
+    return ('path:' + os.path.normpath(os.path.join(base, paths[0])), None) if paths else None
+
+
+def open_task_refusal(selector, machine):
+    """The block message when the selector is an open dispatcher task's workspace, else None."""
+    tool = os.environ.get('GUARDRAIL_WT_CAP') or str(Path(__file__).resolve().parent.parent.parent / 'libexec' / 'wt-cap')
+    try:
+        done = subprocess.run([tool, '--open-task', selector, *(['--environment', machine] if machine else [])],
+                              capture_output=True, text=True, check=False, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 0 or '\t' not in done.stdout:
+        return None
+    task, repo = done.stdout.strip().split('\t', 1)
+    return f'workspace of open task {task}; the cleanup removes it when the task closes: libexec/wt-cap --repo {repo} --orca'
 
 
 def git_args(words):
@@ -70,11 +126,20 @@ def refusal(args):
 
 def main():
     try:
-        command = json.load(sys.stdin).get('tool_input', {}).get('command') or ''
-    except ValueError:
+        payload = json.load(sys.stdin)
+        command, cwd = payload.get('tool_input', {}).get('command') or '', payload.get('cwd') or os.getcwd()
+    except (ValueError, AttributeError):
         return 0
     blocked = None
     for words in commands(command):
+        if words[0] == 'cd' and len(words) > 1:      # `cd <workspace> && git worktree remove .`
+            cwd = os.path.join(cwd, os.path.expanduser(words[1]))
+            continue
+        removing = removal(words, cwd)
+        workspace = removing and open_task_refusal(*removing)
+        if workspace:
+            print(f'Blocked: {workspace}.', file=sys.stderr)
+            return 2
         found = refusal(git_args(words))
         if not found:
             continue

@@ -30,7 +30,7 @@
                                                                a fresh session after a lost primary thread is briefed from it, the PR and git
   dispatch event [--file F]                                    one piece of mail or a nudge from the router (text on stdin): worker_done is recorded and a tick runs;
                                                                prints {"handled": true|false}; false = needs GOD's judgement (ask, escalation, decision_gate, owner text)
-  dispatch review-serve <owner/repo#n> --head SHA              serve the task's review page on localhost with Merge, Send back and Hold buttons (started by a tick)
+  dispatch page-event <session>                                handle a review or ask page's saved clicks (run by the page server on each click; the tick handles any left)
   dispatch review-answer <owner/repo#n> --head SHA --choice merge|send-back|hold [--note T]
                                                                what a button does: merge records approved:merge and merges at that head (a moved head is refused),
                                                                send-back sends the note to the primary thread, hold records it
@@ -45,10 +45,12 @@
   dispatch session "<owner request>" [--repo R] [--machine M]   GOD's walkthroughs, deep dives and research: one worker in the caller's (GOD's chat) Run,
                                                                briefed in his words, opened for him in Orca; no issue, steps or gates (sessions.jsonl)
   dispatch session-open <id> --url URL                         the session's page opens in the owner's Chrome
-  dispatch file-change "<what>" --repo R --from <session|ctx> [--file F]   a change out of a session becomes a step:grill issue (prints its url);
+  dispatch file-change "<what>" --repo R --from <session|ctx> [--file F] [--blocked-by #N]   a change out of a session becomes a step:grill issue (prints its url);
                                                                the product repos' pre-push hook (libexec/push-guard) refuses any other push
   dispatch dream [--pending|--brief|--done]                    the nightly "GOD dream" automation: --pending is its precheck (exit 0 only on new owner
                                                                feedback), --brief its prompt, --done stamps the run (dispatcher/feedback.py)
+  dispatch metrics [--since 7d] [--tasks]                       #652: per-repo metrics (Warp's four numbers, flow efficiency, first-time-right) and the biggest problems, JSON
+  dispatch weekly                                              #652: write the weekly metrics page now, file its three problems as step:grill issues, open it
   dispatch judge-record <owner/repo#n> --efficiency L --spec-fit L --efficiency-why T --spec-fit-why T [--worker CTX]
                                                                the sampled judge's labels for a merged task (dispatcher/judge.py, #660): kept in
                                                                <state>/judge.jsonl; a wasteful or off-spec label starts a retro once
@@ -82,6 +84,7 @@ import argparse
 import fcntl
 import json
 import re
+import socket
 import shutil
 import os
 import sys
@@ -89,16 +92,18 @@ import time
 import traceback
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askpage, pagekeeper, bench, askrelay, checks, classify, dryrun, feedback, gate, judge, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, pages, place, prs, retro, reviewsession, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askgrill, askpage, pagekeeper, bench, askrelay, checks, classify, dryrun, feedback, gate, judge, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, metrics, pages, place, prs, retro, reviewsession, weekly, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
     raise SystemExit(1)
 from dispatcher import doctor  # noqa: E402
 from dispatcher import stack  # noqa: E402
+from dispatcher import resume  # noqa: E402
 
 
 TASK_ACTIONS = {}    # task id -> [(action, why)] said this tick, for the change gate
@@ -168,6 +173,11 @@ def housekeeping(config, root: Path, dry_run: bool = False) -> None:
         outcomes_and_trust(config, root)    # outcome checks a day and a week after each merge; earned autonomy
     except (ledger.GhError, OSError) as err:
         print(f'dispatch: outcomes: {err}', file=sys.stderr, flush=True)
+    try:    # sf#652: the weekly metrics page and its three problems, only where the dispatcher's loop runs (the owner's Mac)
+        if host.fresh(root) and weekly.run(config, root, ask_argv(root), small_max=_critic_small_max()):
+            print(json.dumps({'action': 'weekly-metrics'}))
+    except Exception as err:        # noqa: BLE001 - the metrics never stop housekeeping
+        print(f'dispatch: weekly: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
     try:
         if wiki.run(config, root):          # #562: GOD's memory wiki is linted once a week, as code
             print(json.dumps({'action': 'wiki-lint'}))
@@ -213,6 +223,8 @@ def tick(config, state: Path) -> int:
         return 0
     code = 0
     now = time.time()
+    if not dryrun.active():
+        handle_clicks(config, state)        # #717: a click the page server's hook did not handle is handled here, before the tasks are read
     data = {} if dryrun.active() else gate.load(state)
     full = dryrun.active() or gate.full_due(data, now)
     tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache')
@@ -222,6 +234,7 @@ def tick(config, state: Path) -> int:
     TASK_ACTIONS.clear()
     rows = gate.orca_rows(config)
     heads = gate.pr_heads(sorted({t.repo for t in tasks if t.artifacts.get('pr')})) if rows is not None else {}
+    redirects(tasks, state)
     folded = fold_new(tasks, state, config)
     folded |= intake(tasks, state, config, folded)
     parents = ledger.trackers(tasks)      # a /to-tickets parent whose children are filed is a tracker, not a task
@@ -241,12 +254,17 @@ def tick(config, state: Path) -> int:
         counts['changed'] += before.get('fp') != fp
         waiting_before = len(WAITING)
         try:
-            code |= tick_task(task, config, state, tasks)
+            code |= tick_task(task, config, state, tasks, rows)
             said = TASK_ACTIONS.get(task.id, [])
             # a wait on something outside the task (a machine to free up, a critic decision in a file) is never quiet
             quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits')) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
+            if isinstance(err, workers.OrcaError) and workers.REMOTE_DOWN.search(str(err)):
+                # #727, #728: a machine's Orca that does not answer is a wait, like a machine ssh cannot reach (#606); never a fix issue
+                say(task, 'wait', why=f'held: the Orca on {task.machine or "its machine"} does not answer; looked at again next tick')
+                kept[task.id] = {'fp': fp, 'quiet': False, 'waiting': WAITING[waiting_before:]}
+                continue
             say(task, 'error', why=str(err))
             code = 1
             if not isinstance(err, (ledger.GhError, ledger.GateRefused)):     # a refusal is the guard working; gh is what filing needs
@@ -267,7 +285,25 @@ def tick(config, state: Path) -> int:
             clean_outbox(state)
         askpage.write_waiting(state, list(WAITING))
         keep_pages(state, tasks)
+        tidy_pages(state, tasks)
     return code
+
+
+def redirects(tasks, state: Path) -> None:
+    """The owner reopened an issue the dispatcher closed and labelled it separate (sf#686): his redirect is recorded once against the
+    route or fold guess it corrects, for the replay bench."""
+    if dryrun.active():
+        return
+    for i, task in enumerate(tasks):
+        if not (task.separate and not task.workers and task.step == 'grill'):
+            continue
+        row = routemod.record_redirect(state, task)
+        if row is None:
+            continue
+        try:
+            tasks[i] = ledger.record_artifacts(task, {'redirect-recorded': row['redirect_of']})
+        except ledger.GhError as err:
+            say(task, 'error', why=f'redirect: {err}')
 
 
 def keep_pages(state: Path, tasks) -> None:
@@ -287,7 +323,7 @@ def fold_new(tasks, state: Path, config=None) -> set:
     (fold.py). Returns the folded ids; a gh failure leaves the issue to run as its own task."""
     done, known_in = set(), {}
     pr_files = lambda t: prs.facts(t.repo, t.artifacts['pr']).get('files', []) if t.artifacts.get('pr') else ()
-    for task in [t for t in tasks if fold.is_new(t)]:
+    for task in [t for t in tasks if fold.is_new(t, tasks)]:
         try:
             known = known_in.setdefault(task.repo, fold.tracked(task.repo))
             hit = fold.target(task, [t for t in tasks if t.id not in done], lambda t: [f.get('path', f) if isinstance(f, dict) else f for f in pr_files(t)],
@@ -327,7 +363,7 @@ def intake(tasks, state: Path, config, skip=frozenset()) -> set:
     facts and guidance, when its repo has an open design session: one cheap call, recorded with its reason. Returns the ids sent to a
     session (closed here); the rest start their own design session."""
     out = set()
-    for task in [t for t in tasks if t.id not in skip and routemod.needs_intake(t)]:
+    for task in [t for t in tasks if t.id not in skip and routemod.needs_intake(t, tasks)]:
         rows = [r for r in routemod.open_sessions([t for t in tasks if t.id != task.id], task.repo, workers.status_or_gone,
                                                   warm_minutes=config.warm_minutes)]
         if not rows or dryrun.active():
@@ -395,9 +431,68 @@ def stack_upkeep(task, tasks, state: Path):
         return task
     ref = task.implementor
     if ref is not None:
-        workers.message(task, ref, f'{task.id}: the stack base changed', up.text, state)
+        tell(task, ref, f'{task.id}: the stack base changed', up.text, state, 'stack')
     say(task, f'stack-{up.kind}', dispatch=ref.dispatch if ref else None)
     return ledger.record_artifacts(task, up.artifacts)
+
+
+def tell(task, ref, subject: str, text: str, state: Path, kind: str) -> None:
+    """A message to a running worker (the text goes in a brief file, as every send does)."""
+    msg = Path(state) / 'briefs' / f'{task.repo.replace("/", "__")}-{task.number}-{kind}.md'
+    msg.parent.mkdir(parents=True, exist_ok=True)
+    msg.write_text(text)
+    workers.send(ref, subject[:140], msg, task_id=task.id)
+
+
+PROSE = 'prose-linked-'
+
+
+def link_prose(task, tasks, config, state: Path, starting: bool = False):
+    """ADR 0030: a dependency written in words (the body, a person's or a session's comment) becomes GitHub's blocked-by link before any
+    build starts (`starting`: the tick is about to start it, maybe moved to build this very tick), so ADR 0028 waits or stacks on it like
+    any other edge. A build already running is told once; when the blocker is ready it gets the stack message, and its merge waits for
+    the blocker (stack.merge_waits)."""
+    step = config.step(task.step)
+    if not (starting or (step and step.role == 'build') or task.artifacts.get('pr')):
+        return task
+    ref = task.implementor if task.implementor and task.implementor.dispatch != ledger.PENDING else None
+    live = None
+    for on in stack.prose_blockers(task, ledger.gh):
+        via = stack.link(task, on, ledger.gh)
+        if via == 'section':
+            task = replace(task, body=stack.section_body(task.body, on, task.repo))
+        task = ledger.record_artifacts(task, {f'{PROSE}{on}': via})
+        told = False
+        if ref is not None and not starting:
+            if live is None:
+                try:
+                    live = workers.status_or_gone(ref).live
+                except workers.OrcaError:
+                    live = False
+            if live:
+                try:
+                    tell(task, ref, f'{task.id}: it now depends on {on}',
+                         f'Task {task.id}: its issue names {on} as a dependency, and the dispatcher linked it as blocked by {on} (ADR 0030). '
+                         f'When {on}\'s PR is ready you get a message to merge its branch and base your PR on it; this PR\'s merge waits '
+                         f'until {on} is merged.\n', state, 'prose-link')
+                    task = ledger.record_artifacts(task, {f'prose-told-{on}': '1'})
+                    told = True
+                except workers.OrcaError as err:
+                    say(task, 'error', why=f'could not tell {ref.dispatch} about {on}: {str(err)[:200]}')
+        say(task, 'link', on=on, via=via, told=told)
+    if ref is not None and not starting and not task.artifacts.get('stack-on') and any(k.startswith(PROSE) for k in task.artifacts):
+        plan = stack.plan(task, tasks, ledger.gh)        # the blocker of a running build became ready: stack on it now
+        if plan.kind == 'stack':
+            task = ledger.record_artifacts(task, stack.artifacts(plan))
+            pr = stack.pr_of(task)
+            try:
+                tell(task, ref, f'{task.id}: stack on {plan.on}', stack.brief(task) + (
+                    f'Your PR #{pr} is open already: merge origin/{plan.branch} into your branch and run `gh pr edit {pr} -R {task.repo} '
+                    f'--base {plan.branch}`.\n' if pr else ''), state, 'stack')
+            except workers.OrcaError as err:
+                say(task, 'error', why=f'could not tell {ref.dispatch} to stack on {plan.on}: {str(err)[:200]}')
+            say(task, 'stack', on=plan.on, branch=plan.branch, dispatch=ref.dispatch)
+    return task
 
 
 def merge_fails_key(task) -> str:
@@ -492,6 +587,9 @@ def guess_fold(task, tasks, known, state: Path):
     got = classify.ask(state, task.id, 'fold', classify.fold_prompt(task, candidates)) or {}
     pick = next((t for t in candidates if str(t.number) == str(got.get('task'))), None)
     task = ledger.record_artifacts(task, {'fold-guess': f'#{pick.number}' if pick else 'none', 'fold-guess-why': str(got.get('why') or 'no answer')[:300]})
+    # kept with the routing decisions, so the replay bench asks it again and the owner's reopen with `separate` corrects it (sf#686)
+    routemod.record(state, f'{task.title}\n{task.body}', task.repo, pick.number if pick else 'new', str(got.get('why') or 'no answer'),
+                    f'fold guess of #{task.number}', facts=routemod.fold_facts(candidates), kind='fold')
     said(task, 'classify', what='fold', answer=pick.id if pick else 'none')
     return ((pick, {f'the same change ({fmt.clip(str(got.get("why") or ""), 120)})'}) if pick else None), task
 
@@ -561,12 +659,12 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
         print(json.dumps({'action': 'fix-failed', 'why': str(err)[:300]}), flush=True)
 
 
-def start_pending(task, role, step, machine, config, state, patch_id=None, cold=False):
+def start_pending(task, role, step, machine, config, state, patch_id=None, cold=False, why=''):
     """Pending first (it carries the chosen machine): a crash or a failed gh write after worker-start leaves "pending", never a
     second start."""
     task = ledger.record_worker(task, ledger.WorkerRef(ledger.PENDING, None, machine, role, step))
     try:
-        ref = workers.start(task, role, step, config.worker_for(role), machine, config.runs.get(machine), state, cold)
+        ref = workers.start(task, role, step, config.worker_for(role), machine, config.runs.get(machine), state, cold, why)
     except workers.OrcaError:
         ledger.drop_pending(task, role, step)
         raise
@@ -593,6 +691,10 @@ def _raw_config(config_path=None) -> dict:
         return yaml.safe_load(Path(config_path or steps.default_config_path()).read_text()) or {}
     except (OSError, yaml.YAMLError):
         return {}
+
+
+def _critic_small_max() -> int:
+    return int((_raw_config(CONFIG_PATH).get('critic') or {}).get('small_max_lines') or 150)
 
 
 def change_kind(task) -> str:
@@ -863,15 +965,90 @@ def page_root(page) -> Path:
     return root.parent if root.suffix == '.html' else root
 
 
+def page_hook(state: Path, config_path=None) -> list:
+    """The command a page server runs on every saved click (#717): `dispatch page-event`, the session folder appended."""
+    argv = [sys.executable, str(Path(__file__).resolve())]
+    if config_path or CONFIG_PATH:
+        argv += ['--config', str(config_path or CONFIG_PATH)]
+    return argv + ['--state', str(state), 'page-event']
+
+
 def served_url(task, page, state: Path, config_path=None) -> str:
-    """ADR 0021: a page with an index.html is served on localhost with the answer buttons; anything else opens as a file."""
+    """ADR 0021: a page with an index.html is served on localhost with the answer buttons; anything else opens as a file. No listener
+    process (#717): the page server runs `page-event` on each click, and the tick handles any click left over."""
     root = page_root(page)
     if not task.head or not (root / 'index.html').is_file():
         return focus.page_url(page)
-    argv = [sys.executable, str(Path(__file__).resolve()), '--state', str(state)]
-    if config_path or CONFIG_PATH:
-        argv += ['--config', config_path or CONFIG_PATH]
-    return reviewsession.ensure(state, task, root, task.head, argv + ['review-serve', task.id, '--head', task.head])
+    return reviewsession.ensure(state, task, root, task.head, page_hook(state, config_path), prepare=lambda session: open_in_orca_for(task, session))
+
+
+def open_in_orca_for(task, session: Path) -> None:
+    """The Open in Orca button switches to the worker that built the PR."""
+    ref = primary_ref(task)
+    if ref is None:
+        return
+    try:
+        st = workers.status(ref)
+    except workers.OrcaError:
+        return
+    where = st.workspace or ''
+    if st.terminal:
+        reviewsession.record_terminal(session, st.terminal, '' if ref.machine == 'local' else ref.machine,
+                                      where.split('::', 1)[1] if '::' in where else '')
+
+
+def page_event(config, state: Path, session: Path, wait: bool = True, who=None) -> int:
+    """One page session's saved clicks, handled now (#717): run by the page server on every Send, and by the tick for any it left.
+    A review session calls answer_review / comment_on_review; an ask session calls answer_ask. Plain code, no model call."""
+    who = reviewsession.who(session) or who or {}
+    if who.get('kind') == 'review':
+        task = SimpleNamespace(repo=who['task'].partition('#')[0], number=who['task'].partition('#')[2])
+        reviewsession.handle_pending(session, thread_file(state, task),
+                                     lambda choice, note: answer_review(config, state, who['task'], who['head'], choice, note),
+                                     lambda anchor, text: comment_on_review(config, state, who['task'], anchor, text), wait=wait)
+        return 0
+    if who.get('kind') == 'ask':
+        ask = askpage.load(state, who.get('ask') or '')
+        if ask is not None:
+            askgrill.pump(state, ask, lambda i, l, t: answer_ask(config, state, i, l, t), wait=wait)
+        return 0
+    print(f'dispatch: page-event: {session} is not a dispatcher page', file=sys.stderr)
+    return 2
+
+
+def handle_clicks(config, state: Path) -> None:
+    """The tick's backstop (#717): every click saved on a review or ask page and not yet handled is handled now (a server that crashed,
+    a hook that failed), and the worker's replies on the issue reach the review page's thread. A failure is said, never the tick's."""
+    for got in reviewsession.current(state):
+        session = Path(got.get('session') or '')
+        if not got.get('session') or not (session / 'state.json').exists():
+            continue
+        try:
+            task = SimpleNamespace(repo=got['task'].partition('#')[0], number=got['task'].partition('#')[2])
+            thread = thread_file(state, task)
+            reviewsession.sync_replies(session, thread, lambda: pull_replies(got['task'], thread), wait=False)
+            page_event(config, state, session, wait=False, who={'kind': 'review', 'task': got['task'], 'head': got.get('head')})
+        except Exception as err:      # noqa: BLE001 -- one page never stops the others or the tick
+            print(f'dispatch: review page {got.get("task")}: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
+    try:
+        askgrill.pump_all(state, lambda i, l, t: answer_ask(config, state, i, l, t))
+    except Exception as err:          # noqa: BLE001
+        print(f'dispatch: ask pages: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
+
+
+def tidy_pages(state: Path, tasks) -> None:
+    """A review page whose task left the merge gate is stopped, and the tick stops every page server no one waits on (#717)."""
+    at_gate = {t.id for t in tasks if t.step == 'merge-gate'}
+    keep = set()
+    for got in reviewsession.current(state):
+        if got.get('task') and got['task'] not in at_gate:
+            repo, _, number = got['task'].partition('#')
+            reviewsession.stop(state, SimpleNamespace(repo=repo, number=number))
+        elif got.get('session'):
+            keep.add(str(got['session']))
+    keep |= {str(askgrill.session_dir(state, a)) for a in askpage.open_asks(state)}
+    for session in reviewsession.reap(state, keep):
+        print(json.dumps({'action': 'page-stop', 'session': session}), file=sys.stderr, flush=True)
 
 
 def answer_review(config, state: Path, task_id: str, head: str, choice: str, note: str) -> dict:
@@ -887,7 +1064,8 @@ def answer_review(config, state: Path, task_id: str, head: str, choice: str, not
         return {'ok': False, 'error': 'The PR has a new commit since this page was built. Reload after the new page opens.'}
     try:
         if choice == 'merge':
-            ledger.record_approval(task, 'merge', 'Merge (review page)', 'owner', config)
+            if 'merge' not in task.approvals:       # a click handled again after a crash records nothing twice (#717)
+                ledger.record_approval(task, 'merge', 'Merge (review page)', 'owner', config)
             tick(config, state)
             return {'ok': True, 'message': 'Merging.'}
         if choice == 'send-back':
@@ -997,37 +1175,6 @@ def open_worker(config, task_id: str) -> dict:
     return {'ok': True, 'message': 'Opened in Orca.'}
 
 
-def review_serve(config, state: Path, task_id: str, head: str) -> int:
-    """The review page's listener: a grill-with-ui session in review mode (#610). It starts grill-with-ui's server on the session, then
-    reads the page's events (plain code, no model call) until the owner's answer is accepted."""
-    repo, _, _ = task_id.partition('#')
-    task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
-    if task is None or not task.artifacts.get('review-page'):
-        return 2
-    page = page_root(task.artifacts['review-page'])
-    session = reviewsession.create(state, task, page, head)
-    ref = primary_ref(task)
-    if ref is not None:         # the Open in Orca button switches to the worker that built the PR
-        try:
-            st = workers.status(ref)
-            where = st.workspace or ''
-            if st.terminal:
-                reviewsession.record_terminal(session, st.terminal, '' if ref.machine == 'local' else ref.machine,
-                                              where.split('::', 1)[1] if '::' in where else '')
-        except workers.OrcaError:
-            pass
-    served = reviewsession.start_server(session)
-    reviewsession.announce(state, task, served['url'], head, page, session)
-    thread = thread_file(state, task)
-    reviewsession.run(session, thread,
-                      lambda choice, note: answer_review(config, state, task_id, head, choice, note),
-                      lambda anchor, text: comment_on_review(config, state, task_id, anchor, text),
-                      on_pull=lambda: pull_replies(task_id, thread))
-    reviewsession.kill_server(session)
-    reviewsession.stop(state, task)
-    return 0
-
-
 def open_for_owner(task, gate, state: Path):
     """ADR 0021: the page is ready, so it opens on the Mac at once, once per url. A failed open is said and tried again next tick.
     Returns the page's url (opened now or before; None without a page), for the waiting list, and whether it opened now."""
@@ -1055,7 +1202,14 @@ def owner_asks(task, state: Path) -> None:
     """#605: what waits on the owner and has no page of its own becomes a one-question page: a task stopped with needs:owner (the rework cap,
     or an adopted item held for him), and a question a worker put on the issue with `dispatch ask`."""
     if task.stopped:
-        if task.returns:
+        cap = float(_raw_config(CONFIG_PATH).get('max_spend_usd') or 0)
+        if cap and task.spend_usd >= cap:      # #652: the spend cap (Warp's circuit breaker)
+            askpage.create(state, f'stopped:{task.id}', 'stopped', f'Send back or close "{fmt.clip(task.title, 90)}"?',
+                           askpage.options_of(['Send back | the spend count starts again', 'Hold | leave it stopped', 'Close | drop the task']),
+                           f'Stopped: its sessions spent ${task.spend_usd:.2f} since the last reset, over the ${cap:g} cap '
+                           f'(max_spend_usd in dispatcher.yaml). Each session\'s figure is on its last state comment on the issue.',
+                           task.id, task.title, issue_links(task), extra={'about': askpage.about(task)})
+        elif task.returns:
             shown = ''.join(f'\n- {fmt.clip(fmt.scrub(r.splitlines()[0]), 120)}' for r in task.returns[-3:])
             askpage.create(state, f'stopped:{task.id}', 'stopped', f'Send back or close "{fmt.clip(task.title, 90)}"?',
                            askpage.options_of(['Send back | the count starts again', 'Hold | leave it stopped', 'Close | drop the task']),
@@ -1085,7 +1239,22 @@ def prototype_ask(task, state: Path) -> None:
                    extra={'step': task.step, 'about': askpage.about(task), 'visual_url': task.artifacts.get('preview-link')})
 
 
-def tick_task(task, config, state, tasks=()) -> int:
+def resume_lost(task, kind, config, state) -> int:
+    """sf#702 (ADR 0030): the worker the task waits on is lost. One fresh worker of its role starts on its machine (where the grill
+    session folder is), briefed from the issue and told to drain the page's unread answers first; it replaces the lost one in the block,
+    so the next tick finds it and starts nothing. The issue gets one line, which counts toward the rework cap."""
+    old = resume.active(task, config)
+    if not reach.probe(old.machine)[0]:
+        say(task, 'wait', why=f'held: the {old.role} worker is lost and {old.machine} does not answer; resumed when it does')
+        return 0
+    task, ref = start_pending(task, old.role, task.step, old.machine, config, state, cold=True, why=resume.why(task, old, kind))
+    task = ledger.promote(task, ref, old)
+    ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', resume.line(old, ref, kind))
+    say(task, 'resume-lost', role=old.role, machine=old.machine, dispatch=ref.dispatch, replaces=old.dispatch, why=kind)
+    return 0
+
+
+def tick_task(task, config, state, tasks=(), rows=None) -> int:
     if task.error:
         say(task, 'error', why=task.error)
         return 1
@@ -1100,6 +1269,7 @@ def tick_task(task, config, state, tasks=()) -> int:
     if not dryrun.active():
         owner_asks(task, state)
         task = stack_upkeep(task, tasks, state)
+        task = link_prose(task, tasks, config, state)
     primary = task.primary if task.primary and task.primary.dispatch != ledger.PENDING else None
     primary_status = workers.status_or_gone(primary) if primary else None
     if primary_status and primary_status.awaiting_agent:
@@ -1116,6 +1286,11 @@ def tick_task(task, config, state, tasks=()) -> int:
         say(task, 'stuck', role=primary.role, machine=primary.machine)
         failed(task, fixes.stuck(primary.role, primary.machine), prompt, primary, config, state, quiet=True)
         return 0
+    over_spend = bool(config.max_spend_usd) and task.spend_usd >= config.max_spend_usd     # #652's spend cap, like the rework cap
+    if not (task.stopped or task.held or over_spend) and len(task.returns) < config.max_rework:    # at a cap next_action stops it for the owner
+        kind = resume.lost(task, config, rows, workers.status_or_gone)
+        if kind:
+            return resume_lost(task, kind, config, state)
     for _ in range(len(config.steps) + 1):
         task = read_pr(task)
         if task.ui and 'prototype' not in task.approvals:     # the PR changes UI files and no prototype was approved
@@ -1133,7 +1308,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             say(task, 'move', to=act.to)
         elif isinstance(act, steps.Merge):
             ledger.require_merge_allowed(task, task.docs_only)
-            waits = stack.merge_waits(task, tasks)
+            waits = stack.merge_waits(task, tasks, ledger.gh)
             if waits:                   # the owner merges bottom-up (ADR 0028); his Merge stands and runs once the base merges
                 say(task, 'wait', why=waits)
                 return 0
@@ -1178,6 +1353,7 @@ def tick_task(task, config, state, tasks=()) -> int:
             return 0
         elif isinstance(act, steps.StartWorker):
             if act.role == 'build' and not task.artifacts.get('pr') and not task.artifacts.get('stack-on') and not dryrun.active():
+                task = link_prose(task, tasks, config, state, starting=True)   # ADR 0030: moved to build this tick, linked before it starts
                 plan = stack.plan(task, tasks, ledger.gh)      # ADR 0028: a blocked ticket starts when its blocker is ready, stacked on it
                 if plan.kind == 'wait':
                     say(task, 'wait', why=plan.why)
@@ -1561,6 +1737,7 @@ def main(argv=None) -> int:
     ap_fc.add_argument('--from', dest='origin', required=True, help='the session or worker it came from (session id, ctx_..., or a note)')
     ap_fc.add_argument('--file', action='append', default=[], help='notes or a screenshot to attach (a path; repeat for more)')
     ap_fc.add_argument('--parent', type=int, default=None, help='a design session files an approved addition as a child of this tracker (ADR 0026)')
+    ap_fc.add_argument('--blocked-by', action='append', default=[], help='a ticket this one waits for (#N or owner/repo#N; repeat for more): GitHub\'s blocked-by link and a Blocked by section (ADR 0030)')
     ap_fc.add_argument('--route', help="GOD: the route id of its decision to start a new session (dispatch route --to new); intake then skips it")
     ap_fc.add_argument('--settled', action='store_true', help='the filing session already grilled it with the owner: it arrives approved (ADR 0026)')
     ap_fc.add_argument('--decided', default='', help="--settled: the owner's decisions, in his words, for the state comment")
@@ -1575,13 +1752,17 @@ def main(argv=None) -> int:
     ap_te.add_argument('--repo-dir', default='.', help='the PR branch checkout (default: here)')
     ap_te.add_argument('--base', help='the base commit (default: the merge base with origin/<the PR base branch>)')
     ap_te.add_argument('--out', help='where red.json and test-evidence.json go (default: $REVIEW_STAGING or ~/review-staging, <repo>-pr-<n>)')
-    ap_ny = sub.add_parser('needs-you', help="the waiting list mirrored to Orca's Needs you (GOD's router runs the plan in GOD's chat)")
+    ap_ny = sub.add_parser('needs-you', help="the waiting list mirrored to Orca's Needs you (GOD's router extension runs the plan on a file watch)")
     ap_ny.add_argument('--plan', action='store_true', help='print the item operations to run')
     ap_ny.add_argument('--pending', action='store_true', help='exit 0 only when there is something to sync (the automation precheck)')
     ap_ny.add_argument('--applied', action='store_true', help='record the results (JSON list on stdin)')
     ap_sos = sub.add_parser('sessions', help='the open design sessions, for GOD to route an idea (ADR 0026)')
     ap_sos.add_argument('--open', action='store_true', required=True)
     ap_sos.add_argument('--repo')
+    ap_metrics = sub.add_parser('metrics', help='#652: per-repo metrics and the biggest problems over a window, as JSON (no filing, no page)')
+    ap_metrics.add_argument('--since', default='7d', help='how far back: 24h, 7d, 30d')
+    ap_metrics.add_argument('--tasks', action='store_true', help='also print each task\'s per-step facts')
+    sub.add_parser('weekly', help='#652: write the weekly metrics page now, file its three problems and open it')
     ap_bench = sub.add_parser('bench', help='replay benchmarks: fixed past decisions asked again at pinned factory commits (#661)')
     ap_bench.add_argument('what', choices=['freeze', 'run', 'compare'])
     ap_bench.add_argument('--suite', default=str(Path(__file__).resolve().parent.parent / 'benchmarks' / 'replay.jsonl'))
@@ -1636,9 +1817,7 @@ def main(argv=None) -> int:
     ap_ready.add_argument('--session', help='the grill-with-ui session folder; round 1 on the page is enough')
     ap_event = sub.add_parser('event')
     ap_event.add_argument('--file')
-    ap_serve = sub.add_parser('review-serve')
-    ap_serve.add_argument('task')
-    ap_serve.add_argument('--head', required=True)
+    sub.add_parser('page-event').add_argument('session')
     ap_ans = sub.add_parser('review-answer')
     ap_ans.add_argument('task')
     ap_ans.add_argument('--head', required=True)
@@ -1736,16 +1915,19 @@ def main(argv=None) -> int:
                 pass
             try:
                 server = askpage.AskServer(root, lambda i, l, t: answer_ask(config, root, i, l, t),
-                                           lambda i: open_worker(config, (askpage.load(root, i) or {}).get('task') or ''), token, port or 0)
+                                           lambda i: open_worker(config, (askpage.load(root, i) or {}).get('task') or ''), token, port or 0,
+                                           hook=page_hook(root))
             except OSError:
                 server = askpage.AskServer(root, lambda i, l, t: answer_ask(config, root, i, l, t),
-                                           lambda i: open_worker(config, (askpage.load(root, i) or {}).get('task') or ''))
+                                           lambda i: open_worker(config, (askpage.load(root, i) or {}).get('task') or ''), hook=page_hook(root))
             server.run()
             return 0
         if args.cmd == 'event':
             return event(config, Path(args.state), Path(args.file).read_text() if args.file else sys.stdin.read())
-        if args.cmd == 'review-serve':
-            return review_serve(config, Path(args.state), args.task, args.head)
+        if args.cmd == 'page-event':
+            for name in ('GRILL_HOME', 'GRILL_SESSION'):    # the page server's own; a tick this click starts serves pages in the usual home
+                os.environ.pop(name, None)
+            return page_event(config, Path(args.state), Path(args.session))
         if args.cmd == 'review-answer':
             out = answer_review(config, Path(args.state), args.task, args.head, args.choice, args.note)
             print(json.dumps(out))
@@ -1756,12 +1938,30 @@ def main(argv=None) -> int:
             if task is None:
                 print(json.dumps({'ok': False, 'error': 'unknown task'}))
                 return 1
-            msg = reviewsession.thread_add(thread_file(Path(args.state), task), 'worker', args.text, '', args.to)
+            thread = thread_file(Path(args.state), task)
+            served = next((Path(g['session']) for g in reviewsession.current(Path(args.state))
+                           if g.get('task') == task.id and g.get('session') and Path(g['session'], 'state.json').exists()), None)
+            if served is None:
+                msg = reviewsession.thread_add(thread, 'worker', args.text, '', args.to)
+            else:           # the page on this machine shows it now, written under its lock; the tick does it for a VM's reply
+                with reviewsession.session_lock(served):
+                    msg = reviewsession.thread_add(thread, 'worker', args.text, '', args.to)
+                    reviewsession.sync_thread(served, thread)
             # the page is served on the Mac; a worker on brother-vm writes its own copy of the thread, so the reply also goes on the
             # issue, where the Mac's page picks it up (acceptance test, 4 Dec 2026) and a later session can read it (ADR 0023)
             ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body',
                       f'{REPLY_MARK} to={args.to or 0} -->\nReply on the review page: {args.text}')
             print(json.dumps({'ok': True, 'id': msg['id']}))
+            return 0
+        if args.cmd == 'metrics':
+            data = weekly.gather(config, Path(args.state), time.time(), small_max=_critic_small_max(), window=gate.parse_since(args.since))
+            if not args.tasks:
+                data.pop('facts')
+            print(json.dumps(data, indent=1, default=str))
+            return 0
+        if args.cmd == 'weekly':
+            path = weekly.run(config, Path(args.state), ask_argv(Path(args.state)), force=True, small_max=_critic_small_max())
+            print(json.dumps({'action': 'weekly-metrics', 'page': str(path)}))
             return 0
         if args.cmd == 'stats':
             print(json.dumps({**gate.stats(Path(args.state), gate.parse_since(args.since)), 'outcomes': outcome.per_repo(Path(args.state)),
@@ -1771,7 +1971,7 @@ def main(argv=None) -> int:
                                         for repo, kinds in trust.load(Path(args.state)).items()}}, indent=1))
             return 0
         if args.cmd == 'file-change':
-            out = sessions.file_change(Path(args.state), args.repo, args.change, args.origin, args.file, parent=args.parent,
+            out = sessions.file_change(Path(args.state), args.repo, args.change, args.origin, args.file, parent=args.parent, blocked_by=args.blocked_by,
                                        route=args.route or ('route_settled' if args.settled else None))
             if not out.get('ok'):
                 print(json.dumps(out))
@@ -1803,7 +2003,11 @@ def main(argv=None) -> int:
         if args.cmd == 'bench':
             return bench_cmd(config, Path(args.state), args)
         if args.cmd == 'replay-routes':
-            print(json.dumps(routemod.replay(Path(args.state), lambda text: classify.ask(Path(args.state), 'replay', 'route-replay', text)), indent=1))
+            result = routemod.replay(Path(args.state), lambda text: classify.ask(Path(args.state), 'replay', 'route-replay', text))
+            kept = Path(args.state) / 'state' / 'route-replay.json'     # #652: the weekly page shows the last score
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            kept.write_text(json.dumps({'at': time.time(), 'result': result}))
+            print(json.dumps(result, indent=1))
             return 0
         if args.cmd == 'route':
             if args.to == 'new':
@@ -1924,7 +2128,9 @@ def main(argv=None) -> int:
             print(json.dumps({'task': task.id, 'action': 'design-check', **got}))
             return 0
         if args.cmd == 'state':
-            ledger.write_state(task, args.at, args.decided, args.done, args.next_, args.notes)
+            where = task.primary.machine if task.primary else socket.gethostname()
+            ledger.write_state(task, args.at, args.decided, args.done, args.next_, args.notes,
+                               spend=metrics.session_spend(os.environ, where))
             print(json.dumps({'task': task.id, 'action': 'state', 'at': args.at}))
             return 0
         if args.cmd == 'verify-failed':

@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const REPO = new URL('..', import.meta.url).pathname
+process.env.GOD_NO_WATCH = '1'      // the Needs-you watch is tested in test_god_watch.mjs; here it would sync a temp home
 const OLD_TOOLS = ['spawn_worker', 'list_warm_workers', 'send_to_worker', 'god_bin']
 
 // A fake software-factory whose bin/dispatch records its argv and stdin and answers like the real one.
