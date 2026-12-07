@@ -24,6 +24,14 @@ ROOT = Path(__file__).resolve().parent.parent
 CANDIDATES = [sys.executable, 'python3', 'python3.13', 'python3.12', 'python3.11', 'python3.10', '/usr/bin/python3']
 
 
+# sf#768: a git hook exports GIT_DIR (and friends); a test's `git config` or `git init` in its temp repo then writes to the real repo
+# (21 Nov: test_ship_merge wrote user.name t, user.email t@t into the shared checkout's config). No test file inherits them.
+GIT_LOCATION = (
+    'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_PREFIX', 'GIT_NAMESPACE',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CEILING_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT',
+)
+
+
 PROBE = 'import sys, plistlib, xml.parsers.expat, unittest; assert sys.version_info >= (3, 11)'
 
 
@@ -77,7 +85,7 @@ def main(argv=None):
     python = working_python()
     shim = tempfile.mkdtemp(prefix='run-all-python-')
     os.symlink(python, os.path.join(shim, 'python3'))
-    env = {**os.environ, 'PATH': f'{shim}{os.pathsep}{os.environ["PATH"]}', 'PYTHONDONTWRITEBYTECODE': '1'}
+    env = {**{k: v for k, v in os.environ.items() if k not in GIT_LOCATION}, 'PATH': f'{shim}{os.pathsep}{os.environ["PATH"]}', 'PYTHONDONTWRITEBYTECODE': '1'}
     files = [p for p in sorted((ROOT / 'tests').glob('test_*.py')) if not args.names or any(n in p.stem for n in args.names)]
     started = time.time()
     with ThreadPoolExecutor(args.jobs) as pool:
