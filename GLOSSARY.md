@@ -100,6 +100,10 @@ _Avoid_: grill session (for a review page), page state
 The fact, read from git, that a test the PR adds failed at the commit that added it for the behaviour (not for a missing import or name) and passes at the head; the PR body's Red section names each test and its failing output.
 _Avoid_: test report, coverage
 
+**Time-out**:
+A test run stopped because it reached its time limit. It says the machine was busy as often as it says the test hangs, so it is never red evidence and never "fails at the head": it is run again once on a quieter machine, and a second one is a problem that says so (owner, 7 Dec 2026, sf#809).
+_Avoid_: timeout failure, hang, red
+
 **Delivery**:
 One batch of Orca mail handed to GOD's chat at once; it can hold several mails from several workers (a status mail never wakes anyone, so it rides along with the next mail that does). The dispatcher reads every mail in a delivery, in order (owner, 6 Dec 2026, sf#656).
 _Avoid_: message (for the whole batch)
