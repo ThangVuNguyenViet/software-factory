@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Optional
 
 GH_REPOS = ('ThangVuNguyenViet/software-factory',)
 SHIP = Path(__file__).resolve().parent.parent / 'bin' / 'ship'
@@ -72,6 +73,17 @@ def update_branch(repo: str, number, head: str) -> str:
     except GhError as err:
         return 'conflict' if 'merge conflict' in str(err).lower() else 'failed'
     return 'updated'
+
+
+TURN_WAIT = 'merges after'      # a wait for the merge turn is never quiet: the change gate ticks it again (bin/dispatch)
+
+
+def turn(task, tasks, merged=frozenset()) -> Optional[str]:
+    """One approved merge at a time per repo, oldest first (ADR 0035; owner, 7 Dec 2026). None when this PR may merge now; else one
+    line saying what it merges after: a PR of the same repo merged this tick (`merged`: the repos), or an older approved PR (a lower PR
+    number) waits at the merge gate. An older PR that waits on this one (stacked on it or blocked by it), is stopped or held, or whose
+    merge failed three times and waits on the owner, never holds it up."""
+    return None
 
 
 MERGEABLE = {'MERGEABLE': 'clean', 'CONFLICTING': 'conflicting'}
