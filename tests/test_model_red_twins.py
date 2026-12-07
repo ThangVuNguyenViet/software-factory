@@ -6,8 +6,8 @@ folder's before-config such as today.cfg), or {"tla": ..., "cfg": ...} for a bef
 folder that are themselves before-models, with why. For every rule this test checks, with TLC:
   - the checked config holds;
   - a twin exists, and TLC on it, checking that one rule only, reports it violated. A twin that breaks only another rule fails.
-Out of the scan: docs/research/ (sf-744-model's Guard is a design-session sketch no suite checks; docs/models/workspace's flow is
-models/workspace). TLC needs Java and tla2tools.jar (~/.dsh/tools; JAVA and TLA2TOOLS override them); without them the test skips."""
+Out of the scan: docs/research/, where a design session's sketch models live until they move under models/ (sf-744's Guard is now
+models/guard). TLC needs Java and tla2tools.jar (~/.dsh/tools; JAVA and TLA2TOOLS override them); without them the test skips."""
 
 import json
 import os
