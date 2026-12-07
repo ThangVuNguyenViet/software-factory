@@ -261,8 +261,7 @@ class MergeGate(Dispatch):
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page(), 'verified-patch': patch})]),
                   prs={'12': pr()})
         self.critic_decided(decision='big')
-        conflict = '#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n'
-        (self.bin / 'ship').write_text(conflict)
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         self.run_cli('tick')
         for n, (head, diff) in enumerate([(HEAD2, OTHER), ('c' * 40, OTHER.replace('x = 3', 'x = 4'))], 1):
             self.assertIn('step:build', self.labels())
@@ -275,11 +274,11 @@ class MergeGate(Dispatch):
             if n == 1:
                 done = self.run_cli('tick')         # build -> verify -> merge-gate with no critic; the merge conflicts again, a second hand-back
                 self.assertEqual([a['action'] for a in self.actions(done)], ['move', 'move', 'merge-conflict', 'resume-worker'], done.stdout)
-                (self.bin / 'ship').write_text(FAKE_TOOL)
+                self.merge_fails(None)
         done = self.run_cli('tick')
         self.assertNotIn('resume-worker', [a['action'] for a in self.actions(done)], done.stdout)
         self.assertIn('step:done', self.labels(), done.stdout)
-        self.assertEqual(self.calls('ship')[-1][4], 'c' * 40)
+        self.assertEqual(self.db()['merged_heads'][-1], 'c' * 40)
         sends = [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
         self.assertEqual(len(sends), 2)                         # the two conflict hand-backs, no critic request
 
@@ -290,14 +289,14 @@ class MergeGate(Dispatch):
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page(), 'verified-patch': patch})]),
                   prs={'12': pr()})
         self.critic_decided(decision='big')
-        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.merge_fails('Not merged: main conflicts with b in src/schema.ts.')
         self.run_cli('tick')
         db = self.db()
         db['prs']['12'] = pr(head=HEAD2, diff=OTHER)
         self.state_file.write_text(json.dumps(db))
         self.evidenced()
         self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
-        (self.bin / 'ship').write_text(FAKE_TOOL)
+        self.merge_fails(None)
         db = self.db()
         issue_ = db['issues'][0]
         issue_['labels'] = [l for l in issue_['labels'] if l['name'] != 'approved:merge']   # the owner looks again before merging
