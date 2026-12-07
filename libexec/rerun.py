@@ -25,6 +25,7 @@ import spill
 
 ROOT = Path(__file__).resolve().parent.parent
 EXIT_TIMED_OUT = 124
+SETUP_FAILED = 125  # the copy could not be made there (clone, fetch, ci.install): the next machine is tried
 SETUP_SECONDS = 900  # what the clone, the fetch and ci.install may take on top of the step's own limit
 
 
@@ -78,15 +79,17 @@ def remote_script(where, origin, name, sha, command, seconds, env, install):
     exports = ''.join(f'export {key}={q(value)}\n' for key, value in env.items())
     limit = max(1, round(seconds))
     watch = f'sleep {limit}; touch "$dir/timed-out"; kill -TERM -$pid; sleep 5; kill -KILL -$pid'
+    # `exec` makes the background job itself the group leader, so $! is the group the watcher ends (without it the job's subshell
+    # keeps $! and setsid's group is a child of it: the kill missed, sf#808 critic).
     return f"""# A process group of its own for the step and its watcher: setsid (Linux), else job control (macOS sh is bash).
-if command -v setsid >/dev/null 2>&1; then group() {{ setsid "$@"; }}; else set -m; group() {{ "$@"; }}; fi
+if command -v setsid >/dev/null 2>&1; then group() {{ exec setsid "$@"; }}; else set -m; group() {{ exec "$@"; }}; fi
 dir="$HOME/{where}"
 trap 'rm -rf "$dir"' EXIT
-cd "$dir" || exit 1
+cd "$dir" || exit {SETUP_FAILED}
 url=$(git -C "$HOME/Workspace/{name}" remote get-url origin 2>/dev/null) || url={q(origin)}
-git clone -q --no-checkout --reference-if-able "$HOME/Workspace/{name}" "$url" repo </dev/null || exit 1
-cd repo && git fetch -q ../head.bundle HEAD </dev/null && git checkout -q --detach {q(sha)} </dev/null || exit 1
-{exports}{f'sh -c {q(install)} </dev/null || exit 1' if install else ''}
+git clone -q --no-checkout --reference-if-able "$HOME/Workspace/{name}" "$url" repo </dev/null || exit {SETUP_FAILED}
+cd repo && git fetch -q ../head.bundle HEAD </dev/null && git checkout -q --detach {q(sha)} </dev/null || exit {SETUP_FAILED}
+{exports}{f'sh -c {q(install)} </dev/null || exit {SETUP_FAILED}' if install else ''}
 group sh -c {q(command)} </dev/null &
 pid=$!
 export pid dir
@@ -100,12 +103,10 @@ exit $code
 """
 
 
-def run_on(machine, command, seconds, env, install, base):
-    """Runs `command` on `machine` at this HEAD: (exit code, output). EXIT_TIMED_OUT when it ran out of time there too."""
+def run_on(machine, command, seconds, env, install, payload):
+    """Runs `command` on `machine` at this HEAD (`payload`, its bundle): (exit code, output); EXIT_TIMED_OUT when it ran out of time
+    there too; (None, why) when it could not run there."""
     ssh = shlex.split(os.environ.get('SHIP_SSH') or 'ssh -o BatchMode=yes -o ConnectTimeout=10')
-    payload = bundle(base)
-    if payload is None:
-        return None, 'git could not bundle HEAD'
     origin = git('remote', 'get-url', 'origin').stdout.strip()
     if not origin:
         return None, 'this checkout has no origin to clone on the other machine'
@@ -131,6 +132,8 @@ def run_on(machine, command, seconds, env, install, base):
         )
     except (OSError, subprocess.TimeoutExpired) as err:
         return EXIT_TIMED_OUT, f'{machine} did not answer in time: {err}'
+    if done.returncode == SETUP_FAILED:
+        return None, f'{machine} could not make its copy: {(done.stdout + done.stderr).strip()[-200:]}'
     return done.returncode, done.stdout + done.stderr
 
 
@@ -138,6 +141,10 @@ def elsewhere(command, seconds, env, install, base, gate=None):
     """Runs a timed-out step once more on the first other machine whose spawn gate allows. Returns what gate.json records:
     {'machine', 'exitCode', 'seconds'} after a run, or {'machine': None, 'why': ...} when it could not run anywhere."""
     gate = gate or spill.default_gate()
+    payload = bundle(base)
+    if payload is None:
+        print('ship: git could not bundle HEAD, so it is not run again elsewhere', flush=True)
+        return {'machine': None, 'why': 'git could not bundle HEAD'}
     said = []
     for machine in candidates(machines()):
         allowed, line = spill.ask_gate(gate, machine)
@@ -146,7 +153,7 @@ def elsewhere(command, seconds, env, install, base, gate=None):
             continue
         print(f'ship: running it again on {machine} ({line})', flush=True)
         started = time.time()
-        code, output = run_on(machine, command, seconds, env, install, base)
+        code, output = run_on(machine, command, seconds, env, install, payload)
         if code is None:
             said.append(output)
             continue
