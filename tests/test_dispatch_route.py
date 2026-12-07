@@ -172,7 +172,7 @@ class StaysOpen(Dispatch):
     def test_a_later_approval_is_filed_as_a_child_listed_on_the_tracker(self):
         self.seed(issue(**TRACKER, extra=[block([worker('grill', 'grill')])]))
         done = self.run_cli('file-change', 'Skip the scout for a seller with no site', '--repo', REPO, '--from', 'ctx_aaaaaaaaaaaa',
-                            '--parent', '20')
+                            '--parent', '20', '--blocked-by', 'none')
         self.assertEqual(done.returncode, 0, done.stderr)
         issues = self.db()['issues']
         child = max(issues, key=lambda i: i['number'])

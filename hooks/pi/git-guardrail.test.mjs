@@ -149,3 +149,49 @@ test('tool_call: an agent session is refused an open task\'s workspace', async (
     for (const k of Object.keys(env)) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
   }
 });
+
+// sf#744 (critic on PR #726): the removal runs only when the check answers "not a task's" (exit 1); any other answer, or none, refuses
+// it, for every selector form; the Python hook decides the same.
+function answeringWtCap() {
+  const dir = mkdtempSync(join(tmpdir(), 'wtcap-'));
+  const fake = join(dir, 'wt-cap');
+  writeFileSync(fake, `#!/bin/sh
+case "$FAKE_ANSWER" in
+  open) printf 'o/r#5\\t~/Workspace/r\\n'; exit 0;;
+  not) exit 1;;
+  cannot) echo 'cannot tell: orca worktree show failed (exit 1: Orca is not running)'; exit 3;;
+  crash) echo 'Traceback (most recent call last):' >&2; exit 2;;
+  notab) echo 'o/r#5'; exit 0;;
+esac
+exit 9
+`, { mode: 0o755 });
+  return (answer) => ({ GUARDRAIL_WT_CAP: answer === 'missing' ? join(dir, 'no-such-wt-cap') : fake, FAKE_ANSWER: answer });
+}
+
+const SELECTOR_FORMS = [
+  'orca worktree rm --worktree path:/w/x-build', 'orca worktree rm --worktree name:x-build', 'orca worktree rm --worktree branch:o/x-build',
+  'orca worktree rm --worktree id:repo-1::/w/x-build', 'orca worktree rm --worktree issue:5 --environment brother-vm',
+  'orca worktree rm --worktree identity:wt2:vm:abc', 'orca worktree rm --worktree folder:f1', 'git worktree remove x-build',
+  'cd /w/x-build && git worktree remove .', 'git -C /w worktree remove x-build',
+];
+const ANSWERS = { open: 'refused', not: 'runs', cannot: 'refused', crash: 'refused', notab: 'refused', missing: 'refused' };
+
+test("only a workspace that is not a task's runs; every other answer of the check refuses, in both hooks", () => {
+  const envFor = answeringWtCap();
+  for (const [answer, outcome] of Object.entries(ANSWERS)) {
+    for (const c of SELECTOR_FORMS) {
+      const env = envFor(answer);
+      const why = workspaceBlock(c, '/work', env);
+      assert.equal(why === null, outcome === 'runs', `${answer}: ${c}`);
+      const py = spawnSync(PYTHON_HOOK, { input: JSON.stringify({ tool_input: { command: c }, cwd: '/work' }), encoding: 'utf8', env: { ...process.env, ...env } });
+      assert.equal(py.status, outcome === 'runs' ? 0 : 2, `${answer}: ${c}`);
+      if (why) assert.ok(py.stderr.includes(why), `${answer}: ${c}: ${py.stderr}`);
+    }
+  }
+});
+
+test('cannot tell names what failed and the way on', () => {
+  const why = workspaceBlock('orca worktree rm --worktree issue:5 --environment brother-vm', '/work', answeringWtCap()('cannot'));
+  assert.equal(why, "Blocked: cannot tell whether issue:5 is an open task's workspace (orca worktree show failed (exit 1: Orca is not running)); " +
+    'retry, or leave it to the cleanup: libexec/wt-cap --repo <repo> --orca.');
+});

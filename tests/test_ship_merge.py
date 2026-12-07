@@ -252,7 +252,9 @@ class ShipMerge(unittest.TestCase):
 
 
 def git(*args, cwd):
-    done = subprocess.run(['git', *args], cwd=cwd, text=True, capture_output=True, check=False)
+    # sf#768: never the GIT_DIR a hook exported, so `git config user.name t` stays in the temp clone
+    env = {k: v for k, v in os.environ.items() if k not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE')}
+    done = subprocess.run(['git', *args], cwd=cwd, text=True, capture_output=True, check=False, env=env)
     if done.returncode:
         raise AssertionError(f'git {args}: {done.stderr}')
     return done.stdout.strip()

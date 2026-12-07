@@ -487,7 +487,7 @@ def _finished(session: Path) -> bool:
         return False
 
 
-# ---- while the PR is updated with main (ADR 0031, #709): Merge off, then back on the same page at the new head ----
+# ---- while the PR is updated with main (ADR 0031, #709; owner 7 Dec 2026: Merge stays on, never pinned to a head) ----
 UPDATING = 'Updating with main'
 
 
@@ -513,10 +513,10 @@ def hold(state: Path, task, text: str) -> bool:
         q = next(q for q in st['questions'] if q['id'] == QUESTION)
         if 'held' not in st:
             st['held'] = {'options': q['options'], 'rec': q.get('rec'), 'title': q.get('title'), 'body': q.get('body')}
-        st['intent'] = f'{UPDATING}: {text} Merge comes back here when the new head is verified.'
+        st['intent'] = f'{UPDATING}: {text}'
         q['title'] = f'{UPDATING}: PR #{task.artifacts.get("pr", "")}'.rstrip('#: ')
-        q['options'] = [o for o in st['held']['options'] if o.get('k') != LETTER['merge']]
-        q['rec'] = {'why': 'Merge is off while the PR is updated with main. Send back and Hold still work.'}
+        # owner, 7 Dec 2026: Merge stays on; a conflict fix is no change, so Merge merges once the update lands
+        q['rec'] = {'why': 'Merge still works: it merges as soon as the update with main lands.'}
     patch_state(Path(got['session']), fn)
     return True
 
@@ -535,8 +535,7 @@ def repin(state: Path, task, head: str) -> bool:
         q['options'] = held.get('options') or q['options']
         q['rec'] = held.get('rec') or q.get('rec')
         q['title'] = held.get('title') or q.get('title')
-        q['body'] = (f'{task.title}\n\nUpdated with main; the PR\'s own change is the same as on this page. Merge is pinned to the new '
-                     f'head `{head[:8]}`.')
+        q['body'] = (f'{task.title}\n\nUpdated with main; nothing else changed.')
         st['intent'] = ''
     patch_state(session, fn)
     _write(session / WHO_FILE, {**who(session), 'head': head})
