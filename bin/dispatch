@@ -277,6 +277,15 @@ def tick(config, state: Path) -> int:
             # a wait on something outside the task (a machine to free up, a critic decision in a file) is never quiet
             quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT, merge.TURN_WAIT)) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
+        except workers.WorkerGone as err:
+            # sf#837 (ADR 0041, Q3; #843, #844): Orca says the worker's run or workspace is gone; a fresh session, never a fix issue
+            kept[task.id] = {'fp': None, 'quiet': False, 'waiting': keep_listed(waiting_before, before, err)}
+            try:
+                replace_gone(task, err, config, state)
+            except (ledger.GhError, workers.OrcaError) as again:
+                say(task, 'error', why=str(again))
+                code = 1
+                failed(task, fixes.tick_error(str(again)), str(again), None, config, state, quiet=True)
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             if workers.own_run_refusal(err):
                 raise       # #703: a worker's tick reached a step only the dispatcher runs; never a fix issue, the loop ticks next
@@ -299,6 +308,8 @@ def tick(config, state: Path) -> int:
             say(task, 'error', why=text[:600])
             code = 1
             failed(task, fixes.tick_error(f'{type(err).__name__}: {err}'), text, None, config, state, quiet=True)
+    if not dryrun.active():
+        sweep_holds(config, state, tasks)
     woke = any(a not in gate.QUIET for said in TASK_ACTIONS.values() for a, _ in said)
     print(json.dumps({'action': 'tick', **counts, 'full': full, 'woke': woke}), file=sys.stderr, flush=True)    # one line per tick
     if not dryrun.active():
@@ -732,13 +743,13 @@ def merge_failed(task, err, config, state: Path):
         return task, False
     if not dryrun.active():
         askpage.create(state, f'merge-failed:{task.id}:{(task.head or "")[:12]}', 'merge-failed',
-                       f'The merge of "{fmt.clip(task.title, 80)}" failed three times. Try it again?',
+                       f'The merge of "{shown_title(task)}" failed three times. Try it again?',
                        askpage.options_of(['Retry | the merge runs again on the next tick',
                                            'Send back | the PR goes back to its build worker with the error',
                                            'Hold | it waits here']),
                        f'{"You approved the merge of" if "merge" in task.approvals else "The merge gate checked"} PR #{task.artifacts.get("pr")}. '
                        f'It failed three times in a row with:\n{fmt.scrub(why)[:400]}',
-                       task.id, task.title, issue_links(task), extra={'step': task.step, 'about': askpage.about(task), 'merge_key': key})
+                       task.id, shown_title(task), issue_links(task), extra={'step': task.step, 'about': askpage.about(task), 'merge_key': key})
     say(task, 'merge-failed', failures=count, why=why[:300])
     return task, False
 
@@ -852,6 +863,14 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
             workers.send(owner, f'Failed: {failure.summary}'[:140], body, task_id=task.id)
             say(task, 'fix-to-session', signature=failure.signature, dispatch=owner.dispatch)
         root = host.code_root()     # #654: a repeat of a failure whose fix merged but is not loaded yet files nothing
+        verdict, hold = fixes.check(config.home_repo, failure, log, task, Path(state), host.running_code(root), root)
+        if verdict == 'hold':       # sf#837 (ADR 0041, Q1): a change to the code it names is in flight; it files once that runs
+            info = {'signature': failure.signature, 'pr': hold.pr, 'merge': hold.merge}
+            if task is not None:
+                say(task, 'fix-held', **info)
+            else:
+                print(json.dumps({'action': 'fix-held', **info}), flush=True)
+            return
         number, how = fixes.file(config.home_repo, failure, log, task.id if task is not None else None, running=host.running_code(root),
                                  code_root=root, state=Path(state))
         info = {'signature': failure.signature, 'issue': number}
@@ -861,6 +880,41 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
             print(json.dumps({'action': f'fix-{how}', **info}), flush=True)
     except (ledger.GhError, workers.OrcaError, OSError) as err:
         print(json.dumps({'action': 'fix-failed', 'why': str(err)[:300]}), flush=True)
+
+
+def sweep_holds(config, state: Path, tasks) -> None:
+    """sf#837 (ADR 0041, Q2): each held tick error is decided again without the error: the PR closed unmerged or 2 days held files it,
+    a quiet day after the change runs drops it with one line. Never raises."""
+    try:
+        root = host.code_root()
+        running = host.running_code(root)
+        by_id = {t.id: t for t in tasks}
+        for verdict, failure, log, task_id in fixes.sweep(config.home_repo, Path(state), running, root):
+            if verdict == 'drop':
+                print(json.dumps({'action': 'fix-dropped', 'signature': failure.signature, 'task': task_id,
+                                  'why': 'a quiet day after the change it waited for runs'}), flush=True)
+                gate.log(state, 'fix-dropped', signature=failure.signature, task=task_id)
+                continue
+            number, how = fixes.file(config.home_repo, failure, log, task_id, running=running, code_root=root, state=Path(state))
+            task = by_id.get(task_id or '')
+            info = {'signature': failure.signature, 'issue': number, 'why': 'the hold ended'}
+            if task is not None:
+                say(task, f'fix-{how}', **info)
+            else:
+                print(json.dumps({'action': f'fix-{how}', **info}), flush=True)
+    except (ledger.GhError, workers.OrcaError, OSError) as err:
+        print(json.dumps({'action': 'fix-failed', 'why': str(err)[:300]}), flush=True)
+
+
+def replace_gone(task, err, config, state) -> None:
+    """sf#837 (ADR 0041, Q3): a gone worker (Orca: run not found, or its workspace removed) on a resume or a send is replaced by a
+    fresh session of its role on its machine, briefed from the issue (ADR 0023), in its place in the block; logged once for the weekly
+    count, no fix issue and no issue comment."""
+    old = next((w for w in task.workers if w.dispatch == err.ref.dispatch), err.ref)
+    task, ref = start_pending(task, old.role, task.step, old.machine, config, state, cold=True, why=resume.why(task, old, 'worker'))
+    task = ledger.promote(task, ref, old)
+    gate.log(state, 'worker-gone', task=task.id, role=old.role, machine=old.machine, replaces=old.dispatch, dispatch=ref.dispatch)
+    say(task, 'worker-gone', role=old.role, machine=old.machine, dispatch=ref.dispatch, replaces=old.dispatch, why=str(err)[:200])
 
 
 def start_pending(task, role, step, machine, config, state, patch_id=None, cold=False, why=''):
@@ -984,10 +1038,10 @@ def trusted_merge(task, config, state: Path):
         return task
     task = ledger.record_approval(task, 'merge', f'Merged without review: {task.repo} {kind} PRs are trusted (earned autonomy, the owner said Skip it)',
                                   'trust', config)
-    askpage.create(state, f'unreviewed:{task.id}', 'unreviewed', f'Merged without review: {fmt.clip(task.title, 90)}',
+    askpage.create(state, f'unreviewed:{task.id}', 'unreviewed', f'Merged without review: {shown_title(task)}',
                    askpage.options_of(['Keep | it stays merged', 'Revert | opens a revert PR (gh pr revert)']),
                    f'A {kind} PR in {task.repo}, merged after CI and a passing critic decision because you said to skip the review page for '
-                   f'this kind. It is listed here for a day.', task.id, task.title, issue_links(task), 0, True,
+                   f'this kind. It is listed here for a day.', task.id, shown_title(task), issue_links(task), 0, True,
                    extra={'pr': str(task.artifacts['pr']), 'repo': task.repo, 'until': time.time() + 24 * 3600})
     say(task, 'trusted-merge', kind=kind)
     return task
@@ -1332,7 +1386,7 @@ def send_back(config, state: Path, task, note: str):
     body.parent.mkdir(parents=True, exist_ok=True)
     body.write_text(note.strip() + '\n\n' + workers.with_task_id(task, 'Fix it on the same PR, rebuild the review page for the new head, '
                                                                     'then run worker-done again.\n'))
-    workers.send(ref, f'Sent back: {task.title}'[:140], body, task_id=task.id)
+    workers.send(ref, f'Sent back: {shown_title(task)}', body, task_id=task.id)
     ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', f'Owner answered "Send back":\n\n> {note.strip()}')
     sent = thread_file(state, task)     # the comments went with this note; the next head's page starts a fresh thread
     if sent.exists():
@@ -1372,7 +1426,7 @@ def comment_on_review(config, state: Path, task_id: str, anchor: str, text: str)
                     f'{" at " + anchor if anchor else ""}:\n\n{text}\n\n'
                     f'Answer it with: bin/dispatch review-reply {task.id} --to {msg_id} --text "<your reply>"\n')
     try:
-        workers.send(ref, f'Review comment on {task.title}'[:140], body, task_id=task.id)
+        workers.send(ref, f'Review comment on {shown_title(task)}', body, task_id=task.id)
     except workers.OrcaError as err:
         return {'ok': False, 'error': str(err)[:300]}
     reviewsession.thread_add(thread, 'owner', text, anchor)       # kept only once the send worked (#597): a failed send is not in the thread
@@ -1415,7 +1469,7 @@ def gate_line(task, gate: str, url, reachable: bool):
     """The gate page's line on the waiting list (#605), or None without a url."""
     if not url:
         return None
-    return {'key': f'{gate}:{task.id}', 'task': task.id, 'title': task.title, 'url': url, 'reachable': reachable,
+    return {'key': f'{gate}:{task.id}', 'task': task.id, 'title': shown_title(task), 'url': url, 'reachable': reachable,
             'what': 'the design session' if gate == 'grill' else 'review and merge',
             # the page keeper (#700) serves a grill page again from its session folder on the machine that runs it
             **({'session': task.artifacts.get('grill-session'), 'machine': task.machine or 'local'}
@@ -1431,7 +1485,7 @@ def still_listed(before: list, err) -> list:
 
 def shown_title(task) -> str:
     """sf#837 (ADR 0041, Q4): the task's title as a page or a worker message shows it."""
-    return task.title       # STUB(sf#837): red first
+    return fmt.clip(fmt.scrub(task.title), 90)
 
 
 def issue_links(task) -> list:
@@ -1447,16 +1501,16 @@ def owner_asks(task, state: Path) -> None:
     if task.stopped:
         cap = float(_raw_config(CONFIG_PATH).get('max_spend_usd') or 0)
         if cap and task.spend_usd >= cap:      # #652: the spend cap (Warp's circuit breaker)
-            askpage.create(state, f'stopped:{task.id}', 'stopped', f'Send back or close "{fmt.clip(task.title, 90)}"?',
+            askpage.create(state, f'stopped:{task.id}', 'stopped', f'Send back or close "{shown_title(task)}"?',
                            askpage.options_of(['Send back | the spend count starts again', 'Hold | leave it stopped', 'Close | drop the task']),
                            f'Stopped: its sessions spent ${task.spend_usd:.2f} since the last reset, over the ${cap:g} cap '
                            f'(max_spend_usd in dispatcher.yaml). Each session\'s figure is on its last state comment on the issue.',
-                           task.id, task.title, issue_links(task), extra={'about': askpage.about(task)})
+                           task.id, shown_title(task), issue_links(task), extra={'about': askpage.about(task)})
         elif task.returns:
             shown = ''.join(f'\n- {fmt.clip(fmt.scrub(r.splitlines()[0]), 120)}' for r in task.returns[-3:])
-            askpage.create(state, f'stopped:{task.id}', 'stopped', f'Send back or close "{fmt.clip(task.title, 90)}"?',
+            askpage.create(state, f'stopped:{task.id}', 'stopped', f'Send back or close "{shown_title(task)}"?',
                            askpage.options_of(['Send back | the count starts again', 'Hold | leave it stopped', 'Close | drop the task']),
-                           f'Stopped after {len(task.returns)} tries. What failed:{shown}', task.id, task.title, issue_links(task),
+                           f'Stopped after {len(task.returns)} tries. What failed:{shown}', task.id, shown_title(task), issue_links(task),
                            extra={'about': askpage.about(task)})
         else:   # an adopted item held for the owner starts on its own (owner, 5 Dec 2026: "auto start for me"); its design session is his touchpoint
             ledger.gh('issue', 'edit', str(task.number), '-R', task.repo, '--remove-label', ledger.STOPPED)
@@ -1468,17 +1522,17 @@ def owner_asks(task, state: Path) -> None:
     for ask in task.asks:
         if ask['id'] not in task.ask_answers:
             askpage.create(state, f'ask:{task.id}:{ask["id"]}', 'ask', str(ask.get('question', ''))[:300],
-                           askpage.options_of(ask.get('options') or []), str(ask.get('context') or f'Question from the worker on {task.title}.'),
-                           task.id, task.title, issue_links(task), 0, True,
+                           askpage.options_of(ask.get('options') or []), str(ask.get('context') or f'Question from the worker on {shown_title(task)}.'),
+                           task.id, shown_title(task), issue_links(task), 0, True,
                            extra={'ask_id': ask['id'], 'worker': ask.get('worker'), 'about': askpage.about(task), 'visual': ask.get('visual')})
 
 
 def prototype_ask(task, state: Path) -> None:
     """The prototype gate (UI tasks): the preview link and one question; Go approves the gate, Change sends it back."""
-    askpage.create(state, f'gate:prototype:{task.id}', 'gate', f'Build "{fmt.clip(task.title, 90)}" from this prototype?',
+    askpage.create(state, f'gate:prototype:{task.id}', 'gate', f'Build "{shown_title(task)}" from this prototype?',
                    askpage.options_of(['Go | the prototype is right, build it', 'Change | send the prototype back (say what to change below)', 'Hold | not now']),
-                   f'The prototype for "{task.title}" is below, with what the task is. Go builds it as shown; Change sends it back with your note.',
-                   task.id, task.title, issue_links(task), 0, True,
+                   f'The prototype for "{shown_title(task)}" is below, with what the task is. Go builds it as shown; Change sends it back with your note.',
+                   task.id, shown_title(task), issue_links(task), 0, True,
                    extra={'step': task.step, 'about': askpage.about(task), 'visual_url': task.artifacts.get('preview-link')})
 
 
@@ -1522,9 +1576,9 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             say(task, 'wait', why=f'{primary.role} worker is not ready')
             return 0
         if not dryrun.active():
-            askpage.create(state, f'stuck:{task.id}:{primary.dispatch}', 'stuck', f'A worker is waiting on a prompt: {task.title}'[:200],
+            askpage.create(state, f'stuck:{task.id}:{primary.dispatch}', 'stuck', f'A worker is waiting on a prompt: {shown_title(task)}',
                            askpage.options_of(['Open session | answer the prompt there', 'Hold | not now']),
-                           f'The {primary.role} worker on {primary.machine} shows:\n{fmt.scrub(prompt)}', task.id, task.title,
+                           f'The {primary.role} worker on {primary.machine} shows:\n{fmt.scrub(prompt)}', task.id, shown_title(task),
                            issue_links(task), extra={'step': task.step, 'about': askpage.about(task)})
         say(task, 'stuck', role=primary.role, machine=primary.machine)
         failed(task, fixes.stuck(primary.role, primary.machine), prompt, primary, config, state, quiet=True)
@@ -1708,7 +1762,7 @@ def answer_rework(config, state: Path, task, label: str) -> int:
             body.parent.mkdir(parents=True, exist_ok=True)
             body.write_text('The owner sent this back after repeated failures. The count starts again. What failed:\n\n'
                             + ''.join(f'- {r.splitlines()[0]}\n' for r in reasons[-3:]))
-            workers.send(ref, f'Sent back: {task.title}'[:140], body, task_id=task.id)
+            workers.send(ref, f'Sent back: {shown_title(task)}', body, task_id=task.id)
     elif label == 'Close':
         ledger.gh('issue', 'comment', str(task.number), '-R', task.repo, '--body', 'Owner answered "Close".')
         ledger.gh('issue', 'close', str(task.number), '-R', task.repo)

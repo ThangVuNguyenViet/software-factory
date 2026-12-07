@@ -10,9 +10,10 @@ import json
 import re
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from . import ledger
 
@@ -201,19 +202,162 @@ class Hold:
     loaded_at: Optional[float] = None   # first seen with the merge in the running code
 
 
+FRAME = re.compile(r'File "([^"]+)", line \d+')
+
+
 def files_named(log: str, code_root: Optional[Path] = None) -> set:
     """Repo-relative paths in a traceback (File "/.../dispatcher/x.py" lines) under the code root; none for an Orca message."""
-    return set()    # STUB(sf#837): red first
+    root = str(code_root).rstrip('/') + '/' if code_root else None
+    return {path[len(root):] for path in FRAME.findall(log or '') if root and path.startswith(root)}
 
 
-def hold_for(repo: str, failure: Failure, log: str, task, running: str, code_root: Path, open_prs, now: Optional[float] = None):
-    """The hold this error gets now, else None (it files as before)."""
-    return None     # STUB(sf#837): red first
+def _pr_number(value) -> int:
+    found = re.findall(r'\d+', str(value or ''))
+    return int(found[-1]) if found else 0
+
+
+def hold_for(repo: str, failure: Failure, log: str, task, running: str, code_root: Path, open_prs: Callable[[], list],
+             now: Optional[float] = None) -> Optional[Hold]:
+    """The hold this error gets now, else None (it files as before). Q1 (owner, 7 Dec 2026): an open software-factory PR, or one merged
+    but not in the running code, that changes a file in the error's traceback; with no file in it (an Orca message), the task it names
+    when that is a factory task in build with a PR. `open_prs()` gives the repo's open and recently merged PRs with their files."""
+    now = time.time() if now is None else now
+    named = files_named(log, code_root)
+    if named:
+        for pr in open_prs() or []:
+            if not named & {f.get('path') for f in pr.get('files') or []}:
+                continue
+            state = str(pr.get('state') or '').upper()
+            merge = (pr.get('mergeCommit') or {}).get('oid')
+            if state == 'OPEN':
+                return Hold(failure.signature, int(pr['number']), None, since=now)
+            if state == 'MERGED' and merge and not _contains(code_root, running, merge):
+                return Hold(failure.signature, int(pr['number']), merge, since=now)
+        return None
+    if task is not None and task.repo == repo and task.step == 'build' and _pr_number(task.artifacts.get('pr')):
+        return Hold(failure.signature, _pr_number(task.artifacts.get('pr')), None, since=now)
+    return None
 
 
 def decide(hold: Optional[Hold], now: float, pr_state: str, loaded: bool, seen_again: bool) -> str:
-    """'hold' | 'file' | 'drop'."""
-    return 'file'   # STUB(sf#837): red first
+    """'hold' | 'file' | 'drop', pure (Q2, built as recommended): no hold files; the PR closed unmerged files; once its merge runs,
+    the error coming back files and a quiet day drops it; until then the hold lasts at most HOLD_MAX. `pr_state` is open, merged or
+    closed; `loaded` says the merge is in the running code. The model's ErrorRaised, CapReached, RepeatAfter and QuietAfter."""
+    if hold is None or pr_state == 'closed':
+        return 'file'
+    if loaded:
+        if seen_again:
+            return 'file'
+        if hold.loaded_at is not None and now - hold.loaded_at >= QUIET:
+            return 'drop'
+        return 'hold'
+    if now - hold.since >= HOLD_MAX:
+        return 'file'
+    return 'hold'
+
+
+def open_prs(repo: str) -> list:
+    """The repo's open PRs and those merged in the last HOLD_MAX, with their files (one gh call)."""
+    out = ledger.gh('pr', 'list', '-R', repo, '--state', 'all', '--limit', '50', '--json', 'number,state,files,mergeCommit,mergedAt')
+    since = time.time() - HOLD_MAX
+    keep = []
+    for pr in json.loads(out or '[]'):
+        state = str(pr.get('state') or '').upper()
+        if state == 'OPEN' or (state == 'MERGED' and _when(pr.get('mergedAt')) >= since):
+            keep.append(pr)
+    return keep
+
+
+def _when(stamp) -> float:
+    try:
+        return datetime.fromisoformat(str(stamp).replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return time.time()      # a merge with no time is taken as recent; the loaded check decides
+
+
+def pr_now(repo: str, pr: int) -> tuple:
+    """(open | merged | closed, merge commit) of a held fix's PR. A no-file hold without a PR, or a gh error, reads open."""
+    if not pr:
+        return 'open', None
+    try:
+        got = json.loads(ledger.gh('pr', 'view', str(pr), '-R', repo, '--json', 'state,mergeCommit') or '{}')
+    except (ledger.GhError, ValueError):
+        return 'open', None
+    return str(got.get('state') or 'OPEN').lower(), (got.get('mergeCommit') or {}).get('oid')
+
+
+def _held(state: Path) -> dict:
+    try:
+        return json.loads((Path(state) / HELD).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_held(state: Path, held: dict) -> None:
+    try:
+        Path(state).mkdir(parents=True, exist_ok=True)
+        (Path(state) / HELD).write_text(json.dumps(held, indent=1, sort_keys=True) + '\n')
+    except OSError:
+        pass
+
+
+def _hold_of(row: dict) -> Hold:
+    return Hold(row['signature'], int(row.get('pr') or 0), row.get('merge'), float(row.get('since') or 0),
+                row.get('loaded_at'))
+
+
+def _verdict(repo: str, hold: Hold, running: str, code_root: Path, now: float, seen_again: bool) -> tuple:
+    """(verdict, the hold as it stands now): reads the PR, notes its merge and when the running code first had it."""
+    state, merge = pr_now(repo, hold.pr)
+    merge = merge or hold.merge
+    loaded = bool(merge) and state == 'merged' and _contains(code_root, running, merge)
+    hold = replace(hold, merge=merge, loaded_at=hold.loaded_at if hold.loaded_at is not None or not loaded else now)
+    return decide(hold, now, state, loaded, seen_again), hold
+
+
+def check(repo: str, failure: Failure, log: str, task, state: Path, running: str, code_root: Path,
+          prs: Optional[Callable[[], list]] = None, now: Optional[float] = None) -> tuple:
+    """('hold' | 'file', the hold) for a tick error about to file. A held signature is decided again (the error came back); a new one
+    gets hold_for. A held error is recorded in <state>/held.json with what filing it later needs."""
+    if failure.kind != 'tick-error':
+        return 'file', None
+    now = time.time() if now is None else now
+    held = _held(state)
+    row = held.get(failure.signature)
+    was = row is not None
+    if row:
+        verdict, hold = _verdict(repo, _hold_of(row), running, code_root, now, seen_again=True)
+    else:
+        hold = hold_for(repo, failure, log, task, running, code_root, prs or (lambda: open_prs(repo)), now)
+        verdict = 'hold' if hold else 'file'
+        row = {'summary': failure.summary, 'key': failure.key, 'task': getattr(task, 'id', None)}
+    if verdict == 'hold':
+        held[failure.signature] = {**row, **asdict(hold), 'log': tail(log)}
+        _save_held(state, held)
+    elif was:
+        held.pop(failure.signature, None)
+        _save_held(state, held)
+    return verdict, hold
+
+
+def sweep(repo: str, state: Path, running: str, code_root: Path, now: Optional[float] = None) -> list:
+    """Each tick: every held fix decided again without the error. [(verdict, failure, log, task id)] for those that end: 'file'
+    (the cap, or the PR closed unmerged) and 'drop' (a quiet day after the change runs). The rest stay held."""
+    held = _held(state)
+    if not held:
+        return []
+    now = time.time() if now is None else now
+    ended, kept = [], {}
+    for signature, row in held.items():
+        verdict, hold = _verdict(repo, _hold_of(row), running, code_root, now, seen_again=False)
+        if verdict == 'hold':
+            kept[signature] = {**row, **asdict(hold)}
+            continue
+        failure = Failure('tick-error', row.get('key') or '', False, True, row.get('summary') or 'a dispatcher tick raised')
+        ended.append((verdict, failure, row.get('log') or '', row.get('task')))
+    if kept != held:
+        _save_held(state, kept)
+    return ended
 
 
 def _filed(state: Optional[Path]) -> dict:

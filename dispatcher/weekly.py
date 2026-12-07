@@ -257,7 +257,8 @@ def gather(config, state, now: float, gh=None, small_max: int = 150, window: flo
         except Exception as err:        # noqa: BLE001 - the spend section is left out, never the page
             print(f'dispatch: spend: {str(err)[:200]}', file=sys.stderr, flush=True)
     return {'since': since, 'until': now, 'table': table, 'problems': metrics.biggest(week_facts), 'machines': machines,
-            'routing': routing, 'replay': replay, 'failed': failed_runs(config.home_repo, since, gh), 'spend': spent, 'facts': week_facts}
+            'routing': routing, 'replay': replay, 'failed': failed_runs(config.home_repo, since, gh), 'spend': spent,
+            'gone': gone_workers(state, since, now), 'facts': week_facts}
 
 
 def _trim(span: dict, since: float, until: float) -> dict:
@@ -420,6 +421,7 @@ main {{ max-width: 1100px; margin: 0 auto; padding: 24px 20px 60px; }}
 {spent}
 {routing}
 {f'<h2>Failed runs by cause</h2><div class="scroll"><table><tr><th>Cause</th><th>Runs</th></tr>{failed}</table></div>' if failed else ''}
+{f'<p>Gone workers replaced with a fresh session: {data["gone"]}</p>' if data.get('gone') else ''}
 </main>
 <script>
 document.getElementById('orca').addEventListener('click', async (ev) => {{
@@ -470,4 +472,15 @@ def run(config, state, argv: list, now: Optional[float] = None, force: bool = Fa
 
 def gone_workers(state, since: float, until: float) -> int:
     """sf#837 (ADR 0041): gone workers the tick replaced in the window, from the dispatcher's log."""
-    return 0    # STUB(sf#837): red first
+    try:
+        lines = (Path(state) / 'state' / 'wakeups.jsonl').read_text().splitlines()
+    except OSError:
+        return 0
+    n = 0
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        n += row.get('kind') == 'worker-gone' and since <= float(row.get('at') or 0) < until
+    return n

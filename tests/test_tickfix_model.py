@@ -21,7 +21,7 @@ from dispatcher import fixes
 from tests.test_lifecycle_model import ROOT, STATECHART, tools
 
 MODEL = ROOT / 'models' / 'tickfix'
-WRITES = r'_save_held\('
+WRITES = r'_save_held\(state, '
 MAX_AGE = 3                     # proposed.cfg MaxAge: the model's hold runs out at age 3, the code's at HOLD_MAX
 PR_STATE = {'building': 'open', 'merged': 'merged', 'closed': 'closed'}
 VERDICT = {'held': 'hold', 'filed': 'file', 'dropped': 'drop'}

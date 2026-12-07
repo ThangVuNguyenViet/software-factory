@@ -572,6 +572,18 @@ def _send(machine: str, run, args: list) -> None:
     _fenced_retry(['orchestration', 'send', *on, *args, *(['--run', run] if run else [])], run)
 
 
+def _send_to(ref: WorkerRef, run, args: list) -> None:
+    """_send to one worker; Orca saying its run is not found or its workspace was removed raises WorkerGone (sf#837, ADR 0041)."""
+    try:
+        _send(ref.machine, run, args)
+    except MachineDown:
+        raise
+    except OrcaError as err:
+        if GONE_RUN.search(str(err)):
+            raise WorkerGone(ref, str(err)) from err
+        raise
+
+
 def start(task: Task, role: str, step: str, worker, machine: str, run, state: Path, cold: bool = False, why: str = '') -> WorkerRef:
     briefs = Path(state) / 'briefs'
     briefs.mkdir(parents=True, exist_ok=True)
@@ -715,8 +727,8 @@ def resume(task: Task, ref: WorkerRef, step: str, role: str, st: Status, state: 
     msgs.mkdir(parents=True, exist_ok=True)
     file = msgs / f'{task.repo.replace("/", "__")}-{task.number}-{ref.role}-{step}-message.md'
     file.write_text(message(task, step, role))
-    _send(ref.machine, run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
-                             '--body-file', str(file), '--type', 'dispatch'])
+    _send_to(ref, run, ['--to', f'dispatch:{ref.dispatch}', '--subject', f'{task.id}: step {step}',
+                        '--body-file', str(file), '--type', 'dispatch'])
     _wake('resume', task.id, role=role, step=step, why=changed(task, step)[:200])
 
 
@@ -736,7 +748,7 @@ def stuck_prompt(ref: WorkerRef, st: Status) -> Optional[str]:
 def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> None:
     """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004)."""
     # --type handoff: a send without a type is a status note, which never wakes the worker (7 Dec 2026: a bounced report sat unread)
-    _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file), '--type', 'handoff'])
+    _send_to(ref, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file), '--type', 'handoff'])
     _wake('send', task_id, why=subject[:200])
 
 
