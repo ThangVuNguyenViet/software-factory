@@ -1903,7 +1903,7 @@ def main(argv=None) -> int:
     ap_rt = sub.add_parser('route', help="GOD's routing decision: send an idea to an open design session, or record a new one (ADR 0026)")
     ap_rt.add_argument('idea', help="the idea, in the owner's words")
     ap_rt.add_argument('--repo', required=True)
-    ap_rt.add_argument('--to', required=True, help='the open design session\'s issue number, or new')
+    ap_rt.add_argument('--to', required=True, help='the open design session\'s issue number, new, or adhoc (no ticket fits: a check, ops, a readiness look)')
     ap_rt.add_argument('--why', required=True, help='one line: why this session (or why a new one)')
     ap_rt.add_argument('--from', dest='origin', required=True, help='GOD\'s chat or session id')
     ap_rt.add_argument('--redirect-of', help='the route id the owner corrected')
@@ -2138,6 +2138,10 @@ def main(argv=None) -> int:
             print(json.dumps(result, indent=1))
             return 0
         if args.cmd == 'route':
+            if args.to == 'adhoc':      # owner, 7 Dec 2026: no ticket fits; GOD does it itself or with one worker, and only the decision is kept
+                row = routemod.record(Path(args.state), args.idea, args.repo, 'adhoc', args.why, args.origin, args.redirect_of)
+                print(json.dumps({'ok': True, 'route': row['id'], 'next': 'do it yourself or with one worker in your Run; a change users see files a ticket'}))
+                return 0
             if args.to == 'new':
                 try:
                     facts = routemod.open_sessions(ledger.load([args.repo], config), args.repo, workers.status_or_gone,
