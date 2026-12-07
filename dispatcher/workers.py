@@ -226,6 +226,25 @@ DESIGN_BRIEF = ('Screens: when the PR changes UI files (ship.json ui.globs, else
                 'with no approved prototype goes back to the prototype step.\n')
 
 
+METRIC_WORDS = ('count', 'orders', 'money', 'revenue', 'uplift', 'holdout', 'experiment', 'a/b', 'rate', 'conversion',
+                'report', 'stats', 'metric')     # each also matches with a plural s
+
+
+def is_metric_work(task: Task) -> bool:
+    """True when the issue's title or body names metric work (sf#628): one of METRIC_WORDS as a whole word, any case."""
+    return False
+
+
+METRICS_BRIEF = ('Metric work (this issue counts, sums, compares or reports something; sf#628, the critic\'s Must-Fix findings on recsys#18): '
+                 'before the first push write one test per invariant that applies, and list them under Invariants in the PR description '
+                 'for the critic:\n'
+                 '1. Count each event once: dedupe per event, and per capability or source when the same order can reach several.\n'
+                 '2. Namespace ids per source: an id you mint never equals a tenant\'s or another source\'s id.\n'
+                 '3. Empty groups still count: an arm, side or period with zero rows is reported as zero, never dropped.\n'
+                 '4. Validate dates and periods: impossible dates refused, a period read from its own first day.\n'
+                 '5. The answer names each side: "no data" only when every side is empty.\n')
+
+
 BENCH_BRIEF = ('When the PR changes dispatcher.yaml, a brief (dispatcher/workers.py, classify.py, route.py, fold.py, sdlc/roles/) or GOD\'s '
                'SOUL, settings or system prompt, run `bin/dispatch bench compare --task <task>` in the PR checkout before worker_done: it '
                'asks the fixed past decisions in benchmarks/replay.jsonl again at origin/main and at your head and names what the change '
