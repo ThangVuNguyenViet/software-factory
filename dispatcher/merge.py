@@ -58,7 +58,12 @@ def reason(err: Exception) -> str:
 def update_branch(repo: str, number, head: str) -> str:
     """GitHub's branch update (ADR 0035): merge main into the PR's branch, pinned to the head the tick read. 'updated' (GitHub took it;
     the new head shows on a later read), 'conflict' (GitHub says the merge conflicts: a real overlap, the implementor's), or 'failed'."""
-    return 'failed'
+    from .ledger import GhError, gh
+    try:
+        gh('api', '-X', 'PUT', f'repos/{repo}/pulls/{number}/update-branch', '-f', f'expected_head_sha={head}')
+    except GhError as err:
+        return 'conflict' if 'merge conflict' in str(err).lower() else 'failed'
+    return 'updated'
 
 
 MERGEABLE = {'MERGEABLE': 'clean', 'CONFLICTING': 'conflicting'}
