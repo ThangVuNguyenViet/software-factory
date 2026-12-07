@@ -466,3 +466,8 @@ def run(config, state, argv: list, now: Optional[float] = None, force: bool = Fa
     except (RuntimeError, OSError) as err:
         print(f'dispatch: weekly page did not open: {err}', flush=True)
     return path
+
+
+def gone_workers(state, since: float, until: float) -> int:
+    """sf#837 (ADR 0041): gone workers the tick replaced in the window, from the dispatcher's log."""
+    return 0    # STUB(sf#837): red first

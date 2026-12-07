@@ -32,6 +32,18 @@ class MachineDown(OrcaError):
         self.machine = machine
 
 
+class WorkerGone(OrcaError):
+    """Orca no longer knows the worker's run or workspace (sf#837, #843, #844): a gone worker, replaced by a fresh session."""
+
+    def __init__(self, ref, message: str):
+        super().__init__(message)
+        self.ref = ref
+
+
+# Orca's two answers for a gone worker on a resume or a send (#843: run-use, #844: send)
+GONE_RUN = re.compile(r'run_not_found|ran in was removed|workspace [^\n]* was removed', re.I)
+
+
 LOG_STATE = None        # the dispatcher's state dir (bin/dispatch sets it): every wake-up is logged there (dispatcher/gate.py)
 
 

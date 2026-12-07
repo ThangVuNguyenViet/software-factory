@@ -1429,6 +1429,11 @@ def still_listed(before: list, err) -> list:
     return [{**line, 'reachable': False} if down else dict(line) for line in before or []]
 
 
+def shown_title(task) -> str:
+    """sf#837 (ADR 0041, Q4): the task's title as a page or a worker message shows it."""
+    return task.title       # STUB(sf#837): red first
+
+
 def issue_links(task) -> list:
     out = [{'label': 'The issue', 'url': f'https://github.com/{task.repo}/issues/{task.number}'}]
     if task.artifacts.get('pr'):

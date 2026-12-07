@@ -185,6 +185,37 @@ def _fixed_by_pr(repo: str, number: int) -> bool:
     return str(got.get('state', '')).upper() == 'CLOSED' and bool(got.get('closedByPullRequestsReferences'))
 
 
+# --- Held fixes (sf#837, ADR 0041; model: models/tickfix/TickFix.tla) -------------------------------------------------------------
+
+HOLD_MAX = 2 * 24 * 3600     # Q2: a fix held 2 days files anyway
+QUIET = 24 * 3600            # a day without the error once the change runs drops the hold
+HELD = 'held.json'           # <state>/held.json, beside filed.json
+
+
+@dataclass(frozen=True)
+class Hold:
+    signature: str
+    pr: int                         # the software-factory PR that changes a named file (the task's own PR for a no-file hold)
+    merge: Optional[str] = None     # its merge commit once merged
+    since: float = 0.0              # first held
+    loaded_at: Optional[float] = None   # first seen with the merge in the running code
+
+
+def files_named(log: str, code_root: Optional[Path] = None) -> set:
+    """Repo-relative paths in a traceback (File "/.../dispatcher/x.py" lines) under the code root; none for an Orca message."""
+    return set()    # STUB(sf#837): red first
+
+
+def hold_for(repo: str, failure: Failure, log: str, task, running: str, code_root: Path, open_prs, now: Optional[float] = None):
+    """The hold this error gets now, else None (it files as before)."""
+    return None     # STUB(sf#837): red first
+
+
+def decide(hold: Optional[Hold], now: float, pr_state: str, loaded: bool, seen_again: bool) -> str:
+    """'hold' | 'file' | 'drop'."""
+    return 'file'   # STUB(sf#837): red first
+
+
 def _filed(state: Optional[Path]) -> dict:
     try:
         return json.loads((Path(state) / 'filed.json').read_text()) if state is not None else {}
