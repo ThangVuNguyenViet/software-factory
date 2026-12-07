@@ -272,18 +272,15 @@ function coverageCaption(counts) {
 }
 
 /**
- * The Red panel of the System part (ADR 0029): per slice the test, the failing line at the commit that added it, then passing at head;
- * also the verification or formal runs the PR declares and its named exceptions. From red.json (bin/dispatch test-evidence). Nothing
- * to show draws nothing.
+ * The evidence line of the System part (ADR 0029; owner, 7 Dec 2026: the full Red panel read as failures and as a merge blocker). The
+ * critic checks the evidence; the owner sees a line only when a test the PR adds does not pass at head. Nothing wrong draws nothing.
  */
 export function redPanel(red) {
   if (!red) return ''
-  const slices = (red.slices ?? []).map((s) =>
-    `<li class="rp-slice"><code>${escape(s.test)}</code><span class="rp-red-line" data-red-at="${escape(String(s.commit ?? '').slice(0, 9))}">red at <code class="sha">${escape(String(s.commit ?? '').slice(0, 9))}</code>: ${escape(s.red || 'no runner for this test')}</span>${s.green ? `<span class="rp-green-line">${escape(s.green)}</span>` : ''}</li>`)
-  const runs = (red.evidence ?? []).map(([kind, text]) => `<li class="rp-run" data-run="${escape(kind)}">${kind === 'formal' ? 'Formal check' : 'Verification run'}: ${escape(text)}</li>`)
-  const exceptions = (red.no_test ?? []).map((text) => `<li class="rp-run">No test: ${escape(text)}</li>`)
-  const items = [...slices, ...runs, ...exceptions]
-  return items.length ? `<div class="rp-red" data-red><h3>Red</h3><ul>${items.join('')}</ul></div>` : ''
+  const failing = (red.slices ?? []).filter((s) => s.green !== 'passes at head')
+  if (!failing.length) return ''
+  const items = failing.map((s) => `<li class="rp-slice"><code>${escape(s.test)}</code> does not pass at head</li>`)
+  return `<div class="rp-red" data-red><h3>Tests that do not pass</h3><ul>${items.join('')}</ul></div>`
 }
 
 const SLIDER_SCRIPT = `document.addEventListener('input',function(e){var r=e.target;if(!r.matches||!r.matches('.rp-slider input[type=range]'))return;r.parentElement.style.setProperty('--rp-pos',r.value+'%')})`
