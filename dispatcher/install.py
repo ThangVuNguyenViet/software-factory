@@ -208,6 +208,124 @@ def god_items(sf: Path) -> List[Item]:
     return [("GOD's home", f'differs from god/ in the repo: {", ".join(stale)}', fix)]
 
 
+def _worker_tool_files(sf: Path) -> List[Tuple[Path, str]]:
+    """god/worker's files and where each goes in GOD's home: templates/ to templates/, everything else to bin/."""
+    src = sf / 'god' / 'worker'
+    out = []
+    for f in sorted(p for p in src.rglob('*') if p.is_file()) if src.is_dir() else []:
+        rel = f.relative_to(src).as_posix()
+        if '__pycache__' in rel or rel.endswith('.test.mjs') or rel == 'README.md':
+            continue
+        out.append((f, rel if rel.startswith('templates/') else f'bin/{rel}'))
+    return out
+
+
+def worker_tool_items(sf: Path) -> List[Item]:
+    """#697 (carehub#1216 q1 A): on every machine, not only where GOD's chat lives, ~/.orca/bots/god/{bin,templates} carry god/worker byte
+    for byte (review-gate.mjs, queue.mjs, spawn-gate.sh, lib, ops, the reviewer templates): a build on brother-vm runs its critic with them.
+    The fix copies what differs and keeps the mode, saving the file it replaces as <name>.pre-sf-install; a file only GOD's home has is
+    never deleted. It installs only from a clean main checkout, after sf_current_items' fast-forward."""
+    god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
+    if not _worker_tool_files(sf):
+        if (god / '.pi' / 'extensions' / 'god-router.ts').exists() and _live_worker_tools(god):
+            return [("GOD's worker tools", 'god/worker is empty: run bin/sf-install --pull-worker-tools on this machine and commit '
+                     'god/worker (the tools live only in this GOD home)', None)]
+        return []
+    def stale():
+        return [(src, rel) for src, rel in _worker_tool_files(sf) if not (god / rel).is_file() or (god / rel).read_bytes() != src.read_bytes()]
+    if not stale():
+        return []
+    if (sf / '.git').exists() and (_git(sf, 'rev-parse', '--abbrev-ref', 'HEAD') != 'main'
+                                   or _git(sf, 'status', '--porcelain', '--', 'god/worker')):
+        return [("GOD's worker tools", f'differ from god/worker, not installed: {sf} is not a clean main (the software-factory line says why)', None)]
+
+    def fix():                                   # recomputed here: the fast-forward just before may have changed god/worker
+        for src, rel in stale():
+            dest = god / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.is_file():                   # an edit made in GOD's home stays recoverable (critic of #781)
+                dest.with_name(f'{dest.name}.pre-sf-install').write_bytes(dest.read_bytes())
+            tmp = dest.with_name(f'.{dest.name}.sf-install')
+            tmp.write_bytes(src.read_bytes())
+            tmp.chmod(src.stat().st_mode & 0o777)
+            tmp.replace(dest)                    # a running queue.mjs never reads a half-written file
+    return [("GOD's worker tools", f'differ from god/worker: {", ".join(rel for _, rel in stale())}', fix)]
+
+
+WORKER_TOOLS = ('bin/review-gate.mjs', 'bin/queue.mjs', 'bin/spawn-gate.sh', 'bin/lib', 'bin/ops', 'templates')   # carehub#1216 q1
+
+
+def _live_worker_tools(god: Path) -> List[Tuple[Path, str]]:
+    """GOD home's worker tools and their place in god/worker (the reverse of _worker_tool_files); node_modules and caches are left out,
+    and only Markdown templates go (the reviewer templates)."""
+    out = []
+    for top in WORKER_TOOLS:
+        root = god / top
+        files = [root] if root.is_file() else sorted(p for p in root.rglob('*') if p.is_file()) if root.is_dir() else []
+        for f in files:
+            rel = f.relative_to(god).as_posix()
+            if ('node_modules' in f.parts or '__pycache__' in f.parts or f.name.endswith('.pre-sf-install') or f.name == '.DS_Store'
+                    or (top == 'templates' and f.suffix != '.md')):
+                continue
+            out.append((f, rel if rel.startswith('templates/') else rel[len('bin/'):]))
+    return out
+
+
+def pull_worker_tools(checkout: Path) -> List[str]:
+    """Run once on the Mac (#697): copy GOD home's live worker tools into <checkout>/god/worker, modes kept, for a commit. Returns the
+    god/worker paths written."""
+    god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
+    wrote = []
+    for src, rel in _live_worker_tools(god):
+        dest = checkout / 'god' / 'worker' / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(src.read_bytes())
+        dest.chmod(src.stat().st_mode & 0o777)
+        wrote.append(rel)
+    return wrote
+
+
+FETCH_TIMEOUT = 120
+
+
+def sf_current_items(sf: Path) -> List[Item]:
+    """#697: the machine's software-factory checkout is on origin/main (brother-vm was 51 commits behind, so its bin/dispatch was old).
+    The check fetches origin (it moves only origin's refs); the fix fast-forwards a clean main and nothing else: another branch, local
+    commits or local edits are a drift line for a person."""
+    if not (sf / '.git').exists():
+        return []
+    try:
+        subprocess.run(['git', '-C', str(sf), 'fetch', '-q', 'origin', 'main'], capture_output=True, text=True, check=False, timeout=FETCH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return [('software-factory', f'cannot fetch origin main: timed out after {FETCH_TIMEOUT}s', None)]
+    except OSError as err:
+        return [('software-factory', f'cannot fetch origin main: {err}', None)]
+    if not _git(sf, 'rev-parse', '--verify', '-q', 'origin/main'):
+        return [('software-factory', f'{sf} has no origin/main', None)]
+    branch = _git(sf, 'rev-parse', '--abbrev-ref', 'HEAD')
+    behind = int(_git(sf, 'rev-list', '--count', 'HEAD..origin/main') or 0)
+    ahead = int(_git(sf, 'rev-list', '--count', 'origin/main..HEAD') or 0)
+    if branch != 'main':
+        return [('software-factory', f'on branch {branch}, not main', None)]
+    if not behind and not ahead:
+        return []
+    why = ', '.join(([f'{behind} commit{"s" if behind != 1 else ""} behind origin/main'] if behind else [])
+                    + ([f'{ahead} local commit{"s" if ahead != 1 else ""} not on origin/main'] if ahead else []))
+    if ahead or _git(sf, 'status', '--porcelain', '--untracked-files=no'):
+        return [('software-factory', why if ahead else f'{why}, with local changes', None)]
+
+    def fix():
+        done = subprocess.run(['git', '-C', str(sf), 'merge', '-q', '--ff-only', 'origin/main'], capture_output=True, text=True, check=False)
+        if done.returncode:
+            raise RuntimeError((done.stderr or done.stdout).strip()[-300:])
+    return [('software-factory', why, fix)]
+
+
+def god_path_lines(sf: Path) -> List[str]:
+    from .doctor import god_paths_check
+    return god_paths_check(sf=sf)
+
+
 def rules_items() -> List[Item]:
     items: List[Item] = []
     for path in ('~/AGENTS.md', '~/.agents/skills'):
@@ -357,7 +475,7 @@ def has_setup(repo: Path) -> bool:
 
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
-    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *automation_items(), *god_items(sf), *node_items(sf), *grill_css_items(sf)]
+    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *automation_items(), *god_items(sf), *sf_current_items(sf), *worker_tool_items(sf), *node_items(sf), *grill_css_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:
         items += repo_items(slug, setups, error)
@@ -379,6 +497,9 @@ def local_main(check: bool, repos: List[str]) -> int:
         except (OSError, RuntimeError, ValueError) as err:
             print(f'drift: {what}: fix failed: {err}')
             left += 1
+    for line in god_path_lines(sf_dir()):           # #697: read after the fixes, so a path the worker tools just put in place counts
+        print(f'drift: {line}')
+        left += 1
     return 1 if left else 0
 
 
