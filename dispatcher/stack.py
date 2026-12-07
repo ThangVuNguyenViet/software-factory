@@ -25,10 +25,26 @@ class Plan:
     pr: Optional[str] = None
 
 
+_REF_LINE = re.compile(r'^\s*(?:[-*]\s*)?(?:(?:https://github\.com/[\w.-]+/[\w.-]+/issues/\d+|(?:[\w.-]+/[\w.-]+)?#\d+)[\s,;]*)+$')
+
+
 def _section(body: str) -> str:
     m = re.search(r'^#{1,6}\s*Blocked by\s*$(.*?)(?=^#{1,6}\s|\Z)', body or '', flags=re.M | re.S | re.I)
     if m:
-        return m.group(1)
+        # The section is its first block of lines: blocker refs or "None ...". Prose after a blank line (file-change appends "Parent #682:
+        # approved in its design session") is not a blocker (7 Dec 2026: that line held the whole #682 chain forever).
+        lines, started = [], False
+        for line in m.group(1).splitlines():
+            if not line.strip():
+                if started:
+                    break
+                continue
+            started = True
+            if _REF_LINE.match(line):
+                lines.append(line)
+            elif not re.match(r'^\s*(?:[-*]\s*)?none\b', line, flags=re.I):
+                lines.append(line)      # a ref inside a sentence in the list block still counts, as before
+        return '\n'.join(lines)
     m = re.search(r'^\*\*Blocked by:?\*\*:?(.*)$', body or '', flags=re.M | re.I)
     return m.group(1) if m else ''
 
@@ -260,6 +276,6 @@ def merge_waits(task, tasks, gh=None) -> Optional[str]:
 def fingerprint_part(task, tasks) -> list:
     """The blockers' own state, so a task waiting on (or stacked on) one is looked at again when it changes, not skipped by the gate."""
     refs = from_body(task) + ([task.artifacts['stack-on']] if task.artifacts.get('stack-on') else []) \
-        + [k[len('prose-linked-'):] for k in task.artifacts if k.startswith('prose-linked-')]     # a native link the body does not show
+        + [k.split('-', 2)[2] for k in task.artifacts if k.startswith(('prose-linked-', 'hot-stack-'))]    # a native link the body does not show
     by_id = {t.id: t for t in tasks}
     return sorted((r, by_id[r].seen if r in by_id else 'gone') for r in set(refs))
