@@ -2,6 +2,7 @@
 repo goes through bin/ship merge. ADR 0018: a docs-only PR merges with gh."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -52,3 +53,17 @@ def reason(err: Exception) -> str:
         if at >= 0:
             return text[at:].strip()
     return text.split(': ', 1)[-1].strip()
+
+
+MERGEABLE = {'MERGEABLE': 'clean', 'CONFLICTING': 'conflicting'}
+
+
+def mergeable(repo: str, number) -> str:
+    """The pre-merge check's read (ADR 0031): GitHub's mergeable state of the PR. MERGEABLE -> 'clean', CONFLICTING -> 'conflicting';
+    UNKNOWN (GitHub has not computed it yet, as for a while after main moves) or a failed read -> 'unknown', looked at again next tick."""
+    from .ledger import GhError, gh
+    try:
+        got = json.loads(gh('pr', 'view', str(number), '-R', repo, '--json', 'mergeable') or '{}')
+    except (GhError, ValueError):
+        return 'unknown'
+    return MERGEABLE.get(str(got.get('mergeable') or '').upper(), 'unknown') if isinstance(got, dict) else 'unknown'

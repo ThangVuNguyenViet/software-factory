@@ -61,7 +61,9 @@ def with_skill_paths(text: str) -> str:
 SKILLS_BRIEF = ('Each part of the design runs through its skill: start an issue filed by hand or by code with the `triage` skill\'s categorise '
                 'and verify steps (is it a bug or a change, does it reproduce), never its labels or comments; grill with `batch-grill-me` (our '
                 'fork of `grilling` and `grill-with-docs`); settle the words with `domain-modeling` (the repo\'s glossary and ADRs); research '
-                'with `research`; draw screens with `prototype`; shape modules with `codebase-design`; split big work with `to-tickets`. When '
+                'with `research`; draw screens with `prototype`; shape modules with `codebase-design`; split big work with `to-tickets`. A ticket '
+                'that states a time budget ("a 4-bar window under 50 ms") says it is a perf-tagged measurement run alone after the other suites, '
+                'never an assertion in the default test tier (sf#747). When '
                 'the issue belongs to a wayfinder map (a `wayfinder:` label, or a parent issue labelled `wayfinder:map`: '
                 '`gh api repos/<repo>/issues/<n>/parent`), read the map first (Destination, Notes, Decisions so far) and treat it as the '
                 'plan: a wayfinder decision ticket ends in a decision on the map, per the `wayfinder` skill.\n')
@@ -326,6 +328,8 @@ EVIDENCE_BRIEF = ('Build this one ticket the way /implement-spec\'s implementer 
                   'update the model and run what the statechart skill\'s "Tie the model to the code" says: handlers, path replays, the trace; a rule that breaks is a Must-Fix, '
                   'and the review page shows the chart before and after with the rules and bounds); else write nothing. Prefer no new test over a bad test: a test that restates '
                   'the code, text-matches a prompt or doc, mocks the system under test, needs a test-only seam, sleeps, or asserts nothing is a Must-Fix for the critic. '
+                  'A time budget the ticket states ("a 4-bar window under 50 ms") is built as a perf-tagged measurement run alone after the other suites, never as '
+                  'an assertion in the default test tier; a bound of 10 s or more used only to catch a hang is fine anywhere (sf#747). '
                   'Kind a is /tdd (pstack\'s scope: bug fixes and independent-oracle logic), one slice at a time: commit the test first with a stub so it fails on its '
                   'assertion (a missing import or name is not red), quote the failure, then the implementation in a later commit; committed tests are never bent. '
                   'Write the PR body with the pr skill, with the sections the check reads. PR body: a "Red" section with one line per test the PR adds, `path::Class::test_name: <the failing output>`, and/or "Verification run: <what it '
@@ -383,7 +387,9 @@ def changed(task: Task, step: str) -> str:
     if to == step and src in ('verify',) and note:
         return f'verify sent it back to {step}: {note}'
     if to == step and src == 'merge-gate' and note.startswith(CONFLICT_NOTE):
-        return f'the owner approved the merge of PR #{pr}, but it hit a {note}'
+        if 'merge' in task.approvals:
+            return f'the owner approved the merge of PR #{pr}, but it hit a {note}'
+        return f'PR #{pr} waits at the merge gate and hit a {note}'
     if to == step and src == 'merge-gate':
         return f'the owner sent it back from the review page: {note or "see the issue"}'
     if to == step and note.startswith('the PR changes UI files'):
@@ -402,12 +408,13 @@ STEP_TODO = {
 }
 
 
-CONFLICT_MSG = ('The approved PR #{pr} conflicts with main: {why}\n'
+CONFLICT_MSG = ('PR #{pr} conflicts with main: {why}\n'
                 'Check out the PR branch, merge origin/main, resolve the conflicts (keep both sides\' intent; regenerate generated files such as '
-                'migration snapshots and journals), run the tests and push. Then run critic-decide for the new head and `bin/dispatch '
-                'worker-done {repo}#{n} --role build --pr {pr} --review-page <the review page folder>` (the page already recorded for the PR '
-                'needs no rebuild for a conflict fix; build one only if none is recorded). The owner\'s Merge stands: the new head is verified '
-                'again and merges with no new owner page. Conflicts are never the owner\'s: do not ask him.\n')
+                'migration snapshots and journals), run the tests and push. Then run `bin/dispatch worker-done {repo}#{n} --role build --pr {pr} '
+                '--review-page <the review page already recorded>`. A conflict fix is no change (owner, 7 Dec 2026): no critic, no critic-decide, '
+                'no test evidence, no new review page. The owner\'s open page, which says "Updating with main" with Merge off, gets Merge back for '
+                'the new head; his Merge, if he gave it, stands and the new head merges with no new owner page. Conflicts are never the owner\'s: '
+                'do not ask him.\n')
 
 
 def conflict_message(task: Task) -> str:
