@@ -142,7 +142,9 @@ class SpawnGate(unittest.TestCase):
         self.assertEqual(self.gate.read_text(), HOME_GATE)
 
     def test_by_default_the_gate_is_the_main_checkouts_not_a_worktrees(self):
-        main = subprocess.run(['git', 'worktree', 'list', '--porcelain'], cwd=ROOT, capture_output=True, text=True, check=True)
+        main = subprocess.run(['git', 'worktree', 'list', '--porcelain'], cwd=ROOT, capture_output=True, text=True, check=False)
+        if main.returncode != 0:
+            self.skipTest('not a git checkout (a materialized tree): no main working tree to point at')
         main_tree = main.stdout.splitlines()[0].split(' ', 1)[1]
         out = self.cli('--dry-run')
         self.assertIn(f'{main_tree}/libexec/spawn-gate.sh', out.stdout)
