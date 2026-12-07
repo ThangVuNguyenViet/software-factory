@@ -62,3 +62,8 @@ def report(config, state=None) -> Tuple[bool, List[str]]:
         good, got, _ = check(name, machine)
         ok, lines = ok and good, lines + got
     return ok, lines
+
+
+def watch(config, state, skip=(), now=None) -> list:
+    """STUB(sf#801)"""
+    return []

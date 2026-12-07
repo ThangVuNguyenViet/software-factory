@@ -107,5 +107,46 @@ class DoctorShowsEveryMachine(Base):
         self.assertEqual(self.health(lines, 'local'), 'no sweep has run (no proc-reap.log)')
 
 
+class OneLineWhenAFixedLeakComesBack(Base):
+    """dispatcher.yaml's sweep.fixed names a kind of process a change stopped leaking; when the sweep ends one of that kind again that
+    started after the fix, the owner gets one waiting-list line, once."""
+
+    def configured(self, hours_ago):
+        import datetime
+        at = datetime.datetime.fromtimestamp(time.time() - hours_ago * 3600).astimezone().isoformat(timespec='seconds')
+        text = (ROOT / 'dispatcher.yaml').read_text().replace('sweep:\n', f"sweep:\n  fixed: [{{kind: diff-stream, ref: 'sf#790', at: '{at}'}}]\n", 1)
+        path = self.tmp / 'd.yaml'
+        path.write_text(text)
+        full = steps.load_config(path)
+        return replace(full, machines={'local': full.machines['local']})
+
+    def leak_lines(self):
+        from dispatcher import askpage
+        return [i for i in askpage.waiting(self.state)['items'] if 'diff-stream' in i['what']]
+
+    def test_a_leak_that_started_after_its_fix_is_one_line_once(self):
+        config = self.configured(hours_ago=3)        # the diff-stream process the sweep ended started 2 h ago
+        self.sweep([GRILL, DIFF])
+        machines.watch(config, self.state)
+        self.sweep([{**DIFF, 'pid': 14}])
+        machines.watch(config, self.state)
+        lines = self.leak_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn('sf#790', lines[0]['what'])
+        self.assertEqual(len(machines.watch(config, self.state)), 0)
+
+    def test_a_process_that_started_before_the_fix_is_not_a_leak_again(self):
+        config = self.configured(hours_ago=1)
+        self.sweep([DIFF])
+        machines.watch(config, self.state)
+        self.assertEqual(self.leak_lines(), [])
+
+    def test_normal_sweeps_with_no_fix_named_say_nothing(self):
+        self.sweep([GRILL, DIFF])
+        machines.watch(self.config, self.state)
+        from dispatcher import askpage
+        self.assertEqual(askpage.waiting(self.state)['items'], [])
+
+
 if __name__ == '__main__':
     unittest.main()
