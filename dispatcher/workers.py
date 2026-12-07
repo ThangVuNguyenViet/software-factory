@@ -102,7 +102,11 @@ PRIMARY_BRIEF = ('You are this idea\'s design session (ADR 0024, 0026): you gril
                  'For each ticket decide, with judgement (no rule), whether it needs a user-level verification run (when it changes a flow the user sees: '
                  'the repo\'s verify skill, or /create-verification-skill when the repo has none) or a formal model (state machines, concurrency, retries, '
                  'parsers, where a bug is costly: /create-formal-verification-skill or /statechart), and write which and why in the design doc; the '
-                 'implementor runs what the doc names and the review page shows it.\n')
+                 'implementor runs what the doc names and the review page shows it.\n'
+                 'For metric work (a ticket that counts, sums, compares or reports something: orders, money, uplift, holdouts, rates, '
+                 'reports, stats), the design doc\'s test plan lists each metrics invariant that applies and the test that proves it: each '
+                 'event counted once, ids namespaced per source, empty groups reported as zero, dates and periods validated, the answer '
+                 'naming each side (sf#628). An empty arm or a one-sided answer is a design call for the owner on the grill page.\n')
 
 
 IMPLEMENTOR_BRIEF = ('You are this ticket\'s one implementor (ADR 0024), started fresh at build. Everything you know comes from the issue: '
@@ -232,7 +236,14 @@ METRIC_WORDS = ('count', 'orders', 'money', 'revenue', 'uplift', 'holdout', 'exp
 
 def is_metric_work(task: Task) -> bool:
     """True when the issue's title or body names metric work (sf#628): one of METRIC_WORDS as a whole word, any case."""
-    return False
+    return bool(_METRIC_RX.search(f'{task.title}\n{task.body or ""}'))
+
+
+_METRIC_RX = re.compile(r'(?<![\w/])(?:' + '|'.join(re.escape(w) for w in METRIC_WORDS) + r')s?(?![\w/])', re.IGNORECASE)
+
+
+def metrics_line(task: Task, role: str) -> str:
+    return METRICS_BRIEF if role == 'build' and is_metric_work(task) else ''
 
 
 METRICS_BRIEF = ('Metric work (this issue counts, sums, compares or reports something; sf#628, the critic\'s Must-Fix findings on recsys#18): '
@@ -328,7 +339,7 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
     role_brief = PRIMARY_BRIEF.replace('{research}', research_line(machine=machine)) + (FIX_BRIEF if task.fix else '') if role in ('grill', 'prototype') else IMPLEMENTOR_BRIEF.format(n=task.number, repo=task.repo) \
         if role in ('build', 'verifier') else ''
     return with_skill_paths(with_task_id(task, f'{role_brief + cold_brief(task, step) if cold else ""}'
-            f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{REVIEW_PAGE_BRIEF if role == "build" else ""}{bench_line(task, role)}{DESIGN_BRIEF if role in ("build", "grill") else ""}{verifier_line(role)}'
+            f'{STATE_BRIEF}{ASK_BRIEF}{WAIT_BRIEF}{EVIDENCE_BRIEF if role == "build" else ""}{REVIEW_PAGE_BRIEF if role == "build" else ""}{bench_line(task, role)}{DESIGN_BRIEF if role in ("build", "grill") else ""}{metrics_line(task, role)}{verifier_line(role)}'
             f'{animation_line() if role in ANIMATION_ROLES else ""}'
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
@@ -470,7 +481,7 @@ def _message(task: Task, step: str, role: str) -> str:
     if step.startswith('verify:'):
         return with_skill_paths(head + CRITIC_CHILD.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>'), n=task.number))
     todo = STEP_TODO.get(step) or f'Do the {role} step; the owner\'s answers are on the issue (gh issue view {task.number} -R {task.repo}).'
-    return head + todo + '\n' + (EVIDENCE_BRIEF + REVIEW_PAGE_BRIEF + bench_line(task, role) + DESIGN_BRIEF if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
+    return head + todo + '\n' + (EVIDENCE_BRIEF + REVIEW_PAGE_BRIEF + bench_line(task, role) + DESIGN_BRIEF + metrics_line(task, role) if role == 'build' and 'build' not in _told(task) else '') + verifier_line(role)
 
 
 def _told(task: Task) -> tuple:
