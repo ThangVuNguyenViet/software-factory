@@ -296,6 +296,24 @@ class FileChangeStatesItsEdges(Dispatch):
         self.assertEqual(stack.from_body(ledger.Task(id='acme/app#11', repo='acme/app', number=11, title='', body=made['body'], step='grill',
                                                      ui=False, approvals=frozenset())), ['acme/app#10'])
 
+    def test_a_ticket_filed_under_a_parent_states_its_blockers_or_none(self):
+        # sf#778: paino#177 (Guide hand 6/8) was filed under #146 with its order only in the design doc, and its build started first
+        self.seed(tracer_issue(number=10, step='build', body='Tracker.'))
+        change = 'Guide hand 6/8, right finger after a wrong note.'
+        refused = self.run_cli('file-change', change, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--parent', '10')
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('--blocked-by none', refused.stdout)
+        self.assertEqual(len(self.db()['issues']), 1)
+        filed = self.run_cli('file-change', change, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--parent', '10', '--blocked-by', 'none')
+        self.assertEqual(filed.returncode, 0, filed.stderr)
+        made = self.db()['issues'][-1]
+        self.assertRegex(made['body'], r'## Blocked by\n\nNone')
+        self.assertEqual(stack.from_body(ledger.Task(id='acme/app#11', repo='acme/app', number=11, title='', body=made['body'], step='grill',
+                                                     ui=False, approvals=frozenset())), [])
+        mixed = self.run_cli('file-change', change, '--repo', 'acme/app', '--from', 'ctx_aaaaaaaaaaaa', '--parent', '10',
+                             '--blocked-by', 'none', '--blocked-by', '#10')
+        self.assertEqual(mixed.returncode, 1)
+
     def test_blocked_by_also_writes_githubs_link(self):
         self.seed(tracer_issue(number=10, step='build', body='The base.'))
         db = self.db()
