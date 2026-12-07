@@ -1508,7 +1508,7 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
                 say(task, 'wait', why=f'the merge failed {merge.FAILS_BEFORE_OWNER} times; waiting for the owner on its page')
                 return 0
-            after = merge.turn(task, tasks, MERGED_NOW)     # ADR 0035: one approved merge at a time per repo, oldest first
+            after = merge.turn(task, tasks, MERGED_NOW, lambda other: stack.merge_waits(other, tasks, ledger.gh))     # ADR 0035: one approved merge at a time per repo, oldest first
             if after:
                 say(task, 'wait', why=after)
                 return 0

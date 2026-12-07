@@ -78,20 +78,25 @@ def update_branch(repo: str, number, head: str) -> str:
 TURN_WAIT = 'merges after'      # a wait for the merge turn is never quiet: the change gate ticks it again (bin/dispatch)
 
 
-def turn(task, tasks, merged=frozenset()) -> Optional[str]:
+def turn(task, tasks, merged=frozenset(), waits=None) -> Optional[str]:
     """One approved merge at a time per repo, oldest first (ADR 0035; owner, 7 Dec 2026). None when this PR may merge now; else one
     line saying what it merges after: a PR of the same repo merged this tick (`merged`: the repos), or an older approved PR (a lower PR
-    number) waits at the merge gate. An older PR that waits on this one (stacked on it or blocked by it), is stopped or held, or whose
-    merge failed three times and waits on the owner, never holds it up."""
+    number) waits at the merge gate. An older PR that cannot merge first never holds it up: one stopped or held, whose merge failed three
+    times and waits on the owner, or that waits on another ticket (stacked on it or blocked by it: an open task here, or what `waits`,
+    stack.merge_waits with GitHub, says). A docs-only PR needs no approval and keeps only the one-per-tick limit (critic, PR #785)."""
     pr = _number(task.artifacts.get('pr'))
     if task.repo in merged:
         return f'{TURN_WAIT} the PR of {task.repo} that merged this tick: PR #{pr} merges on the next tick, once GitHub has seen main move.'
+    if getattr(task, 'docs_only', False):
+        return None
     for other in sorted(tasks, key=lambda t: _number(t.artifacts.get('pr'))):
         n = _number(other.artifacts.get('pr'))
         if (other.id == task.id or other.repo != task.repo or not n or n >= pr or other.step != 'merge-gate'
                 or 'merge' not in other.approvals or other.stopped or other.held or _waits_on(other, task)):
             continue
         if other.head and int(other.artifacts.get(f'merge-fails-{other.head[:12]}') or 0) >= FAILS_BEFORE_OWNER:
+            continue
+        if _blocked(other, tasks) or (waits is not None and waits(other)):
             continue
         return f'{TURN_WAIT} PR #{n} ({other.id}), approved earlier: one approved merge at a time per repo, oldest first.'
     return None
@@ -102,6 +107,16 @@ def _number(pr) -> int:
         return int(str(pr or '').rsplit('/', 1)[-1])
     except ValueError:
         return 0
+
+
+def _blocked(other, tasks) -> bool:
+    """`other` waits on an open task of this tick: its stack base (not yet retargeted) or a ticket it is blocked by."""
+    from .stack import from_body
+    arts = other.artifacts
+    refs = set(from_body(other)) | {k.split('-', 2)[2] for k in arts if k.startswith(('prose-linked-', 'hot-stack-'))}
+    if arts.get('stack-on') and not arts.get('stack-retargeted'):
+        refs.add(arts['stack-on'])
+    return any(t.id in refs and t.id != other.id and t.step != 'done' for t in tasks)
 
 
 def _waits_on(other, task) -> bool:

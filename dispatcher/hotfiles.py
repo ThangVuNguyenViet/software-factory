@@ -68,12 +68,14 @@ def prompt(group: dict, tasks) -> str:
 
 
 def judge(state: Path, group: dict, tasks, ask: Callable[[str], Optional[dict]], now: Optional[float] = None) -> Optional[dict]:
-    """GOD's judgement on one hot group, asked once per group (None when it was judged before) and kept in stacks.jsonl with its reason
+    """GOD's judgement on one hot group, asked once per group (None when it was judged before or the model gave no answer) and kept in stacks.jsonl with its reason
     and facts. Pairs the rules refuse are kept under `refused`, never linked."""
     if any(r.get('key') == group['key'] for r in load(state)):
         return None
     by_id = {t.id: t for t in tasks}
-    got = ask(prompt(group, tasks)) or {}
+    got = ask(prompt(group, tasks))
+    if not got:         # no answer (a timeout, no model) is no judgement: the next full tick asks again (critic, PR #785)
+        return None
     order = {i: n for n, i in enumerate(group['tasks'])}
     stack, refused = [], []
     pairs = got.get('stack') if isinstance(got, dict) and isinstance(got.get('stack'), list) else []
