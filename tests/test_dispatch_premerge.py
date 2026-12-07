@@ -112,6 +112,59 @@ class PreMergeCheck(Dispatch):
                 self.assertIn('step:merge-gate', self.labels())
 
 
+class BranchUpdateFirst(Dispatch):
+    """#758 (ADR 0035): GitHub's branch update before the implementor; only a real overlap (GitHub says the merge conflicts) goes back."""
+    def gate_issue(self):
+        return issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
+                     comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': '/tmp/page'})])
+
+    def updates(self):
+        return [c for c in self.calls('gh', 'api', '-X', 'PUT') if c[4].endswith('/update-branch')]
+
+    def sends(self):
+        return [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
+
+    def test_a_conflict_github_can_update_never_reaches_the_implementor_and_the_new_head_merges(self):
+        self.seed(self.gate_issue(), prs={'12': {**pr(), 'mergeable': 'CONFLICTING', 'update': 'ok'}})
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        acts = [a['action'] for a in self.actions(done)]
+        self.assertIn('branch-updated', acts, done.stdout)
+        self.assertNotIn('merge-conflict', acts)
+        self.assertEqual([c[-1] for c in self.updates()], [f'expected_head_sha={HEAD1}'])
+        self.assertIn('step:merge-gate', self.labels())
+        self.assertEqual(self.sends(), [])
+        self.assertEqual(self.calls('ship'), [])
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', 'e' * 40, '--repo', REPO]])     # the owner's Merge stands
+        self.assertIn('step:done', self.labels(), done.stdout)
+
+    def test_a_real_overlap_goes_back_to_the_implementor_after_github_says_so(self):
+        self.seed(self.gate_issue(), prs={'12': {**pr(), 'mergeable': 'CONFLICTING'}})
+        done = self.run_cli('tick')
+        self.assertIn('merge-conflict', [a['action'] for a in self.actions(done)], done.stdout)
+        self.assertEqual(len(self.updates()), 1)
+        self.assertIn('step:build', self.labels())
+        moved = [c['body'] for c in self.db()['issues'][0]['comments'] if c['body'].startswith('dispatch: merge-gate -> build')]
+        self.assertIn('GitHub could not update', moved[0])
+        self.assertEqual(len(self.sends()), 1)
+
+    def test_a_merge_refused_as_a_conflict_or_an_out_of_date_branch_tries_the_update_first(self):
+        for refusal in ('Not merged: main conflicts with b in src/schema.ts.',
+                        'Pull request #12 is not mergeable: the head branch is not up to date with the base branch.'):
+            with self.subTest(refusal=refusal):
+                self.seed(self.gate_issue(), prs={'12': {**pr(), 'update': 'ok'}})
+                (self.bin / 'ship').write_text(f'#!/bin/sh\necho "{refusal}" >&2\nexit 1\n')
+                done = self.run_cli('tick')
+                self.assertEqual(done.returncode, 0, done.stderr)
+                acts = [a['action'] for a in self.actions(done)]
+                self.assertIn('branch-updated', acts, done.stdout)
+                self.assertNotIn('merge-conflict', acts)
+                self.assertIn('step:merge-gate', self.labels())
+                self.assertEqual(self.sends(), [])
+
+
 class HeldPage(unittest.TestCase):
     """The review session while the PR is updated: no server, the session files only."""
     def setUp(self):
@@ -246,6 +299,29 @@ class UpdatingWithMain(Dispatch):
         st = self.click(url, 'C')
         self.assertEqual(st['questions'][0]['status'], 'answered', st['questions'][0]['thread'])
         self.assertIn('Hold', self.db()['issues'][0]['comments'][-1]['body'])
+
+    def test_github_updates_the_branch_and_merge_comes_back_on_the_same_page_pinned_to_the_new_head(self):
+        # #758 (ADR 0035): no implementor; the page says it is updated with main, then Merge is back on the same page
+        page = self.built_page()
+        self.seed(issue(step='merge-gate', labels=['approved:grill'],
+                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': page})]), prs={'12': pr()})
+        self.assertEqual(self.run_cli('tick').returncode, 0)
+        url = self.calls('open')[0][-1]
+        self.set_pr(mergeable='CONFLICTING', update='ok')    # another PR merged into main; GitHub can merge it into this branch
+        done = self.run_cli('tick')
+        self.assertIn('branch-updated', [a['action'] for a in self.actions(done)], done.stdout + done.stderr)
+        st = self.state_of(url)
+        self.assertTrue(st['intent'].startswith('Updating with main'), st['intent'])
+        self.assertEqual([o['k'] for o in st['questions'][0]['options']], ['B', 'C'])     # Merge off for the moment
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.calls('open')), 1)                       # the same page, no new tab
+        st = self.state_of(url)
+        self.assertEqual(st['intent'], '')
+        self.assertEqual([o['k'] for o in st['questions'][0]['options']], ['A', 'B', 'C'])
+        self.click(url, 'A')
+        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', 'e' * 40, '--repo', REPO]])
+        self.assertEqual([c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c], [])
 
     def test_a_changed_change_gets_a_new_page_for_the_new_head(self):
         page, url = self.waiting_page_then_conflict()
