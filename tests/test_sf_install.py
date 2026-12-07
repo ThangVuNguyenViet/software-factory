@@ -212,6 +212,28 @@ class Install(unittest.TestCase):
         self.assertEqual((god / 'bin' / 'mine.sh').read_text(), 'local only')
         self.assertNotIn('worker tools', self.run_install('--check').stdout)
 
+    def test_the_macs_live_tools_are_pulled_into_god_worker_and_until_then_the_mac_names_them(self):
+        """#697: the tools live only in the Mac's ~/.orca/bots/god; one command copies them into the repo for a commit, and the Mac's
+        own sf-install says so while the repo has none (it never overwrites GOD's live tools with nothing)."""
+        god = self.home / '.orca' / 'bots' / 'god'
+        (god / '.pi' / 'extensions').mkdir(parents=True)
+        (god / '.pi' / 'extensions' / 'god-router.ts').write_text('')     # GOD's chat lives here: the Mac
+        for rel, text in (('bin/review-gate.mjs', 'gate'), ('bin/queue.mjs', 'queue'), ('bin/spawn-gate.sh', 'gate.sh'),
+                          ('bin/lib/io.mjs', 'io'), ('bin/ops/drain.sh', 'ops'), ('bin/node_modules/x/index.js', 'dep'),
+                          ('bin/other.mjs', 'not a worker tool'), ('templates/reviewer-spec.md', 'spec'), ('templates/notes.txt', 'x')):
+            (god / rel).parent.mkdir(parents=True, exist_ok=True)
+            (god / rel).write_text(text)
+        (god / 'bin' / 'spawn-gate.sh').chmod(0o755)
+        self.assertIn("drift: GOD's worker tools: god/worker is empty: run bin/sf-install --pull-worker-tools on this machine and commit",
+                      self.run_install('--check').stdout)
+        done = self.run_install('--pull-worker-tools', str(self.sf))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        worker = self.sf / 'god' / 'worker'
+        got = sorted(p.relative_to(worker).as_posix() for p in worker.rglob('*') if p.is_file())
+        self.assertEqual(got, ['lib/io.mjs', 'ops/drain.sh', 'queue.mjs', 'review-gate.mjs', 'spawn-gate.sh', 'templates/reviewer-spec.md'])
+        self.assertTrue(os.access(worker / 'spawn-gate.sh', os.X_OK))
+        self.assertNotIn('worker tools', self.run_install('--check').stdout)      # the repo now matches the Mac byte for byte
+
     def git(self, repo, *args):
         return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@t', *args], capture_output=True, text=True, check=True).stdout.strip()
 

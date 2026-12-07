@@ -20,7 +20,10 @@ def main(argv):
     ap.add_argument('--check', action='store_true')
     ap.add_argument('--machine', default='local')
     ap.add_argument('--repo', action='append', default=[])
+    ap.add_argument('--pull-worker-tools', metavar='CHECKOUT')
     args = ap.parse_args(argv)
+    if args.pull_worker_tools:
+        return 1      # STUB(#697)
     if args.machine != 'local':
         cmd = ['ssh', args.machine, ' '.join([f'{install.REMOTE_SF}/bin/sf-install', *(['--check'] if args.check else []), *[a for r in args.repo for a in ('--repo', r)]])]
         return subprocess.run(cmd, check=False).returncode
