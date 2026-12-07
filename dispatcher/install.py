@@ -314,7 +314,29 @@ def sweep_items(sf: Path) -> List[Item]:
 
 
 def docker_items(sf: Path) -> List[Item]:
-    """ADR 0035 item 10: workers' `docker` is libexec/docker-label (~/.local/bin/docker). STUB(sf#799)"""
+    """ADR 0035 item 10: workers' `docker` is libexec/docker-label, linked as ~/.local/bin/docker before the real docker on PATH, so every
+    container a worker starts carries its task as a label. A machine without docker needs nothing."""
+    import shutil
+    shim = sf / 'libexec' / 'docker-label'
+    link = Path('~/.local/bin').expanduser() / 'docker'
+    path = os.environ.get('PATH', '')
+    real = next((f for d in path.split(os.pathsep) for f in [Path(d or '.') / 'docker']
+                 if f.is_file() and os.access(f, os.X_OK) and os.path.realpath(f) != os.path.realpath(shim)), None)
+    if real is None:
+        return []
+    if not (link.is_symlink() and os.path.realpath(link) == os.path.realpath(shim)):
+        if link.exists() and not link.is_symlink():
+            return [('docker label', f'{link} is a file of its own, not {shim}', None)]
+
+        def fix():
+            link.parent.mkdir(parents=True, exist_ok=True)
+            if link.is_symlink():
+                link.unlink()
+            link.symlink_to(shim)
+        return [('docker label', 'missing' if not link.is_symlink() else f'{link} points elsewhere', fix)]
+    found = shutil.which('docker', path=path)
+    if not found or os.path.realpath(found) != os.path.realpath(shim):
+        return [('docker label', f'{real} comes before {link.parent} on PATH: containers carry no task', None)]
     return []
 
 

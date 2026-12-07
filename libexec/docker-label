@@ -1,10 +1,29 @@
 #!/usr/bin/env python3
-"""docker-label: the `docker` workers run (ADR 0035 item 10, sf#799). STUB(sf#799): passes everything through."""
+"""docker-label: the `docker` workers run (ADR 0035 item 10, sf#799). bin/sf-install links it as ~/.local/bin/docker, before the real
+docker on PATH.
+
+Containers live outside a worker's process tree, so ending the worker leaves them running. In a worktree
+(~/Workspace/<repo>/worktrees/[<repo>/]<folder>) this adds two labels to `docker run`, `docker create` and their `docker container` forms:
+
+  sf.task=<owner>/<repo>#<n>     from the folder (<repo>-<n>-... or critic-<n>-...) and the worktree's origin remote, when both are known
+  sf.worktree=<worktree path>
+
+The sweep (libexec/proc-reap) removes a container whose task is done by these labels; `docker compose` labels its own working folder.
+Every other command, and every command outside a worktree, goes to the real docker unchanged. Its exit code is this one's.
+
+  docker <anything>
+"""
 import os
+import re
+import subprocess
 import sys
+
+VALUE_OPTIONS = {'--config', '-c', '--context', '-H', '--host', '-l', '--log-level', '--tlscacert', '--tlscert', '--tlskey'}
+WORKTREE = re.compile(r'^/([^/]+)/worktrees/(?:\1/)?([^/]+)')
 
 
 def real_docker():
+    """The first docker on PATH that is not this script."""
     me = os.path.realpath(__file__)
     for d in os.environ.get('PATH', '').split(os.pathsep):
         f = os.path.join(d or '.', 'docker')
@@ -13,11 +32,45 @@ def real_docker():
     return None
 
 
+def creates_at(argv):
+    """The index just after `run`/`create` (or `container run`/`container create`), where options go; None for any other command."""
+    i = 0
+    while i < len(argv) and argv[i].startswith('-'):
+        i += 2 if argv[i] in VALUE_OPTIONS else 1
+    if i < len(argv) and argv[i] == 'container':
+        i += 1
+    return i + 1 if i < len(argv) and argv[i] in ('run', 'create') else None
+
+
+def labels(cwd):
+    """The labels for a container started from `cwd`: [] outside a worktree."""
+    home = os.path.realpath(os.path.expanduser('~/Workspace'))
+    where = os.path.realpath(cwd)
+    m = WORKTREE.match(where[len(home):]) if where.startswith(home + os.sep) else None
+    if not m:
+        return []
+    repo, folder = m.groups()
+    worktree = home + m.group(0)
+    out = ['--label', f'sf.worktree={worktree}']
+    number = re.match(rf'^(?:{re.escape(repo)}|critic)-(\d+)(?:-|$)', folder)
+    done = subprocess.run(['git', '-C', worktree, 'remote', 'get-url', 'origin'], capture_output=True, text=True, check=False)
+    slug = re.search(r'[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$', done.stdout.strip()) if done.returncode == 0 else None
+    if number and slug:
+        out = ['--label', f'sf.task={slug.group(1)}/{slug.group(2)}#{number.group(1)}', *out]
+    return out
+
+
 def main(argv):
     real = real_docker()
     if not real:
         print('docker: not found on PATH', file=sys.stderr)
         return 127
+    at = creates_at(argv)
+    if at is not None:
+        try:
+            argv = [*argv[:at], *labels(os.getcwd()), *argv[at:]]
+        except OSError:          # no working folder: no labels, never a failed docker
+            pass
     os.execv(real, [real, *argv])
 
 
