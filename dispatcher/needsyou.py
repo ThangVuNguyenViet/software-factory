@@ -36,6 +36,8 @@ def _base(state) -> str:
 
 def line(entry: dict) -> str:
     """One line, ADR 0016: what waits, never the question list (the page holds the content)."""
+    if entry.get('machine'):        # #767: nothing to answer; says what is dark and that it heals by itself
+        return f'{entry.get("title", "A machine is not reachable")}: {entry.get("what", "")}'[:200]
     what = entry.get('what') or 'your answer'
     title = (entry.get('title') or '').strip()
     text = f'Waiting on you: {what}' + (f' for "{title[:70]}"' if title and title != what else '') + '. Open the page to answer.'
@@ -49,6 +51,8 @@ def desired(state) -> dict:
         url = e.get('url') or ''
         if url.startswith('ask/'):
             url = base + url
+        elif e.get('machine'):
+            url = base           # the waiting-list page, which shows the machine at the top
         out[e['key']] = {'key': e['key'], 'task': e.get('task') or _task_of_ask(state, e['key']), 'title': e.get('title', ''),
                          'line': line(e), 'url': url}
     return out

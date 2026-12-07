@@ -166,6 +166,34 @@ def write_waiting(state, items: list, now: Optional[float] = None) -> None:
     waiting_file(state).write_text(json.dumps({'at': now, 'items': out}, indent=1) + '\n')
 
 
+def machines_file(state) -> Path:
+    """#767: the machines the Mac cannot reach, {name: {since, pages, tried}}, written by the tick's reach check."""
+    return Path(state) / 'machines-down.json'
+
+
+MACHINE_DOWN_AFTER = 300     # #767 (owner, 7 Dec 2026): a machine unreachable for over 5 minutes is a line on the waiting list and in Needs you
+
+
+def machines_down(state, now: Optional[float] = None) -> list:
+    """The waiting-list rows for machines unreachable over MACHINE_DOWN_AFTER: nothing for the owner to answer, but his pages there are dark."""
+    now = now or time.time()
+    try:
+        rows = json.loads(machines_file(state).read_text())
+    except (OSError, ValueError):
+        return []
+    out = []
+    for name, r in sorted(rows.items()):
+        since = float(r.get('since') or now)
+        if now - since < MACHINE_DOWN_AFTER:
+            continue
+        n = int(r.get('pages') or 0)
+        tried = ' and '.join(r.get('tried') or ['Cloudflare'])
+        dark = f'{n} of your pages there are dark until it is back' if n else 'no page of yours is on it'
+        out.append({'key': f'machine:{name}', 'title': f'{name} is not reachable', 'url': '', 'since': since, 'machine': True,
+                    'what': f'tried {tried}; {dark}. The pages come back by themselves when it answers.'})
+    return out
+
+
 def pages_file(state) -> Path:
     return Path(state) / 'owner-pages.json'
 
@@ -214,6 +242,7 @@ def waiting(state, now: Optional[float] = None) -> dict:
     for a in open_asks(state):
         items.append({'key': a['id'], 'title': a.get('title') or a['question'], 'what': a['question'], 'url': f'ask/{a["id"]}',
                       'since': a.get('opened') or a['created'], 'ask': True})
+    items = machines_down(state, now) + items
     return {'items': items, 'long': [i for i in items if now - i['since'] >= LONG_WAIT]}
 
 
@@ -243,10 +272,21 @@ def render_list(data: dict, now: Optional[float] = None) -> str:
         wait = f'{age // 60} h {age % 60} min' if age >= 60 else f'{age} min'
         link = i['url']
         return f'<li><a href="{e(link)}">{e(i["title"])}</a>: {e(i["what"])} <small>(waiting {wait})</small></li>'
+
+    def down(i):
+        age = int((now - i['since']) // 60)
+        took = f'{age // 60} h {age % 60} min' if age >= 60 else f'{age} min'
+        return f'<li><strong>{e(i["title"])}</strong> for {took}: {e(i["what"])}</li>'
+    machines = [i for i in data['items'] if i.get('machine')]
+    data = {'items': [i for i in data['items'] if not i.get('machine')], 'long': [i for i in data['long'] if not i.get('machine')]}
     long_keys = {i['key'] for i in data['long']}
     fresh = [i for i in data['items'] if i['key'] not in long_keys]
     out = f'<!doctype html><html class="grill-base"><meta charset="utf-8"><title>Waiting on you</title>{STYLE}<h1>Waiting on you</h1>'
+    if machines:
+        out += '<h2 class="old">Not reachable</h2><ul>' + ''.join(down(i) for i in machines) + '</ul>'
     if not data['items']:
+        if machines:
+            return out + '<p>No question is waiting on you.</p>'
         return out + '<p>Nothing is waiting on you.</p>'
     if data['long']:
         out += '<h2 class="old">Not answered after an hour</h2><ul>' + ''.join(row(i) for i in data['long']) + '</ul>'
