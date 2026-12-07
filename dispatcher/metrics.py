@@ -213,7 +213,12 @@ def _clip(a, b, start, end):
     return (max(a, start), min(b, end))
 
 
-def task_facts(issue: dict, gates: dict, starts=(), now: float = 0.0) -> dict:
+def queue_spans(issue: dict, now: float) -> dict:
+    """STUB(sf#739): when the task was off the queue and when it was held."""
+    return {'off': [], 'held': []}
+
+
+def task_facts(issue: dict, gates: dict, starts=(), now: float = 0.0, trackers=()) -> dict:
     """One task's facts from its issue (gh json: number, title, createdAt, closedAt, labels, comments with createdAt; `repo` added).
     gates: owner-gate step name -> gate name. starts: the dispatcher's wake-up rows (start, resume) for this task."""
     repo = issue.get('repo', '')
@@ -272,7 +277,8 @@ def task_facts(issue: dict, gates: dict, starts=(), now: float = 0.0) -> dict:
         owner_s = _length(owner)
         machine_s = _length(owner + machine) - owner_s
         out_steps.append({'step': name, 'start': s, 'end': e, 'owner': owner_s, 'machine': machine_s,
-                          'agent': (e - s) - owner_s - machine_s, 'usd': 0, 'tokens': 0})
+                          'agent': (e - s) - owner_s - machine_s, 'usd': 0, 'tokens': 0,
+                          'parts': {p: [] for p in PARTS}})
     sessions, seen = {}, {}
     for c in comments:
         if not c['body'].startswith(STATE_MARK):
