@@ -36,6 +36,31 @@ def save(state: Path, data: dict) -> None:
     tmp.replace(path)
 
 
+def locked_json(path: Path):
+    """A context manager for a JSON file that the tick and housekeeping both update (ADR 0036: they run at once). It holds an flock on
+    <path>.lock, yields the data (a dict; {} when missing or unreadable), and writes it back by rename on exit, so a reader never sees half a
+    file and neither writer loses the other's rows. Keep slow work (gh calls) outside it."""
+    import contextlib
+    import fcntl
+    import os
+
+    @contextlib.contextmanager
+    def held():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path.with_name(path.name + '.lock'), 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, ValueError):
+                data = {}
+            data = data if isinstance(data, dict) else {}
+            yield data
+            tmp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+            tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
+            tmp.replace(path)
+    return held()
+
+
 def orca_rows(config) -> Optional[list]:
     """Every worker row of the dispatcher's Runs (worker-list --full, connected machines included), flattened (flat_rows); None when Orca
     cannot say (then no skipping). The rows answer each worker's state for the whole tick (workers.status_from_rows, sf#774)."""

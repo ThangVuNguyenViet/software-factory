@@ -52,8 +52,10 @@ def load(state) -> Dict[str, Dict[str, dict]]:
         return {}
 
 
-def save(state, data) -> None:
-    _file(state).write_text(json.dumps(data, indent=1, sort_keys=True))
+def _locked(state):
+    """trust.json under its lock, written by rename: housekeeping counts verdicts while a tick handles the owner's answer (ADR 0036)."""
+    from .gate import locked_json
+    return locked_json(_file(state))
 
 
 def row(data, repo: str, kind: str) -> dict:
@@ -62,15 +64,14 @@ def row(data, repo: str, kind: str) -> dict:
 
 def count(state, repo: str, kind: str, good: bool, task_id: str, why: str = '', now: Optional[float] = None) -> dict:
     """One finished merge's verdict: clean (no Send back, good outcome) or not. Not clean resets the count and revokes a skip."""
-    data = load(state)
-    r = row(data, repo, kind)
-    if good:
-        r['clean'] += 1
-    else:
-        r['clean'], r['skip'], r['offered'] = 0, False, False
-        r['offer_at'] = OFFER_AT
-    r['history'] = (r['history'] + [{'task': task_id, 'good': good, 'why': why, 'at': now or time.time()}])[-30:]
-    save(state, data)
+    with _locked(state) as data:
+        r = row(data, repo, kind)
+        if good:
+            r['clean'] += 1
+        else:
+            r['clean'], r['skip'], r['offered'] = 0, False, False
+            r['offer_at'] = OFFER_AT
+        r['history'] = (r['history'] + [{'task': task_id, 'good': good, 'why': why, 'at': now or time.time()}])[-30:]
     return r
 
 
@@ -81,20 +82,18 @@ def offers(state) -> List[tuple]:
 
 
 def mark_offered(state, repo: str, kind: str) -> None:
-    data = load(state)
-    row(data, repo, kind)['offered'] = True
-    save(state, data)
+    with _locked(state) as data:
+        row(data, repo, kind)['offered'] = True
 
 
 def answer(state, repo: str, kind: str, label: str) -> None:
     """The owner's answer on the offer: Skip it / Keep reviewing / Ask again after 20."""
-    data = load(state)
-    r = row(data, repo, kind)
-    if label.startswith('Skip'):
-        r['skip'] = True
-    elif label.startswith('Ask again'):
-        r['offered'], r['offer_at'] = False, r['clean'] + AGAIN_AT - OFFER_AT if r['clean'] >= OFFER_AT else AGAIN_AT
-    save(state, data)
+    with _locked(state) as data:
+        r = row(data, repo, kind)
+        if label.startswith('Skip'):
+            r['skip'] = True
+        elif label.startswith('Ask again'):
+            r['offered'], r['offer_at'] = False, r['clean'] + AGAIN_AT - OFFER_AT if r['clean'] >= OFFER_AT else AGAIN_AT
 
 
 def skips(state, repo: str, kind: str) -> bool:

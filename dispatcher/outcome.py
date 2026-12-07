@@ -26,16 +26,17 @@ def load(state) -> Dict[str, dict]:
         return {}
 
 
-def save(state, data: Dict[str, dict]) -> None:
-    _file(state).write_text(json.dumps(data, indent=1, sort_keys=True))
+def _locked(state):
+    """outcomes.json under its lock, written by rename: the tick notes merges while housekeeping judges them (ADR 0036, #858 critic)."""
+    from .gate import locked_json
+    return locked_json(_file(state))
 
 
 def note_merge(state, task_id: str, repo: str, pr: str, files: List[str], kind: str, sent_back: bool, now: Optional[float] = None) -> None:
     """At merge: what the later checks need. The merge commit is read at the first check (the merge has just been asked for)."""
-    data = load(state)
-    data[task_id] = {'repo': repo, 'pr': str(pr), 'files': list(files)[:200], 'kind': kind, 'sent_back': sent_back,
-                     'merged_at': now or time.time(), 'checks': {}, 'outcome': None}
-    save(state, data)
+    with _locked(state) as data:
+        data[task_id] = {'repo': repo, 'pr': str(pr), 'files': list(files)[:200], 'kind': kind, 'sent_back': sent_back,
+                         'merged_at': now or time.time(), 'checks': {}, 'outcome': None}
 
 
 def _gh(*args) -> str:
@@ -116,20 +117,22 @@ def run(state, health_urls: Dict[str, str], record: Callable[[str, str], None], 
     """Every housekeeping round: each merge whose 1-day or 7-day check is due is checked once. `record(task_id, text)` writes the issue
     comment; `on_bad` starts the retro. A bad outcome stays bad."""
     now = now or time.time()
-    data, done = load(state), []
-    for task_id, row in data.items():
+    done = []
+    for task_id, row in load(state).items():
         name = due(row, now)
         if not name:
             continue
-        why = judge(task_id, row, health_urls.get(row['repo']), gh, opener)
-        row['checks'][name] = {'at': now, 'bad': why}
-        was_bad = (row.get('outcome') or '').startswith('bad')
-        row['outcome'] = f'bad ({"; ".join(why)})' if why else (row.get('outcome') if was_bad else 'good')
+        why = judge(task_id, row, health_urls.get(row['repo']), gh, opener)       # gh calls: outside the lock
+        with _locked(state) as data:            # only this row is written back, into what the file holds now
+            row = data.get(task_id) or row
+            row.setdefault('checks', {})[name] = {'at': now, 'bad': why}
+            was_bad = (row.get('outcome') or '').startswith('bad')
+            row['outcome'] = f'bad ({"; ".join(why)})' if why else (row.get('outcome') if was_bad else 'good')
+            data[task_id] = row
         record(task_id, f'outcome: {row["outcome"]} (the {name} check after the merge)')
         if why and not was_bad:
             on_bad(task_id, row, why)
         done.append((task_id, name, row['outcome']))
-    save(state, data)
     return done
 
 
