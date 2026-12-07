@@ -314,6 +314,10 @@ def tick(config, state: Path) -> int:
     return code
 
 
+def slow_loop_check(config, state: Path, now: float = None) -> None:
+    pass    # STUB(sf#774)
+
+
 def outage_lines(state: Path, waited: dict) -> list:
     """sf#731 (ADR 0034): a machine whose Orca has not answered for 30 minutes is one line on the owner's waiting list; a machine that
     is not down this tick has its first-down time cleared, so its line goes."""
@@ -1975,6 +1979,8 @@ def main(argv=None) -> int:
     ap_sf.add_argument('--pr', help='the PR number (default: the one recorded for the task)')
     ap_sf.add_argument('--manifest', help="the critic's review-manifest.json (its shouldFix list: where, what, priority)")
     ap_sf.add_argument('--item', action='append', default=[], help='one finding, "<P0-P3> | <what> | <where>"; repeat for more')
+    sub.add_parser('housekeeping')
+    sub.add_parser('keep-pages')
     ap_stats = sub.add_parser('stats')
     ap_stats.add_argument('--since', default='24h', help='how far back: 30m, 24h, 7d')
     ap_fc = sub.add_parser('file-change')
@@ -2136,6 +2142,8 @@ def main(argv=None) -> int:
             root = Path(args.state)
             return host.loop(config, root, tick, args.every, args.rounds, mail=relay_mail, housekeeping=housekeeping,
                              housekeeping_every=args.housekeeping_every, failing=lambda text: loop_failing(root, text, 'tick'))
+        if args.cmd in ('housekeeping', 'keep-pages'):
+            return 0    # STUB(sf#774)
         if args.cmd == 'ensure-loop':
             prefix = [sys.executable, str(Path(__file__).resolve()), *(['--config', args.config] if args.config else []), '--state', str(args.state)]
             out = host.ensure(Path(args.state), prefix)

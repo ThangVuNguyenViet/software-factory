@@ -1,0 +1,630 @@
+{
+ "note": "worker-list --full rows and worker-show for the same workers, read on brother-vm 7 Dec 2026 (sf#774)",
+ "rows": [
+  {
+   "dispatchId": "ctx_68def5c67684",
+   "taskId": "task_bf57ab632fae",
+   "runId": "run_b8dc5ffe829e",
+   "workerState": "failed",
+   "dispatchStatus": "failed",
+   "agentTerminalHandle": "term_dff09442-57f3-46a0-8e0e-30dbc93b6cc0",
+   "terminalState": "retained",
+   "coordinatedFrom": "MacBook Pro",
+   "resource": {
+    "id": "wtr_f753ea11d5fe",
+    "ownershipState": "owned",
+    "releaseState": "retained",
+    "retainedReason": "user_requested",
+    "terminalHandle": "term_dff09442-57f3-46a0-8e0e-30dbc93b6cc0",
+    "worktreeId": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-831-prototype",
+    "endpointId": "4cb37322-a186-4f43-9d95-13fec2603b97",
+    "endpointIncarnation": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-831-prototype@@0fccd855:f51cfa6f-c777-451c-942b-670195d5a9de",
+    "originDispatchId": "ctx_68def5c67684",
+    "ownerDispatchId": "ctx_68def5c67684",
+    "priorOwnerDispatchIds": [],
+    "releaseRequestedAt": null,
+    "releaseCompletedAt": null,
+    "releaseError": null,
+    "recoveryAttemptCount": 0,
+    "lastRecoveryAt": null,
+    "autoReleaseAt": null,
+    "archive": {
+     "source": null,
+     "status": null
+    }
+   },
+   "projection": {
+    "id": "ctx_68def5c67684",
+    "dispatchId": "ctx_68def5c67684",
+    "taskId": "task_bf57ab632fae",
+    "runId": "run_b8dc5ffe829e",
+    "role": "worker",
+    "parent": null,
+    "provider": null,
+    "host": {
+     "kind": "local",
+     "id": "local"
+    },
+    "workspace": {
+     "id": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-831-prototype",
+     "kind": "folder_or_worktree"
+    },
+    "stage": {
+     "worker": "failed",
+     "dispatch": "failed",
+     "detail": "process_exited",
+     "activity": "unknown"
+    },
+    "outcome": "failed",
+    "liveness": {
+     "verdict": "exited",
+     "source": "execution_host"
+    },
+    "evidence": {
+     "durable": true,
+     "liveStatus": "unavailable",
+     "lastObservedAt": null
+    },
+    "resource": {
+     "state": "owned"
+    },
+    "nextAction": {
+     "kind": "none",
+     "argv": []
+    },
+    "attention": {
+     "categories": [
+      "failure"
+     ],
+     "requiresAction": true
+    }
+   }
+  },
+  {
+   "dispatchId": "ctx_46c0ea95b3ec",
+   "taskId": "task_7287e554da2e",
+   "runId": "run_b8dc5ffe829e",
+   "workerState": "ready",
+   "dispatchStatus": "dispatched",
+   "agentTerminalHandle": "term_8075fe52-8ade-449f-86f3-c7379cea8c94",
+   "terminalState": "retained",
+   "coordinatedFrom": "MacBook Pro",
+   "resource": {
+    "id": "wtr_811ccf78d778",
+    "ownershipState": "owned",
+    "releaseState": "retained",
+    "retainedReason": "user_requested",
+    "terminalHandle": "term_8075fe52-8ade-449f-86f3-c7379cea8c94",
+    "worktreeId": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-790-build",
+    "endpointId": "4cb37322-a186-4f43-9d95-13fec2603b97",
+    "endpointIncarnation": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-790-build@@18cec7d2:754cecdf-8b2a-4909-a607-459eddd20e41",
+    "originDispatchId": "ctx_26181e7169f2",
+    "ownerDispatchId": "ctx_46c0ea95b3ec",
+    "priorOwnerDispatchIds": [
+     "ctx_26181e7169f2",
+     "ctx_b6f43227da01",
+     "ctx_f94c6207a16f"
+    ],
+    "releaseRequestedAt": null,
+    "releaseCompletedAt": null,
+    "releaseError": null,
+    "recoveryAttemptCount": 0,
+    "lastRecoveryAt": null,
+    "autoReleaseAt": null,
+    "archive": {
+     "source": null,
+     "status": null
+    }
+   },
+   "projection": {
+    "id": "ctx_46c0ea95b3ec",
+    "dispatchId": "ctx_46c0ea95b3ec",
+    "taskId": "task_7287e554da2e",
+    "runId": "run_b8dc5ffe829e",
+    "role": "worker",
+    "parent": null,
+    "provider": {
+     "id": "pi",
+     "model": null
+    },
+    "host": {
+     "kind": "local",
+     "id": "local"
+    },
+    "workspace": {
+     "id": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-790-build",
+     "kind": "folder_or_worktree"
+    },
+    "stage": {
+     "worker": "ready",
+     "dispatch": "dispatched",
+     "detail": "input_accepted",
+     "activity": "unknown"
+    },
+    "outcome": "in_progress",
+    "liveness": {
+     "verdict": "unverifiable",
+     "reason": "stale_status",
+     "observedAt": 1796622864556
+    },
+    "evidence": {
+     "durable": true,
+     "liveStatus": "stale",
+     "lastObservedAt": 1796622864556
+    },
+    "resource": {
+     "state": "owned"
+    },
+    "nextAction": {
+     "kind": "none",
+     "argv": []
+    },
+    "attention": {
+     "categories": [
+      "stale"
+     ],
+     "requiresAction": false
+    }
+   }
+  },
+  {
+   "dispatchId": "ctx_f94c6207a16f",
+   "taskId": "task_a385c982c08d",
+   "runId": "run_b8dc5ffe829e",
+   "workerState": "succeeded",
+   "dispatchStatus": "completed",
+   "agentTerminalHandle": null,
+   "terminalState": null,
+   "coordinatedFrom": "MacBook Pro",
+   "resource": null,
+   "projection": {
+    "id": "ctx_f94c6207a16f",
+    "dispatchId": "ctx_f94c6207a16f",
+    "taskId": "task_a385c982c08d",
+    "runId": "run_b8dc5ffe829e",
+    "role": "worker",
+    "parent": null,
+    "provider": null,
+    "host": {
+     "kind": "local",
+     "id": "local"
+    },
+    "workspace": {
+     "id": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-790-build",
+     "kind": "folder_or_worktree"
+    },
+    "stage": {
+     "worker": "succeeded",
+     "dispatch": "completed",
+     "detail": "settled",
+     "activity": "unknown"
+    },
+    "outcome": "succeeded",
+    "liveness": {
+     "verdict": "unverifiable",
+     "reason": "handed_on"
+    },
+    "evidence": {
+     "durable": true,
+     "liveStatus": "unavailable",
+     "lastObservedAt": null
+    },
+    "resource": {
+     "state": "transferred"
+    },
+    "nextAction": {
+     "kind": "none",
+     "argv": []
+    },
+    "attention": {
+     "categories": [
+      "root_completion"
+     ],
+     "requiresAction": false
+    }
+   }
+  },
+  {
+   "dispatchId": "ctx_b6f43227da01",
+   "taskId": "task_d866b8d366da",
+   "runId": "run_b8dc5ffe829e",
+   "workerState": "succeeded",
+   "dispatchStatus": "completed",
+   "agentTerminalHandle": null,
+   "terminalState": null,
+   "coordinatedFrom": "MacBook Pro",
+   "resource": null,
+   "projection": {
+    "id": "ctx_b6f43227da01",
+    "dispatchId": "ctx_b6f43227da01",
+    "taskId": "task_d866b8d366da",
+    "runId": "run_b8dc5ffe829e",
+    "role": "worker",
+    "parent": null,
+    "provider": null,
+    "host": {
+     "kind": "local",
+     "id": "local"
+    },
+    "workspace": {
+     "id": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-790-build",
+     "kind": "folder_or_worktree"
+    },
+    "stage": {
+     "worker": "succeeded",
+     "dispatch": "completed",
+     "detail": "settled",
+     "activity": "unknown"
+    },
+    "outcome": "succeeded",
+    "liveness": {
+     "verdict": "unverifiable",
+     "reason": "handed_on"
+    },
+    "evidence": {
+     "durable": true,
+     "liveStatus": "unavailable",
+     "lastObservedAt": null
+    },
+    "resource": {
+     "state": "transferred"
+    },
+    "nextAction": {
+     "kind": "none",
+     "argv": []
+    },
+    "attention": {
+     "categories": [
+      "root_completion"
+     ],
+     "requiresAction": false
+    }
+   }
+  },
+  {
+   "dispatchId": "ctx_26181e7169f2",
+   "taskId": "task_9f48888b1033",
+   "runId": "run_b8dc5ffe829e",
+   "workerState": "succeeded",
+   "dispatchStatus": "completed",
+   "agentTerminalHandle": null,
+   "terminalState": null,
+   "coordinatedFrom": "MacBook Pro",
+   "resource": null,
+   "projection": {
+    "id": "ctx_26181e7169f2",
+    "dispatchId": "ctx_26181e7169f2",
+    "taskId": "task_9f48888b1033",
+    "runId": "run_b8dc5ffe829e",
+    "role": "worker",
+    "parent": null,
+    "provider": null,
+    "host": {
+     "kind": "local",
+     "id": "local"
+    },
+    "workspace": {
+     "id": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-790-build",
+     "kind": "folder_or_worktree"
+    },
+    "stage": {
+     "worker": "succeeded",
+     "dispatch": "completed",
+     "detail": "settled",
+     "activity": "unknown"
+    },
+    "outcome": "succeeded",
+    "liveness": {
+     "verdict": "unverifiable",
+     "reason": "handed_on"
+    },
+    "evidence": {
+     "durable": true,
+     "liveStatus": "unavailable",
+     "lastObservedAt": null
+    },
+    "resource": {
+     "state": "transferred"
+    },
+    "nextAction": {
+     "kind": "none",
+     "argv": []
+    },
+    "attention": {
+     "categories": [
+      "root_completion"
+     ],
+     "requiresAction": false
+    }
+   }
+  },
+  {
+   "dispatchId": "ctx_62493da7a4bc",
+   "taskId": "task_c3f65f649369",
+   "runId": "run_b8dc5ffe829e",
+   "workerState": "ready",
+   "dispatchStatus": "dispatched",
+   "agentTerminalHandle": "term_c7604331-2581-4dbb-b81f-26974350639d",
+   "terminalState": "retained",
+   "coordinatedFrom": "MacBook Pro",
+   "resource": {
+    "id": "wtr_39b04ab8cd68",
+    "ownershipState": "owned",
+    "releaseState": "retained",
+    "retainedReason": "user_requested",
+    "terminalHandle": "term_c7604331-2581-4dbb-b81f-26974350639d",
+    "worktreeId": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-655-build",
+    "endpointId": "10cf4765-2f93-4a49-a67a-2e69a9e042f1",
+    "endpointIncarnation": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-655-build@@e4bc985f:7115ff32-96e3-4c3d-aff7-2e83af984023",
+    "originDispatchId": "ctx_62493da7a4bc",
+    "ownerDispatchId": "ctx_62493da7a4bc",
+    "priorOwnerDispatchIds": [],
+    "releaseRequestedAt": null,
+    "releaseCompletedAt": null,
+    "releaseError": null,
+    "recoveryAttemptCount": 0,
+    "lastRecoveryAt": null,
+    "autoReleaseAt": null,
+    "archive": {
+     "source": null,
+     "status": null
+    }
+   },
+   "projection": {
+    "id": "ctx_62493da7a4bc",
+    "dispatchId": "ctx_62493da7a4bc",
+    "taskId": "task_c3f65f649369",
+    "runId": "run_b8dc5ffe829e",
+    "role": "worker",
+    "parent": null,
+    "provider": {
+     "id": "pi",
+     "model": null
+    },
+    "host": {
+     "kind": "local",
+     "id": "local"
+    },
+    "workspace": {
+     "id": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-655-build",
+     "kind": "folder_or_worktree"
+    },
+    "stage": {
+     "worker": "ready",
+     "dispatch": "dispatched",
+     "detail": "input_accepted",
+     "activity": "done"
+    },
+    "outcome": "in_progress",
+    "liveness": {
+     "verdict": "live",
+     "observedAt": 1796634018827,
+     "source": "agent_status"
+    },
+    "evidence": {
+     "durable": true,
+     "liveStatus": "fresh",
+     "lastObservedAt": 1796634018827
+    },
+    "resource": {
+     "state": "owned"
+    },
+    "nextAction": {
+     "kind": "none",
+     "argv": []
+    },
+    "attention": {
+     "categories": [],
+     "requiresAction": false
+    }
+   }
+  },
+  {
+   "dispatchId": "ctx_aa20a2cb3b18",
+   "taskId": "task_12bbde3a06a8",
+   "runId": "run_b8dc5ffe829e",
+   "workerState": "ready",
+   "dispatchStatus": "dispatched",
+   "agentTerminalHandle": "term_d0080512-7f19-4c92-823a-35dd2d7ec053",
+   "terminalState": "retained",
+   "coordinatedFrom": "MacBook Pro",
+   "resource": {
+    "id": "wtr_4f9e51f480c2",
+    "ownershipState": "owned",
+    "releaseState": "retained",
+    "retainedReason": "user_requested",
+    "terminalHandle": "term_d0080512-7f19-4c92-823a-35dd2d7ec053",
+    "worktreeId": "e753c7ac-156c-4a07-931f-0e19b8d7bf15::/home/azuraith/Workspace/carehub/worktrees/carehub/carehub-1265-build",
+    "endpointId": "4cb37322-a186-4f43-9d95-13fec2603b97",
+    "endpointIncarnation": "e753c7ac-156c-4a07-931f-0e19b8d7bf15::/home/azuraith/Workspace/carehub/worktrees/carehub/carehub-1265-build@@c0ba63be:1265c136-5714-4c2c-9c75-ed881a5ef5e3",
+    "originDispatchId": "ctx_aa20a2cb3b18",
+    "ownerDispatchId": "ctx_aa20a2cb3b18",
+    "priorOwnerDispatchIds": [],
+    "releaseRequestedAt": null,
+    "releaseCompletedAt": null,
+    "releaseError": null,
+    "recoveryAttemptCount": 0,
+    "lastRecoveryAt": null,
+    "autoReleaseAt": null,
+    "archive": {
+     "source": null,
+     "status": null
+    }
+   },
+   "projection": {
+    "id": "ctx_aa20a2cb3b18",
+    "dispatchId": "ctx_aa20a2cb3b18",
+    "taskId": "task_12bbde3a06a8",
+    "runId": "run_b8dc5ffe829e",
+    "role": "worker",
+    "parent": null,
+    "provider": {
+     "id": "pi",
+     "model": null
+    },
+    "host": {
+     "kind": "local",
+     "id": "local"
+    },
+    "workspace": {
+     "id": "e753c7ac-156c-4a07-931f-0e19b8d7bf15::/home/azuraith/Workspace/carehub/worktrees/carehub/carehub-1265-build",
+     "kind": "folder_or_worktree"
+    },
+    "stage": {
+     "worker": "ready",
+     "dispatch": "dispatched",
+     "detail": "input_accepted",
+     "activity": "unknown"
+    },
+    "outcome": "in_progress",
+    "liveness": {
+     "verdict": "unverifiable",
+     "reason": "stale_status",
+     "observedAt": 1796629933169
+    },
+    "evidence": {
+     "durable": true,
+     "liveStatus": "stale",
+     "lastObservedAt": 1796629933169
+    },
+    "resource": {
+     "state": "owned"
+    },
+    "nextAction": {
+     "kind": "inspect",
+     "argv": [
+      "orchestration",
+      "worker-show",
+      "--dispatch",
+      "ctx_aa20a2cb3b18"
+     ]
+    },
+    "attention": {
+     "categories": [
+      "input",
+      "stale"
+     ],
+     "requiresAction": true
+    }
+   }
+  }
+ ],
+ "show": {
+  "ctx_68def5c67684": {
+   "ok": true,
+   "result": {
+    "dispatchId": "ctx_68def5c67684",
+    "taskId": "task_bf57ab632fae",
+    "runId": "run_b8dc5ffe829e",
+    "state": "failed",
+    "stage": "process_exited",
+    "liveness": "exited",
+    "terminal": "term_dff09442-57f3-46a0-8e0e-30dbc93b6cc0",
+    "terminalState": "retained",
+    "workspace": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-831-prototype",
+    "attention": [
+     "failure"
+    ],
+    "waitingOnHuman": "unknown",
+    "lastError": "The worker's agent exited",
+    "coordinatedFrom": "MacBook Pro"
+   }
+  },
+  "ctx_46c0ea95b3ec": {
+   "ok": true,
+   "result": {
+    "dispatchId": "ctx_46c0ea95b3ec",
+    "taskId": "task_7287e554da2e",
+    "runId": "run_b8dc5ffe829e",
+    "followUpOf": "ctx_f94c6207a16f",
+    "state": "ready",
+    "stage": "input_accepted",
+    "liveness": "unverifiable",
+    "terminal": "term_8075fe52-8ade-449f-86f3-c7379cea8c94",
+    "terminalState": "retained",
+    "workspace": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-790-build",
+    "coordinatedFrom": "MacBook Pro"
+   }
+  },
+  "ctx_f94c6207a16f": {
+   "ok": true,
+   "result": {
+    "dispatchId": "ctx_f94c6207a16f",
+    "taskId": "task_a385c982c08d",
+    "runId": "run_b8dc5ffe829e",
+    "followUpOf": "ctx_b6f43227da01",
+    "state": "succeeded",
+    "stage": "settled",
+    "liveness": "unverifiable",
+    "handedOnTo": "ctx_46c0ea95b3ec",
+    "workspace": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-790-build",
+    "coordinatedFrom": "MacBook Pro"
+   }
+  },
+  "ctx_b6f43227da01": {
+   "ok": true,
+   "result": {
+    "dispatchId": "ctx_b6f43227da01",
+    "taskId": "task_d866b8d366da",
+    "runId": "run_b8dc5ffe829e",
+    "followUpOf": "ctx_26181e7169f2",
+    "state": "succeeded",
+    "stage": "settled",
+    "liveness": "unverifiable",
+    "handedOnTo": "ctx_f94c6207a16f",
+    "workspace": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-790-build",
+    "coordinatedFrom": "MacBook Pro"
+   }
+  },
+  "ctx_26181e7169f2": {
+   "ok": true,
+   "result": {
+    "dispatchId": "ctx_26181e7169f2",
+    "taskId": "task_9f48888b1033",
+    "runId": "run_b8dc5ffe829e",
+    "state": "succeeded",
+    "stage": "settled",
+    "liveness": "unverifiable",
+    "handedOnTo": "ctx_b6f43227da01",
+    "workspace": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-790-build",
+    "coordinatedFrom": "MacBook Pro"
+   }
+  },
+  "ctx_62493da7a4bc": {
+   "ok": true,
+   "result": {
+    "dispatchId": "ctx_62493da7a4bc",
+    "taskId": "task_c3f65f649369",
+    "runId": "run_b8dc5ffe829e",
+    "state": "ready",
+    "stage": "input_accepted",
+    "liveness": "live",
+    "activity": "working",
+    "lastActivity": "just now",
+    "terminal": "term_c7604331-2581-4dbb-b81f-26974350639d",
+    "terminalState": "retained",
+    "workspace": "857b3989-3a8e-4993-b15d-de1060b674d3::/home/azuraith/Workspace/software-factory/worktrees/software-factory/software-factory-655-build",
+    "coordinatedFrom": "MacBook Pro"
+   }
+  },
+  "ctx_aa20a2cb3b18": {
+   "ok": true,
+   "result": {
+    "dispatchId": "ctx_aa20a2cb3b18",
+    "taskId": "task_12bbde3a06a8",
+    "runId": "run_b8dc5ffe829e",
+    "state": "ready",
+    "stage": "input_accepted",
+    "liveness": "unverifiable",
+    "terminal": "term_d0080512-7f19-4c92-823a-35dd2d7ec053",
+    "terminalState": "retained",
+    "workspace": "e753c7ac-156c-4a07-931f-0e19b8d7bf15::/home/azuraith/Workspace/carehub/worktrees/carehub/carehub-1265-build",
+    "attention": [
+     "input"
+    ],
+    "coordinatedFrom": "MacBook Pro",
+    "next": "/home/azuraith/.config/orca/cli/bin/orca orchestration worker-show --dispatch ctx_aa20a2cb3b18"
+   }
+  }
+ }
+}

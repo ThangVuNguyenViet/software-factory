@@ -78,6 +78,10 @@ def tick_error(message: str) -> Failure:
     return Failure('tick-error', _plain(message), True, True, 'a dispatcher tick raised')   # transient: one more tick before it files
 
 
+def slow_loop(part: str) -> Failure:
+    return Failure('slow-tick', part, False, True, f'the fast tick gap stayed over 90 s for 15 minutes; slowest part: {part}')
+
+
 def stuck(role: str, machine: str) -> Failure:
     return Failure('not-ready', f'{role}@{machine}', False, True, f'{role} worker on {machine} never became ready (prompt on screen)')
 

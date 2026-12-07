@@ -176,7 +176,7 @@ def waiting_file(state) -> Path:
     return Path(state) / 'waiting.json'
 
 
-def write_waiting(state, items: list, now: Optional[float] = None) -> None:
+def write_waiting(state, items: list, now: Optional[float] = None, open_tasks=None) -> None:
     """items = [{key, task, title, what, url}] for the gate pages (grill, merge) that wait; `since` is kept from the earlier write."""
     now = now or time.time()
     try:

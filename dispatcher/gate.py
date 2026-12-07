@@ -59,6 +59,29 @@ def orca_rows(config) -> Optional[list]:
     return rows
 
 
+def flat_rows(raw: list) -> list:
+    return raw      # STUB(sf#774)
+
+
+class Phases:
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+
+    def part(self, name: str):
+        import contextlib
+        return contextlib.nullcontext()     # STUB(sf#774)
+
+    def task(self, task_id: str, seconds: float) -> None:
+        pass
+
+    def row(self) -> dict:
+        return {}
+
+
+def slow_part(rows: list, now: float) -> Optional[str]:
+    return None     # STUB(sf#774)
+
+
 def pr_heads(repos) -> dict:
     """repo -> {pr number: [head sha, mergeable]} for the open PRs of the repos that have tasks with a PR (one gh call each). GitHub's
     mergeable state is in the fingerprint so a PR waiting at the merge gate is ticked again when main moves under it and it conflicts

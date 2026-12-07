@@ -11,7 +11,9 @@ import sys
 import time
 from pathlib import Path
 
-EVERY = 60                   # seconds between fast ticks: read the open task issues and act (owner, 4 Dec 2026: tick every minute)
+EVERY = 60                   # seconds between fast tick starts: read the open task issues and act (owner, 4 Dec 2026: tick every minute)
+REST = 15                    # seconds of rest after a tick that ran over EVERY (ADR 0037)
+KEEP_EVERY = 30              # seconds between page keeper passes (ADR 0036)
 HOUSEKEEPING_EVERY = 600     # seconds between housekeeping rounds: wt-cap on both machines, the rules sync, wiki lint, doctor
 STALE = 30 * 60              # a heartbeat older than this means the loop is gone or stuck
 RAISES = 3                   # ticks that raise in a row before the owner gets a page
@@ -96,8 +98,20 @@ def pull_main(root: Path) -> str:
     return ''
 
 
+def next_start(started: float, ended: float, every: int = EVERY, rest: int = REST) -> float:
+    return 0.0      # STUB(sf#774)
+
+
+CHILDREN = {}
+
+
+def spawn_once(name: str, state: Path, argv: list) -> bool:
+    return False    # STUB(sf#774)
+
+
 def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=None, housekeeping=None, housekeeping_every: int = HOUSEKEEPING_EVERY,
-         failing=None, clock=time.time, restart=None) -> int:
+         failing=None, clock=time.time, restart=None, housekeeping_argv=None, keeper_argv=None, keep_every: int = KEEP_EVERY,
+         sleep=time.sleep, spawn=None) -> int:
     """Fast tick every `every` seconds for ever (rounds=0) or `rounds` times; housekeeping (wt-cap, sync, wiki lint, doctor: minutes, over ssh)
     every `housekeeping_every` seconds, never inside the fast tick. Each round binds the Runs first, then ticks, then reads the loop's
     own mail (`mail`: a worker's question becomes a page in Chrome, #597), then beats. `failing(text)` is called once when the tick raised
@@ -132,7 +146,7 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
         n += 1
         if rounds and n >= rounds:
             return 0
-        time.sleep(every)
+        sleep(every)
         if update_code():         # new code or config on main: start again with it (same process id, same Orca terminal)
             print('dispatch loop: main moved; restarting with the new code', file=sys.stderr, flush=True)
             (restart or _reexec)()
