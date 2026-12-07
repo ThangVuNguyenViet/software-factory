@@ -6,7 +6,7 @@
 // Safety: secret files and dependency/build folders are never listed, hashed or stored.
 import { execFile } from 'node:child_process'
 import { existsSync, lstatSync, readdirSync, realpathSync, watch, type FSWatcher } from 'node:fs'
-import { lstat, mkdir, readdir } from 'node:fs/promises'
+import { lstat, mkdir, readdir, rm } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { kindOf, splitGitDiff, type Kind } from './lib.ts'
 import { isSecretPath } from './secrets.ts'
@@ -484,6 +484,15 @@ export function startWatcher(o: WatchOptions): { ready: Promise<void>; gc: () =>
         }
       } catch (err) {
         log(`watch ${u.root.path}: ${(err as Error).message}`)
+      }
+    }
+    if (o.dropOtherSnapshots) {
+      const mine = new Set(units.map((u) => basename(u.gitDir)))
+      const all = await readdir(o.stateDir).catch(() => [] as string[])
+      for (const n of all) {
+        if (!n.endsWith('.git') || mine.has(n)) continue
+        await rm(join(o.stateDir, n), { recursive: true, force: true })
+        log(`dropped the snapshot ${n}: its folder is no longer watched`)
       }
     }
     // the catch-up: what changed since the last snapshot, or the baseline when there is none

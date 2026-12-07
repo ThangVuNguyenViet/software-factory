@@ -28,6 +28,7 @@ const send = (o: object) => process.stdout.write(JSON.stringify(o) + '\n')
 const w = startWatcher({
   roots,
   stateDir: state,
+  dropOtherSnapshots: true,
   emit: (c) => send({ type: 'change', host, ...c }),
   log: (message) => send({ type: 'log', message })
 })
