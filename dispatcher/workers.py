@@ -404,10 +404,11 @@ STEP_TODO = {
 
 CONFLICT_MSG = ('The approved PR #{pr} conflicts with main: {why}\n'
                 'Check out the PR branch, merge origin/main, resolve the conflicts (keep both sides\' intent; regenerate generated files such as '
-                'migration snapshots and journals), run the tests and push. Then run critic-decide for the new head and `bin/dispatch '
+                'migration snapshots and journals), run the tests and push. No critic runs on a conflict fix: the PR\'s one critic decision '
+                'stands (one critic per PR, owner, 7 Dec 2026), so do not run critic-decide. Then run `bin/dispatch '
                 'worker-done {repo}#{n} --role build --pr {pr} --review-page <the review page folder>` (the page already recorded for the PR '
-                'needs no rebuild for a conflict fix; build one only if none is recorded). The owner\'s Merge stands: the new head is verified '
-                'again and merges with no new owner page. Conflicts are never the owner\'s: do not ask him.\n')
+                'needs no rebuild for a conflict fix; build one only if none is recorded). The owner\'s Merge stands: the new head '
+                'merges with no new critic and no new owner page. Conflicts are never the owner\'s: do not ask him.\n')
 
 
 def conflict_message(task: Task) -> str:

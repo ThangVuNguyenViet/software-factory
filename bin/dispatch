@@ -510,7 +510,8 @@ def merge_failed(task, err, config, state: Path):
     if merge.conflict(err) and not task.artifacts.get(handed):
         # once per head: a worker that reports done without a new head would loop build -> merge-gate for ever; the same head conflicting
         # again takes the retry path below, which asks the owner on the third failure
-        task = ledger.record_artifacts(task, {handed: 'yes'})
+        # sf#736: the verified patch it had, so verify lets the conflict fix through with no new critic (one critic per PR)
+        task = ledger.record_artifacts(task, {handed: 'yes', steps.CONFLICT_FIX_OF: task.artifacts.get('verified-patch')})
         task = ledger.move(task, 'build', f'{ledger.CONFLICT_NOTE}: {why}', config)
         say(task, 'merge-conflict', to='build', why=why[:300])
         return task, True
@@ -1303,6 +1304,8 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
         task = trusted_merge(task, config, state)       # earned autonomy: a trusted kind needs no review page
         act = steps.next_action(task, config, time.time())
         if isinstance(act, steps.Move):
+            if act.note == steps.CONFLICT_FIX_PASS:     # the conflict-fix head counts as verified; a later change is verified again
+                task = ledger.record_artifacts(task, {'verified-patch': task.patch, steps.CONFLICT_FIX_OF: None})
             task = ledger.move(task, act.to, act.note, config)
             PR_CACHE.pop(task.id, None)
             say(task, 'move', to=act.to)
