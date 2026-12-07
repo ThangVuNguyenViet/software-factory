@@ -60,6 +60,11 @@ def grill_page_problem(session: Optional[str]) -> Optional[str]:
     return None
 
 
+def constraints_problem(state: dict) -> Optional[str]:
+    """STUB(sf#828): None when the design doc the session names has a `## Constraints` section (ADR 0040)."""
+    return None
+
+
 def grill_open_problem(session: Optional[str]) -> Optional[str]:
     """None when the session has a round up for the owner. The page opens for him at round 1 (owner, 5 Dec 2026: a VM grill sat unseen,
     because grill-ready used to wait for the last round); the Approve spec round is checked when the grill is approved."""
