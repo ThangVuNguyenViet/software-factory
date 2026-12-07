@@ -118,18 +118,18 @@ class OneMergeAtATime(Dispatch):
         self.seed(self.approved(8, 12, {f'merge-fails-{"a" * 12}': '3'}), self.approved(7, 13), prs={'12': pr(), '13': pr(head='b' * 40)})
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([c[2] for c in self.calls('ship', 'merge')], ['13'], done.stdout)
+        self.assertEqual([c[3] for c in self.calls('gh', 'pr', 'merge')], ['13'], done.stdout)
 
     def test_the_older_pr_merges_this_tick_and_the_newer_one_next_tick(self):
         self.seed(self.approved(7, 13), self.approved(8, 12), prs={'12': pr(), '13': pr(head='b' * 40)})
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([c[2] for c in self.calls('ship', 'merge')], ['12'])
+        self.assertEqual([c[3] for c in self.calls('gh', 'pr', 'merge')], ['12'])
         waits = [a for a in self.actions(done) if a['task'] == f'{REPO}#7' and a['action'] == 'wait']
         self.assertTrue(waits and 'PR #12' in waits[0]['why'], done.stdout)
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([c[2] for c in self.calls('ship', 'merge')], ['12', '13'])
+        self.assertEqual([c[3] for c in self.calls('gh', 'pr', 'merge')], ['12', '13'])
 
 
 if __name__ == '__main__':

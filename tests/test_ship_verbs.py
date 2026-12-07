@@ -18,14 +18,13 @@ def run(*argv):
 
 
 class ShipVerbs(unittest.TestCase):
-    def test_help_lists_the_three_commands_only(self):
+    def test_help_lists_the_two_commands_only(self):
         done = run(SHIP, '--help')
         self.assertEqual(done.returncode, 0)
         self.assertLessEqual(len(done.stdout.splitlines()), 30)
-        self.assertIn('ship merge <pr> --commit SHA', done.stdout)
-        for verb in ('merge', 'review-page', 'gate'):
+        for verb in ('review-page', 'gate'):
             self.assertIn(f'ship {verb}', done.stdout)
-        self.assertEqual(set(steps.ENTRIES['ship']), {'merge', 'review-page'})
+        self.assertEqual(set(steps.ENTRIES['ship']), {'review-page'})
 
     def test_every_step_lives_in_libexec_with_no_old_name_in_bin(self):
         for verb, script in steps.ENTRIES['ship'].items():
@@ -33,17 +32,12 @@ class ShipVerbs(unittest.TestCase):
                 self.assertTrue(os.access(ROOT / 'libexec' / script, os.X_OK), script)
                 self.assertFalse((ROOT / 'bin' / script).exists(), f'{script} has no old name in bin/ (sf#355)')
 
-    def test_ship_merge_runs_the_terminal_ship_command(self):
-        done = run(SHIP, 'merge', '--help')
-        self.assertIn('usage: ship-merge', done.stdout)
-        self.assertIn('--commit', done.stdout)
-
-    def test_a_removed_command_fails_and_names_the_three(self):
-        for verb in ('publish', 'status', '7'):
+    def test_a_removed_command_fails_and_names_the_two(self):
+        for verb in ('publish', 'status', 'merge', '7'):
             with self.subTest(verb):
                 done = run(SHIP, verb)
                 self.assertEqual(done.returncode, 1)
-                self.assertIn('merge, review-page and gate', done.stderr)
+                self.assertIn('review-page and gate', done.stderr)
 
 
 class EntryPoints(unittest.TestCase):

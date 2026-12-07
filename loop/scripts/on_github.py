@@ -8,10 +8,10 @@ Whatever delivers a GitHub event to the Mac runs this script:
   python3 loop/scripts/on_github.py --event ticket  # an issue was labelled, closed or reopened
   python3 loop/scripts/on_github.py --event done    # a worker session ended
 
-A merge in any repository reaches this script from the main software-factory checkout, so the one loop runs whichever repository merged
-(loop/scripts/merge_event.py): the terminal ship command and the Merge button fire it after their merge; a merge made any other way
-is picked up by running this script by hand (no GitHub Actions since 2026-11-13). The first
-to run it runs the loop; a second event for the same merge only acknowledges (ledger.loop_ran).
+Nothing fires the merge event any more: the dispatcher merges every PR with gh and runs its own after-merge steps (outcome checks,
+retro, sdlc sync), and the loop's merge event (merge_event.py, fired by the retired ship merge) was deleted in sf#782. A merge reaches
+this script only when someone runs it by hand. The first to run it for a merge runs the loop; a second event for the same merge only
+acknowledges (ledger.loop_ran).
 
 A merge is the owner's ship: after_merge.py records it beside the branch's ship review and removes the branch's worktree when nothing would
 be lost, so no agent turn follows a merge.
@@ -34,7 +34,6 @@ import time
 from pathlib import Path
 
 import ledger
-import merge_event
 from after_merge import after_merge, merge_lines
 from loop import ROOT
 
@@ -49,8 +48,7 @@ def git(*args):
 
 
 def handle(event, repo=None, pr=None):
-    # One loop run per merge (sf#165): the ship command, the Merge button and a Pane's pr.merged reaction can each fire the
-    # same merge; the first runs the loop, the others only acknowledge.
+    # One loop run per merge (sf#165): a second event for the same merge only acknowledges.
     if event == 'merge' and repo and pr and ledger.loop_ran(repo, pr):
         return {'event': event, 'repo': repo, 'pr': pr, 'already': ledger.loop_ran(repo, pr)}
     git('fetch', '-q', 'origin', 'main')
@@ -61,12 +59,10 @@ def handle(event, repo=None, pr=None):
         events.write(json.dumps({'event': event, 'from': 'github', 'repo': repo, 'pr': pr, 'at': stamp}) + '\n')
     # A merge is the owner's ship: record it and free its worktree first, so the loop counts the room it leaves.
     merged = after_merge(repo, pr) if event == 'merge' and repo and pr else None
-    # The repository's own release step (ticket-sources.json `on_merge`, sf#174), detached: CareHub sends main's commit to its VM to be built.
-    released = merge_event.on_merge(repo) if event == 'merge' and repo and pr else None
     ran = subprocess.run([sys.executable, str(HERE / 'run_loop.py'), '--event', EVENTS[event]], text=True, capture_output=True, cwd=ROOT)
     if ran.returncode:
         return {'event': event, 'after_merge': merged, 'loop_failed': (ran.stderr or ran.stdout).strip()[-600:]}
-    result = {'event': event, 'after_merge': merged, 'on_merge': released}
+    result = {'event': event, 'after_merge': merged}
     if merged is not None:
         result['merge_notes'] = merge_lines(merged)
     if event == 'merge' and repo and pr:

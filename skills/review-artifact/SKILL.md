@@ -14,7 +14,7 @@ Both parts show the change **in place, against how it works today** (owner, 5 De
 
 A part with nothing to show is not drawn. A docs-only or tiny PR still shows System: when system.md draws no graph the builder draws one node, "N files changed", claiming every non-UI file.
 
-The page carries one small title line (PR number, title, short head SHA) and an invisible `<meta name="pr-head">` the gate reads. It has **no** verdict banner, "Review: none", merge command or Copy button, checks or stats tables, steps, intro or summary prose, "what changed" text or reviewer prose. That information goes elsewhere: the verdict line, the merge command, the head SHA and the review state go on the Needs-you card and in `worker_done`.
+The page carries one small title line (PR number, title, short head SHA) and an invisible `<meta name="pr-head">` the gate reads. It has **no** verdict banner, "Review: none", merge line or Copy button, checks or stats tables, steps, intro or summary prose, "what changed" text or reviewer prose. That information goes elsewhere: the verdict line, the head SHA and the review state go on the Needs-you card and in `worker_done`; the dispatcher merges with `gh pr merge <n> --merge` on the owner's Merge, never pinned to a head.
 
 ## What never counts as visual
 
@@ -110,7 +110,7 @@ The decision happens in Orca. Name the page's path (`~/review-staging/<repo>-pr-
 
 **Nothing goes to GitHub.** Do not commit the page or its pictures, do not link or embed them in the PR body, and never upload them to a public host. Never put private URLs, tokens or customer data in the page.
 
-In `worker_done`, report the PR head SHA, the review verdict line (or "Review: none"), the merge command, the page's path and size, and the coverage line: this is where the information the page no longer carries lives.
+In `worker_done`, report the PR head SHA, the review verdict line (or "Review: none"), the page's path and size, and the coverage line: this is where the information the page no longer carries lives.
 
 ## Opening the page
 

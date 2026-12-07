@@ -52,7 +52,7 @@ class TickBackstop(Gate):
                                            'head': HEAD1, 'page': str(page), 'session': str(session)}))
         save_click(session, 1, MERGE)
         done = self.run_cli('tick')
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]], done.stderr)
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']], done.stderr)
         st = reviewsession.read_state(session)
         self.assertEqual(st['agent']['handled'], 1)
         self.assertEqual(st['questions'][0]['status'], 'answered')
@@ -71,7 +71,7 @@ class FromBefore717(Gate):
                                            'head': HEAD1, 'page': str(page)}))
         save_click(session, 1, MERGE)
         done = self.run_cli('tick')
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]], done.stderr)
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']], done.stderr)
         self.assertEqual(reviewsession.read_state(session)['agent']['handled'], 1)
         self.assertIsNotNone(listener.wait(timeout=5))      # stopped: two handlers never race on one session
 
@@ -117,11 +117,11 @@ class Hook(Gate):
         end, st = time.time() + 20, {}
         while time.time() < end:
             st = json.loads(urllib.request.urlopen(url + 'state').read())
-            if st['agent']['handled'] >= out['seq'] and self.calls('ship'):
+            if st['agent']['handled'] >= out['seq'] and self.calls('gh', 'pr', 'merge'):
                 break
             time.sleep(0.2)
         self.assertEqual(st['agent']['handled'], out['seq'])
-        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
         self.assertTrue(st.get('handler'))      # the page shows Saved / Handled, never "listening"
 
 

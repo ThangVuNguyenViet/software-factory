@@ -4,7 +4,7 @@
 #   libexec/sync-main [DIR]      DIR defaults to $SF_MIRROR, else ~/Workspace/software-factory-main
 #
 # It changes the clone only by a fast-forward. When it cannot (not on main, tracked changes, local commits, the fetch failed,
-# another run in progress) it prints one warning, changes nothing and still exits 0, so a caller (launchd, cron, `ship merge`) is never
+# another run in progress) it prints one warning, changes nothing and still exits 0, so a caller (launchd, cron, a hook) is never
 # blocked. One line per run goes to $SF_SYNC_LOG (default: ${XDG_STATE_HOME:-~/.local/state}/software-factory/<DIR's name>.sync.log, never
 # next to the clone, so ~/Workspace holds only clones): time, old sha, new sha, what happened.
 DIR=${1:-${SF_MIRROR:-$HOME/Workspace/software-factory-main}}
