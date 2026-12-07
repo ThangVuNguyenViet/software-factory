@@ -352,6 +352,125 @@ class TaskWorkspaces(Fixture):
 
 
 
+class Orphans(Fixture):
+    """ADR 0038, sf#826 (owner, grill #665 Q2 A): a folder git lists as a worktree that Orca does not list, untouched for 7 days, is removed
+    after its uncommitted files are saved as a patch and its unpushed commits as a git bundle. Orca is a fake that answers
+    `worktree list --json` with the main checkout and whatever else a test lists."""
+
+    def orca_listing(self, *paths, truncated=False):
+        listing = Path(self.tmp.name) / 'orca-list.json'
+        rows = [{'path': str(p), 'hostId': 'local'} for p in (self.repo, *paths)]
+        listing.write_text(json.dumps({'ok': True, 'result': {'worktrees': rows, 'hostScope': {'hostIds': ['local'], 'omittedHostIds': []},
+                                                              'totalCount': len(rows), 'truncated': truncated}}))
+        fake = Path(self.tmp.name) / 'orca-lister'
+        fake.write_text(f'#!/bin/sh\n[ "$2" = list ] && cat "{listing}" && exit 0\nexit 1\n')
+        fake.chmod(0o755)
+        return fake
+
+    def age(self, path, days):
+        """Set every file of the worktree and of its git folder (HEAD reflog, index) to `days` ago."""
+        when = __import__('time').time() - days * 86400
+        gitdir = self.repo / '.git' / 'worktrees' / path.name
+        for top in (path, gitdir):
+            for root, dirs, files in os.walk(top):
+                for f in files:
+                    os.utime(os.path.join(root, f), (when, when), follow_symlinks=False)
+
+    def orphan(self, name):
+        """A worktree with a pushed commit, an unpushed commit and an uncommitted file."""
+        p = self.worktree(name)
+        (p / 'later').write_text('unpushed work')
+        git(p, 'add', '.')
+        git(p, 'commit', '-m', 'unpushed commit')
+        (p / 'a').write_text('uncommitted edit')
+        return p
+
+    def run_orca(self, *args, orca, **env):
+        return subprocess.run([sys.executable, str(WT_CAP), '--repo', str(self.repo), '--orca', *args], capture_output=True, text=True,
+                              env=self.env(WT_CAP_ORCA=str(orca), **env)).stdout
+
+    def test_an_orphan_quiet_for_8_days_is_removed_with_a_patch_and_a_bundle_that_restores_its_commit(self):
+        p = self.orphan('sf-archify-graphs')
+        self.age(p, 8)
+        keep = Path(self.tmp.name) / 'leftovers'
+        out = self.run_orca('--save-leftovers', str(keep), orca=self.orca_listing())
+        self.assertFalse(p.exists(), out)
+        self.assertIn('uncommitted edit', next(keep.glob('sf-archify-graphs-*.patch')).read_text())
+        bundle = next(keep.glob('sf-archify-graphs-*.bundle'))
+        scratch = Path(self.tmp.name) / 'scratch'
+        git(self.tmp.name, 'clone', str(self.remote), str(scratch))
+        git(scratch, 'bundle', 'verify', str(bundle))
+        git(scratch, 'fetch', str(bundle), 'refs/heads/sf-archify-graphs:restored')
+        log = subprocess.run(['git', 'log', '--format=%s', 'restored'], cwd=scratch, capture_output=True, text=True).stdout
+        self.assertIn('unpushed commit', log)
+
+    def test_an_orphan_touched_6_days_ago_is_kept(self):
+        p = self.orphan('sf-merge-train-vm')
+        self.age(p, 6)
+        keep = Path(self.tmp.name) / 'leftovers'
+        out = self.run_orca('--save-leftovers', str(keep), orca=self.orca_listing())
+        self.assertIn(f'refuse {p} (sf-merge-train-vm): ', out)
+        self.assertIn('orphan, touched 6', out)
+        self.assertTrue(p.exists())
+        self.assertFalse(keep.exists())
+
+    def test_a_new_file_in_an_old_orphan_keeps_it(self):
+        p = self.orphan('sf-917-rule-pointer')
+        self.age(p, 8)
+        (p / 'fresh.txt').write_text('someone works here')
+        out = self.run_orca('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'), orca=self.orca_listing())
+        self.assertIn('orphan, touched 0', out)
+        self.assertTrue(p.exists())
+
+    def test_a_worktree_orca_lists_is_never_an_orphan(self):
+        p = self.orphan('listed')
+        self.age(p, 30)
+        out = self.run_orca('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'), orca=self.orca_listing(p))
+        self.assertIn(f'refuse {p} (listed): uncommitted files and unpushed commits\n', out)
+        self.assertTrue(p.exists())
+
+    def test_no_orphan_is_removed_when_orca_cannot_list_them_all(self):
+        p = self.orphan('old')
+        self.age(p, 30)
+        broken = Path(self.tmp.name) / 'orca-broken'
+        broken.write_text('#!/bin/sh\necho "Orca is restarting"\nexit 1\n')
+        broken.chmod(0o755)
+        for orca in (broken, self.orca_listing(truncated=True)):
+            with self.subTest(orca=orca.name):
+                self.run_orca('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'), orca=orca)
+                self.assertTrue(p.exists())
+        # an Orca that does not list the main checkout does not manage this repo: nothing in it is an orphan
+        listing = Path(self.tmp.name) / 'orca-list.json'
+        listing.write_text(json.dumps({'ok': True, 'result': {'worktrees': [], 'truncated': False}}))
+        self.run_orca('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'), orca=Path(self.tmp.name) / 'orca-lister')
+        self.assertTrue(p.exists())
+
+    def test_an_orphan_of_an_open_task_is_kept(self):
+        p = self.orphan('remote-30-build')
+        self.age(p, 8)
+        out = self.run_orca('--save-leftovers', str(Path(self.tmp.name) / 'leftovers'), orca=self.orca_listing(), open_issues='30')
+        self.assertIn('task #30 open', out)
+        self.assertTrue(p.exists())
+
+    def test_the_current_worktree_and_main_are_never_touched(self):
+        p = self.orphan('here')
+        self.age(p, 8)
+        self.age(self.repo, 8)
+        out = subprocess.run([sys.executable, str(WT_CAP), '--repo', str(p), '--orca', '--save-leftovers', str(Path(self.tmp.name) / 'l')],
+                             capture_output=True, text=True, env=self.env(WT_CAP_ORCA=str(self.orca_listing()))).stdout
+        self.assertIn(f'keep {p}: current worktree', out)
+        self.assertTrue(p.exists() and (self.repo / 'a').exists())
+
+    def test_dry_run_names_the_orphan_and_saves_nothing(self):
+        p = self.orphan('vm-full-gate')
+        self.age(p, 8)
+        keep = Path(self.tmp.name) / 'leftovers'
+        out = self.run_orca('--dry-run', '--save-leftovers', str(keep), orca=self.orca_listing())
+        self.assertIn(f'would delete {p} (vm-full-gate): orphan, untouched 8', out)
+        self.assertTrue(p.exists())
+        self.assertFalse(keep.exists())
+
+
 class DispatcherHolds(unittest.TestCase):
     """dispatcher/wtcap.py: the tick hands wt-cap what waits on the owner, on the Mac as its state folder, elsewhere as task ids."""
 
