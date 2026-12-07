@@ -11,7 +11,7 @@ prints `ALLOW target=...` and exits 0, or `HOLD target=...` and exits non-zero).
 A job asked for `brother-vm` only asks the VM's gate, and a pinned job (`--pin`, one that needs the Mac itself: a simulator, a
 signed build, the owner's browser) never spills. A gate that cannot be run counts as a hold.
 
-This is the rule and its test only. GOD's queue (`~/.orca/bots/god/bin/queue.mjs`, outside git) still has to call it, or do the
+This is the rule and its test only. GOD's queue (`~/.orca/bots/god/bin/queue.mjs`, from god/worker/queue.mjs since sf#697) still has to call it, or do the
 same, before it holds a `local` start.
 
     python3 libexec/spill.py [--target local|brother-vm] [--pin] [--gate PATH] [--json]
