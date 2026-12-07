@@ -2,7 +2,9 @@
 read from the issue (GitHub), the dispatcher's wake-up log and the sessions' own logs; plain code, no model call.
 
 Per task (`task_facts`), each visit to a step: its start and end (the dispatcher's "dispatch: a -> b:" comments; the first step starts when
-the issue was opened), split three ways:
+the issue was opened), split three ways, counting only time on the dispatcher's queue (sf#739, `queue_spans`): nothing before the issue
+got its first step: label, a needs:owner hold as the owner's time, and nothing after a tracker's spec approval. Each part keeps its
+intervals (`parts`), so the week clips real time; a visit's counted time is the sum of its parts (`counted`):
   waiting on the owner  an owner gate from the moment its page is up (the grill: the design session's first state comment at that visit;
                         prototype-gate and merge-gate: arrival) to the owner's answer ("Approved <gate> by", "Owner answered ..."), and
                         every `dispatch ask` from the question to its answer comment;
@@ -213,9 +215,55 @@ def _clip(a, b, start, end):
     return (max(a, start), min(b, end))
 
 
-def queue_spans(issue: dict, now: float) -> dict:
-    """STUB(sf#739): when the task was off the queue and when it was held."""
-    return {'off': [], 'held': []}
+def _minus(intervals: Iterable[tuple], cuts: Iterable[tuple]) -> List[tuple]:
+    """The intervals with the cuts taken out."""
+    cuts = _union(cuts)
+    out = []
+    for a, b in _union(intervals):
+        for c, d in cuts:
+            if d <= a or c >= b:
+                continue
+            if c > a:
+                out.append((a, c))
+            a = max(a, d)
+            if a >= b:
+                break
+        if a < b:
+            out.append((a, b))
+    return out
+
+
+def queue_spans(issue: dict, now: float, tracker: bool = False) -> dict:
+    """When the task was off the dispatcher's queue and when the owner held it, from its label history (`labelEvents`, the issue
+    timeline's labeled and unlabeled events; sf#739). off: from the issue's opening to its first step: label, and for a tracker from
+    its spec approval on (its tickets carry the time). held: each needs:owner from labeled to unlabeled (or now). With no label history
+    the task is on the queue from its opening, as before."""
+    events = sorted(issue.get('labelEvents') or [], key=lambda e: e['at'])
+    off, held, hold = [], [], None
+    entered = next((when(e['at']) for e in events if e['event'] == 'labeled' and e['label'].startswith('step:')), None)
+    if entered is not None:
+        off.append((when(issue['createdAt']), entered))
+    for e in events:
+        if e['label'] != 'needs:owner':
+            continue
+        if e['event'] == 'labeled' and hold is None:
+            hold = when(e['at'])
+        elif e['event'] == 'unlabeled' and hold is not None:
+            held.append((hold, when(e['at'])))
+            hold = None
+    if hold is not None:
+        held.append((hold, max(now, hold)))
+    if tracker:
+        approved = [when(c['createdAt']) for c in issue.get('comments') or []
+                    if c.get('createdAt') and (APPROVED.match(c.get('body') or '') or [None, None])[1] == 'grill']
+        if approved:
+            off.append((max(approved), math.inf))
+    return {'off': _union(off), 'held': _union(held)}
+
+
+def counted(span: dict) -> float:
+    """A step visit's time on the queue: its three parts (time off the queue is in none)."""
+    return sum(span[p] for p in PARTS)
 
 
 def task_facts(issue: dict, gates: dict, starts=(), now: float = 0.0, trackers=()) -> dict:
@@ -223,6 +271,7 @@ def task_facts(issue: dict, gates: dict, starts=(), now: float = 0.0, trackers=(
     gates: owner-gate step name -> gate name. starts: the dispatcher's wake-up rows (start, resume) for this task."""
     repo = issue.get('repo', '')
     task_id = f'{repo}#{issue["number"]}'
+    queue = queue_spans(issue, now or time.time(), task_id in set(trackers))
     created = when(issue['createdAt'])
     comments = sorted(({'at': when(c['createdAt']), 'body': c.get('body') or ''} for c in issue.get('comments') or [] if c.get('createdAt')),
                       key=lambda c: c['at'])
@@ -256,7 +305,8 @@ def task_facts(issue: dict, gates: dict, starts=(), now: float = 0.0, trackers=(
                 page = next((c['at'] for c in inside if c['body'].startswith(STATE_MARK)), None)
             else:
                 page = s
-            answer = next((c['at'] for c in inside if page is not None and c['at'] >= page and
+            # an answer with no page before it (the owner approved in chat) still ends the owner's part and starts the machine's
+            answer = next((c['at'] for c in inside if c['at'] >= (page if page is not None else s) and
                            ((APPROVED.match(c['body']) and APPROVED.match(c['body']).group(1) == gate) or OWNER_ANSWER.match(c['body']))), None)
             if page is not None:
                 owner.append((page, answer if answer is not None else e))
@@ -274,11 +324,13 @@ def task_facts(issue: dict, gates: dict, starts=(), now: float = 0.0, trackers=(
         for asked, answered in asks.values():
             if asked < e and (answered or e) > s:
                 owner.append(_clip(asked, answered or e, s, e))
-        owner_s = _length(owner)
-        machine_s = _length(owner + machine) - owner_s
-        out_steps.append({'step': name, 'start': s, 'end': e, 'owner': owner_s, 'machine': machine_s,
-                          'agent': (e - s) - owner_s - machine_s, 'usd': 0, 'tokens': 0,
-                          'parts': {p: [] for p in PARTS}})
+        owner += [_clip(a, b, s, e) for a, b in queue['held'] if a < e and b > s]     # a hold is the owner's time
+        off = queue['off']                                                              # off the queue: in no part
+        parts = {'owner': _minus(owner, off)}
+        parts['machine'] = _minus(machine, off + parts['owner'])
+        parts['agent'] = _minus([(s, e)], off + parts['owner'] + parts['machine'])
+        out_steps.append({'step': name, 'start': s, 'end': e, **{p: _length(parts[p]) for p in PARTS}, 'usd': 0, 'tokens': 0,
+                          'parts': parts})
     sessions, seen = {}, {}
     for c in comments:
         if not c['body'].startswith(STATE_MARK):
@@ -323,11 +375,11 @@ def repo_table(facts: list, since: float, until: float) -> dict:
         for f in done:
             sums = {}
             for s in f['steps']:
-                sums[s['step']] = sums.get(s['step'], 0) + (s['end'] - s['start'])
+                sums[s['step']] = sums.get(s['step'], 0) + counted(s)
                 per_step.setdefault(s['step'], {'values': [], 'visits': 0})['visits'] += 1
             for name, total in sums.items():
                 per_step[name]['values'].append(total)
-        length = sum(s['end'] - s['start'] for f in done for s in f['steps'])
+        length = sum(counted(s) for f in done for s in f['steps'])
         agent = sum(s['agent'] for f in done for s in f['steps'])
         owner = sum(s['owner'] for f in done for s in f['steps'])
         priced = [f for f in done if f['sessions']]        # a task with no Spend line has no known cost, never $0
@@ -358,26 +410,22 @@ def repo_table(facts: list, since: float, until: float) -> dict:
 
 def biggest(facts: list, n: int = 3) -> list:
     """The n largest shares of these tasks' time (by repo, step and part: agent, owner, machine) or money (by repo and step), largest
-    first. Each names its numbers and the tasks behind them, for the issue that proposes a fix."""
-    time_total = sum(s['end'] - s['start'] for f in facts for s in f['steps'])
+    first. Each names its numbers and the tasks behind them with each task's figure, largest first, for the issue that proposes a fix."""
+    time_total = sum(counted(s) for f in facts for s in f['steps'])
     usd_total = sum(s['usd'] for f in facts for s in f['steps'])
     found = {}
     for f in facts:
         for s in f['steps']:
-            for part in PARTS:
-                row = found.setdefault((f['repo'], s['step'], part), {'value': 0.0, 'tasks': set()})
-                row['value'] += s[part]
-                if s[part] > 0:
-                    row['tasks'].add(f['id'])
-            row = found.setdefault((f['repo'], s['step'], 'spend'), {'value': 0.0, 'tasks': set()})
-            row['value'] += s['usd']
-            if s['usd'] > 0:
-                row['tasks'].add(f['id'])
+            for part, value in [(p, s[p]) for p in PARTS] + [('spend', s['usd'])]:
+                row = found.setdefault((f['repo'], s['step'], part), {'value': 0.0, 'tasks': {}})
+                row['value'] += value
+                if value > 0:
+                    row['tasks'][f['id']] = row['tasks'].get(f['id'], 0.0) + value
     ranked = []
     for (repo, step, part), row in found.items():
         total = usd_total if part == 'spend' else time_total
         if row['value'] > 0 and total:
             ranked.append({'repo': repo, 'step': step, 'part': part, 'value': row['value'], 'share': row['value'] / total,
-                           'total': total, 'tasks': sorted(row['tasks'])})
+                           'total': total, 'tasks': sorted(row['tasks'].items(), key=lambda kv: (-kv[1], kv[0]))})
     ranked.sort(key=lambda r: (-r['share'], r['repo'], r['step'], r['part']))
     return ranked[:n]
