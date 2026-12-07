@@ -103,6 +103,7 @@ except Exception as import_error:   # a python without yaml or with a broken pye
     raise SystemExit(1)
 from dispatcher import doctor  # noqa: E402
 from dispatcher import stack  # noqa: E402
+from dispatcher import hotfiles  # noqa: E402
 from dispatcher import resume  # noqa: E402
 
 
@@ -238,6 +239,8 @@ def tick(config, state: Path) -> int:
     redirects(tasks, state)
     folded = fold_new(tasks, state, config)
     folded |= intake(tasks, state, config, folded)
+    if full and not dryrun.active():
+        hot_stacks(tasks, state)
     parents = ledger.trackers(tasks)      # a /to-tickets parent whose children are filed is a tracker, not a task
     end_trackers(tasks, parents)
     kept, counts = {}, {'checked': 0, 'changed': 0, 'skipped': 0}
@@ -481,7 +484,7 @@ def link_prose(task, tasks, config, state: Path, starting: bool = False):
                 except workers.OrcaError as err:
                     say(task, 'error', why=f'could not tell {ref.dispatch} about {on}: {str(err)[:200]}')
         say(task, 'link', on=on, via=via, told=told)
-    if ref is not None and not starting and not task.artifacts.get('stack-on') and any(k.startswith(PROSE) for k in task.artifacts):
+    if ref is not None and not starting and not task.artifacts.get('stack-on') and any(k.startswith((PROSE, hotfiles.HOT)) for k in task.artifacts):
         plan = stack.plan(task, tasks, ledger.gh)        # the blocker of a running build became ready: stack on it now
         if plan.kind == 'stack':
             task = ledger.record_artifacts(task, stack.artifacts(plan))
@@ -494,6 +497,33 @@ def link_prose(task, tasks, config, state: Path, starting: bool = False):
                 say(task, 'error', why=f'could not tell {ref.dispatch} to stack on {plan.on}: {str(err)[:200]}')
             say(task, 'stack', on=plan.on, branch=plan.branch, dispatch=ref.dispatch)
     return task
+
+
+def hot_stacks(tasks, state: Path) -> None:
+    """ADR 0035 (owner, 7 Dec 2026: "GOD stacks newer PRs on older ones when 3+ open PRs touch the same file, his judgement recorded
+    with a reason"): on a full tick, every new group of three or more open task PRs that change one file is put to GOD's judgement once
+    (hotfiles.judge, kept in stacks.jsonl). Each stack it names is linked as a blocked-by edge (ADR 0028, 0030), so the newer build
+    stacks on the older PR once that one is ready (link_prose) and merges after it (stack.merge_waits)."""
+    files = {}
+    for repo in sorted({t.repo for t in tasks if t.artifacts.get('pr')}):
+        try:
+            got = json.loads(ledger.gh('pr', 'list', '-R', repo, '--state', 'open', '--limit', '200', '--json', 'number,files') or '[]')
+            files[repo] = {str(p['number']): [f.get('path') for f in p.get('files') or []] for p in got}
+        except (ledger.GhError, ValueError, TypeError, KeyError):
+            continue
+    for group in hotfiles.groups(tasks, files):
+        row = hotfiles.judge(state, group, tasks, lambda text, key=group['key']: classify.ask(state, key, 'hot-stack', text))
+        for pair in (row or {}).get('stack', []):
+            at = next(n for n, t in enumerate(tasks) if t.id == pair['task'])
+            newer = tasks[at]
+            try:
+                if pair['on'] not in stack.blockers(newer, ledger.gh):
+                    if stack.link(newer, pair['on'], ledger.gh) == 'section':
+                        newer = replace(newer, body=stack.section_body(newer.body, pair['on'], newer.repo))
+                tasks[at] = ledger.record_artifacts(newer, {f'{hotfiles.HOT}{pair["on"]}': row['why'][:200]})
+                say(newer, 'hot-stack', on=pair['on'], files=group['files'][:5], why=row['why'])
+            except ledger.GhError as err:
+                say(newer, 'error', why=f'hot-stack on {pair["on"]}: {str(err)[:200]}')
 
 
 def merge_fails_key(task) -> str:
