@@ -230,6 +230,27 @@ class MergeGate(Dispatch):
         self.assertIn('step:done', self.labels(), done.stdout)               # build -> verify -> merge-gate -> merged, no new owner page
         self.assertEqual(self.calls('ship')[-1][4], HEAD2)
 
+    def test_a_conflict_fix_is_no_change_no_critic_no_evidence_no_page(self):
+        # owner, 7 Dec 2026: "we treat merge conflict resolve as nothing changed at all, so we don't waste tokens on re-criticing"
+        self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
+                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': self.built_page(), 'critic': 'big'})]),
+                  prs={'12': pr()})
+        (self.bin / 'ship').write_text('#!/bin/sh\necho "Not merged: main conflicts with b in src/schema.ts." >&2\nexit 1\n')
+        self.run_cli('tick')
+        (self.bin / 'ship').write_text(FAKE_TOOL)
+        db = self.db()
+        db['prs']['12'] = pr(head=HEAD2, diff=OTHER)            # the merge of main changed the patch
+        self.state_file.write_text(json.dumps(db))
+        self.critic_decided('12', decision='big')                # a big PR: a changed patch would be criticked again
+        sends = len(self.calls('orca', 'orchestration', 'send'))
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12')   # no evidence, no page, no critic-decide for HEAD2
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('step:done', self.labels(), done.stdout + done.stderr)
+        self.assertEqual(self.calls('ship')[-1][4], HEAD2)
+        self.assertEqual(len(self.calls('orca', 'orchestration', 'send')), sends)   # nobody was told to critic or verify
+
     def test_the_same_head_conflicting_again_is_not_handed_back_twice(self):
         # critic, PR #641: a worker that reports done without a new head looped build -> merge-gate for ever
         self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],

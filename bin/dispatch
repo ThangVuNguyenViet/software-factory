@@ -507,7 +507,8 @@ def hand_back_conflict(task, why: str, config, state: Path, seen: str = 'merge')
     """A PR that conflicts with main goes back to its build worker (resumed, else a fresh one on the PR branch, briefed from the issue),
     once per head: it merges main, resolves and pushes, and the new head is verified again. The owner's Merge, if given, stands, and his
     open review page says "Updating with main" with Merge off until then (ADR 0031). Never a rework round."""
-    task = ledger.record_artifacts(task, {conflict_key(task): 'yes'})
+    # owner, 7 Dec 2026: a conflict fix is no change: no critic, no evidence, no new page; the new head merges on his Merge
+    task = ledger.record_artifacts(task, {conflict_key(task): 'yes', 'conflict-fix': 'yes'})
     task = ledger.move(task, 'build', f'{ledger.CONFLICT_NOTE}: {why}', config)
     if not dryrun.active():
         reviewsession.hold(state, task, f'PR #{task.artifacts.get("pr")} conflicts with main, so it went back to its build worker.')
@@ -1190,7 +1191,7 @@ def send_back(config, state: Path, task, note: str):
         sent.replace(sent.with_suffix(f'.sent-{int(time.time())}.json'))
     PR_CACHE.pop(task.id, None)
     if step is not None and step.rework:
-        task = ledger.record_artifacts(task, {'review-page': None, 'review-page-on': None})
+        task = ledger.record_artifacts(task, {'review-page': None, 'review-page-on': None, 'conflict-fix': None})   # rework is a real change
         if task.step != step.rework:
             task = ledger.move(task, step.rework, SENT_BACK_NOTE, config)
         told = primary_ref(task)
@@ -2158,7 +2159,7 @@ def main(argv=None) -> int:
                       'design-os-designer (build.mjs, validate.mjs, look.mjs at three widths), then run `bin/dispatch design-check '
                       f'{task.id} --evidence <evidence folder>`', file=sys.stderr)
                 return 2
-            if args.role == 'build' and pr and not prs.docs_only(pr_files):
+            if args.role == 'build' and pr and not prs.docs_only(pr_files) and not task.artifacts.get('conflict-fix'):
                 if task.artifacts.get('test-evidence') != prs.facts(task.repo, pr).get('headRefOid'):
                     print(f'dispatch: worker-done refused: no test evidence is recorded for this PR head. Declare the evidence in the PR body (Red, '
                           f'Verification run, Formal check or No test), then run `bin/dispatch test-evidence {task.id} --repo-dir <the PR branch checkout>`; '

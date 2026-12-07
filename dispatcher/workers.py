@@ -406,12 +406,11 @@ STEP_TODO = {
 
 CONFLICT_MSG = ('PR #{pr} conflicts with main: {why}\n'
                 'Check out the PR branch, merge origin/main, resolve the conflicts (keep both sides\' intent; regenerate generated files such as '
-                'migration snapshots and journals), run the tests and push. Then run critic-decide for the new head and `bin/dispatch '
-                'worker-done {repo}#{n} --role build --pr {pr} --review-page <the review page folder>`. When the merge left the PR\'s own change '
-                'as it was (the same `git patch-id`), pass the page already recorded: the owner\'s open page, which says "Updating with main" '
-                'with Merge off, gets Merge back for the new head. When resolving changed the PR\'s own change, rebuild the review page for the '
-                'new head and pass that; build one too if none is recorded. The owner\'s Merge, if he gave it, stands: the new head is verified '
-                'again and merges with no new owner page. Conflicts are never the owner\'s: do not ask him.\n')
+                'migration snapshots and journals), run the tests and push. Then run `bin/dispatch worker-done {repo}#{n} --role build --pr {pr} '
+                '--review-page <the review page already recorded>`. A conflict fix is no change (owner, 7 Dec 2026): no critic, no critic-decide, '
+                'no test evidence, no new review page. The owner\'s open page, which says "Updating with main" with Merge off, gets Merge back for '
+                'the new head; his Merge, if he gave it, stands and the new head merges with no new owner page. Conflicts are never the owner\'s: '
+                'do not ask him.\n')
 
 
 def conflict_message(task: Task) -> str:
