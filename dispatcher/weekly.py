@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import json
+import sys
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -185,7 +186,7 @@ def failed_runs(home_repo: str, since: float, gh=None) -> dict:
     return dict(sorted(out.items(), key=lambda kv: -kv[1]))
 
 
-def gather(config, state, now: float, gh=None, small_max: int = 150, window: float = WEEK) -> dict:
+def gather(config, state, now: float, gh=None, small_max: int = 150, window: float = WEEK, spend_read=None) -> dict:
     """Everything the page shows, for the window (a week) ending `now`."""
     from . import outcome, route
     since = now - window
@@ -203,9 +204,11 @@ def gather(config, state, now: float, gh=None, small_max: int = 150, window: flo
             return None
     with ThreadPoolExecutor(max_workers=4) as pool:
         per_repo = list(pool.map(read_repo, config.repos))
+    closed_issues = []
     for repo, found in zip(config.repos, per_repo):
         if found is None:
             continue
+        closed_issues += found
         tracking = trackers(found)
         for issue in found:
             f = metrics.task_facts(issue, gates, [r for r in rows if r.get('task') == f'{repo}#{issue["number"]}'], now=now,
@@ -244,8 +247,17 @@ def gather(config, state, now: float, gh=None, small_max: int = 150, window: flo
         replay = json.loads((Path(state) / 'state' / 'route-replay.json').read_text())
     except (OSError, ValueError):
         replay = None
+    spent = None
+    if gh is None or spend_read is not None:     # every session on every machine (owner, 7 Dec 2026); a test passes its own reader
+        from . import spend
+        merged_ids = [f['id'] for f in facts if f.get('merged') is not None and since <= f['merged'] < now]
+        closed = {f'{i["repo"]}#{i["number"]}': metrics.when(i["closedAt"]) for i in closed_issues if i.get('closedAt')}
+        try:
+            spent = spend.gather(config, since, now, merged_ids, closed, spend_read)
+        except Exception as err:        # noqa: BLE001 - the spend section is left out, never the page
+            print(f'dispatch: spend: {str(err)[:200]}', file=sys.stderr, flush=True)
     return {'since': since, 'until': now, 'table': table, 'problems': metrics.biggest(week_facts), 'machines': machines,
-            'routing': routing, 'replay': replay, 'failed': failed_runs(config.home_repo, since, gh), 'facts': week_facts}
+            'routing': routing, 'replay': replay, 'failed': failed_runs(config.home_repo, since, gh), 'spend': spent, 'facts': week_facts}
 
 
 def _trim(span: dict, since: float, until: float) -> dict:
@@ -299,6 +311,40 @@ def _pct(x) -> str:
     return '' if x is None else f'{x:.0%}'
 
 
+def spend_section(sp: Optional[dict], before: Optional[dict] = None) -> str:
+    """Where the week's tokens went, from every session on every machine (dispatcher/spend.py), with the flags."""
+    if not sp or not sp.get('total'):
+        return ''
+    e = html.escape
+    money = lambda v: f'${v:,.2f}'      # noqa: E731
+    trend = ''
+    if before and before.get('per_merged_pr'):
+        change = sp['per_merged_pr'] / before['per_merged_pr'] - 1
+        trend = f' ({change:+.0%} on the week before, {money(before["per_merged_pr"])})'
+    lines = [f'<p>{money(sp["total"])} in all. {money(sp["reached_merge"])} on the {sp["merged_prs"]} tasks that merged '
+             f'({money(sp["per_merged_pr"])} each{trend}), {money(sp["tasks_not_merged"])} on tasks not merged yet, '
+             f'{money(sp["no_task"])} on no task (chats with you, GOD and other bots).</p>']
+    def table(title, d, n=8):
+        rows = ''.join(f'<tr><th>{e(str(k))}</th><td>{money(v)}</td></tr>' for k, v in list(d.items())[:n])
+        return f'<div><h3>{e(title)}</h3><table>{rows}</table></div>' if rows else ''
+    lines.append('<div class="scroll spend">' + table('By model', sp['by_model']) + table('By role', sp['by_role'])
+                 + table('By machine', sp['by_machine']) + table('By repo', sp['by_repo']) + '</div>')
+    link = lambda t: f'<a href="https://github.com/{e(t.split("#")[0])}/issues/{e(t.split("#")[1])}">{e(t)}</a>'      # noqa: E731
+    tops = ''.join(f'<tr><th>{link(t["task"])}</th><td>{money(t["usd"])}</td><td>{t["sessions"]}</td><td>{"merged" if t["merged"] else ""}</td></tr>'
+                   for t in sp['top_tasks'][:10])
+    if tops:
+        lines.append(f'<h3>Costliest tasks</h3><div class="scroll"><table><tr><th>Task</th><th>Spend</th><th>Sessions</th><th></th></tr>{tops}</table></div>')
+    woke = ''.join(f'<tr><th>{link(w["task"])}</th><td>{e(w["role"])}</td><td>{e(w["machine"])}</td><td>{w["wakes"]}</td><td>{money(w["usd"])}</td></tr>'
+                   for w in sp['many_wakes'][:10])
+    if woke:
+        lines.append(f'<h3>Workers woken many times</h3><div class="scroll"><table><tr><th>Task</th><th>Role</th><th>Machine</th>'
+                     f'<th>Wakes</th><th>Spend</th></tr>{woke}</table></div>')
+    late = ''.join(f'<tr><th>{link(t)}</th><td>{money(v)}</td></tr>' for t, v in list(sp['after_close'].items())[:10])
+    if late:
+        lines.append(f'<h3>Spend after the task closed</h3><div class="scroll"><table><tr><th>Task</th><th>Spend</th></tr>{late}</table></div>')
+    return '<h2>Where the tokens went</h2>' + ''.join(lines)
+
+
 def render(data: dict, problems: list) -> str:
     e = html.escape
     week = time.strftime('%d %b', time.gmtime(data['since'])) + ' to ' + time.strftime('%d %b %Y', time.gmtime(data['until']))
@@ -343,6 +389,7 @@ def render(data: dict, problems: list) -> str:
     routing = '' if not routed and not cases else (f'<h2>Routing</h2><p>GOD sent {rt.get("routed_to_open_session", 0)} ideas to an open design session and started {rt.get("new_session", 0)} new; '
                f'you redirected {rt.get("redirected_by_owner", 0)}.' + (f' The replay judge agrees with {right} of {cases} past decisions.' if cases else '') + '</p>')
     failed = ''.join(f'<tr><td>{e(k)}</td><td>{v}</td></tr>' for k, v in data['failed'].items())
+    spent = spend_section(data.get('spend'), data.get('spend_before'))
     tables = ('<h2>Per repo</h2><div class="scroll"><table><tr><th>Repo</th><th>Merged</th><th>Autonomy</th><th>Cycle median / p90</th>'
               + ('<th>Cost per PR (median)</th>' if has_cost else '') +
               '<th>Flow efficiency / without your wait</th><th>First-time-right spec / merge / CI</th>'
@@ -359,6 +406,7 @@ main {{ max-width: 1100px; margin: 0 auto; padding: 24px 20px 60px; }}
 .problem {{ display: grid; grid-template-columns: 36px 1fr; gap: 10px; }}
 .problem .rank {{ font-family: var(--serif); font-size: 26px; color: var(--accent); }}
 .scroll {{ overflow-x: auto; }}
+.spend {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }}
 .flow {{ display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 0 0 10px; }}
 .flow li {{ border: 1px solid var(--rule); border-radius: 999px; padding: 2px 10px; background: var(--panel); font-size: 13px; }}
 .flow li + li::before {{ content: "\\2192"; margin-right: 6px; color: var(--ink-3); }}
@@ -369,6 +417,7 @@ main {{ max-width: 1100px; margin: 0 auto; padding: 24px 20px 60px; }}
 <h2>The three biggest problems</h2><div class="problems">{"".join(cards)}</div>
 {tables}
 {f'<h2>Machines</h2><div class="scroll"><table><tr><th>Machine</th><th>Tasks</th><th>Agent working</th><th>Waiting on the machine</th></tr>{m_rows}</table></div>' if m_rows else ''}
+{spent}
 {routing}
 {f'<h2>Failed runs by cause</h2><div class="scroll"><table><tr><th>Cause</th><th>Runs</th></tr>{failed}</table></div>' if failed else ''}
 </main>
@@ -401,10 +450,17 @@ def run(config, state, argv: list, now: Optional[float] = None, force: bool = Fa
     if not force and not due(state, now):
         return None
     data = gather(config, state, now, gh, small_max)
+    history = folder(state) / 'spend.json'
+    try:
+        data['spend_before'] = json.loads(history.read_text())
+    except (OSError, ValueError):
+        data['spend_before'] = None
     week = time.strftime('%Y-%m-%d', time.gmtime(now))
     problems = file_problems(state, data['problems'], config.home_repo, week, now, file_change or sessions.file_change)
     path = write(state, data, problems)
     (folder(state) / 'stamp').write_text(str(now))
+    if data.get('spend'):
+        history.write_text(json.dumps({k: data['spend'][k] for k in ('total', 'per_merged_pr', 'merged_prs')}))
     try:
         (opener or focus.open_in_chrome)(askpage.ensure_server(state, argv) + 'weekly')
     except (RuntimeError, OSError) as err:
