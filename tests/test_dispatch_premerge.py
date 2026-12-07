@@ -140,6 +140,18 @@ class BranchUpdateFirst(Dispatch):
         self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', 'e' * 40, '--repo', REPO]])     # the owner's Merge stands
         self.assertIn('step:done', self.labels(), done.stdout)
 
+    def test_an_update_github_has_not_finished_waits_a_tick_before_any_hand_back(self):
+        # critic of PR #785: update-branch is asynchronous; the next tick may still read the old, conflicting head
+        self.seed(self.gate_issue(), prs={'12': {**pr(), 'mergeable': 'CONFLICTING', 'update': 'slow'}})
+        said = [[a['action'] for a in self.actions(self.run_cli('tick'))] for _ in range(2)]
+        self.assertIn('branch-updated', said[0], said)
+        self.assertNotIn('merge-conflict', said[1], said)
+        self.assertIn('step:merge-gate', self.labels())
+        self.assertEqual(self.sends(), [])
+        said = [a['action'] for a in self.actions(self.run_cli('tick'))]
+        self.assertIn('merge-conflict', said)          # still the old head a tick later: GitHub did not take it, the old path
+        self.assertEqual(len(self.updates()), 1)
+
     def test_a_real_overlap_goes_back_to_the_implementor_after_github_says_so(self):
         self.seed(self.gate_issue(), prs={'12': {**pr(), 'mergeable': 'CONFLICTING'}})
         done = self.run_cli('tick')
