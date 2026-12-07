@@ -50,7 +50,7 @@ class Step:
 class Machine:
     run: Optional[str] = None       # the dispatcher Run for this machine (run_...)
     max_workers: Optional[int] = None    # no worker-count cap; the spawn gate (RAM, CPU, disk) decides (owner, 6 Dec 2026)
-    gate: Optional[str] = None      # spawn gate script; default $GOD_SPAWN_GATE or GOD's home
+    gate: Optional[str] = None      # spawn gate script; default $GOD_SPAWN_GATE or libexec/spawn-gate.sh
     wt_cap: Tuple[str, ...] = ()    # repo checkouts on this machine that `wt-cap` cleans each tick (merged, pushed, clean worktrees only)
 
 

@@ -34,10 +34,11 @@
       "run": "cd loop/scripts && uv run -q --no-project --with pyyaml python -m unittest test_loop test_loop_text test_after_merge test_eligibility"
     },
     {
-      "name": "GOD spawn gate",
+      "name": "Spawn gate",
       "run": "node --test tests/spawn-gate.test.mjs",
       "paths": [
-        "tests/spawn-gate.test.mjs"
+        "tests/spawn-gate.test.mjs",
+        "libexec/spawn-gate.sh"
       ]
     },
     {

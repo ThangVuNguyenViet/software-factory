@@ -1,14 +1,14 @@
 // spawn-gate.sh holds a local launch when memory used (app + wired + compressed) is over MAX_MEM_USED_GB (default 18, the whole machine; owner 2026-12-04).
-// Restored from god/tests (sf#491) after sf#490 deleted the god/ pack. The gate itself lives in GOD's home, not in git:
-// GOD_SPAWN_GATE names it, default ~/.orca/bots/god/bin/spawn-gate.sh; with no gate there the tests are skipped.
+// Restored from god/tests (sf#491) after sf#490 deleted the god/ pack. The gate is libexec/spawn-gate.sh since sf#790 (it lived in
+// GOD's home, outside git); GOD_SPAWN_GATE names another one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const GATE = process.env.GOD_SPAWN_GATE || join(homedir(), '.orca', 'bots', 'god', 'bin', 'spawn-gate.sh');
+const GATE = process.env.GOD_SPAWN_GATE || join(dirname(fileURLToPath(import.meta.url)), '..', 'libexec', 'spawn-gate.sh');
 const skip = existsSync(GATE) ? false : `no spawn gate at ${GATE}`;
 const GB = 1073741824;
 const PAGE = 16384;
@@ -59,7 +59,7 @@ test('holds when vm_stat cannot be read', { skip }, () => {
   assert.match(r.stdout, /mem_used=unknownGB/);
 });
 
-test('reads the real vm_stat on this Mac', { skip }, () => {
+test('reads the real vm_stat on this Mac', { skip: skip || (process.platform !== 'darwin' && 'vm_stat is macOS only') }, () => {
   const r = gate({});
   assert.match(r.stdout, /^(ALLOW|HOLD) target=local mem_used=\d+\.\dGB \(max 18GB\)/);
 });
