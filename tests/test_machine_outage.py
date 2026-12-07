@@ -102,6 +102,9 @@ class Outage(World):
     # Test plan 3: the Mac's own Orca failing is a real failure
     def test_a_local_orca_error_takes_the_fix_path(self):
         self.world('local', fail=DOWN)
+        db = self.db()
+        db['orca']['fail']['worker-list'] = [DOWN] * 40     # sf#774: the Mac's Orca down answers no worker list either, so worker-show is asked
+        self.state_file.write_text(json.dumps(db))
         done = self.run_cli('tick')
         self.assertIn('"fix-resume"', done.stderr + done.stdout)
         self.assertEqual(len(self.notes()), 1)

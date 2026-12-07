@@ -37,12 +37,13 @@ def save(state: Path, data: dict) -> None:
 
 
 def orca_rows(config) -> Optional[list]:
-    """Every worker row of the dispatcher's Runs (worker-list, connected machines included); None when Orca cannot say (then no skipping)."""
+    """Every worker row of the dispatcher's Runs (worker-list --full, connected machines included), flattened (flat_rows); None when Orca
+    cannot say (then no skipping). The rows answer each worker's state for the whole tick (workers.status_from_rows, sf#774)."""
     rows = []
     for run in sorted({m.run for m in config.machines.values() if m.run}):
         cursor = None
         for _ in range(20):
-            cmd = ['orca', 'orchestration', 'worker-list', '--run', run, '--include-remote', '--limit', '100', '--json']
+            cmd = ['orca', 'orchestration', 'worker-list', '--run', run, '--include-remote', '--limit', '100', '--json', '--full']
             if cursor:
                 cmd += ['--cursor', cursor]
             try:
@@ -53,33 +54,96 @@ def orca_rows(config) -> Optional[list]:
             if done.returncode:
                 return None
             rows += data.get('workers') or []
-            cursor = data.get('nextCursor')
+            cursor = data.get('nextCursor') or (data.get('page') or {}).get('nextCursor')
             if not cursor:
                 break
-    return rows
+    return flat_rows(rows)
 
 
 def flat_rows(raw: list) -> list:
-    return raw      # STUB(sf#774)
+    """worker-list --full rows -> one flat row per dispatch with what worker-show says (sf#774): dispatchId, taskId, runId, state, stage,
+    liveness, outcome, terminal, workspace, host, and handedOnTo, rebuilt from the owner row's priorOwnerDispatchIds (oldest first: each
+    one handed on to the next, the last to the owner). Checked against worker-show on 45 workers on 7 Dec 2026: the same Status for all.
+    A concise row (no projection) is kept as it is."""
+    out, handed = [], {}
+    for r in raw:
+        p = r.get('projection')
+        if not isinstance(p, dict):
+            out.append(r)
+            continue
+        prior = list((r.get('resource') or {}).get('priorOwnerDispatchIds') or [])
+        chain = prior + [r.get('dispatchId')]
+        handed.update({a: b for a, b in zip(chain, chain[1:]) if a and b})
+        out.append({'dispatchId': r.get('dispatchId'), 'taskId': r.get('taskId'), 'runId': r.get('runId'), 'state': r.get('workerState'),
+                    'stage': (p.get('stage') or {}).get('detail'), 'liveness': (p.get('liveness') or {}).get('verdict'),
+                    'outcome': p.get('outcome'), 'terminal': r.get('agentTerminalHandle'), 'workspace': (p.get('workspace') or {}).get('id'),
+                    'host': (p.get('host') or {}).get('id')})
+    for row in out:
+        if row.get('dispatchId') in handed:
+            row['handedOnTo'] = handed[row['dispatchId']]
+    known = {row.get('dispatchId') for row in out}
+    out += [{'dispatchId': a, 'handedOnTo': b} for a, b in handed.items() if a not in known]     # a hand-on whose own row is on a later page
+    return out
 
 
 class Phases:
+    """How long each part of one tick took (ADR 0037): seconds per part, the tasks that took SLOW_TASK seconds or more, and the total."""
+    SLOW_TASK = 2.0
+
     def __init__(self, clock=time.monotonic):
         self.clock = clock
+        self.started = clock()
+        self.parts, self.slow = {}, {}
 
     def part(self, name: str):
         import contextlib
-        return contextlib.nullcontext()     # STUB(sf#774)
+
+        @contextlib.contextmanager
+        def timed():
+            t0 = self.clock()
+            try:
+                yield
+            finally:
+                self.parts[name] = round(self.parts.get(name, 0.0) + self.clock() - t0, 3)
+        return timed()
 
     def task(self, task_id: str, seconds: float) -> None:
-        pass
+        if seconds >= self.SLOW_TASK:
+            self.slow[task_id] = round(seconds, 3)
 
     def row(self) -> dict:
-        return {}
+        return {'parts': dict(self.parts), 'slow_tasks': dict(self.slow), 'seconds': round(self.clock() - self.started, 3)}
+
+
+TAIL = 512 * 1024       # bytes of the log the tick reads back: far more than 15 minutes of lines
+SLOW_GAP = 90           # a gap over this many seconds is slow (ADR 0037)
+SLOW_FOR = 15 * 60      # ... and slow for this long files one fix issue
+
+
+def last_tick_start(state: Path) -> Optional[float]:
+    """When the previous tick line started (its `started`), for the next line's gap."""
+    rows = [r for r in _rows(state, time.time() - 3600, tail=TAIL) if r.get('kind') == 'tick' and r.get('started')]
+    return float(rows[-1]['started']) if rows else None
+
+
+def recent_ticks(state: Path, now: float) -> list:
+    return [r for r in _rows(state, now - SLOW_FOR - 3600, tail=TAIL) if r.get('kind') == 'tick']
 
 
 def slow_part(rows: list, now: float) -> Optional[str]:
-    return None     # STUB(sf#774)
+    """The slowest part (most seconds summed) when every tick of the last SLOW_FOR seconds had a gap over SLOW_GAP and those ticks span
+    the whole window (the first slow one started SLOW_FOR - SLOW_GAP seconds ago or earlier); else None."""
+    ticks = [r for r in rows if r.get('kind') == 'tick' and r.get('started') is not None and r.get('gap') is not None]
+    window = [r for r in ticks if now - float(r['started']) <= SLOW_FOR]
+    if not window or any(float(r['gap']) <= SLOW_GAP for r in window):
+        return None
+    if now - min(float(r['started']) - float(r['gap']) for r in window) < SLOW_FOR:
+        return None         # the slow spell is shorter than the window
+    total = {}
+    for r in window:
+        for name, sec in (r.get('parts') or {}).items():
+            total[name] = total.get(name, 0.0) + float(sec)
+    return max(total, key=total.get) if total else 'unknown'
 
 
 def pr_heads(repos) -> dict:
@@ -137,9 +201,15 @@ def log(state: Path, kind: str, **row) -> None:
         pass
 
 
-def _rows(state: Path, since: float) -> list:
+def _rows(state: Path, since: float, tail: Optional[int] = None) -> list:
+    """The log's rows since `since`; with `tail`, read only the file's last `tail` bytes (the tick reads its own recent lines each minute,
+    and the log grows for ever)."""
     try:
-        lines = (Path(state) / 'state' / 'wakeups.jsonl').read_text().splitlines()
+        with (Path(state) / 'state' / 'wakeups.jsonl').open('rb') as f:
+            if tail:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - tail))
+            lines = f.read().decode(errors='replace').splitlines()
     except OSError:
         return []
     out = []
@@ -148,7 +218,7 @@ def _rows(state: Path, since: float) -> list:
             row = json.loads(line)
         except ValueError:
             continue
-        if row.get('at', 0) >= since:
+        if isinstance(row, dict) and row.get('at', 0) >= since:
             out.append(row)
     return out
 
@@ -163,9 +233,22 @@ def stats(state: Path, since_seconds: float, now: Optional[float] = None) -> dic
         t['wake_ups'] += 1
         t['sessions'] += r['kind'] == 'start'
         t['classifier'] += r['kind'] == 'classify'
-    return {'ticks': len(ticks), 'quiet_ticks': sum(1 for r in ticks if not r.get('woke')),
+    parts = {}
+    for r in ticks:
+        for name, sec in (r.get('parts') or {}).items():
+            parts.setdefault(name, []).append(float(sec))
+    slowest = {name: {'median': _median(v), 'worst': max(v)} for name, v in sorted(parts.items(), key=lambda kv: -_median(kv[1]))}
+    gaps = [float(r['gap']) for r in ticks if r.get('gap') is not None]
+    return {'ticks': len(ticks), 'slowest_parts': slowest, 'gap': {'median': _median(gaps), 'worst': max(gaps)} if gaps else None,
+            'quiet_ticks': sum(1 for r in ticks if not r.get('woke')),
             'skipped_task_ticks': sum(r.get('skipped', 0) for r in ticks), 'checked_task_ticks': sum(r.get('checked', 0) for r in ticks),
             'wake_ups': len(wakes), 'classifier_calls': sum(1 for r in wakes if r['kind'] == 'classify'), 'per_task': per_task}
+
+
+def _median(values: list) -> float:
+    v = sorted(values)
+    n = len(v)
+    return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
 
 
 def mail_turns(state: Path, since_seconds: float, now: Optional[float] = None) -> dict:

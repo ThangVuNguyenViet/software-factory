@@ -9,8 +9,10 @@
   dispatch adopt <item> [--file F] [--repo R] [--step S --answer TEXT] [--pr N] [--ui] [--hold] [--dry-run]
                                                                an open Orca item becomes an issue (read with `orca bot item show`); once only; past the
                                                                grill only with the owner's answer
-  dispatch loop [--every 60] [--housekeeping-every 600]       inside an Orca terminal: the fast tick every minute (read the issues, act, open the owner's pages), the loop's mail, and
-                                                               housekeeping (wt-cap, the workers' 4 GB cap, rules sync, wiki lint, doctor) every 10 minutes
+  dispatch loop [--every 60] [--housekeeping-every 600]       inside an Orca terminal: a fast tick starting every minute (read the issues, act, open the owner's pages; 15 s
+                                                               of rest after one that ran over) and the loop's mail; beside the ticks, as their own processes: housekeeping
+                                                               (wt-cap, the workers' 4 GB cap, rules sync, wiki lint, doctor) every 10 minutes and the page keeper every 30 s
+  dispatch housekeeping | keep-pages                           one housekeeping pass, or one page keeper pass from the waiting list (what the loop starts; one at a time each)
   dispatch ask <owner/repo#n> --question Q --options "A,B,C" [--worker CTX]   a worker's question for the owner: a one-question page opens in Chrome (recommended option first);
                                                                the answer comes back to the worker as a message. Never `orca orchestration ask` for the owner.
   dispatch ask-serve                                           the small local server for those pages and the waiting-list page (started by a tick)
@@ -228,29 +230,66 @@ def tick(config, state: Path) -> int:
     except BlockingIOError:
         print(json.dumps({'action': 'wait', 'why': 'another tick is running'}), flush=True)
         return 0
+    try:
+        return _tick(config, state)
+    finally:
+        workers.TICK_ROWS = None            # a command after the tick (approve, worker-done) asks Orca afresh
+
+
+def _tick(config, state: Path) -> int:
     code = 0
     now = time.time()
+    timed = gate.Phases()                   # ADR 0037: each part's seconds go on the tick line
+    previous = gate.last_tick_start(state)
     if not dryrun.active():
-        handle_clicks(config, state)        # #717: a click the page server's hook did not handle is handled here, before the tasks are read
+        with timed.part('clicks'):
+            handle_clicks(config, state)    # #717: a click the page server's hook did not handle is handled here, before the tasks are read
     data = {} if dryrun.active() else gate.load(state)
     full = dryrun.active() or gate.full_due(data, now)
-    tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache')
+    with timed.part('issues'):
+        tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache')
     reach.forget()                         # a machine is probed afresh each tick: one that answers again takes work again
     WAITING.clear()
     STOPPED_NOW.clear()
     MERGED_NOW.clear()
     TASK_ACTIONS.clear()
-    rows = gate.orca_rows(config)
-    heads = gate.pr_heads(sorted({t.repo for t in tasks if t.artifacts.get('pr')})) if rows is not None else {}
-    redirects(tasks, state)
-    folded = fold_new(tasks, state, config)
-    folded |= intake(tasks, state, config, folded)
-    if full and not dryrun.active():
-        hot_stacks(tasks, state)
+    with timed.part('rows'):
+        rows = gate.orca_rows(config)
+        workers.TICK_ROWS = rows            # sf#774 (Q3 A): each worker's state comes from these rows; worker-show only for one not in them
+        heads = gate.pr_heads(sorted({t.repo for t in tasks if t.artifacts.get('pr')})) if rows is not None else {}
+    with timed.part('fold'):
+        redirects(tasks, state)
+        folded = fold_new(tasks, state, config)
+        folded |= intake(tasks, state, config, folded)
+        if full and not dryrun.active():
+            hot_stacks(tasks, state)
     parents = ledger.trackers(tasks)      # a /to-tickets parent whose children are filed is a tracker, not a task
     end_trackers(tasks, parents)
     kept, counts = {}, {'checked': 0, 'changed': 0, 'skipped': 0}
     waited = {}         # machine -> tasks that waited on it this tick (sf#731)
+    with timed.part('tasks'):
+        code |= tick_tasks(tasks, folded, parents, data, full, heads, rows, kept, counts, waited, config, state, timed)
+    woke = any(a not in gate.QUIET for said in TASK_ACTIONS.values() for a, _ in said)
+    print(json.dumps({'action': 'tick', **counts, 'full': full, 'woke': woke}), file=sys.stderr, flush=True)    # one line per tick
+    if not dryrun.active():
+        with timed.part('waiting'):
+            gate.save(state, {'tasks': kept, 'full_at': now if full else data.get('full_at', 0)})
+            close_answered_asks(state, tasks)
+            clean_outbox(state)
+            # the page keeper runs beside the tick (ADR 0036, `dispatch keep-pages`): it reads this list and the open task ids
+            askpage.write_waiting(state, list(WAITING) + outage_lines(state, waited), open_tasks=[t.id for t in tasks])
+            needsyou.write_links(state, tasks)      # sf#786: GOD's router links each task's item to its live session and PR
+            tidy_pages(state, tasks)
+        gate.log(state, 'tick', **counts, full=full, woke=woke, started=now, gap=round(now - previous, 3) if previous else None,
+                 **timed.row())
+        slow_loop_check(config, state)
+    return code
+
+
+def tick_tasks(tasks, folded, parents, data, full, heads, rows, kept, counts, waited, config, state, timed) -> int:
+    """Each open task once: skipped by the change gate, held on a machine that does not answer, or ticked (tick_task); its seconds go
+    to `timed` when it took 2 s or more (ADR 0037)."""
+    code = 0
     for task in tasks:
         if task.id in folded or task.id in parents:
             continue
@@ -271,6 +310,7 @@ def tick(config, state: Path) -> int:
             say(task, 'wait', why=f'held: {machine} does not answer; looked at again next tick')
             kept[task.id] = {'fp': fp, 'quiet': False, 'waiting': keep_listed(waiting_before, before, workers.MachineDown(machine, 'down'))}
             continue
+        t0 = time.monotonic()
         try:
             code |= tick_task(task, config, state, tasks, rows)
             said = TASK_ACTIONS.get(task.id, [])
@@ -299,23 +339,23 @@ def tick(config, state: Path) -> int:
             say(task, 'error', why=text[:600])
             code = 1
             failed(task, fixes.tick_error(f'{type(err).__name__}: {err}'), text, None, config, state, quiet=True)
-    woke = any(a not in gate.QUIET for said in TASK_ACTIONS.values() for a, _ in said)
-    print(json.dumps({'action': 'tick', **counts, 'full': full, 'woke': woke}), file=sys.stderr, flush=True)    # one line per tick
-    if not dryrun.active():
-        gate.save(state, {'tasks': kept, 'full_at': now if full else data.get('full_at', 0)})
-        gate.log(state, 'tick', **counts, full=full, woke=woke)
-        close_answered_asks(state, tasks)
-        if not dryrun.active():
-            clean_outbox(state)
-        askpage.write_waiting(state, list(WAITING) + outage_lines(state, waited))
-        needsyou.write_links(state, tasks)      # sf#786: GOD's router links each task's item to its live session and PR
-        keep_pages(state, tasks)
-        tidy_pages(state, tasks)
+        finally:
+            timed.task(task.id, time.monotonic() - t0)
     return code
 
 
 def slow_loop_check(config, state: Path, now: float = None) -> None:
-    pass    # STUB(sf#774)
+    """ADR 0037: when every gap of the last 15 minutes was over 90 s, one fix issue names the slowest part (deduped by its signature,
+    `slow-tick:<part>`, like every fix issue). Never raises."""
+    now = now or time.time()
+    try:
+        part = gate.slow_part(gate.recent_ticks(state, now), now)
+        if part:
+            ticks = [r for r in gate.recent_ticks(state, now) if now - float(r.get('started') or 0) <= gate.SLOW_FOR]
+            log = '\n'.join(json.dumps({k: r.get(k) for k in ('started', 'gap', 'seconds', 'parts', 'slow_tasks')}) for r in ticks)
+            failed(None, fixes.slow_loop(part), log, None, config, state)
+    except Exception as err:        # noqa: BLE001 -- the check never stops the tick
+        print(f'dispatch: slow-loop check: {type(err).__name__}: {err}', file=sys.stderr, flush=True)
 
 
 def outage_lines(state: Path, waited: dict) -> list:
@@ -362,12 +402,14 @@ def redirects(tasks, state: Path) -> None:
             say(task, 'error', why=f'redirect: {err}')
 
 
-def keep_pages(state: Path, tasks) -> None:
+def keep_pages(state: Path, tasks=None) -> None:
     """#700 (ADR 0030): every grill and session page on the waiting list answers from the Mac, or is served again and its tunnel reopened.
-    One line per page it acted on; a failure is said, never the tick's."""
+    One line per page it acted on; a failure is said, never the caller's. Runs beside the tick (`dispatch keep-pages`, ADR 0036): without
+    `tasks` the open task ids come from the waiting list, where the tick wrote them."""
     try:
         items = json.loads(askpage.waiting_file(state).read_text()).get('items', [])      # with `since`: a page gets its first minute
-        for done in pagekeeper.keep(state, None, items, {t.id for t in tasks}):
+        open_ids = {t.id for t in tasks} if tasks is not None else askpage.open_task_ids(state)
+        for done in pagekeeper.keep(state, None, items, set(open_ids) if open_ids is not None else None):
             print(json.dumps(done), file=sys.stderr, flush=True)
             gate.log(state, 'page-keep', **{k: v for k, v in done.items() if k != 'action'})
         askpage.set_reachable(state, {i['key']: i['reachable'] for i in items if 'reachable' in i})   # #764: what the probe saw
@@ -1626,7 +1668,8 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                 continue                    # the grill thread is up; its page opens in this tick
             return 0
         elif isinstance(act, steps.ResumeWorker):
-            st = primary_status if act.ref == primary else workers.status_or_gone(act.ref)
+            # the warm rule (ADR 0014) reads finishedAt and contextTokens, which the worker rows lack: Orca is asked (sf#774)
+            st = primary_status if act.ref == primary else workers.status_or_gone(act.ref, fresh=True)
             if workers.choose(task, act.ref, st, time.time(), config.warm_minutes, config.small_context_tokens) == 'fresh':
                 is_primary = act.ref == primary
                 task, ref = start_pending(task, act.role, act.step, act.ref.machine, config, state, cold=is_primary)
@@ -1979,8 +2022,8 @@ def main(argv=None) -> int:
     ap_sf.add_argument('--pr', help='the PR number (default: the one recorded for the task)')
     ap_sf.add_argument('--manifest', help="the critic's review-manifest.json (its shouldFix list: where, what, priority)")
     ap_sf.add_argument('--item', action='append', default=[], help='one finding, "<P0-P3> | <what> | <where>"; repeat for more')
-    sub.add_parser('housekeeping')
-    sub.add_parser('keep-pages')
+    sub.add_parser('housekeeping')          # one housekeeping pass, holding <state>/housekeeping.lock (the loop starts it every 10 minutes)
+    sub.add_parser('keep-pages')            # one page keeper pass from the waiting list, holding <state>/page-keeper.lock (every 30 s)
     ap_stats = sub.add_parser('stats')
     ap_stats.add_argument('--since', default='24h', help='how far back: 30m, 24h, 7d')
     ap_fc = sub.add_parser('file-change')
@@ -2140,10 +2183,25 @@ def main(argv=None) -> int:
             return 0
         if args.cmd == 'loop':
             root = Path(args.state)
-            return host.loop(config, root, tick, args.every, args.rounds, mail=relay_mail, housekeeping=housekeeping,
-                             housekeeping_every=args.housekeeping_every, failing=lambda text: loop_failing(root, text, 'tick'))
-        if args.cmd in ('housekeeping', 'keep-pages'):
-            return 0    # STUB(sf#774)
+            me = [sys.executable, str(Path(__file__).resolve()), *(['--config', args.config] if args.config else []), '--state', str(root)]
+            return host.loop(config, root, tick, args.every, args.rounds, mail=relay_mail, housekeeping_every=args.housekeeping_every,
+                             housekeeping_argv=[*me, 'housekeeping'], keeper_argv=[*me, 'keep-pages'],
+                             failing=lambda text: loop_failing(root, text, 'tick'))
+        if args.cmd in ('housekeeping', 'keep-pages'):     # ADR 0036: what the loop starts beside its ticks, one at a time each
+            root = Path(args.state)
+            root.mkdir(parents=True, exist_ok=True)
+            name = 'housekeeping' if args.cmd == 'housekeeping' else 'page-keeper'
+            lock = open(root / f'{name}.lock', 'a')
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print(json.dumps({'action': args.cmd, 'why': 'the last one still runs'}), file=sys.stderr, flush=True)
+                return 0
+            if args.cmd == 'housekeeping':
+                housekeeping(config, root)
+            else:
+                keep_pages(root)
+            return 0
         if args.cmd == 'ensure-loop':
             prefix = [sys.executable, str(Path(__file__).resolve()), *(['--config', args.config] if args.config else []), '--state', str(args.state)]
             out = host.ensure(Path(args.state), prefix)

@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -99,22 +100,44 @@ def pull_main(root: Path) -> str:
 
 
 def next_start(started: float, ended: float, every: int = EVERY, rest: int = REST) -> float:
-    return 0.0      # STUB(sf#774)
+    """When the next fast tick starts (ADR 0037): `every` seconds after this one started, or `rest` seconds after it ended when it ran
+    over. Fixed rate: the gap is a minute whenever the tick fits inside it."""
+    return started + every if ended <= started + every else ended + rest
 
 
-CHILDREN = {}
+CHILDREN = {}       # name -> the last child process spawn_once started (reaped when the next one is due)
 
 
 def spawn_once(name: str, state: Path, argv: list) -> bool:
-    return False    # STUB(sf#774)
+    """Start `argv` as a child beside the loop unless the last one still holds <state>/<name>.lock (ADR 0036). The child takes that lock
+    itself (a non-blocking flock, `bin/dispatch housekeeping` and `keep-pages`); this only tests it, so a child that dies frees it. Output
+    goes to <state>/<name>.log. The child stays in the loop's process group and terminal (ADR 0035: the sweep spares the dispatcher loop's
+    box, and a loop that ends takes its children with it). Never waits for it. True when started."""
+    import fcntl
+    Path(state).mkdir(parents=True, exist_ok=True)
+    old = CHILDREN.get(name)
+    if old is not None and old.poll() is None:
+        return False
+    with open(Path(state) / f'{name}.lock', 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False            # one started by another loop or by hand still runs
+        fcntl.flock(lock, fcntl.LOCK_UN)
+    with open(Path(state) / f'{name}.log', 'a') as log:
+        CHILDREN[name] = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    return True
 
 
 def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=None, housekeeping=None, housekeeping_every: int = HOUSEKEEPING_EVERY,
-         failing=None, clock=time.time, restart=None, housekeeping_argv=None, keeper_argv=None, keep_every: int = KEEP_EVERY,
+         failing=None, clock=time.time, restart=None, housekeeping_argv=None, keeper_argv=None, keep_every: float = KEEP_EVERY,
          sleep=time.sleep, spawn=None) -> int:
-    """Fast tick every `every` seconds for ever (rounds=0) or `rounds` times; housekeeping (wt-cap, sync, wiki lint, doctor: minutes, over ssh)
-    every `housekeeping_every` seconds, never inside the fast tick. Each round binds the Runs first, then ticks, then reads the loop's
-    own mail (`mail`: a worker's question becomes a page in Chrome, #597), then beats. `failing(text)` is called once when the tick raised
+    """A fast tick every `every` seconds, started on the minute (ADR 0037): the next tick starts `every` seconds after this one started,
+    or REST seconds after it ended when it ran over, never `every` seconds after the work. Each round binds the Runs, ticks, reads the
+    loop's own mail (`mail`: a worker's question becomes a page in Chrome, #597), starts housekeeping as its own process when
+    `housekeeping_every` seconds have passed (`housekeeping_argv`, ADR 0036), beats, waits for the next start and pulls main. The page
+    keeper runs as its own process every `keep_every` seconds (`keeper_argv`), on a thread of its own, so a long tick never delays it.
+    `housekeeping` (a function) runs inline instead when no argv is given (tests). `failing(text)` is called once when the tick raised
     RAISES times in a row (the loop itself failing is a page, #605)."""
 
     if not (os.environ.get('ORCA_TERMINAL_HANDLE') or os.environ.get('ORCA_AGENT_SESSION_ID')):
@@ -122,10 +145,28 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
         return 2
     code_root = Path(os.environ.get('DISPATCH_CODE_ROOT') or ROOT)
     LOADED.setdefault(str(code_root), _head(code_root))
+    spawn = spawn or spawn_once
+    done = threading.Event()
+    if keeper_argv:
+        def keeper():
+            while not done.is_set():
+                _guarded('page keeper', lambda: spawn('page-keeper', state, keeper_argv))
+                done.wait(keep_every)
+        threading.Thread(target=keeper, name='page-keeper', daemon=True).start()
+    try:
+        return _rounds(config, state, tick, every, rounds, mail, housekeeping, housekeeping_every, failing, clock, restart, housekeeping_argv,
+                       sleep, spawn)
+    finally:
+        done.set()
+
+
+def _rounds(config, state, tick, every, rounds, mail, housekeeping, housekeeping_every, failing, clock, restart, housekeeping_argv, sleep,
+            spawn) -> int:
     n = 0
     raised = 0
     last_housekeeping = None
     while True:
+        started = clock()
         for err in bind_runs(config):
             print(f'dispatch loop: {err}', file=sys.stderr, flush=True)
         try:
@@ -139,14 +180,19 @@ def loop(config, state: Path, tick, every: int = EVERY, rounds: int = 0, mail=No
         if mail:
             _guarded('mail', lambda: mail(config, state))
         now = clock()
-        if housekeeping and (last_housekeeping is None or now - last_housekeeping >= housekeeping_every):
+        if (housekeeping_argv or housekeeping) and (last_housekeeping is None or now - last_housekeeping >= housekeeping_every):
             last_housekeeping = now
-            _guarded('housekeeping', lambda: housekeeping(config, state))
+            if housekeeping_argv:
+                _guarded('housekeeping', lambda: spawn('housekeeping', state, housekeeping_argv))
+            else:
+                _guarded('housekeeping', lambda: housekeeping(config, state))
         beat_file(state).write_text(f'{time.time()} {os.getpid()}\n')
         n += 1
         if rounds and n >= rounds:
             return 0
-        sleep(every)
+        wait = next_start(started, clock(), every, min(REST, every)) - clock()     # a shorter period (tests, --every) rests no longer than it
+        if wait > 0:
+            sleep(wait)
         if update_code():         # new code or config on main: start again with it (same process id, same Orca terminal)
             print('dispatch loop: main moved; restarting with the new code', file=sys.stderr, flush=True)
             (restart or _reexec)()

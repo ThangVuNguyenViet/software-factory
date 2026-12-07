@@ -165,8 +165,29 @@ elif cmd == ['orchestration', 'worker-list']:
     save()
     if o.get('list_fails'):
         sys.stderr.write('worker-list unavailable'); sys.exit(1)
-    print(json.dumps({'ok': True, 'result': {'workers': [{'dispatchId': k, 'state': v.get('state'), 'liveness': v.get('liveness'),
-                                                          'stage': v.get('stage')} for k, v in o['workers'].items()]}}))
+    if '--full' not in args:
+        print(json.dumps({'ok': True, 'result': {'workers': [{'dispatchId': k, 'state': v.get('state'), 'liveness': v.get('liveness'),
+                                                              'stage': v.get('stage')} for k, v in o['workers'].items()]}}))
+    else:       # the shape real Orca gives (tests/fixtures/orca-worker-rows.json): a deleted worker is not listed, a hand-on chain is
+        # the owner row's priorOwnerDispatchIds (oldest first), and a handed-on dispatch has no resource of its own
+        live = {k: v for k, v in o['workers'].items() if k not in o.get('deleted', [])}
+        nxt = {k: v['handedOnTo'] for k, v in live.items() if v.get('handedOnTo') and v['handedOnTo'] != k}
+        prior = {}
+        for k in live:
+            if k in nxt:
+                continue
+            chain, back = [], {b: a for a, b in nxt.items()}
+            cur = k
+            while cur in back and len(chain) < 20:
+                cur = back[cur]
+                chain.insert(0, cur)
+            prior[k] = chain
+        rows = [{'dispatchId': k, 'taskId': 'task_x', 'runId': v.get('runId'), 'workerState': v.get('state'), 'agentTerminalHandle': v.get('terminal'),
+                 'resource': None if k in nxt else {'priorOwnerDispatchIds': prior.get(k, [])},
+                 'projection': {'stage': {'detail': v.get('stage')}, 'liveness': {'verdict': v.get('liveness')}, 'outcome': v.get('outcome'),
+                                'workspace': {'id': v['workspace']} if v.get('workspace') else None,
+                                'host': {'id': flag('--on') or 'local'}}} for k, v in live.items()]
+        print(json.dumps({'ok': True, 'result': {'workers': rows}}))
 elif cmd == ['orchestration', 'worker-stop']:
     save()
 elif cmd == ['terminal', 'switch']:
@@ -702,7 +723,7 @@ class Resume(Dispatch):
         for name in ('run-use', 'send'):
             c = self.calls('orca', 'orchestration', name)[0]
             self.assertEqual(c[c.index('--from') + 1], 'bot:GOD')
-        self.assertNotIn('--from', self.calls('orca', 'orchestration', 'worker-show')[0])
+        self.assertNotIn('--from', self.calls('orca', 'orchestration', 'worker-list')[0])     # a read names no caller (sf#774: the rows, not worker-show)
 
     def test_a_session_inside_orca_keeps_its_own_caller(self):
         if 'ORCA_AGENT_SESSION_ID' not in os.environ:

@@ -157,9 +157,9 @@ class Loop(unittest.TestCase):
 
     def test_housekeeping_runs_on_its_own_slower_round(self):
         ticks, kept = [], []
-        clock = iter(range(0, 10_000, 100))     # each call to the clock is 100 s later
-        host.loop(None, self.state, lambda c, s: ticks.append(1), every=0, rounds=12, housekeeping=lambda c, s: kept.append(1),
-                  housekeeping_every=600, clock=lambda: next(clock))
+        now = [0]       # each tick is 100 s later (sf#774: the loop reads the clock more than once a round)
+        host.loop(None, self.state, lambda c, s: ticks.append(1) or now.__setitem__(0, now[0] + 100), every=0, rounds=12,
+                  housekeeping=lambda c, s: kept.append(1), housekeeping_every=600, clock=lambda: now[0], sleep=lambda s: None)
         self.assertEqual(len(ticks), 12)
         self.assertEqual(len(kept), 2)       # the first round, then once the clock is 600 s on
 

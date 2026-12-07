@@ -177,15 +177,35 @@ def waiting_file(state) -> Path:
 
 
 def write_waiting(state, items: list, now: Optional[float] = None, open_tasks=None) -> None:
-    """items = [{key, task, title, what, url}] for the gate pages (grill, merge) that wait; `since` is kept from the earlier write."""
+    """items = [{key, task, title, what, url}] for the gate pages (grill, merge) that wait; `since` is kept from the earlier write.
+    open_tasks: the ids of the open tasks, for the page keeper beside the tick (sf#774, ADR 0036); without them the last ones are kept."""
     now = now or time.time()
     try:
         old = {i['key']: i.get('since', now) for i in json.loads(waiting_file(state).read_text()).get('items', [])}
     except (OSError, ValueError, KeyError):
         old = {}
     out = [{**i, 'since': old.get(i['key'], now)} for i in items]
+    if open_tasks is None:
+        open_tasks = open_task_ids(state)
     Path(state).mkdir(parents=True, exist_ok=True)
-    waiting_file(state).write_text(json.dumps({'at': now, 'items': out}, indent=1) + '\n')
+    _replace(waiting_file(state), json.dumps({'at': now, 'items': out, **({'open_tasks': sorted(open_tasks)} if open_tasks is not None else {})},
+                                             indent=1) + '\n')
+
+
+def open_task_ids(state) -> Optional[list]:
+    """The open task ids the last tick wrote beside the waiting list, or None (a list from before sf#774)."""
+    try:
+        got = json.loads(waiting_file(state).read_text()).get('open_tasks')
+    except (OSError, ValueError, AttributeError):
+        return None
+    return list(got) if isinstance(got, list) else None
+
+
+def _replace(path: Path, text: str) -> None:
+    """Write by rename, so the page keeper beside the tick never reads half a file (ADR 0036)."""
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+    tmp.write_text(text)
+    tmp.replace(path)
 
 
 def set_reachable(state, marks: dict) -> None:
@@ -196,7 +216,7 @@ def set_reachable(state, marks: dict) -> None:
         return
     items = [{**i, 'reachable': marks[i['key']]} if i.get('key') in marks else i for i in data.get('items', [])]
     if items != data.get('items', []):
-        waiting_file(state).write_text(json.dumps({**data, 'items': items}, indent=1) + '\n')
+        _replace(waiting_file(state), json.dumps({**data, 'items': items}, indent=1) + '\n')
 
 
 def pages_file(state) -> Path:

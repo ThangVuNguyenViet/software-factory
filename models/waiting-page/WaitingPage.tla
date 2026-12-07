@@ -26,7 +26,7 @@ MachineBack == machine = "down" /\ machine' = "up" /\ UNCHANGED <<page, listed, 
 \* the tick runs the task at its gate and writes the waiting list. Its machine down, the tick fails before the gate's line (Orca on
 \* the machine does not answer, or the tunnel to open the page fails): today it lists nothing for the task, proposed it keeps the
 \* task's line from before, marked unreachable.
-\* handler: bin/dispatch#tick, bin/dispatch#tick_task, bin/dispatch#open_for_owner, bin/dispatch#gate_line, bin/dispatch#still_listed, bin/dispatch#keep_listed, dispatcher/askpage.py#write_waiting
+\* handler: bin/dispatch#tick, bin/dispatch#_tick, bin/dispatch#tick_tasks, bin/dispatch#tick_task, bin/dispatch#open_for_owner, bin/dispatch#gate_line, bin/dispatch#still_listed, bin/dispatch#keep_listed, dispatcher/askpage.py#write_waiting
 TickLists == ~answered
              /\ (IF machine = "up" THEN listed' = TRUE /\ reachable' = TRUE
                  ELSE IF Mode = "today" THEN listed' = FALSE /\ UNCHANGED reachable
@@ -34,7 +34,7 @@ TickLists == ~answered
              /\ UNCHANGED <<machine, page, needs, answered>>
 
 \* the owner answered: the task leaves its gate, and the tick lists nothing for it
-\* handler: bin/dispatch#tick
+\* handler: bin/dispatch#tick, bin/dispatch#_tick
 TickPasses == answered /\ listed /\ listed' = FALSE /\ UNCHANGED <<machine, page, reachable, needs, answered>>
 
 \* the page keeper probes every listed page; it reopens the tunnel and serves the session again when its machine answers

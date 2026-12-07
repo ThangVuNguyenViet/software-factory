@@ -650,15 +650,48 @@ def status(ref: WorkerRef) -> Status:
 
 
 def status_from_rows(ref: WorkerRef, rows: Optional[list]) -> Optional[Status]:
-    return None     # STUB(sf#774)
+    """The worker's Status from the tick's worker-list rows (gate.orca_rows, flattened): the row whose dispatchId is ref.dispatch,
+    following handedOnTo through the rows as status() does through worker-show. None when the row is missing, lacks liveness, stage or
+    state, or was seen from another machine than the worker's: then the caller asks Orca (worker-show). worker-show gives no finishedAt
+    or contextTokens either (7 Dec 2026), so the Status is the same (sf#774)."""
+    if not rows:
+        return None
+    by = {r.get('dispatchId'): r for r in rows if r.get('dispatchId')}
+    dispatch, row = ref.dispatch, None
+    for _ in range(20):
+        row = by.get(dispatch)
+        if row is None:
+            return None
+        nxt = row.get('handedOnTo')
+        if not nxt or nxt == dispatch:
+            break
+        dispatch = nxt
+    if not (row.get('liveness') and row.get('stage') and row.get('state')):
+        return None
+    host = row.get('host') or 'local'
+    if (ref.machine == 'local') != (host == 'local'):
+        return None
+    workspace = row.get('workspace') or by.get(ref.dispatch, {}).get('workspace')
+    return Status(live=row.get('liveness') == 'live', stage=row['stage'], run=row.get('runId'), terminal=row.get('terminal'),
+                  finished_at=None, context_tokens=None, workspace=workspace, state=row.get('state'))
+
+
+TICK_ROWS = None        # the tick's worker rows (bin/dispatch tick sets and clears them); status_or_gone answers from them first
+
+
 
 
 GONE = re.compile(r'not found|no such|unknown|does not exist|consumer_fenced|fenced|gone', re.I)
 
 
-def status_or_gone(ref: WorkerRef) -> Status:
+def status_or_gone(ref: WorkerRef, fresh: bool = False) -> Status:
     """status(), except that a worker Orca no longer knows (deleted, fenced) reads as gone, which sends the primary thread to a fresh
-    session (ADR 0023). Any other Orca error still stops the tick."""
+    session (ADR 0023). Any other Orca error still stops the tick. Inside a tick the worker rows answer first (TICK_ROWS, sf#774);
+    fresh=True always asks Orca (before a resume decision that reads finishedAt and contextTokens)."""
+    if not fresh:
+        got = status_from_rows(ref, TICK_ROWS)
+        if got is not None:
+            return got
     try:
         return status(ref)
     except MachineDown:
