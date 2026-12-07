@@ -38,6 +38,14 @@ _Avoid_: sub-task, related idea
 A step that a task cannot pass until the owner's approval is recorded. There are three: the grill, the prototype preview (UI work only) and the review page before merge.
 _Avoid_: checkpoint, point, gate (alone), review gate
 
+**Unconfirmed default**:
+A grill question the owner never answered, built on its recommendation. `dispatch approve` records each on the issue as "Built on default, unconfirmed"; the PR description and the merge card carry them (owner, 6 Dec 2026, sf#629 q3; ADR 0039).
+_Avoid_: assumption, skipped question
+
+**Constraint line**:
+One line of a spec's Constraints section: a limit, filter, cap, expiry, redaction or staff-managed control the spec adds, marked with the owner's words that decided it or `proposed`. Every proposed line is a yes/no line at Approve spec (owner, 7 Dec 2026, sf#640 via sf#629 q5; ADR 0040).
+_Avoid_: rule, guard, restriction
+
 **Capacity check**:
 The reading of a machine's free memory, CPU and disk that decides whether a worker can start there now.
 _Avoid_: spawn gate, gate, HOLD rule
