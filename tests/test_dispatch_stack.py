@@ -53,10 +53,19 @@ class Edges(unittest.TestCase):
                          ['o/other#3', 'o/x#4'])
         self.assertEqual(stack.from_body(task(11, body='Fixes #9 in the text\n\n## Notes\n- #8')), [])
 
-    def test_githubs_own_links_win_over_the_section(self):
+    def test_every_blocker_the_ticket_names_counts_githubs_links_and_the_section(self):
+        # sf#778: a GitHub link added to a ticket whose Blocked by section names another hid the section's blocker from the build start
         gh = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/12', 'state': 'open'}])
-        self.assertEqual(stack.blockers(task(11, body=BLOCKED), gh), [f'{REPO}#12'])
+        self.assertEqual(stack.blockers(task(11, body=BLOCKED), gh), [f'{REPO}#12', f'{REPO}#10'])
         self.assertEqual(stack.blockers(task(11, body=BLOCKED), FakeGh()), [f'{REPO}#10'])
+        both = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/10', 'state': 'open'}])
+        self.assertEqual(stack.blockers(task(11, body=BLOCKED), both), [f'{REPO}#10'])
+
+    def test_a_section_blocker_still_being_built_holds_the_start_when_github_links_another(self):
+        gh = FakeGh(native=[{'url': f'https://api.github.com/repos/{REPO}/issues/12', 'state': 'open'}], issues={f'{REPO}#12': 'CLOSED'})
+        p = stack.plan(task(11, body=BLOCKED), [task(10, step='build'), task(11, body=BLOCKED)], gh)
+        self.assertEqual(p.kind, 'wait')
+        self.assertIn(f'{REPO}#10 (at build)', p.why)
 
 
 class Plan(unittest.TestCase):
