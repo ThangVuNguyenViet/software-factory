@@ -198,13 +198,65 @@ class Reap(unittest.TestCase):
         self.assertIn('"ctx_closed00001"', out.stdout)
 
 
-if __name__ == '__main__':
-    unittest.main()
+    def test_a_session_folder_without_state_json_counts_as_gone(self):
+        s = self.session('20261205-112651')
+        (s / 'state.json').unlink()
+        p = self.start('serve', s)
+        out = self.reap(holds={'tasks': [], 'sessions': [], 'dispatches': []})
+        self.assertTrue(self.gone(p), out.stdout)
+        self.assertIn('session gone', out.stdout)
+
+    def test_a_worker_in_a_repo_the_dispatcher_does_not_track_stays(self):
+        home = '857b::' + str(self.tmp / 'Workspace')
+        self.pages.write_text(json.dumps([[worker('ctx_belluni0001', 'succeeded', home + '/belluni/worktrees/belluni-12-grill'),
+                                            worker('ctx_closed00001', 'succeeded', home + '/carehub/worktrees/carehub-1157-build')]]))
+        self.reap(holds={'tasks': [], 'sessions': [], 'dispatches': [], 'repos': ['carehub', 'software-factory']})
+        self.assertEqual(self.released(), ['ctx_closed00001'])
+
+    # ---- what else runs in a worktree (ADR 0035 item 2: a process belongs to the task whose worktree it runs in) ----
+
+    def in_worktree(self, repo, folder, *argv):
+        """A real process whose working folder is ~/Workspace/<repo>/worktrees/<folder> (HOME is the test's folder)."""
+        where = self.tmp / 'Workspace' / repo / 'worktrees' / folder
+        where.mkdir(parents=True, exist_ok=True)
+        p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)', *argv], cwd=where)
+        self.procs.append(p)
+        return p
+
+    @unittest.skipUnless(sys.platform.startswith('linux') or sys.platform == 'darwin', 'reads each process\'s working folder')
+    def test_a_process_left_in_a_closed_tasks_worktree_ends_and_an_open_tasks_stays(self):
+        left = self.in_worktree('carehub', 'carehub-1157-build', 'flutter_tester')
+        mine = self.in_worktree('carehub', 'carehub-1231-build', 'flutter_tester')
+        live = self.in_worktree('carehub', 'carehub-1188-build', 'dart')
+        allowed = self.in_worktree('carehub', 'carehub-1159-prototype', 'cloudflared')
+        home = '857b::' + str(self.tmp / 'Workspace')
+        self.pages.write_text(json.dumps([[worker('ctx_running0001', 'ready', home + '/carehub/worktrees/carehub-1188-build')]]))
+        out = self.reap('--worktree-grace-hours', '0', holds={'tasks': ['Braise-Lab/carehub#1231'], 'sessions': [], 'dispatches': [],
+                                                               'allow': ['cloudflared']})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = [json.loads(l) for l in out.stdout.splitlines()]
+        self.assertEqual([r['pid'] for r in rows if r['kind'] == 'worktree'], [left.pid], out.stdout)
+        self.assertTrue(self.gone(left))
+        for p in (mine, live, allowed):
+            self.assertIsNone(p.poll())
+
+    def test_a_worktree_process_younger_than_the_grace_stays(self):
+        p = self.in_worktree('carehub', 'carehub-1157-build', 'flutter_tester')
+        out = self.reap('--worktree-grace-hours', '1', holds={'tasks': [], 'sessions': [], 'dispatches': []})
+        self.assertNotIn('"worktree"', out.stdout)
+        self.assertIsNone(p.poll())
+
+    def test_without_holds_no_worktree_process_ends(self):
+        p = self.in_worktree('carehub', 'carehub-1157-build', 'flutter_tester')
+        out = self.reap('--worktree-grace-hours', '0')
+        self.assertNotIn('"worktree"', out.stdout)
+        self.assertIsNone(p.poll())
 
 
 class Housekeeping(unittest.TestCase):
-    """dispatcher/reap.py: each housekeeping round runs proc-reap on every machine (the Mac here, the others over ssh) with the holds on
-    stdin: the open tasks, their grill sessions, the pages that wait on the owner, the open tasks' workers and GOD's deep-dive sessions."""
+    """dispatcher/reap.py (ADR 0035 item 7): the sweep runs on each machine from its own timer (`dispatch sweep`), so it still works when the
+    Mac cannot reach the machine. Each sweep reads the open tasks itself; the Mac's housekeeping also pushes what only it knows (the pages
+    that wait on the owner, GOD's deep-dive sessions) to every machine, and a sweep uses that push while it is under an hour old."""
 
     def setUp(self):
         sys.path.insert(0, str(ROOT))
@@ -220,8 +272,8 @@ class Housekeeping(unittest.TestCase):
         self.bin.mkdir()
         self.seen = self.tmp / 'seen'
         self.seen.mkdir()
-        # the Mac's proc-reap and ssh to each other machine: both keep what they were asked and the holds they were handed
-        record = ('#!/bin/sh\nn=$(ls "$SEEN" | wc -l | tr -d " ")\nprintf "%s\\n" "$@" > "$SEEN/$n.args"\ncat > "$SEEN/$n.holds"\n'
+        # this machine's proc-reap and ssh to each other machine: both keep what they were asked and what came on stdin
+        record = ('#!/bin/sh\nn=$(ls "$SEEN" | wc -l | tr -d " ")\nprintf "%s\\n" "$@" > "$SEEN/$n.args"\ncat > "$SEEN/$n.stdin"\n'
                   'echo \'{"kind": "grill", "pid": 1, "did": "ended"}\'\n')
         for name in ('proc-reap', 'ssh'):
             (self.bin / name).write_text(record)
@@ -239,7 +291,8 @@ class Housekeeping(unittest.TestCase):
     def calls(self):
         out = []
         for args in sorted(self.seen.glob('*.args'), key=lambda p: int(p.stem)):
-            out.append((args.read_text().split('\n')[:-1], json.loads(args.with_suffix('.holds').read_text())))
+            text = args.with_suffix('.stdin').read_text()
+            out.append((args.read_text().split('\n')[:-1], json.loads(text) if text.strip() else None))
         return out
 
     def test_the_holds_are_the_open_tasks_their_sessions_workers_waiting_pages_and_deep_dives(self):
@@ -252,26 +305,102 @@ class Housekeeping(unittest.TestCase):
         (self.state / 'sessions.jsonl').write_text(json.dumps({'id': 's1', 'request': 'why', 'dispatch': 'ctx_deepdive0001'}) + '\n')
         tasks = [self.task(1231, workers=['ctx_primary0001'], **{'grill-session': '/home/u/.grill-with-ui/sessions/c/20261206-193150'})]
         held = self.reap.holds(self.config, self.state, tasks)
-        self.assertEqual(held, {
+        self.assertEqual({k: held[k] for k in ('tasks', 'sessions', 'dispatches')}, {
             'tasks': ['Braise-Lab/carehub#1231', 'Braise-Lab/carehub#1241'],
             'sessions': sorted([str(page), '/home/u/.grill-with-ui/sessions/c/20261206-193150', '/home/u/.grill-with-ui/sessions/c/20261207-035102']),
             'dispatches': ['ctx_deepdive0001', 'ctx_primary0001']})
+        self.assertIn('carehub', held.get('repos', []))
+        self.assertIn('cloudflared', ' '.join(held.get('allow', [])))      # ADR 0035 item 11: dispatcher.yaml's allow-list rides along
 
-    def test_every_reachable_machine_runs_it_with_the_holds_on_stdin(self):
-        ended = self.reap.run(self.config, self.state, skip={'my-pc'}, tasks=[self.task(1231)])
+    def test_the_mac_pushes_its_holds_to_every_reachable_machine(self):
+        self.askpage.write_waiting(self.state, [{'key': 'merge:Braise-Lab/carehub#1241', 'task': 'Braise-Lab/carehub#1241', 'title': 't',
+                                                 'what': 'w', 'url': 'u'}])
+        self.reap.push(self.config, self.state, skip={'my-pc'}, tasks=[self.task(1231)])
+        remote = [(a, h) for a, h in self.calls() if 'brother-vm' in a]
+        self.assertEqual(len(remote), 1, self.calls())
+        self.assertIn('reap-holds.json', remote[0][0][-1])
+        self.assertEqual(remote[0][1]['tasks'], ['Braise-Lab/carehub#1231', 'Braise-Lab/carehub#1241'])
+        self.assertFalse([a for a, _ in self.calls() if 'my-pc' in a])
+        self.assertEqual(json.loads((self.state / 'reap-holds.json').read_text())['tasks'], remote[0][1]['tasks'])
+
+    def pushed(self, age_seconds, **holds):
+        f = self.state / 'reap-holds.json'
+        f.write_text(json.dumps({'tasks': [], 'sessions': [], 'dispatches': [], **holds}))
+        t = time.time() - age_seconds
+        os.utime(f, (t, t))
+
+    def test_a_sweep_adds_a_fresh_push_to_the_open_tasks_it_reads(self):
+        self.pushed(600, tasks=['Braise-Lab/carehub#1241'], sessions=['/home/u/.grill-with-ui/sessions/c/x'])
+        rows = self.reap.sweep(self.config, self.state, tasks=[self.task(1231)])
         calls = self.calls()
-        self.assertEqual(len(calls), 2, calls)
-        (local, local_holds), (remote, remote_holds) = calls
-        self.assertEqual(local, ['--holds', '-', '--json'])
-        self.assertIn('brother-vm', remote)
-        self.assertEqual(remote[-1], '~/Workspace/software-factory/libexec/proc-reap --holds - --json')
-        self.assertEqual(local_holds['tasks'], ['Braise-Lab/carehub#1231'])
-        self.assertEqual(local_holds, remote_holds)
-        self.assertEqual(sorted(ended), ['brother-vm', 'local'])
-        self.assertEqual(ended['local'], [{'kind': 'grill', 'pid': 1, 'did': 'ended'}])
+        self.assertEqual(len(calls), 1, calls)
+        (args, holds), = calls
+        self.assertEqual(args, ['--holds', '-', '--json'])
+        self.assertEqual(holds['tasks'], ['Braise-Lab/carehub#1231', 'Braise-Lab/carehub#1241'])
+        self.assertIn('/home/u/.grill-with-ui/sessions/c/x', holds['sessions'])
+        self.assertEqual(rows, [{'kind': 'grill', 'pid': 1, 'did': 'ended'}])
         self.assertIn('ended=1', (self.state / 'proc-reap.log').read_text())
 
-    def test_open_tasks_that_cannot_be_read_mean_no_round_anywhere(self):
+    def test_a_sweep_that_cannot_read_the_tasks_uses_a_fresh_push(self):
+        self.pushed(600, tasks=['Braise-Lab/carehub#1241'])
         with mock.patch.object(self.ledger, 'load', side_effect=self.ledger.GhError('gh: HTTP 502')), mock.patch.object(sys, 'stderr'):
-            self.assertEqual(self.reap.run(self.config, self.state), {})
-        self.assertEqual(self.calls(), [])
+            self.reap.sweep(self.config, self.state)
+        calls = self.calls()
+        self.assertEqual(len(calls), 1, calls)
+        (args, holds), = calls
+        self.assertEqual(holds['tasks'], ['Braise-Lab/carehub#1241'])
+
+    def test_with_no_tasks_and_a_stale_push_only_finished_sessions_end(self):
+        self.pushed(7200, tasks=['Braise-Lab/carehub#1241'])
+        with mock.patch.object(self.ledger, 'load', side_effect=self.ledger.GhError('gh: HTTP 502')), mock.patch.object(sys, 'stderr'):
+            self.reap.sweep(self.config, self.state)
+        calls = self.calls()
+        self.assertEqual(len(calls), 1, calls)
+        (args, holds), = calls
+        self.assertNotIn('--holds', args)
+        self.assertIsNone(holds)
+
+
+@unittest.skipUnless(sys.platform.startswith('linux') or sys.platform == 'darwin', 'a systemd or launchd timer')
+class Timer(unittest.TestCase):
+    """bin/sf-install puts the sweep's timer on each machine (ADR 0035 item 7): a systemd user timer on Linux, a launchd agent on the Mac."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT))
+        from dispatcher import install
+        self.install = install
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.bin = self.tmp / 'bin'
+        self.bin.mkdir()
+        self.calls = self.tmp / 'calls'
+        for name in ('systemctl', 'launchctl'):
+            (self.bin / name).write_text(f'#!/bin/sh\necho {name} "$@" >> "{self.calls}"\n')
+            (self.bin / name).chmod(0o755)
+        patcher = mock.patch.dict(os.environ, {'HOME': str(self.tmp), 'PATH': f'{self.bin}:{os.environ["PATH"]}'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_missing_timer_is_drift_and_the_fix_installs_and_starts_it(self):
+        items = self.install.sweep_items(ROOT)
+        self.assertEqual(len(items), 1, items)
+        what, why, fix = items[0]
+        self.assertIn('sweep', what)
+        fix()
+        ran = self.calls.read_text()
+        if sys.platform == 'darwin':
+            plist = self.tmp / 'Library' / 'LaunchAgents' / 'com.software-factory.sweep.plist'
+            self.assertIn('sweep', plist.read_text())
+            self.assertIn('launchctl bootstrap', ran)
+        else:
+            units = self.tmp / '.config' / 'systemd' / 'user'
+            self.assertIn(f'{ROOT}/bin/dispatch', (units / 'sf-sweep.service').read_text())
+            self.assertIn('sweep', (units / 'sf-sweep.service').read_text())
+            self.assertIn('OnUnitActiveSec=10min', (units / 'sf-sweep.timer').read_text())
+            self.assertIn('systemctl --user enable --now sf-sweep.timer', ran)
+        self.assertEqual(self.install.sweep_items(ROOT), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

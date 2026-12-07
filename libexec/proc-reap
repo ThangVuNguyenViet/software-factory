@@ -174,6 +174,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description='End stale grill-with-ui servers and release settled Orca workers on this machine.')
     p.add_argument('--holds', help="JSON of what stays ({tasks, sessions, dispatches}); '-' reads stdin")
     p.add_argument('--max-age-hours', type=float, default=24.0)
+    p.add_argument('--worktree-grace-hours', type=float, default=1.0)
     p.add_argument('--dry-run', action='store_true')
     p.add_argument('--json', action='store_true')
     a = p.parse_args(argv)

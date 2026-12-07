@@ -85,3 +85,11 @@ def run(config, state: Path, dry_run: bool = False, skip=(), tasks=None) -> dict
             if code:
                 print(f'dispatch: proc-reap {name}: {(err or text).strip()[:200] or "exit " + str(code)}', file=sys.stderr, flush=True)
     return out
+
+
+def push(config, state: Path, skip=(), tasks=None) -> dict:
+    return {}
+
+
+def sweep(config, state: Path, dry_run: bool = False, tasks=None) -> list:
+    return []

@@ -258,6 +258,10 @@ def grill_css_items(sf: Path) -> List[Item]:
     return [('review/grill.css', f'differs from {theirs}', None)]
 
 
+def sweep_items(sf: Path) -> List[Item]:
+    return []
+
+
 # ---- per repo
 
 def _sdlc_sync():
