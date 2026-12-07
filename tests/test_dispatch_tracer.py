@@ -294,7 +294,9 @@ class Dispatch(unittest.TestCase):
         prototype visual of version `prototype` make it a session with screens (dispatcher/ui.py)."""
         folder = self.root / 'grill-session'
         folder.mkdir(exist_ok=True)
-        state = {'questions': [{'id': 'q1', 'round': 1, 'title': 'Approve spec / Change / Hold'}]}
+        doc = folder / 'design.md'      # ADR 0040: approve reads the design doc's Constraints section
+        doc.write_text('# Design\n\n## Constraints\n\nNone.\n')
+        state = {'questions': [{'id': 'q1', 'round': 1, 'title': 'Approve spec / Change / Hold'}], 'doc': str(doc)}
         if today:
             state['today'] = {'kind': today}
         if prototype:
