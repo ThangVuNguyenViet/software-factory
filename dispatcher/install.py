@@ -313,6 +313,11 @@ def sweep_items(sf: Path) -> List[Item]:
     return [('sweep timer', 'missing' if not same else 'not enabled', fix_units)]
 
 
+def docker_items(sf: Path) -> List[Item]:
+    """ADR 0035 item 10: workers' `docker` is libexec/docker-label (~/.local/bin/docker). STUB(sf#799)"""
+    return []
+
+
 # ---- per repo
 
 def _sdlc_sync():
@@ -412,7 +417,7 @@ def has_setup(repo: Path) -> bool:
 
 def drift(slugs: List[str]) -> List[Item]:
     sf = sf_dir()
-    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *automation_items(), *god_items(sf), *node_items(sf), *grill_css_items(sf), *sweep_items(sf)]
+    items = [*pi_items(sf), *claude_items(sf), *rules_items(), *subagent_items(), *automation_items(), *god_items(sf), *node_items(sf), *grill_css_items(sf), *sweep_items(sf), *docker_items(sf)]
     setups, error = orca_setups() if slugs else ([], '')
     for slug in slugs:
         items += repo_items(slug, setups, error)

@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""docker-label: the `docker` workers run (ADR 0035 item 10, sf#799). STUB(sf#799): passes everything through."""
+import os
+import sys
+
+
+def real_docker():
+    me = os.path.realpath(__file__)
+    for d in os.environ.get('PATH', '').split(os.pathsep):
+        f = os.path.join(d or '.', 'docker')
+        if os.path.isfile(f) and os.access(f, os.X_OK) and os.path.realpath(f) != me:
+            return f
+    return None
+
+
+def main(argv):
+    real = real_docker()
+    if not real:
+        print('docker: not found on PATH', file=sys.stderr)
+        return 127
+    os.execv(real, [real, *argv])
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
