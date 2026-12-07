@@ -5,7 +5,7 @@
 # Local: ALLOW while memory used <= MAX_MEM_USED_GB (default 18 GB, the whole machine: owner 2026-12-04; was 17, item 177) and CPU idle >= 10%.
 #   Memory used is what Activity Monitor shows: app memory + wired + compressed (vm_stat), in GB of 1024^3 bytes.
 # Remote (Linux over ssh): ALLOW while MemAvailable >= MIN_MEM_FREE_PCT of RAM (default 20%; was 10%, too low for brother-vm's 15 GB),
-#   swap used < MAX_SWAP_USED_PCT (default 90%: a full swap leaves nothing to page out to), paging in + out < MAX_SWAP_IO_KBS
+#   swap used <= MAX_SWAP_USED_PCT (default 50%, ADR 0035 item 5, owner 7 Dec 2026), paging in + out < MAX_SWAP_IO_KBS
 #   (default 1024 KB/s over one vmstat second: the machine is thrashing) and CPU idle >= 10%. sf#790: brother-vm dropped on 7 Dec at
 #   mem_free=12% with swap 8186 of 8191 MB full while this gate, which ignored swap, said ALLOW.
 # Disk (local): HOLD below MIN_DISK_FREE_GB free, default 6 GB (owner 2026-12-03, item 182; was 12 GB).
@@ -16,7 +16,7 @@ set -eu
 TARGET="${1:-local}"
 MAX_MEM_USED_GB="${MAX_MEM_USED_GB:-18}"
 MIN_MEM_FREE_PCT="${MIN_MEM_FREE_PCT:-20}"
-MAX_SWAP_USED_PCT="${MAX_SWAP_USED_PCT:-90}"
+MAX_SWAP_USED_PCT="${MAX_SWAP_USED_PCT:-50}"
 MAX_SWAP_IO_KBS="${MAX_SWAP_IO_KBS:-1024}"
 MIN_CPU_IDLE_PCT="${MIN_CPU_IDLE_PCT:-10}"
 MIN_DISK_FREE_GB="${MIN_DISK_FREE_GB:-6}"
@@ -56,7 +56,7 @@ else
   mem_note="mem_free=${mem_free}% (min ${MIN_MEM_FREE_PCT}%) swap_used=${swap_used}% (max ${MAX_SWAP_USED_PCT}%) swap_io=${swap_io}KB/s (max ${MAX_SWAP_IO_KBS}KB/s)"
   if [ "$mem_free" = "unknown" ]; then mem_ok=0
   else mem_ok=$(awk -v f="$mem_free" -v min="$MIN_MEM_FREE_PCT" -v s="$swap_used" -v smax="$MAX_SWAP_USED_PCT" -v io="$swap_io" -v iomax="$MAX_SWAP_IO_KBS" \
-    'BEGIN{print (f >= min && s < smax && io < iomax) ? 1 : 0}'); fi
+    'BEGIN{print (f >= min && s <= smax && io < iomax) ? 1 : 0}'); fi
 fi
 
 cpu_ok=$(awk -v c="$cpu_idle" -v min="$MIN_CPU_IDLE_PCT" 'BEGIN{print (c >= min) ? 1 : 0}')
