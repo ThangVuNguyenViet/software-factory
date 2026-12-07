@@ -178,13 +178,13 @@ class Answer(Dispatch):
         self.assertTrue(any('Approved merge by owner' in c['body'] for c in self.db()['issues'][0]['comments']))
         self.assertTrue(self.db()['issues'][0].get('closed'))
 
-    def test_a_moved_head_is_refused_and_nothing_merges(self):
+    def test_a_moved_head_still_merges_on_the_owners_merge(self):
+        # owner, 7 Dec 2026: "I don't care about match head. NEVER AT ALL": Merge merges the PR as it is now
         self.seed(self.gate(), prs={'12': pr(head=HEAD2)})
         done = self.answer('merge', head=HEAD1)
-        self.assertEqual(done.returncode, 1)
-        self.assertIn('new commit', done.stdout)
-        self.assertEqual(self.calls('ship'), [])
-        self.assertNotIn('approved:merge', self.labels())
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('approved:merge', self.labels())
+        self.assertTrue(self.db()['issues'][0].get('closed'))
 
     def test_send_back_sends_the_note_to_the_primary_thread(self):
         self.seed(self.gate(), prs={'12': pr()})
