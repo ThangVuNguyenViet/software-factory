@@ -1,4 +1,4 @@
-# 0033. A machine whose Orca does not answer is waited out, never filed
+# 0034. A machine whose Orca does not answer is waited out, never filed
 
 Date: 2026-12-07. Decided by: the owner, on the sf#731 grill page (accepted "They wait").
 

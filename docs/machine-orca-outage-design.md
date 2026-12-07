@@ -35,7 +35,7 @@ was down again from about 02:57 on 7 Dec (Orca and ssh). The workers there were 
 
 Today's behaviour lost: an outage is not a code bug, so each filing wastes a design session and floods the fold step. Moving tasks lost:
 it throws away warm sessions that come back intact when the machine answers. Weakest axis of the pick (risk): a machine that never comes
-back would wait silently, which decision 2 covers. ADR 0033.
+back would wait silently, which decision 2 covers. ADR 0034.
 
 ### 2. The owner hears after 30 minutes down (owner, 7 Dec 2026: accepted)
 
