@@ -5,6 +5,9 @@ from __future__ import annotations
 import subprocess
 from typing import List, Tuple
 
+from . import health
+
+STATE = '~/.orca/bots/god'     # each machine's state folder: its sweep writes proc-reap.log there (dispatcher/reap.py)
 TOOLS = ('git', 'python3', 'rsync', 'node', 'pnpm', 'gh', 'pi', 'orca')
 
 
@@ -37,7 +40,7 @@ def report(config, state=None) -> Tuple[bool, List[str]]:
     ok, lines = True, []
     for name, machine in config.machines.items():
         if name == 'local':
-            lines.append('machine local: this machine')
+            lines += ['machine local: this machine', health.line('local', health.probe(state or STATE))]
             continue
         good, got = check(name, machine)
         ok, lines = ok and good, lines + got
