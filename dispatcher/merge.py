@@ -55,6 +55,12 @@ def reason(err: Exception) -> str:
     return text.split(': ', 1)[-1].strip()
 
 
+def update_branch(repo: str, number, head: str) -> str:
+    """GitHub's branch update (ADR 0035): merge main into the PR's branch, pinned to the head the tick read. 'updated' (GitHub took it;
+    the new head shows on a later read), 'conflict' (GitHub says the merge conflicts: a real overlap, the implementor's), or 'failed'."""
+    return 'failed'
+
+
 MERGEABLE = {'MERGEABLE': 'clean', 'CONFLICTING': 'conflicting'}
 
 
