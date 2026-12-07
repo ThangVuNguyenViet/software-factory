@@ -105,6 +105,15 @@ def open_in_chrome(url: str) -> None:
         _run(['open', '-g', url])
 
 
+def opened_url(state: Path, task, kind: str) -> Optional[str]:
+    """The url this page was last opened at for this kind, or None."""
+    mark = Path(state) / 'opened' / f'{_slug(task)}-{kind}'
+    try:
+        return mark.read_text() or None
+    except OSError:
+        return None
+
+
 def focus(state: Path, task, kind: str, url: str, remote: Optional[str] = None) -> Optional[str]:
     """Open the page for the owner once. remote = the machine serving it when it is not the Mac: a tunnel is opened first.
     Returns the opened url, or None when this url was already opened for this kind."""
