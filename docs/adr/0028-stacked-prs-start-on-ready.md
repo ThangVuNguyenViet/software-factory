@@ -8,7 +8,7 @@ Date: 2026-12-06. Status: accepted. Amends ADR 0024 ("one implementor per ticket
 
 ## Decision
 
-- **Edges are facts.** They come from GitHub's blocked-by links, or else from the issue's "Blocked by" section (`dispatcher/stack.py`). A ticket with an open blocker that is not ready waits, and the tick says on what. A task waiting on a blocker is looked at again when that blocker changes, because the blocker's state is part of the change gate's fingerprint.
+- **Edges are facts.** They come from GitHub's blocked-by links and the issue's "Blocked by" section together (`dispatcher/stack.py`; sf#778: reading the section only when there were no links let a build start before a blocker the section named). A ticket filed under a parent (`file-change --parent`) states its edges, `--blocked-by #N` or `--blocked-by none`, so a series' order never lives only in its design doc (sf#778: paino#177). A ticket with an open blocker that is not ready waits, and the tick says on what. A task waiting on a blocker is looked at again when that blocker changes, because the blocker's state is part of the change gate's fingerprint.
 - **Ready, not merged.** Ready means the blocker is at the merge gate (its PR is verified or judged small, and its review page is built) or done. The blocked ticket's implementor then starts in that tick:
   - on the blocker's branch (`worker-start --base-branch origin/<branch>`);
   - its PR is based on that branch;
