@@ -752,7 +752,8 @@ def stuck_prompt(ref: WorkerRef, st: Status) -> Optional[str]:
 
 def send(ref: WorkerRef, subject: str, body_file: Path, task_id=None) -> None:
     """Send the worker a message (the reasons its report was bounced): bind its Run first, every time (ADR 0004)."""
-    _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file)])
+    # --type handoff: a send without a type is a status note, which never wakes the worker (7 Dec 2026: a bounced report sat unread)
+    _send(ref.machine, ref.run, ['--to', f'dispatch:{ref.dispatch}', '--subject', subject, '--body-file', str(body_file), '--type', 'handoff'])
     _wake('send', task_id, why=subject[:200])
 
 
