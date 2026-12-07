@@ -1,6 +1,203 @@
 #!/usr/bin/env python3
-"""proc-reap: stub (sf#790)."""
+"""proc-reap: end what no longer serves anyone on this machine, so it does not run out of memory (sf#790).
+
+brother-vm dropped on 7 Dec 2026: 96 grill-with-ui servers (83 over a day old, serving no page the owner waits on) and settled pi
+workers kept their memory, swap went to 8186 of 8191 MB, and wt-cap only removes worktrees, never processes. The dispatcher's
+housekeeping runs this on every machine (dispatcher/reap.py), with the holds on stdin:
+
+  {"tasks": ["owner/repo#n", ...], "sessions": ["<grill session folder>", ...], "dispatches": ["ctx_...", ...]}
+
+  tasks       the open tasks: their worktrees' workers and their review sessions stay
+  sessions    grill session folders that wait on the owner or belong to an open task: their servers stay
+  dispatches  workers that stay whatever their state (deep-dive sessions, open tasks' workers)
+
+Only sessions under ~/.grill-with-ui/sessions (grill pages) and ~/.orca/bots/god/review-sessions (review pages) are touched.
+
+What ends:
+  - a grill-with-ui `server.mjs serve|wait --session DIR` process whose session finished (state.json `finished`) or whose folder is gone;
+  - with holds: every server of a session that is not held and whose oldest process is older than --max-age-hours (default 24);
+  - with holds: a settled Orca worker (succeeded, failed, stopped) that still holds a terminal (live or unverifiable), is not a held
+    dispatch and does not work in an open task's worktree (`<repo>-<n>-...` or `critic-<n>-...`): `orca orchestration worker-release`.
+Without --holds only finished or gone sessions end: nothing else is known to be safe. Holds that cannot be read end nothing (exit 2).
+
+  proc-reap [--holds FILE|-] [--max-age-hours H] [--dry-run] [--json]
+
+One line per process or worker ended (JSON with --json). Exit 0, or 2 when the holds cannot be read.
+"""
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
 import sys
+from pathlib import Path
+
+GRILL = re.compile(r'grill-with-ui/server\.mjs\s+(serve|wait)\b.*?\s--session(?:\s+|=)(\S+)')
+SETTLED = {'succeeded', 'failed', 'stopped'}
+HOLDS_TERMINAL = {'live', 'unverifiable'}
+GONE_TERMINAL = {'released', 'release_pending'}
+
+
+def session_roots():
+    return [os.path.realpath(os.path.expanduser(r)) + os.sep for r in ('~/.grill-with-ui/sessions', '~/.orca/bots/god/review-sessions')]
+
+
+def etime_seconds(text):
+    """ps etime: [[dd-]hh:]mm:ss."""
+    days, _, rest = text.strip().rpartition('-')
+    parts = [int(x) for x in rest.split(':')]
+    while len(parts) < 3:
+        parts.insert(0, 0)
+    return int(days or 0) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def grill_processes():
+    """[(pid, age seconds, mode, session)] for this user's grill-with-ui servers."""
+    done = subprocess.run(['ps', '-axo', 'pid=,uid=,etime=,command='], capture_output=True, text=True, check=False)
+    out, me, uid = [], os.getpid(), os.getuid()
+    for line in done.stdout.splitlines():
+        bits = line.split(None, 3)
+        if len(bits) < 4 or not bits[0].isdigit() or int(bits[0]) == me or bits[1] != str(uid):
+            continue
+        m = GRILL.search(bits[3])
+        if m:
+            try:
+                out.append((int(bits[0]), etime_seconds(bits[2]), m.group(1), m.group(2)))
+            except ValueError:
+                continue
+    return out
+
+
+def task_keys(tasks):
+    """'owner/repo#n' -> (owner, repo, n) for each readable task id."""
+    out = []
+    for t in tasks:
+        m = re.fullmatch(r'([^/\s]+)/([^#\s]+)#(\d+)', str(t))
+        if m:
+            out.append(m.groups())
+    return out
+
+
+def session_held(session, holds):
+    path = os.path.realpath(os.path.expanduser(session))
+    if any(os.path.realpath(os.path.expanduser(h)) == path for h in holds.get('sessions', [])):
+        return True
+    name = os.path.basename(path)       # a review session: <owner>__<repo>-<n>-<sha>
+    return any(name.startswith(f'{o}__{r}-{n}-') for o, r, n in task_keys(holds.get('tasks', [])))
+
+
+def session_finished(session):
+    """'session finished', 'session gone' or None."""
+    state = Path(os.path.expanduser(session)) / 'state.json'
+    if not state.parent.is_dir():
+        return 'session gone'
+    try:
+        data = json.loads(state.read_text())
+    except (OSError, ValueError):
+        return 'session gone' if not state.exists() else None
+    return 'session finished' if data.get('finished') else None
+
+
+def reap_grill(holds, max_age, dry, say):
+    by_session, roots = {}, session_roots()
+    for pid, age, mode, session in grill_processes():
+        if not any(os.path.realpath(os.path.expanduser(session)).startswith(r) for r in roots):
+            continue
+        by_session.setdefault(session, []).append((pid, age, mode))
+    for session, procs in by_session.items():
+        why = session_finished(session)
+        if why is None and holds is not None and not session_held(session, holds) and max(a for _, a, _ in procs) >= max_age:
+            why = f'older than {max_age // 3600}h and not waiting on the owner'
+        if why is None:
+            continue
+        for pid, age, mode in procs:
+            if not dry:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    continue
+            say({'kind': 'grill', 'pid': pid, 'mode': mode, 'session': session, 'age_hours': round(age / 3600, 1), 'why': why,
+                 'did': 'would end' if dry else 'ended'})
+
+
+def orca(*args):
+    done = subprocess.run(['orca', *args], capture_output=True, text=True, check=False, timeout=60)
+    return done.returncode, done.stdout, done.stderr
+
+
+def settled_workers():
+    """Every worker this machine's Orca lists (all Runs), page by page."""
+    rows, cursor = [], None
+    for _ in range(50):
+        code, out, err = orca('orchestration', 'worker-list', '--json', '--limit', '100', *(['--cursor', cursor] if cursor else []))
+        if code:
+            raise RuntimeError(f'worker-list: {(err or out).strip()[:200]}')
+        data = json.loads(out.split('\n{')[0])
+        result = data.get('result', data)
+        rows += result.get('workers', [])
+        cursor = result.get('nextCursor')
+        if not cursor:
+            break
+    return rows
+
+
+def worker_held(row, holds):
+    if row.get('dispatchId') in set(holds.get('dispatches', [])):
+        return True
+    where = row.get('workspace') or ''
+    if '::' not in where:           # a folder workspace (GOD's home, a session folder) is never a finished task's
+        return True
+    folder = os.path.basename(where.split('::', 1)[1].rstrip('/'))
+    for _, repo, n in task_keys(holds.get('tasks', [])):
+        for prefix in (f'{repo}-{n}', f'critic-{n}'):
+            if folder == prefix or folder.startswith(prefix + '-'):
+                return True
+    return False
+
+
+def reap_workers(holds, dry, say):
+    for row in settled_workers():
+        if row.get('state') not in SETTLED or row.get('liveness') not in HOLDS_TERMINAL or row.get('terminalState') in GONE_TERMINAL:
+            continue
+        if worker_held(row, holds):
+            continue
+        dispatch = row.get('dispatchId')
+        did = 'would release'
+        if not dry:
+            code, out, err = orca('orchestration', 'worker-release', '--dispatch', dispatch, '--json')
+            did = 'released' if code == 0 else f'release failed: {(err or out).strip()[:200]}'
+        say({'kind': 'worker', 'dispatch': dispatch, 'state': row.get('state'), 'workspace': row.get('workspace'), 'did': did})
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description='End stale grill-with-ui servers and release settled Orca workers on this machine.')
+    p.add_argument('--holds', help="JSON of what stays ({tasks, sessions, dispatches}); '-' reads stdin")
+    p.add_argument('--max-age-hours', type=float, default=24.0)
+    p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--json', action='store_true')
+    a = p.parse_args(argv)
+    holds = None
+    if a.holds:
+        try:
+            holds = json.loads(sys.stdin.read() if a.holds == '-' else Path(a.holds).read_text())
+            if not isinstance(holds, dict):
+                raise ValueError('not an object')
+        except (OSError, ValueError) as err:
+            print(f'proc-reap: holds cannot be read ({err}); nothing ended', file=sys.stderr)
+            return 2
+
+    def say(row):
+        print(json.dumps(row) if a.json else ' '.join(f'{k}={v}' for k, v in row.items()), flush=True)
+
+    reap_grill(holds, int(a.max_age_hours * 3600), a.dry_run, say)
+    if holds is not None:
+        try:
+            reap_workers(holds, a.dry_run, say)
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as err:
+            print(f'proc-reap: workers: {err}', file=sys.stderr)
+    return 0
+
 
 if __name__ == '__main__':
-    sys.exit(0)
+    sys.exit(main())
