@@ -61,7 +61,9 @@ def with_skill_paths(text: str) -> str:
 SKILLS_BRIEF = ('Each part of the design runs through its skill: start an issue filed by hand or by code with the `triage` skill\'s categorise '
                 'and verify steps (is it a bug or a change, does it reproduce), never its labels or comments; grill with `batch-grill-me` (our '
                 'fork of `grilling` and `grill-with-docs`); settle the words with `domain-modeling` (the repo\'s glossary and ADRs); research '
-                'with `research`; draw screens with `prototype`; shape modules with `codebase-design`; split big work with `to-tickets`. When '
+                'with `research`; draw screens with `prototype`; shape modules with `codebase-design`; split big work with `to-tickets`. A ticket '
+                'that states a time budget ("a 4-bar window under 50 ms") says it is a perf-tagged measurement run alone after the other suites, '
+                'never an assertion in the default test tier (sf#747). When '
                 'the issue belongs to a wayfinder map (a `wayfinder:` label, or a parent issue labelled `wayfinder:map`: '
                 '`gh api repos/<repo>/issues/<n>/parent`), read the map first (Destination, Notes, Decisions so far) and treat it as the '
                 'plan: a wayfinder decision ticket ends in a decision on the map, per the `wayfinder` skill.\n')
@@ -326,6 +328,8 @@ EVIDENCE_BRIEF = ('Build this one ticket the way /implement-spec\'s implementer 
                   'update the model and run what the statechart skill\'s "Tie the model to the code" says: handlers, path replays, the trace; a rule that breaks is a Must-Fix, '
                   'and the review page shows the chart before and after with the rules and bounds); else write nothing. Prefer no new test over a bad test: a test that restates '
                   'the code, text-matches a prompt or doc, mocks the system under test, needs a test-only seam, sleeps, or asserts nothing is a Must-Fix for the critic. '
+                  'A time budget the ticket states ("a 4-bar window under 50 ms") is built as a perf-tagged measurement run alone after the other suites, never as '
+                  'an assertion in the default test tier; a bound of 10 s or more used only to catch a hang is fine anywhere (sf#747). '
                   'Kind a is /tdd (pstack\'s scope: bug fixes and independent-oracle logic), one slice at a time: commit the test first with a stub so it fails on its '
                   'assertion (a missing import or name is not red), quote the failure, then the implementation in a later commit; committed tests are never bent. '
                   'Write the PR body with the pr skill, with the sections the check reads. PR body: a "Red" section with one line per test the PR adds, `path::Class::test_name: <the failing output>`, and/or "Verification run: <what it '
@@ -406,12 +410,11 @@ STEP_TODO = {
 
 CONFLICT_MSG = ('PR #{pr} conflicts with main: {why}\n'
                 'Check out the PR branch, merge origin/main, resolve the conflicts (keep both sides\' intent; regenerate generated files such as '
-                'migration snapshots and journals), run the tests and push. Then run critic-decide for the new head and `bin/dispatch '
-                'worker-done {repo}#{n} --role build --pr {pr} --review-page <the review page folder>`. When the merge left the PR\'s own change '
-                'as it was (the same `git patch-id`), pass the page already recorded: the owner\'s open page, which says "Updating with main" '
-                'with Merge off, gets Merge back for the new head. When resolving changed the PR\'s own change, rebuild the review page for the '
-                'new head and pass that; build one too if none is recorded. The owner\'s Merge, if he gave it, stands: the new head is verified '
-                'again and merges with no new owner page. Conflicts are never the owner\'s: do not ask him.\n')
+                'migration snapshots and journals), run the tests and push. Then run `bin/dispatch worker-done {repo}#{n} --role build --pr {pr} '
+                '--review-page <the review page already recorded>`. A conflict fix is no change (owner, 7 Dec 2026): no critic, no critic-decide, '
+                'no test evidence, no new review page. The owner\'s open page, which says "Updating with main" with Merge off, gets Merge back for '
+                'the new head; his Merge, if he gave it, stands and the new head merges with no new owner page. Conflicts are never the owner\'s: '
+                'do not ask him.\n')
 
 
 def conflict_message(task: Task) -> str:
@@ -472,6 +475,25 @@ def _env(machine: str) -> list:
 
 
 FENCED = re.compile(r'consumer_fenced', re.I)
+
+
+OWN_RUN = re.compile(r'worker_cannot_coordinate_own_run')
+
+
+def own_run_refusal(err) -> bool:
+    """True when an Orca error is the own-Run refusal: a worker's command reached a step only the dispatcher may run (sf#703)."""
+    return bool(OWN_RUN.search(str(err)))
+
+
+def may_coordinate(run: str) -> bool:
+    """One run-use as this caller. False on the own-Run refusal (Orca applies nothing); True when bound; another Orca error raises."""
+    try:
+        _bind(run)
+    except OrcaError as err:
+        if own_run_refusal(err):
+            return False
+        raise
+    return True
 
 
 def _bind(run) -> None:

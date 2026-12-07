@@ -1,9 +1,11 @@
 ---- MODULE Guard ----
+\* Moved from docs/research/sf-744-model (sf#744 build). Checked and replayed by tests/test_guard_model.py.
 \* sf#744: a hand removal of a task's workspace, and the cleanup of a closed task's workspace. Mode "today" is main after sf#701
 \* (the hooks let a removal run when the open-task check errors or times out; wt-cap force-deletes a dirty workspace whose branch has
 \* no upstream once its task closes), "proposed" the fix (fail closed; no upstream and not in main counts as unpushed).
 \* Left out: the hook on a closed task (Orca and git keep the branch, so a hand removal loses no commit); the waiting-page hold and the gh read of the task (unreadable counts as open; tests/test_wt_cap.py).
 \* outside: libexec/ship-merge#__call__ - removes only the mkdtemp worktree it made itself, never a task's workspace
+\* outside: loop/scripts/after_merge.py#cleanup - removes only a merged branch's worktree with nothing dirty or unpushed (models/workspace)
 \* outside: libexec/ui_baseline.py#_promote - its own mkdtemp worktree for a UI baseline, never a task's workspace
 EXTENDS TLC
 CONSTANT Mode
@@ -14,7 +16,7 @@ Init == task = "open" /\ ws = "present" /\ check = "idle" /\ dirty \in BOOLEAN /
 
 \* an agent runs `orca worktree rm --worktree <selector>` or `git worktree remove <path>`; the hook asks wt-cap --open-task, which
 \* asks Orca (orca worktree show) and GitHub; the answer may be that it is an open task, not a task, or no answer (error, timeout, junk)
-\* handler: hooks/claude/git-guardrail#open_task_refusal, hooks/pi/git-guardrail.ts#workspaceBlock, libexec/wt-cap#open_task, libexec/wt-cap#orca_show
+\* handler: hooks/claude/git-guardrail#removal, hooks/claude/git-guardrail#open_task_refusal, hooks/pi/git-guardrail.ts#removal, hooks/pi/git-guardrail.ts#workspaceBlock, libexec/wt-cap#open_task, libexec/wt-cap#orca_show
 HookAsks == ws = "present" /\ check = "idle"
             /\ check' \in {"fails", IF task = "open" THEN "open" ELSE "notopen"}
             /\ UNCHANGED <<task, ws, dirty, local, by>>

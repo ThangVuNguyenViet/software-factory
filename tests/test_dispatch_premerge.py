@@ -182,11 +182,12 @@ class HeldPage(unittest.TestCase):
     def q1(self):
         return reviewsession.read_state(self.session)['questions'][0]
 
-    def test_hold_turns_merge_off_and_says_updating_with_main(self):
+    def test_hold_says_updating_with_main_and_keeps_merge_on(self):
+        # owner, 7 Dec 2026: Merge is never off; a conflict fix is no change
         self.assertTrue(reviewsession.hold(self.dir, self.task, 'PR #12 conflicts with main.'))
         st = reviewsession.read_state(self.session)
         self.assertTrue(st['intent'].startswith('Updating with main'), st['intent'])
-        self.assertEqual([o['k'] for o in self.q1()['options']], ['B', 'C'])
+        self.assertEqual([o['k'] for o in self.q1()['options']], ['A', 'B', 'C'])
         self.assertTrue(reviewsession.hold(self.dir, self.task, 'again'))       # twice is once
         reviewsession.repin(self.dir, self.task, HEAD2)
         self.assertEqual([o['k'] for o in self.q1()['options']], ['A', 'B', 'C'])
@@ -196,7 +197,7 @@ class HeldPage(unittest.TestCase):
         self.assertTrue(reviewsession.repin(self.dir, self.task, HEAD2))
         st = reviewsession.read_state(self.session)
         self.assertEqual(st['intent'], '')
-        self.assertIn(HEAD2[:8], self.q1()['body'])
+        self.assertIn('Updated with main', self.q1()['body'])
         self.assertEqual(self.q1()['rec']['option'], 'A')
         self.assertEqual(reviewsession.who(self.session)['head'], HEAD2)       # a click on the page is answered at the new head
         self.assertEqual(reviewsession.live(self.dir, self.task)['head'], HEAD2)
@@ -251,7 +252,7 @@ class UpdatingWithMain(Dispatch):
         self.assertIn('merge-conflict', [a['action'] for a in self.actions(done)], done.stdout + done.stderr)
         st = self.state_of(url)
         self.assertTrue(st['intent'].startswith('Updating with main'), st['intent'])
-        self.assertEqual([o['k'] for o in st['questions'][0]['options']], ['B', 'C'])     # Merge off
+        self.assertEqual([o['k'] for o in st['questions'][0]['options']], ['A', 'B', 'C'])     # Merge stays on (owner, 7 Dec 2026)
         return page, url
 
     def worker_pushes(self, page, diff):
@@ -300,8 +301,8 @@ class UpdatingWithMain(Dispatch):
         self.assertEqual(st['questions'][0]['status'], 'answered', st['questions'][0]['thread'])
         self.assertIn('Hold', self.db()['issues'][0]['comments'][-1]['body'])
 
-    def test_github_updates_the_branch_and_merge_comes_back_on_the_same_page_pinned_to_the_new_head(self):
-        # #758 (ADR 0035): no implementor; the page says it is updated with main, then Merge is back on the same page
+    def test_github_updates_the_branch_on_the_same_page_and_merge_merges_the_updated_pr(self):
+        # #758 (ADR 0035): no implementor; the page says it is updated with main (Merge stays on, owner 7 Dec 2026), then it is kept
         page = self.built_page()
         self.seed(issue(step='merge-gate', labels=['approved:grill'],
                         comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': page})]), prs={'12': pr()})
@@ -312,7 +313,7 @@ class UpdatingWithMain(Dispatch):
         self.assertIn('branch-updated', [a['action'] for a in self.actions(done)], done.stdout + done.stderr)
         st = self.state_of(url)
         self.assertTrue(st['intent'].startswith('Updating with main'), st['intent'])
-        self.assertEqual([o['k'] for o in st['questions'][0]['options']], ['B', 'C'])     # Merge off for the moment
+        self.assertEqual([o['k'] for o in st['questions'][0]['options']], ['A', 'B', 'C'])
         done = self.run_cli('tick')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(len(self.calls('open')), 1)                       # the same page, no new tab
@@ -323,16 +324,24 @@ class UpdatingWithMain(Dispatch):
         self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', 'e' * 40, '--repo', REPO]])
         self.assertEqual([c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c], [])
 
-    def test_a_changed_change_gets_a_new_page_for_the_new_head(self):
+    def test_a_conflict_fix_that_changed_the_patch_keeps_the_same_page(self):
+        # owner, 7 Dec 2026: a conflict fix is no change: no new page, Merge stays on
         page, url = self.waiting_page_then_conflict()
         self.worker_pushes(page, OTHER)
-        opened = self.calls('open')
-        self.assertEqual(len(opened), 2, opened)
-        self.assertNotEqual(opened[-1][-1], url)
-        st = self.state_of(opened[-1][-1])
-        self.assertIn(HEAD2[:8], st['review']['version'])
-        self.assertEqual([o['k'] for o in st['questions'][0]['options']], ['A', 'B', 'C'])
+        self.assertEqual(len(self.calls('open')), 1, self.calls('open'))
+        self.assertEqual([o['k'] for o in self.state_of(url)['questions'][0]['options']], ['A', 'B', 'C'])
 
+    def test_merge_on_the_held_page_merges_once_the_update_lands(self):
+        page, url = self.waiting_page_then_conflict()
+        st = self.click(url, 'A')
+        self.assertEqual(st['questions'][0]['status'], 'answered', st['questions'][0]['thread'])
+        self.assertIn('approved:merge', self.labels())
+        self.assertEqual(self.calls('ship'), [])
+        self.set_pr(head=HEAD2, diff=OTHER, mergeable='MERGEABLE')
+        done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', page)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.run_cli('tick')
+        self.assertEqual(self.calls('ship')[-1][:3], ['ship', 'merge', '12'])
 
 if __name__ == '__main__':
     unittest.main()

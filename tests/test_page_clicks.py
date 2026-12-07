@@ -124,6 +124,51 @@ class Hook(Gate):
         self.assertTrue(st.get('handler'))      # the page shows Saved / Handled, never "listening"
 
 
+
+@unittest.skipUnless(SERVER.is_file() and 'on-send.json' in SERVER.read_text(), 'grill-with-ui with the on-send hook is needed')
+class DeadServer(Gate):
+    """#765 (ticket 2 of #721): on 7 Dec 2026 the page servers of sf#709, sf#703, carehub#1157 and paino#173 had died while their
+    listeners lived, and the tick kept them as running until they were served again by hand. A dead server_pid is a dead page."""
+    def run_cli(self, *args, **kw):
+        with mock.patch.dict(os.environ, {'GRILL_WITH_UI': str(reviewsession.grill_home()), 'ORCA_CLI_COMMAND': str(self.bin / 'orca')}):
+            return super().run_cli(*args, **kw)
+
+    def test_a_page_whose_server_died_is_served_again_by_the_next_tick_though_its_listener_lives(self):
+        page = self.page()
+        session = reviewsession.create(self.home, SimpleNamespace(repo=REPO, number=7, title='Add the thing', artifacts={'pr': '12'}), page, HEAD1)
+        listener = subprocess.Popen(['sleep', '60'])        # the listener: alive
+        self.addCleanup(listener.kill)
+        server = subprocess.Popen(['true'])
+        server.wait()                                       # the page server: exited
+        self.info().parent.mkdir(parents=True, exist_ok=True)
+        self.info().write_text(json.dumps({'task': f'{REPO}#7', 'url': 'http://127.0.0.1:9/', 'pid': listener.pid, 'server_pid': server.pid,
+                                           'head': HEAD1, 'page': str(page), 'session': str(session)}))
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        got = json.loads(self.info().read_text())
+        self.addCleanup(lambda: subprocess.run(['kill', str(got['server_pid'])], capture_output=True))
+        self.assertNotEqual(got['server_pid'], server.pid)
+        self.assertNotEqual(got['url'], 'http://127.0.0.1:9/')
+        self.assertIn('questions', json.loads(urllib.request.urlopen(got['url'] + 'state', timeout=5).read()))   # the page answers again
+
+    def test_a_page_whose_server_died_is_served_again_though_its_task_is_quiet(self):
+        """The live check of #765: a merge-gate task with nothing new is skipped by the tick for up to 15 minutes, and its dead page with it."""
+        self.page()
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        first = json.loads(self.info().read_text())
+        os.kill(int(first['server_pid']), signal.SIGTERM)
+        end = time.time() + 10
+        while time.time() < end and subprocess.run(['kill', '-0', str(first['server_pid'])], capture_output=True).returncode == 0:
+            time.sleep(0.1)
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('"skipped": 0', done.stderr)          # the task was looked at again, not skipped as quiet
+        got = json.loads(self.info().read_text())
+        self.addCleanup(lambda: subprocess.run(['kill', str(got['server_pid'])], capture_output=True))
+        self.assertNotEqual(got['server_pid'], first['server_pid'])
+        self.assertIn('questions', json.loads(urllib.request.urlopen(got['url'] + 'state', timeout=5).read()))
+
 class Pending(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())

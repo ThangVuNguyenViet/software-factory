@@ -10,7 +10,8 @@
 //
 // One more block (ADR 0030, sf#701): `orca worktree rm` and `git worktree remove` on an open dispatcher task's workspace, judged by
 // `libexec/wt-cap --open-task` (GUARDRAIL_WT_CAP replaces it in tests), so an agent's hand sweep never removes a workspace whose task
-// is open; the dispatcher's cleanup removes it once the task closes.
+// is open; the dispatcher's cleanup removes it once the task closes. The removal runs only when the check answers "not a task's"
+// (exit 1); when it cannot tell (Orca down, a timeout, no answer) it is refused too (sf#744).
 //
 // Installed by copying this one file to ~/.pi/agent/extensions/git-guardrail.ts (no imports; it needs nothing else). Remove it with
 // `rm ~/.pi/agent/extensions/git-guardrail.ts`. The same rules, kept in step by hooks/pi/git-guardrail.test.mjs, which runs both.
@@ -137,7 +138,8 @@ function wtCap(env: Record<string, string | undefined>): string {
   }
 }
 
-/** The block message when this command removes an open dispatcher task's workspace, else null. */
+/** The block message when this command removes a workspace and the check does not answer "not a task's" (exit 1): an open task's
+ *  workspace (exit 0), or the check cannot tell (exit 3, any other exit, no answer; sf#744). Null when nothing here is refused. */
 export function workspaceBlock(command: string, cwd: string, env: Record<string, string | undefined> = process.env): string | null {
   let here = cwd;
   for (const words of commands(command)) {
@@ -151,9 +153,16 @@ export function workspaceBlock(command: string, cwd: string, env: Record<string,
     const [selector, machine] = found;
     const done = spawnSync(wtCap(env), ["--open-task", selector, ...(machine ? ["--environment", machine] : [])],
       { encoding: "utf8", env: { ...process.env, ...env }, timeout: 60_000 });
-    if (done.status !== 0 || !String(done.stdout).includes("\t")) continue;
-    const [task, repo] = String(done.stdout).trim().split("\t");
-    return `Blocked: workspace of open task ${task}; the cleanup removes it when the task closes: libexec/wt-cap --repo ${repo} --orca.`;
+    if (done.status === 1) continue;
+    const out = String(done.stdout ?? "").trim();
+    if (done.status === 0 && out.includes("\t")) {
+      const [task, repo] = out.split("\t");
+      return `Blocked: workspace of open task ${task}; the cleanup removes it when the task closes: libexec/wt-cap --repo ${repo} --orca.`;
+    }
+    const timedOut = (done.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+    const reason = timedOut ? "the check timed out" : done.error ? `the check did not run: ${wtCap(env)}`
+      : done.status === 3 && out ? out.replace(/^cannot tell: /, "") : `the check exited ${done.status}`;
+    return `Blocked: cannot tell whether ${selector} is an open task's workspace (${reason}); retry, or leave it to the cleanup: libexec/wt-cap --repo <repo> --orca.`;
   }
   return null;
 }
