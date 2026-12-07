@@ -189,6 +189,7 @@ Verification: there is no user-level verification run, because no screen changes
 
 - Housekeeping running beside a tick: both read and write under `<state>`, so files must keep being written atomically (`gate.save` already replaces atomically) and each must keep its own lock.
 - A worker-list row may lack a field that `worker-show` has, such as `contextTokens` or `finishedAt`, which the warm rule (ADR 0014) needs. The fallback to `worker-show` covers this, and the implementor checks the fields on the Mac's real rows first.
+- The process sweep (ADR 0035, processes contained per worker): the housekeeping and page keeper children run in a new session, so they must be named on the sweep's allow-list in `dispatcher.yaml` next to the dispatcher loop, or be started in the loop's process group. The implementor checks which one the sweep code reads and adds a test.
 - A tick every 60 s makes more GitHub calls than one every 2 to 3 minutes did. The light issue list and the change gate keep most ticks cheap, and the 15 s rest caps a slow hour.
 
 ## Deferred
