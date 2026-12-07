@@ -233,7 +233,7 @@ def check(repo_dir: str, body: str, base: str, head: str, run: Callable = sh) ->
             if code == 0:
                 result.problems.append(f'{s["test"]} passes at the commit that added it ({sha[:9]}): it never failed, so it shows nothing; write the test first and commit it before the implementation')
                 continue
-            if WRONG_REASON.search(out):
+            if WRONG_REASON.search(out) and not ASSERTED.match(failing_line(out)):     # an assertion's values may quote such a message
                 result.problems.append(f'{s["test"]} fails at {sha[:9]} for a missing import or symbol, not for the behaviour ({failing_line(out)}): '
                                        'give the behaviour a stub so the test fails on its assertion')
                 continue
