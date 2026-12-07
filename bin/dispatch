@@ -65,7 +65,7 @@
                                                                or the SOUL merges; --task records it for the PR head)
   dispatch stats [--since 24h]                                 ticks, quiet ticks, wake-ups and sessions per task, classifier calls (dispatcher/gate.py)
 
-The tick's change gate (dispatcher/gate.py): a task whose fingerprint (issue, PR head, its workers' Orca state) is the same as at a quiet
+The tick's change gate (dispatcher/gate.py): a task whose fingerprint (issue, PR head and GitHub's mergeable state, its workers' Orca state) is the same as at a quiet
 tick is skipped; a full pass every 15 minutes ignores it. Where code cannot decide (screens before any fact, an issue naming no files),
 a cheap model is asked once per issue (dispatcher/classify.py) and its answer kept in the task's artifacts; facts override it.
 Whether a task has screens is decided by code (dispatcher/ui.py), never by the `ui` label.
@@ -257,7 +257,7 @@ def tick(config, state: Path) -> int:
             code |= tick_task(task, config, state, tasks, rows)
             said = TASK_ACTIONS.get(task.id, [])
             # a wait on something outside the task (a machine to free up, a critic decision in a file) is never quiet
-            quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits')) for a, w in said)
+            quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT)) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             if isinstance(err, workers.OrcaError) and workers.REMOTE_DOWN.search(str(err)):
@@ -499,6 +499,67 @@ def merge_fails_key(task) -> str:
     return f'merge-fails-{(task.head or "")[:12]}'
 
 
+def conflict_key(task) -> str:
+    return f'conflict-{(task.head or "")[:12]}'
+
+
+def hand_back_conflict(task, why: str, config, state: Path, seen: str = 'merge'):
+    """A PR that conflicts with main goes back to its build worker (resumed, else a fresh one on the PR branch, briefed from the issue),
+    once per head: it merges main, resolves and pushes, and the new head is verified again. The owner's Merge, if given, stands, and his
+    open review page says "Updating with main" with Merge off until then (ADR 0031). Never a rework round."""
+    task = ledger.record_artifacts(task, {conflict_key(task): 'yes'})
+    task = ledger.move(task, 'build', f'{ledger.CONFLICT_NOTE}: {why}', config)
+    if not dryrun.active():
+        reviewsession.hold(state, task, f'PR #{task.artifacts.get("pr")} conflicts with main, so it went back to its build worker.')
+    say(task, 'merge-conflict', to='build', why=why[:300], seen=seen)
+    return task
+
+
+UNKNOWN_WAIT = 'GitHub has not said yet'     # never a quiet wait: the change gate ticks it again next time (critic, PR #718)
+
+
+def pre_merge_check(task, config, state: Path):
+    """The pre-merge check (#709, ADR 0031): every tick while a PR waits at the merge gate, and before its review page opens, read GitHub's
+    mergeable state. Returns (task, verdict): 'clean' goes on; 'handed' went back to build this tick (the tick goes on with the build);
+    'wait' (GitHub has not computed it yet, or this head was already handed back and still conflicts) opens no page and merges nothing."""
+    if task.step != 'merge-gate' or not task.artifacts.get('pr') or not task.head:
+        return task, 'clean'
+    pr = task.artifacts['pr']
+    got = merge.mergeable(task.repo, pr)
+    if got == 'unknown':
+        say(task, 'wait', why=f'{UNKNOWN_WAIT} whether PR #{pr} merges cleanly into main; looking again next tick')
+        return task, 'wait'
+    if got == 'clean':
+        return task, 'clean'
+    if task.artifacts.get(conflict_key(task)):
+        # handed back once already and still the same head: merge_failed's retry path counts it, and the third tick asks the owner
+        if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
+            say(task, 'wait', why=f'PR #{pr} still conflicts with main at head {task.head[:8]}; waiting for the owner on its page')
+            return task, 'wait'
+        task, _ = merge_failed(task, merge.MergeError(f'PR #{pr} still conflicts with main at head {task.head[:8]}, which was already '
+                                                      'handed back to its build worker'), config, state)
+        return task, 'wait'
+    PR_CACHE.pop(task.id, None)
+    return hand_back_conflict(task, f'GitHub reports PR #{pr} conflicts with main (seen before the merge)', config, state, 'pre-merge'), 'handed'
+
+
+def keep_page(task, state: Path):
+    """The merge gate's page after an update with main (ADR 0031, q8): when the PR's own change (patch-id) is the one the open page shows,
+    Merge comes back on that same page, pinned to the new head; otherwise the page for the new head opens. Records the patch the page
+    shows."""
+    if dryrun.active() or not task.head:
+        return task
+    shown = task.artifacts.get('reviewed-patch')
+    if reviewsession.held(state, task) and task.patch and shown == task.patch:
+        live = reviewsession.live(state, task)
+        if live and live.get('head') != task.head and str(page_root(task.artifacts.get('review-page') or '')) == live.get('page'):
+            reviewsession.repin(state, task, task.head)
+            say(task, 'page-kept', head=task.head[:12])
+    if task.patch and shown != task.patch:
+        task = ledger.record_artifacts(task, {'reviewed-patch': task.patch})
+    return task
+
+
 def merge_failed(task, err, config, state: Path):
     """The approved merge failed (#622, #633; owner, 6 Dec 2026). Never raises a MergeError out of the tick. A conflict with main goes back
     to build: the PR's build worker (resumed, else a fresh one on the PR branch, briefed from the issue) merges main, resolves and pushes,
@@ -506,14 +567,10 @@ def merge_failed(task, err, config, state: Path):
     is verified again. Anything else retries on the next tick; the third failure in a row asks the owner. Returns (task, go on this tick)."""
     PR_CACHE.pop(task.id, None)
     why = merge.reason(err)
-    handed = f'conflict-{(task.head or "")[:12]}'
-    if merge.conflict(err) and not task.artifacts.get(handed):
+    if merge.conflict(err) and not task.artifacts.get(conflict_key(task)):
         # once per head: a worker that reports done without a new head would loop build -> merge-gate for ever; the same head conflicting
         # again takes the retry path below, which asks the owner on the third failure
-        task = ledger.record_artifacts(task, {handed: 'yes'})
-        task = ledger.move(task, 'build', f'{ledger.CONFLICT_NOTE}: {why}', config)
-        say(task, 'merge-conflict', to='build', why=why[:300])
-        return task, True
+        return hand_back_conflict(task, why, config, state), True
     if merge.head_moved(err) and task.step != 'verify':
         task = ledger.revert(task, 'verify', f'{ledger.HEAD_MOVED_NOTE}: {why}', config)
         ref = task.implementor
@@ -534,7 +591,8 @@ def merge_failed(task, err, config, state: Path):
                        askpage.options_of(['Retry | the merge runs again on the next tick',
                                            'Send back | the PR goes back to its build worker with the error',
                                            'Hold | it waits here']),
-                       f'You approved the merge of PR #{task.artifacts.get("pr")}. It failed three times in a row with:\n{fmt.scrub(why)[:400]}',
+                       f'{"You approved the merge of" if "merge" in task.approvals else "The merge gate checked"} PR #{task.artifacts.get("pr")}. '
+                       f'It failed three times in a row with:\n{fmt.scrub(why)[:400]}',
                        task.id, task.title, issue_links(task), extra={'step': task.step, 'about': askpage.about(task), 'merge_key': key})
     say(task, 'merge-failed', failures=count, why=why[:300])
     return task, False
@@ -1038,7 +1096,7 @@ def handle_clicks(config, state: Path) -> None:
 
 def tidy_pages(state: Path, tasks) -> None:
     """A review page whose task left the merge gate is stopped, and the tick stops every page server no one waits on (#717)."""
-    at_gate = {t.id for t in tasks if t.step == 'merge-gate'}
+    at_gate = {t.id for t in tasks if t.step == 'merge-gate' or updating_with_main(t)}     # a held page stays open (ADR 0031)
     keep = set()
     for got in reviewsession.current(state):
         if got.get('task') and got['task'] not in at_gate:
@@ -1051,17 +1109,26 @@ def tidy_pages(state: Path, tasks) -> None:
         print(json.dumps({'action': 'page-stop', 'session': session}), file=sys.stderr, flush=True)
 
 
+def updating_with_main(task) -> bool:
+    """The task left the merge gate for a conflict hand-back and has not come back: its page is held (Merge off)."""
+    move = tuple(task.last_move or ())
+    return task.step in ('build', 'verify') and len(move) == 3 and move[0] == 'merge-gate' and move[2].startswith(ledger.CONFLICT_NOTE)
+
+
 def answer_review(config, state: Path, task_id: str, head: str, choice: str, note: str) -> dict:
     """A button on the review page. Merge is pinned to the head the owner saw; no model call."""
     if note:
         feedback.record(state, f'review:{choice}', note, task=task_id)
     repo, _, _ = task_id.partition('#')
     task = next((t for t in ledger.load([repo], config) if t.id == task_id), None)
-    if task is None or task.step != 'merge-gate':
+    if task is not None and choice != 'merge' and updating_with_main(task):
+        pass        # the held page (ADR 0031): Send back and Hold still work while the PR is updated; Merge is off
+    elif task is None or task.step != 'merge-gate':
         return {'ok': False, 'error': 'This task is no longer waiting for a merge answer.'}
-    task = read_pr(task)
-    if task.head != head:
-        return {'ok': False, 'error': 'The PR has a new commit since this page was built. Reload after the new page opens.'}
+    else:
+        task = read_pr(task)
+        if task.head != head:
+            return {'ok': False, 'error': 'The PR has a new commit since this page was built. Reload after the new page opens.'}
     try:
         if choice == 'merge':
             if 'merge' not in task.approvals:       # a click handled again after a crash records nothing twice (#717)
@@ -1111,7 +1178,7 @@ def send_back(config, state: Path, task, note: str):
             f'- {"[" + m["anchor"] + "] " if m["anchor"] else ""}{m["text"]}' for m in owner)
     if ref is None or not note.strip():
         return 'Write the note first.' if ref else 'No worker to send this to.'
-    step = config.step(task.step)
+    step = config.step('merge-gate' if updating_with_main(task) else task.step)     # from the held page: the merge gate's rework edge
     body = state / 'bounced' / f'{task.repo.replace("/", "__")}-{task.number}-sendback.md'
     body.parent.mkdir(parents=True, exist_ok=True)
     body.write_text(note.strip() + '\n\n' + workers.with_task_id(task, 'Fix it on the same PR, rebuild the review page for the new head, '
@@ -1124,7 +1191,8 @@ def send_back(config, state: Path, task, note: str):
     PR_CACHE.pop(task.id, None)
     if step is not None and step.rework:
         task = ledger.record_artifacts(task, {'review-page': None, 'review-page-on': None})
-        task = ledger.move(task, step.rework, SENT_BACK_NOTE, config)
+        if task.step != step.rework:
+            task = ledger.move(task, step.rework, SENT_BACK_NOTE, config)
         told = primary_ref(task)
         if told is not None:
             ledger.record_sent(task, told, step.rework)     # the note above is this round's message
@@ -1300,6 +1368,11 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
                 PR_CACHE.pop(task.id, None)
                 say(task, 'revert', to=back, why='ui-files without approved:prototype')
                 return 0
+        task, verdict = pre_merge_check(task, config, state)     # ADR 0031: before the page opens and before any merge
+        if verdict == 'handed':
+            continue
+        if verdict == 'wait':
+            return 0
         task = trusted_merge(task, config, state)       # earned autonomy: a trusted kind needs no review page
         act = steps.next_action(task, config, time.time())
         if isinstance(act, steps.Move):
@@ -1339,6 +1412,8 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             return 0
         elif isinstance(act, steps.PostCard):
             task = fetch_page(task)
+            if act.gate == 'merge':
+                task = keep_page(task, state)
             url, first = open_for_owner(task, act.gate, state)
             if first:                          # the gate's one line in the loop log: its page opened now; a page already open is no news
                 say(task, 'gate-open', gate=act.gate, url=url)

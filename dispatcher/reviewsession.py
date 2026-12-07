@@ -485,3 +485,69 @@ def _finished(session: Path) -> bool:
         return bool(read_state(session).get('finished'))
     except (OSError, ValueError):
         return False
+
+
+# ---- while the PR is updated with main (ADR 0031, #709): Merge off, then back on the same page at the new head ----
+UPDATING = 'Updating with main'
+
+
+def live(state: Path, task) -> Optional[dict]:
+    """The task's review page being served now: its info file (task, url, head, page, session) when its server is up, else None."""
+    try:
+        got = json.loads(_info(state, task).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(got, dict) or not got.get('session') or not proc.alive(got.get('server_pid')):
+        return None
+    return got if _state_file(Path(got['session'])).exists() else None
+
+
+def hold(state: Path, task, text: str) -> bool:
+    """The PR went back to be updated with main: the open page says so at the top and Merge is off (only Send back and Hold stay) until
+    the new head is verified. The page stays open (the tick keeps it, bin/dispatch tidy_pages). True when a live page was held."""
+    got = live(state, task)
+    if got is None:
+        return False
+
+    def fn(st):
+        q = next(q for q in st['questions'] if q['id'] == QUESTION)
+        if 'held' not in st:
+            st['held'] = {'options': q['options'], 'rec': q.get('rec'), 'title': q.get('title'), 'body': q.get('body')}
+        st['intent'] = f'{UPDATING}: {text} Merge comes back here when the new head is verified.'
+        q['title'] = f'{UPDATING}: PR #{task.artifacts.get("pr", "")}'.rstrip('#: ')
+        q['options'] = [o for o in st['held']['options'] if o.get('k') != LETTER['merge']]
+        q['rec'] = {'why': 'Merge is off while the PR is updated with main. Send back and Hold still work.'}
+    patch_state(Path(got['session']), fn)
+    return True
+
+
+def repin(state: Path, task, head: str) -> bool:
+    """The updated head is verified and the PR's own change is the same (patch-id): Merge comes back on the same page, pinned to the new
+    head (the session's dispatch.json, which the click handler answers at, and the info file). True when the live page was re-pinned."""
+    got = live(state, task)
+    if got is None:
+        return False
+    session = Path(got['session'])
+
+    def fn(st):
+        q = next(q for q in st['questions'] if q['id'] == QUESTION)
+        held = st.pop('held', None) or {}
+        q['options'] = held.get('options') or q['options']
+        q['rec'] = held.get('rec') or q.get('rec')
+        q['title'] = held.get('title') or q.get('title')
+        q['body'] = (f'{task.title}\n\nUpdated with main; the PR\'s own change is the same as on this page. Merge is pinned to the new '
+                     f'head `{head[:8]}`.')
+        st['intent'] = ''
+    patch_state(session, fn)
+    _write(session / WHO_FILE, {**who(session), 'head': head})
+    _write(_info(state, task), {**got, 'head': head})
+    return True
+
+
+def held(state: Path, task) -> bool:
+    """The live page is held for an update with main."""
+    got = live(state, task)
+    try:
+        return got is not None and 'held' in read_state(Path(got['session']))
+    except (OSError, ValueError):
+        return False
