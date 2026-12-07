@@ -299,6 +299,11 @@ def reap_worktrees(procs, rows, holds, grace, dry, say):
                  'age_hours': round(p['age'] / 3600, 1), 'did': 'would end' if dry else 'ended'})
 
 
+def reap_containers(rows, holds, grace, dry, say):
+    """ADR 0035 item 10: Docker containers whose task is done. STUB(sf#799)"""
+    return
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description='End stale grill-with-ui servers and release settled Orca workers on this machine.')
     p.add_argument('--holds', help="JSON of what stays ({tasks, sessions, dispatches}); '-' reads stdin")
@@ -331,6 +336,7 @@ def main(argv=None):
         return 0
     reap_workers(rows, holds, a.dry_run, say)
     reap_worktrees(procs, rows, holds, int(a.worktree_grace_hours * 3600), a.dry_run, say)
+    reap_containers(rows, holds, int(a.worktree_grace_hours * 3600), a.dry_run, say)
     return 0
 
 

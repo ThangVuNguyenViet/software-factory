@@ -37,12 +37,31 @@ else:
 '''
 
 
+FAKE_DOCKER = r'''#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+with open(os.environ['DOCKER_CALLS'], 'a') as f:
+    f.write(json.dumps(a) + '\n')
+rows = json.load(open(os.environ['DOCKER_STATE']))
+if a[:1] == ['ps']:
+    print('\n'.join(r['Id'] for r in rows))
+elif a[:1] == ['inspect']:
+    print(json.dumps([r for r in rows if r['Id'] in a[1:]]))
+elif a[:1] == ['rm']:
+    print(a[-1])
+else:
+    sys.exit(1)
+'''
+
+
 def worker(dispatch, state, workspace, liveness='live', terminal_state='retained'):
     return {'dispatchId': dispatch, 'state': state, 'liveness': liveness, 'terminalState': terminal_state,
             'workspace': workspace, 'agent': 'pi'}
 
 
-class Reap(unittest.TestCase):
+class ReapCase(unittest.TestCase):
+    """A fake `orca` on PATH, HOME the test's folder, real processes started and stopped."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -97,6 +116,16 @@ class Reap(unittest.TestCase):
     def released(self):
         return [c[c.index('--dispatch') + 1] for c in map(json.loads, self.calls.read_text().splitlines()) if c[:2] == ['orchestration', 'worker-release']]
 
+    def in_worktree(self, repo, folder, *argv):
+        """A real process whose working folder is ~/Workspace/<repo>/worktrees/<folder> (HOME is the test's folder)."""
+        where = self.tmp / 'Workspace' / repo / 'worktrees' / folder
+        where.mkdir(parents=True, exist_ok=True)
+        p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)', *argv], cwd=where)
+        self.procs.append(p)
+        return p
+
+
+class Reap(ReapCase):
     # ---- grill-with-ui servers ----
 
     def test_a_finished_sessions_serve_and_wait_end_and_a_young_open_session_stays(self):
@@ -215,14 +244,6 @@ class Reap(unittest.TestCase):
 
     # ---- what else runs in a worktree (ADR 0035 item 2: a process belongs to the task whose worktree it runs in) ----
 
-    def in_worktree(self, repo, folder, *argv):
-        """A real process whose working folder is ~/Workspace/<repo>/worktrees/<folder> (HOME is the test's folder)."""
-        where = self.tmp / 'Workspace' / repo / 'worktrees' / folder
-        where.mkdir(parents=True, exist_ok=True)
-        p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)', *argv], cwd=where)
-        self.procs.append(p)
-        return p
-
     @unittest.skipUnless(sys.platform.startswith('linux') or sys.platform == 'darwin', 'reads each process\'s working folder')
     def test_a_process_left_in_a_closed_tasks_worktree_ends_and_an_open_tasks_stays(self):
         left = self.in_worktree('carehub', 'carehub-1157-build', 'flutter_tester')
@@ -251,6 +272,72 @@ class Reap(unittest.TestCase):
         out = self.reap('--worktree-grace-hours', '0')
         self.assertNotIn('"worktree"', out.stdout)
         self.assertIsNone(p.poll())
+
+
+class Containers(ReapCase):
+    """ADR 0035 item 10: every Docker container a worker starts carries its task (sf.task) and worktree (sf.worktree) as labels, and
+    `docker compose` labels its working folder itself. The sweep removes a container whose task is done, by the same rule as a process
+    left in a worktree: no open task, no live worker there, a repo the dispatcher tracks, older than the grace. A container with no
+    worktree of ours (the machine's own Postgres) is never touched. Docker is a fake `docker` on PATH that records the calls."""
+
+    def setUp(self):
+        super().setUp()
+        (self.bin / 'docker').write_text(FAKE_DOCKER)
+        (self.bin / 'docker').chmod(0o755)
+        self.docker_calls = self.tmp / 'docker-calls'
+        self.docker_calls.touch()
+        self.docker_state = self.tmp / 'docker.json'
+        self.docker_state.write_text('[]')
+        self.ws = self.tmp / 'Workspace'
+        patcher = mock.patch.dict(os.environ, {'DOCKER_CALLS': str(self.docker_calls), 'DOCKER_STATE': str(self.docker_state)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def container(self, cid, created='2026-12-06T01:00:00.123456789Z', image='postgres:16', **labels):
+        return {'Id': cid, 'Name': '/' + cid, 'Created': created, 'Config': {'Image': image, 'Labels': labels or None}}
+
+    def tagged(self, cid, task, folder, repo='carehub', **kw):
+        return self.container(cid, **{'sf.task': task, 'sf.worktree': str(self.ws / repo / 'worktrees' / folder)}, **kw)
+
+    def compose(self, cid, where, **kw):
+        return self.container(cid, **{'com.docker.compose.project.working_dir': str(where)}, **kw)
+
+    def removed(self):
+        return [c[-1] for c in map(json.loads, self.docker_calls.read_text().splitlines()) if c[:1] == ['rm']]
+
+    def test_containers_of_done_tasks_go_and_the_rest_stay(self):
+        wt = self.ws / 'carehub' / 'worktrees'
+        self.docker_state.write_text(json.dumps([
+            self.tagged('c1done', 'Braise-Lab/carehub#1157', 'carehub-1157-build'),
+            self.tagged('c2open', 'Braise-Lab/carehub#1231', 'carehub-1231-build'),
+            self.compose('c3compose', wt / 'carehub-1160-build' / 'backend'),
+            self.compose('c4live', wt / 'carehub-1188-build'),
+            self.container('c5mine'),
+            self.tagged('c6other', 'Someone/belluni#12', 'belluni-12-grill', repo='belluni'),
+            self.compose('c7elsewhere', self.tmp / 'projects' / 'x'),
+        ]))
+        home = '857b::' + str(self.ws)
+        self.pages.write_text(json.dumps([[worker('ctx_running0001', 'ready', home + '/carehub/worktrees/carehub-1188-build')]]))
+        out = self.reap('--worktree-grace-hours', '1', holds={'tasks': ['Braise-Lab/carehub#1231'], 'sessions': [], 'dispatches': [],
+                                                              'repos': ['carehub', 'software-factory']})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(sorted(self.removed()), ['c1done', 'c3compose'], out.stdout)
+        rows = [json.loads(l) for l in out.stdout.splitlines() if '"container"' in l]
+        self.assertEqual(sorted((r['id'], r['did']) for r in rows), [('c1done', 'removed'), ('c3compose', 'removed')])
+
+    def test_a_container_younger_than_the_grace_stays(self):
+        now = time.strftime('%Y-%m-%dT%H:%M:%S.000000000Z', time.gmtime())
+        self.docker_state.write_text(json.dumps([self.tagged('c1done', 'Braise-Lab/carehub#1157', 'carehub-1157-build', created=now)]))
+        self.reap('--worktree-grace-hours', '1', holds={'tasks': [], 'sessions': [], 'dispatches': []})
+        self.assertEqual(self.removed(), [])
+
+    def test_dry_run_and_no_holds_remove_nothing(self):
+        self.docker_state.write_text(json.dumps([self.tagged('c1done', 'Braise-Lab/carehub#1157', 'carehub-1157-build')]))
+        out = self.reap('--dry-run', holds={'tasks': [], 'sessions': [], 'dispatches': []})
+        self.assertEqual(self.removed(), [])
+        self.assertIn('"would remove"', out.stdout)
+        self.reap()
+        self.assertEqual(self.removed(), [])
 
 
 class Housekeeping(unittest.TestCase):
