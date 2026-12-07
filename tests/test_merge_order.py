@@ -108,10 +108,17 @@ class MergeTurnCritic(unittest.TestCase):
 class OneMergeAtATime(Dispatch):
     """Two approved PRs of one repo at the merge gate, through bin/dispatch: one merge per tick, the older PR first."""
 
-    def approved(self, number, pr_number):
+    def approved(self, number, pr_number, arts=None):
         return issue(number=number, step='merge-gate', labels=['approved:grill', 'approved:merge'], title=f'Task {number}',
-                     comments=[{**block([worker('build', 'build')], {'pr': str(pr_number), 'review-page': '/tmp/page'}),
+                     comments=[{**block([worker('build', 'build')], {'pr': str(pr_number), 'review-page': '/tmp/page', **(arts or {})}),
                                 'url': f'https://x/issues/{number}#issuecomment-{number}55'}])
+
+    def test_an_older_pr_waiting_on_the_owner_after_three_failed_merges_holds_nothing_up(self):
+        # second critic of PR #785: the tick's task list has no head, so the three-failures exemption never applied
+        self.seed(self.approved(8, 12, {f'merge-fails-{"a" * 12}': '3'}), self.approved(7, 13), prs={'12': pr(), '13': pr(head='b' * 40)})
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([c[2] for c in self.calls('ship', 'merge')], ['13'], done.stdout)
 
     def test_the_older_pr_merges_this_tick_and_the_newer_one_next_tick(self):
         self.seed(self.approved(7, 13), self.approved(8, 12), prs={'12': pr(), '13': pr(head='b' * 40)})
