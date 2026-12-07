@@ -86,7 +86,8 @@ class SdlcBlocks(Dispatch):
         self.assertEqual(self.db()['created'], [sdlcsync.branch_name()])
         merged = self.calls('gh', 'pr', 'merge')
         self.assertEqual(merged[-1][3], '99')
-        self.assertIn('abc99', merged[-1])                              # pinned to the head it opened
+        self.assertEqual(merged[-1], ['gh', 'pr', 'merge', '99', '-R', REPO, '--merge'])   # never pinned to a head (sf#782)
+        self.assertEqual(self.db()['merged_heads'][-1], 'abc99')         # the head it opened
         text = subprocess.run(['git', '-C', str(origin), 'show', f'{sdlcsync.branch_name()}:AGENTS.md'], capture_output=True, text=True).stdout
         self.assertIn('sdlc:begin', text)
 

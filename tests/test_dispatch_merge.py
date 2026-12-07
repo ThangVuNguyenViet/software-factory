@@ -357,7 +357,7 @@ class MergeGate(Dispatch):
         done = self.run_cli('tick')
         self.assertEqual([a['action'] for a in self.actions(done)], ['merge'], done.stderr)
         self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])   # never pinned to a head (owner, 7 Dec 2026)
-        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
+        self.assertEqual(self.calls('ship'), [])
         self.assertEqual(self.calls('orca'), [])
 
     def test_a_pr_with_one_code_file_is_not_docs_only(self):
