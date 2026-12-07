@@ -31,6 +31,8 @@ than 7 days, is removed with `git worktree remove --force` after its uncommitted
 remote as a git bundle (DIR/<branch>-<time>.bundle) in the --save-leftovers DIR; without that DIR it is refused. An open task's or a
 waiting page's orphan is kept like any workspace. When Orca's list fails, is cut short, or does not name the main checkout, no
 worktree counts as an orphan that run.
+Not seen by the orphan rule: a file deletion (only its folder's time changes) and ignored files (.env, node_modules, build output),
+which the patch does not hold either. A patch or bundle that git cannot write (a stale index.lock) keeps the orphan.
 --dry-run prints `would delete` lines and changes nothing. --cap N (default WT_CAP, else 12) makes it report `over cap` when the
 worktrees left still exceed N; it never deletes an unmerged worktree to get under the cap.
 WT_CAP_GH replaces the gh binary (tests). Exit 0 always except 2 when DIR is not a git repository (and --open-task's 1 and 3).
@@ -143,8 +145,6 @@ def inside(child, parent):
 def judge(repo, path, branch, base, task_state=task_state, holds=(), repos=None):
     """None when the worktree may go, else the one-line reason it stays. A dispatcher task's workspace is judged by its task (ADR 0030):
     kept while the task is open or unreadable, or while a waiting page or question (`holds`: task ids and paths) points at it."""
-    if not branch:
-        return 'detached HEAD'
     tasks = tasks_of(repos if repos is not None else list(filter(None, [origin_repo(repo)])), os.path.basename(path), branch)
     for task in tasks:
         state = task_state(task)
@@ -154,6 +154,8 @@ def judge(repo, path, branch, base, task_state=task_state, holds=(), repos=None)
             return f'task #{task.partition("#")[2]} open'
     if any(h in tasks or ('#' not in h and inside(h, path)) for h in holds):
         return 'page waits'
+    if not branch:      # after the task and page holds, so a detached orphan of an open task is kept (critic on PR #856)
+        return 'detached HEAD'
     if git(path, 'status', '--porcelain').stdout.strip():     # the saved patch holds only the files, so unpushed commits are never forced
         if git(path, 'rev-parse', '--verify', '-q', '@{u}').returncode == 0:
             if git(path, 'log', '@{u}..').stdout.strip():
@@ -328,14 +330,20 @@ def remove(repo, path, branch, force, orca):
 
 
 def save_leftovers(path, branch, folder):
-    """Write the worktree's uncommitted changes, untracked files included, as one patch; return its path."""
+    """Write the worktree's uncommitted changes, untracked files included, as one patch streamed to disk; return its path, or None
+    when git failed (a stale index.lock, say), so the caller never force-removes files the patch may have missed."""
     import time
     folder = os.path.expanduser(folder)
     os.makedirs(folder, exist_ok=True)
     out = os.path.join(folder, f'{leftover_name(path, branch)}-{time.strftime("%Y%m%d-%H%M%S")}.patch')
-    git(path, 'add', '-A', '--intent-to-add')
-    with open(out, 'w') as f:
-        f.write(git(path, 'diff', 'HEAD', '--binary').stdout)
+    if git(path, 'add', '-A', '--intent-to-add').returncode:
+        return None
+    with open(out, 'wb') as f:
+        done = subprocess.run(['git', 'diff', 'HEAD', '--binary'], cwd=path, stdout=f, stderr=subprocess.DEVNULL, check=False,
+                              env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
+    if done.returncode:
+        os.remove(out)
+        return None
     return out
 
 
@@ -347,7 +355,11 @@ def remove_orphan(repo, path, branch, days, folder):
         return 0
     saved = [bundle] if bundle else []
     if git(path, 'status', '--porcelain').stdout.strip():
-        saved.append(save_leftovers(path, branch or leftover_name(path, branch), folder))
+        patch = save_leftovers(path, branch, folder)
+        if not patch:
+            print(f'refuse {path} ({branch}): orphan, patch failed' + (f'; bundle kept at {bundle}' if bundle else ''))
+            return 0
+        saved.append(patch)
     if saved:
         print(f'saved {path} leftovers to {", ".join(saved)}')
     done = git(repo, 'worktree', 'remove', '--force', path)
@@ -414,8 +426,9 @@ def main():
         force = why in CLOSED_LEFTOVERS and bool(args.save_leftovers)
         if force and not args.dry_run:
             saved = save_leftovers(path, branch, args.save_leftovers)
-            print(f'saved {path} leftovers to {saved}')
-            why = None
+            why = None if saved else 'patch failed'
+            if saved:
+                print(f'saved {path} leftovers to {saved}')
         elif force:
             why = None
         if why:

@@ -357,11 +357,17 @@ class Orphans(Fixture):
     after its uncommitted files are saved as a patch and its unpushed commits as a git bundle. Orca is a fake that answers
     `worktree list --json` with the main checkout and whatever else a test lists."""
 
+    # `orca worktree list --json` as Orca printed it on brother-vm, 7 Dec 2026 (one row kept); each test swaps in its own paths
+    CAPTURED = json.loads((Path(__file__).parent / 'fixtures' / 'orca-worktree-list.json').read_text())
+
     def orca_listing(self, *paths, truncated=False):
         listing = Path(self.tmp.name) / 'orca-list.json'
-        rows = [{'path': str(p), 'hostId': 'local'} for p in (self.repo, *paths)]
-        listing.write_text(json.dumps({'ok': True, 'result': {'worktrees': rows, 'hostScope': {'hostIds': ['local'], 'omittedHostIds': []},
-                                                              'totalCount': len(rows), 'truncated': truncated}}))
+        answer = json.loads(json.dumps(self.CAPTURED))
+        row = answer['result']['worktrees'][0]
+        answer['result']['worktrees'] = [dict(row, path=str(p)) for p in (self.repo, *paths)]
+        answer['result']['totalCount'] = len(paths) + 1
+        answer['result']['truncated'] = truncated
+        listing.write_text(json.dumps(answer))
         fake = Path(self.tmp.name) / 'orca-lister'
         fake.write_text(f'#!/bin/sh\n[ "$2" = list ] && cat "{listing}" && exit 0\nexit 1\n')
         fake.chmod(0o755)
