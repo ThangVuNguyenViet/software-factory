@@ -162,6 +162,11 @@ def _waits_on(other, task) -> bool:
             or task.id in from_body(other))
 
 
+def required_check(rollup, name: str, now: float, seen: Optional[float] = None) -> tuple:
+    """STUB(sf#805): the verdict of the repo's required check on the PR head."""
+    return 'green', ''
+
+
 MERGEABLE = {'MERGEABLE': 'clean', 'CONFLICTING': 'conflicting'}
 
 

@@ -431,6 +431,113 @@ class MergeGate(Dispatch):
         self.assertFalse(prs.docs_only([]))
 
 
+CHECK = 'Required checks'
+
+
+def check(status, conclusion='', minutes_ago=1, name=CHECK):
+    """One check run of the PR head as `gh pr view --json statusCheckRollup` gives it, queued `minutes_ago`."""
+    from datetime import datetime, timedelta, timezone
+    started = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    return {'__typename': 'CheckRun', 'name': name, 'status': status, 'conclusion': conclusion, 'startedAt': started,
+            'completedAt': '0001-01-01T00:00:00Z', 'workflowName': 'PR checks'}
+
+
+class RequiredCheckGate(Dispatch):
+    """sf#805: the merge waits for the repo's required check on the PR head (carehub PR #1199 merged on 7 Dec 2026 with every check
+    queued): running or briefly queued waits, failed goes back to build, queued 30 minutes or more is said once as CI down."""
+
+    def setUp(self):
+        super().setUp()
+        import yaml
+        data = yaml.safe_load(self.config.read_text())
+        data['required_checks'] = {REPO: CHECK}
+        self.config.write_text(yaml.safe_dump(data))
+
+    gate_issue = MergeGate.gate_issue
+
+    def approved(self, checks, **kw):
+        self.seed(self.gate_issue(labels=('approved:grill', 'approved:merge')), prs={'12': {**pr(**kw), 'checks': checks}})
+
+    def set_checks(self, checks):
+        db = self.db()
+        db['prs']['12']['checks'] = checks
+        self.state_file.write_text(json.dumps(db))
+
+    def test_an_approved_pr_with_its_checks_queued_merges_only_once_they_are_green(self):
+        self.approved([check('QUEUED', name='Typecheck and changed tests'), check('QUEUED', name='Lint ratchet')])   # PR #1199
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.calls('ship'), [])
+        waits = [a for a in self.actions(done) if a['action'] == 'wait']
+        self.assertTrue(waits and CHECK in waits[-1]['why'], self.actions(done))
+        self.set_checks([check('IN_PROGRESS')])
+        self.run_cli('tick')
+        self.assertEqual(self.calls('ship'), [])
+        self.set_checks([check('COMPLETED', 'SUCCESS')])
+        done = self.run_cli('tick')
+        self.assertIn('merge', [a['action'] for a in self.actions(done)], done.stderr)
+        self.assertEqual(self.calls('ship'), [['ship', 'merge', '12', '--commit', HEAD1, '--repo', REPO]])
+
+    def test_a_failed_required_check_goes_back_to_build_and_the_fixed_head_needs_the_owners_merge_again(self):
+        self.seed(issue(step='merge-gate', labels=['approved:grill', 'approved:merge'],
+                        comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': '/tmp/page'})]),
+                  prs={'12': {**pr(), 'checks': [check('COMPLETED', 'FAILURE')]}})
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.calls('ship'), [])
+        self.assertIn('checks-failed', [a['action'] for a in self.actions(done)], self.actions(done))
+        self.assertIn('step:build', self.labels())
+        task = ledger.parse_task(REPO, self.db()['issues'][0], steps.load_config(str(self.config)))
+        self.assertNotIn('merge', task.approvals)       # the fix is a new change: the owner sees it again
+        sends = [c for c in self.calls('orca', 'orchestration', 'send') if 'dispatch:ctx_aaaaaaaaaaaa' in c]
+        self.assertEqual(len(sends), 1)
+        told = Path(sends[0][sends[0].index('--body-file') + 1]).read_text()
+        self.assertIn(CHECK, told)
+        self.assertIn('failure', told)
+
+    def test_a_failed_check_before_the_owners_merge_goes_back_before_his_page_opens(self):
+        self.seed(self.gate_issue(), prs={'12': {**pr(), 'checks': [check('COMPLETED', 'FAILURE')]}})
+        done = self.run_cli('tick')
+        acts = [a['action'] for a in self.actions(done)]
+        self.assertIn('checks-failed', acts)
+        self.assertNotIn('gate-open', acts)
+        self.assertIn('step:build', self.labels())
+
+    def test_a_running_check_still_opens_the_page(self):
+        self.seed(self.gate_issue(), prs={'12': {**pr(), 'checks': [check('IN_PROGRESS')]}})
+        done = self.run_cli('tick')
+        self.assertEqual([a['action'] for a in self.actions(done)], ['gate-open'], done.stderr)
+
+    def test_a_queue_of_thirty_minutes_is_said_once_as_ci_down_and_the_merge_keeps_waiting(self):
+        self.approved([check('QUEUED', minutes_ago=31, name='Typecheck and changed tests')])
+        for _ in range(3):
+            done = self.run_cli('tick')
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.calls('ship'), [])
+        arts = ledger.parse_block(self.db()['issues'][0]['comments'])[1]
+        self.assertIn(f'ci-down-{HEAD1[:12]}', arts)    # the CI fallback (sf#787) picks the task up from this
+        self.assertEqual([a['action'] for a in self.actions(done)], ['wait'])
+        self.set_checks([check('COMPLETED', 'SUCCESS')])
+        done = self.run_cli('tick')
+        self.assertIn('merge', [a['action'] for a in self.actions(done)], done.stderr)
+
+    def test_ci_down_is_said_on_the_first_tick_only(self):
+        self.approved([check('QUEUED', minutes_ago=45)])
+        said = []
+        for _ in range(2):
+            said += [a['action'] for a in self.actions(self.run_cli('tick'))]
+        self.assertEqual(said.count('ci-down'), 1, said)
+
+    def test_a_docs_only_pr_waits_for_the_check_too(self):
+        self.seed(issue(step='verify', labels=['approved:grill'], comments=[block([], {'pr': '12'})]),
+                  prs={'12': {**pr(files=('docs/adr/0021.md',)), 'checks': [check('QUEUED')]}})
+        self.run_cli('tick')
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
+        self.set_checks([check('COMPLETED', 'SUCCESS')])
+        self.run_cli('tick')
+        self.assertEqual(self.calls('gh', 'pr', 'merge'), [['gh', 'pr', 'merge', '12', '-R', REPO, '--merge']])
+
+
 class OneTaskRaises(Dispatch):
     def test_a_raise_in_one_task_is_filed_and_the_next_task_still_ticks(self):
         # #622: one task's unexpected raise stopped the tick for every task after it

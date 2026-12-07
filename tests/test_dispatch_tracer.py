@@ -62,7 +62,8 @@ elif args[:2] == ['pr', 'view']:
     pr = db['prs'][args[2]]
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
                       'state': pr.get('state', 'OPEN'), 'body': pr.get('body', ''), 'baseRefName': pr.get('base', 'main'),
-                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE')})
+                      'mergeCommit': pr.get('mergeCommit'), 'mergeable': pr.get('mergeable', 'MERGEABLE'),
+                      'statusCheckRollup': pr.get('checks', [])})
 elif args[:2] == ['pr', 'diff']:
     out = db['prs'][args[2]]['diff']
 elif args[:2] == ['pr', 'list']:
@@ -89,6 +90,8 @@ elif args[:3] == ['api', '-X', 'PUT'] and args[3].endswith('/update-branch'):
         json.dump(db, open(state, 'w')); sys.exit(0)
     pr['updates'] = pr.get('updates', 0) + 1       # each update is a new merge commit: 'e' * 40, then 'f' * 40, ...
     pr['head'], pr['mergeable'] = chr(ord('d') + pr['updates']) * 40, 'MERGEABLE'
+    if 'checks' in pr:      # sf#805: a new head starts its checks again
+        pr['checks'] = pr.get('checks_on_new_head', [])
 elif args[:1] == ['api'] and db.get('deps_api') and (args[-1].startswith('issue_id=') or '/comments/' not in args[1]):
     # GitHub's issue dependencies API, when a test turns it on: an issue's numeric id, the blocked-by list, a new link
     if 'POST' in args:
