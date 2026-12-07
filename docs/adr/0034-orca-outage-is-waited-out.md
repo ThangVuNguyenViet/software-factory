@@ -22,3 +22,8 @@ on the VM were never broken, only unreachable.
 
 - Today's path (one note, then a fix issue per signature): spends a design session per outage and floods the fold step.
 - Moving the tasks to the Mac with fresh sessions: throws away warm sessions that come back intact.
+
+## Amended
+
+7 Dec 2026, ADR 0041 (owner, sf#629 q8): the wait stays, and an outage that lasts over 30 minutes is filed once as an `outage` issue
+(label `fix` and `outage`, never `step:grill`), so it starts no design session. A repeat within 24 hours of its close comments on it.

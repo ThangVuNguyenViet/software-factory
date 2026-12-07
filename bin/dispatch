@@ -74,7 +74,9 @@ Whether a task has screens is decided by code (dispatcher/ui.py), never by the `
 
 A failed run becomes one issue labelled `fix` (dispatcher/fixes.py, #560): from escalation mail, a stuck worker or a tick error, deduped by
 signature; a transient failure resumes its thread once first; a failure inside a fix run files nothing; a cause in the factory also gets
-step:grill so the normal flow and the owner's merge run on it.
+step:grill so the normal flow and the owner's merge run on it. The signature is the raising step and the error kind; a repeat comments on
+the open issue or reopens one closed in the last 24 hours; a machine the dispatcher cannot reach is an outage, filed once after 30 minutes
+(ADR 0041).
 
 A task is a GitHub issue labelled step:<name>. A task cannot pass an owner gate without approved:<gate> (dispatcher/ledger.py move);
 a step label set by hand past an unapproved gate is put back at the gate on the next tick. The tracker is the truth: delete the state
@@ -144,7 +146,8 @@ def attend(state: Path) -> None:
 def file_escalation(config, state: Path):
     """An escalation (a worker stopped without reporting) is a failure, not a question for the owner: it takes the fix-task path."""
     def handle(task, ref, text):
-        failure = fixes.classify(text, ref.role if ref else '') or fixes.tick_error(text[:300])
+        step = ref.step if ref else (task.step if task is not None else '')
+        failure = fixes.classify(text, ref.role if ref else '', step) or fixes.tick_error(text[:300], step or 'tick')
         failed(task, failure, text, ref, config, state)
     return handle
 
@@ -242,6 +245,8 @@ def tick(config, state: Path) -> int:
     tasks = ledger.load(config.repos, config, cache=None if dryrun.active() else Path(state) / 'state' / 'issue-cache')
     reach.forget()                         # a machine is probed afresh each tick: one that answers again takes work again
     WAITING.clear()
+    DOWN_NOW.clear()
+    UP_NOW.clear()
     STOPPED_NOW.clear()
     MERGED_NOW.clear()
     TASK_ACTIONS.clear()
@@ -273,11 +278,13 @@ def tick(config, state: Path) -> int:
         if machine and reach.down(machine):
             # sf#731 (ADR 0034): its machine's Orca (or ssh) did not answer earlier this tick: the task waits, one call per machine per tick
             waited[machine] = waited.get(machine, 0) + 1
+            DOWN_NOW.setdefault(machine, reach._down.get(machine) or 'does not answer')     # ADR 0041: its outage clock runs
             say(task, 'wait', why=f'held: {machine} does not answer; looked at again next tick')
             kept[task.id] = {'fp': fp, 'quiet': False, 'waiting': keep_listed(waiting_before, before, workers.MachineDown(machine, 'down'))}
             continue
         try:
             code |= tick_task(task, config, state, tasks, rows)
+            UP_NOW.add(task.machine or 'local')
             said = TASK_ACTIONS.get(task.id, [])
             # a wait on something outside the task (a machine to free up, a critic decision in a file) is never quiet
             quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT, merge.TURN_WAIT)) for a, w in said)
@@ -285,25 +292,36 @@ def tick(config, state: Path) -> int:
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             if workers.cannot_coordinate(err):
                 raise       # #703, sf#807 (no live Orca terminal): a worker's tick reached a step only the dispatcher runs; never a fix issue, the loop ticks next
-            if isinstance(err, workers.MachineDown):
+            if isinstance(err, workers.MachineDown) or (isinstance(err, workers.OrcaError) and fixes.unreachable(str(err))):
                 # sf#731 (ADR 0034): a machine's Orca that does not answer is a wait, like a machine ssh cannot reach (#606): no resume
-                # note, no fix issue; its waiting-list entries stay
-                waited[err.machine] = waited.get(err.machine, 0) + 1
-                say(task, 'wait', why=f'held: {err.machine} does not answer; looked at again next tick')
+                # note, no fix issue; its waiting-list entries stay. ADR 0041: an outage, filed once only when it lasts over 30 minutes
+                # (outages(), at the end of the tick)
+                gone = err.machine if isinstance(err, workers.MachineDown) else fixes.machine_of(str(err), task.machine or 'local')
+                waited[gone] = waited.get(gone, 0) + 1
+                DOWN_NOW[gone] = str(err)
+                say(task, 'wait', why=f'held: {gone} does not answer; looked at again next tick')
                 kept[task.id] = {'fp': fp, 'quiet': False, 'waiting': keep_listed(waiting_before, before, err)}
                 continue
             kept[task.id] = {'fp': None, 'quiet': False, 'waiting': keep_listed(waiting_before, before, err)}    # checked again next tick
             say(task, 'error', why=str(err))
             code = 1
             if not isinstance(err, (ledger.GhError, ledger.GateRefused)):     # a refusal is the guard working; gh is what filing needs
-                got = fixes.classify(str(err))
-                failed(task, got if got and got.transient else fixes.tick_error(str(err)), str(err), None, config, state, quiet=True)
+                got = fixes.classify(str(err), step=task.step)
+                failed(task, got if got and got.transient else fixes.tick_error(str(err), task.step, type(err).__name__), str(err), None,
+                       config, state, quiet=True)
         except Exception as err:      # noqa: BLE001 -- one task's bug never stops the tick for the others (#622); filed once by signature
+            if fixes.unreachable(str(err)):     # ssh to its machine refused or timed out: an outage (ADR 0041), like the Orca branch above
+                DOWN_NOW[fixes.machine_of(str(err), task.machine or 'local')] = str(err)
+                kept[task.id] = {'fp': None, 'quiet': False, 'waiting': keep_listed(waiting_before, before, err)}
+                say(task, 'wait', why=f'held: {task.machine or "its machine"} cannot be reached; looked at again next tick')
+                continue
             text = f'{type(err).__name__}: {err}\n' + ''.join(traceback.format_exception(type(err), err, err.__traceback__)[-4:])
             kept[task.id] = {'fp': None, 'quiet': False, 'waiting': keep_listed(waiting_before, before, err)}
             say(task, 'error', why=text[:600])
             code = 1
-            failed(task, fixes.tick_error(f'{type(err).__name__}: {err}'), text, None, config, state, quiet=True)
+            failed(task, fixes.tick_error(f'{type(err).__name__}: {err}', task.step, type(err).__name__), text, None, config, state, quiet=True)
+    if not dryrun.active():
+        outages(config, state)
     woke = any(a not in gate.QUIET for said in TASK_ACTIONS.values() for a, _ in said)
     print(json.dumps({'action': 'tick', **counts, 'full': full, 'woke': woke}), file=sys.stderr, flush=True)    # one line per tick
     if not dryrun.active():
@@ -804,6 +822,8 @@ def guess_fold(task, tasks, known, state: Path):
 
 MERGED_NOW = set()      # repos a PR merged into this tick: the next approved merge there waits for the next tick (ADR 0035)
 STOPPED_NOW = set()     # tasks this tick stopped itself (the list read at the start of the tick does not show the label yet)
+DOWN_NOW = {}       # machines the tick could not reach this round -> the error (ADR 0041: an outage, filed only after 30 minutes)
+UP_NOW = set()      # machines a task's tick reached this round without an error: their outage is over
 WAITING = []        # the gate pages (grill, merge) that wait on the owner this tick, for the waiting-list page (#605)
 
 
@@ -822,6 +842,32 @@ def close_answered_asks(state: Path, tasks) -> None:
                 askpage.mark_answered(state, ask['id'], 'Answered elsewhere')
 
 
+def outages(config, state: Path) -> None:
+    """ADR 0041: a machine the tick could not reach is retried quietly and filed once, as an outage, when it has been down over 30
+    minutes; one it reached this round (a task's tick, or ssh answered) ends its outage. Never raises."""
+    seen = reach.seen()
+    down = {**{m: why for m, (ok, why) in seen.items() if not ok}, **DOWN_NOW}
+    for machine in (UP_NOW | {m for m, (ok, _) in seen.items() if ok}) - set(down):
+        host.outage_over(state, machine)
+    for machine, why in down.items():
+        outage_seen(machine, why, config, state)
+
+
+def outage_seen(machine: str, why: str, config, state: Path):
+    """The machine was seen down: its outage clock runs; past 30 minutes it files one outage issue. The issue number when filed."""
+    try:
+        down = host.outage_due(state, machine, why)
+        if down is None:
+            return None
+        number, how = fixes.file(config.home_repo, fixes.outage(machine, down), why, None)
+        host.outage_filed(state, machine)
+        print(json.dumps({'action': f'outage-{how}', 'machine': machine, 'issue': number}), flush=True)
+        return number
+    except (ledger.GhError, OSError, ValueError) as err:
+        print(json.dumps({'action': 'outage-failed', 'machine': machine, 'why': str(err)[:300]}), flush=True)
+        return None
+
+
 def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> None:
     """#560: a failed run becomes one `fix` issue. A failure inside a fix run files and starts nothing. A transient failure is noted and
     its thread resumed once (the note is in the task's block); only a repeat files. Never raises: a failure here is said, not chained."""
@@ -833,6 +879,12 @@ def failed(task, failure, log: str, ref, config, state: Path, quiet=False) -> No
     try:
         if task is not None and task.fix:
             say(task, 'fix-ignored', signature=failure.signature, why='a failure inside a fix run files nothing')
+            return
+        if fixes.unreachable(log):          # ADR 0041: a machine the dispatcher cannot reach is an outage, never a factory fix
+            machine = fixes.machine_of(log, (ref.machine if ref else None) or (task.machine if task is not None else None) or 'local')
+            outage_seen(machine, log, config, state)
+            if task is not None:
+                say(task, 'outage-wait', machine=machine)
             return
         note = f'resumed-{failure.digest}'
         if failure.transient and task is not None and not task.artifacts.get(note):
@@ -1711,7 +1763,7 @@ def event_one(config, state: Path, text: str) -> tuple:
         if verdict == 'ask' and ref is not None and askrelay.ask_stopped(state, task, ref):
             # sf#656: a first silent stop asks the worker once; a second one, or an ask that could not be sent, files below
             return {'action': 'event', 'type': 'escalation', 'handled': True, 'asked': True}, False
-        failure = fixes.classify(text, ref.role if ref else '')
+        failure = fixes.classify(text, ref.role if ref else '', ref.step if ref else (task.step if task is not None else ''))
         if failure is not None:                     # a known failure is handled here; anything else stays GOD's judgement
             failed(task, failure, text, ref, config, state)
             return {'action': 'event', 'type': 'escalation', 'handled': True, 'signature': failure.signature}, False

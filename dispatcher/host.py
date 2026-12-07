@@ -52,17 +52,43 @@ def nap(state: Path, every: int, sleep=time.sleep, clock=time.time, since: float
 OUTAGE_AFTER = 30 * 60       # a machine the dispatcher cannot reach is filed as an outage only after this long (ADR 0041)
 
 
+def _outages(state: Path) -> dict:
+    try:
+        return json.loads((Path(state) / 'outages.json').read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_outages(state: Path, data: dict) -> None:
+    Path(state).mkdir(parents=True, exist_ok=True)
+    (Path(state) / 'outages.json').write_text(json.dumps(data, indent=1))
+
+
 def outage_due(state: Path, machine: str, why: str, now: float = None):
-    """STUB(#829)"""
-    return None
+    """The machine was seen down now. Its outage clock starts at the first sighting (<state>/outages.json); returns the seconds it has
+    been down once that passes OUTAGE_AFTER and no outage issue was filed for it yet, else None (retried quietly)."""
+    now = time.time() if now is None else now
+    data = _outages(state)
+    seen = data.setdefault(machine, {'since': now, 'filed': False})
+    seen['why'] = (why or '')[:300]
+    _save_outages(state, data)
+    down = now - float(seen['since'])
+    return down if down > OUTAGE_AFTER and not seen.get('filed') else None
 
 
 def outage_filed(state: Path, machine: str) -> None:
-    """STUB(#829)"""
+    """The outage issue for this machine's current outage is filed: it files once."""
+    data = _outages(state)
+    if machine in data:
+        data[machine]['filed'] = True
+        _save_outages(state, data)
 
 
 def outage_over(state: Path, machine: str) -> None:
-    """STUB(#829)"""
+    """The machine answered: its outage ends and the next one starts its own clock."""
+    data = _outages(state)
+    if data.pop(machine, None) is not None:
+        _save_outages(state, data)
 
 
 def beat_file(state: Path) -> Path:
