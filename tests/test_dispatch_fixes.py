@@ -4,14 +4,18 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from tests.test_dispatch_tracer import REPO, StuckPrompt, issue  # noqa: E402
+from tests.test_dispatch_tracer import REPO, Dispatch, StuckPrompt, issue  # noqa: E402
 from tests.test_dispatch_frontdesk import FrontDesk, mail  # noqa: E402
+from tests import test_dispatch_resume as resume  # noqa: E402  (a module, so its tests are not collected here twice)
+from dispatcher import fixes, host  # noqa: E402
 
 CTX = 'ctx_abc123def456'
 ENOTFOUND = 'getaddrinfo ENOTFOUND api.anthropic.com\n    at GetAddrInfoReqWrap.onlookup'
@@ -132,11 +136,12 @@ class Fixes(FrontDesk):
     def running(self, sha):
         git(self.code, 'checkout', '-q', sha)
 
-    def close(self, number, merge=None):
-        """The fix issue closes: by a PR whose merge is `merge`, or by hand (no PR)."""
+    def close(self, number, merge=None, hours_ago=0.0):
+        """The fix issue closes `hours_ago` hours ago: by a PR whose merge is `merge`, or by hand (no PR)."""
         db = self.db()
         found = next(i for i in db['issues'] if i['number'] == number)
         found['closed'] = True
+        found['closedAt'] = datetime.fromtimestamp(time.time() - hours_ago * 3600, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
         found['closedByPullRequestsReferences'] = []
         if merge:
             found['closedByPullRequestsReferences'] = [{'number': 651, 'repository': {'name': 'software-factory', 'owner': {'login': 'x'}}}]
@@ -160,24 +165,51 @@ class Fixes(FrontDesk):
         self.assertEqual(len(self.fixes()), 1, 'the fixed failure was filed again')
         self.assertIn({'action': 'fix-not-loaded', 'issue': number}, [{k: a.get(k) for k in ('action', 'issue')} for a in self.actions(done)])
 
-    def test_a_repeat_once_the_fix_is_running_files_a_new_issue(self):
+    # ADR 0041 (owner, 7 Dec 2026): a repeat of a signature closed in the last 24 hours is a comment on that issue, which reopens; the
+    # 6 Dec brother-vm failures filed #720 to #731 because each issue was closed within two minutes.
+
+    def comments_of(self, number):
+        return [c['body'] for c in next(i for i in self.db()['issues'] if i['number'] == number)['comments']]
+
+    def test_a_repeat_once_the_fix_is_running_reopens_its_issue_with_the_log_tail(self):
         self.code_checkout()
         self.running(self.before)
         number = self.filed_once()
         self.close(number, merge=self.fix)
         self.running(self.fix)
         done = self.escalate(NO_DONE)
-        self.assertEqual(len(self.fixes()), 2)
-        self.assertIn('fix-filed', [a['action'] for a in self.actions(done)])
+        self.assertEqual(len(self.fixes()), 1)
+        self.assertIn('fix-reopened', [a['action'] for a in self.actions(done)])
+        self.assertFalse(self.fixes()[0].get('closed'))
+        self.assertIn('Worker ended without worker_done', self.comments_of(number)[-1])
 
-    def test_a_repeat_the_same_day_after_a_close_by_hand_or_a_fold_files_nothing(self):
-        # sf#731 (owner, 7 Dec 2026): one failure files at most one fix issue a day, whether the earlier one was folded or closed
+    def test_a_repeat_within_24_hours_of_a_close_by_hand_comments_and_reopens(self):
+        # sf#731 filed nothing new the same day; ADR 0041 keeps that and adds the comment and the reopen
         self.code_checkout()
         self.running(self.before)
         number = self.filed_once()
-        self.close(number)
+        self.close(number, hours_ago=23)
         self.escalate(NO_DONE)
         self.assertEqual(len(self.fixes()), 1)
+        self.assertFalse(self.fixes()[0].get('closed'))
+        self.assertIn('Worker ended without worker_done', self.comments_of(number)[-1])
+
+    def test_a_repeat_a_day_after_the_close_files_a_new_issue(self):
+        self.code_checkout()
+        self.running(self.before)
+        number = self.filed_once()
+        self.close(number, hours_ago=25)
+        self.escalate(NO_DONE)
+        self.assertEqual(len(self.fixes()), 2)
+        self.assertEqual(self.comments_of(number), [])
+
+    def test_a_repeat_of_an_open_signature_comments_its_log_tail_once(self):
+        number = self.filed_once()
+        self.escalate('Worker ended without worker_done. Last output: tests/test_merge.py failed')
+        self.escalate('Worker ended without worker_done. Last output: tests/test_merge.py failed')
+        self.assertEqual(len(self.fixes()), 1)
+        self.assertEqual(len(self.comments_of(number)), 1)          # the same tail again adds nothing
+        self.assertIn('tests/test_merge.py failed', self.comments_of(number)[0])
 
     def test_an_open_issue_is_known_without_reading_closed_ones(self):
         self.code_checkout()
@@ -209,6 +241,100 @@ class Fixes(FrontDesk):
         done = self.run_cli('tick')
         self.assertEqual(len(self.fixes()), 1, 'sf#654 was filed again')
         self.assertIn('fix-not-loaded', done.stderr)
+
+
+class Signature(unittest.TestCase):
+    """ADR 0041: a failure is signed by the step that raised it and the error's kind, never its text."""
+
+    # sf#633: one failed approved merge named different files and commits each time (sf#622, #633, #639, #643)
+    MERGE_A = ('/Users/x/Workspace/software-factory/bin/ship merge 1185 --commit b47ab00d3bfed135e446f3d1affc9de6c512974c --repo '
+               'Braise-Lab/carehub: Not merged: main conflicts with ThangVuNguyenViet/carehub-1181-build in services/carehub-inbox/drizzle/'
+               'meta/0071_snapshot.json, services/carehub-inbox/src/schema.ts.')
+    MERGE_B = ('/Users/x/Workspace/software-factory/bin/ship merge 1190 --commit 0f3a9e1c27d4b5a6e8f9c0d1e2f3a4b5c6d7e8f9 --repo '
+               'Braise-Lab/carehub: Not merged: main conflicts with ThangVuNguyenViet/carehub-1190-build in apps/web/src/routes/inbox.tsx.')
+
+    def test_two_failures_of_one_step_differing_in_numbers_shas_and_files_have_one_signature(self):
+        a = fixes.tick_error(self.MERGE_A, step='merge', exc_class='MergeError')
+        b = fixes.tick_error(self.MERGE_B, step='merge', exc_class='MergeError')
+        self.assertEqual(a.signature, b.signature)
+        self.assertEqual(a.signature, 'tick-error:merge:MergeError')
+        self.assertNotEqual(a.signature, fixes.tick_error(self.MERGE_A, step='verify', exc_class='MergeError').signature)
+
+    def test_an_orca_error_is_signed_by_its_code_not_its_command_line(self):
+        a = fixes.tick_error('orca orchestration worker-show --dispatch ctx_de7bc6786709 --json --environment brother-vm: error: '
+                             'remote_runtime_unavailable: Could not connect to the remote Orca runtime.', step='grill', exc_class='OrcaError')
+        b = fixes.tick_error('orca orchestration send --to dispatch:ctx_0123456789ab --environment brother-vm: error: '
+                             'remote_runtime_unavailable: Could not connect to the remote Orca runtime.', step='grill', exc_class='OrcaError')
+        self.assertEqual(a.signature, 'tick-error:grill:remote_runtime_unavailable')
+        self.assertEqual(a.signature, b.signature)
+
+    def test_start_refused_is_keyed_by_step_and_error_kind(self):
+        a = fixes.classify('orca orchestration worker-start --repo /Users/x/Workspace/carehub --name build-1181: worker-start refused: '
+                           'error: workspace_setup_failed: setup script /Users/x/Workspace/carehub/.orca/setup.sh exited 1', 'build', 'build')
+        b = fixes.classify('orca orchestration worker-start --repo /Users/x/Workspace/recsys --name build-22: worker-start refused: '
+                           'error: workspace_setup_failed: setup script /Users/x/Workspace/recsys/bin/setup exited 127', 'build', 'build')
+        self.assertEqual(a.kind, 'start-refused')
+        self.assertEqual(a.signature, 'start-refused:build:workspace_setup_failed')
+        self.assertEqual(a.signature, b.signature)
+
+    def test_an_unreachable_machine_is_an_outage_never_a_factory_fix(self):
+        self.assertTrue(fixes.unreachable('error: remote_runtime_unavailable: Could not connect to the remote Orca runtime.'))
+        self.assertTrue(fixes.unreachable('ssh: connect to host brother-vm port 22: Connection refused'))
+        self.assertTrue(fixes.unreachable('ssh: connect to host brother-vm port 22: Operation timed out'))
+        self.assertFalse(fixes.unreachable('Not merged: main conflicts with the branch'))
+        failure = fixes.outage('brother-vm', 31 * 60)
+        self.assertEqual((failure.kind, failure.signature, failure.factory), ('outage', 'outage:brother-vm', False))
+
+
+# The eight fix issues one brother-vm outage filed on 6 Dec 2026 (gh issue list: their createdAt, UTC)
+OUTAGE_6_DEC = ['19:53:49', '19:57:03', '20:00:00', '20:00:06', '20:02:44', '20:02:52', '20:06:26', '20:06:33']
+ERROR_720 = ('orca orchestration worker-show --dispatch ctx_de7bc6786709 --json --environment brother-vm: error: remote_runtime_unavailable: '
+             'Could not connect to the remote Orca runtime.')
+
+
+def at(hms: str) -> float:
+    return datetime.strptime(f'2026-12-06T{hms}Z', '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc).timestamp()
+
+
+class Outage(Dispatch):
+    block, orca_worker, grill_task = resume.ResumeLost.block, resume.ResumeLost.orca_worker, resume.ResumeLost.grill_task   # not its tests
+
+    def test_replay_6_dec_the_eight_failures_file_nothing_inside_30_minutes_and_one_outage_after(self):
+        state = self.root / 'outage-state'
+        self.assertEqual([host.outage_due(state, 'brother-vm', ERROR_720, now=at(t)) for t in OUTAGE_6_DEC], [None] * 8)
+        self.assertIsNone(host.outage_due(state, 'brother-vm', ERROR_720, now=at('20:23:00')))     # 29 minutes after the first
+        down = host.outage_due(state, 'brother-vm', ERROR_720, now=at('20:24:00'))
+        self.assertIsNotNone(down, 'not due 31 minutes after the first failure')
+        self.assertGreater(down, host.OUTAGE_AFTER)
+        host.outage_filed(state, 'brother-vm')
+        self.assertIsNone(host.outage_due(state, 'brother-vm', ERROR_720, now=at('20:30:00')))     # filed once
+        host.outage_over(state, 'brother-vm')
+        self.assertIsNone(host.outage_due(state, 'brother-vm', ERROR_720, now=at('21:00:00')))     # a new outage starts its own clock
+
+    def fixes(self):
+        return [i for i in self.db()['issues'] if 'fix' in [l['name'] for l in i['labels']]]
+
+    def test_ticks_while_the_vm_does_not_answer_file_one_outage_after_30_minutes(self):
+        self.grill_task(machine='brother-vm')
+        db = self.db()
+        db['orca']['fail'] = {'worker-show': ['error: remote_runtime_unavailable: Could not connect to the remote Orca runtime.'] * 20}
+        self.state_file.write_text(json.dumps(db))
+        for _ in OUTAGE_6_DEC:
+            done = self.run_cli('tick')
+            self.assertEqual(self.fixes(), [], done.stdout)
+        clock = self.home / 'outages.json'      # the outage began 31 minutes ago
+        self.assertTrue(clock.exists(), 'the tick kept no outage clock')
+        seen = json.loads(clock.read_text())
+        seen['brother-vm']['since'] = time.time() - 31 * 60
+        clock.write_text(json.dumps(seen))
+        done = self.run_cli('tick')
+        self.assertEqual(len(self.fixes()), 1, done.stdout + done.stderr)
+        filed = self.fixes()[0]
+        self.assertIn('outage', [l['name'] for l in filed['labels']])
+        self.assertNotIn('step:grill', [l['name'] for l in filed['labels']])     # an outage is not a factory fix
+        self.assertIn('brother-vm', filed['title'])
+        self.run_cli('tick')
+        self.assertEqual(len(self.fixes()), 1)
 
 
 class StuckFix(StuckPrompt):

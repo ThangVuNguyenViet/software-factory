@@ -53,7 +53,25 @@ def _plain(text: str) -> str:
     return re.sub(r'\s+', ' ', text).strip().lower()[:80]
 
 
-def classify(text: str, role: str = '') -> Optional[Failure]:
+HOLD = 24 * 3600     # a closed fix issue keeps its signature this long (ADR 0041)
+
+
+def error_kind(text: str, exc_class: str = '') -> str:
+    """STUB(#829)"""
+    return ''
+
+
+def unreachable(text: str) -> bool:
+    """STUB(#829)"""
+    return False
+
+
+def outage(machine: str, seconds: float) -> 'Failure':
+    """STUB(#829)"""
+    return Failure('tick-error', machine, False, True, 'a dispatcher tick raised')
+
+
+def classify(text: str, role: str = '', step: str = '') -> Optional[Failure]:
     """The failure a piece of mail or an error message reports, else None (GOD's judgement decides what it is)."""
     net = NETWORK.search(text)
     if net:
@@ -74,7 +92,7 @@ def classify(text: str, role: str = '') -> Optional[Failure]:
     return None
 
 
-def tick_error(message: str) -> Failure:
+def tick_error(message: str, step: str = 'tick', exc_class: str = '') -> Failure:
     return Failure('tick-error', _plain(message), True, True, 'a dispatcher tick raised')   # transient: one more tick before it files
 
 
