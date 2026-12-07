@@ -71,7 +71,17 @@ export async function syncNeedsYou(run, orca) {
     } else if (op.op === 'close') {
       ok = !item || (await orca(['bot', 'item', 'set', item, '--status', 'in-progress', '--note', 'Answered on the page.'])).code === 0
     }
-    results.push({ op: op.op, key: op.key, item, task: op.task, item_key: op.item_key, ok })
+    // the item shows its task's session thread and PR like default Orca (owner, 7 Dec 2026, sf#786); a failed link is planned again
+    // all refs in one call; when Orca refuses it, one ref per call, so a ref it refuses (a worker it does not know) keeps no other off
+    let linked = [], unlinked = []
+    if ((op.op === 'open' || op.op === 'link') && ok && item && op.links?.length) {
+      if ((await orca(['bot', 'item', 'link', item, ...op.links])).code === 0) linked = [...op.links]
+      else if (op.links.length > 1) {
+        for (const ref of op.links) ((await orca(['bot', 'item', 'link', item, ref])).code === 0 ? linked : unlinked).push(ref)
+      } else unlinked = [...op.links]
+      if (op.op === 'link') ok = linked.length > 0
+    }
+    results.push({ op: op.op, key: op.key, item, task: op.task, item_key: op.item_key, ok, linked, unlinked })
   }
   if (results.length) await run(['needs-you', '--applied'], JSON.stringify(results))
   return results

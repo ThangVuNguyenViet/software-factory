@@ -4,7 +4,7 @@ its implementor starts from the blocker's branch and opens its PR on that branch
 merges the PR is retargeted to main and its implementor merges main; when the base's head moves its implementor merges the new base.
 Conflicts on the way are the implementor's (AGENTS.md). The owner merges bottom-up: a Merge on a PR whose base is still open waits for it.
 
-Facts only, from the issue and GitHub: the edges are GitHub's native blocked-by links, else the "Blocked by" section /to-tickets writes."""
+Facts only, from the issue and GitHub: the edges are GitHub's native blocked-by links and the "Blocked by" section /to-tickets writes."""
 from __future__ import annotations
 
 import json
@@ -25,10 +25,26 @@ class Plan:
     pr: Optional[str] = None
 
 
+_REF_LINE = re.compile(r'^\s*(?:[-*]\s*)?(?:(?:https://github\.com/[\w.-]+/[\w.-]+/issues/\d+|(?:[\w.-]+/[\w.-]+)?#\d+)[\s,;]*)+$')
+
+
 def _section(body: str) -> str:
     m = re.search(r'^#{1,6}\s*Blocked by\s*$(.*?)(?=^#{1,6}\s|\Z)', body or '', flags=re.M | re.S | re.I)
     if m:
-        return m.group(1)
+        # The section is its first block of lines: blocker refs or "None ...". Prose after a blank line (file-change appends "Parent #682:
+        # approved in its design session") is not a blocker (7 Dec 2026: that line held the whole #682 chain forever).
+        lines, started = [], False
+        for line in m.group(1).splitlines():
+            if not line.strip():
+                if started:
+                    break
+                continue
+            started = True
+            if _REF_LINE.match(line):
+                lines.append(line)
+            elif not re.match(r'^\s*(?:[-*]\s*)?none\b', line, flags=re.I):
+                lines.append(line)      # a ref inside a sentence in the list block still counts, as before
+        return '\n'.join(lines)
     m = re.search(r'^\*\*Blocked by:?\*\*:?(.*)$', body or '', flags=re.M | re.I)
     return m.group(1) if m else ''
 
@@ -139,7 +155,7 @@ def link_native(task, ref: str, gh) -> bool:
 
 def link(task, ref: str, gh) -> str:
     """Write the blocked-by edge for `ref`: GitHub's own link, else a "Blocked by" section in the body. 'native' | 'section'."""
-    # blockers() reads GitHub's links when there are any, else the section: a new edge goes where the others are, so none hides another
+    # a new edge goes where the others are (blockers() reads both since sf#778, so this only keeps one place to look)
     if (native(task, gh) or not from_body(task)) and link_native(task, ref, gh):
         return 'native'
     gh('issue', 'edit', str(task.number), '-R', task.repo, '--body', section_body(task.body, ref, task.repo))
@@ -147,8 +163,10 @@ def link(task, ref: str, gh) -> str:
 
 
 def blockers(task, gh=None) -> list:
+    """Every blocker the ticket names: GitHub's own links and its Blocked by section together (sf#778: a link added to a ticket whose
+    section named another hid the section's blocker, and the build started before it)."""
     got = native(task, gh) if gh else []
-    return got or from_body(task)
+    return got + [r for r in from_body(task) if r not in got]
 
 
 def pr_of(task) -> str:
@@ -258,6 +276,6 @@ def merge_waits(task, tasks, gh=None) -> Optional[str]:
 def fingerprint_part(task, tasks) -> list:
     """The blockers' own state, so a task waiting on (or stacked on) one is looked at again when it changes, not skipped by the gate."""
     refs = from_body(task) + ([task.artifacts['stack-on']] if task.artifacts.get('stack-on') else []) \
-        + [k[len('prose-linked-'):] for k in task.artifacts if k.startswith('prose-linked-')]     # a native link the body does not show
+        + [k.split('-', 2)[2] for k in task.artifacts if k.startswith(('prose-linked-', 'hot-stack-'))]    # a native link the body does not show
     by_id = {t.id: t for t in tasks}
     return sorted((r, by_id[r].seen if r in by_id else 'gone') for r in set(refs))

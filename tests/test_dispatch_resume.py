@@ -137,6 +137,16 @@ class ResumeLost(Dispatch):
         self.assertIn(ledger.STOPPED, self.labels())
 
 
+    def test_over_the_spend_cap_a_lost_worker_stops_for_the_owner_instead_of_starting_again(self):
+        # critic on #669: the resume guard knew the rework cap and the hold but not #652's spend cap (dispatcher.yaml max_spend_usd 60)
+        self.grill_task({'body': '<!-- dispatch:state -->\nState at grill, 2026-12-06.\nDecided: x\nDone: y\nNext: z\n'
+                                 'Spend: session s1 on local (pi claude-opus-5-5): 1,000 tokens, $75.00 in this session so far.',
+                         'url': 'https://x/issues/7#issuecomment-90'})
+        done = self.run_cli('tick')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.starts(), [])
+        self.assertIn(ledger.STOPPED, self.labels())
+
     def test_a_machine_whose_orca_does_not_answer_is_waited_on_not_filed(self):
         # #727, #728 (folded): worker-show on brother-vm failed with remote_runtime_unavailable and each tick filed a fix issue
         self.grill_task(machine='brother-vm')

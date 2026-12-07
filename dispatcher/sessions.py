@@ -118,9 +118,15 @@ def file_change(state: Path, repo: str, change: str, origin: str, files=(), pare
     if not change:
         return {'ok': False, 'error': 'say what to change'}
     from . import stack
-    blocked_by = [stack.full_ref(r, repo) for r in blocked_by or ()]
+    none = [r for r in blocked_by or () if r.strip().lower() == 'none']
+    if none and len(none) != len(blocked_by):
+        return {'ok': False, 'error': '--blocked-by none means it waits for no ticket: drop it or the tickets'}
+    blocked_by = [stack.full_ref(r, repo) for r in blocked_by or () if not none]
     if None in blocked_by:
-        return {'ok': False, 'error': '--blocked-by takes #N or owner/repo#N'}
+        return {'ok': False, 'error': '--blocked-by takes #N, owner/repo#N or none'}
+    if parent and not blocked_by and not none:      # sf#778: a series' order lived only in its design doc, so a later ticket built first
+        return {'ok': False, 'error': f'a ticket filed under #{parent} states what it waits for: add --blocked-by #N for each ticket that must '
+                                      'be ready first, or --blocked-by none when it can start now'}
     named = [r for r in stack.prose(change, repo, '') if r not in blocked_by]
     if named and not re.match(r'(retro|outcome|fix)\b', origin):     # ADR 0030: the filing door states its edges
         flags = ' '.join(f'--blocked-by {stack.short(r, repo)}' for r in named)
@@ -135,10 +141,12 @@ def file_change(state: Path, repo: str, change: str, origin: str, files=(), pare
     body = (f'{change}\n\nFrom: {where}.' + (f'\n\nAttached on {socket.gethostname()}:\n' + ''.join(f'- `{f}`\n' for f in attached) if attached else '')
             + (f'\n\nParent #{parent}: approved in its design session (ADR 0026); the design doc and decisions are on #{parent}.' if parent else '')
             + (f'\n\nRoute: {route if route.startswith("route_") else "route_" + route}.' if route
-               else '\n\nRoute: route_by_session.' if not re.match(r'(retro|outcome|fix)\b', origin) and origin != 'GOD chat' else '')
+               else '\n\nRoute: route_by_session.' if not re.match(r'(retro|outcome|fix|metrics)\b', origin) and origin != 'GOD chat' else '')
             + '\n\nFiled with `dispatch file-change`; the dispatcher starts it with a design session.')
     for ref in blocked_by:
         body = stack.section_body(body, ref, repo)
+    if none:
+        body = body.rstrip() + '\n\n## Blocked by\n\nNone (can start immediately)\n'
     try:
         ensure_label(repo, 'step:grill')
         url = gh('issue', 'create', '-R', repo, '--title', title, '--body', body, '--label', 'step:grill').strip().splitlines()[-1]

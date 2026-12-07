@@ -66,6 +66,22 @@ _Avoid_: done, merged
 A session whose worker is live and was active within the warm window (`resume.warm_minutes`, 60 by default): resuming it keeps its context cheap. A cold one is resumed from its ledger and transcript (owner, 6 Dec 2026; ADR 0014, 0026).
 _Avoid_: hot, active (alone)
 
+**Finished worktree**:
+A worktree whose task is over: its PR merged, or its issue is closed and every ticket it filed is closed, and no agent has worked in it for an hour. The cleanup ticker removes it after saving its leftovers (owner, 6 Dec 2026, #665; ADR 0038; the closed-task rule is ADR 0030, sf#701).
+_Avoid_: stale worktree, dead worktree
+
+**Orphan worktree**:
+A folder git lists as a worktree that Orca does not list, so no Orca agent can be in it (Pane-era reserves, hand-made checkouts). Removed after 7 days untouched, its leftovers saved first (owner, 6 Dec 2026, #665).
+_Avoid_: zombie, leftover
+
+**Leftovers**:
+What a worktree holds that is not on GitHub when it is removed: uncommitted files, saved as a patch, and unpushed commits, saved as a git bundle, under `~/.orca/bots/god/leftovers`.
+_Avoid_: backup
+
+**Unique bytes**:
+The disk a worktree adds beyond what it shares with the pnpm store and git's objects: its files with a single link.
+_Avoid_: worktree size
+
 ## Roles
 
 **Dispatcher**:
@@ -88,9 +104,21 @@ _Avoid_: escalate, give up
 One behaviour change backed by one piece of evidence, built and declared on its own in a PR (a test with its red, a verification run, a formal check or a named exception).
 _Avoid_: ticket (a ticket may hold several slices), task
 
+**Red twin**:
+A copy of a checked state model with the guarded bug put back (a constant such as `FIXED = FALSE`, or the before-model), under which the model checker must report that one named rule broken. It proves the rule can fail (ADR 0034, owner 7 Dec 2026).
+_Avoid_: mutant model, negative test
+
+**Page session**:
+The folder behind one owner page (a review page or a one-question page): its `state.json`, events and thread. The page server's hook and the tick both write it, only through its one locked writer (ADR 0034).
+_Avoid_: grill session (for a review page), page state
+
 **Red evidence**:
 The fact, read from git, that a test the PR adds failed at the commit that added it for the behaviour (not for a missing import or name) and passes at the head; the PR body's Red section names each test and its failing output.
 _Avoid_: test report, coverage
+
+**Time-out**:
+A test run stopped because it reached its time limit. It says the machine was busy as often as it says the test hangs, so it is never red evidence and never "fails at the head": it is run again once on a quieter machine, and a second one is a problem that says so (owner, 7 Dec 2026, sf#809).
+_Avoid_: timeout failure, hang, red
 
 **Delivery**:
 One batch of Orca mail handed to GOD's chat at once; it can hold several mails from several workers (a status mail never wakes anyone, so it rides along with the next mail that does). The dispatcher reads every mail in a delivery, in order (owner, 6 Dec 2026, sf#656).
@@ -133,7 +161,7 @@ A page that waits on the owner: a grill page, a review page or a question page, 
 _Avoid_: card, UI
 
 **Page keeper**:
-The dispatcher's per-minute check that every owner page on the waiting list answers from the Mac; it serves a dead page again from its session folder and reopens a dropped tunnel.
+The dispatcher's check, every 30 seconds in its own process beside the ticks (ADR 0036), that every owner page on the waiting list answers from the Mac; it serves a dead page again from its session folder and reopens a dropped tunnel.
 _Avoid_: watchdog, monitor
 
 **Workspace**:
@@ -145,6 +173,18 @@ Any removal of workspaces by an agent or a person instead of the dispatcher's cl
 _Avoid_: cleanup (that is wt-cap)
 
 ## Dispatcher code
+
+**Fast tick**:
+One pass of the dispatcher over every open task: read the issues, act, write the waiting list. It should start every minute (sf#774).
+_Avoid_: poll, cycle
+
+**Loop round**:
+Everything the dispatcher's loop does between two fast ticks: the tick, its mail, starting housekeeping and the page keeper when due, the wait, and pulling main.
+_Avoid_: iteration
+
+**Housekeeping**:
+The slow upkeep every 10 minutes (worktree cleanup on each machine over ssh, the rules sync, install, outcomes, weekly metrics, wiki lint, doctor). It runs in its own process beside the ticks, never between them (ADR 0036).
+_Avoid_: maintenance job
 
 **Command module**:
 One file under `dispatcher/commands/` holding one `dispatch` command: its name, usage lines, arguments and run function (ADR 0031).
@@ -167,3 +207,7 @@ _Avoid_: try-send wrapper
 **Pinned job**:
 Work that must run on the Mac: simulator, signed iOS/macOS build, or the owner's browser or GUI.
 _Avoid_: local-only, Mac job
+
+**Orca outage**:
+A machine whose Orca runtime does not answer the Mac (`remote_runtime_unavailable`, `runtime_timeout`), so nothing running there can be read or reached; its tasks wait and nothing is filed (ADR 0034, owner 7 Dec 2026).
+_Avoid_: tick error, factory bug
