@@ -24,7 +24,9 @@ What ends:
   - with holds: any other process whose working folder is in a worktree (~/Workspace/<repo>/worktrees/<folder>) of no open task with no
     live worker, older than --worktree-grace-hours (default 1), unless the allow-list matches it (ADR 0035 items 2 and 11);
   - with holds: a Docker container whose worktree (its sf.worktree label, put on by libexec/docker-label, or compose's working folder)
-    is of no open task (its sf.task label) and no live worker, older than the same grace: `docker rm -f -v` (ADR 0035 item 10).
+    is of no open task (its sf.task label) and no live worker, older than the same grace: `docker rm -f -v` (ADR 0035 item 10);
+  - with holds: a booted Android emulator (adb) or iOS simulator (xcrun simctl) that no process in a held worktree names, while none
+    there runs a device tool naming no device, older than the same grace: `adb emu kill` or `simctl shutdown` (ADR 0035 item 10).
 Ending is SIGTERM, then SIGKILL after 5 seconds. This process and its parents are never ended.
 Without --holds only finished or gone sessions end: nothing else is known to be safe. Holds that cannot be read end nothing (exit 2).
 
@@ -370,9 +372,81 @@ def reap_containers(rows, holds, grace, dry, say):
              'age_hours': round(age / 3600, 1), 'did': did})
 
 
+DEVICE_TOOL = re.compile(r'(?<![\w.-])(fdb|adb|simctl|xcodebuild|agent-device|maestro|appium|idb)(?![\w.-])'
+                         r'|(?<![\w-])flutter(?:_tools\.snapshot)?\s+(?:run|drive|attach|install|logs|screenshot)\b')
+ADB_SERVER = re.compile(r'\bfork-server\b')                     # the adb server outlives every worker and names no device
+SIM_DEVICE = re.compile(r'launchd_sim\b.*/CoreSimulator/Devices/([0-9A-Fa-f-]{36})/')
+
+
+def tool(*args):
+    done = subprocess.run(list(args), capture_output=True, text=True, check=False, timeout=60)
+    if done.returncode:
+        raise RuntimeError(f'{" ".join(args[:3])}: {(done.stderr or done.stdout).strip()[:200]}')
+    return done.stdout
+
+
+def booted_devices(procs):
+    """[{platform, id, name, ages, commands}] of the booted Android emulators (adb) and iOS simulators (xcrun simctl) on this machine,
+    with the processes that run each (qemu `-avd NAME`, launchd_sim .../Devices/UDID/)."""
+    import shutil
+    out = []
+    if shutil.which('adb'):
+        try:
+            serials = [l.split()[0] for l in tool('adb', 'devices').splitlines()[1:] if l.startswith('emulator-')]
+            for s in serials:
+                avd = tool('adb', '-s', s, 'emu', 'avd', 'name').splitlines()[0].strip()
+                run = [p for p in procs if re.search(r'qemu-system|(^|/)emulator\d*\s', p['command'])
+                       and re.search(rf'(?:\s-avd\s+|\s@){re.escape(avd)}(?:\s|$)', p['command'])]
+                out.append({'platform': 'android', 'id': s, 'name': avd, 'procs': run})
+        except (OSError, IndexError, RuntimeError, subprocess.TimeoutExpired) as err:
+            print(f'proc-reap: emulators: {err}', file=sys.stderr)
+    if shutil.which('xcrun'):
+        try:
+            data = json.loads(tool('xcrun', 'simctl', 'list', 'devices', 'booted', '-j'))
+            for d in (d for ds in data.get('devices', {}).values() for d in ds if d.get('state') == 'Booted'):
+                run = [p for p in procs if (m := SIM_DEVICE.search(p['command'])) and m.group(1).upper() == d['udid'].upper()]
+                out.append({'platform': 'ios', 'id': d['udid'], 'name': d.get('name', ''), 'procs': run})
+        except (OSError, ValueError, AttributeError, RuntimeError, subprocess.TimeoutExpired) as err:
+            print(f'proc-reap: simulators: {err}', file=sys.stderr)
+    return out
+
+
+def names(device, command):
+    return any(re.search(rf'(?<![\w-]){re.escape(n)}(?![\w-])', command) for n in (device['id'], device['name']) if n)
+
+
 def reap_devices(procs, rows, holds, grace, dry, say):
-    """ADR 0035 item 10: booted simulators and emulators no live worker uses. STUB(sf#799)"""
-    return
+    """ADR 0035 item 10: a booted simulator or emulator is used while a process in a held worktree (a live worker's, an open task's,
+    another repo's) names it, and every device is used while such a process runs a device tool naming none. An unused one older than
+    `grace` (its emulator or simulator process's age; unknown age stays), not matched by the allow-list, is shut down."""
+    devices = booted_devices(procs)
+    if not devices:
+        return
+    live, skip = live_worktrees(rows), mine(procs)
+    folders = working_folders([p['pid'] for p in procs if p['pid'] not in skip])
+    users = []
+    for p in procs:
+        found = home_worktree(folders.get(p['pid']))
+        if found and worktree_held(found, live, holds) and not ADB_SERVER.search(p['command']):
+            users.append(p['command'])
+    named = [c for c in users if any(names(d, c) for d in devices)]
+    if any(DEVICE_TOOL.search(c) for c in users if c not in named):
+        return                                                  # a tool may be using any device: all stay
+    allow = [re.compile(a) for a in holds.get('allow', [])]
+    for d in devices:
+        if any(names(d, c) for c in named) or not d['procs']:
+            continue
+        age = max(p['age'] for p in d['procs'])
+        if age < grace or any(a.search(p['command']) for a in allow for p in d['procs']):
+            continue
+        did = 'would shut down'
+        if not dry:
+            try:
+                tool(*(['adb', '-s', d['id'], 'emu', 'kill'] if d['platform'] == 'android' else ['xcrun', 'simctl', 'shutdown', d['id']]))
+                did = 'shut down'
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as err:
+                did = f'shutdown failed: {err}'
+        say({'kind': 'device', 'platform': d['platform'], 'id': d['id'], 'name': d['name'], 'age_hours': round(age / 3600, 1), 'did': did})
 
 
 def main(argv=None):
