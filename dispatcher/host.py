@@ -19,6 +19,17 @@ RESTARTS = 3                 # ensure-loop restarts within RESTART_WINDOW before
 RESTART_WINDOW = 3600
 WORKSPACE = 'folder:015bac1d-df1b-44e9-9c82-979fdabe88fc'   # GOD's home folder workspace in Orca (DISPATCH_LOOP_WORKSPACE)
 TITLE = 'GOD dispatcher'
+WAKE = 'loop.wake'           # sf#807: written by a process outside Orca; the sleeping loop ticks at once
+
+
+def wake(state: Path) -> None:
+    """sf#807: the loop ticks at once (see nap). Written by a process outside Orca that recorded something the tick carries out."""
+    Path(state).mkdir(parents=True, exist_ok=True)
+    (Path(state) / WAKE).write_text(f'{time.time()} {os.getpid()}\n')
+
+
+def nap(state: Path, every: int, sleep=time.sleep, clock=time.time) -> None:
+    sleep(every)
 
 
 def beat_file(state: Path) -> Path:
