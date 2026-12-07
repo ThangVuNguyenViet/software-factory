@@ -2,6 +2,7 @@
  "proposed.cfg": {
   "MergedOnlyOnMerge": "red/MergedOnlyOnMerge.cfg",
   "NoBuildRoundWithoutOverlap": "before-update.cfg",
-  "NoMergeTriedOnConflict": "today.cfg"
+  "NoMergeTriedOnConflict": "today.cfg",
+  "NoMergeWithoutGreenCheck": "before-checks.cfg"
  }
 }

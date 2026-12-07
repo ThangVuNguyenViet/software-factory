@@ -280,7 +280,7 @@ def tick(config, state: Path) -> int:
             code |= tick_task(task, config, state, tasks, rows)
             said = TASK_ACTIONS.get(task.id, [])
             # a wait on something outside the task (a machine to free up, a critic decision in a file) is never quiet
-            quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT, merge.TURN_WAIT)) for a, w in said)
+            quiet = bool(said) and all(a in gate.QUIET and not w.startswith(('held', 'verify waits', UNKNOWN_WAIT, merge.TURN_WAIT, merge.CHECKS_WAIT)) for a, w in said)
             kept[task.id] = {'fp': fp, 'quiet': quiet, 'waiting': WAITING[waiting_before:]}
         except (ledger.GhError, workers.OrcaError, ledger.GateRefused, merge.MergeError, pages.PageError, focus.FocusError) as err:
             if workers.cannot_coordinate(err):
@@ -660,6 +660,50 @@ def try_branch_update(task, state: Path, seen: str):
     return task, got
 
 
+def checks_seen_key(task) -> str:
+    return f'checks-seen-{(task.head or "")[:12]}'
+
+
+def ci_down_key(task) -> str:
+    return f'ci-down-{(task.head or "")[:12]}'
+
+
+def required_checks(task, config, state: Path):
+    """sf#805 (owner, 7 Dec 2026: "the merge waits until CareHub required checks are green on that head, and a queue that does not start
+    is reported"): the repo's required check (dispatcher.yaml required_checks) on the PR head. Returns (task, verdict, why): 'green'
+    (or a repo with none) may merge; 'handed': it failed, so the PR went back to build this tick, a rework round that clears the owner's
+    Merge (the fixed head is a new change he sees again); 'wait': it runs or is queued, merge nothing; 'down': queued 30 minutes with no
+    runner, said once per head and recorded as ci-down-<head> on the task for the CI fallback (sf#787), and the merge keeps waiting."""
+    name = (config.required_checks or {}).get(task.repo)
+    pr = task.artifacts.get('pr')
+    if not name or not pr or not task.head:
+        return task, 'green', ''
+    try:
+        got = json.loads(ledger.gh('pr', 'view', str(pr), '-R', task.repo, '--json', 'headRefOid,statusCheckRollup') or '{}')
+    except (ledger.GhError, ValueError):
+        got = {}
+    if not isinstance(got, dict) or got.get('headRefOid') != task.head:
+        return task, 'wait', f'{UNKNOWN_WAIT} what {name} says on head {task.head[:8]}'
+    seen = task.artifacts.get(checks_seen_key(task))
+    verdict, why = merge.required_check(got.get('statusCheckRollup'), name, time.time(), float(seen) if seen else None)
+    if verdict == 'green':
+        return task, 'green', why
+    if not seen:
+        task = ledger.record_artifacts(task, {checks_seen_key(task): str(int(time.time()))})
+    if verdict == 'failed':
+        PR_CACHE.pop(task.id, None)
+        task = ledger.move(task, 'build', f'{merge.CHECKS_FAILED_NOTE}: {why} (PR #{pr}, head {task.head[:8]})', config)
+        if not dryrun.active():
+            reviewsession.stop(state, task)
+        say(task, 'checks-failed', to='build', pr=pr, head=task.head[:12], why=why)
+        return task, 'handed', why
+    if verdict == 'down' and not task.artifacts.get(ci_down_key(task)):
+        # STUB(sf#787): the CI fallback runs the repo's checks on our own machines for a task with ci-down-<head>
+        task = ledger.record_artifacts(task, {ci_down_key(task): why[:200]})
+        say(task, 'ci-down', pr=pr, head=task.head[:12], check=name, why=why)
+    return task, verdict, why
+
+
 UNKNOWN_WAIT = 'GitHub has not said yet'     # never a quiet wait: the change gate ticks it again next time (critic, PR #718)
 
 
@@ -675,7 +719,8 @@ def pre_merge_check(task, config, state: Path):
         say(task, 'wait', why=f'{UNKNOWN_WAIT} whether PR #{pr} merges cleanly into main; looking again next tick')
         return task, 'wait'
     if got == 'clean':
-        return task, 'clean'
+        task, checks, _ = required_checks(task, config, state)     # sf#805: a failed check goes back before the page opens
+        return task, ('handed' if checks == 'handed' else 'clean')
     task, update = try_branch_update(task, state, 'pre-merge')
     if update == 'updated':
         return task, 'wait'
@@ -1588,6 +1633,12 @@ def tick_task(task, config, state, tasks=(), rows=None) -> int:
             after = merge.turn(task, tasks, MERGED_NOW, lambda other: stack.merge_waits(other, tasks, ledger.gh), pr_head)     # ADR 0035: one approved merge at a time per repo, oldest first
             if after:
                 say(task, 'wait', why=after)
+                return 0
+            task, checks, why = required_checks(task, config, state)     # sf#805: never a merge before the required check is green
+            if checks == 'handed':
+                continue
+            if checks != 'green':
+                say(task, 'wait', why=f'{merge.CHECKS_WAIT}: {why}')
                 return 0
             try:      # every repo: gh pr merge --merge, never pinned; a PR with screen pairs gets its baseline commit first (sf#782)
                 baseline = merge.run(task.repo, task.artifacts['pr'], screens=bool(task.artifacts.get('ui-files')) and not task.docs_only)

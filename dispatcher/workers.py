@@ -18,6 +18,7 @@ from . import contain, feedback  # noqa: E402
 from typing import Optional
 
 from .ledger import CONFLICT_NOTE, Task, WorkerRef
+from .merge import CHECKS_FAILED_NOTE
 
 
 class OrcaError(Exception):
@@ -352,7 +353,7 @@ def brief(task: Task, role: str, step: str, answers: str = '', cold: bool = Fals
             f'Task {task.id}: {task.title}\nStep: {step}. Role: {role}.\n'
             f'Read the issue first: gh issue view {task.number} -R {task.repo}\n'
             f'Owner approvals so far: {", ".join(sorted(task.approvals)) or "none"}.\n'
-            f'{role_brief if not cold else ""}{stack_line(task, role)}{conflict_message(task) if role == "build" else ""}'
+            f'{role_brief if not cold else ""}{stack_line(task, role)}{conflict_message(task) + checks_message(task) if role == "build" else ""}'
             f'{feedback.pointers(task.repo)}{answers}'))
 
 
@@ -442,6 +443,8 @@ def changed(task: Task, step: str) -> str:
         if 'merge' in task.approvals:
             return f'the owner approved the merge of PR #{pr}, but it hit a {note}'
         return f'PR #{pr} waits at the merge gate and hit a {note}'
+    if to == step and note.startswith(CHECKS_FAILED_NOTE):
+        return f'PR #{pr} cannot merge: its {note}'
     if to == step and src == 'merge-gate':
         return f'the owner sent it back from the review page: {note or "see the issue"}'
     if to == step and note.startswith('the PR changes UI files'):
@@ -477,11 +480,29 @@ def conflict_message(task: Task) -> str:
     return CONFLICT_MSG.format(repo=task.repo, n=task.number, pr=task.artifacts.get('pr', '<n>'), why=move[2][len(CONFLICT_NOTE):].lstrip(': '))
 
 
+CHECKS_MSG = ('The repo\'s required check failed on PR #{pr}\'s head: {why}\n'
+              'Read the failed run (`gh pr checks {pr} -R {repo}`, then `gh run view <run> -R {repo} --log-failed`), fix the cause on the PR '
+              'branch with the evidence rule, and push; a flake is rerun with `gh run rerun <run> -R {repo} --failed`, never handed to the '
+              'owner. Then run `bin/dispatch worker-done {repo}#{n} --role build --pr {pr} --review-page <the page for the new head>`. The '
+              'dispatcher merges only once the check is green on the head (sf#805), and the owner\'s Merge was cleared: the fixed head goes '
+              'to his review page again.\n')
+
+
+def checks_message(task: Task) -> str:
+    """sf#805: the failed required check hand-back, for a resumed build worker and a fresh one; '' when the task is not one."""
+    move = tuple(getattr(task, 'last_move', ()) or ())
+    if len(move) != 3 or move[1] != 'build' or not move[2].startswith(CHECKS_FAILED_NOTE):
+        return ''
+    return CHECKS_MSG.format(repo=task.repo, n=task.number, pr=task.artifacts.get('pr', '<n>'), why=move[2][len(CHECKS_FAILED_NOTE):].lstrip(': '))
+
+
 def _message(task: Task, step: str, role: str) -> str:
     """A warm thread gets what changed and what to do, never the whole brief again (only a cold thread gets the ledger brief)."""
     head = f'Task {task.id}: {changed(task, step)}.\n'
     if step == 'build' and conflict_message(task):
         return head + conflict_message(task)
+    if step == 'build' and checks_message(task):
+        return head + checks_message(task)
     if step == 'critic-decide':
         return with_skill_paths(head + CRITIC_NUDGE.format(repo=task.repo, pr=task.artifacts.get('pr', '<n>')))
     if step == 'prototype':

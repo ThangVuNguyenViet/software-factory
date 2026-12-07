@@ -11,6 +11,9 @@ the code.
     CONFLICTING: one model step is one real event (main moves, a tick, the owner's click on the page, the worker's push), and the code
     must end where the model does, or a few dispatcher steps further on (one tick runs several), and never take a Merge click on a
     conflict a tick has seen.
+  - sf#805: the merge reads the repo's required check on the head (CHECKS): "no merge without a green check" holds with it and breaks
+    without it (before-checks.cfg) in 3 steps, carehub PR #1199's path; the replays drive the fake gh's status rollup through the
+    model's ci (running, green, failed, down).
 TLC needs Java and tla2tools.jar (~/.dsh/tools on the Mac and brother-vm; JAVA and TLA2TOOLS override them)."""
 
 import json
@@ -24,15 +27,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
-from test_dispatch_merge import DIFF, block, issue, pr, worker  # noqa: E402
+from dispatcher import merge  # noqa: E402
+from test_dispatch_merge import CHECK, DIFF, block, check, issue, pr, worker  # noqa: E402
 from test_dispatch_tracer import REPO, Dispatch  # noqa: E402
 from test_lifecycle_model import STATECHART, tools  # noqa: E402
 
 MODEL = ROOT / 'docs' / 'models' / 'merge-gate'
 WRITES = (r"ledger\.record_approval\(task, 'merge'|CONFLICT_NOTE|merge\.run\(|merge\.mergeable\(|merge\.update_branch\("
-          r"|reviewsession\.(hold|repin)\(|ledger\.finish\(")
-DISPATCHER_STEPS = ('Verified', 'GitHubUpdates', 'TickSeesConflict', 'TryMerge', 'Done')      # what one tick of the code may run several of
+          r"|reviewsession\.(hold|repin)\(|ledger\.finish\(|merge\.CHECKS_FAILED_NOTE|merge\.required_check\(|'ci-down'")
+DISPATCHER_STEPS = ('Verified', 'GitHubUpdates', 'TickSeesConflict', 'TryMerge', 'TickSeesFailedCheck', 'TickSeesCIDown', 'Done')   # what one tick of the code may run several of
 PHASE = {'verify': 'verifying', 'merge-gate': 'waiting', 'build': 'updating', 'done': 'merged'}
+CI = {'running': [check('IN_PROGRESS')], 'green': [check('COMPLETED', 'SUCCESS')], 'failed': [check('COMPLETED', 'FAILURE')],
+      'down': [check('QUEUED', minutes_ago=45)]}         # the fake gh's status rollup for each value of the model's ci
 
 
 def checked(cfg):
@@ -64,6 +70,14 @@ class MergeGateModel(unittest.TestCase):
         self.assertIn('## NoBuildRoundWithoutOverlap breaks', printed)
         self.assertIn('The shortest path has 3 steps', printed)
 
+    def test_no_merge_without_a_green_check_holds_with_the_read_and_breaks_without_it(self):
+        code, _, printed = checked('proposed')
+        self.assertIn('NoMergeWithoutGreenCheck', printed.split('## Rules that hold')[1])
+        code, _, printed = checked('before-checks')
+        broke = printed.split('## NoMergeWithoutGreenCheck breaks')[1].split('## Rules that hold')[0]
+        self.assertIn('The shortest path has 3 steps', broke)      # carehub PR #1199: verified, the owner's Merge, merged on queued checks
+        self.assertIn('the merge runs', broke)
+
     def test_a_every_function_that_moves_the_merge_gate_is_in_the_model(self):
         _, out, printed = checked('proposed')
         done = subprocess.run([str(STATECHART), 'handlers', str(out / 'model.json'), '--root', str(ROOT), '--writes', WRITES,
@@ -83,9 +97,16 @@ class Replay(Dispatch):
         _, today, _ = checked('today')
         cls.bug = [p for p in json.loads((today / 'paths.json').read_text()) if p['kind'] != 'action']   # unused: kept for the chart
 
+    def setUp(self):
+        super().setUp()
+        import yaml
+        data = yaml.safe_load(self.config.read_text())
+        data['required_checks'] = {REPO: CHECK}
+        self.config.write_text(yaml.safe_dump(data))
+
     def start(self):
         self.seed(issue(step='verify', labels=['approved:grill'], comments=[block([worker('build', 'build')], {'pr': '12', 'review-page': '/tmp/page'})]),
-                  prs={'12': pr()})
+                  prs={'12': {**pr(), 'checks': CI['running'], 'checks_on_new_head': CI['running']}})
         self.critic_decided()           # small: verify passes on the critic decision (the model's Verified)
         self.heads, self.seen = 0, False
 
@@ -96,7 +117,11 @@ class Replay(Dispatch):
 
     def code_state(self):
         step = next(l[5:] for l in self.labels() if l.startswith('step:'))
-        return {'phase': PHASE[step], 'approved': 'approved:merge' in self.labels()}
+        phase = PHASE[step]
+        if step == 'build':     # back at build for a failed required check (sf#805), not for main
+            moves = [c['body'] for c in self.db()['issues'][0]['comments'] if c['body'].startswith('dispatch: ') and '-> build' in c['body']]
+            phase = 'fixing' if moves and merge.CHECKS_FAILED_NOTE in moves[-1] else phase
+        return {'phase': phase, 'approved': 'approved:merge' in self.labels()}
 
     def ticked(self):
         """A dispatcher run happened: from now on, a conflict GitHub reports is one a tick has seen."""
@@ -104,8 +129,9 @@ class Replay(Dispatch):
             self.seen = True
 
     def act(self, action, state=None):
+        state = state or {'ci': 'running'}
         if action == 'MainMoves':       # GitHub's branch update conflicts exactly when the model says the overlap is real (#758)
-            self.set_pr(mergeable='CONFLICTING', update='conflict' if state is None or state['overlap'] else 'ok')
+            self.set_pr(mergeable='CONFLICTING', update='conflict' if state.get('overlap', True) else 'ok')
             self.seen = False
         elif action in DISPATCHER_STEPS and action != 'Done':
             self.assertEqual(self.run_cli('tick').returncode, 0)
@@ -119,9 +145,11 @@ class Replay(Dispatch):
             if known:                     # NoMergeTriedOnConflict on the code: a click on a known conflict merges nothing yet
                 self.assertEqual(len(self.calls('gh', 'pr', 'merge')), ships)
             self.ticked()
-        elif action == 'WorkerUpdates':     # the build worker merges main, resolves and pushes; the PR's own change is the same
+        elif action in ('CIEnds', 'CIStalls', 'CIRecovers'):     # GitHub's runner: the head's rollup becomes the model's ci
+            self.set_pr(checks=CI[state['ci']])
+        elif action in ('WorkerUpdates', 'WorkerFixes'):    # the build worker pushes a new head: main merged, or the failed check fixed
             self.heads += 1
-            self.set_pr(head=f'{self.heads:x}' * 40, diff=DIFF, mergeable='MERGEABLE')
+            self.set_pr(head=f'{self.heads:x}' * 40, diff=DIFF, mergeable='MERGEABLE', checks=CI['running'])
             self.seen = False
             self.evidenced()
             done = self.run_cli('worker-done', f'{REPO}#7', '--role', 'build', '--pr', '12', '--review-page', self.built_page())
@@ -171,6 +199,7 @@ class Replay(Dispatch):
         self.act('OwnerMerge')
         self.assertEqual(self.calls('gh', 'pr', 'merge'), [])
         self.act('WorkerUpdates')
+        self.set_pr(checks=CI['green'])     # sf#805: the new head's required check passes
         for _ in range(3):
             self.run_cli('tick')
         self.assertIn('step:done', self.labels())
