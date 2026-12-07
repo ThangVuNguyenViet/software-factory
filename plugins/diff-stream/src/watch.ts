@@ -47,6 +47,8 @@ export type WatchOptions = {
   rescanMs?: number
   /** Old snapshot objects are pruned this often (default hourly). 0 turns it off. */
   gcMs?: number
+  /** Removes snapshots in `stateDir` of folders no longer watched (brother-vm after its roots narrowed). */
+  dropOtherSnapshots?: boolean
 }
 
 export const SKIP_DIRS = new Set([

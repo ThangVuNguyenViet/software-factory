@@ -1,7 +1,7 @@
 // The watcher on real temporary folders and real git: every kind of change shows, nothing secret does.
 import { assert, test } from 'orca/testing'
 import { execFileSync, spawn } from 'node:child_process'
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defaultRoots, mainCheckoutRoots, skipRel, startWatcher, type WatchChange, type WatchRoot } from './watch.ts'
@@ -288,4 +288,22 @@ test('watch-cli (what runs on brother-vm) streams the main checkout\'s edits onl
   assert.deepEqual(changes, [join(app, 'main.ts')])
   const roots = new Set(lines.filter((l) => l.type === 'log' && /^snapshot /.test((l as { message?: string }).message ?? '')).map((l) => (l as { message?: string }).message!.split(':')[0]))
   assert.deepEqual([...roots], [`snapshot ${app}`])
+})
+
+test('snapshots of folders no longer watched are removed when asked; the watched folder keeps its own', async () => {
+  const s = setup((b) => [{ path: join(b, 'w') }])
+  mkdirSync(join(s.base, 'w'))
+  writeFileSync(join(s.base, 'w/a.txt'), 'a\n')
+  const first = s.make()
+  await first.ready
+  await first.stop()
+  const kept = readdirSync(s.state)
+  mkdirSync(join(s.state, 'Workspace-old.git'))
+  writeFileSync(join(s.state, 'Workspace-old.git/HEAD'), 'ref: refs/heads/main\n')
+  writeFileSync(join(s.state, 'notes.txt'), 'not a snapshot\n')
+  const w = startWatcher({ roots: [{ path: join(s.base, 'w') }], stateDir: s.state, emit: () => {}, rescanMs: 0, dropOtherSnapshots: true })
+  await w.ready
+  await w.stop()
+  assert.deepEqual(readdirSync(s.state).sort(), [...kept, 'notes.txt'].sort())
+  assert.ok(!existsSync(join(s.state, 'Workspace-old.git')))
 })
