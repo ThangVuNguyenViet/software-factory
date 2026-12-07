@@ -21,6 +21,22 @@ WORKSPACE = 'folder:015bac1d-df1b-44e9-9c82-979fdabe88fc'   # GOD's home folder 
 TITLE = 'GOD dispatcher'
 
 
+OUTAGE_AFTER = 30 * 60       # a machine the dispatcher cannot reach is filed as an outage only after this long (ADR 0041)
+
+
+def outage_due(state: Path, machine: str, why: str, now: float = None):
+    """STUB(#829)"""
+    return None
+
+
+def outage_filed(state: Path, machine: str) -> None:
+    """STUB(#829)"""
+
+
+def outage_over(state: Path, machine: str) -> None:
+    """STUB(#829)"""
+
+
 def beat_file(state: Path) -> Path:
     Path(state).mkdir(parents=True, exist_ok=True)
     return Path(state) / 'loop.beat'

@@ -58,6 +58,8 @@ elif args[:1] == ['label']:
     pass
 elif args[:2] == ['issue', 'close']:
     issue(args[2])['closed'] = True
+elif args[:2] == ['issue', 'reopen']:
+    issue(args[2])['closed'] = False
 elif args[:2] == ['pr', 'view']:
     pr = db['prs'][args[2]]
     out = json.dumps({'headRefOid': pr['head'], 'files': [{'path': p} for p in pr['files']], 'headRefName': pr.get('branch', 'feature'),
