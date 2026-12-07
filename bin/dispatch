@@ -515,6 +515,29 @@ def hand_back_conflict(task, why: str, config, state: Path, seen: str = 'merge')
     return task
 
 
+def update_key(task) -> str:
+    return f'branch-update-{(task.head or "")[:12]}'
+
+
+def try_branch_update(task, state: Path, seen: str):
+    """ADR 0035 (owner, 7 Dec 2026: "code tries GitHub's branch update first, the implementor only for a real overlap"): before a conflict
+    or an out-of-date branch goes back to the build worker, GitHub is asked to merge main into the PR's branch, once per head. 'updated':
+    the PR stays at the merge gate, its open page says it is being updated (Merge off), and the next tick reads the new head; its own
+    change is the same, so the page gets Merge back pinned to it (keep_page) and a standing Merge runs. 'conflict': a real overlap, the
+    implementor's. 'failed', or 'tried' when this head was tried or handed back already: the old path."""
+    if not task.head or not task.artifacts.get('pr') or task.artifacts.get(update_key(task)) or task.artifacts.get(conflict_key(task)):
+        return task, 'tried'
+    pr = task.artifacts['pr']
+    got = merge.update_branch(task.repo, pr, task.head)
+    task = ledger.record_artifacts(task, {update_key(task): got})
+    if got == 'updated':
+        PR_CACHE.pop(task.id, None)
+        if not dryrun.active():
+            reviewsession.hold(state, task, f'GitHub is merging main into PR #{pr}; nobody needs to touch it.')
+        say(task, 'branch-updated', pr=pr, head=task.head[:12], seen=seen)
+    return task, got
+
+
 UNKNOWN_WAIT = 'GitHub has not said yet'     # never a quiet wait: the change gate ticks it again next time (critic, PR #718)
 
 
@@ -531,6 +554,9 @@ def pre_merge_check(task, config, state: Path):
         return task, 'wait'
     if got == 'clean':
         return task, 'clean'
+    task, update = try_branch_update(task, state, 'pre-merge')
+    if update == 'updated':
+        return task, 'wait'
     if task.artifacts.get(conflict_key(task)):
         # handed back once already and still the same head: merge_failed's retry path counts it, and the third tick asks the owner
         if int(task.artifacts.get(merge_fails_key(task)) or 0) >= merge.FAILS_BEFORE_OWNER:
@@ -540,7 +566,9 @@ def pre_merge_check(task, config, state: Path):
                                                       'handed back to its build worker'), config, state)
         return task, 'wait'
     PR_CACHE.pop(task.id, None)
-    return hand_back_conflict(task, f'GitHub reports PR #{pr} conflicts with main (seen before the merge)', config, state, 'pre-merge'), 'handed'
+    why = (f'GitHub could not update PR #{pr} with main: the merge conflicts (seen before the merge)' if update == 'conflict'
+           else f'GitHub reports PR #{pr} conflicts with main (seen before the merge)')
+    return hand_back_conflict(task, why, config, state, 'pre-merge'), 'handed'
 
 
 def keep_page(task, state: Path):
@@ -567,7 +595,14 @@ def merge_failed(task, err, config, state: Path):
     is verified again. Anything else retries on the next tick; the third failure in a row asks the owner. Returns (task, go on this tick)."""
     PR_CACHE.pop(task.id, None)
     why = merge.reason(err)
-    if merge.conflict(err) and not task.artifacts.get(conflict_key(task)):
+    update = None
+    if merge.conflict(err) or merge.behind(err):
+        task, update = try_branch_update(task, state, 'merge')
+        if update == 'updated':
+            return task, False
+        if update == 'conflict':
+            why = f'GitHub could not update PR #{task.artifacts.get("pr")} with main: the merge conflicts ({why})'
+    if (merge.conflict(err) or update == 'conflict') and not task.artifacts.get(conflict_key(task)):
         # once per head: a worker that reports done without a new head would loop build -> merge-gate for ever; the same head conflicting
         # again takes the retry path below, which asks the owner on the third failure
         return hand_back_conflict(task, why, config, state), True

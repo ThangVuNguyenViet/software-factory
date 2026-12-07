@@ -40,6 +40,14 @@ HEAD_MOVED_WORDS = ('Head branch was modified', 'head branch was modified', 'doe
 FAILS_BEFORE_OWNER = 3      # any other merge failure retries on the next tick; the third in a row asks the owner (owner, 6 Dec 2026)
 
 
+BEHIND_WORDS = ('not up to date with the base', 'out-of-date with the base', 'out of date with the base')
+
+
+def behind(err: Exception) -> bool:
+    """GitHub refused the merge because the branch lacks main's newest commits (a branch rule): its branch update brings them in."""
+    return any(w in str(err).lower() for w in BEHIND_WORDS)
+
+
 def head_moved(err: Exception) -> bool:
     """The PR moved between the tick's read and the merge (gh --match-head-commit): the new head is verified again."""
     return any(w in str(err) for w in HEAD_MOVED_WORDS)
