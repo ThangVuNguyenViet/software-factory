@@ -218,6 +218,11 @@ def worker_tool_items(sf: Path) -> List[Item]:
     for byte (review-gate.mjs, queue.mjs, spawn-gate.sh, lib, ops, the reviewer templates): a build on brother-vm runs its critic with them.
     The fix copies what differs and keeps the mode; a file only GOD's home has is never deleted."""
     god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
+    if not _worker_tool_files(sf):
+        if (god / '.pi' / 'extensions' / 'god-router.ts').exists() and _live_worker_tools(god):
+            return [("GOD's worker tools", 'god/worker is empty: run bin/sf-install --pull-worker-tools on this machine and commit '
+                     'god/worker (the tools live only in this GOD home)', None)]
+        return []
     stale = [(src, rel) for src, rel in _worker_tool_files(sf) if not (god / rel).is_file() or (god / rel).read_bytes() != src.read_bytes()]
     if not stale:
         return []
@@ -231,6 +236,38 @@ def worker_tool_items(sf: Path) -> List[Item]:
             tmp.chmod(src.stat().st_mode & 0o777)
             tmp.replace(dest)                    # a running queue.mjs never reads a half-written file
     return [("GOD's worker tools", f'differ from god/worker: {", ".join(rel for _, rel in stale)}', fix)]
+
+
+WORKER_TOOLS = ('bin/review-gate.mjs', 'bin/queue.mjs', 'bin/spawn-gate.sh', 'bin/lib', 'bin/ops', 'templates')   # carehub#1216 q1
+
+
+def _live_worker_tools(god: Path) -> List[Tuple[Path, str]]:
+    """GOD home's worker tools and their place in god/worker (the reverse of _worker_tool_files); node_modules and caches are left out,
+    and only Markdown templates go (the reviewer templates)."""
+    out = []
+    for top in WORKER_TOOLS:
+        root = god / top
+        files = [root] if root.is_file() else sorted(p for p in root.rglob('*') if p.is_file()) if root.is_dir() else []
+        for f in files:
+            rel = f.relative_to(god).as_posix()
+            if 'node_modules' in f.parts or '__pycache__' in f.parts or (top == 'templates' and f.suffix != '.md'):
+                continue
+            out.append((f, rel if rel.startswith('templates/') else rel[len('bin/'):]))
+    return out
+
+
+def pull_worker_tools(checkout: Path) -> List[str]:
+    """Run once on the Mac (#697): copy GOD home's live worker tools into <checkout>/god/worker, modes kept, for a commit. Returns the
+    god/worker paths written."""
+    god = Path(os.environ.get('GOD_HOME') or '~/.orca/bots/god').expanduser()
+    wrote = []
+    for src, rel in _live_worker_tools(god):
+        dest = checkout / 'god' / 'worker' / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(src.read_bytes())
+        dest.chmod(src.stat().st_mode & 0o777)
+        wrote.append(rel)
+    return wrote
 
 
 def sf_current_items(sf: Path) -> List[Item]:

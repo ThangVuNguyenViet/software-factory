@@ -5,7 +5,10 @@ Makes a machine match what software-factory expects, idempotently: Pi extensions
 repository in dispatcher.yaml its hooks/pre-push, /worktrees/ in .git/info/exclude, Orca worktree base <repo>/worktrees, and a check of
 the AGENTS.md SDLC block. Default machine: the one it runs on; --machine brother-vm runs it there over ssh.
 --check changes nothing and exits 1 on drift. Without it the drift is fixed; exit 1 when something cannot be (the lines say what).
-The tick runs it on every machine (dispatcher/install.py); `bin/dispatch doctor` shows what differs."""
+The tick runs it on every machine (dispatcher/install.py); `bin/dispatch doctor` shows what differs.
+#697: on every machine it also copies god/worker into ~/.orca/bots/god/{bin,templates} (GOD's worker tools), fast-forwards the
+software-factory checkout to origin/main, and names every ~/.orca/bots/god path the briefs name that the machine lacks.
+--pull-worker-tools CHECKOUT (on the Mac, once): copies GOD home's live worker tools into CHECKOUT/god/worker for a commit."""
 import argparse
 import subprocess
 import sys
@@ -23,7 +26,9 @@ def main(argv):
     ap.add_argument('--pull-worker-tools', metavar='CHECKOUT')
     args = ap.parse_args(argv)
     if args.pull_worker_tools:
-        return 1      # STUB(#697)
+        wrote = install.pull_worker_tools(Path(args.pull_worker_tools).expanduser().resolve())
+        print('\n'.join(f'pulled: god/worker/{w}' for w in wrote) or 'nothing to pull: no worker tools in GOD home')
+        return 0 if wrote else 1
     if args.machine != 'local':
         cmd = ['ssh', args.machine, ' '.join([f'{install.REMOTE_SF}/bin/sf-install', *(['--check'] if args.check else []), *[a for r in args.repo for a in ('--repo', r)]])]
         return subprocess.run(cmd, check=False).returncode
