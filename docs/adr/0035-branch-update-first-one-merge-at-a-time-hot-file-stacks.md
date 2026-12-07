@@ -11,18 +11,23 @@ code" line on hot shared files of ADR 0028.
    branch, the dispatcher first asks GitHub to update the PR's branch with main (`PUT /pulls/<n>/update-branch`, never pinned to a head),
    once per head. Updated: the PR stays at the merge gate; the next tick reads the new head (its own change, the patch-id, is the
    same, so nothing is reviewed again) and merges it when the owner said Merge. GitHub says the merge conflicts: that is a real overlap,
-   and the PR goes back to its implementor as before (ADR 0031). Any other failure takes the old path.
+   and the PR goes back to its implementor as before (ADR 0031). Any other failure takes the old path. The update is asynchronous, so a
+   tick that still reads the old head waits one more tick before the old path. Where the update helps: a branch GitHub refuses as out of
+   date, and a conflict read that is stale (GitHub's mergeable state was computed against an older main). For a conflict GitHub has
+   computed against today's main the update answers the same conflict; the call then only confirms the overlap (critic, PR #785).
 2. **One approved merge at a time per repo, oldest first.** A tick merges at most one PR per repo. When several approved PRs in a repo
    wait at the merge gate, the one opened first (the lowest PR number) merges first; the others say "merges after PR #n" and are looked
-   at again next tick, when GitHub has seen main move. A PR that waits on the other (stacked on it, or blocked by it) never holds it up,
-   nor does one whose merge failed three times and waits on the owner. Docs-only PRs need no approval and keep only the one-per-tick
+   at again next tick, when GitHub has seen main move. An older PR that cannot merge first never holds a newer one up: one that waits on
+   another ticket (stacked on it or blocked by it), one stopped or held,
+   or one whose merge failed three times and waits on the owner. Docs-only PRs need no approval and keep only the one-per-tick
    limit.
 3. **GOD stacks PRs that share a hot file.** On a full tick the dispatcher lists, per repo, every file that three or more open task PRs
    change. Each new group (its file and its PRs) is put to GOD's judgement once (the same cheap model and one-call shape as the intake's
    routing check, audit A4), with the PRs' titles, steps and files. The answer names which newer PRs stack on which older one and why;
-   code refuses a pair that stacks an older PR on a newer one or touches a PR the owner already approved, links the rest as blocked-by
+   code refuses a pair that stacks an older PR on a newer one or stacks a PR past verify (its review page is the owner's), links the rest as blocked-by
    edges (ADR 0028, 0030), and records every judgement with its reason and the facts it saw in `<state>/stacks.jsonl`. The stack then runs
-   as any other: the newer build starts on, or merges in, the older PR's branch once it is ready, and merges after it.
+   as any other: the newer build starts on, or merges in, the older PR's branch once it is ready, and merges after it. A model that gives
+   no answer judges nothing; the next full tick asks again. GitHub lists at most 100 files per PR and 200 open PRs per repo here.
 
 ## Why
 

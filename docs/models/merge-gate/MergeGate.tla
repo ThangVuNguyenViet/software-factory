@@ -7,6 +7,7 @@ EXTENDS Naturals
 \* One approved merge at a time per repo (ADR 0035) is a wait before TryMerge while another PR of the repo merges: a stutter here.
 \* PROPOSED: the pre-merge check (ADR 0031). UPDATE: GitHub's branch update before the implementor (ADR 0035).
 \* overlap: this PR's change and main's new commits touch the same lines (a real overlap); only GitHub's merge can tell.
+\* conflict without overlap stands for what GitHub's update can fix: a branch refused as out of date, or a stale conflicting read.
 CONSTANTS PROPOSED, UPDATE
 VARIABLES phase, conflict, overlap, ticked, approved, moves, bad, wasted
 vars == <<phase, conflict, overlap, ticked, approved, moves, bad, wasted>>

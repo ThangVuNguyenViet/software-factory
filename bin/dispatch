@@ -538,7 +538,8 @@ def hot_stacks(tasks, state: Path) -> None:
     """ADR 0035 (owner, 7 Dec 2026: "GOD stacks newer PRs on older ones when 3+ open PRs touch the same file, his judgement recorded
     with a reason"): on a full tick, every new group of three or more open task PRs that change one file is put to GOD's judgement once
     (hotfiles.judge, kept in stacks.jsonl). Each stack it names is linked as a blocked-by edge (ADR 0028, 0030), so the newer build
-    stacks on the older PR once that one is ready (link_prose) and merges after it (stack.merge_waits)."""
+    stacks on the older PR once that one is ready (link_prose) and merges after it (stack.merge_waits). GitHub's `pr list --json files`
+    gives at most 100 files per PR, and the list stops at 200 open PRs: a file past those limits makes no group."""
     files = {}
     for repo in sorted({t.repo for t in tasks if t.artifacts.get('pr')}):
         try:
@@ -592,9 +593,15 @@ def try_branch_update(task, state: Path, seen: str):
     the PR stays at the merge gate, its open page says it is being updated (Merge off), and the next tick reads the new head; its own
     change is the same, so the page gets Merge back pinned to it (keep_page) and a standing Merge runs. 'conflict': a real overlap, the
     implementor's. 'failed', or 'tried' when this head was tried or handed back already: the old path."""
-    if not task.head or not task.artifacts.get('pr') or task.artifacts.get(update_key(task)) or task.artifacts.get(conflict_key(task)):
+    pr = task.artifacts.get('pr')
+    if task.head and pr and task.artifacts.get(update_key(task)) == 'updated' and not task.artifacts.get(update_key(task) + '-waited'):
+        # update-branch is asynchronous (202): the head GitHub moves may not show yet; one tick more before the old path (critic, #785)
+        task = ledger.record_artifacts(task, {update_key(task) + '-waited': 'yes'})
+        say(task, 'wait', why=f'{UNKNOWN_WAIT} whether its update of PR #{pr} with main landed; looking again next tick')
+        return task, 'updated'
+    if not task.head or not pr or task.artifacts.get(update_key(task)) or task.artifacts.get(conflict_key(task)):
         return task, 'tried'
-    pr = task.artifacts['pr']
+
     got = merge.update_branch(task.repo, pr, task.head)
     task = ledger.record_artifacts(task, {update_key(task): got})
     if got == 'updated':
