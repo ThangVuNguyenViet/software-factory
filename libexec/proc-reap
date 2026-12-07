@@ -22,7 +22,9 @@ What ends:
   - with holds: a settled Orca worker (succeeded, failed, stopped) that still holds a terminal (live or unverifiable), is not a held
     dispatch and does not work in an open task's worktree (`<repo>-<n>-...` or `critic-<n>-...`): `orca orchestration worker-release`;
   - with holds: any other process whose working folder is in a worktree (~/Workspace/<repo>/worktrees/<folder>) of no open task with no
-    live worker, older than --worktree-grace-hours (default 1), unless the allow-list matches it (ADR 0035 items 2 and 11).
+    live worker, older than --worktree-grace-hours (default 1), unless the allow-list matches it (ADR 0035 items 2 and 11);
+  - with holds: a Docker container whose worktree (its sf.worktree label, put on by libexec/docker-label, or compose's working folder)
+    is of no open task (its sf.task label) and no live worker, older than the same grace: `docker rm -f -v` (ADR 0035 item 10).
 Ending is SIGTERM, then SIGKILL after 5 seconds. This process and its parents are never ended.
 Without --holds only finished or gone sessions end: nothing else is known to be safe. Holds that cannot be read end nothing (exit 2).
 
@@ -276,32 +278,96 @@ def working_folders(pids):
     return out
 
 
+def live_worktrees(rows):
+    """{(repo, folder)} of the worktrees a live (not settled) worker works in."""
+    return {worktree_of(r['workspace'].split('::', 1)[1] + '/') for r in rows
+            if r.get('state') not in SETTLED and '::' in (r.get('workspace') or '')}
+
+
+def home_worktree(path):
+    """(repo, folder) of a path in a worktree under ~/Workspace, or None."""
+    home = os.path.realpath(os.path.expanduser('~/Workspace')) + os.sep
+    where = os.path.realpath(path or '')
+    return worktree_of(where[len(home) - 1:] + '/') if where.startswith(home) else None
+
+
+def worktree_held(found, live, holds):
+    """A worktree whose processes, containers and devices stay: a live worker works there, its task is open, or the dispatcher does not
+    track its repo."""
+    return found in live or untracked(found[0], holds) or task_owns(found[0], found[1], holds)
+
+
 def reap_worktrees(procs, rows, holds, grace, dry, say):
     """ADR 0035 item 2: a process belongs to the task whose worktree it runs in, and goes once no live worker works there and the task is
     not open, after `grace` seconds; the allow-list (item 11), grill servers (reap_grill) and this sweep itself are never touched."""
-    home = os.path.realpath(os.path.expanduser('~/Workspace')) + os.sep
-    live = {worktree_of(r['workspace'].split('::', 1)[1] + '/') for r in rows
-            if r.get('state') not in SETTLED and '::' in (r.get('workspace') or '')}
+    live = live_worktrees(rows)
     allow = [re.compile(a) for a in holds.get('allow', [])]
     skip = mine(procs)
     candidates = [p for p in procs if p['pid'] not in skip and p['age'] >= grace and not GRILL.search(p['command'])
                   and not any(a.search(p['command']) for a in allow)]
     folders = working_folders([p['pid'] for p in candidates])
     for p in candidates:
-        where = os.path.realpath(folders.get(p['pid']) or '')
-        if not where.startswith(home):
-            continue
-        found = worktree_of(where[len(home) - 1:] + '/')
-        if not found or found in live or untracked(found[0], holds) or task_owns(found[0], found[1], holds):
+        found = home_worktree(folders.get(p['pid']))
+        if not found or worktree_held(found, live, holds):
             continue
         if end([p['pid']], dry):
             say({'kind': 'worktree', 'pid': p['pid'], 'worktree': '/'.join(found), 'command': p['command'][:200],
                  'age_hours': round(p['age'] / 3600, 1), 'did': 'would end' if dry else 'ended'})
 
 
+TASK_LABEL, WORKTREE_LABEL = 'sf.task', 'sf.worktree'          # put on by libexec/docker-label, the `docker` workers run
+COMPOSE_DIR = 'com.docker.compose.project.working_dir'          # put on by `docker compose` itself
+
+
+def docker(*args):
+    done = subprocess.run(['docker', *args], capture_output=True, text=True, check=False, timeout=120)
+    if done.returncode:
+        raise RuntimeError(f'docker {args[0]}: {(done.stderr or done.stdout).strip()[:200]}')
+    return done.stdout
+
+
+def created_age(text):
+    """Seconds since a Docker `Created` time (UTC, RFC 3339 with nanoseconds), or None."""
+    import calendar
+    import time
+    try:
+        return time.time() - calendar.timegm(time.strptime((text or '')[:19], '%Y-%m-%dT%H:%M:%S'))
+    except ValueError:
+        return None
+
+
 def reap_containers(rows, holds, grace, dry, say):
-    """ADR 0035 item 10: Docker containers whose task is done. STUB(sf#799)"""
-    return
+    """ADR 0035 item 10: a container belongs to the worktree its sf.worktree label (or compose's working folder) names, and to the task its
+    sf.task label names; it is removed (with its anonymous volumes) once that task is not open and the worktree is not held, after
+    `grace` seconds. A container of no worktree of ours is never touched. No Docker here, or Docker down: nothing is removed."""
+    import shutil
+    if not shutil.which('docker'):
+        return
+    try:
+        ids = docker('ps', '-aq', '--no-trunc').split()
+        containers = json.loads(docker('inspect', *ids)) if ids else []
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as err:
+        print(f'proc-reap: containers: {err}', file=sys.stderr)
+        return
+    live, tasks = live_worktrees(rows), set(holds.get('tasks', []))
+    for c in containers:
+        labels = (c.get('Config') or {}).get('Labels') or {}
+        task, found = labels.get(TASK_LABEL), home_worktree(labels.get(WORKTREE_LABEL) or labels.get(COMPOSE_DIR))
+        if not found or task in tasks or worktree_held(found, live, holds):
+            continue
+        age = created_age(c.get('Created'))
+        if age is None or age < grace:
+            continue
+        name = (c.get('Name') or '').lstrip('/')
+        did = 'would remove'
+        if not dry:
+            try:
+                docker('rm', '-f', '-v', c['Id'])
+                did = 'removed'
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as err:
+                did = f'remove failed: {err}'
+        say({'kind': 'container', 'id': c['Id'], 'name': name, 'task': task, 'worktree': '/'.join(found),
+             'age_hours': round(age / 3600, 1), 'did': did})
 
 
 def main(argv=None):
