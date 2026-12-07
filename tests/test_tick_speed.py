@@ -316,5 +316,25 @@ class Phases(unittest.TestCase):
         self.assertEqual(p.row(), {'parts': {'issues': 4.0, 'tasks': 4.0}, 'slow_tasks': {'o/r#1': 2.5}, 'seconds': 8.0})
 
 
+class OutcomesBesideTheTick(unittest.TestCase):
+    """Critic Must-Fix on #858: housekeeping (outcome.run, seconds of gh calls) now runs beside the tick, which notes merges into the
+    same outcomes.json."""
+
+    def test_a_merge_the_tick_notes_while_housekeeping_judges_is_kept(self):
+        from dispatcher import outcome
+        with tempfile.TemporaryDirectory() as d:
+            state, now = Path(d), time.time()
+            outcome.note_merge(state, 'o/r#1', 'o/r', '10', ['a.py'], 'code', False, now=now - 2 * 86400)    # its 1-day check is due
+
+            def gh(*args):          # while housekeeping judges o/r#1, the tick merges o/r#2
+                if 'o/r#2' not in outcome.load(state):
+                    outcome.note_merge(state, 'o/r#2', 'o/r', '11', ['b.py'], 'code', False, now=now)
+                return '{}' if 'view' in args else '[]'
+            outcome.run(state, {}, lambda *a: None, lambda *a: None, now=now, gh=gh)
+            kept = outcome.load(state)
+        self.assertEqual(sorted(kept), ['o/r#1', 'o/r#2'])
+        self.assertIn('1d', kept['o/r#1']['checks'])
+
+
 if __name__ == '__main__':
     unittest.main()
