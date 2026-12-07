@@ -96,7 +96,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
-    from dispatcher import adopt as adoptmod, askgrill, askpage, pagekeeper, bench, askrelay, checks, classify, dryrun, feedback, gate, judge, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, metrics, pages, place, prs, retro, reviewsession, weekly, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, machines as machinecheck  # noqa: E402
+    from dispatcher import adopt as adoptmod, askgrill, askpage, pagekeeper, bench, askrelay, checks, classify, dryrun, feedback, gate, judge, outcome, reach, trust, fixes, fmt, focus, fold, frontdesk, host, install, launchd, ledger, merge, metrics, pages, place, prs, retro, reviewsession, weekly, needsyou, route as routemod, sdlcsync, shouldfix, sessions, status, steps, sync, ui, wiki, workers, wtcap, reap, machines as machinecheck  # noqa: E402
 except Exception as import_error:   # a python without yaml or with a broken pyexpat: say so instead of a traceback
     from dispatcher import doctor as _doctor    # noqa: E402
     print(_doctor.report()[1] + f'\nimport failed: {import_error}', file=sys.stderr)
@@ -162,9 +162,13 @@ def loop_failing(state: Path, text: str, key: str) -> None:
 
 
 def housekeeping(config, root: Path, dry_run: bool = False) -> None:
-    """Every 10 minutes (the fast tick reads issues and acts every minute): wt-cap on both machines over ssh, the rules sync, wiki lint, doctor."""
+    """Every 10 minutes (the fast tick reads issues and acts every minute): wt-cap and proc-reap on every machine over ssh, the rules sync,
+    wiki lint, doctor."""
     off = reach.offline(config)            # a machine whose ssh fails is one line this round and nothing runs against it
     wtcap.run(config, root, dry_run, off)  # finished workspaces go on both machines
+    ended = reap.run(config, root, dry_run, off)   # sf#790: stale grill-with-ui servers and settled workers end on every machine
+    if any(ended.values()):
+        print(json.dumps({'action': 'proc-reap', **{m: len(rows) for m, rows in ended.items() if rows}}), flush=True)
     sync.run(config, dry_run, off)         # #578: ~/AGENTS.md and the skills reach every machine
     install.run(config, dry_run, off)      # #596: the same hooks, extensions and repo setup on every machine
     if dry_run:
